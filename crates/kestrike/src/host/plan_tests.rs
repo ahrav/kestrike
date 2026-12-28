@@ -5128,6 +5128,57 @@ fn the_bring_up_holds_the_volume_s_write_room_to_the_open_writes_of_the_gate_s_s
     assert_eq!((room(None), room(Some(5))), (Some(7), Some(5)));
 }
 
+/// An owner planned under a stated rate starts with 32 PUTs at once and answers each. The plan over a volume
+/// of 16,000 operations a second holds 32 PUTs and gives each of its two clients half of them. Each client
+/// sends 16 PUTs of 1,024 bytes, each of a key of its own, in one round, and each of the 32 is published. A
+/// reply ring of the 12 entries a plan with no stated rate holds would leave a client's thirteenth reply no
+/// entry.
+#[test]
+fn an_owner_of_a_rated_plan_publishes_the_sixteen_puts_each_of_two_clients_sends_at_once() {
+    const EACH: usize = 16;
+    let (lab, _) = lab();
+    let config = Config {
+        volume_iops: Some(16_000),
+        ..lab
+    };
+    let plan = planned(&config).expect("the configuration plans");
+    let caps = (plan.owner.put.puts, plan.owner.put.peer_puts);
+    assert_eq!((plan.shaped().puts, caps), (32, (32, 16)));
+    assert_eq!(plan.owner.serve.replies, 160);
+    SLOTS.set(Some(EACH as u32));
+    LIMITS.set(Some(config.limits));
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let object = vec![0x5A_u8; 1024];
+    let mut uploads: [[Upload; EACH]; 2] = [[None; EACH]; 2];
+    let mut ended: [[Option<UploadOutcome>; EACH]; 2] = [[None; EACH]; 2];
+    let mut rounds = 0_u64;
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        for (peer, client) in round.clients.iter_mut().enumerate() {
+            let puts = uploads[peer].iter_mut().zip(&mut ended[peer]);
+            for (fill, (upload, end)) in (0_u32..).zip(puts) {
+                if end.is_none() {
+                    let key = turning_key((peer as u32) << 20 | fill);
+                    *end = put(client, upload, (key, 0), &object, round.now).0;
+                }
+            }
+        }
+        if ended.iter().flatten().all(Option::is_some) || rounds == 100_000 {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (2, false), script);
+    SLOTS.set(None);
+    LIMITS.set(None);
+    assert_eq!(exit, Exit::Stopped);
+    assert_eq!(
+        ended,
+        [[Some(UploadOutcome::Published); EACH]; 2],
+        "{rounds} rounds"
+    );
+}
+
 #[test]
 #[should_panic(expected = "owner start: Batch")]
 fn an_owner_from_the_plan_is_refused_over_a_receive_pool_that_keeps_eight_control_buffers() {
