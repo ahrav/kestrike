@@ -740,8 +740,11 @@ that the family's cases begin to read, and quotes the case's name in
 count and the models to the runner, and `each_family_of_the_run_table_has_one_command_level_replay` of
 `crates/kestrike-tools/tests/quint_starts/mod.rs` holds the quoted names.
 The same change adds a case to the family's test file for the new case's
-fields, argv and input texts. The mint family's case takes them from the recorded rows of the two
-cases whose search and whose mutation the added case shares. The join family's case takes its
+fields, argv and input texts. The mint family's case
+`mint-mutant-write-skips-a-version-at-the-write` takes them from the recorded rows of the two
+cases whose search and whose mutation the added case shares. Each other added mint case takes the
+argv of a recorded case of its form under its own invariant, and holds its `mint.qnt` and its
+`case.qnt` to digests of its own. The join family's case takes its
 fields, argv and source digests from the recorded row of a mutant of the same projection, and
 the digest of its `case.qnt` from the join family's program of the frozen Python runner, run over the
 recorded `joins.qnt`.
