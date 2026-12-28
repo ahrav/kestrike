@@ -936,8 +936,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         // A retired buffer never returns to the free stack, so no fill takes it.
         let receive = pooled.pool(PoolKind::ReceiveWrite);
+        let small = pooled.pool(PoolKind::ReceiveSmall);
         let (buffers, needed) = (
-            receive.count - receive.retired,
+            (receive.count - receive.retired) + (small.count - small.retired),
             composed.fill_records.saturating_add(1),
         );
         if (buffers as usize) < needed {
