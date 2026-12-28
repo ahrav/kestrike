@@ -143,6 +143,8 @@ pub(crate) struct Fixture {
     pub(crate) refusing: std::collections::BTreeSet<(u64, u32)>,
     pub(crate) owners_serve: bool,
     writers: BTreeMap<u64, Writer>,
+    rotated: BTreeMap<u64, [u8; 32]>,
+    pub(crate) gone: std::collections::BTreeSet<u32>,
     elapsed: u64,
 }
 
@@ -219,14 +221,26 @@ impl Fixture {
             refusing: std::collections::BTreeSet::new(),
             owners_serve: false,
             writers,
+            rotated: BTreeMap::new(),
+            gone: std::collections::BTreeSet::new(),
             elapsed: 0,
         }
     }
 
     pub(crate) fn directory(&self) -> Directory<ReconcilerProjection> {
         let listing = (self.listing.clone()).unwrap_or_else(|| listing(self.hosts, self.shards));
-        let keys = report_keys(&listing);
+        let mut keys = report_keys(&listing);
+        for (of, key) in &mut keys {
+            if let (Some(secret), DerivedKey::Report(_)) = (self.rotated.get(&of.get()), &*key) {
+                *key = DerivedKey::Report(ReportKey::derive(secret));
+            }
+        }
         Directory::new(listing, keys).unwrap()
+    }
+
+    pub(crate) fn rotate(&mut self, number: u64, key: &[u8; 32]) {
+        self.rekey(number, key);
+        self.rotated.insert(number, *key);
     }
 
     pub(crate) fn sealed(&mut self, number: u64, entries: &[VolumeEntry]) -> Vec<u8> {
@@ -285,7 +299,7 @@ impl Fixture {
         let stored = |key: Key| held.current(&key).map(|item| item.value.clone());
         let waiting = host(number);
         let mut entries = Vec::new();
-        for shard in 1..=self.shards {
+        for shard in (1..=self.shards).filter(|shard| !self.gone.contains(shard)) {
             let record = stored(Key::Shard(id(shard)));
             let Some(Ok(record)) = record.map(|bytes| ShardRecord::decode(&bytes)) else {
                 continue;
@@ -323,7 +337,8 @@ impl Fixture {
     pub(crate) fn serves(&self, number: u64) -> Vec<VolumeEntry> {
         use crate::failover::records::Record;
         let held = self.store.0.borrow();
-        let records = (1..=self.shards).filter_map(|shard| {
+        let listed = (1..=self.shards).filter(|shard| !self.gone.contains(shard));
+        let records = listed.filter_map(|shard| {
             let item = held.current(&Key::Shard(id(shard)))?;
             ShardRecord::decode(&item.value).ok()
         });

@@ -356,6 +356,25 @@ pub fn instance_healthy(instance: InstanceEvidence) -> bool {
     matches!(instance, InstanceEvidence::Listed { state, checks: StatusCheck::Ok, .. } if state == running)
 }
 
+/// [`InstanceMemory`] classifies whether a host's instance has ended using its listed state or its consecutive
+/// absence count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ending {
+    Terminated,
+    Absent,
+    /// A listed instance stays [`Ending::Listed`] until its state reaches `InstanceState::Terminated`.
+    Listed,
+    /// `InstanceMemory::ending` returns [`Ending::Unknown`] for an untracked host or an absence count below
+    /// `rule.absent_ticks.max(1)`.
+    Unknown,
+}
+
+impl Ending {
+    pub(crate) fn ended(self) -> bool {
+        matches!(self, Self::Terminated | Self::Absent)
+    }
+}
+
 fn status_ok(status: VolumeStatus) -> Option<bool> {
     match status {
         VolumeStatus::InsufficientData => None,
@@ -1001,6 +1020,16 @@ impl InstanceMemory {
         });
         self.counted = Some(tick);
         Ok(())
+    }
+
+    pub(crate) fn ending(&self, host: Host, rule: &HostRule) -> Ending {
+        let terminated = InstanceState::Terminated;
+        match self.hosts.get(&host) {
+            Some((_, Dwell::Listed { state, .. })) if *state == terminated => Ending::Terminated,
+            Some((_, Dwell::Listed { .. })) => Ending::Listed,
+            Some((_, Dwell::Absent(ticks))) if *ticks >= rule.absent_ticks.max(1) => Ending::Absent,
+            Some((_, Dwell::Absent(_))) | None => Ending::Unknown,
+        }
     }
 
     pub fn evidence(&self, host: Host, tick: u64) -> InstanceEvidence {

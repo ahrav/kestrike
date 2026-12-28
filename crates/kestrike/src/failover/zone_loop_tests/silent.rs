@@ -958,3 +958,55 @@ fn a_doubt_on_a_survey_that_leaves_the_shard_or_the_listing_unread_starts_the_bo
         "an unread listing beside a second silent host"
     );
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sixth {
+    Answers,
+    SettledAndUnreachable,
+    RunningAndUnreachable,
+}
+
+fn silent_beside_retired_host_6(sixth: Sixth, every: bool) -> Option<u64> {
+    use crate::failover::zone_loop::directory::DirectoryState;
+    use crate::failover::zone_loop::observe::READS_EVERY_HOST;
+    READS_EVERY_HOST.set(every);
+    let mut fixture = zone(1);
+    designate_all(&mut fixture);
+    let mut listing = super::directory::listing(fixture.hosts, fixture.shards);
+    listing.version += 1;
+    listing.hosts[5].state = DirectoryState::Retired;
+    fixture.listing = Some(listing);
+    if sixth != Sixth::RunningAndUnreachable {
+        let listed = &mut fixture.world.instances;
+        listed.retain(|row| row.instance != super::directory::instance(6));
+    }
+    for at in 0..=5 {
+        tick(&mut fixture, &[6], NAMED + at * 10 * S);
+    }
+    if sixth != Sixth::Answers {
+        fixture.world.faults.reports.insert(host(6));
+    }
+    let last_us = NAMED + 50 * S;
+    let mut first = None;
+    for at in 1..=22 {
+        let read = read(&tick(&mut fixture, &[3, 6], last_us + at * 10 * S), 1);
+        if read.1 == 1 && first.is_none() {
+            first = Some(at * 10);
+        }
+    }
+    READS_EVERY_HOST.set(false);
+    first
+}
+
+#[test]
+fn a_failing_report_source_doubts_the_survey_for_a_retired_host_that_runs_and_not_for_a_settled_one()
+ {
+    let undoubted = silent_beside_retired_host_6(Sixth::Answers, false);
+    assert!(undoubted.is_some());
+    let settled = silent_beside_retired_host_6(Sixth::SettledAndUnreachable, false);
+    assert_eq!(settled, undoubted);
+    let running = silent_beside_retired_host_6(Sixth::RunningAndUnreachable, false);
+    assert_eq!(running, None);
+    let every = silent_beside_retired_host_6(Sixth::SettledAndUnreachable, true);
+    assert_eq!(every, None, "a loop that reads every host on each tick");
+}

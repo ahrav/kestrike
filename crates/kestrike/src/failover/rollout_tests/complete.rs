@@ -867,6 +867,43 @@ fn a_removal_on_a_refused_tick_makes_room_under_the_bound() {
     assert_eq!(marked(&gate).count(), MAX_SLOTS);
 }
 
+/// While the warm-up input stands, the gate refuses a removal and keeps the shard's membership and baseline.
+#[test]
+fn a_removal_beside_the_warm_up_input_is_refused_on_a_fitting_tick_and_on_a_refused_one() {
+    let rebuilding = [Decision::Refused(Reason::Rebuilding)];
+    let (mut gate, mut world, _) = held_by_shard_5();
+    gone(&mut world, 5);
+    let members = gate.members();
+    world.inputs.warming = true;
+    world.later(20);
+    let command = removal(&world, 5);
+    let waiting = tick(&mut gate, &mut world, vec![command.clone()]);
+    assert_eq!(waiting.decisions, rebuilding);
+    assert_eq!((kept_shards(&gate), gate.members()), (vec![5], members));
+    world.inputs.warming = false;
+    world.later(20);
+    let read = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(read.decisions, [Decision::Accepted]);
+    assert_eq!(kept_shards(&gate), [] as [u32; 0]);
+
+    let (mut gate, mut world, extra) = crowded();
+    world.omitted.clone_from(&extra);
+    run(&mut gate, &mut world, Vec::new(), 2);
+    let last = extra[MAX_SLOTS].get();
+    gone(&mut world, last);
+    world.inputs.warming = true;
+    world.later(20);
+    let command = removal(&world, last);
+    let waiting = tick(&mut gate, &mut world, vec![command.clone()]);
+    assert_eq!(waiting.decisions, rebuilding);
+    assert_eq!(marked(&gate).count(), MAX_SLOTS + 1);
+    world.inputs.warming = false;
+    world.later(20);
+    let read = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(read.decisions, [Decision::Accepted]);
+    assert_eq!(marked(&gate).count(), MAX_SLOTS);
+}
+
 #[test]
 fn a_shard_listed_again_frees_its_place_on_the_tick_that_omits_another() {
     let (mut gate, mut world, extra) = crowded();

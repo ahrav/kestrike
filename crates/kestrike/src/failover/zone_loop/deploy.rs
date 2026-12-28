@@ -792,7 +792,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 hosts: survey.status().holds.zone_host || suspecting,
                 operator: view.directory.zone_hold(),
                 store_alarm: self.reconciler.store_state().0 != Alarm::Clear,
-                warming: survey.status().holds.warm_up || unreported,
+                warming: survey.status().holds.warm_up || unreported || self.reports_owed > 0,
                 designating,
                 // The survey reads the records of the directory's shards alone, so the gate refuses each `HostMove`
                 // with `Inventory`.

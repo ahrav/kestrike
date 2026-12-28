@@ -639,8 +639,11 @@ store reads unanswered. On each such tick the read takes the record of
 each due volume: a listed volume that carries a layout tag, or one
 that an earlier tick left unread, that the tick read in no shard's
 records. [A tick that runs over](#a-tick-that-runs-over) counts the reads
-of such a pass. The loop remembers no volume as read: each such tick of that
-time reads every due volume again. A due volume that a tick
+of such a pass. The loop remembers one answer of a pass: a volume whose
+record read `retired` or `deleted` is due no more in that run while the
+listing holds it, since a volume record's state only advances and such a
+record starts no debt. Each such tick of that time reads every other due
+volume again. A due volume that a tick
 does not read stays due until a tick reads it, also where a later listing
 states no layout for it: a volume whose read fails, each due volume of a
 tick whose store reads did not all answer or whose volume listing failed,
@@ -721,9 +724,111 @@ of `status.json` that rises under one `InvocationID` while the journal's
 last line of the unit stays the same line. A restart of the unit gives the
 next run a new stream.
 
+### The reports a tick reads
+
+A tick reads the hosts' reports ahead of its instance listing, one read a
+host and in series, in the order of the host numbers. It reads the report
+of each host of the zone that the directory lists `active` or `draining`.
+A host that the directory lists `retired` stays listed for good, and the
+tick reads its report by what the run has seen of the host's instance
+(`ZoneLoop::intake` and `ZoneLoop::owed_reads` in
+`crates/kestrike/src/failover/zone_loop/observe.rs`):
+
+- A retired host whose instance a complete listing of this run showed in
+  a state other than terminated, a stopped instance among them, is read
+  on every tick until a read settles it, also behind a listing that
+  failed. Such a host can write another report, and the deploy gate reads
+  a retired host's volumes from the last one the loop holds.
+- The instance has ended where the last complete listing showed it
+  terminated, or where as many complete listings in a row as
+  `absent_ticks` left it out; a listing that fails starts that count
+  anew. One read behind that end that returns a report the loop accepts,
+  the bytes it last accepted, or no report settles the host. From the
+  next tick on the loop sends no read for it and applies that read's
+  answer to its memory on each tick, so the host's view and the gate's
+  list of the retired hosts' reports answer as under a read on each tick
+  that returns the same bytes. A read that fails and a reply that the
+  loop refuses settle nothing.
+- A settlement ends on the tick whose complete listing shows the instance
+  in a state other than terminated. For a host that settled by its
+  absence it also ends on the tick whose listing first shows a row of the
+  instance, a terminated one among them; a host that settled by a
+  terminated row stays settled while its rows read terminated. A
+  directory that changes the host's report key ends the settlement ahead
+  of that tick's reads. The host is then read as an unsettled one. Until
+  a listing shows the instance, the loop reads no report that a settled
+  host publishes.
+- Every other unsettled retired host is read by turns: one that this run
+  has seen in no listing, or terminated alone. A tick reads at most 16 of
+  them (`RESENDS_A_TICK` in the same file), from the host number behind
+  the last one that the tick before it read, and starts again at the
+  lowest. Where a zone holds 16 or fewer, each tick reads them all. With
+  a complete listing on every tick, reads that all answer and the default
+  `absent_ticks` of 2, an instance that no listing shows reads ended from
+  a run's third tick, and the 32 reads of the first two ticks settle
+  nothing and are made again: in the loop's double a run read 823 such
+  hosts in 855 reads, 54 ticks; by the same count 4,048 take 255 ticks.
+
+A retired host that a tick passes over, and one whose settlement the
+tick's listing ends, reads unanswered in that tick's view. The deploy
+phase reads the zone as warming (`Inputs::warming`) while an unsettled
+retired host was passed over on the tick, or has had no answered read
+since the latest of the run's start, a change of its report key and the
+end of its settlement. An answered read is one of the three that settle
+a host; a read that fails or that the loop refuses answers nothing. Under
+that input the gate admits no action, delivers no copy of an unreleased
+one and refuses a `Removed` with `Rebuilding`, on a tick it refuses for
+its kept baselines as well. It still sends the cancel of an abandoned
+action. So one retired host whose source never answers holds the gate
+for as long, and so does one whose report key the directory changes
+behind its last report, until its source holds a report under the new
+key or none. An absent host settles only behind `absent_ticks` complete
+listings in a row: while listings keep failing beside more than 16
+unsettled hosts, each tick passes some over and the gate stays held.
+
+The loop's own warm-up waits for an answered read of each host that a
+tick reads, but for a retired host whose instance has ended. So one ended
+host whose source never answers holds no takeover of a lost host's
+shards, no new standby and no replacement of a lost volume. Of the hosts
+that a tick passes over the warm-up waits for one kind: a retired host
+that the same tick's listing shows in a state other than terminated,
+which the next tick reads.
+
+`complete.reports` reads whether every report read that the tick made
+answered. A settled host's source is not asked, so one that stops
+answering clears `complete.reports` on no tick and starts no doubt for
+the rule on a silent standby (QUIET-HOST, under
+[A tick that runs over](#a-tick-that-runs-over)), where a
+loop that read every host on each tick would doubt each such survey. The
+source's health is read from the hosts that can still write: a retired
+host whose instance runs or stands stopped is asked on every tick, and
+its failed read doubts the survey.
+
+One limit stands behind a start, for the ticks that the turns take. A
+retired host that the run has not read gives the plan no statement of
+its instance and no device hold. Where its last report claims the
+directory instance of another host, the plan can record an attach for
+that host, which a loop that held the report parks. The agent on that
+instance enrolls for an attach entry that names its own host and binds
+its own instance alone (`enroll_standby` in
+`crates/kestrike/src/failover/reconcile.rs`), and a tenure begins by the
+shard record's write and the fence, so the shard keeps its one owner and
+the attach stays unused until the loop ends it.
+
+The count of 16 is a constant and no setting: `RESENDS_A_TICK`, the
+count of second sends that a tick admits ([Store reads](#store-reads)).
+The report reads take their time ahead of the listings and beside those
+sends. A count by the time that a tick has left would need a forecast of
+the survey: the report reads stand ahead of the listings and the store
+reads. The service of this tree holds no source that reads a host's
+report: its source answers `Unreachable` for every host
+([Status output](#status-output)), so this tree holds no time of a
+report read.
+
 ### A tick that runs over
 
-A tick makes its calls in series: the directory file, the instance
+A tick makes its calls in series: the directory file, the hosts' reports
+([The reports a tick reads](#the-reports-a-tick-reads)), the instance
 listing, the volume listing, then one store read of the census and three
 for each shard the directory lists (the shard record, the record of its
 active volume and its replacement receipt), so 3,001 store reads for 1,000
@@ -774,9 +879,11 @@ other shard of its call. Each added read has its condition (`shard_records`, `lo
   lookups add one receipt read for each shard that the loop last read with
   `Shared` reach and an open or issued receipt and that the directory no
   longer lists, and, on a complete volume listing, one record read for
-  each listed volume that reads impaired, lost or without a value and that
+  each listed volume that reads impaired, lost or without a value, that
   no read shard's records name as its active volume, its spare or its
-  receipt's created volume. The record reads go out 16 to a call, and each
+  receipt's created volume, and that no lookup has read retired since a
+  complete listing last held it available or left it out. The record
+  reads go out 16 to a call, and each
   receipt read is a call of its own. A lookup that fails stops no later one.
 - On any other tick whose volume listing, census and shard reads all
   succeeded, the count of unnamed volumes adds one record read for each
@@ -785,7 +892,9 @@ other shard of its call. Each added read has its condition (`shard_records`, `lo
   last held it available or left it out, 16 to a call.
 - For `debt_max_us` from a run's first tick, on each tick whose volume
   listing and store reads all answered, the restart read adds one record
-  read for each due volume, 16 to a call and ahead of its other reads, one
+  read for each due volume whose record no pass has read retired or
+  deleted since a complete listing last left the volume out, 16 to a
+  call and ahead of its other reads, one
   receipt read where that record holds the
   one attach event of a volume that has held no tenure
   (`reconcile::unused`) and names a listed shard whose shard record the
@@ -856,10 +965,21 @@ step behind it finish inside one tick period, and a zone whose survey alone
 takes `tick_us` plans a step on every tick and makes none.
 
 The time of a survey follows from the zone's count of listed shards, the
-store's call time `c` and the two listings:
+store's call time `c`, the two listings and the report reads, each of a
+time `r`:
 
-`survey = instances + volumes + (1 + 3 x ceil(shards / 16)) x c`
+`survey = reports x r + instances + volumes + (1 + 3 x ceil(shards / 16)) x c`
 
+`reports` counts the hosts whose report the tick reads
+([The reports a tick reads](#the-reports-a-tick-reads)): the hosts of the
+zone that the directory lists short of `retired`, the unsettled retired
+hosts whose instance a complete listing of the run showed in a state
+other than terminated, and at most 16 of the other unsettled retired
+hosts. A settled retired host adds nothing, so the term follows the
+instances that run or stand stopped and not the count of hosts that the
+directory ever listed. A retired host whose instance is left stopped
+keeps its read on every tick until the instance is terminated or leaves
+the listing and a read behind that end answers.
 The store's part is one call for the census and three for each group of 16
 listed shards. The added reads of the list above add their calls on the
 ticks that make them: one call for a group whose shards name spares, one
@@ -2193,7 +2313,7 @@ that [Deployment](#deployment) states for an upgrade and for a way back.
 | `state` | The state directory, an absolute path that holds no control character, such as a line feed. The service prints this path in its lines. |
 | `region` | The AWS region the store and EC2 clients sign for, such as `us-east-1`. The service holds the word to the form of a label, 1 to 32 lowercase letters, digits and hyphens, and builds both endpoint names from it, `dynamodb.<region>.amazonaws.com` and `ec2.<region>.amazonaws.com`. No check reads whether the region exists. A `region` that names no region, or a region whose endpoints stand under another suffix, passes `init` where `name` extends it, and each start of `run` then ends at exit 1. Where the host's name service answers, the line reads `stage: Connect, step: lookup, kind: Uncategorized` and names the host the open asked, as `store table "<table>" at dynamodb.<region>.amazonaws.com` ([Name service and network path](#name-service-and-network-path)). |
 | `table` | The store's DynamoDB table name. Make the table with one `HASH` key, the attribute `pk` of type `S`, with no sort key and no replica, in the one Region that `region` names: the run's `DescribeTable` check refuses a table keyed otherwise, or a global table that lists a replica, with `DescribeTable reply is unusable` and exit 1. A tick makes one read of the census and three for each listed shard, each one strongly consistent `GetItem`, 16 at a time, and a tick starts at most once per `tick_us`: 301 reads a tick for 100 shards and 3,001 for 1,000, which at the default `tick_us` of 10 s is 30 and 300 reads a second in the mean, asked at the tick's start at `16 / c` reads a second for a call time of `c`. Give the table the on-demand billing mode (`PAY_PER_REQUEST`), under which it sets no read capacity, or, in the provisioned mode, a read capacity at or above what the survey asks in one second for the zone's shard count ([Store reads](#store-reads)). That rate is this service's alone: each owner and each waiting host of the zone reads the table `2 / view_us` times a second and the owners write it, so a provisioned table takes its read capacity and its write capacity from the sum that [Store reads](#store-reads) gives. |
-| `pages` | The most pages one zone listing reads per describe action, 1 to 65535. It must cover every volume and instance the account holds in the zone. The volume listing asks for at most 100 volumes a page and EC2 may return fewer, so the zone's volume count divided by 100 is a lower bound. Every page of one listing also shares EC2's 10 s deadline for that read: the volume listing spends one deadline on the pages of both `DescribeVolumes` and `DescribeVolumeStatus`, and the instance listing has its own. A listing whose pages do not arrive within its deadline leaves its source out of `complete` on that tick, whatever `pages` is. Write twice that lower bound, and 8 at the least: a listing asks for a further page only behind the token of the page ahead of it, so a `pages` above the need sends no request more, and one below it ends the listing at the bound on every tick, with `<action> holds a further page behind the page bound of <pages>` on the tick's line for its source ([Failed reads](#failed-reads)). The factor and the floor are this guide's choice: no run against EC2 stands behind them. The factor covers pages down to half their size: 800 volumes in pages of 50 read complete under a `pages` of 16, and in pages of 40 they end at the bound. A listing whose last full page carries a token needs one page more than its count gives. The deadline is a second limit, and no setting moves it or the page size: the pages of both volume actions have to arrive inside the 10 s, which leaves 217 ms a page for 4,100 volumes of every workload (46 pages), 109 ms for 8,200 (91), 45 ms for 20,000 (220) and 18 ms for 50,000 (550). The service prints neither the pages a complete listing took nor, on a tick that kept to `tick_us`, the listing's own time: the document's `ended_us - observed_us` is the whole tick's. A `verdict` run gives both for the volume listing ([Verdict output](#verdict-output)): `listed=<n>` is the zone's volume count, and the run's duration is one listing's time and its credential read's. |
+| `pages` | The most pages one zone listing reads per describe action, 1 to 65535. It must cover every volume and instance the account holds in the zone. The volume listing asks for at most 100 volumes a page and EC2 may return fewer, so the zone's volume count divided by 100 is a lower bound. Every page of one listing also shares EC2's 10 s deadline for that read: the volume listing spends one deadline on the pages of both `DescribeVolumes` and `DescribeVolumeStatus`, and the instance listing has its own. A listing whose pages do not arrive within its deadline leaves its source out of `complete` on that tick, whatever `pages` is. Write twice that lower bound, and 8 at the least: a listing asks for a further page only behind the token of the page ahead of it, so a `pages` above the need sends no request more, and one below it ends the listing at the bound on every tick, with `<action> holds a further page behind the page bound of <pages>` on the tick's line for its source ([Failed reads](#failed-reads)). The factor and the floor are this guide's choice: no run against EC2 stands behind them. The factor covers pages down to half their size: 800 volumes in pages of 50 read complete under a `pages` of 16, and in pages of 40 they end at the bound. A listing whose last full page carries a token needs one page more than its count gives. The deadline is a second limit, and no setting moves it or the page size: the pages of both volume actions have to arrive inside the 10 s, which leaves 217 ms a page for 4,100 volumes of every workload (46 pages), 109 ms for 8,200 (91), 45 ms for 20,000 (220) and 18 ms for 50,000 (550). The service prints neither the pages a complete listing took nor, on a tick that kept to `tick_us`, the listing's own time: the document's `ended_us - observed_us` is the whole tick's. A `verdict` run gives both for the volume listing ([Verdict output](#verdict-output)): `listed=<n>` is the zone's volume count, and the run's duration is one listing's time and its credential read's. No program of this tree deletes a volume, so a replaced volume stays listed. Count the zone's volumes once a month by a `verdict` run, whose first line holds ` listed=<n>` ([Verdict output](#verdict-output)), and raise `pages` ahead of three quarters of the volumes it covers, at most 100 a page. |
 | `writer` | The nonzero host number the reconciler status names as its writer. The number is this process's own: two reconcilers that run at one time never share one, on one zone or on two, the reconcilers of the other zones on the same table among them ([Status output](#status-output)). |
 | `status_key` | The absolute path of the status key file, which holds no control character, such as a line feed. A line on the status key file prints this path. |
 | `zone`, `name` | The zone's number and its EC2 availability-zone name, such as `us-east-1a`. The service holds `name` to its form alone: 1 to 63 lowercase letters, digits and hyphens that extend `region` in the shape of a zone name. No check reads whether the account holds a zone of that name, or whether it is the zone of the directory file's instances. Under the name of another zone the zone listings return that zone's volumes and instances, and under a name the account lacks they return none; both read as complete listings. What a person then sees: `init`'s line of the times and the first line of each run print the configured name as `name=<name>`, between the zone's number and the `writer`; the ticks print `complete=instances,volumes,store` as under the zone's own name; and each `status.json` reads `part.volumes.available` 0 and `part.volumes.unknown` at the count of the shards the tick read, one for each shard's active volume. A volume that fails in the zone the file was written for stays under `unknown` and never reaches `part.volumes.lost`, the signal of the page `volume-lost`, and no row of the alarm catalog reads `part.volumes.unknown`. So read the printed name against the zone in which the directory file's instances run, at `init` and at each start. |

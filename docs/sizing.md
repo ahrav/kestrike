@@ -1324,6 +1324,11 @@ and three quarters of the largest room, 2,752,510 entries, are used in
 about 8.6 hours; at one delete in a hundred of the same changes they are
 used in about 18 days. No document names the rate at which a service
 invalidates distinct keys: whoever creates a shard needs that figure first.
+At a shard's creation, where the service's rate stands above 0, write down
+the date on which three quarters of its room are used at that rate,
+`3 x R / (4 x D)` seconds behind the creation, and create the successor
+shard by that date
+([a shard's coverage room](runbooks/failover/RB-route-store.md#a-shards-coverage-room)).
 
 **What the entries cost at each start.** An entry is paid for when its
 invalidation commits, and again at every start for the shard's whole life.

@@ -136,6 +136,7 @@ pub(crate) struct World {
     pub(crate) deliveries: std::collections::VecDeque<Delivery>,
     pub(crate) clock: Rc<std::cell::Cell<Option<u64>>>,
     pub(crate) cost_us: Rc<std::cell::Cell<u64>>,
+    pub(crate) report_us: u64,
 }
 
 pub(crate) struct Standing(pub(crate) u64, pub(crate) Rc<std::cell::Cell<Option<u64>>>);
@@ -170,6 +171,7 @@ impl World {
             deliveries: std::collections::VecDeque::new(),
             clock: Rc::new(std::cell::Cell::new(Some(0))),
             cost_us: Rc::default(),
+            report_us: 0,
         }
     }
 
@@ -339,6 +341,8 @@ fn follow(listed: &mut ListedVolume) {
 impl ReportSource for World {
     fn latest(&mut self, host: Host) -> Result<Option<Vec<u8>>, Unreachable> {
         self.record(Event::Report(host));
+        let past = |stood: u64| stood.saturating_add(self.report_us);
+        self.clock.set(self.clock.get().map(past));
         if self.faults.reports.contains(&host) {
             return Err(Unreachable);
         }
