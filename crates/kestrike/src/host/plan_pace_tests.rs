@@ -109,6 +109,17 @@ fn fills_at_the_pace_of_a_drive() {
     let units = knob("PC_UNITS", 262_144);
     let keys = knob("PC_KEYS", 65_536);
     let size = knob("PC_SIZE", 253_888) as usize;
+    let (size_other, mix) = (
+        knob("PC_SIZE2", 0) as usize,
+        knob("PC_SIZE2_EVERY", 2).max(1),
+    );
+    let size_of = move |key: u64| {
+        if size_other > 0 && key % mix == mix - 1 {
+            size_other
+        } else {
+            size
+        }
+    };
     let each = knob("PC_EACH", 2) as usize;
     let mut fills = knob("PC_FILLS", 600);
     let pace = knob("PC_PACE", 1).max(1);
@@ -322,7 +333,7 @@ fn fills_at_the_pace_of_a_drive() {
                         (slot.key, slot.busy, slot.begun) = (started, true, at);
                         started += 1;
                     }
-                    slot.object = pace_bytes(slot.key, size);
+                    slot.object = pace_bytes(slot.key, size_of(slot.key));
                 }
                 idle = false;
                 let named = (pace_key(slot.key), 1);
@@ -356,7 +367,7 @@ fn fills_at_the_pace_of_a_drive() {
                     by_peer[peer.min(1)] += 1;
                     fill_spread.push((at - slot.begun) as u32);
                     now_published += 1;
-                    bytes += size as u64;
+                    bytes += size_of(slot.key) as u64;
                     (last_pub, seen) = (at, report);
                     fill_rounds += at - slot.begun;
                 } else {
@@ -440,7 +451,10 @@ fn fills_at_the_pace_of_a_drive() {
                     };
                     match ended {
                         Fetched::Complete => {
-                            assert!(read == pace_bytes(key, size), "the bytes of hit {key}");
+                            assert!(
+                                read == pace_bytes(key, size_of(key)),
+                                "the bytes of hit {key}"
+                            );
                             hit_done += 1;
                             sec_hit += 1;
                             hit_age[0][bin] += 1;
@@ -573,7 +587,10 @@ fn fills_at_the_pace_of_a_drive() {
                 let bin = ((kept.len() - 1 - place[&key]) / 128).min(23);
                 match ended {
                     Fetched::Complete => {
-                        assert!(read == pace_bytes(key, size), "the bytes of fill {key}");
+                        assert!(
+                            read == pace_bytes(key, size_of(key)),
+                            "the bytes of fill {key}"
+                        );
                         present += 1;
                         read_age[0][bin] += 1;
                     }
