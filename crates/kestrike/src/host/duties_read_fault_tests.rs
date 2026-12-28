@@ -340,7 +340,7 @@ fn duties_of<'w>(
     )
     .capturing(policy_every(plan.period_us), EngineBudget::unlimited())
     .unwrap();
-    duties.period_only = plan.periodic;
+    (duties.period_only, duties.margin_only) = (plan.periodic, true);
     duties.linked(Linked {
         link,
         run: crate::host::link::tests::run(42),

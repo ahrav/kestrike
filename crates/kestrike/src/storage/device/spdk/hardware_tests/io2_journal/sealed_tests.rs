@@ -73,7 +73,7 @@ const LATER: [(&str, &str); 14] = [
     ),
     (
         "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/stand.rs",
-        "20ee4e294b8fab97f8dbfbe5a25b0cd0994d381c109c496eb8812bfe13d39126",
+        "ae9a2071e9d28e557a12ce484826377e5382a017de9b3ee0f6e2468078143756",
     ),
 ];
 
