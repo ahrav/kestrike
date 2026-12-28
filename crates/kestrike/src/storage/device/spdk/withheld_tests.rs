@@ -83,6 +83,14 @@ impl Rig {
         &'l self,
         registration: &mut ArenaRegistration<'_>,
     ) -> Result<Pending<'l, Scripted>, SpdkAttachError> {
+        self.attach_under(registration, CONFIG)
+    }
+
+    fn attach_under<'l>(
+        &'l self,
+        registration: &mut ArenaRegistration<'_>,
+        config: super::disk::SpdkConfig,
+    ) -> Result<Pending<'l, Scripted>, SpdkAttachError> {
         let claim = self.claim(Some(InstanceMark::of(MARK)))?;
         let inventory = self.setup.lock.mappings().unwrap();
         let host = self.setup.host();
@@ -90,7 +98,7 @@ impl Rig {
             host,
             &self.setup.lock,
             registration,
-            CONFIG,
+            config,
             &inventory,
             (limits(), claim),
         )
@@ -101,7 +109,15 @@ impl Rig {
         &'l self,
         registration: &mut ArenaRegistration<'_>,
     ) -> Pending<'l, Scripted> {
-        let mut pending = self.attach(registration).unwrap();
+        self.checked_under(registration, CONFIG)
+    }
+
+    fn checked_under<'l>(
+        &'l self,
+        registration: &mut ArenaRegistration<'_>,
+        config: super::disk::SpdkConfig,
+    ) -> Pending<'l, Scripted> {
+        let mut pending = self.attach_under(registration, config).unwrap();
         registration.map().unwrap();
         registration.verify().unwrap();
         pending.check(registration).unwrap();
@@ -1490,6 +1506,78 @@ fn an_install_under_an_authority_formed_before_the_mappings_file_changed_refuses
         );
         assert!(disk.medium_withheld(), "{bdf}");
         assert_eq!(disk.authority_pair(), None, "{bdf}");
+        released(Handed::Driver(disk), registration);
+        assert!(!attached().contains(bdf));
+    }
+}
+
+#[test]
+fn an_install_under_another_slice_than_the_attach_s_refuses_as_under_another_queue_depth() {
+    use super::disk::{InstallRefusal, SpdkConfig};
+    use super::limits::Slice;
+    use crate::storage::IdentityPart;
+    let half = Some(Slice {
+        base: 0,
+        length: 1 << 29,
+    });
+    let shallow = SpdkConfig {
+        queue_depth: CONFIG.queue_depth / 2,
+        ..CONFIG
+    };
+    let sliced = SpdkConfig {
+        slice: half,
+        ..CONFIG
+    };
+    let rows: [(&str, SpdkConfig, SpdkConfig, bool); 4] = [
+        ("0000:bd:01.0", CONFIG, shallow, false),
+        ("0000:bd:02.0", CONFIG, sliced, false),
+        ("0000:bd:03.0", sliced, CONFIG, false),
+        ("0000:bd:04.0", sliced, sliced, true),
+    ];
+    for (bdf, attach, install, installs) in rows {
+        let rig = rig(bdf);
+        let record = rig.local();
+        let own = record.pair();
+        let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+        let pending = rig.checked_under(&mut registration, attach);
+        let (host, lock) = (rig.setup.host(), &rig.setup.lock);
+        let entry = lock.mappings().unwrap().nvme.unwrap();
+        assert_eq!(entry.capacity, 1 << 30, "{bdf}: premise");
+        let authority = super::disk::restart_authority(host, lock, record, None)
+            .expect("the admission passes over the file as attached");
+        let mut disk = pending.into_disk();
+        let served = disk.geometry().capacity;
+        assert_eq!(
+            served,
+            attach.slice.map_or(1 << 30, |slice| slice.length),
+            "{bdf}: premise: the driver serves the attach's slice"
+        );
+        let logged = calls().len();
+        let ended = disk.install(host, lock, &registration, (&entry, install), authority);
+        let set = calls()[logged..].contains(&Call::SetFeature);
+        if installs {
+            assert_eq!(ended.ok(), Some(own), "{bdf}: the attach's slice installs");
+            assert!(set, "{bdf}");
+            assert_eq!(disk.authority_pair(), Some(own), "{bdf}");
+        } else {
+            let error = match ended {
+                Err(InstallRefusal::Unready(Unready::Install(error))) => error,
+                Err(InstallRefusal::Unready(other)) => panic!("{bdf}: refused {other:?}"),
+                Err(InstallRefusal::Controller) => panic!("{bdf}: refused the controller"),
+                Ok(pair) => panic!(
+                    "{bdf}: the install gave the authority of {pair:?} over a slice of {served} bytes"
+                ),
+            };
+            assert_eq!(
+                error,
+                SpdkAttachError::Identity(IdentityPart::Namespace),
+                "{bdf}"
+            );
+            assert!(!set, "{bdf}: the refusal precedes the identifier's set");
+            assert!(disk.medium_withheld(), "{bdf}");
+            assert_eq!(disk.authority_pair(), None, "{bdf}");
+        }
+        assert_eq!(disk.geometry().capacity, served, "{bdf}");
         released(Handed::Driver(disk), registration);
         assert!(!attached().contains(bdf));
     }

@@ -1184,6 +1184,10 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         }
         self.revalidate(entry, config.queue_depth)
             .map_err(install)?;
+        let stated = config.slice.unwrap_or(Slice::whole(self.limits.capacity));
+        if stated != self.slice {
+            return Err(install(SpdkAttachError::Identity(IdentityPart::Namespace)));
+        }
         let own = authority.pair();
         let Some(exhid) = sent(entry.kind, entry.pci, Some(own)) else {
             return Err(install(SpdkAttachError::Authority(AdmissionError::Binding)));
