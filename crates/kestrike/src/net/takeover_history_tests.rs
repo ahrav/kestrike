@@ -168,6 +168,7 @@ mod readmitted;
 mod report_match;
 mod second_load;
 mod stale_owner;
+mod store_fault;
 
 /// The hypothesis the recovery rows are recorded under.
 const EVIDENCE: Hypothesis = Hypothesis("warm-takeover");
