@@ -91,8 +91,9 @@ filled for this page.
 Set `object_bytes` to the largest body that arrives and no higher. The owner
 keeps one free run, of the longest object that stood at its load or that a
 PUT found no run for, and makes it by evicting the residents of one
-window around its longest free run, or, where middle and large objects fill
-all but a thirty-second of the volume, by the policy's order. On a simulated
+window around its longest free run, or, where all but a thirty-second of
+the volume is full, of middle and large objects or, on a volume that joins
+its writes as a rotating disk's does, of objects of any size, by the policy's order. On a simulated
 device, on a volume whose units bind, objects of one unit under an
 `object_bytes` of 253,888 held 90 percent of the units or more at every
 publication behind the fill.
@@ -349,7 +350,8 @@ run of its units, one command at a time at the pass's pace
 ([How a tenure ends](#how-a-tenure-ends) gives the run and the pace). In
 bytes a second the owner asks the bodies of its hits and of its fills, one
 unit of 4 KiB for each journal block, and a pass's unit writes and
-read-backs, which the recovery share admits at 64 MiB a second together. A
+read-backs, which the recovery share admits at 64 MiB a second together, and
+on an NVMe device at 200 MB a second, or 400 while the journal presses. A
 warm start asks its read commands two at a time. The counts are those of
 the commands as the storage issues them, and no device ran them. No program
 of this tree checks a host's owners against its instance's limits:
@@ -529,7 +531,7 @@ out before one starts
 A roll is a planned restart of the owner, which ends its tenure. Two things
 make a roll due on a shard of shared reach, and on a shard of single reach
 once a write of the tenure's metadata area ended without a completion that
-the device posted:
+the device posted with a success status:
 
 - **The checkpoint slots.** The layout holds 4 checkpoint slots, and a
   tenure publishes each checkpoint into a slot it has not named before. A
@@ -755,16 +757,18 @@ first of the two to its capacity.
 In a delta region of fewer
 than 1,024 blocks each 128 of this paragraph reads 32. What a pass lets in is its
 time at the tenure's own pace, the highest of
-its last two view periods and the one that runs, which is read over the time
-since the turn before its first block or record byte and over a quarter view
-period at the least. The time of a pass's units
-is the longest of three: the paced interval of 100 microseconds a unit for
-each run but the last; the units' writes and read-backs above the share's
+the last two view periods in which a change came and the one that runs, which is read over the time
+since the turn before its first block and over a quarter view
+period at the least. A view period with no change is not counted, so a tenure
+that rests keeps the pace of its last changes, however long it rests. The time of a pass's units
+is the longest of three: the paced interval of the device kind for
+each run but the last, 122,071 nanoseconds a unit on an EBS volume and a
+rotating disk and 40,960 on an NVMe device, each counted up to a whole microsecond; the units' writes and read-backs above the share's
 bulk room, at what the recovery share leaves beside the journal's blocks at
 the fastest of those three paces; and, behind a tenure's first pass, that
 pass's measured time a run for each run. Beside its units a pass takes, ahead
 of a tenure's first pass, a turn of the owner for each 41 key slots of the
-walk and the publication's two store calls, and behind it the time the last
+walk, or each 410 on an NVMe device, and the publication's two store calls, and behind it the time the last
 pass measured beside its units. Its
 roll then takes that checkpoint and runs no pass: it stops changes, seals
 the open block and certifies the journal's end in the store
@@ -825,7 +829,8 @@ So the delta blocks bound what an owner takes in the long run:
   COMPLETED-LANDS-NO-LATER of
   [the storage assumptions](storage-assumptions.md), and it ends for a
   tenure with the first write of its metadata area that ends without a
-  completion the device posted: that tenure holds each block and each slot
+  completion the device posted with a success status, a posted error among
+  those ends: that tenure holds each block and each slot
   once from there on, and its last block is the last of the region's blocks
   from its first. Where that write finds the tenure inside those blocks, its
   roll is due those 32 or 128 blocks ahead of its last block, 50 seconds or
@@ -966,16 +971,18 @@ Two rules for a planner follow from the two bounds:
   seconds, since the plan holds no answer time of a device. A roll that has
   not withdrawn the tenure inside 10 seconds resumes it in place.
 - **The time a suffix step takes bounds the changes a second.** A suffix
-  step reserves the log 64 blocks above its head, and
+  step reserves the log 256 blocks above its head, and
   the owner sends a step ahead of its period once the head stands within
-  32 blocks of the reserved end (`SUFFIX` in
+  128 blocks of the reserved end (`SUFFIX` in
   `crates/kestrike/src/host/plan.rs`; `Duties::needed` in
-  `crates/kestrike/src/host/duties.rs`). A change that arrives alone takes
+  `crates/kestrike/src/host/duties.rs`). In a delta region of fewer than
+  1,024 blocks the two counts are 64 and 32, and each 128 below reads 32
+  (`SUFFIX_SMALL`). A change that arrives alone takes
   a block, and the log admits a change only up to the reserved end. So
   from that step's submit until the log takes its new end the log admits at
-  most 32 such changes. That time holds the wait for the store lane, the
+  most 128 such changes. That time holds the wait for the store lane, the
   step's store request and the apply behind its commit, and an owner whose
-  changes arrive apart faster than about 32 in that time has the rest
+  changes arrive apart faster than about 128 in that time has the rest
   refused until the log takes the new end. `view_us` paces the steps where the step by need is held: behind
   an early step that stored nothing, and behind the second store error of a
   run, the next step waits for its period (`Duties::stepped`). No case
@@ -1099,7 +1106,8 @@ A shard whose 430 pages are full, 8,531 entries each and 3,668,330 in all,
 takes 176.1 MB and 172,000 write units a start.
 
 The starts follow the blocks: 5 a day at 1 block a second, 53 at 10, 286
-at 54 and 531 at 100, and up to 1,728 times a day with no standby named,
+at 54 and 531 at 100, and up to 1,728 times a day on a shard of shared
+reach with no standby named,
 56 times these figures.
 
 An entry of the third row costs 1.5 write units for each day it stands.

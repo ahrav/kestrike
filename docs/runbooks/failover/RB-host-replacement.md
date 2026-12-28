@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 88 |
+| Revision | 89 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it: the new host takes standby roles as shards need them and owns a shard only behind a takeover or a handoff. So the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md); a shard of single reach has none, and [step I1 of RB-blocker](RB-blocker.md#step-i1-read-the-owners-instance) takes it) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -365,7 +365,8 @@
   replaces `status.json` at each publication, so you can miss that tick's document: take the first document you read
   of the same run whose `tick` is at least two above the number you read, and record its `observed_us`. Then wait for
   the document of a later tick of the same run whose `observed_us` is
-  more than the full fresh window (`report_period_us` times `fresh_periods` of `{config}`) above the recorded one.
+  more than the full fresh window above the recorded one: `report_period_us` times `fresh_periods` of `{config}`, 3
+  periods where the file states none. The run's first line prints that window in microseconds as `windows: fresh=`.
   Two whole ticks of the service then stand behind the last report: by the first the loop read it, and by the second
   the loop no longer reads the host live on it and has left every survey that did. The fresh window counts in both
   cases, also while the agent keeps running, since its later publications can fail. Where the documents are of two
@@ -435,7 +436,12 @@
   takeover or, where the record names no standby or one the loop reads lost, a fresh host the loop has to enroll
   (`need-fresh`). For a shard whose record states single reach neither comes: the loop reads no need for it,
   the flip refuses it, and the retired row is no evidence of a lost disk, so that shard would have no owner that can act
-  for as long as the instance stands; do not retire the host. Where the stop was the supervisor's, undo it so that
+  for as long as the instance stands; do not retire the host. Once the host reads `retired`, the documents read such a
+  shard as they read it before the edit. Under the warm-up hold its row reads `Protected` with no blocker and its
+  `class` turns from `Silent` to `Fresh`; outside the hold its row reads `LossUnconfirmed` with the class `Blocked`,
+  which `shard-blocked` has counted since the hold ended. `part.needs.fresh` counts shards of shared reach alone,
+  and each row of the catalog reads a count or a blocker, so the record reads of the Target proof are the one proof
+  of this state, ahead of the edit and behind it. Where the stop was the supervisor's, undo it so that
   the host's processes start again, hand the shard off by step 2 and repeat
   this step; a shard that names the host standby over an ended entry or a mark of its owner lets the started
   host's takeover commit there as well, so hand that shard off by step 2 too. Where the stop was the instance's and

@@ -376,7 +376,12 @@ configuration, and no command ends by that signal.
   ``refused by the retirement rule: it sets host 13 to `retired` and no `--retire 13` names that host; every later directory keeps a retired host retired``.
   The directory file lists hosts and shards and no owner, and neither
   command reads the store, so neither knows which shards a host owns: the
-  rule holds for every retirement.
+  rule holds for every retirement. A host that is retired while it owns a
+  shard of single reach leaves that shard's row of the status document as
+  it read before the edit and fires no alarm of its own, so read the shard
+  records that name the host owner ahead of the retirement, as
+  [RB-host-replacement](../runbooks/failover/RB-host-replacement.md) step 4
+  does.
 
   `--uncompared` admits a candidate over a compared file that fails a
   check, as a unit stopped at its start over such a file needs. The first
