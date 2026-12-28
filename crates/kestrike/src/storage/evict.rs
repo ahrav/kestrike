@@ -1395,6 +1395,22 @@ fn apply_mark(tables: &mut Tables<'_>, live: &Pool) -> bool {
     let Some((slot, incarnation)) = live.pending_mark().take() else {
         return false;
     };
+    let stale = apply_taken(tables, live, (slot, incarnation), expired);
+    // The marked removal left its run of the expiry sweep's zone map at or below the victim's deadline,
+    // and the victim has left the list by now.
+    live.settle_run(slot, tables.state.cursor_expiry);
+    stale
+}
+
+/// Applies the mark `apply_mark` took, which names `slot` at `incarnation`, and returns whether it was
+/// stale.
+#[inline(always)]
+fn apply_taken(
+    tables: &mut Tables<'_>,
+    live: &Pool,
+    (slot, incarnation): (usize, u32),
+    expired: bool,
+) -> bool {
     let slot_word = live.records()[slot].ident.load(Ordering::Relaxed);
     let current = word::incarnation(word::checked(slot_word)) == incarnation
         && matches!(

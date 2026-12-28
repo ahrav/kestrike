@@ -150,6 +150,10 @@ pub(super) struct Pool {
     /// in the pool state stays the one the sweep decides by.
     pub(super) deadline_bound: AtomicU32,
     pub(super) sweep_owed: AtomicUsize,
+    /// The least deadline the sweep passed, or a bind or a restored install made resident, in the run the
+    /// expiry cursor stands inside since the sweep entered that run at its first slot; the sweep stores it as
+    /// the run's value when it passes the run's last slot. Gate-owned, as the runs' values are.
+    pub(super) run_scan_earliest: AtomicU32,
     /// Whether a warm attempt holds the restored slots it installed. The
     /// attempt sets it under the pool gate, in the hold that precedes its
     /// first install, and clears it under the pool gate at its readiness
@@ -159,12 +163,84 @@ pub(super) struct Pool {
     pub(super) failed_writes: super::failed_writes::FailedWrites,
 }
 
+/// Slots in one run of the expiry sweep's zone map. A restore's lanes end on multiples of 64 slots, so a
+/// run of a length that divides 64 lies inside one lane.
+pub(crate) const EXPIRY_RUN: usize = 16;
+
 impl Pool {
     /// Publishes the gate-held deadline bound for the expiry step's check
     /// outside the gate. Called by the holder that changed it.
     #[inline(always)]
     pub(super) fn publish_deadline_bound(&self, bound: u32) {
         self.deadline_bound.store(bound, Ordering::Relaxed);
+    }
+
+    /// The expiry sweep's zone map: for each run of [`EXPIRY_RUN`] slots, in slot order, a value at or below
+    /// the deadline, in whole seconds, of every member of the policy list in the run that no retirement has
+    /// parked, and `u32::MAX` for a run with none. The `expire` module states which holds lower a value and
+    /// which store the exact least. The pool gate's holder reads and writes the values, a restore's lane
+    /// worker that holder runs lowers those of its own lane, and an expiry step lowers one without the gate
+    /// for a candidate its commit left in place.
+    #[inline(always)]
+    pub(super) fn expiry_runs(&self) -> &[AtomicU32] {
+        // SAFETY: as for `try_lock`; the table holds only atomics.
+        unsafe { self.image.tables.expiry_runs(&self.control) }
+    }
+
+    /// Folds a deadline, in whole seconds, that a bind makes resident at `slot` into the slot's run of the
+    /// zone map, and into the scan's running least when the expiry cursor, at `cursor`, stands in that run:
+    /// the scan may have passed the slot already. The caller holds the pool gate.
+    #[inline(always)]
+    pub(super) fn note_run_deadline(&self, slot: usize, deadline: u32, cursor: usize) {
+        let run = slot / EXPIRY_RUN;
+        let bound = &self.expiry_runs()[run];
+        if deadline < bound.load(Ordering::Relaxed) {
+            bound.fetch_min(deadline, Ordering::Relaxed);
+        }
+        if run == cursor / EXPIRY_RUN && deadline < self.run_scan_earliest.load(Ordering::Relaxed) {
+            self.run_scan_earliest
+                .fetch_min(deadline, Ordering::Relaxed);
+        }
+    }
+
+    /// Folds back the deadline of a candidate the sweep chose at `slot` and its commit left resident: the scan
+    /// kept it out of its running least. The caller holds no gate, so both folds are atomic minima, which a
+    /// bind's fold under the gate commutes with; the sweep's own stores are ordered with this call, since one
+    /// expiry step runs at a time.
+    pub(super) fn keep_run_deadline(&self, slot: usize, deadline: u32) {
+        self.expiry_runs()[slot / EXPIRY_RUN].fetch_min(deadline, Ordering::Relaxed);
+        self.run_scan_earliest
+            .fetch_min(deadline, Ordering::Relaxed);
+    }
+
+    /// Stores the exact least deadline of the members of the policy list in `slot`'s run of the zone map, a
+    /// parked retirement apart, as the run's value: every resident the sweep can choose is such a member.
+    /// A removal leaves its run's value at or below the removed resident's deadline; were it left there,
+    /// the sweep would visit every slot of the run once the sample reached that deadline and find no
+    /// resident due. Where the expiry cursor, at `cursor`, stands inside the run, the scan's running least
+    /// takes the exact least of the members behind the cursor the same way. The caller holds the pool gate.
+    /// The call loads the run's records, at most [`EXPIRY_RUN`], and debits no allowance.
+    pub(super) fn settle_run(&self, slot: usize, cursor: usize) {
+        let run = slot / EXPIRY_RUN;
+        let records = self.records();
+        let first = run * EXPIRY_RUN;
+        let end = records.len().min(first + EXPIRY_RUN);
+        let least = |records: &[Record]| {
+            records.iter().fold(u32::MAX, |least, record| {
+                let current = record.ident.load(Ordering::Relaxed);
+                let stands = current & (word::LINKED | word::ABANDONED) == word::LINKED;
+                if stands {
+                    least.min(record.expires_at_s())
+                } else {
+                    least
+                }
+            })
+        };
+        self.expiry_runs()[run].store(least(&records[first..end]), Ordering::Relaxed);
+        if (first..end).contains(&cursor) {
+            self.run_scan_earliest
+                .store(least(&records[first..cursor]), Ordering::Relaxed);
+        }
     }
 
     pub(super) fn ask_sweep(&self) {

@@ -690,6 +690,7 @@ pub(crate) fn initialize<P: Platform>(
         image,
         deadline_bound: std::sync::atomic::AtomicU32::new(u32::MAX),
         sweep_owed: AtomicUsize::new(0),
+        run_scan_earliest: std::sync::atomic::AtomicU32::new(u32::MAX),
         warm_hold: std::sync::atomic::AtomicBool::new(false),
         failed_writes: super::failed_writes::FailedWrites::new(),
     };
@@ -896,6 +897,8 @@ mod tests {
             place(0, 64, 0);
             place(8, 8, self.roots * ROOT_WORDS);
             place(8, 8, self.roots * BIT_WORDS);
+            // The expiry sweep's zone map: one 4-byte value per run of slots.
+            place(4, 4, slots.div_ceil(super::super::owner::EXPIRY_RUN));
             place(size_of::<Gate>(), align_of::<Gate>(), 1);
             end
         }

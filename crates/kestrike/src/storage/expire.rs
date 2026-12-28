@@ -57,6 +57,23 @@
 //! bind that lowers the bound after the copy was read delays that resident's
 //! removal to the next call, which is the sweep's one error. Removal still
 //! follows the whole-second rule.
+//!
+//! Zone map. The pool keeps one value for each run of [`EXPIRY_RUN`] slots,
+//! at or below the deadline, in whole seconds, of every member of the policy
+//! list in the run that no retirement has parked, and `u32::MAX` for a run
+//! with none: the minimum a block of rows keeps of one column so that a scan
+//! passes the block (Moerkotte, *Small Materialized Aggregates*, VLDB 1998).
+//! At a run's first slot the walk reads the value; when the sample has not
+//! reached it, no resident of the run can be chosen, and one visit passes the
+//! run and folds the value into the pass's running least, so the wrap's bound
+//! stays at or below every such deadline. A bind and a restored install lower
+//! their run's value to the deadline they make resident. The hold that
+//! records a resident's retirement and a removal step's mark store the exact
+//! least of the members that stay, and so does the walk for a run it has
+//! visited to its last slot, its chosen candidate apart; the step folds a
+//! candidate its commit left in place back into the run. A retirement parked
+//! without the gate leaves its run's value where it stood, at or below the
+//! members', until one of those stores.
 
 use std::sync::atomic::Ordering;
 
@@ -67,18 +84,18 @@ use super::evict::{
 };
 use super::maintain::PREDICATE_READ;
 use super::os::Platform;
-use super::owner::{Pool, Storage};
+use super::owner::{EXPIRY_RUN, Pool, Storage};
 use super::policy::{POLICY_NONE, PolicySlot};
 use super::prefetch::hint;
 use super::probe::{self, Event};
 use super::slot::{Record, expired};
 use super::tables::{SlotState, Tables};
-use super::word::{self, ABANDONED, RESERVED, STATE, WRITE_MARKS};
+use super::word::{self, ABANDONED, LINKED, RESERVED, STATE, WRITE_MARKS};
 
 /// One expiry step's exact counts, for this call only.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct ExpiryReport {
-    /// Slots the cursor passed over.
+    /// Visits made: one for each slot the walk tested and one for each run the zone map let it pass.
     pub visited: usize,
     /// Residents retained because a lease holds them.
     pub held: usize,
@@ -148,7 +165,7 @@ impl<P: Platform> Storage<P> {
         }
         // An expired incumbent can never be served: no replacement check.
         let refuse_replacing = false;
-        let mut next = None;
+        let mut walk = Walk::default();
         let framed = self.framed_step(live, refuse_replacing, budget, |tables, budget| {
             let mut most = usize::MAX;
             if let Some(marks) = marks {
@@ -166,17 +183,24 @@ impl<P: Platform> Storage<P> {
                 report.at_bound = true;
                 return None;
             }
-            let visits = funded_visits(budget, reserve).min(most);
-            let chosen = sweep(tables, live, sample, visits, &mut report, &mut next);
+            let visits = funded_visits(budget, reserve);
+            let chosen = sweep(tables, live, sample, (visits, most), &mut report, &mut walk);
             pay_visits(budget, report.visited);
             if owed != 0 {
-                live.pay_sweep(owed, report.visited);
+                live.pay_sweep(owed, walk.passed);
             }
             chosen
         })?;
+        // The scan left its candidate out of the least it keeps for the candidate's run, so that a removed
+        // resident holds no run's value down. A candidate the commit left in place is a resident still.
+        if let Some((slot, deadline)) = walk.chosen
+            && !matches!(framed.commit, Some(Commit::Evicted { .. }))
+        {
+            live.keep_run_deadline(slot, deadline);
+        }
         // The next step's removal starts its walk at this bucket when the
         // slot at the cursor is its candidate, as it is in a wave of expiry.
-        if let Some(fingerprint) = next {
+        if let Some(fingerprint) = walk.next {
             self.prefetch_bucket(fingerprint, true);
         }
         report.commit = framed.commit;
@@ -204,15 +228,39 @@ impl<P: Platform> Storage<P> {
     }
 }
 
+/// What a run of the sweep leaves its step beside the report.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Walk {
+    /// The fingerprint of the expired resident the cursor rests on behind a chosen candidate.
+    pub next: Option<u64>,
+    /// The chosen candidate's slot and deadline, in whole seconds.
+    pub chosen: Option<(usize, u32)>,
+    /// Slots the cursor passed: a visit that decides a run from the zone map passes the run's slots.
+    pub passed: usize,
+}
+
 /// The run from the expiry cursor: at most `visits` visits, the number the
-/// allowance funds, and one pass over the table, stopping at the first
+/// allowance funds, over at most `most` slots and one pass over the table,
+/// stopping at the first
 /// expired candidate, whose fingerprint is copied and whose
 /// identity is built from its slot and current incarnation; the caller debits the
 /// visits made as one total when the run ends, as a bounded run may. The
-/// cursor is written back past the last slot visited. A sample below the
+/// cursor is written back past the last slot passed. A sample below the
 /// volume's deadline bound visits nothing; otherwise every resident passed or
 /// stopped at folds its deadline into the pass's running least, which the
 /// wrap publishes as the bound.
+///
+/// The zone map. At the first slot of a run of [`EXPIRY_RUN`] slots the walk
+/// reads the run's value: when the sample has not reached it, no resident of
+/// the run is expired, and one visit passes the whole run and folds the
+/// value into the pass's running least. Otherwise the walk visits the run's
+/// slots one by one, as it visits every slot of a run it enters behind the
+/// first, and keeps the least deadline of the list's members it passes, a
+/// parked retirement and the chosen candidate apart; a bind into the run
+/// folds its deadline into the same least. The visit of the run's last slot
+/// stores that least as the run's value, so a run the walk has scanned holds
+/// the exact least of its members and a removal behind the scan leaves a
+/// value at or below it, which the removal step's mark makes exact again.
 ///
 /// Passes non-resident slots and only unflagged, anchored-only, unexpired
 /// residents. `retention` decides every stopped
@@ -220,7 +268,7 @@ impl<P: Platform> Storage<P> {
 ///
 /// A run that chose a candidate also tests the slot the cursor rests on:
 /// when it holds an expired resident the scan would stop at, its
-/// fingerprint goes to `next`, so the caller can hint the bucket the next
+/// fingerprint goes to `walk.next`, so the caller can hint the bucket the next
 /// step's removal walks first. The test decides nothing: the next step
 /// visits that slot again under its own hold.
 ///
@@ -230,24 +278,47 @@ pub(super) fn sweep(
     tables: &mut Tables<'_>,
     live: &Pool,
     sample: u64,
-    visits: usize,
+    (visits, most): (usize, usize),
     report: &mut ExpiryReport,
-    next: &mut Option<u64>,
+    walk: &mut Walk,
 ) -> Option<Victim> {
     if !expired(sample, tables.state.earliest_deadline) {
         return None;
     }
     let records = live.records();
     let count = records.len();
-    let run = visits.min(count);
+    let runs = live.expiry_runs();
     let start = tables.state.cursor_expiry;
-    let (mut cursor, mut left) = (start, run);
+    let room = count.min(most);
+    let (mut cursor, mut left, mut room_left) = (start, visits, room);
     let resident = tables.state.ledger.resident;
     let predictable = resident >= count - count / DENSE_SLACK || resident <= count / SPARSE_SLACK;
     let mut candidate = None;
     let mut pass_earliest = tables.state.pass_earliest;
-    while left > 0 {
-        let stretch = &records[cursor..count.min(cursor + left)];
+    let mut scan_earliest = live.run_scan_earliest.load(Ordering::Relaxed);
+    let mut wrapped = false;
+    while left > 0 && room_left > 0 {
+        let run_end = count.min((cursor / EXPIRY_RUN + 1) * EXPIRY_RUN);
+        if cursor.is_multiple_of(EXPIRY_RUN) {
+            let value = runs[cursor / EXPIRY_RUN].load(Ordering::Relaxed);
+            let len = run_end - cursor;
+            if !expired(sample, value) && len <= room_left {
+                pass_earliest = pass_earliest.min(value);
+                left -= 1;
+                room_left -= len;
+                cursor = run_end;
+                if cursor == count {
+                    tables.state.earliest_deadline =
+                        std::mem::replace(&mut pass_earliest, u32::MAX);
+                    live.publish_deadline_bound(tables.state.earliest_deadline);
+                    cursor = 0;
+                    wrapped = true;
+                }
+                continue;
+            }
+            scan_earliest = u32::MAX;
+        }
+        let stretch = &records[cursor..run_end.min(cursor + left.min(room_left))];
         let len = stretch.len();
         // The stretch's first slot is tested here: a wave of expiry stops
         // every call there, and needs no out-of-line scan.
@@ -259,59 +330,79 @@ pub(super) fn sweep(
         };
         let passed = stop.map_or(len, |at| at + 1);
         // The records just scanned are in cache; the fold over them is what
-        // the bound costs the walk.
-        for record in &stretch[..passed] {
-            if is_resident(record.ident.load(Ordering::Relaxed)) {
-                pass_earliest = pass_earliest.min(record.expires_at_s());
+        // the bounds cost the walk. The slot the scan stopped at folds below.
+        for record in &stretch[..passed - usize::from(stop.is_some())] {
+            let current = record.ident.load(Ordering::Relaxed);
+            if is_resident(current) {
+                let deadline = record.expires_at_s();
+                pass_earliest = pass_earliest.min(deadline);
+                if is_member(current) {
+                    scan_earliest = scan_earliest.min(deadline);
+                }
             }
         }
         left -= passed;
+        room_left -= passed;
         let slot = cursor + passed - 1;
+        let mut chosen = false;
+        if stop.is_some() {
+            // Relaxed, as eviction's visit: the decision changes only gate-owned
+            // state. The scan stops only at a resident or at a malformed word,
+            // and only this gate's holder moves the state, so the word read here
+            // is resident or panics.
+            let current = records[slot].ident.load(Ordering::Relaxed);
+            if word::state(current) != SlotState::Resident {
+                unreachable!("the expiry scan stopped at a slot that is not resident");
+            }
+            let deadline = records[slot].expires_at_s();
+            pass_earliest = pass_earliest.min(deadline);
+            match retention(current) {
+                Some(Kept::Detach) => report.detached_seen += usize::from(detach(tables, slot)),
+                Some(Kept::Retain(Retained::Held)) => report.held += 1,
+                Some(Kept::Retain(Retained::Unpublished)) => report.unpublished += 1,
+                None if !expired(sample, deadline) => {}
+                None => {
+                    candidate = Some(Victim::read(live, slot, word::incarnation(current)));
+                    walk.chosen = Some((slot, deadline));
+                    prefetch_after_choice(tables, live, slot);
+                    chosen = true;
+                }
+            }
+            if !chosen && is_member(current) {
+                scan_earliest = scan_earliest.min(deadline);
+            }
+        }
+        if slot + 1 == run_end {
+            runs[slot / EXPIRY_RUN].store(scan_earliest, Ordering::Relaxed);
+        }
         cursor = if slot + 1 == count {
             tables.state.earliest_deadline = std::mem::replace(&mut pass_earliest, u32::MAX);
             live.publish_deadline_bound(tables.state.earliest_deadline);
+            wrapped = true;
             0
         } else {
             slot + 1
         };
-        if stop.is_none() {
-            continue;
-        }
-        // Relaxed, as eviction's visit: the decision changes only gate-owned
-        // state. The scan stops only at a resident or at a malformed word,
-        // and only this gate's holder moves the state, so the word read here
-        // is resident or panics.
-        let current = records[slot].ident.load(Ordering::Relaxed);
-        if word::state(current) != SlotState::Resident {
-            unreachable!("the expiry scan stopped at a slot that is not resident");
-        }
-        match retention(current) {
-            Some(Kept::Detach) => report.detached_seen += usize::from(detach(tables, slot)),
-            Some(Kept::Retain(Retained::Held)) => report.held += 1,
-            Some(Kept::Retain(Retained::Unpublished)) => report.unpublished += 1,
-            None if !expired(sample, records[slot].expires_at_s()) => {}
-            None => {
-                candidate = Some(Victim::read(live, slot, word::incarnation(current)));
-                prefetch_after_choice(tables, live, slot);
-                break;
-            }
+        if chosen {
+            break;
         }
     }
-    let visited = run - left;
+    live.run_scan_earliest
+        .store(scan_earliest, Ordering::Relaxed);
+    let visited = visits - left;
+    walk.passed = room - room_left;
     if candidate.is_some()
         && let Some(after) = records.get(cursor)
         && stop_bit(after, sample) != 0
         && expired(sample, after.expires_at_s())
     {
-        *next = Some(after.fingerprint());
+        walk.next = Some(after.fingerprint());
     }
     tables.state.cursor_expiry = cursor;
     tables.state.pass_earliest = pass_earliest;
     report.visited = visited;
-    // The run passed the table's last slot exactly when it visited one and
-    // began within `visited` slots of the end.
-    report.wrapped = visited > 0 && start + visited >= count;
-    report.budget_exhausted = candidate.is_none() && visited < count;
+    report.wrapped = wrapped;
+    report.budget_exhausted = candidate.is_none() && walk.passed < count;
     candidate
 }
 
@@ -350,6 +441,14 @@ fn prefetch_after_choice(tables: &Tables<'_>, live: &Pool, slot: usize) {
 #[inline(always)]
 fn is_resident(current: u64) -> bool {
     current & STATE == SlotState::Resident.bits()
+}
+
+/// Whether `current` is the word of a member of the policy list that no retirement has parked: the residents
+/// whose deadlines a run's value of the zone map stands at or below, as `Pool::settle_run` counts them.
+/// Every resident the sweep can choose is one.
+#[inline(always)]
+fn is_member(current: u64) -> bool {
+    current & (LINKED | ABANDONED) == LINKED
 }
 
 /// 1 when the scan stops at `record`, else 0: a resident whose word is

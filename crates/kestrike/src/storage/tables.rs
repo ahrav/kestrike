@@ -46,7 +46,7 @@
 //! stale copied identity, a zero count and a malformed word before reading
 //! the slot's other record fields.
 
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use super::allocation::AllocationId;
 use super::blocks::Block;
@@ -63,6 +63,7 @@ use super::held::Held;
 use super::layout::IO_UNIT;
 use super::ledger::SlotPartition;
 use super::mapping::Mapping;
+use super::owner::EXPIRY_RUN;
 use super::policy::{Domain, POLICY_APART, POLICY_NONE, PendingMark, Queue};
 use super::portable::PortableExpiry;
 use super::prefetch::{LINE, hint, hint_read};
@@ -374,6 +375,8 @@ pub(crate) struct TableImage {
     versions: Field<AtomicU64>,
     /// Membership steps remain shared across views because `Pool` also exposes them without the gate.
     steps: Field<AtomicU64>,
+    /// The expiry sweep's zone map: one value per run of [`EXPIRY_RUN`] slots, as `Pool::expiry_runs` states.
+    expiry_runs: Field<AtomicU32>,
     /// The headroom watermarks, `None` without maintenance; written once at
     /// initialization.
     watermarks: Field<Option<VolumeWatermarks>>,
@@ -440,6 +443,8 @@ pub struct TableInventory {
     pub versions: (usize, usize),
     /// Offset and count of the `O` 8-byte insert steps.
     pub steps: (usize, usize),
+    /// Offset and count of the expiry sweep's zone map: one 4-byte value per run of `EXPIRY_RUN` slots.
+    pub expiry_runs: (usize, usize),
     /// Offset and count of the headroom watermark record.
     pub watermarks: (usize, usize),
     /// Offset and count of the sequence arena's list record.
@@ -969,6 +974,7 @@ impl TableImage {
             layout.field::<u64>(roots.checked_mul(ROOT_WORDS).ok_or(ControlLayoutOverflow)?)?;
         let block_bits =
             layout.field::<u64>(roots.checked_mul(BIT_WORDS).ok_or(ControlLayoutOverflow)?)?;
+        let expiry_runs = layout.field::<AtomicU32>(slot_count.div_ceil(EXPIRY_RUN))?;
         Ok(Self {
             gate: layout.field::<Gate>(1)?,
             state,
@@ -995,6 +1001,7 @@ impl TableImage {
             generations,
             versions,
             steps,
+            expiry_runs,
             watermarks,
             block_lists,
             block_words,
@@ -1038,6 +1045,7 @@ impl TableImage {
             generations: entry(self.generations),
             versions: entry(self.versions),
             steps: entry(self.steps),
+            expiry_runs: entry(self.expiry_runs),
             watermarks: entry(self.watermarks),
             block_lists: entry(self.block_lists),
             block_words: entry(self.block_words),
@@ -1149,6 +1157,7 @@ impl TableImage {
             self.generations.init(control, |_| AtomicU64::new(0));
             self.versions.init(control, |_| AtomicU64::new(0));
             self.steps.init(control, |_| AtomicU64::new(0));
+            self.expiry_runs.init(control, |_| AtomicU32::new(u32::MAX));
             self.watermarks.init(control, |_| volume.maintenance);
             self.block_lists.init(control, |_| ArenaLists::EMPTY);
             self.block_words.init(control, |_| 0);
@@ -1231,6 +1240,17 @@ impl TableImage {
     pub(crate) unsafe fn records<'a>(&self, control: &'a Mapping) -> &'a [Record] {
         // SAFETY: as for `try_lock`; the table holds only atomics.
         unsafe { self.records.as_slice(control) }
+    }
+
+    /// The expiry sweep's zone map, one value per run of slots.
+    ///
+    /// # Safety
+    ///
+    /// As for [`try_lock`](Self::try_lock).
+    #[inline(always)]
+    pub(crate) unsafe fn expiry_runs<'a>(&self, control: &'a Mapping) -> &'a [AtomicU32] {
+        // SAFETY: as for `try_lock`; the table holds only atomics.
+        unsafe { self.expiry_runs.as_slice(control) }
     }
 
     /// Every slot's position word, readable and writable without the gate.

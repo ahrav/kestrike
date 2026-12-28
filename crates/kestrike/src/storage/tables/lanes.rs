@@ -24,12 +24,12 @@
 //! - ORDER-BY-PLACE: A warm load links a single-place volume's members in extent order.
 
 use std::sync::MutexGuard;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use super::super::recovery::Capture;
 
 use super::super::held::Held;
-use super::super::owner::Pool;
+use super::super::owner::{EXPIRY_RUN, Pool};
 use super::super::policy::{POLICY_NONE, PolicySlot};
 use super::super::record::{RecordIdentity, admits};
 use super::super::reserve::{RestoreRefusal, Restored};
@@ -52,6 +52,8 @@ pub(crate) struct Lane<'t> {
     generations: &'t [AtomicU64],
     versions: &'t [AtomicU64],
     steps: &'t [AtomicU64],
+    /// The expiry sweep's zone map, whole: an install lowers the value of its slot's run, which lies inside the lane.
+    runs: &'t [AtomicU32],
     /// The lane's insertion steps: the last it gave, or the clock it started from, and the last reserved for it.
     step: (u64, u64),
     folded: Folded,
@@ -99,12 +101,13 @@ impl<'t> Tables<'t> {
     /// slots has a nonzero reservation, or the steps pass `u64::MAX`; the caller preflights the last two.
     pub(in crate::storage) fn lanes<'l>(
         &'l mut self,
-        live: &Pool,
+        live: &'l Pool,
         _capture: &'l MutexGuard<'_, Capture>,
         len: usize,
         reserve: &'l [u64],
     ) -> impl Iterator<Item = Lane<'l>> + 'l {
         let slots = self.records.len();
+        let runs = live.expiry_runs();
         let mut step = live.insert_step.load(Ordering::Relaxed);
         let leaves = slots.div_ceil(64).max(1);
         let (mut tails, mut keys, mut deadlines) =
@@ -147,6 +150,7 @@ impl<'t> Tables<'t> {
                 generations: &generations[shared.clone()],
                 versions: &versions[shared.clone()],
                 steps: &steps_of[shared],
+                runs,
                 step: (step, last),
                 folded: Folded {
                     installed: 0,
@@ -217,6 +221,12 @@ impl<'t> Tables<'t> {
         live.eligible.fetch_add(installed, Ordering::Relaxed);
         live.member_rows.fetch_add(rows, Ordering::Relaxed);
         live.telemetry().keep_run(self, u64::from(longest));
+        if installed > 0 {
+            // An install may stand behind the expiry cursor in the run the scan is inside, so the scan's running
+            // least takes the folds' least whichever runs they installed in.
+            live.run_scan_earliest
+                .fetch_min(earliest, Ordering::Relaxed);
+        }
         installed > 0 && self.state.note_deadline(earliest)
     }
 
@@ -367,6 +377,7 @@ impl Lane<'_> {
         self.steps[local].store(self.step.0, Ordering::Relaxed);
         let folded = &mut self.folded;
         folded.earliest = folded.earliest.min(restored.expires_at_s);
+        self.runs[slot / EXPIRY_RUN].fetch_min(restored.expires_at_s, Ordering::Relaxed);
         if folded.head == POLICY_NONE {
             folded.tail = slot as u32;
         } else {

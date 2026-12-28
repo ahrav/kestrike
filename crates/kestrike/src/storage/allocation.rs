@@ -446,6 +446,7 @@ impl<'s, P: Platform> ExtentReservation<'s, P> {
         tables.queue().link_with(slot, bind);
         tables.domain.bound_since = tables.domain.bound_since.saturating_add(1);
         tables.bind_naming(slot, key, expiry, naming);
+        pool.note_run_deadline(slot, expires_at_s, tables.state.cursor_expiry);
         if tables.state.note_deadline(expires_at_s) {
             pool.publish_deadline_bound(tables.state.earliest_deadline);
         }
@@ -630,11 +631,15 @@ pub(crate) fn retire_held(
                 0,
                 "a resident slot that did not enter through bind"
             );
-            if evicted {
+            let left = if evicted {
                 tables.queue().mark_evicted_with(slot, units, retire)
             } else {
                 tables.queue().detach_with(slot, retire)
-            }
+            };
+            // The member has left the list, so its run of the expiry sweep's zone map takes the exact least
+            // of the members that stay.
+            pool.settle_run(slot, tables.state.cursor_expiry);
+            left
         }
     };
     tables.mark_retired(slot);

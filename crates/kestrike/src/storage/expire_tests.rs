@@ -1,7 +1,8 @@
 //! The expiry sweep: removal never precedes the per-call sample, a missing
 //! sample skips the stage, validity stays lookup's, a replacement attempt
-//! survives the removal of its expired incumbent, and the persistent cursor
-//! resumes and wraps.
+//! survives the removal of its expired incumbent, the persistent cursor
+//! resumes and wraps, and the zone map passes a run in one visit and hides
+//! no due resident.
 
 use super::admission::Decision;
 use super::budget::WorkBudget;
@@ -11,8 +12,9 @@ use super::evict_tests::{drain, generous, hold_pool_gate_during_commit, ready, r
 use super::expire::{ExpiryReport, sweep};
 use super::lookup::LookupError;
 use super::lookup_tests::{body, hit_key, key, lookup};
-use super::owner::Storage;
+use super::owner::{EXPIRY_RUN, Storage};
 use super::publish_tests::{PAGE, RETRIES, TRIES, index_config, storage_config, storage_from};
+use super::seeded::SplitMix64;
 use super::tables::{SlotIndex, SlotState};
 use super::test_platform::TestPlatform;
 use super::volume_fixture;
@@ -584,13 +586,15 @@ fn a_parked_retirement_is_detached_once_by_the_sweep() {
 /// The walk stops exactly at the one resident it cannot pass wherever that
 /// falls, on a full table, which it tests slot by slot, and on one with a
 /// free slot, which it tests a block at a time: a lone expired resident at
-/// every position of a table long enough for a first slot, whole blocks and
-/// a tail is removed with the visits counted up to it, and a lone leased
-/// expired one at every position is counted held while the pass visits
-/// every slot; its deadline is the sample the pool's bound lets through.
+/// every position of a table long enough for a first slot, a whole block and
+/// a tail in each run of the zone map is removed with the visits counted up
+/// to it, one for each run ahead of its own and one for each slot of its run
+/// up to it, and a lone leased expired one at every position is counted held
+/// while the pass visits every slot of its run and passes the other run in
+/// one visit; its deadline is the sample the pool's bound lets through.
 #[test]
 fn the_walk_stops_at_a_lone_expired_or_leased_resident_at_every_position() {
-    const SLOTS: usize = 27;
+    const SLOTS: usize = EXPIRY_RUN + 11;
     for residents in [SLOTS as u8, SLOTS as u8 - 1] {
         for at in 0..residents {
             let storage = roomy(SLOTS);
@@ -600,12 +604,14 @@ fn the_walk_stops_at_a_lone_expired_or_leased_resident_at_every_position() {
             ticks(&storage, &[Some(50)]);
             let report = expire(&storage);
             let slot = slots[usize::from(at)];
+            assert_eq!(slot, usize::from(at));
             assert_eq!(
                 removed(&report),
                 Some(slot),
                 "expired at {at} of {residents}"
             );
-            assert_eq!(report.visited, slot + 1, "expired at {at} of {residents}");
+            let reached = slot / EXPIRY_RUN + slot % EXPIRY_RUN + 1;
+            assert_eq!(report.visited, reached, "expired at {at} of {residents}");
 
             let storage = roomy(SLOTS);
             for n in 0..residents {
@@ -617,7 +623,12 @@ fn the_walk_stops_at_a_lone_expired_or_leased_resident_at_every_position() {
             ticks(&storage, &[Some(50)]);
             let report = expire(&storage);
             let counted = (report.commit, report.held, report.visited);
-            assert_eq!(counted, (None, 1, SLOTS), "leased at {at} of {residents}");
+            let own = if slot < EXPIRY_RUN {
+                EXPIRY_RUN
+            } else {
+                SLOTS - EXPIRY_RUN
+            };
+            assert_eq!(counted, (None, 1, own + 1), "leased at {at} of {residents}");
             drop(lease);
         }
     }
@@ -641,9 +652,16 @@ fn a_chosen_candidate_names_the_next_expired_resident() {
     let sample = 50 * SECOND;
     let run = |tables: &mut _| {
         let mut report = ExpiryReport::default();
-        let mut next = None;
-        let chosen = sweep(tables, live, sample, 16, &mut report, &mut next);
-        (chosen.map(|victim| victim.id.slot_index()), next)
+        let mut next = super::expire::Walk::default();
+        let chosen = sweep(
+            tables,
+            live,
+            sample,
+            (16, usize::MAX),
+            &mut report,
+            &mut next,
+        );
+        (chosen.map(|victim| victim.id.slot_index()), next.next)
     };
     let fingerprint = |slot: usize| live.records()[slot].fingerprint();
     assert_eq!(run(&mut tables), (Some(first), Some(fingerprint(second))));
@@ -798,4 +816,208 @@ fn a_failed_write_mark_on_a_resident_word_stops_the_scan_and_poisons_the_gate() 
             ),
         }
     }
+}
+
+/// A key for object `n` of a table wider than the one-byte keys reach.
+fn wide(n: usize) -> crate::index::Key {
+    let mut key = [0xA5; 32];
+    key[..8].copy_from_slice(&(n as u64).to_le_bytes());
+    key
+}
+
+/// Publishes object `n` with a deadline of `deadline` seconds.
+fn publish_wide(storage: &Storage<TestPlatform>, n: usize, deadline: u64) -> super::AllocationId {
+    super::lookup_tests::publish(storage, wide(n), deadline * SECOND, &body(1))
+}
+
+/// A full table of `runs` runs of the zone map, slot `n` holding object `n`: every resident's deadline is 100
+/// but that of the slots `due` names, which is 10.
+fn full_of_runs(runs: usize, due: &[usize]) -> Storage<TestPlatform> {
+    let storage = roomy(runs * EXPIRY_RUN);
+    for n in 0..runs * EXPIRY_RUN {
+        let deadline = if due.contains(&n) { 10 } else { 100 };
+        assert_eq!(publish_wide(&storage, n, deadline).slot_index(), n);
+    }
+    storage
+}
+
+/// A step that funds `visits` visits.
+fn step(storage: &Storage<TestPlatform>, visits: usize) -> ExpiryReport {
+    let minimum = SELECT_MIN + storage.commit_bundle();
+    let mut budget = WorkBudget::new(minimum + (visits - 1) * SELECT_PER_VISIT);
+    storage.expire_step(&mut budget).unwrap()
+}
+
+/// One visit passes a run of the zone map that holds no due resident. Four runs are full, and the one due
+/// resident stands at the third slot of the last: three visits pass the three runs ahead of it and three more
+/// reach it, so a step that funds six visits removes it, where a walk that visits every slot funds
+/// `3 * EXPIRY_RUN + 3`. A step of five visits ends one slot short of it.
+#[test]
+fn one_visit_passes_a_run_that_holds_no_due_resident() {
+    let due = 3 * EXPIRY_RUN + 2;
+    for (visits, expected) in [(5, None), (6, Some(due))] {
+        let storage = full_of_runs(4, &[due]);
+        ticks(&storage, &[Some(50)]);
+        let report = step(&storage, visits);
+        assert_eq!(
+            (removed(&report), report.visited),
+            (expected, visits),
+            "{visits} visits"
+        );
+        let (_, cursor) = in_flight_and_cursor(&storage);
+        assert_eq!(cursor, 3 * EXPIRY_RUN + visits - 3, "{visits} visits");
+    }
+}
+
+/// A bind behind the expiry cursor, in the run the walk is inside, is swept once its deadline is due. The
+/// walk removes the due resident of slot 1 and rests at slot 2; the freed slot takes a new object whose
+/// deadline, 20, the sample has reached as well; the walk then visits the run's other slots, which ends its
+/// scan of the run. The steps behind that return to the run and remove the new object. A scan that stored
+/// the least of the residents it had passed, without the bind, would hold the run at 100, and every later
+/// walk would pass the run in one visit with the due object in it.
+#[test]
+fn a_bind_behind_the_cursor_inside_the_scanned_run_is_removed_when_due() {
+    let storage = full_of_runs(2, &[1]);
+    ticks(&storage, &[Some(50)]);
+    assert_eq!(removed(&step(&storage, 2)), Some(1));
+    drain(&storage);
+    assert_eq!(publish_wide(&storage, 1_000, 20).slot_index(), 1);
+    let rest = step(&storage, EXPIRY_RUN - 2);
+    assert_eq!((removed(&rest), rest.visited), (None, EXPIRY_RUN - 2));
+    assert_eq!(in_flight_and_cursor(&storage).1, EXPIRY_RUN);
+    let gone = (0..3).find_map(|_| removed(&step(&storage, 2 * EXPIRY_RUN)));
+    assert_eq!(
+        gone,
+        Some(1),
+        "the object bound behind the cursor is due and stays"
+    );
+}
+
+/// A candidate its commit left in place is chosen again. The shard gate is held across the first step, so the
+/// commit of the due resident of slot 1 ends `Contended` and the resident stays; the walk then visits the
+/// run's other slots, which ends its scan of the run, and the steps behind that return to the run and remove
+/// the resident. The scan keeps a chosen candidate out of the least it stores for the run, so that a removed
+/// resident holds no run's value down; a step that did not fold the candidate back after such a commit
+/// would leave the run at 100 with the due resident in it.
+#[test]
+fn a_candidate_its_commit_left_in_place_is_chosen_again() {
+    let storage = full_of_runs(2, &[1]);
+    ticks(&storage, &[Some(50)]);
+    let guard = super::attempt_tests::gate(&storage).try_lock().unwrap();
+    let refused = step(&storage, 2);
+    drop(guard);
+    assert_eq!(refused.commit, Some(Commit::Contended));
+    let rest = step(&storage, EXPIRY_RUN - 2);
+    assert_eq!((removed(&rest), rest.visited), (None, EXPIRY_RUN - 2));
+    let gone = (0..3).find_map(|_| removed(&step(&storage, 2 * EXPIRY_RUN)));
+    assert_eq!(gone, Some(1), "the refused candidate is due and stays");
+}
+
+/// Over a seeded history of binds, removals by key, steps of few visits and clock advances on a table of
+/// three runs and a short fourth, the sweep removes no resident ahead of its deadline, and once the clock
+/// stands past every deadline, funded steps remove every resident the history left. The test keeps its own
+/// record of each slot's object and deadline and compares the sweep's removals with it, so a run of the
+/// zone map whose value stood above a resident's deadline shows as a resident that stays.
+#[test]
+fn a_seeded_history_leaves_no_due_resident_behind_the_zone_map() {
+    let slots = 3 * EXPIRY_RUN + 5;
+    for seed in 1..=8u64 {
+        let storage = roomy(slots);
+        let mut rng = SplitMix64::new(seed);
+        // Each slot's object, its allocation and its deadline in seconds.
+        let mut held: Vec<Option<(usize, super::AllocationId, u64)>> = vec![None; slots];
+        let (mut now, mut objects) = (1u64, 0usize);
+        let expire =
+            |held: &mut Vec<Option<(usize, super::AllocationId, u64)>>, now: u64, visits: usize| {
+                let report = step(&storage, visits);
+                if let Some(slot) = removed(&report) {
+                    let (_, _, deadline) = held[slot].take().expect("the sweep removed a resident");
+                    assert!(
+                        deadline <= now,
+                        "seed {seed}: slot {slot} left at {now}, due at {deadline}"
+                    );
+                    drain(&storage);
+                }
+                report
+            };
+        for _ in 0..4_000 {
+            match rng.next_u64() % 100 {
+                0..40 if held.iter().any(Option::is_none) => {
+                    let deadline = now + [1, 2, 5, 40, 400][(rng.next_u64() % 5) as usize];
+                    let id = publish_wide(&storage, objects, deadline);
+                    assert!(
+                        held[id.slot_index()]
+                            .replace((objects, id, deadline))
+                            .is_none()
+                    );
+                    objects += 1;
+                }
+                40..55 => {
+                    let at = (rng.next_u64() % slots as u64) as usize;
+                    if let Some((object, id, _)) = held[at].take() {
+                        super::lookup_tests::remove(&storage, &wide(object), id);
+                        drain(&storage);
+                    }
+                }
+                55..80 => {
+                    let visits = 1 + (rng.next_u64() % (EXPIRY_RUN as u64 + 3)) as usize;
+                    expire(&mut held, now, visits);
+                }
+                _ => {
+                    now += 1 + rng.next_u64() % 3;
+                    ticks(&storage, &[Some(now)]);
+                }
+            }
+        }
+        now += 1_000;
+        ticks(&storage, &[Some(now)]);
+        for _ in 0..4 * slots {
+            let report = expire(&mut held, now, 4 * slots);
+            if report.visited == 0 && report.commit.is_none() {
+                break;
+            }
+        }
+        let left: Vec<usize> = (0..slots).filter(|&slot| held[slot].is_some()).collect();
+        assert!(
+            left.is_empty(),
+            "seed {seed}: due residents stay in slots {left:?}"
+        );
+    }
+}
+
+/// A removal settles its run of the zone map. The one resident with the deadline 10 is removed by its key
+/// ahead of the sample, so every resident that stays is due at 100. The pool's bound still stands at 10,
+/// which a removal leaves, so the step at sample 50 walks: it passes each of the two runs in one visit and
+/// wraps. A removal that left its run's value at the removed resident's deadline would have that walk visit
+/// all the slots of the run and find none due. The pass's least still holds the removed resident's bind, so
+/// the wrap publishes 10 again; the second step's wrap publishes 100, and the third step visits nothing.
+#[test]
+fn a_removal_by_key_settles_its_run_of_the_zone_map() {
+    let storage = roomy(2 * EXPIRY_RUN);
+    let mut early = None;
+    for n in 0..2 * EXPIRY_RUN {
+        let id = publish_wide(&storage, n, if n == 1 { 10 } else { 100 });
+        assert_eq!(id.slot_index(), n);
+        if n == 1 {
+            early = Some(id);
+        }
+    }
+    super::lookup_tests::remove(&storage, &wide(1), early.unwrap());
+    assert_eq!(
+        earliest_deadline(&storage),
+        10,
+        "a removal leaves the pool's bound"
+    );
+    ticks(&storage, &[Some(50)]);
+    for bound in [10, 100] {
+        let report = expire(&storage);
+        assert_eq!(
+            (removed(&report), report.visited, report.wrapped),
+            (None, 2, true),
+            "the pass that publishes {bound}"
+        );
+        assert_eq!(earliest_deadline(&storage), bound);
+    }
+    assert_eq!(expire(&storage).visited, 0);
+    drain(&storage);
 }
