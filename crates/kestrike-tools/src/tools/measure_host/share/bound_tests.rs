@@ -25,3 +25,17 @@ fn ten_ratios_give_the_mean_and_both_bounds_worked_by_hand() {
     let digits = [read.ratio, read.low, read.high].map(|value| format!("{value:.4}"));
     assert_eq!(digits, ["0.9258", "0.9130", "0.9387"]);
 }
+
+#[test]
+fn no_quantile_falls_short_of_the_true_one_from_nine_degrees_up() {
+    for (freedom, least) in [
+        (9.0, 1.833_112_932_7),
+        (10.0, 1.812_461_122_8),
+        (19.0, 1.729_132_811_5),
+        (30.0, 1.697_260_886_6),
+        (120.0, 1.657_650_899_4),
+    ] {
+        let held = student_95(freedom);
+        assert!(held >= least && held < least + 1e-5, "{freedom}: {held}");
+    }
+}

@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 
+use super::super::figure::COUNTED_LEAST_US;
 use super::super::unit::{Refusal, refusal};
-use super::ceiling::{Ceiling, idle, late};
+use super::ceiling::{Ceiling, OPENED_US, idle, late, made_when_stated, split_as_settled};
 use super::series::{Cache, Doc, Load, Metric, Pair, Series, Side};
 use super::settings::{self, Settings};
 use crate::measure::reader::Value;
@@ -11,7 +12,8 @@ const UNTRUSTED: &str = "segment-untrusted";
 const RAW_BAND: [f64; 2] = [0.85, 1.15];
 const MEAN_BAND: [f64; 2] = [0.97, 1.05];
 const OWN_VOIDS_MOST: usize = 1;
-const OWN_WORDS: [&str; 4] = ["missing", "judge", "idle", "apart"];
+const OWN_WORDS: [&str; 5] = ["missing", "judge", "queue", "idle", "apart"];
+const CALL_WORDS: [&str; 5] = ["doubled", "another-drive", "stale", "unlike", "generator"];
 
 pub(super) struct Void {
     pub(super) pair: usize,
@@ -64,6 +66,27 @@ pub(super) fn cut(side: &Side) -> Result<Option<String>, String> {
     Ok(None)
 }
 
+fn extent(record: &Doc) -> Result<[u64; 2], String> {
+    let [begin, end] = match record.at("extent") {
+        Ok(_) => ["extent.begin_us", "extent.end_us"],
+        Err(_) => ["phases.0.begin_us", "phases.2.end_us"],
+    };
+    Ok([record.number(begin)?, record.number(end)?])
+}
+
+fn off_time(side: &Side, began: u64) -> Option<String> {
+    let behind = began.checked_sub(side.released_us);
+    let own = !behind.is_some_and(|us| us <= OPENED_US);
+    let own = own.then(|| {
+        format!(
+            "it began at {began} by its record, where its release stands at {} and a begin at most \
+             {OPENED_US} us behind it",
+            side.released_us
+        )
+    });
+    late(side).or(own)
+}
+
 impl Series {
     pub(super) fn phase(&self) -> (&'static str, &'static str) {
         match (self.metric, self.load) {
@@ -79,7 +102,9 @@ impl Series {
             [pair.raw.as_ref(), cache]
         });
         let mut records = HashMap::new();
-        for record in sides.flatten().map(|side| &side.record) {
+        let ran = |side: &&Side| !matches!(cut(side), Ok(Some(_)));
+        let sides = sides.flatten().chain(&self.point).filter(ran);
+        for record in sides.map(|side| &side.record) {
             if let Some(other) = records.insert(&record.sha256, &record.name) {
                 let why = format!("{} and {other} are one record of two sides", record.name);
                 return Err(refusal("doubled", why));
@@ -90,7 +115,7 @@ impl Series {
 
     pub(super) fn raw_rate(&self, record: &Doc) -> Result<f64, String> {
         match self.load {
-            Load::Saturation => record.figure("settled.payload_bytes_per_s"),
+            Load::Saturation => Ok(record.number("settled.payload_bytes_per_s")? as f64),
             Load::Half | Load::Ninety => summed(record, "rungs", "payload_bytes_per_s"),
         }
     }
@@ -112,11 +137,14 @@ impl Series {
         if let Some(why) = cut(raw)? {
             return Ok(Some(fault("cut", why, false)));
         }
-        if let Some(why) = late(raw) {
+        if let Some(why) = off_time(raw, record.number("fio_start_us")?) {
             return Ok(Some(fault("late", format!("the raw side: {why}"), false)));
         }
         if let Some(why) = self.short(record, "")? {
             return Ok(Some(fault("short", why, false)));
+        }
+        if self.load == Load::Saturation {
+            split_as_settled(record)?;
         }
         if let Some(why) = idle(record, "rungs")? {
             return Ok(Some(fault("idle", why, false)));
@@ -137,41 +165,66 @@ impl Series {
     }
 
     fn cache_fault(&self, side: &Side) -> Result<Option<Fault>, String> {
-        let (record, (phase, _)) = (&side.record, self.phase());
+        let record = &side.record;
         if let Some(why) = cut(side)? {
-            let word = record.text("refusal.word").unwrap_or("cut");
-            let conditioned = side.condition.number("exit")? == 0;
-            return Ok(Some(match conditioned {
-                true => fault(word, why, word == "cut" || OWN_WORDS.contains(&word)),
-                false => fault("cut", why, false),
-            }));
+            if side.condition.number("exit")? != 0 {
+                return Ok(Some(fault("cut", why, false)));
+            }
+            let word = match record.at("refusal")? {
+                Value::Null => return Ok(Some(fault("cut", why, true))),
+                _ => record.text("refusal.word")?,
+            };
+            let own = OWN_WORDS.contains(&word);
+            if !own && !CALL_WORDS.contains(&word) {
+                return Err(format!(
+                    "{} is refused by the unknown word {word}",
+                    record.name
+                ));
+            }
+            return Ok(Some(fault(word, why, own)));
         }
+        let found = self.ran_fault(side)?;
         if self.untrusted(side) {
             let why = "its clock lost a segment, and not each pair's did";
-            return Ok(Some(fault(UNTRUSTED, why, false)));
+            let own = found.is_some_and(|found| found.own && found.word != "late");
+            return Ok(Some(fault(UNTRUSTED, why, own)));
         }
-        let began = record.number("phases.0.begin_us")?;
-        let ahead = (began < side.released_us)
-            .then(|| format!("it began at {began} by its record, ahead of its release"));
-        if let Some(why) = late(side).or(ahead) {
+        Ok(found)
+    }
+
+    fn ran_fault(&self, side: &Side) -> Result<Option<Fault>, String> {
+        let (record, (phase, _)) = (&side.record, self.phase());
+        if let Some(why) = off_time(side, extent(record)?[0]) {
             return Ok(Some(fault("late", format!("the cache side: {why}"), true)));
         }
-        let requests = |name: &str| record.number(&format!("{phase}.requests.{name}"));
-        let (all, refused) = (requests("all")?, requests("refused")?);
-        let failed = requests("failed")?;
+        let number = |name: &str| record.number(&format!("{phase}.{name}"));
+        let (all, refused) = (number("requests.all")?, number("requests.refused")?);
+        let failed = number("requests.failed")?;
+        if all == 0 {
+            return Err(format!("{} counts no request in {phase}", record.name));
+        }
         if (u128::from(refused) + u128::from(failed)) * 1_000 > u128::from(all) {
             let why = format!("of {all} requests {refused} were refused and {failed} failed");
             return Ok(Some(fault("failed", why, true)));
         }
-        let ahead = format!("{phase}.");
-        if let Some(why) = self.short(record, &ahead)? {
-            return Ok(Some(fault("short", why, false)));
+        if let Some(why) = self.short(record, &format!("{phase}."))? {
+            return Ok(Some(fault("short", why, true)));
         }
-        let owners = match self.load {
-            Load::Saturation => format!("{ahead}settled.owners"),
-            Load::Half | Load::Ninety => format!("{ahead}owners"),
+        let (owners, counted) = match (self.load, self.metric) {
+            (Load::Saturation, _) => {
+                let span = number("end_us")?.checked_sub(number("settled.begin_us")?);
+                let span = span.ok_or(format!("{} settles behind its {phase}", record.name))?;
+                if span < COUNTED_LEAST_US {
+                    let why = format!("{} counts {span} us behind the burst", record.name);
+                    return Ok(Some(fault("short", why, true)));
+                }
+                ("settled.owners", number("settled.bytes_per_s")?)
+            }
+            (_, Metric::Hit) => ("owners", number("latency.hits.count")?),
+            _ => ("owners", record.number("latency.count")?),
         };
-        let idle = idle(record, &owners)?;
+        let nothing = (counted == 0).then(|| format!("{} counts nothing in {phase}", record.name));
+        let idle = idle(record, &format!("{phase}.{owners}"))?.or(nothing);
         Ok(idle.map(|why| fault("idle", why, true)))
     }
 
@@ -184,16 +237,22 @@ impl Series {
         };
         let cache = match &pair.cache {
             Some(cache) => self.cache_fault(&cache.side)?,
-            None => Some(absent("cache", pair.raw.is_some())),
+            None => {
+                let stopped = raw.as_ref().is_some_and(|fault| fault.word == "cut");
+                let own = pair.raw.is_some() && !(pair.raw_first && stopped);
+                Some(absent("cache", own))
+            }
         };
-        let own = cache.as_ref().is_some_and(|fault| fault.own);
+        let own = |fault: &Fault| fault.own && (fault.word != "short" || raw.is_none());
+        let own = cache.as_ref().is_some_and(own);
         Ok(raw.or(cache).map(|fault| Fault { own, ..fault }))
     }
 
     fn untrusted(&self, side: &Side) -> bool {
         let clock = |side: &Side| side.record.text("clock").unwrap_or_default() == UNTRUSTED;
-        let mut sides = self.pairs.iter().filter_map(|pair| pair.cache.as_ref());
-        clock(side) && sides.any(|cache| !clock(&cache.side))
+        let sides = self.pairs.iter().filter_map(|pair| pair.cache.as_ref());
+        let mut sides = sides.map(|cache| &cache.side);
+        clock(side) && sides.any(|side| matches!(cut(side), Ok(None)) && !clock(side))
     }
 
     fn compared(
@@ -222,30 +281,36 @@ impl Series {
             }
             let side = settings::cache(name("cache"), cache, self);
             sides.push((cache, side.map_err(unread)?));
-            self.built(name("cache"), cache, build)?;
         }
         for (side, settings) in &sides {
+            made_when_stated(side)?;
             let of = format!("the condition {}", side.condition.name);
             let made =
                 settings::condition(of, &side.condition, self.workload.kind()).map_err(unread)?;
             made.alike(settings)?;
             ceiling.settings.alike(settings)?;
         }
-        match &sides[..] {
-            [(_, raw), (_, cache)] => {
-                let unpaced = raw.get(settings::OFFERED) == settings::UNPACED;
-                let mixed = (self.metric, self.load) == (Metric::Mixed, Load::Saturation);
-                match mixed && unpaced {
-                    true => raw.without(&[settings::OFFERED]).alike(cache),
-                    false => raw.alike(cache),
+        if let [(_, raw), (_, cache)] = &sides[..] {
+            let mixed = (self.metric, self.load) == (Metric::Mixed, Load::Saturation);
+            match (mixed, raw.get(settings::OFFERED)) {
+                (false, _) => raw.alike(cache)?,
+                (true, settings::UNPACED) => raw.without(&[settings::OFFERED]).alike(cache)?,
+                (true, rate) => {
+                    let rate = format!("{rate}, where a mix at saturation asks unpaced");
+                    raw.clone().with(settings::OFFERED, rate).alike(cache)?;
                 }
+            }
+        }
+        match &pair.cache {
+            Some(Cache { side, .. }) if whole(side).map_err(unread)? => {
+                self.built(name("cache"), side, build)
             }
             _ => Ok(()),
         }
     }
 
     fn built(&self, of: String, cache: &Side, build: &mut Option<Settings>) -> Result<(), Refusal> {
-        let own = settings::build(of, &cache.record).map_err(unread)?;
+        let own = settings::build(of, &cache.record, self.workload.kind()).map_err(unread)?;
         if [own.get("commit"), own.get("executable")] != [&self.commit, &self.executable] {
             let (commit, executable) = (own.get("commit"), own.get("executable"));
             let why = format!(
@@ -270,14 +335,14 @@ impl Series {
     fn ordered(&self) -> Result<(), Refusal> {
         let mut last = 0;
         for (at, pair) in self.pairs.iter().enumerate() {
-            let raw = pair.raw.as_ref();
-            let cache = pair.cache.as_ref().map(|cache| &cache.side);
+            let raw = pair.raw.as_ref().map(|raw| (raw, false));
+            let cache = pair.cache.as_ref().map(|cache| (&cache.side, true));
             let sides = if pair.raw_first {
                 [raw, cache]
             } else {
                 [cache, raw]
             };
-            for side in sides.into_iter().flatten() {
+            for (side, cache) in sides.into_iter().flatten() {
                 let own = [side.conditioned_us, side.released_us, side.first_us];
                 if !own.is_sorted() {
                     let why = format!(
@@ -295,10 +360,11 @@ impl Series {
                     );
                     return Err(refusal("order", why));
                 }
-                let failed = cut(side).map_err(unread)?.is_some();
-                let ended = side.record.number("phases.2.end_us").unwrap_or(0);
-                let work = side.first_us.max(ended);
-                last = if failed { side.conditioned_us } else { work };
+                last = match (cut(side).map_err(unread)?, cache) {
+                    (Some(_), _) => side.conditioned_us,
+                    (None, true) => side.first_us.max(extent(&side.record).map_err(unread)?[1]),
+                    (None, false) => side.first_us,
+                };
             }
         }
         Ok(())
