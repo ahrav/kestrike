@@ -751,6 +751,12 @@ impl Tables<'_> {
         self.extents().placeable()
     }
 
+    #[inline(always)]
+    pub(crate) fn payload_and_charge(&mut self) -> (u64, u64) {
+        let extents = self.extents();
+        (extents.payload_units(), extents.charge())
+    }
+
     /// Marks `slot`, whose state the caller just moved to `Retired`.
     #[inline(always)]
     pub(crate) fn mark_retired(&mut self, slot: usize) {
