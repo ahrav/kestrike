@@ -594,6 +594,7 @@
             "failover::detect::tests::the_control_without_the_brake_nominates_every_declared_owner",
             "failover::detect::tests::the_controls_that_count_or_gray_declarations_fail_the_two_held_case",
             "failover::detect::tests::three_fresh_declarations_brake_nominations_on_declared_evidence_and_a_silent_host_still_nominates",
+            "failover::detect::tests::three_owners_that_declare_in_turn_are_each_nominated_with_one_declared_reading_behind_each_tick",
             "failover::detect::tests::two_held_hosts_and_a_silent_one_at_a_threshold_of_three_nominate_the_silent_one",
             "failover::detect_tests::a_full_table_observes_a_rebooted_host_in_its_slot",
             "failover::detect_tests::a_full_table_tracks_a_replacement_host_in_a_vacated_slot",
