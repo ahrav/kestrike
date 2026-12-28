@@ -104,14 +104,17 @@ impl Command<'_> {
         self.drives.iter().map(Drive::sectors).collect()
     }
 
-    fn going(&self) -> Result<Duration, String> {
+    fn left(&self) -> Duration {
+        self.end.saturating_duration_since(Instant::now())
+    }
+
+    fn going(&self) -> Result<(), String> {
         if let Some(signal) = INTERRUPT.recorded() {
             return Err(format!("signal {signal} arrived"));
         }
-        let left = self.end.saturating_duration_since(Instant::now());
-        match left.is_zero() {
+        match self.left().is_zero() {
             true => Err(self.reached()),
-            false => Ok(left),
+            false => Ok(()),
         }
     }
 
@@ -120,13 +123,14 @@ impl Command<'_> {
     }
 
     fn ended(&self, arguments: &[String], own: Option<Duration>) -> Result<Output, String> {
-        let left = self.going()?;
-        let limit = own.map_or(left, |own| own.min(left));
+        self.going()?;
         let mut child = measure_judge::launch(&self.asked.fio, arguments)?
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|error| format!("fio does not start: {error}"))?;
+        let left = self.left();
+        let limit = own.map_or(left, |own| own.min(left));
         match process::captured_from(&mut child, limit, &INTERRUPT) {
             Ok(Ok(Some(output))) => Ok(output),
             Ok(Ok(None)) if limit == left => Err(format!("{} and killed fio", self.reached())),
@@ -277,7 +281,7 @@ impl Command<'_> {
         if let Some(point) = self.asked.point {
             log.rungs = self.rungs(point)?;
         }
-        self.going().map(drop)
+        self.going()
     }
 
     fn text(&self, head: &str, log: &Log, refusal: Option<&String>) -> String {
