@@ -448,6 +448,24 @@ fn an_unsendable_create_is_unknown_before_any_request() {
 
 /// `admits` reports layout refusals locally using the adapter's `VolumeSpec`, which `create` checks before
 /// sending a request.
+/// The rates a spec states for its volumes, worked by hand from the two
+/// figures `io2` provisions: 0.256 MiB a second for each provisioned IOPS,
+/// 268,435.456 bytes, and at most 4,000 MiB a second, 4,194,304,000 bytes.
+/// 100 IOPS give 26,843,545 bytes with the fraction dropped and 3,000 give
+/// 805,306,368; 15,625 give the most exactly, and 16,000 and 256,000 stay
+/// there. A rate with no most would state 68,719,476,736 bytes for 256,000
+/// IOPS, 16 times what the volume completes.
+#[test]
+fn a_spec_states_the_two_rates_io2_provisions_for_its_iops() {
+    let rates = |iops: u32| VolumeSpec { iops, ..spec() }.rates();
+    assert_eq!(rates(100), (100, 26_843_545));
+    assert_eq!(rates(3_000), (3_000, 805_306_368));
+    assert_eq!(rates(15_624), (15_624, 4_194_035_564));
+    assert_eq!(rates(15_625), (15_625, 4_194_304_000));
+    assert_eq!(rates(16_000), (16_000, 4_194_304_000));
+    assert_eq!(rates(256_000), (256_000, 4_194_304_000));
+}
+
 #[test]
 fn admits_reports_the_refusal_of_a_layout_the_volume_spec_does_not_hold() {
     use kestrike::failover::records::LayoutRefusal;
