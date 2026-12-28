@@ -8092,7 +8092,8 @@ fn a_release_by_the_build_that_wrote_the_record_keeps_each_entry_the_guard_s_lis
     fs::set_permissions(&own, fs::Permissions::from_mode(0o600)).unwrap();
     let (released, reported) = binder.release_kept(&[]);
     assert_eq!(released.ok(), Some(Released::Restored));
-    let reported: Vec<String> = reported.iter().map(ToString::to_string).collect();
+    let mut reported: Vec<String> = reported.iter().map(ToString::to_string).collect();
+    reported.sort();
     assert_eq!(
         reported,
         [
