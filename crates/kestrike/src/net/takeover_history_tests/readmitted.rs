@@ -258,11 +258,15 @@ fn duties_of<'w>(world: &World, serving: &Serving<'w>, host: Host) -> StageDutie
 }
 
 /// The serving duties a tenure of the stage runs.
-type StageDuties<'w> =
+pub(super) type StageDuties<'w> =
     crate::host::Duties<'w, Shared, crate::storage::store::sim::MemLog, TestPlatform>;
 
 /// Turns `host`'s serving duties until the record names a checkpoint of the tenure's session, and returns them.
-fn published<'w>(world: &mut World, serving: &mut Serving<'w>, host: Host) -> StageDuties<'w> {
+pub(super) fn published<'w>(
+    world: &mut World,
+    serving: &mut Serving<'w>,
+    host: Host,
+) -> StageDuties<'w> {
     let mut duties = duties_of(world, serving, host);
     let tenure = serving.tenure;
     let session = crate::net::ownership::session_of(tenure.g as u32, tenure.a as u32);
@@ -864,7 +868,7 @@ const UNDETACHED: &str =
     "the closed end leaves this loss where C's commands still land behind its mark";
 const UNSERVED: &str = "a retained entry outside every damage set was never served after host loss";
 /// The ownership monitor's rule for a command of a deposed tenure that the device completed with success.
-const DEPOSED: &str =
+pub(super) const DEPOSED: &str =
     "a deposed tenure's medium command, accepted after its successor's fence, succeeded";
 /// The device commands of a restart or a takeover that stops behind its first Report.
 const REPORT_ONLY: &str = "start ready host report";

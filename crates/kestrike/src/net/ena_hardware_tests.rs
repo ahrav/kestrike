@@ -103,7 +103,7 @@ use super::geometry::FRAGMENT_LEN;
 use super::link::{Faults, LinkEnd, Net, network};
 use super::owner::{Bundle, Keys, Owner};
 use super::owner_tests::{
-    OWNER, PRINCIPALS, TestOwner, client, client_config, drive, entries, key, payload,
+    MEASURED_OWNER, PRINCIPALS, TestOwner, client, client_config, drive, entries, key, payload,
     pool as owner_pool, start,
 };
 use super::packet::{PacketPool, PacketPoolError};
@@ -2065,7 +2065,7 @@ fn serve_bodies<'e>(dataplane: Dataplane<'_, 'e, TestPlatform>, seconds: u64) ->
     let cache_registration = cache.register().unwrap();
     let allowances = burst.port().allowances();
     let mut owner = Owner::start(
-        OWNER,
+        MEASURED_OWNER,
         Bundle {
             cache,
             registration: cache_registration,

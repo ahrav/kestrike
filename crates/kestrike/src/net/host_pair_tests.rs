@@ -105,7 +105,7 @@ use super::link::{Faults, LinkEnd, Net, TxRelease, network};
 use super::observe::Cuts;
 use super::owner::{Bundle, Keys, Owner, Shutdown};
 use super::owner_tests::{
-    OWNER, PRINCIPALS, TestOwner, client_config, entries, key, payload, pool, start,
+    MEASURED_OWNER, PRINCIPALS, TestOwner, client_config, entries, key, payload, pool, start,
 };
 use super::packet::PacketPool;
 use super::requests::{RequestId, RequestTable};
@@ -612,7 +612,7 @@ fn serve_the_volume<'e>(
     let cache = storage.issue_cache().unwrap();
     let cache_registration = cache.register().unwrap();
     let mut owner = Owner::start(
-        OWNER,
+        MEASURED_OWNER,
         Bundle {
             cache,
             registration: cache_registration,
