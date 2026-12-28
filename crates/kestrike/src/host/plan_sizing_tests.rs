@@ -22,7 +22,8 @@ use crate::storage::store::dynamo::text;
 use crate::storage::store::{ITEM_LIMIT, Key};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{
-    CpuSet, EXTENT_PAYLOAD, IO_UNIT, ReservationLimits, StorageCharges, delta_room,
+    AttachShape, CpuSet, EXTENT_PAYLOAD, IO_UNIT, REPORT_SERVICE_US, ReservationLimits,
+    StorageCharges, delta_room,
 };
 
 const GIB: u64 = 1 << 30;
@@ -732,14 +733,70 @@ fn the_sizing_page_states_the_plan_s_figures() {
         ..rated.clone()
     };
     let bound = Plan::of(&slower, CpuSet::empty(), None).expect("a gp3 volume plans");
+    let command = u64::from(bound.shaped().shape.buffer_bytes);
     page.states(&format!(
-        "A volume of {} operations and {} bytes a second ends {} commands of {} bytes in half that deadline, \
-         and its table is {}.",
+        "A volume of {} operations and {} bytes a second ends {} commands of {} bytes in those {} ms, and its \
+         table is {}.",
         grouped(slower.volume_iops.unwrap()),
         grouped(slower.volume_bytes_per_sec.unwrap()),
         bound.depth(),
-        grouped(u64::from(bound.shaped().shape.buffer_bytes)),
+        grouped(command),
+        (rated.limits.report_timeout() / 2 - REPORT_SERVICE_US) / 1_000,
         bound.depth()
+    ));
+    // The reading of a device behind the constant, as the campaign's record of that night states it.
+    assert_eq!(REPORT_SERVICE_US, 5_000);
+    page.states(
+        "The 5 ms stand above the most an idle `io2` volume took for a Report in one night, 4.8 ms of 1,711 \
+         readings; that is a measurement of one volume kind, and the provider guarantees no such time.",
+    );
+    let stating = |operations: u64, bytes: u64| {
+        let config = Config {
+            volume_iops: Some(operations),
+            volume_bytes_per_sec: Some(bytes),
+            ..rated.clone()
+        };
+        Plan::of(&config, CpuSet::empty(), None).map(|plan| plan.depth())
+    };
+    let short = Config {
+        limits: ReservationLimits::new(16, RESERVATION_COMMANDS, 2 * REPORT_SERVICE_US, 200_000)
+            .unwrap(),
+        ..rated.clone()
+    };
+    let refused = Plan::of(&short, CpuSet::empty(), None)
+        .map(drop)
+        .unwrap_err();
+    assert!(
+        refused.to_string().contains("ends 0 commands in half"),
+        "{refused}"
+    );
+    page.states(&format!(
+        "Under the deadline of {} ms the table has {} ms, and under a deadline of {} ms or less it has none, \
+         so the plan refuses every stated rate there.",
+        rated.limits.report_timeout() / 1_000,
+        (rated.limits.report_timeout() / 2 - REPORT_SERVICE_US) / 1_000,
+        2 * REPORT_SERVICE_US / 1_000
+    ));
+    let most = rated.volume_bytes_per_sec.unwrap();
+    page.states(&format!(
+        "A volume of {} operations a second ends {}, and its table is {}.",
+        grouped(1_000),
+        stating(1_000, most).unwrap(),
+        stating(1_000, most).unwrap()
+    ));
+    // The least rates that plan: one operation or one byte a second fewer is refused.
+    let today = AttachShape::EBS.table_depth;
+    let least = (1_u64..).find(|&rate| stating(rate, most).is_ok()).unwrap();
+    assert_eq!(stating(least, most), Ok(today));
+    assert!(stating(least, least * command - 1).is_err() && stating(least - 1, most).is_err());
+    assert_eq!(stating(u64::from(u32::MAX), least * command), Ok(today));
+    page.states(&format!(
+        "A rate whose bound is under the table of an owner with no stated rate is refused at the plan, with \
+         both numbers: under that deadline the least rates that plan are {} operations and {} bytes a second, \
+         which end the {} commands of that table.",
+        grouped(least),
+        grouped(least * command),
+        today
     ));
     let unstated = configured(GIB, 1024, 253_888, ENGINE_BYTES).unwrap();
     let today = Plan::of(&unstated, CpuSet::empty(), None).expect("no rate plans");
@@ -749,6 +806,40 @@ fn the_sizing_page_states_the_plan_s_figures() {
         today.depth(),
         today.shaped().gets,
         today.shaped().puts
+    ));
+    // The rated plan keeps free the units its 32 puts place, and refuses a volume that holds no object of the
+    // largest size beside them. The least volume it admits is searched in steps of one unit.
+    let low = |plan: &Plan| {
+        let marks = plan.storage.volume().maintenance;
+        marks.expect("the plan's watermarks").low_units
+    };
+    let over = |config: &Config, bytes: u64| {
+        let sized = Config {
+            volume_bytes: bytes,
+            ..config.clone()
+        };
+        Plan::of(&sized, CpuSet::empty(), None)
+    };
+    let (mut refused, mut least) = (0, GIB);
+    while least - refused > IO_UNIT as u64 {
+        let middle = (refused + least) / 2 / IO_UNIT as u64 * IO_UNIT as u64;
+        match over(&rated, middle) {
+            Ok(_) => least = middle,
+            Err(_) => refused = middle,
+        }
+    }
+    let small = over(&rated, refused).expect_err("a volume under the rated plan's least");
+    assert_eq!(small.keys, ["volume_bytes", "keys_max", "object_bytes"]);
+    assert!(over(&unstated, refused).is_ok(), "no rate plans the volume");
+    assert!(low(&today) < low(&raised), "the rated plan keeps more free");
+    page.states(&format!(
+        "its low-unit mark is {} units, {} bytes.",
+        grouped(low(&raised)),
+        grouped(low(&raised) * IO_UNIT as u64)
+    ));
+    page.states(&format!(
+        "With 1,024 keys and objects of 253,888 bytes that is a volume under {} bytes.",
+        grouped(least)
     ));
 
     let crowd = |clients: u8| Config {

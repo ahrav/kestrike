@@ -205,10 +205,10 @@ use crate::storage::{
     AttachShape, BufferConfig, CaptureConfig, CapturePolicy, Cleanup, ClockContract, ClockScale,
     CpuSet, DriverGrant, EXTENT_PAYLOAD, EngineBudget, FeedContract, HostGrant, HostShare,
     HugepageSize, IO_UNIT, LoadLimits, NextStart, NodeMask, PUTS_MAX, PhysicalClock,
-    PlacementConfig, Platform, PoolKind, PoolSpec, RecordConfig, RecoveryLimits, ReportShare,
-    ReservationLimits, ServingClock, ShapeRefusal, Shaped, SpdkConfig, Storage, StorageCharges,
-    StorageConfig, TickConfig, ValidatedBufferConfig, ValidatedConfig, VolumeConfig,
-    VolumeWatermarks,
+    PlacementConfig, Platform, PoolKind, PoolSpec, REPORT_SERVICE_US, RecordConfig, RecoveryLimits,
+    ReportShare, ReservationLimits, ServingClock, ShapeRefusal, Shaped, SpdkConfig, Storage,
+    StorageCharges, StorageConfig, TickConfig, ValidatedBufferConfig, ValidatedConfig,
+    VolumeConfig, VolumeWatermarks,
 };
 
 /// The three keys of the configuration that size the storage.
@@ -277,9 +277,6 @@ const OPEN_WRITES: Option<u32> = None;
 /// the command table is computed under.
 const RATE: [&str; 3] = ["volume_iops", "volume_bytes_per_sec", "report_deadline_us"];
 const STATED: [&str; 2] = [RATE[0], RATE[1]];
-const RATE_WAITS: &str = "no owner starts from a stated rate of its volume: the table a rate derives waits for the \
-                          stop that ends an owner's open writes ahead of the disable, and for its runs on a device; \
-                          take both keys out of the configuration, and the owner starts with the shape of its kind";
 /// Fragments of a PUT's window, and of a session's.
 const WINDOW: u32 = 16;
 const RESERVE_UNITS: u64 = 1;
@@ -332,7 +329,8 @@ pub const TICK: TickConfig = TickConfig {
 /// many commands a poll as its table holds (POLL-TAKES-THE-TABLE).
 ///
 /// A Report's terminal is applied by the poll that takes it, behind the terminals of the commands the device
-/// ended ahead of it. The table's bound gives the device half the Report deadline to end those commands, and a
+/// ended ahead of it. The table's bound gives the device half the Report deadline less the Report's own
+/// service to end those commands, and a
 /// poll that takes the table's depth takes all of their terminals at once, so the Report is applied by the
 /// first poll behind its completion. A poll of 8 terminals would apply a Report behind a full table of 192 in
 /// its twenty-fourth poll.
@@ -921,13 +919,26 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// The plan an owner starts with over `mapped`: [`Plan::of`], for a configuration that states no rate of
+    /// its volume and for one whose device is of the kind that takes a stated rate.
+    ///
+    /// # Errors
+    ///
+    /// The two keys of the volume's rate, in the plan's words, for a configuration that states either over a
+    /// device whose kind takes none (`AttachShape::takes_rate`): the rule's own answer there moves no count,
+    /// so the start refuses the statement. Then each refusal of [`Plan::of`].
     pub fn starting(
         config: &Config,
         recovery: CpuSet,
         mapped: Option<&NvmeBinding>,
     ) -> Result<Self, Refused> {
-        if config.volume_iops.is_some() || config.volume_bytes_per_sec.is_some() {
-            return Err(refused(&STATED)(RATE_WAITS.to_owned()));
+        let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
+        let stated = config.volume_iops.is_some() || config.volume_bytes_per_sec.is_some();
+        if stated && !AttachShape::takes_rate(kind) {
+            return Err(refused(&STATED)(format!(
+                "a volume of kind {kind} takes no stated rate: the two keys move no count of its plan; take \
+                 both keys out of the configuration, and the owner starts with the shape of its kind"
+            )));
         }
         Self::of(config, recovery, mapped)
     }
@@ -942,7 +953,8 @@ impl Plan {
     ///
     /// - The two keys of the volume's rate and the Report deadline's key for a stated rate the attach shape's
     ///   rule refuses, in the plan's words with both numbers: a rate that ends fewer commands in half the
-    ///   Report deadline than the kind's table holds, and grants that leave a member under the kind's shape.
+    ///   Report deadline less a Report's own service than the kind's table holds, and grants that leave a
+    ///   member under the kind's shape.
     /// - The plan names the largest object's key when the combined size of the object and its metadata exceeds
     ///   one extent's payload.
     /// - The entry cap's two keys for an entry cap, a slot or a prefix that passes its type and for an entry cap
@@ -1727,9 +1739,10 @@ fn shape_words(refusal: &ShapeRefusal, driver: &DriverGrant) -> String {
     match *refusal {
         ShapeRefusal::ReportBound { bound, today } => format!(
             "the rate stated of the volume ends {bound} commands in half the Report deadline of {} \
-             microseconds, under the {today} commands of the kind's table: a Report behind a full table would \
-             pass its deadline, so the plan raises the table to no such rate; state the rate the volume is \
-             provisioned for, or state none and plan the kind's table",
+             microseconds less the {REPORT_SERVICE_US} of a Report's own service, under the {today} commands \
+             of the kind's table: a Report behind a full table would pass its deadline, so the plan raises the \
+             table to no such rate; state the rate the volume is provisioned for, or state none and plan the \
+             kind's table",
             driver.report.map_or(0, |report| report.deadline_us)
         ),
         ShapeRefusal::BelowToday {
