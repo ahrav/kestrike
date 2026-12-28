@@ -3160,7 +3160,7 @@ fn only_an_authenticated_data_frame_replaces_the_kept_data_key() {
                 }
                 _ => (
                     client_ring
-                        .authenticate_with_crc(offered, peer, ENDPOINT, client)
+                        .authenticate_with_crc(offered, peer, ENDPOINT, client, None)
                         .err(),
                     true,
                 ),
