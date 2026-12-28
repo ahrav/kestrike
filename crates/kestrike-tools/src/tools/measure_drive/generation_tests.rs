@@ -9,7 +9,9 @@
 //! clock at its first call and its `start_us` to the clock at the call the client admits, each
 //! behind the generation of its content, a load fill's `intended_us` to its `start_us`, and a
 //! request that comes due while a
-//! fill's content is generated to a first offer ahead of the next turn.
+//! fill's content is generated to a first offer ahead of the next turn. One case runs a client
+//! whose PUT takes time inside its call: a steady fill's row shows the generation behind its
+//! miss's end and holds the client's time inside its own span.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -457,6 +459,101 @@ fn a_fill_s_stamps_are_read_behind_the_generation_of_its_content() {
     for row in &file.span("load").rows {
         assert_eq!(row.intended_us, row.start_us, "{}", row.line);
     }
+}
+
+/// The microseconds a PUT of a [`Copied`] client takes inside its call.
+const COPY_US: u64 = 11;
+
+/// The stand-in on a clock that the generator and the client's own PUT move: a PUT takes
+/// [`COPY_US`] of the clock inside its call, as a client does that copies the content it is
+/// offered into a buffer of its own before it answers.
+#[derive(Default)]
+struct Copied {
+    inner: StandIn,
+    /// The time the PUTs of this client have taken so far.
+    copied_us: u64,
+}
+
+impl Client for Copied {
+    fn get(&mut self, token: u64, key: u64) -> Admission {
+        self.inner.get(token, key)
+    }
+
+    fn put(&mut self, token: u64, key: u64, metadata: &[u8], body: &[u8]) -> Admission {
+        self.copied_us += COPY_US;
+        self.inner.put(token, key, metadata, body)
+    }
+
+    fn poll(&mut self, decided: &mut Vec<Decided>) {
+        self.inner.poll(decided);
+    }
+
+    fn members(&self) -> BTreeMap<String, u64> {
+        self.inner.members()
+    }
+
+    fn now_us(&self) -> u64 {
+        self.inner.now_us() + GENERATED_US.get() + self.copied_us
+    }
+
+    fn unix_us(&self) -> u64 {
+        self.inner.unix_us()
+    }
+}
+
+#[test]
+fn a_steady_fill_s_row_shows_the_generation_behind_its_miss_and_holds_the_client_s_copy_inside_its_span()
+ {
+    // Each content the driver generates takes seven microseconds of the clock the driver reads,
+    // and each PUT eleven inside the client's call; the clock stands still otherwise between two
+    // turns, and a turn of the stand-in takes `TURN_US`.
+    TRACE.with_borrow_mut(Vec::clear);
+    GENERATED_US.set(0);
+    COST_US.set(7);
+    COSTS_FROM.set(0);
+    let mut client = Copied::default();
+    let mut out = Vec::new();
+    let ended = driver::drive(&mut client, &span_tests::tape(), false, None, &mut out);
+    assert!(ended.is_ok(), "{ended:?}");
+    // The rows of the file in its order.
+    let text = String::from_utf8(out).expect("the samples file is UTF-8");
+    let file = File::read(&text);
+    let rows: Vec<&Sample> = file.spans.iter().flat_map(|span| &span.rows).collect();
+    let mut fills = 0;
+    for pair in rows.windows(2) {
+        let (miss, fill) = (pair[0], pair[1]);
+        if fill.op != "fill" || !new(fill.key) {
+            continue;
+        }
+        fills += 1;
+        // A steady fill stands directly behind the miss of its key.
+        assert_eq!(
+            (miss.op.as_str(), miss.outcome.as_str(), miss.key),
+            ("get", "miss", fill.key),
+            "the row ahead of the fill of {}",
+            fill.key
+        );
+        let read_us = miss.end_us;
+        let (start_us, end_us, attempted_us) = (fill.start_us, fill.end_us, fill.attempted_us);
+        // Shown by the file: the generation of the fill's content stands between the end of its
+        // miss and its first offer, with the check of each hit that the miss's turn decided and
+        // the offers ahead of the fill in the pass.
+        assert!(
+            attempted_us >= read_us + 7,
+            "the fill of {} is first offered at {attempted_us}, its miss ended at {read_us}",
+            fill.key
+        );
+        // The stand-in admits each PUT at its first offer.
+        assert_eq!(start_us, attempted_us, "the fill of {}", fill.key);
+        // Hidden by the file: the client's copy stands behind the fill's start, inside the span
+        // that also holds the PUT's own time, here one turn.
+        assert!(
+            end_us - start_us >= TURN_US + COPY_US,
+            "the fill of {} spans {start_us} to {end_us}",
+            fill.key
+        );
+    }
+    assert!(fills >= 2, "{fills} steady fills of new keys");
 }
 
 /// The time the generator takes for the content of a new key in the two cases below: longer
