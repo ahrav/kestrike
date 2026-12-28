@@ -1681,7 +1681,7 @@ impl Coverage {
 
     /// `absorb_valid` requires a `value` whose entries [`entries_on`] accepts for page `page`, below `B`.
     fn absorb_valid(&mut self, page: u16, value: &CoveragePage) {
-        if value.saturated {
+        if value.saturated || self.saturated[usize::from(page)] {
             self.saturate(page);
             return;
         }
