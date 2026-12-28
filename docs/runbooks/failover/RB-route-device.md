@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 37 |
+| Revision | 38 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost, its served reads fail checks or a warm load read it twice with two answers, or a serving owner's Report has aged past its bound, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |

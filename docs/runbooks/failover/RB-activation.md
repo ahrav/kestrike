@@ -1264,7 +1264,7 @@ blocked for an x86-64 host that lacks a condition of its Pass.
   accept rolls out: which side moves first, the hosts that write the reports or the loop that reads them, and
   what a reader does with the other schema while builds of both run. On this tree no rule states it:
   `TBD - BLOCKS EXECUTION`. The one rule this tree holds refuses the wave and states no rollout: a
-  build reads report schemas 9 to 11 and writes one (`Family::Report` of `FormatSet::current` in
+  build reads report schemas 9 to 12 and writes one (`Family::Report` of `FormatSet::current` in
   `failover/rollout/formats.rs`), `compatible` there asks each of two builds to read every version the other
   writes, and `Gate::start` refuses `incompatible` a start or a rollback whose target's format set fails that
   against the set the release lists for the build of a host with a fresh report (`failover/rollout/gate.rs`). So
@@ -1272,7 +1272,7 @@ blocked for an x86-64 host that lacks a condition of its Pass.
   schemas only where each reads the other's. It also refuses one whose target writes a report version that its own build does not read (`own_build`), so under the gate the loop that reads the reports moves first. The question opens with the change that ships such a build: the first report a production build seals
   freezes schema 12, and from then on a change to its layout, its label tables, its unavailable encodings, its
   decoder's field rules or its units, an appended label included, uses a new schema (the module documentation of
-  `failover/report.rs`). A reader accepts schemas 9, 10, 11 and 12. `authenticated` refuses other bytes at the schema
+  `failover/report.rs`). A reader accepts schemas 9 to 12. `authenticated` refuses other bytes at the schema
   field, before it reads the writer or verifies the tag, so the zone's loop counts the refusal under
   `zones.events.refused.schema` and accepts no report of a host that writes another schema (the `report-schema`
   row of [RB-route-deploy](RB-route-deploy.md)). Once that host's last accepted report is older than the loop's
