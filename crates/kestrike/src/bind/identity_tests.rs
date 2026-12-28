@@ -288,6 +288,28 @@ fn an_unreadable_serial_on_any_controller_refuses_resolution() {
 }
 
 #[test]
+fn a_serial_attribute_longer_than_a_page_of_65536_bytes_is_unreadable() {
+    let fixture = Fixture::new(4096);
+    let serial = fixture.host.sys.join("class/nvme/nvme1/serial");
+    let stated = fs::read_to_string(&serial).unwrap();
+    let stated = stated.trim_end();
+    let padded = |bytes: usize| format!("{stated}{}\n", " ".repeat(bytes - stated.len() - 1));
+    fs::write(&serial, padded(65_536)).unwrap();
+    let page = fixture.host.resolve(&DeviceRequest::ebs(VOLUME));
+    assert_eq!(
+        page.map(|controller| controller.bdf),
+        Ok(BDF.to_owned()),
+        "control: the serial and the spaces that pad its field to one page of 65,536 bytes read"
+    );
+    fs::write(&serial, padded(65_537)).unwrap();
+    assert_eq!(
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::Attribute("serial")),
+        "one more space of padding, which the resolver trims from a field it reads"
+    );
+}
+
+#[test]
 fn a_mounted_swapped_held_or_open_device_is_in_use() {
     let fixture = Fixture::new(4096);
     assert!(fixture.host.check_unused("nvme1n1").is_ok());

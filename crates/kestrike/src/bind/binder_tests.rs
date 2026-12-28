@@ -20,7 +20,7 @@ use super::fixture::{
     assert_exited_children_wait, group_of, make_fifo, neighbor_entry, release,
 };
 use super::group::{CONTAINER_SET, VIABLE};
-use super::host::{Host, Kernel};
+use super::host::{Host, Kernel, SysfsKernel};
 use super::identity::{ControllerIdentity, IdentityError};
 use super::kind::{DeviceKind, DeviceRequest};
 use super::listing;
@@ -9161,5 +9161,32 @@ fn a_make_whose_lookup_of_the_state_directory_answers_eio_is_refused_ahead_of_th
         Some(&(made.clone(), true, line, false)),
         "(the first refused run that names the state directory: its path, a failed read with EIO, its line, \
          the directory stands behind it) of {refused:?}"
+    );
+}
+
+/// `open(2)` with `O_NOFOLLOW` returns `ELOOP` when the final path component is a symbolic link.
+#[test]
+fn a_control_write_at_a_final_symbolic_link_answers_eloop_and_leaves_the_link_s_target() {
+    let fixture = Fixture::new(4096);
+    let control = fixture.host.pci(BDF).join("driver_override");
+    let aside = fixture.root.join("aside");
+    fs::write(&aside, "kept\n").unwrap();
+    SysfsKernel.write(&control, "vfio-pci").unwrap();
+    assert_eq!(
+        fs::read_to_string(&control).unwrap(),
+        "vfio-pci",
+        "control: a regular file takes the value"
+    );
+    fs::remove_file(&control).unwrap();
+    symlink(&aside, &control).unwrap();
+    let written = SysfsKernel.write(&control, "vfio-pci");
+    assert_eq!(
+        written.map_err(|error| error.raw_os_error()),
+        Err(Some(libc::ELOOP))
+    );
+    assert_eq!(
+        fs::read_to_string(&aside).unwrap(),
+        "kept\n",
+        "the link's target keeps its bytes, where a write through the link holds the value"
     );
 }
