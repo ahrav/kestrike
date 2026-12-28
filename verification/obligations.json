@@ -6228,6 +6228,34 @@
       "reference": "the schedules are committed files: each records the digest of quint/endbind.qnt, which the replay compares with the file's bytes, the tool endbind_fixtures writes each schedule from the declaration of crates/kestrike-tools/src/quint_check/endbind.rs, no lane of this tree runs that tool, and the quint job checks the model under the record binding-end-model; the model holds no listing, and the replay hands each end that binds the one directory row of the step's host, under the instance of the step's lookup, and an empty listing, under which the listing's check of the end (BIND-LISTED) refuses nothing, so no schedule reaches RowUnlisted; agreement of the code with the committed schedules alone"
     },
     {
+      "id": "body-check-hold-outlives-the-pass-and-an-old-epoch-counts-nothing",
+      "property": "body-check-hold-outlives-the-pass-and-an-old-epoch-counts-nothing",
+      "transition": "a body checker's owner pushing a job whose hold names a packet, taking the job's verdict and moving its key ring to a new epoch with a rekey, racing the checking thread's pop, its pass over the packet's bytes and its verdict push; and one thread pushing two values through a ring of one slot while another pops them",
+      "invariant": "a pop returns each pushed value whole and in push order; the checker drops a job's hold only where it hands the job's verdict over, behind the pass's last read of the held bytes; and the key ring authenticates no frame by a verdict whose job was pushed under an earlier key epoch than the ring's",
+      "job": "loom",
+      "module": "body_check_model",
+      "tests": [
+        "net::body_check::body_check_model::a_pop_returns_each_pushed_value_whole_and_in_push_order",
+        "net::body_check::body_check_model::a_packet_stays_held_until_its_job_s_verdict_is_taken",
+        "net::body_check::body_check_model::a_verdict_of_a_job_pushed_under_the_old_epoch_is_counted_in_no_schedule"
+      ],
+      "controls": [
+        {
+          "test": "net::body_check::body_check_model::negative_control_a_tail_stored_ahead_of_the_slot_write_lets_a_pop_read_ahead",
+          "violation": "a verdict read ahead of its bytes"
+        },
+        {
+          "test": "net::body_check::body_check_model::negative_control_a_hold_dropped_with_its_job_out_races_the_pass_s_read",
+          "violation": "a packet given back with a job out"
+        },
+        {
+          "test": "net::body_check::body_check_model::negative_control_an_owner_that_counts_by_the_pass_alone_counts_a_job_of_the_old_epoch",
+          "violation": "a job of an old epoch counted"
+        }
+      ],
+      "reference": "the loom model over the production ring push and pop, Checker::push, Checker::take, Checker::rekey, Worker::run, pass and KeyRing::authenticate_checked; the write of the packet's custody cell at the hold's drop stands for the buffer's return to its pool"
+    },
+    {
       "id": "boot-nonce-requires-complete-entropy",
       "property": "boot-nonce-requires-complete-entropy",
       "transition": "public auth boot_nonce over scripted getrandom",

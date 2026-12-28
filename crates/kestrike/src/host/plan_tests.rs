@@ -16,7 +16,8 @@ use std::thread::Scope;
 use std::time::{Duration, Instant};
 
 use super::{
-    BUDGET, COVERAGE_SHARE, INTERVALS, Plan, Refused, SUFFIX, TICK, coverage_ceiling, recovery_cpus,
+    BUDGET, COVERAGE_SHARE, INTERVALS, Plan, Refused, SUFFIX, TICK, checking, coverage_ceiling,
+    recovery_cpus,
 };
 use crate::bind::{DeviceKind, NvmeBinding};
 use crate::failover::attachments::InstanceId;
@@ -315,6 +316,48 @@ fn the_plan_of_a_local_nvme_disk_holds_the_data_buffers_its_puts_lend_from() {
         put.lent_packets() <= u64::from(data) && put.lends(data, 8192),
         "{data} data buffers for {} PUTs",
         put.puts
+    );
+}
+
+#[test]
+fn an_nvme_plan_takes_its_body_check_cpus_out_of_the_recovery_set_and_says_what_it_lacks() {
+    let set = |cpus: &[usize]| CpuSet::from_cpus(cpus).expect("CPUs inside the set's width");
+    let planned = |recovery: &[usize], kind: Option<DeviceKind>| {
+        let entry = kind.map(mapped);
+        let plan = Plan::of(&configured(), set(recovery), entry.as_ref());
+        let plan = plan.expect("the lab configuration plans");
+        let left: Vec<usize> = plan.storage.volume().recovery.cpus.cpus().collect();
+        let lacks = plan.body_check_shortfall();
+        (plan.body_check_cpus().to_vec(), left, lacks)
+    };
+    let nvme = Some(DeviceKind::Nvme);
+    assert_eq!(planned(&[3, 5, 9], nvme), (vec![9], vec![3, 5], None));
+    assert_eq!(planned(&[3, 5], nvme), (vec![5], vec![3], None));
+    let (checks, left, lacks) = planned(&[3], nvme);
+    assert_eq!((checks, left), (vec![], vec![3]));
+    let lacks = lacks.expect("no thread of one");
+    assert!(lacks.starts_with("body checks: 0 of 1 threads"), "{lacks}");
+    for other in [None, Some(DeviceKind::Ebs), Some(DeviceKind::Hdd)] {
+        assert_eq!(
+            planned(&[3, 5, 9], other),
+            (vec![], vec![3, 5, 9], None),
+            "{other:?}"
+        );
+    }
+    let two = |recovery: &[usize]| {
+        let (left, checks) = checking(set(recovery), 2);
+        (checks.cpus, left.cpus().collect::<Vec<usize>>())
+    };
+    assert_eq!(two(&[3, 5, 9, 11]), (vec![9, 11], vec![3, 5]));
+    assert_eq!(two(&[3, 5, 9]), (vec![5, 9], vec![3]));
+    assert_eq!(two(&[3, 5]), (vec![5], vec![3]));
+    assert_eq!(two(&[3]), (vec![], vec![3]));
+    assert_eq!(two(&[]), (vec![], vec![]));
+    let plan = planned_on(&configured(), DeviceKind::Nvme).expect("the lab configuration plans");
+    assert_eq!(
+        plan.body_checks(),
+        4 * 16,
+        "four PUT records of a window of 16"
     );
 }
 

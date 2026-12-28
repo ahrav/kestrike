@@ -1,8 +1,7 @@
 //! These tests check the owner's turn order for fills.
 
-use super::checkers::HOLD_VERDICTS;
 use super::frame::{Header, Kind};
-use super::owner::{OwnerConfig, Step, TURN_STEPS};
+use super::owner::{HOLD_VERDICTS, OwnerConfig, Step, TURN_STEPS};
 use super::owner_tests::{OWNER, PRINCIPALS, payload};
 use super::put::{PutConfig, take_fill_reads};
 use super::put_tests::{
@@ -535,7 +534,19 @@ fn a_verdict_of_a_later_turn_is_settled_behind_that_turn_s_reading_of_the_author
         scene.replies(PEER);
         time.set(u64::MAX);
         drop(held);
+        record();
         scene.polls(1);
+        assert_eq!(
+            recorded(),
+            [
+                Step::Turn,
+                Step::Received,
+                Step::Verdicts,
+                Step::Hits,
+                Step::Progress
+            ],
+            "the verdicts are taken behind the turn's reading of the authority"
+        );
         assert_eq!(
             written(&scene) - before,
             0,
@@ -594,22 +605,4 @@ fn an_altered_header_tag_a_replay_and_a_repeat_of_an_owed_place_cause_no_command
             "the fourth piece under its true header tag fills the segment"
         );
     });
-}
-
-#[test]
-fn the_next_job_is_the_first_staged_one_for_the_checker_that_owes_the_fewer_bytes() {
-    use super::checkers::next_job;
-    assert_eq!(next_job(0, &[0, 0]), None, "nothing is staged");
-    assert_eq!(next_job(3, &[8192, 4096]), Some((0, 1)));
-    assert_eq!(next_job(3, &[4096, 8192]), Some((0, 0)));
-    assert_eq!(
-        next_job(1, &[4096, 4096]),
-        Some((0, 0)),
-        "a tie takes the first"
-    );
-    assert_eq!(
-        next_job(2, &[0]),
-        Some((0, 0)),
-        "one checker takes every job"
-    );
 }

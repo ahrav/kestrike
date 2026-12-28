@@ -106,10 +106,9 @@ mod attribution_tests;
 #[cfg(test)]
 pub(crate) mod audit;
 mod auth;
-mod body_check;
-mod checkers;
 pub(crate) use auth::SHA256_IV;
 pub(crate) use auth::{Keyed, digest_bytes, keyed, outer_block, padded};
+pub mod body_check;
 #[cfg(test)]
 mod campaign_tests;
 #[cfg(test)]

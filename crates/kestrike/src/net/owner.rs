@@ -61,8 +61,7 @@ use super::auth::{
     AuthError, Authenticated, EntropyError, HeaderAuthenticated, KeyEntry, KeyError, KeyRing,
     TAG_LEN, nonce_from, os_entropy,
 };
-use super::body_check::Job;
-use super::checkers::{Checkers, next_job};
+use super::body_check::{BodyCheckers, Checker, Job, Verdict};
 use super::datagram::{
     DatagramError, Datagrams, HEADER_LEN, MAX_PACKED_GETS, Outgoing, Payload, PeerId, Received,
 };
@@ -568,6 +567,7 @@ thread_local! {
     /// Planted: a request is released while the device command of its read still holds its response buffers.
     pub(super) static RELEASE_UNDRAINED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(super) static TURN_STEPS: std::cell::RefCell<Option<Vec<Step>>> = const { std::cell::RefCell::new(None) };
+    pub(super) static HOLD_VERDICTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]
@@ -616,7 +616,7 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     requests: Requests<ValidatedChunk<'a>, Put<'s, 'a, P>>,
     serve: ServeCore,
     put: PutCore<'m>,
-    checks: Checkers<'a, Place>,
+    checks: BodyCheckers<'a, Place>,
     ring: KeyRing,
     /// The peers the configuration granted PUT, fixed for the owner's life.
     permits: PutPermits,
@@ -1793,6 +1793,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 lends: config.put.lends(receive.data_cap(), shape.chunk_len),
             };
             let put = PutCore::new(config.put, &limits, resend_key, &requests, &mut staged)?;
+            let checks = Checker::<NicHold<'a>, Place>::charge(
+                checks_capacity(&config.put),
+                usize::from(peers),
+            );
+            staged.charge(checks.unwrap_or(usize::MAX))?;
             Ok((sessions, requests, serve, put))
         });
         let (sessions, requests, serve, put) = match built {
@@ -1807,7 +1812,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         } = bundle;
         let reaped_at = volume.response_holds_ended();
         let authority_seen = (volume.authority_state(), volume.serving_token());
-        let checks = Checkers::start(receive.data_cap(), &[], &ring)
+        let checks = BodyCheckers::start(checks_capacity(&config.put), &[], &ring)
             .expect("the inline checker starts no thread");
         Ok(Self {
             config,
@@ -1968,7 +1973,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 shape.read_windows,
                 shape.read_ahead,
             )?,
-            put: PutCore::<'m>::charge(&config.put, (peers, slots), fragments)?,
+            put: PutCore::<'m>::charge(&config.put, (peers, slots), fragments)?.checked_add(
+                Checker::<NicHold<'a>, Place>::charge(checks_capacity(&config.put), peer_count)?,
+            )?,
         })
     }
 
@@ -3762,13 +3769,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         holds: [Option<(NicHold<'a>, PeerId, u32)>; DATA_GROUP],
         outcomes: &mut [Option<Result<(), DropReason>>; DATA_GROUP],
     ) -> [Option<Place>; DATA_GROUP] {
-        let staged = places.iter().flatten().count();
         let (key_epoch, endpoint) = (self.ring.epoch(), self.config.endpoint);
         for (at, hold) in holds.into_iter().enumerate() {
             let (Some(place), Some((hold, peer, len))) = (places[at], hold) else {
-                continue;
-            };
-            let Some((_, checker)) = next_job(staged, self.checks.owed()) else {
                 continue;
             };
             let job = Job::new(
@@ -3783,7 +3786,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             let Some(job) = job else {
                 continue;
             };
-            match self.checks.push(checker, hold, job, len - BODY_AT as u32) {
+            match self.checks.push(hold, job) {
                 Ok(()) => {
                     places[at] = None;
                     outcomes[at] = Some(Ok(()));
@@ -3800,29 +3803,69 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
         assert!(!self.checks.failed(), "a body checker's thread ended");
         #[cfg(test)]
-        step(Step::Verdicts);
-        let mut places = [None; DATA_GROUP];
-        let mut count = 0;
-        while let Some(verdict) = self.checks.take() {
-            places[count] = Some(verdict.place);
-            count += 1;
-            if count == DATA_GROUP {
-                self.settle_verdicts(std::mem::take(&mut places), now_us);
-                count = 0;
-            }
+        if HOLD_VERDICTS.get() {
+            return;
         }
-        if count > 0 {
-            self.settle_verdicts(places, now_us);
+        #[cfg(test)]
+        step(Step::Verdicts);
+        while let Some(verdict) = self.checks.take() {
+            if let Err(reason) = self.settle_verdict(&verdict, now_us) {
+                self.report.handled -= 1;
+                self.drop_as(reason, 1);
+            }
         }
         self.publish_ended(now_us);
     }
 
-    fn settle_verdicts(&mut self, places: [Option<Place>; DATA_GROUP], now_us: u64) {
-        let mut outcomes = [None; DATA_GROUP];
-        self.settle_data(places, [None, None, None, None], &mut outcomes, now_us);
-        for reason in outcomes.into_iter().flatten().filter_map(Result::err) {
-            self.report.handled -= 1;
-            self.drop_as(reason, 1);
+    fn settle_verdict(&mut self, verdict: &Verdict<Place>, now_us: u64) -> Result<(), DropReason> {
+        let place = verdict.place;
+        if !verdict.passed {
+            let status = match self.volume.is_lost() {
+                true => Status::OwnerUnavailable,
+                false => Status::IntegrityError,
+            };
+            let (requests, serve) = (&mut self.requests, &mut self.serve);
+            self.put
+                .settle_place(requests, serve, place, Err(status), now_us);
+            return Err(match verdict.checked().tagged() {
+                true => DropReason::Body,
+                false => DropReason::Unauthenticated,
+            });
+        }
+        let lost = self.volume.is_lost();
+        let checked = self
+            .put
+            .placed(&self.requests, place)
+            .map(|(packet, peer)| {
+                let frame = parse(self.crc, packet.bytes(), false).map_err(|_| DropReason::Body)?;
+                let frame = (self.ring)
+                    .authenticate_checked(&frame, peer, verdict)
+                    .map_err(|_| DropReason::Unauthenticated)?;
+                frame.check_body(self.crc).map_err(|_| DropReason::Body)?;
+                let session = self.sessions.holds(&frame).ok_or(DropReason::Session)?;
+                Ok((session, frame.header()))
+            });
+        let settled = match checked {
+            _ if lost => Err(Status::OwnerUnavailable),
+            Some(Ok((session, ref header))) => Ok((session, header)),
+            Some(Err(_)) | None => Err(Status::IntegrityError),
+        };
+        let passed =
+            self.put
+                .settle_place(&mut self.requests, &mut self.serve, place, settled, now_us);
+        if passed {
+            self.put.count(
+                &mut self.requests,
+                &mut self.serve,
+                &mut self.volume,
+                self.receive,
+                place.table(),
+                now_us,
+            );
+        }
+        match checked {
+            Some(Err(reason)) => Err(reason),
+            _ => declined(passed),
         }
     }
 
@@ -6033,6 +6076,15 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         Ok(())
     }
 
+    pub fn check_bodies_on(&mut self, cpus: &[usize]) -> std::io::Result<()> {
+        if self.checks.out() != 0 {
+            return Err(std::io::Error::from(std::io::ErrorKind::ResourceBusy));
+        }
+        let started = BodyCheckers::start(checks_capacity(&self.config.put), cpus, &self.ring)?;
+        drop(std::mem::replace(&mut self.checks, started).end());
+        Ok(())
+    }
+
     /// This owner's boot nonce, which every session it activates carries.
     pub fn boot_nonce(&self) -> [u8; 16] {
         self.sessions.nonce()
@@ -6477,6 +6529,10 @@ const DATA_GROUP: usize = 4;
 
 const LOOKS: u32 = 3;
 
+fn checks_capacity(put: &PutConfig) -> u32 {
+    put.puts.saturating_mul(put.window).max(1)
+}
+
 trait DataPass<'f, 'b: 'f> {
     type Verified;
 
@@ -6498,7 +6554,7 @@ impl<'f, 'b: 'f> DataPass<'f, 'b> for HeaderPass<'_> {
     type Verified = HeaderAuthenticated<'f, 'b>;
 
     #[cfg(test)]
-    const TALLIES: bool = false;
+    const TALLIES: bool = true;
 
     fn verify<const N: usize>(
         &self,
@@ -6513,7 +6569,7 @@ impl<'f, 'b: 'f> DataPass<'f, 'b> for BodyPass<'_> {
     type Verified = Authenticated<'f, 'b>;
 
     #[cfg(test)]
-    const TALLIES: bool = true;
+    const TALLIES: bool = false;
 
     fn verify<const N: usize>(
         &self,
