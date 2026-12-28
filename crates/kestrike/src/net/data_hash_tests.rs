@@ -1,12 +1,14 @@
 //! At each tested length and split, both data-key hash engines must match the `polyval` crate's POLYVAL of the joined, zero-padded body, whether the slices share a buffer or occupy separate buffers.
+//! A stream absorbed in pieces must finish to the same POLYVAL, and its checksum to the bitwise crc32c of the body.
 
 use std::ops::Range;
 
 use polyval::universal_hash::UniversalHash;
 
+use crate::storage::record::mechanisms;
 use crate::storage::seeded::SplitMix64;
 
-use super::data_hash::DataHash;
+use super::data_hash::{Absorbed, DataHash};
 
 /// The `polyval` crate's POLYVAL of `body`, zero-padded to whole blocks, under `key`.
 fn reference(key: [u8; 16], body: &[u8]) -> [u8; 16] {
@@ -137,5 +139,99 @@ fn the_pmull_engine_runs_and_matches_the_reference() {
         detected!(aarch64: "neon", "aes", "sha3"),
         || runs(Kernel::PolyvalPmull),
         both_engines_match_the_reference_polyval_at_every_length_and_split,
+    );
+}
+
+/// `0x82F6_3B78` encodes the reflected Castagnoli polynomial.
+fn bitwise_crc32c(bytes: &[u8]) -> u32 {
+    let mut register = !0u32;
+    for &byte in bytes {
+        register ^= u32::from(byte);
+        for _ in 0..8 {
+            register = (register >> 1) ^ (0x82F6_3B78 & (register & 1).wrapping_neg());
+        }
+    }
+    !register
+}
+
+/// `DataHash::finish` resets `absorbed`, so a second call returns the empty stream's digest.
+fn stream_matches(key: [u8; 16], body: &[u8], cuts: &[usize], expected: ([u8; 16], u32)) {
+    for hash in [DataHash::new(key), DataHash::portable(key)] {
+        for (name, mechanism) in mechanisms() {
+            let mut absorbed = Absorbed::default();
+            let mut crc = mechanism.start();
+            let mut from = 0;
+            for &cut in cuts.iter().chain([&body.len()]) {
+                hash.absorb_and_fold(&mut absorbed, &mut crc, &body[from..cut]);
+                from = cut;
+            }
+            let context = format!(
+                "length {} cuts {cuts:?} wide {} crc {name}",
+                body.len(),
+                hash.is_wide()
+            );
+            assert_eq!(hash.finish(&mut absorbed), expected.0, "{context}");
+            assert_eq!(crc.finish(), expected.1, "{context}");
+            assert_eq!(hash.finish(&mut absorbed), [0; 16], "{context}");
+        }
+    }
+}
+
+/// Offsets 0 through 15 vary the body's starting position within the buffer. Short pieces exercise partial blocks across calls.
+///
+/// POLYVAL processes the pieces as one block sequence and pads only the final partial block. CRC32C covers every body byte.
+#[test]
+fn a_stream_in_pieces_finishes_to_the_digest_and_the_checksum_of_the_body() {
+    let mut rng = SplitMix64::new(0x00DA_7A02);
+    let lengths = (0..=2100usize).chain([
+        3071, 3072, 3073, 4095, 4096, 4097, 8043, 8044, 8045, 8191, 8192, 8193, 16_389,
+    ]);
+    for len in lengths {
+        let key: [u8; 16] = bytes(&mut rng);
+        let shift = len % 16;
+        let buffer: Vec<u8> = (0..shift + len).map(|_| rng.next_u64() as u8).collect();
+        let body = &buffer[shift..];
+        let expected = (reference(key, body), bitwise_crc32c(body));
+        stream_matches(key, body, &[], expected);
+        let splits = [0, 1, 15, 16, 17, len / 2, len.saturating_sub(1), len]
+            .into_iter()
+            .chain((0..len).step_by(97))
+            .chain([(rng.next_u64() as usize) % (len + 1)])
+            .filter(|&split| split <= len);
+        for split in splits {
+            stream_matches(key, body, &[split], expected);
+            let second = split + (rng.next_u64() as usize) % (len - split + 1);
+            stream_matches(key, body, &[split, second], expected);
+        }
+        let mut small = Vec::new();
+        let mut at = 0;
+        while at < len {
+            at = (at + (rng.next_u64() as usize) % 41).min(len);
+            small.push(at);
+        }
+        stream_matches(key, body, &small, expected);
+    }
+}
+
+#[test]
+fn a_fragment_cut_116_to_368_bytes_before_its_end_finishes_to_its_digest_and_checksum() {
+    let mut rng = SplitMix64::new(0x00DA_7A03);
+    let key: [u8; 16] = bytes(&mut rng);
+    let body: Vec<u8> = (0..8192).map(|_| rng.next_u64() as u8).collect();
+    let expected = (reference(key, &body), bitwise_crc32c(&body));
+    for second in (116..=368).step_by(4) {
+        stream_matches(key, &body, &[8192 - second], expected);
+    }
+}
+
+/// On aarch64 hosts with `neon`, `aes`, `sha3` and `crc`, the stream test exercises `Kernel::PolyvalCrc` at least once.
+#[test]
+fn the_joined_kernel_runs_and_matches_the_references() {
+    use crate::isa_witness::{Kernel, detected, runs, witness};
+    witness(
+        "polyval-crc",
+        detected!(aarch64: "neon", "aes", "sha3", "crc"),
+        || runs(Kernel::PolyvalCrc),
+        a_stream_in_pieces_finishes_to_the_digest_and_the_checksum_of_the_body,
     );
 }

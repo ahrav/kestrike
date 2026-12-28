@@ -100,6 +100,9 @@ impl<C: Retaining> Core<C> {
                 range,
                 chunk,
                 window_crcs,
+                body_crcs: &[],
+                digests: &[],
+                digest_valid: 0,
             },
             now_us,
         )
@@ -3416,14 +3419,26 @@ fn a_delivered_chunk_caches_the_digests_of_its_whole_fragments() {
     for split in [None, Some(12_288u64)] {
         let mut core = core();
         let id = started(&mut core, &get(1, 0, 8), 8);
-        let mut digest = |bytes: &[u8]| Some(stand_in_digest(bytes));
         let chunks: Vec<std::ops::Range<u64>> = match split {
             None => std::iter::once(0..body as u64).collect(),
             Some(at) => vec![0..at, at..body as u64],
         };
         for range in chunks {
             let bytes: Chunk = payload[range.start as usize..range.end as usize].into();
-            assert!(core.serve.chunk_with_digests(
+            let first = range.start / 8192;
+            let (mut digests, mut digest_valid) = (Vec::new(), 0_u64);
+            for index in first..range.end.div_ceil(8192) {
+                let (start, end) = (index * 8192, ((index + 1) * 8192).min(body as u64));
+                let whole = start >= range.start && end <= range.end;
+                let held = &payload[start as usize..end as usize];
+                digests.push(if whole {
+                    stand_in_digest(held)
+                } else {
+                    [0; 16]
+                });
+                digest_valid |= u64::from(whole) << (index - first);
+            }
+            assert!(core.serve.chunk(
                 &mut core.requests,
                 id,
                 manifest,
@@ -3431,9 +3446,11 @@ fn a_delivered_chunk_caches_the_digests_of_its_whole_fragments() {
                     range,
                     chunk: bytes,
                     window_crcs: &[],
+                    body_crcs: &[],
+                    digests: &digests,
+                    digest_valid,
                 },
                 0,
-                Some(&mut digest),
             ));
         }
         let sent = frames(&mut core);

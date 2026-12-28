@@ -75,11 +75,12 @@ use super::permit::PutPermits;
 use super::put::{Departed, Put, PutConfig, PutCore, PutLimits, next_set};
 use super::requests::{RequestId, RequestTable};
 use super::serve::{
-    Asker, ChunkInput, FragmentDigest, GetOutcome, Manifest, Out, READ_ANSWER_US, ReadEnd,
-    ServeConfig, ServeCore, header,
+    Asker, ChunkInput, GetOutcome, Manifest, Out, READ_ANSWER_US, ReadEnd, ServeConfig, ServeCore,
+    header,
 };
 use super::served::{Request, Requests};
 use super::session::{Admitted, Bootstrap, Caps, RekeyError, Role, SessionReject, Sessions};
+use super::walk::{Lent, Session, Walks};
 
 /// An owner's identity, caps, transfer timing and per-turn work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -630,6 +631,7 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     parked: Parked<'s, P>,
     /// Each read operation slot's request slot.
     by_op: Box<[Option<u16>]>,
+    walks: Walks,
     events: Vec<ReadEvent<'a>>,
     /// The peers served, numbered from 0.
     peers: u16,
@@ -1788,6 +1790,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             bound: vec![None; slots as usize].into_boxed_slice(),
             parked: Parked::new(config.follow, slots, peers),
             by_op: vec![None; shape.read_ops as usize].into_boxed_slice(),
+            walks: Walks::new(
+                crate::storage::Crc32c::detect(),
+                shape.read_ops,
+                ServeCore::digest_row(shape.read_windows),
+            ),
             events: Vec::with_capacity(events(&shape)),
             peers,
             admission: Admission::Open,
@@ -1869,6 +1876,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     .div_ceil(64)
                     .checked_mul(size_of::<u64>())?,
             )?
+            .checked_add(Walks::charge(
+                shape.read_ops,
+                ServeCore::digest_row(shape.read_windows),
+            )?)?
             .checked_add(events(shape).checked_mul(size_of::<ReadEvent<'a>>())?)?
             .checked_add(Parked::<'s, P>::bytes(config.follow, slots, peers))?
             .checked_add(Self::window_bytes(window))?
@@ -2388,7 +2399,32 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         {
             self.turn_stages.1 += 1;
         }
-        self.volume.poll_storage_prepared(now_us, &mut self.events);
+        {
+            let Self {
+                volume,
+                events,
+                walks,
+                ring,
+                by_op,
+                bound,
+                serve,
+                requests,
+                sessions,
+                config,
+                ..
+            } = self;
+            let session = |op: ReadOp| {
+                let id = request_of(by_op, bound, op)?;
+                read_session(serve, requests, sessions, id)
+            };
+            let mut lent = Lent {
+                walks,
+                ring,
+                endpoint: config.endpoint,
+                session,
+            };
+            volume.poll_storage_folding(now_us, events, &mut lent);
+        }
         self.observe_authority(now_us);
         self.deliver(now_us);
         self.put.progress(
@@ -4365,6 +4401,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             ring,
             sessions,
             config,
+            walks,
             ..
         } = self;
         let endpoint = config.endpoint;
@@ -4376,42 +4413,42 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     info,
                     range,
                     chunk,
-                } => match request_of(by_op, bound, op) {
-                    Some(id) if *admission != Admission::Closed && !requests.get_is_ended(id) => {
-                        let window_crcs = volume.chunk_crcs(&chunk);
-                        let manifest = Manifest::from(&info);
-                        // The digests are cached under the request's session when it is the peer's active one; a frame of that request later travels under that session or none.
-                        let session = serve.session_of(requests, id).and_then(|(peer, epoch)| {
-                            let active = sessions
-                                .active(peer)
-                                .filter(|active| active.epoch == epoch)?;
-                            let nonces = sessions.nonces(active.peer)?;
-                            Some((peer, nonces))
+                } => {
+                    let live = request_of(by_op, bound, op).filter(|id| {
+                        *admission != Admission::Closed && !requests.get_is_ended(*id)
+                    });
+                    // The digests are cached under the request's session when it is the peer's active one; a frame of that request later travels under that session or none.
+                    let session = live.and_then(|id| read_session(serve, requests, sessions, id));
+                    let manifest = Manifest::from(&info);
+                    if let Some((peer, nonces)) = session {
+                        ring.with_data_hash(peer, endpoint, nonces, |hash| {
+                            walks.seal(op, &range, manifest.total(), hash)
                         });
-                        let mut digest = session.map(|(peer, nonces)| {
-                            move |bytes: &[u8]| {
-                                ring.data_digest(peer, endpoint, nonces, [bytes, &[]])
-                            }
-                        });
-                        serve.chunk_with_digests(
-                            requests,
-                            id,
-                            manifest,
-                            ChunkInput {
-                                range,
-                                chunk,
-                                window_crcs,
-                            },
-                            now_us,
-                            digest
-                                .as_mut()
-                                .map(|digest| digest as &mut FragmentDigest<'_>),
-                        );
-                        *regrant = true;
-                        set_slot(wanting, id.slot());
                     }
-                    _ => report.discarded += 1,
-                },
+                    let taken = walks.take(op, &range, session);
+                    match live {
+                        Some(id) => {
+                            let window_crcs = volume.chunk_crcs(&chunk);
+                            serve.chunk(
+                                requests,
+                                id,
+                                manifest,
+                                ChunkInput {
+                                    range,
+                                    chunk,
+                                    window_crcs,
+                                    body_crcs: taken.body_crcs,
+                                    digests: taken.digests,
+                                    digest_valid: taken.whole,
+                                },
+                                now_us,
+                            );
+                            *regrant = true;
+                            set_slot(wanting, id.slot());
+                        }
+                        None => report.discarded += 1,
+                    }
+                }
                 ReadEvent::Done { op, info, status } => {
                     let Some(id) = request_of(by_op, bound, op) else {
                         continue;
@@ -7074,3 +7111,16 @@ macro_rules! reported {
 }
 
 use reported;
+
+fn read_session<C, F>(
+    serve: &ServeCore,
+    requests: &Requests<C, F>,
+    sessions: &Sessions,
+    id: RequestId,
+) -> Option<Session> {
+    let (peer, epoch) = serve.session_of(requests, id)?;
+    let active = sessions
+        .active(peer)
+        .filter(|active| active.epoch == epoch)?;
+    Some((peer, sessions.nonces(active.peer)?))
+}
