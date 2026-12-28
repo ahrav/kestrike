@@ -1253,7 +1253,10 @@ fn a_neighbor_impaired_behind_the_mark_latches_the_hold_while_the_evidence_stand
     let zone = survey.observation().zone.as_ref().unwrap();
     let records = zone.shards[0].records.as_ref().unwrap().as_ref().unwrap();
     assert!(records.judgement.others > 0, "premise: a counted neighbor");
-    assert!(!cell.zone.hold_due(records), "the shared latch is not due");
+    assert!(
+        !cell.zone.hold_due(zone, records),
+        "the shared latch is not due"
+    );
     offer(&mut cell, &[own, free]);
     ticks(&mut cell, 6);
     moved_to(&cell, 1, &free, FIRST + 1);
