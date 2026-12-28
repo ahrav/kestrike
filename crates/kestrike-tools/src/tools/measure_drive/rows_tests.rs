@@ -14,8 +14,8 @@ use std::io::{self, Write};
 
 use super::samples::{Pair, Patches};
 use super::support_tests::{
-    Asked, CONCURRENCY, Call, Case, Change, File, MEMBER, ORIGIN_US, POPULATION, RATE, Rig, Sample,
-    Span, UNIX_US, WORKLOAD, content, drive, due_us, engine, owner,
+    Asked, CONCURRENCY, Call, Case, Change, File, MEMBER, ORIGIN_US, POPULATION, Rig, Sample, Span,
+    UNIX_US, WORKLOAD, at_rate, content, drive, due_us, engine, owner,
 };
 use super::{Decision, Stop, TURN_US};
 use crate::measure::sha256;
@@ -203,7 +203,7 @@ fn a_row_states_its_place_among_the_admitted_calls_and_the_client_s_count_in_fli
     rig.busy_us = 0..2 * TURN_US;
     let file = case.closes(&mut rig);
     assert_eq!(rig.changed, 2, "both holds reached the driver");
-    assert_eq!(rig.busy.len(), 2, "the client answered two offers busy");
+    assert_eq!(rig.busy().len(), 2, "the client answered two offers busy");
     let rows: Vec<&Sample> = file.spans.iter().flat_map(|span| &span.rows).collect();
     for row in &rows {
         let call = match row.op.as_str() {
@@ -355,7 +355,7 @@ fn a_closed_loop_offers_a_busy_request_again_and_counts_a_held_request_in_flight
     assert_eq!(load.rows[0].end_us - load.rows[0].start_us, 6 * TURN_US);
     // Each busy turn offers the loop's next request once, and nothing behind it.
     let offers = [0, TURN_US].map(|turn_us| (turn_us, Call::Put, case.load[0].key));
-    assert_eq!(rig.busy, offers);
+    assert_eq!(rig.busy(), offers);
     let flying = rig.flying_in(&(load.begin_us..load.end_us.unwrap()));
     // No request is in flight while the client is busy; behind that the loop is full while it
     // has a request to start, the held fill counted with the two beside it. The held fill
@@ -426,7 +426,7 @@ fn a_refused_and_a_failed_steady_get_and_a_saturation_miss_are_rows_and_the_file
         }
         // The driver tries the request once and answers no such end with a fill: it asks the
         // client what a run with no fault asks, call for call.
-        assert_eq!(rig.gets, reference.gets, "{phase}");
+        assert_eq!(rig.gets(), reference.gets(), "{phase}");
         assert_eq!(rig.puts, reference.puts, "{phase}");
     }
 }
@@ -491,9 +491,7 @@ fn saturating_for(seconds: u64) -> String {
 /// requests of its two seconds, in the tape's order and 25,000 microseconds apart.
 #[test]
 fn a_case_of_another_rate_holds_one_get_row_for_each_request_of_its_steady_phase() {
-    let found = WORKLOAD.split_once("\"requests_per_second\": 30,");
-    let (ahead, behind) = found.expect("the workload sends 30 requests a second");
-    let case = Case::of(&format!("{ahead}\"requests_per_second\": 40,{behind}"));
+    let case = Case::of(&at_rate(40));
     let file = case.closes(&mut Rig::default());
     let (begin_us, gets) = (file.span("steady").begin_us, file.steady_gets());
     let rows: Vec<(u64, u64)> = gets.iter().map(|row| (row.key, row.intended_us)).collect();
@@ -527,7 +525,7 @@ fn the_saturation_phase_sends_for_the_plan_s_span_and_closes_behind_a_request_he
         assert_eq!((saturation.rows[0].end_us, end_us), (closes_us, closes_us));
         // Each turn of the span sends, a full loop in the first and the slots beside the held
         // GET in each turn behind it, and no turn at or behind the span's end does.
-        let sent = rig.gets.iter().filter(|(at_us, _)| *at_us >= begin_us);
+        let sent = rig.gets().iter().filter(|(at_us, _)| *at_us >= begin_us);
         let sent: Vec<u64> = sent.map(|(at_us, _)| at_us - begin_us).collect();
         let mut spans = vec![0; CONCURRENCY];
         for turn in 1..turns {
@@ -577,7 +575,7 @@ fn a_saturation_get_answered_busy_is_offered_again_in_its_place_and_moves_no_end
     // behind it.
     let next = case.saturation[CONCURRENCY].key;
     let offers = [busy_us.start, busy_us.start + TURN_US].map(|at_us| (at_us, Call::Get, next));
-    assert_eq!(rig.busy, offers);
+    assert_eq!(rig.busy(), offers);
     // The request the client answered `busy` keeps its place behind the loop admitted ahead of
     // it: it starts in the turn the client has room, and the rows follow the section from its
     // first request.
@@ -622,7 +620,7 @@ fn a_get_answered_busy_in_the_span_s_last_turn_is_not_offered_again_and_the_phas
     assert_eq!(saturation.begin_us, begin_us);
     // The busy turn offers the loop's next request once, and nothing is offered behind it.
     let next = case.saturation[sent % case.saturation.len()].key;
-    assert_eq!(rig.busy, [(last_us, Call::Get, next)]);
+    assert_eq!(rig.busy(), [(last_us, Call::Get, next)]);
     let admitted = rig.gets_in(&(begin_us..u64::MAX)).len();
     assert_eq!((admitted, saturation.rows.len()), (sent, sent));
     // The last rows end where the busy turn starts, and the phase a turn later, at the span's
@@ -653,7 +651,7 @@ fn a_busy_get_whose_offer_carries_the_clock_to_the_span_s_end_ends_the_phase_wit
     let begin_us = case.closes(&mut reference).span("saturation").begin_us;
     // The stand-in's clock at the saturation's begin is a turn's length for each turn ahead of
     // it, and the client is busy from there on.
-    let ahead = reference.turn_ends.iter();
+    let ahead = reference.turn_ends().iter();
     let ahead = ahead.filter(|end_us| **end_us <= begin_us).count() as u64;
     let turns = case.saturation_us / (TURN_US + 1);
     assert_eq!(turns * (TURN_US + 1) + 1, case.saturation_us);
@@ -667,8 +665,8 @@ fn a_busy_get_whose_offer_carries_the_clock_to_the_span_s_end_ends_the_phase_wit
     // One offer of the section's first GET ahead of each turn, and one behind the last.
     let first = case.saturation[0].key;
     let offers = (0..=turns).map(|turn| ((ahead + turn) * TURN_US, Call::Get, first));
-    assert_eq!(rig.busy, offers.collect::<Vec<_>>());
-    assert_eq!(rig.turn_ends.len() as u64, ahead + turns);
+    assert_eq!(rig.on_the_stand_in_clock().busy, offers.collect::<Vec<_>>());
+    assert_eq!(rig.turn_ends().len() as u64, ahead + turns);
 }
 
 /// The slow writer's record of a line is the writer's time at the line's first byte, and a line
@@ -705,20 +703,20 @@ fn a_phase_ends_at_the_end_of_its_last_turn_whatever_time_the_writer_takes() {
     let closed = |requests: usize| requests.div_ceil(CONCURRENCY);
     let last = case.steady.len() - 1;
     assert!(case.steady[last].key < POPULATION, "the last request hits");
-    let offered = (last as u64 * 1_000_000 / RATE).div_ceil(TURN_US) as usize;
+    let offered = case.due_us(0, last).div_ceil(TURN_US) as usize;
     let missed = |asked: &&Asked| asked.key >= POPULATION;
     let read_back = closed(case.steady.iter().filter(missed).count());
     let load = closed(case.load.len());
     let steady = load + offered + 1;
     let saturation = steady + read_back + (case.saturation_us / TURN_US) as usize;
-    assert_eq!(rig.turn_ends.len(), saturation, "the turns of the run");
+    assert_eq!(rig.turn_ends().len(), saturation, "the turns of the run");
     assert_eq!(slow.line_starts_us.len(), file.lines.len());
     let last_turns = [load, steady, saturation];
     for (span, turns) in file.spans.iter().zip(last_turns) {
         let end_us = span.end_us.expect("each phase closes");
         assert_eq!(
             end_us,
-            rig.turn_ends[turns - 1],
+            rig.turn_ends()[turns - 1],
             "phase {} ends where its last turn ends",
             span.name
         );
@@ -730,8 +728,9 @@ fn a_phase_ends_at_the_end_of_its_last_turn_whatever_time_the_writer_takes() {
         // The stand-in's clock where the phase's last turn ends is its start and a turn, and
         // what the end stamp holds beside it is the writer's time by then: the time the writer
         // had taken where it took the phase's opening line, which stands ahead of the first row,
-        // so no line of the phase stands ahead of the stamp.
-        let turn_end_us = rig.turns[turns - 1].0 + TURN_US;
+        // so no line of the phase stands ahead of the stamp. The writer moved the rig's clock,
+        // so the turn's start is read on the stand-in's clock by name.
+        let turn_end_us = rig.on_the_stand_in_clock().turns[turns - 1].0 + TURN_US;
         assert_eq!(
             starts_us[first - 1],
             end_us - turn_end_us,
@@ -808,7 +807,7 @@ fn a_row_or_an_end_line_the_writer_refuses_stops_the_run_with_the_lines_ahead_of
     let steady = whole.span("steady");
     let steady_end_us = steady.end_us.expect("the phase closes");
     let turns = rig
-        .turn_ends
+        .turn_ends()
         .iter()
         .filter(|end_us| **end_us <= steady_end_us);
     let turns = turns.count();
@@ -843,12 +842,12 @@ fn a_row_or_an_end_line_the_writer_refuses_stops_the_run_with_the_lines_ahead_of
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines, whole.lines[..refused]);
         assert_eq!(
-            rig.turn_ends.len(),
+            rig.turn_ends().len(),
             turns,
             "line {refused}: no turn behind the steady phase's"
         );
         assert_eq!(
-            (rig.gets.len(), rig.puts.len()),
+            (rig.gets().len(), rig.puts.len()),
             (case.steady.len(), puts),
             "line {refused}: no offer behind the steady phase's"
         );

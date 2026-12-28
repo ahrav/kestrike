@@ -231,8 +231,22 @@ pub(crate) fn sealed(record: &ShardRecord, kind: Kind, n: u8) -> Vec<u8> {
     sealed_by(record, kind, n, NonZeroU32::new(u32::MAX).unwrap())
 }
 
+pub(crate) fn deliver<S, L, P>(duties: &mut super::Duties<'_, S, L, P>, bytes: &[u8])
+where
+    S: crate::storage::store::Store,
+    L: crate::storage::store::WatermarkLog,
+    P: crate::storage::Platform,
+{
+    duties.deliver(bytes);
+}
+
 /// [`sealed`] with the request's own deadline `deadline_us`.
-fn sealed_by(record: &ShardRecord, kind: Kind, n: u8, deadline_us: NonZeroU32) -> Vec<u8> {
+pub(crate) fn sealed_by(
+    record: &ShardRecord,
+    kind: Kind,
+    n: u8,
+    deadline_us: NonZeroU32,
+) -> Vec<u8> {
     copied(record, kind, (n, u32::from(n)), deadline_us)
 }
 

@@ -460,7 +460,7 @@ pub(crate) fn current_cpu() -> Option<u32> {
     cpu_in(Host::regular("/proc/thread-self/stat".as_ref()).ok()?)
 }
 
-pub(super) fn core_below(limit: u32) -> Result<u32, String> {
+pub(crate) fn core_below(limit: u32) -> Result<u32, String> {
     let running = current_cpu().ok_or("the current CPU")?;
     if running < limit {
         return Ok(running);
@@ -1443,7 +1443,7 @@ pub(super) fn owner_lock_on(host: &Host, mappings: &Path) -> Result<OwnerLock, S
         .map_err(|error| format!("state directory: the mount table: {error}"))?;
     let trusted = crate::bind::Trusted::read(owner)
         .map_err(|error| format!("state directory: {}: {error}", named.display()))?;
-    let walked = trusted.canonical_outside_proc(state, &proc_mounts);
+    let walked = trusted.canonical_outside_proc(state);
     let state = walked.map_err(|unmet| {
         let component = unmet.path;
         if component.starts_with("/proc") {

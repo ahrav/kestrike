@@ -1,18 +1,26 @@
 kestrike-soak
 kestrike-soak --help
 kestrike-soak --version
+kestrike-soak format-set
 
 Runs the bound soak of the volume the state directory's mappings record, or,
-with KESTRIKE_DEVICE_ACCEPTANCE set, the device acceptance mode. The program
-reads its inputs from the environment. Its command line takes one word,
---help or -h, which prints this text, or --version or -V at any place among
-its words, which answers ahead of the help and of every refusal, or
-`clock-reading` alone, which prints one reading of the owner reader's clock
-and ends. On a command line with neither --version nor -V, any other word,
-and a second word, ends the program with exit status 2 and one line on
-standard error that names the first word it refuses. The program reads its
-command line ahead of either mode and ahead of `clock-reading`: ahead of the
-mappings, the receipt, the state directory's lock and any device step.
+with KESTRIKE_DEVICE_ACCEPTANCE set, the device acceptance mode. The two
+modes read their inputs from the environment. The command line takes one
+word: --help or -h, which prints this text, or format-set, which prints the
+format set this build declares under the SHA-256 of the regular file at
+/proc/self/exe, which on the kernel's own /proc is the file the kernel
+started, the program's own executable where the program is started
+by its path, in the form `kestrike-inspect format-set` prints its own, or
+--version or -V at any place among its words, which answers ahead of the
+help, of format-set and of every refusal, or `clock-reading` alone, which
+prints one reading of the owner reader's clock and ends. For format-set the
+program reads no variable of the environment and no mappings file and
+reaches no device. On a command line with neither --version nor -V, any
+other word, and a second word, ends the program with exit status 2 and one
+line on standard error that names the first word it refuses. The program
+reads its command line ahead of either mode and ahead of `clock-reading`:
+ahead of the mappings, the receipt, the state directory's lock and any
+device step.
 
 `clock-reading` constructs the reader the soak's start constructs, from the
 same paths, scale, read attempts, suspend-bracket limit and clock contract,
@@ -623,7 +631,8 @@ Exit status, each with what stands behind it:
      output. For --help or -h, this text stands on standard output. For
      --version or -V, the answer of a build that recorded a revision stands
      on standard output. For `clock-reading`, the reading's line stands on
-     standard output and a warm load would take that reading.
+     standard output and a warm load would take that reading. For
+     format-set, the set stands on standard output.
   1  The soak run recorded a failure, a failed receipt write included, or
      ended inconclusive. Standard error holds three lines: the failure,
      `kestrike-soak: cause:` with the sentence that states why the run
@@ -686,14 +695,26 @@ Exit status, each with what stands behind it:
      acceptance mode the status is a usage or composition error, or a stop
      or teardown error behind a printed record or refusal; the mode opens
      no receipt, and what standard output holds is used only under status
-     0 or 1.
+     0 or 1. For format-set, the executable could not be read, and standard
+     output holds no set, or the set could not be written; one line on
+     standard error, `kestrike-soak: format-set: ` and the cause, says
+     which. That line is a best effort, as each line on standard error
+     is: where the program cannot prepare the writer of the line, or
+     standard error does not take it, it prints none and the status
+     stands. The disposition of `SIGXFSZ`, which the program sets ahead of
+     its command line, is neither of those two causes: where it cannot be
+     set, the program ends with this status ahead of any word and of any
+     read of its executable, and the line on standard error is
+     `kestrike-soak: SIGXFSZ: ` and the error.
   3  Standard output did not take what the program printed: in the device
      acceptance mode the write or the flush of the record or the refusal,
      and for --help or -h the write of this text, returned an error or
      outlasted its bound of 30 seconds, or the stream could not be
      prepared for the write. The record, the refusal or the text is not
      known to stand whole on standard output. For `clock-reading`, the same
-     holds for the write of the reading's line.
+     holds for the write of the reading's line. The set of format-set is not
+     among these: a standard output that does not take it ends the program
+     with status 2, and the bound of 30 seconds does not cover its write.
 
 A stop that stays unproven keeps the process parked with its mappings and
 outstanding commands held, so the run returns no exit status. A proven stop
@@ -721,6 +742,15 @@ not end it, and it takes SIGTERM without closing. While the process is
 parked, send it no signal and start no release, bind, zeroing or run on
 the host: the park holds the
 custody of commands the device still owns.
+
+A run that SIGKILL or another fatal signal ends with commands open, at
+work or parked, leaves the volume's controller enabled, and nothing stops
+those commands until a later start's connect disables it. On a host
+without an IOMMU they go on over the memory that the run held, which the
+kernel gives to other processes: an open read overwrites that memory, and
+an open write puts its bytes on the volume. Run the soak on a host that
+serves nothing else, and restart the host behind such an end ahead of any
+other use of it.
 
 Outside the answer to --version or -V, the program writes each
 `kestrike-soak:` line to standard error within a bound of 30 seconds, and

@@ -5,7 +5,7 @@
 //! WRITE-ROOM: A write may submit while `write_held` is below the write limit. The limit includes the write share and unclaimed metadata slots. Each metadata cell claims its slot from staging until its command ends. When `read_share` is `ReadShare::Lent`, as on the `ebs` kind, all reads are idle, and all metadata cells are unclaimed, the limit gains `read_free.saturating_sub(1)` slots, reserving one read slot for an arriving read. Admitting a read or staging metadata ends lending for later writes; submitted writes keep their slots until their terminals. A staged metadata command may submit when `write_held` plus the outstanding metadata count is below the combined write and metadata shares. [`Volume::share_full`] counts read slots held by writes against the read share.
 //! OPEN-WRITES-BOUND: `write_held` counts every write command that stands open, in the write share, in an unclaimed metadata slot or in a lent read slot. The write limit is at most the volume's bound on that count, which an attach leaves unset and `Volume::bound_open_writes` sets, so the lending gives a volume at most as many open writes as its bound.
 //! WARM-DEPTH in the `metadata` module governs a warm bootstrap's slot and suffix reads.
-//! READ-ORDER: On a device of the kind `hdd` (`one_queue`), the first payload write held back by a GET's read command in the read share starts a round. After its room check, [`Volume::write_at`] returns `TableFull` for a held segment; a flush keeps a held run sealed and first in line. A read share that holds no GET's read command, or a missing clock sample, ends the round and permits the write. Once [`ORDER_READS`] read commands of GETs have ended in the round, the next accepted payload write ends it. At [`ORDER_WAIT_NS`] elapsed, READ-ORDER permits payload writes for the rest of the round. Metadata commands submit through `metadata_step` regardless of round state. A record with an empty payload submits its one segment through [`Volume::write_empty_record`], which asks the round nothing: its PUT sends READY behind that write. A following read's send ends an open round and yields the idle device to the held write.
+//! READ-ORDER: On a device of the kind `hdd` (`one_queue`), the first payload write held back by a GET's read command in the read share starts a round. After its room check, [`Volume::write_at`] returns `TableFull` for a held segment; a flush keeps a held run sealed and first in line. A read share that holds no GET's read command, or a missing clock sample, ends the round and permits the write. Once [`ORDER_READS`] read commands of GETs have ended in the round, the next accepted payload write ends it. At [`ORDER_WAIT_NS`] elapsed, READ-ORDER permits payload writes for the rest of the round. Metadata commands submit through `metadata_step` regardless of round state. A record with an empty payload submits its one segment through [`Volume::write_empty_record`], which asks the round nothing: its PUT sends READY behind that write.
 //! `completed_units` advances at a `Written` terminal whose token remains admitted; authority refusal and failed, quiesced or abandoned commands fail the set, and a failed set never becomes ready.
 //!
 //! In-flight write right: while any command of a set is outstanding, the set holds one right in its slot's count.
@@ -19,7 +19,6 @@
 //! A fill dropped with nothing outstanding ends without the volume, so its set stays in the array until the array is full, when every set with nothing outstanding whose fill ended is reclaimed; live fills hold at most `sum(F[s])` sets and a set whose fill ended with a command outstanding holds a table slot, so the array of `sum(F[s]) + depth` records always has one to give; at a nonzero `write_join` one run's slot holds up to `write_join / IO_UNIT` such sets, and the array holds `sum(F[s]) + depth * (write_join / IO_UNIT)` records.
 //!
 //! With `write_join > 0`, payload segments join a [`Run`].
-//! `opening_claim` identifies the set with a claim on the next run opening.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -269,11 +268,8 @@ impl ReadOrder {
         report.reads_done + report.reads_failed
     }
 
-    fn stands(
-        (read_commands, read_free): (u32, u32),
-        following: Option<&super::following::Following>,
-    ) -> bool {
-        read_commands.saturating_sub(read_free) > following.map_or(0, |following| following.out())
+    fn stands((read_commands, read_free): (u32, u32)) -> bool {
+        read_commands > read_free
     }
 
     /// Whether the round holds back the payload write about to submit. `standing` tells whether a GET's read command holds a slot of the read share. A held write counts in `writes_kept_back`.
@@ -297,11 +293,6 @@ impl ReadOrder {
             ends.saturating_sub(base) < ORDER_READS && now.saturating_sub(since) < ORDER_WAIT_NS;
         report.writes_kept_back += u64::from(kept);
         kept
-    }
-
-    /// Ends the round and returns whether one was open.
-    pub(super) fn take_round(&mut self) -> bool {
-        self.round.take().is_some()
     }
 
     /// An accepted payload write ends a round in which [`ORDER_READS`] read commands ended.
@@ -606,10 +597,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     return Err((buffer, refusal));
                 }
                 if !self.open_runs.is_empty() {
-                    // With `turn_write_room` at zero and no claim standing, the refused segment's set takes the claim on the next run opening.
-                    if self.turn_write_room() == 0 && !self.claim_stands() {
-                        self.opening_claim = Some(set);
-                    }
                     return Err((
                         buffer,
                         Refusal::TableFull {
@@ -644,7 +631,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         // READ-ORDER: When READ-ORDER holds a segment, `Volume::write_at` returns `Refusal::TableFull` before checking the device range.
         let share = (self.read_commands, self.read_free);
-        let standing = ReadOrder::stands(share, self.following.as_ref());
+        let standing = ReadOrder::stands(share);
         if ordered && (self.order).keeps(standing, &mut self.report, &self.storage.platform) {
             return Err((
                 buffer,
@@ -696,9 +683,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 self.order.sent(&self.report);
                 self.recovery.submitted_write(&self.storage.readiness);
                 self.count_turn_write();
-                if self.opening_claim == Some(set) {
-                    self.opening_claim = None;
-                }
                 if !ordered {
                     for &index in &self.open_runs {
                         self.runs[index as usize].state = RunState::Sealed;
@@ -737,7 +721,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if self.lost || self.table.recorded_loss() {
             return Err((buffer, Refusal::DeviceLost));
         }
-        let claimed = self.turn_write_room() == 0 && self.claim_stands();
         let room = self.write_room();
         let Some(record) = self.writes.get_mut(set.slot, set.generation) else {
             return Err((buffer, Refusal::Closed));
@@ -775,7 +758,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 && ((run.start + u64::from(run.len) == range.start() && held >= total)
                     || (range.end() == run.start && capacity >= total))
         });
-        if joined.is_none() && (claimed || room == 0 || self.idle_runs.is_empty()) {
+        if joined.is_none() && (room == 0 || self.idle_runs.is_empty()) {
             return Err((
                 buffer,
                 Refusal::TableFull {
@@ -946,14 +929,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 self.end_run(index, Ending::Refused);
                 continue;
             }
-            // The owner turn's allowance is spent: this run and the runs behind it wait, sealed, for the next turn.
+            // The owner turn's allowance is spent: this run waits, sealed, for the next turn.
             if self.turn_writes == Some(0) {
                 self.runs[index as usize].state = RunState::Sealed;
                 return (submitted, false);
             }
-            // READ-ORDER: a held run and the runs behind it wait, sealed, for a later flush.
+            // READ-ORDER: a held run waits, sealed, for a later flush.
             let share = (self.read_commands, self.read_free);
-            let standing = ReadOrder::stands(share, self.following.as_ref());
+            let standing = ReadOrder::stands(share);
             if (self.order).keeps(standing, &mut self.report, &self.storage.platform) {
                 self.runs[index as usize].state = RunState::Sealed;
                 return (submitted, false);
@@ -1066,7 +1049,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         true
     }
 
-    /// Starts an owner turn that may submit `commands` payload commands. Each payload command the volume submits before the next call counts against that allowance, and a flush submits a run only while the allowance has a command left; the runs past it stay sealed, first in line for the next turn's flush.
+    /// Starts an owner turn that may submit `commands` payload commands. Each payload command the volume submits before the next call counts against that allowance, and a flush submits a run only while the allowance has a command left; the run at which the flush stops stays sealed, first in line for the next turn's flush, and a newest run that JOIN-HOLD kept stays open behind it.
     pub(crate) fn begin_write_turn(&mut self, commands: u32) {
         self.turn_writes = Some(commands);
     }
@@ -1075,24 +1058,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     pub(crate) fn turn_write_room(&self) -> u32 {
         self.turn_writes
             .map_or(u32::MAX, |left| left.saturating_sub(self.waiting_runs()))
-    }
-
-    /// `claim_stands` reports whether the set in `opening_claim` retains the claim on the next run opening and clears `opening_claim` when the claim ends.
-    fn claim_stands(&mut self) -> bool {
-        let Some(set) = self.opening_claim else {
-            return false;
-        };
-        let record = self.writes.get(set.slot, set.generation);
-        let stands = record.is_some_and(|record| {
-            let word = record.attempt.load(Ordering::Relaxed);
-            record.flush_refusal == SavedRefusal::None
-                && !fill::ended(word, record.serial)
-                && !fill::revoked(word)
-        });
-        if !stands {
-            self.opening_claim = None;
-        }
-        stands
     }
 
     /// The owner flushes waiting runs after PUT progress, so runs opened during that pass can submit in the same turn while payload allowance remains. With runs pending, `flush_writes` calls `observe_unwound` before flushing to handle a tick, `close`, `write_at` or `flush_writes` that unwound while armed.
