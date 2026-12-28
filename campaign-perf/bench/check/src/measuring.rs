@@ -19,7 +19,7 @@ use crate::{system, tree};
 /// one of its lines to standard output returns an error.
 pub(crate) const UNKNOWN: u8 = 128;
 
-const MEASURE: &str = "measure";
+pub(crate) const MEASURE: &str = "measure";
 
 pub(crate) const PASSED: [&str; 4] = [
     "CAMPAIGN_PERF_DEVICE",

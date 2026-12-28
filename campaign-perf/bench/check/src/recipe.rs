@@ -15,12 +15,17 @@ pub(crate) const ARGUMENTS: [&str; 10] = [
     "--message-format=json-render-diagnostics",
 ];
 
+pub(crate) fn command() -> String {
+    format!("cargo build {}", ARGUMENTS.join(" "))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Refusal {
     /// The count of headings [`SECTION`] where the recipe holds none or several.
     Section(usize),
     /// The count of measure build lines where the section holds none or several.
     Lines(usize),
+    /// The 1-based recipe line where the one measure build line begins, when its words differ from the known ones.
     Words(usize),
 }
 
@@ -36,46 +41,71 @@ impl std::fmt::Display for Refusal {
             ),
             Self::Words(line) => write!(
                 f,
-                "line {line}: the measure build line runs another command than `cargo build {}`",
-                ARGUMENTS.join(" ")
+                "line {line}: the measure build line runs another command than `{}`",
+                command()
             ),
         }
     }
 }
 
+/// The words behind [`ARGUMENTS`] in the capture that keeps the built executable's path. A change of these words in the recipe needs the same change here.
+const TAIL: [&str; 9] = [
+    "2>&1",
+    "1>&3",
+    "|",
+    "units",
+    ">&2;",
+    "}",
+    "3>&1",
+    "|",
+    "emitted)\"",
+];
+
+/// `measure_build` compares the text of the section's fenced lines. `Ok` shows that one line has the known words.
 pub(crate) fn measure_build(text: &str) -> Result<(), Refusal> {
     let lines: Vec<&str> = text.lines().collect();
-    let headings: Vec<usize> = (0..lines.len())
+    let fence = |at: usize| lines[at].trim_start().starts_with("```");
+    let mut inside = false;
+    let mut headings = Vec::new();
+    for (at, line) in lines.iter().enumerate() {
+        if fence(at) {
+            inside = !inside;
+        } else if !inside && line.starts_with("## ") {
+            headings.push(at);
+        }
+    }
+    let sections: Vec<usize> = (headings.iter().copied())
         .filter(|&at| lines[at] == SECTION)
         .collect();
-    let [heading] = headings.as_slice() else {
-        return Err(Refusal::Section(headings.len()));
+    let [heading] = sections.as_slice() else {
+        return Err(Refusal::Section(sections.len()));
     };
-    let end = (heading + 1..lines.len())
-        .find(|&at| lines[at].starts_with("## "))
-        .unwrap_or(lines.len());
+    let end = headings.iter().copied().find(|at| at > heading);
+    let end = end.unwrap_or(lines.len());
     let mut found = Vec::new();
     let mut fenced = false;
     let mut at = heading + 1;
     while at < end {
         let opening = at;
-        if lines[at].trim_start().starts_with("```") {
+        if fence(at) {
             fenced = !fenced;
             at += 1;
             continue;
         }
+        let comment = lines[at].trim_start().starts_with('#');
         let mut logical = String::new();
         while let Some(body) = lines[at]
             .strip_suffix('\\')
-            .filter(|_| fenced && at + 1 < end && !lines[at + 1].trim_start().starts_with("```"))
+            .filter(|_| fenced && !comment && at + 1 < end && !fence(at + 1))
         {
             logical.push_str(body);
             at += 1;
         }
         logical.push_str(lines[at]);
         at += 1;
-        if fenced && let Some(exact) = measure_line(&logical) {
-            found.push((opening + 1, exact));
+        let words: Vec<&str> = logical.split_ascii_whitespace().collect();
+        if fenced && measures(&words) {
+            found.push((opening + 1, exact(&words)));
         }
     }
     match found.as_slice() {
@@ -85,27 +115,32 @@ pub(crate) fn measure_build(text: &str) -> Result<(), Refusal> {
     }
 }
 
-/// `measure_line` returns `None` for a line with no `cargo build` or no word that names `kestrike-measure` behind it. Otherwise it returns whether Cargo gets [`ARGUMENTS`] alone.
-fn measure_line(logical: &str) -> Option<bool> {
-    let words: Vec<&str> = logical.split_ascii_whitespace().collect();
-    let at = words
-        .windows(2)
-        .position(|pair| pair == ["cargo", "build"])?;
-    let (ahead, behind) = (&words[..at], &words[at + 2..]);
-    let named = behind.iter().any(|word| word.contains("kestrike-measure"));
-    named.then(|| {
-        let command = behind.split(|word| *word == "|").next().unwrap_or_default();
-        let redirect = |word: &&str| word.contains('>');
-        let end = command.iter().position(redirect).unwrap_or(command.len());
-        let (arguments, redirects) = command.split_at(end);
-        matches!(ahead, [] | [_])
-            && ahead.iter().all(|word| capture(word))
-            && arguments == ARGUMENTS
-            && redirects.iter().all(redirect)
-    })
+/// `measures` finds a literal `cargo`, also quoted or behind `$(`, with a later word that names the binary or the feature `measure`.
+fn measures(words: &[&str]) -> bool {
+    let literal = |word: &str| word.trim_matches(['"', '\'']).to_owned();
+    let cargo = |word: &&str| {
+        word.rsplit("$(")
+            .next()
+            .is_some_and(|word| literal(word) == "cargo")
+    };
+    let measure = |word: &&str| {
+        let word = literal(word);
+        word.contains("kestrike-measure") || word == "measure" || word.ends_with("=measure")
+    };
+    let at = words.iter().position(cargo);
+    at.is_some_and(|at| words[at + 1..].iter().any(measure))
 }
 
-/// The recipe keeps the build's output as `name="$({ cargo build ...`.
+fn exact(words: &[&str]) -> bool {
+    let (words, tail) = match words {
+        [opening, words @ ..] if capture(opening) => (words, &TAIL[..]),
+        words => (words, &[][..]),
+    };
+    let arguments = words.strip_prefix(&["cargo", "build"]);
+    arguments.and_then(|words| words.strip_prefix(&ARGUMENTS)) == Some(tail)
+}
+
+/// `capture` accepts the opening word `name="$({` with a shell identifier as `name`.
 fn capture(word: &str) -> bool {
     word.strip_suffix("=\"$({").is_some_and(identifier)
 }

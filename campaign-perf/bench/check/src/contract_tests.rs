@@ -6,7 +6,7 @@ use std::process::Command;
 use crate::building::{CHECK_NAME, DRIVER, DRIVER_NAME, LINK, OUT};
 use crate::custody_tests::{Scratch, repository};
 use crate::measuring::{
-    ALLOWANCES, BASE, MAX_LIMIT_S, Named, PASSED, SHAPE, UNKNOWN, WORKLOAD, contract,
+    ALLOWANCES, BASE, MAX_LIMIT_S, MEASURE, Named, PASSED, SHAPE, UNKNOWN, WORKLOAD, contract,
 };
 
 fn project() -> String {
@@ -175,6 +175,26 @@ fn the_shape_record_is_the_ceiling_s_shape_at_the_workload_s_depth() {
 }
 
 #[test]
+fn the_words_that_the_check_takes_from_other_programs_stand_in_their_sources() {
+    let cell = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell";
+    let words = tracked(&format!("{cell}/subcommands.rs"));
+    assert!(words.contains(&format!("Self::Measure => {MEASURE:?},")));
+    let tools = "crates/kestrike-tools/src/tools";
+    let named = |module: &str, name: &str| {
+        let text = tracked(&format!("{tools}/{module}"));
+        assert!(
+            text.contains(&format!("pub const NAME: &str = \"{name}\";")),
+            "{module}"
+        );
+    };
+    named("measure_symbols/mod.rs", "measure-symbols");
+    named("cargo_config/mod.rs", "cargo-config");
+    let symbols = tracked(&format!("{tools}/measure_symbols/check.rs"));
+    assert!(symbols.contains("format!(\"{digest}  passed\\n\")"));
+    assert!(symbols.contains("Ok(()) => u8::from(!passed),"));
+}
+
+#[test]
 fn each_package_is_a_std_only_workspace_of_its_own_and_the_driver_s_executable_is_driver() {
     let check = "campaign-perf/bench/check/Cargo.toml";
     for manifest in [DRIVER, check] {
@@ -321,7 +341,7 @@ fn the_check_builds_and_reads_its_inputs_in_a_copy_made_as_judge_9_makes_one() {
         assert_eq!(code, unknown, "{usage:?}: {said}");
         assert!(said.contains("usage: check build"), "{usage:?}: {said}");
     }
-    let line = format!("cargo build {}", crate::recipe::ARGUMENTS.join(" "));
+    let line = crate::recipe::command();
     let section = crate::recipe::SECTION;
     for (recipe, block, count) in [
         ("none.md", "cargo build".to_owned(), 0),
@@ -332,6 +352,6 @@ fn the_check_builds_and_reads_its_inputs_in_a_copy_made_as_judge_9_makes_one() {
         let (code, said) = run(&["build", recipe]);
         assert_eq!(code, Some(1), "{recipe}: {said}");
         let refusal = format!("check build: {recipe}: holds {count} measure build lines");
-        assert!(said.contains(&refusal), "{recipe}: {said}");
+        assert!(said.starts_with(&refusal), "{recipe}: {said}");
     }
 }
