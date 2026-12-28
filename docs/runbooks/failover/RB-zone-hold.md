@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 28 |
+| Revision | 29 |
 | Status | DRAFT |
 | Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write and the mark of a lost disk that one host reaches while the hold is set, and its deploy gate admits no planned restart, handoff or host move; once it is cleared the hold stops none of them. A run that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
@@ -423,7 +423,7 @@ escalate to `{escalation_owner}` with the rows.
 - **Timeout:** `{zone_hold_review}` between reviews of the hold.
 - **Deviation:** a shard with a fresh need waits on a step the hold stops, as the action lists them, and so does a
   `Replacing` row that waits for the hold alone: weigh clearing the hold, with step 1's count for such rows. A run of
-  [RB-zone-return](RB-zone-return.md) that has started a host clears it by its own step 5 alone. Weigh it as well for a row in phase `Recorded` under the standby its record names where the owner
+  [RB-zone-return](RB-zone-return.md) that has started a host clears it by its own step 5 alone. A hold that a return set clears by [RB-rollback](RB-rollback.md) step 2 alone, behind the rollback's install or behind the stop that step names: for a shard that waits on such a hold, weigh that stop. Weigh it as well for a row in phase `Recorded` under the standby its record names where the owner
   reads lost (Expected invariant): the hold withholds the attach that standby needs before it can take over,
   unless the row's blocker reads `ControlPlaneUnavailable`, where the volume's health is unread and
   [RB-control-plane](RB-control-plane.md) comes first. A

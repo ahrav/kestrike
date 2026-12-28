@@ -151,7 +151,6 @@ The actor of each sentence is the controller, its record, its log or its queue. 
   That record and that log are one reading, which the controller writes in one write ahead of the next `ZoneLoop::actuate`.
   The controller keeps a wave's restart in its log until the release's last color reads `Done`; the restart leaves earlier at the admission of a later action of its shard, at the install of another release, unless unreleased or inside `{wave_spacing_us}`, and with its host or its shard.
   A handoff leaves at its release, and an abandoned action once a record that holds it abandoned is written.
-  The controller makes that choice from its own record of the open it sent to this process of the loop, and from no published status: a status published ahead of an open still reads no `gate`, and one an earlier process published still reads that process's gate.
   The controller writes each `Resume` and each `Rollback` into that record ahead of passing it to `ZoneLoop::command`, so the record holds every such command that can reach the gate: a command that reached the gate with no entry in the record, as a send that a crash cut between the call and its entry, would let a halt that the command cleared read as the lost gate's cause.
   Behind that rebuild the controller takes the gate's handover (`ZoneLoop::handover`), as behind an accepted `Abandon` (step 7), so its record names each action that the rebuild ended.
   The controller's record shows which gate a reopen left.
@@ -171,6 +170,10 @@ The actor of each sentence is the controller, its record, its log or its queue. 
 
 - **Deviation:** The controller's last read of `ZoneLoop::handover` names the target for the shard where that read stands behind the tick that recorded the target, a tick of the gate's rebuild wait included, which `ZoneLoop::handover` reads too; where that read stands ahead of that tick, the controller's record names the earlier owner and the read below shows a changed owner.
   A halt behind such a rebuild can stand for the ended handoff alone or for a noted change of another shard as well, and the gate names neither: the controller's record of the rebuild names each sent handoff that its log left out.
+
+### Step 7 of RB-wave: Abandon an action that will not produce evidence
+
+- **Expected invariant:** The controller takes the handover again behind each deploy phase whose outcome lists an abandoned action no more, ahead of its next `ZoneLoop::actuate`: a record read before the gate read that end holds the action in the flight again on a successor, beside each action that the gate admitted behind the end.
 
 ### Step 2 of RB-rollback: Submit the rollback
 
@@ -205,9 +208,9 @@ Step 3 of RB-wave and step 3 of RB-rollback keep each sentence below, though its
 | Action | "Where the record's last rebuild of the phase succeeded"; "A tick that the gate refuses at its kept-baseline bound"; "The controller records the host and escalates"; "Where the controller cannot establish whether the host's restart began" | Records and escalates: a lapsed move ends in the person's record of the host and an escalation, and the way on at the kept-baseline bound is a removal that a person records by step 8. |
 | Action | "A count does not carry across a controller restart or a rebuilt gate" | Waits: the bound that the person's record of a withheld move counts from. |
 | Action | "The order at the controller's start"; "The way on is one of two"; "Where the record shows neither"; "The controller passes that open a `started_s` strictly above"; "Where the controller cannot establish such a value" | Escalates: each branch ends at `{escalation_owner}`, who has the start number taken from the record and the open sent. |
-| Action | "It sends no command and no rebuild as a probe" | Decides: the one ban on a probe, ahead of the blocked read that tells a closed phase from an open one. |
+| Action | "The controller makes that choice from its own record"; "It sends no command and no rebuild as a probe" | Reads and decides: a published status shows a person nothing of whether the phase is open, and the one ban on a probe stands ahead of the blocked read that tells a closed phase from an open one. |
 | Action | "So the controller tells the open what it holds of the gate before it"; "It passes `Unread` behind every other end of the earlier loop"; "The controller opens that phase at once" | Reads and escalates: an open that names the gate before it unread halts the successor, `wave-halted` pages, and step 5 reads that halt. |
-| Action | "A reading shows the gate behind a decision"; "The controller shows which of these a reading is"; "A `Resume` or a `Rollback` that `ZoneLoop::command` refused" | Reads: step 5 takes a lost gate's halt as its cause only on such a reading, and the person records the lost gate's last state as evidence. |
+| Action | "Where the controller's record reads the lost gate `Halted`"; "A reading shows the gate behind a decision"; "The controller shows which of these a reading is"; "A `Resume` or a `Rollback` that `ZoneLoop::command` refused" | Reads: step 5 takes a lost gate's halt as its cause only on such a reading, and the person records the lost gate's last state as evidence. |
 | Action | "The rebuild restores each unreleased action of the record it takes" | Decides: the `Abandon` of each restored action goes out under step 7's proofs and approval. |
 | Action | "A controller that restarts and finds the loop's phase still open"; "A controller that keeps running holds a reopen to that halt" | Decides and escalates: no reopen replaces a live gate, and a latched halt stays for step 5 and step 6. |
 | Action | "Where the controller's record holds a volume of a shard the directory omits"; "Ahead of every `open_deploy` on an open phase" | Escalates, and a blocked read: the open waits on step 4's condition. |
@@ -225,7 +228,7 @@ Step 3 of RB-wave and step 3 of RB-rollback keep each sentence below, though its
 
 ### Step 3 of RB-rollback
 
-Step 3 of RB-rollback restates the rules of RB-wave step 3 for a rollback wave, and its sentences stay for the reasons of their twins.
+Step 3 of RB-rollback restates the rules of RB-wave step 3 for a rollback wave, and its sentences stay for the reasons of their twins. The row on the record's writes of each `Resume` and `Rollback` stays for a reason of its own: its sentence also holds the reading of an unknown cause, which RB-wave step 3 states in a sentence apart.
 
 | Item | The passage, by the words that open its sentences | Why it stays |
 | --- | --- | --- |
