@@ -4756,8 +4756,8 @@ as `gates_closed_tests` reads each source of the crate for a gate's construction
 owner cases of the gated hardware tests, which build in `cell_unit`, include `host/incarnation.rs`, a case of
 `bind::authority_tests` reads `host/fencer.rs` and the simulation's source guard
 `sim::chaos_guard_tests` reads each source of the crate for a `chaos!` call and for a nonblocking
-attempt, of which its table of declined attempts names one in `host/link.rs` and one in
-`host/lane.rs`, and the case
+attempt, of which its table of declined attempts names one in `host/link.rs`, one in
+`host/lane.rs` and one in `host/plan.rs`, and the case
 `program::each_value_the_programs_state_again_stands_once_in_its_rust_source_and_once_in_c` of
 `crates/kestrike-c/tests/c_client.rs`, which `cargo test -p kestrike-c --test c_client` runs, asserts
 one whole line of `host/keys.rs`, the declaration of `EPOCH`, and one of `host/config.rs`, the
