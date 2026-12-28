@@ -644,7 +644,8 @@ impl AttachShape {
     pub(crate) const fn pass_share(kind: DeviceKind) -> (u64, u64) {
         match kind {
             DeviceKind::Nvme => (200_000_000, 400_000_000),
-            DeviceKind::Ebs | DeviceKind::Hdd => (64 << 20, 64 << 20),
+            DeviceKind::Ebs => (64 << 20, 64 << 20),
+            DeviceKind::Hdd => (2 << 20, 64 << 20),
         }
     }
 
