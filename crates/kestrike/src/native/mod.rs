@@ -272,6 +272,16 @@ pub use dataplane::{
 };
 #[cfg(test)]
 pub(crate) use dataplane::{StopFailure, watched};
+
+#[cfg(test)]
+pub(crate) fn claims_interface(host: &crate::bind::Host, mappings: &crate::bind::Mappings) -> bool {
+    let absent = |_: &crate::bind::Host, _: &str| Err(std::io::ErrorKind::NotFound.into());
+    let ended = dataplane::claim(host, mappings, absent).map(drop);
+    ended
+        == Err(DataplaneError::Port(PortError::Pci(
+            std::io::ErrorKind::NotFound,
+        )))
+}
 #[cfg(any(test, feature = "measure", kestrike_lab))]
 pub(crate) use device_file::{DeviceFile, Unopened};
 pub use dma::{DmaMode, DmaObserved, DmaPolicy, DmaReport, IovaMode};

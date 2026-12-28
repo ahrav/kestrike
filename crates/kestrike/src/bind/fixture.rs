@@ -556,6 +556,9 @@ pub(crate) fn with_non_utf8_base(run: impl FnOnce(&Path)) {
 /// `temp_base` uses the path selected by [`disk_base_on`] on success and the original scratch base on error.
 #[cfg(test)]
 pub(crate) fn temp_base() -> PathBuf {
+    if let Some(base) = std::env::var_os("WALK_BASE") {
+        return PathBuf::from(base);
+    }
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let base = crate::scratch::temp_base(euid());
     disk_base_on(base, home.as_deref(), &super::local_fs::type_of).unwrap_or_else(|(base, _)| base)
@@ -2357,7 +2360,10 @@ impl FakeKernel {
                 let driver = path.parent().unwrap();
                 let device = self.host.pci(value);
                 let allowed = self.host.driver_override(value).flatten();
-                if allowed.is_some_and(|name| driver.file_name().unwrap() != name.as_str())
+                let named = allowed.as_deref() == Some("vfio-pci");
+                let unmatched = driver.ends_with("vfio-pci") && !named;
+                if unmatched
+                    || allowed.is_some_and(|name| driver.file_name().unwrap() != name.as_str())
                     || device.join("driver").exists()
                 {
                     return Err(io::Error::from_raw_os_error(libc::ENODEV));
