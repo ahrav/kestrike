@@ -1,12 +1,20 @@
-use super::command::Asked;
-use super::figure::{Figures, Latency, Owner, Ranked, STEADY, Shared};
-use super::unit::{Host, Refusal};
+use super::command::Call;
+use super::figure::{Figures, Latency, Shared};
+use super::unit::{Refusal, Unit};
+use crate::measure::judge::Verdict;
+use crate::measure::samples::PhaseName;
 use crate::measure::tape::quoted;
 use crate::measure::workload::Workload;
 use crate::tools::measure_pair::object;
 
 const COUNTED: &str = "bytes of payload that ended inside the shared window: verified for the \
                        gets that hit, acknowledged for the fills";
+
+macro_rules! members {
+    ($($name:literal: $value:expr),* $(,)?) => {
+        [$(($name.to_owned(), $value.to_string())),*]
+    };
+}
 
 fn or_null<T: ToString>(value: Option<T>) -> String {
     value.map_or("null".to_owned(), |value| value.to_string())
@@ -16,172 +24,107 @@ fn listed(items: impl Iterator<Item = String>) -> String {
     format!("[{}]", items.collect::<Vec<_>>().join(", "))
 }
 
-fn members<'m>(members: impl IntoIterator<Item = (&'m str, String)>) -> String {
-    let members = members.into_iter();
-    object(members.map(|(name, value)| (name.to_owned(), value)))
-}
-
 fn latency(latency: &Latency) -> String {
-    let side = |side: &[Ranked]| {
-        members(side.iter().map(|ranked| {
-            let [low, high] = ranked.interval.map(or_null);
-            let value = ranked.value.to_string();
-            let ranks = [("value", value), ("low", low), ("high", high)];
-            (ranked.name, members(ranks))
+    let [submit, intended] = latency.submit_intended.each_ref().map(|side| {
+        object(side.iter().map(|(name, ranks)| {
+            let [value, low, high] = ranks.map(or_null);
+            let ranks = members! { "value": value, "low": low, "high": high };
+            (name.to_string(), object(ranks))
         }))
-    };
-    members([
-        ("count", latency.count.to_string()),
-        ("submit_us", side(&latency.submit)),
-        ("intended_us", side(&latency.intended)),
-    ])
+    });
+    object(members! { "count": latency.count, "submit_us": submit, "intended_us": intended })
 }
 
-fn owner(owner: &Owner) -> String {
-    let unit = &owner.unit;
-    let lines = owner.verdict.text();
+fn owner((unit, verdict): &(Unit, Verdict)) -> String {
+    let lines = verdict.text();
     let lines = lines
         .lines()
         .map(|line| line.trim_start_matches("MEASURE ").to_owned());
-    let notes = owner.verdict.notes().iter().map(|note| quoted(note));
-    let own = [
-        ("serial", quoted(&unit.serial)),
-        ("namespace", quoted(&unit.namespace)),
-        ("cpu", unit.cpu.to_string()),
-        ("samples_sha256", quoted(&unit.samples_sha256)),
-        ("share_ppm", unit.generator_ppm.to_string()),
-        ("measures", listed(lines)),
-        ("notes", listed(notes)),
-    ];
-    members(own.into_iter().chain(unit.carried.clone()))
+    let notes = verdict.notes().iter().map(|note| quoted(note));
+    object(members! {
+        "serial": unit.stated("serial"), "namespace": unit.stated("namespace"),
+        "cpu": unit.cpu, "samples_sha256": unit.stated("samples_sha256"),
+        "share_ppm": unit.generator_ppm, "measures": listed(lines), "notes": listed(notes),
+        "clock": unit.stated("clock"), "shape_selected": unit.stated("shape_selected"),
+    })
 }
 
-fn phase(at: usize, shared: &Shared, figures: &Figures) -> String {
-    let rate = |bytes: u128| shared.rate(bytes).to_string();
+fn phase(shared: &Shared, figures: &Figures) -> String {
     let owners = figures.owners.iter().zip(&shared.bytes);
-    let owners = owners.map(|(owner, bytes)| {
-        members([
-            ("serial", quoted(&owner.unit.serial)),
-            ("bytes", bytes.to_string()),
-            ("bytes_per_s", rate(*bytes)),
-        ])
+    let owners = owners.map(|((unit, _), bytes)| {
+        let (serial, rate) = (unit.stated("serial"), shared.rate(*bytes));
+        object(members! { "serial": serial, "bytes": bytes, "bytes_per_s": rate })
     });
-    let split = (at == STEADY).then(|| {
-        let split = members([
-            ("hits", latency(&figures.hits)),
-            ("large_hits", latency(&figures.large_hits)),
-            ("fills", latency(&figures.fills)),
-        ]);
-        ("latency", split)
+    let split = (shared.name == PhaseName::Steady).then(|| {
+        let [_, hits, large, fills] = figures.latencies.each_ref().map(latency);
+        let split = members! { "hits": hits, "large_hits": large, "fills": fills };
+        ("latency".to_owned(), object(split))
     });
-    let own = [
-        ("phase", quoted(shared.name.word())),
-        ("begin_us", shared.begin_us.to_string()),
-        ("end_us", shared.end_us.to_string()),
-        ("owners", listed(owners)),
-        ("bytes", shared.total().to_string()),
-        ("bytes_per_s", rate(shared.total())),
-    ];
-    members(own.into_iter().chain(split))
+    let ((begin_us, end_us), total) = (shared.window(), shared.total());
+    let own = members! {
+        "phase": quoted(shared.name.word()), "begin_us": begin_us, "end_us": end_us,
+        "owners": listed(owners), "bytes": total, "bytes_per_s": shared.rate(total),
+    };
+    object(own.into_iter().chain(split))
 }
 
-pub(super) fn text(
-    asked: &Asked,
-    workload: &Workload,
-    host: &Host,
-    judged: &Result<Figures, Refusal>,
-) -> String {
-    let null = || "null".to_owned();
+pub(super) fn text(call: &Call, judged: &Result<Figures, Refusal>) -> String {
+    let (asked, workload, host) = call;
     let figures = judged.as_ref().ok();
-    let alike = figures.map(|figures| figures.owners[0].unit.alike.clone());
-    let alike = alike.unwrap_or_else(|| super::unit::ALIKE.map(|key| (key, null())));
+    let alike = ["class", "seed", "tools_sha256", "shape", "bytes"];
+    let first = figures.map(|figures| &figures.owners[0].0);
+    let alike = alike.map(|key| (key.to_owned(), or_null(first.map(|unit| unit.stated(key)))));
     let owners = figures.into_iter().flat_map(|figures| &figures.owners);
-    let phases = figures.into_iter().flat_map(|figures| {
-        let phases = figures.phases.iter().enumerate();
-        phases.map(|(at, shared)| phase(at, shared, figures))
-    });
+    let phases = figures.into_iter();
+    let phases = phases.flat_map(|figures| figures.phases.iter().map(|one| phase(one, figures)));
     let delivered = figures.map(|figures| {
-        members([
-            ("requests", figures.delivered.to_string()),
-            ("ppm", figures.delivered_ppm.to_string()),
-        ])
+        object(members! { "requests": figures.delivered, "ppm": figures.delivered_ppm })
     });
     let refusal = judged.as_ref().err().map(|refusal| {
-        members([
-            ("word", quoted(refusal.word)),
-            ("serial", or_null(refusal.serial.as_deref().map(quoted))),
-            ("reason", quoted(&refusal.why)),
-        ])
+        let serial = or_null(refusal.serial.as_deref().map(quoted));
+        let (word, reason) = (quoted(refusal.word), quoted(&refusal.why));
+        object(members! { "word": word, "serial": serial, "reason": reason })
     });
-    let product = host.product.as_deref().map(quoted);
-    let named = [
-        ("form", "1".to_owned()),
-        ("instance_type", or_null(product)),
-        ("boot_id", quoted(&host.boot_id)),
-        ("run", quoted(&asked.run)),
-        ("cycle", asked.cycle.to_string()),
-        ("kind", quoted(workload.kind())),
-        ("commit", quoted(&asked.commit)),
-        ("executable_sha256", quoted(&asked.executable)),
-        ("workload_sha256", quoted(workload.sha256())),
-        ("bound_ppm", asked.bound_ppm.to_string()),
-    ];
-    let outcome = [
-        ("owners", listed(owners.map(owner))),
-        ("counted", quoted(COUNTED)),
-        ("phases", listed(phases)),
-        (
-            "latency",
-            or_null(figures.map(|figures| latency(&figures.pooled))),
-        ),
-        ("delivered", or_null(delivered)),
-        ("condition", null()),
-        ("ceiling", null()),
-        ("share", null()),
-        ("exit", u8::from(judged.is_err()).to_string()),
-        ("refusal", or_null(refusal)),
-    ];
+    let named = members! {
+        "form": 1, "instance_type": or_null(host.product.as_deref().map(quoted)),
+        "boot_id": quoted(&host.boot_id), "run": quoted(&asked.run), "cycle": asked.cycle,
+        "kind": quoted(workload.kind()), "commit": quoted(&asked.commit),
+        "executable_sha256": quoted(&asked.executable),
+        "workload_sha256": quoted(workload.sha256()), "bound_ppm": asked.bound_ppm,
+    };
+    let outcome = members! {
+        "owners": listed(owners.map(owner)), "counted": quoted(COUNTED), "phases": listed(phases),
+        "latency": or_null(figures.map(|figures| latency(&figures.latencies[0]))),
+        "delivered": or_null(delivered), "condition": "null", "ceiling": "null", "share": "null",
+        "exit": u8::from(judged.is_err()), "refusal": or_null(refusal),
+    };
     let record = named.into_iter().chain(alike).chain(outcome);
-    format!("{}\n", members(record))
+    format!("{}\n", object(record))
 }
 
 pub(super) fn lines(workload: &Workload, figures: &Figures) -> String {
     let mut text = String::new();
-    let mut host = |name: String, value: String, interval: [Option<String>; 2]| {
-        let [low, high] = interval.map(or_null);
+    let mut host = |name: &str, figure: [Option<String>; 3]| {
         let target = quoted(&format!("{}.{name}", workload.kind()));
-        let line = [
-            ("target", target),
-            ("value", value),
-            ("low", low),
-            ("high", high),
-        ];
-        text += &format!("HOST {}\n", members(line));
+        let [value, low, high] = figure.map(or_null);
+        let line = members! { "target": target, "value": value, "low": low, "high": high };
+        text += &format!("HOST {}\n", object(line));
     };
     for shared in &figures.phases {
         let rate = shared.rate(shared.total()).to_string();
-        host(
-            format!("{}-throughput", shared.name.word()),
-            rate,
-            [None, None],
-        );
+        let name = format!("{}-throughput", shared.name.word());
+        host(&name, [Some(rate), None, None]);
     }
     let millis = |us: u64| format!("{}.{:03}", us / 1000, us % 1000);
-    for (name, latency) in [
-        ("request-latency", &figures.pooled),
-        ("hit-latency", &figures.hits),
-        ("hit-latency-large", &figures.large_hits),
-        ("fill-latency", &figures.fills),
-    ] {
-        for (side, side_name) in [(&latency.submit, "submit-"), (&latency.intended, "")] {
-            for ranked in side {
-                let interval = ranked.interval.map(|end| end.map(millis));
-                let name = format!("{side_name}{name}-{}", ranked.name);
-                host(name, millis(ranked.value), interval);
+    for latency in &figures.latencies {
+        for (side, on) in latency.submit_intended.iter().zip(["submit-", ""]) {
+            for (quantile, ranks) in side {
+                let name = format!("{on}{}-{quantile}", latency.name);
+                host(&name, ranks.map(|value| value.map(millis)));
             }
         }
     }
     let ppm = figures.delivered_ppm.to_string();
-    host("steady-delivered-ppm".to_owned(), ppm, [None, None]);
+    host("steady-delivered-ppm", [Some(ppm), None, None]);
     text
 }

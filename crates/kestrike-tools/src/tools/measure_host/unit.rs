@@ -1,23 +1,28 @@
-use std::fs;
+use std::ffi::CString;
+use std::fs::{File, Metadata};
 use std::io;
-use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::Path;
 
-use super::command::Asked;
+use super::command::Call;
 use crate::hardware_host::{self, BOOT_ID, Clocks, System};
-use crate::measure::input;
 use crate::measure::reader::{self, Value};
 use crate::measure::tape::quoted;
-use crate::measure::workload::{SHAPE_MEMBERS, Workload};
+use crate::measure::workload::Shape;
+use crate::measure::{input, sha256};
+use crate::text::Text;
 use crate::tools::measure_pair::object;
+use crate::verify_receipts::open_at;
 
-pub(super) const SAMPLES: &str = "cell-samples";
 const RECORD: &str = "cell-record";
 const IDENTITY: &str = "cell-identity";
 const FORM: u64 = 1;
-pub(super) const ALIKE: [&str; 5] = ["class", "seed", "tools_sha256", "shape", "bytes"];
+const ALIKE: [&str; 4] = ["class", "seed", "tools_sha256", "shape"];
+const CLASSES: [&str; 4] = ["baseline", "noise", "characterization", "candidate"];
+const PATTERN_BYTES: u128 = 1 << 26;
 const TEXT_MAX_BYTES: u64 = 1 << 20;
 const PRODUCT: &str = "/sys/devices/virtual/dmi/id/product_name";
+const HOST_TIME_INO: u64 = 0xEFFF_FFFA;
 
 pub(super) struct Refusal {
     pub(super) word: &'static str,
@@ -26,25 +31,23 @@ pub(super) struct Refusal {
 }
 
 impl Refusal {
-    pub(super) fn new(word: &'static str, why: String) -> Refusal {
-        Refusal {
-            word,
-            serial: None,
-            why,
-        }
-    }
-
-    pub(super) fn of(self, serial: &str) -> Refusal {
-        Refusal {
-            serial: Some(serial.to_owned()),
-            ..self
-        }
+    pub(super) fn of(mut self, serial: &str) -> Refusal {
+        self.serial = Some(serial.to_owned());
+        self
     }
 }
 
 impl From<String> for Refusal {
     fn from(why: String) -> Refusal {
-        Refusal::new("missing", why)
+        refusal("missing", why)
+    }
+}
+
+pub(super) fn refusal(word: &'static str, why: impl Into<String>) -> Refusal {
+    Refusal {
+        word,
+        serial: None,
+        why: why.into(),
     }
 }
 
@@ -55,48 +58,79 @@ pub(super) struct Host {
     pub(super) now_us: u64,
 }
 
-impl Host {
-    pub(super) fn read() -> Result<Host, String> {
-        let text = |path: &str| {
-            let text = hardware_host::read(Path::new(path))?;
-            text.to_str().map(str::to_owned)
-        };
-        let boot_id = hardware_host::boot_id(Path::new(BOOT_ID));
-        let boot_id = boot_id.and_then(|id| id.to_str().map(str::to_owned));
-        let stat = text("/proc/stat").unwrap_or_default();
-        let seconds = stat.lines().find_map(|line| line.strip_prefix("btime "));
-        let seconds = seconds.and_then(|seconds| seconds.parse().ok());
-        let now = System.monotonic_ns();
-        let now = now.map_err(|error| format!("the monotonic clock is not read: {error}"))?;
-        Ok(Host {
-            product: text(PRODUCT).filter(|name| !name.is_empty()),
-            boot_id: boot_id.ok_or(format!("{BOOT_ID} holds no boot ID"))?,
-            booted_s: seconds.ok_or("/proc/stat holds no btime")?,
-            now_us: now / 1_000,
-        })
+pub(super) fn in_host_time(namespaces: &Path) -> io::Result<bool> {
+    let (time, uts) = (namespaces.join("time"), namespaces.join("uts"));
+    match time.symlink_metadata() {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            uts.symlink_metadata().map(|_| true)
+        }
+        _ => Ok(time.metadata()?.ino() == HOST_TIME_INO),
     }
 }
 
-struct Members {
-    file: &'static str,
-    held: Vec<(String, Value)>,
+pub(super) fn host() -> Result<Host, String> {
+    let host_time = in_host_time(Path::new("/proc/self/ns"));
+    if !host_time.map_err(|error| format!("the time namespace is not read: {error}"))? {
+        return Err("this command is in another time namespace than the host's".to_owned());
+    }
+    let plain = |text: Option<Text>| text.and_then(|text| text.to_str().map(str::to_owned));
+    let boot_id = plain(hardware_host::boot_id(Path::new(BOOT_ID)));
+    let product = plain(hardware_host::read(Path::new(PRODUCT)));
+    let stat = plain(hardware_host::read(Path::new("/proc/stat"))).unwrap_or_default();
+    let mut lines = stat.lines();
+    let booted_s = lines.find_map(|line| line.strip_prefix("btime ")?.parse().ok());
+    let now = System.monotonic_ns();
+    let now = now.map_err(|error| format!("the monotonic clock is not read: {error}"))?;
+    Ok(Host {
+        product: product.filter(|name| !name.is_empty()),
+        boot_id: boot_id.ok_or(format!("{BOOT_ID} holds no boot ID"))?,
+        booted_s: booted_s.ok_or("/proc/stat holds no btime")?,
+        now_us: now / 1_000,
+    })
 }
 
+pub(super) fn opened(dir: &File, file: &str, limit: u64) -> Result<(Metadata, Vec<u8>), String> {
+    let read = || -> io::Result<(Metadata, Vec<u8>)> {
+        let flags = input::O_NONBLOCK | input::O_NOCTTY;
+        let opened = open_at(Some(dir), &CString::new(file)?, flags)?;
+        let meta = opened.metadata()?;
+        if !meta.is_file() || meta.len() > limit {
+            let other = format!("it is no regular file of at most {limit} bytes");
+            return Err(io::Error::other(other));
+        }
+        let room = input::reserved(meta.len() as usize)?;
+        let bytes = input::filled(opened, room, meta.len())?;
+        Ok((meta, bytes))
+    };
+    read().map_err(|error| format!("{file}: {error}"))
+}
+
+pub(super) struct Members(&'static str, Vec<(String, Value)>);
+
 impl Members {
+    fn read(dir: &File, file: &'static str) -> Result<(Metadata, Members), String> {
+        let (meta, bytes) = opened(dir, file, TEXT_MAX_BYTES)?;
+        match reader::parse(&bytes) {
+            Ok(Value::Object(held)) => Ok((meta, Members(file, held))),
+            Ok(_) => Err(format!("{file} holds no JSON object")),
+            Err(fault) => Err(format!("{file}: {fault}")),
+        }
+    }
+
     fn member(&self, key: &str) -> Result<&Value, String> {
-        let found = self.held.iter().find(|(name, _)| name == key);
-        let lacks = || format!("{} lacks the member {key}", self.file);
-        found.map(|(_, value)| value).ok_or_else(lacks)
+        let mut held = self.1.iter().filter(|(name, _)| name == key);
+        let value = held.next().map(|(_, value)| value);
+        value.ok_or_else(|| format!("{} lacks the member {key}", self.0))
     }
 
     fn other(&self, key: &str, form: &str) -> String {
-        format!("{} holds no {form} as the member {key}", self.file)
+        format!("{} holds no {form} as the member {key}", self.0)
     }
 
-    fn text(&self, key: &str) -> Result<&str, String> {
+    fn text(&self, key: &str, form: &str, held: fn(&str) -> bool) -> Result<&str, String> {
         match self.member(key)? {
-            Value::Text(text) => Ok(text),
-            _ => Err(self.other(key, "text")),
+            Value::Text(text) if held(text) => Ok(text),
+            _ => Err(self.other(key, form)),
         }
     }
 
@@ -108,111 +142,105 @@ impl Members {
     }
 
     fn object(&self, key: &str) -> Result<Option<Members>, String> {
-        let file = self.file;
         match self.member(key)? {
             Value::Null => Ok(None),
-            Value::Object(held) => Ok(Some(Members {
-                file,
-                held: held.clone(),
-            })),
+            Value::Object(held) => Ok(Some(Members(self.0, held.clone()))),
             _ => Err(self.other(key, "object")),
         }
     }
 
-    fn opened(dir: &Path, file: &'static str) -> Result<(fs::Metadata, Members), Refusal> {
-        let read = || -> io::Result<(fs::Metadata, Vec<u8>)> {
-            let opened = input::open_regular(&dir.join(file))?;
-            let meta = opened.metadata()?;
-            if meta.len() > TEXT_MAX_BYTES {
-                let longer = format!("the file is longer than {TEXT_MAX_BYTES} bytes");
-                return Err(io::Error::other(longer));
-            }
-            let bytes = input::filled(opened, Vec::new(), meta.len())?;
-            Ok((meta, bytes))
-        };
-        let (meta, bytes) = read().map_err(|error| format!("{file}: {error}"))?;
-        match reader::parse(&bytes) {
-            Ok(Value::Object(held)) => Ok((meta, Members { file, held })),
-            Ok(_) => Err(format!("{file} holds no JSON object").into()),
-            Err(fault) => Err(format!("{file}: {fault}").into()),
-        }
-    }
-
-    fn holds(&self, key: &str, taken: Value, word: &'static str) -> Result<(), Refusal> {
+    pub(super) fn holds(&self, key: &str, taken: Value, word: &'static str) -> Result<(), Refusal> {
         let found = self.member(key)?;
-        if *found == taken {
+        if std::mem::discriminant(found) != std::mem::discriminant(&taken) {
+            return Err(self.other(key, "value of the known form").into());
+        }
+        let (file, stated, takes) = (self.0, shown(found), shown(&taken));
+        let why = format!("{file} reads {key} {stated} and not {takes}");
+        (*found == taken).then_some(()).ok_or(refusal(word, why))
+    }
+
+    fn shaped(&mut self) -> Result<(), String> {
+        let Some(mut shape) = self.object("shape")? else {
             return Ok(());
-        }
-        let (file, found, taken) = (self.file, shown(found), shown(&taken));
-        let why = format!("{file} reads {key} {found} where the judge takes {taken}");
-        Err(Refusal::new(word, why))
+        };
+        shape.text("sha256", "SHA-256", sha256::is_hex)?;
+        shape.1.retain(|(name, _)| name != "sha256");
+        shape.1.sort_by(|(one, _), (next, _)| one.cmp(next));
+        let mut known = shape.1.clone();
+        let joined = |value: &Value| matches!(value, Value::Integer(join) if *join >> 32 == 0);
+        known.retain(|(name, value)| name != "write_join" || !joined(value));
+        let read = Shape::read(shown(&Value::Object(known)).as_bytes());
+        read.map_err(|why| format!("{} holds another form of shape: {why}", self.0))?;
+        self.1.retain(|(name, _)| name != "shape");
+        self.1.push(("shape".to_owned(), Value::Object(shape.1)));
+        Ok(())
     }
 
-    fn carried(&self) -> Result<[(&'static str, String); 2], String> {
-        let clock = match self.member("clock") {
-            Err(_) | Ok(Value::Null) => "null".to_owned(),
-            Ok(_) => quoted(self.text("clock")?),
-        };
-        let selected = match self.member("shape_selected") {
-            Err(_) | Ok(Value::Null) => "null".to_owned(),
-            Ok(Value::Bool(selected)) => selected.to_string(),
-            Ok(_) => return Err(self.other("shape_selected", "boolean")),
-        };
-        Ok([("clock", clock), ("shape_selected", selected)])
-    }
-
-    fn shape(mut self) -> Result<String, String> {
-        self.held.retain(|(name, _)| name != "sha256");
-        self.held.sort_by(|(one, _), (next, _)| one.cmp(next));
-        for key in SHAPE_MEMBERS {
-            self.member(key)?;
+    fn generator(&self, bound: u64) -> Result<(u128, [u128; 2]), Refusal> {
+        let refused = |why: String| refusal("generator", format!("{} {why}", self.0));
+        let generator = self.object("generator")?;
+        let generator = generator.ok_or_else(|| refused("states no generator".to_owned()))?;
+        let part = |key: &str| generator.number(key).map(u128::from);
+        let (pattern, pattern_us) = (part("pattern_bytes")?, part("pattern_us")?);
+        let (compared, hit_bytes) = (part("compared_bytes")?, part("hit_bytes")?);
+        let (span_us, ppm) = (part("span_us")?, part("share_ppm")?);
+        let (cost, whole) = (compared * pattern_us, PATTERN_BYTES * span_us);
+        let share = cost.checked_div(whole);
+        let share = share.map(|times| times * 1_000_000 + cost % whole * 1_000_000 / whole);
+        let uncompared = (hit_bytes == 0) != (compared == 0);
+        if pattern != PATTERN_BYTES || pattern_us == 0 || uncompared || share != Some(ppm) {
+            let why = format!("states a generator's share of {ppm} that its members do not give");
+            return Err(refused(why));
         }
-        let members = self.held.iter();
-        let members = members.map(|(name, _)| Ok((name.clone(), self.number(name)?.to_string())));
-        Ok(object(members.collect::<Result<Vec<_>, String>>()?))
+        if ppm >= u128::from(bound) {
+            let why = format!("states that the harness took {ppm} ppm of the owner's time");
+            return Err(refused(format!("{why}, at or above the bound of {bound}")));
+        }
+        Ok((ppm, [span_us, hit_bytes]))
     }
 }
 
 fn shown(value: &Value) -> String {
     match value {
         Value::Null => "null".to_owned(),
+        Value::Bool(held) => held.to_string(),
         Value::Integer(number) => number.to_string(),
         Value::Text(text) => quoted(text),
-        _ => "a value of another form".to_owned(),
+        Value::Object(held) => object(held.iter().map(|(key, held)| (key.clone(), shown(held)))),
+        Value::Decimal(_) | Value::Array(_) => "a value of another form".to_owned(),
     }
 }
 
-fn normal(serial: &str) -> String {
-    let digits = serial.strip_prefix("vol-");
-    let digits = digits.or_else(|| serial.strip_prefix("vol"));
-    let hex =
-        |digits: &&str| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_hexdigit());
-    let volume = digits.filter(hex).map(|digits| format!("vol{digits}"));
-    volume.unwrap_or_else(|| serial.to_owned())
+fn volume(serial: &str) -> Option<&str> {
+    let digits = serial.strip_prefix("vol-").or(serial.strip_prefix("vol"))?;
+    let hex = digits.bytes().all(|byte| byte.is_ascii_hexdigit());
+    (hex && !digits.is_empty()).then_some(digits)
+}
+
+fn one_drive(kind: &str, one: &str, other: &str) -> bool {
+    let volumes = matches!(kind, "ebs" | "hdd") && volume(one).is_some();
+    one == other || (volumes && volume(one) == volume(other))
 }
 
 pub(super) struct Unit {
-    pub(super) dir: PathBuf,
-    pub(super) serial: String,
-    pub(super) namespace: String,
+    pub(super) dir: File,
+    place: (u64, u64),
+    pub(super) record: Members,
+    identity: Members,
+    serial: String,
     pub(super) cpu: u64,
-    pub(super) samples_sha256: String,
-    pub(super) generator_ppm: u64,
-    pub(super) carried: [(&'static str, String); 2],
-    pub(super) alike: [(&'static str, String); 5],
+    pub(super) generator_ppm: u128,
+    pub(super) saturation: [u128; 2],
 }
 
 impl Unit {
-    fn read(
-        (dir, serial): (&Path, &str),
-        asked: &Asked,
-        workload: &Workload,
-        host: &Host,
-    ) -> Result<Unit, Refusal> {
-        let (meta, record) = Members::opened(dir, RECORD)?;
-        if meta.mtime() < host.booted_s {
-            let why = format!("{RECORD} was last modified ahead of this boot");
-            return Err(Refusal::new("stale", why));
+    fn read(dir: File, place: (u64, u64), serial: &str, call: &Call) -> Result<Unit, Refusal> {
+        let (asked, workload, host) = call;
+        let (meta, mut record) = Members::read(&dir, RECORD)?;
+        let (at, booted) = (meta.mtime(), host.booted_s);
+        if at < booted {
+            let why = format!("{RECORD} was last modified at {at}, ahead of this boot at {booted}");
+            return Err(refusal("stale", why));
         }
         let text = |text: &str| Value::Text(text.to_owned());
         record.holds("form", Value::Integer(FORM), "unlike")?;
@@ -220,100 +248,112 @@ impl Unit {
         record.holds("cycle", Value::Integer(asked.cycle), "stale")?;
         record.holds("commit", text(&asked.commit), "stale")?;
         record.holds("executable_sha256", text(&asked.executable), "stale")?;
-        let exit = record.number("exit")?;
-        if exit != 0 {
-            let cut = shown(record.member("cut")?);
-            return Err(format!("{RECORD} reads exit {exit} with the cut {cut}").into());
+        let (exit, mut failed) = (record.number("exit")?, String::new());
+        for mark in "cut teardown unstopped release judge limit unsynced".split(' ') {
+            match record.member(mark) {
+                Err(_) if mark == "unsynced" => {}
+                Ok(Value::Null) => {}
+                stated => failed += &format!(" with the {mark} {}", shown(stated?)),
+            }
         }
+        if exit != 0 || !failed.is_empty() {
+            return Err(format!("{RECORD} reads exit {exit}{failed}").into());
+        }
+        record.text("kernel_read", "text", |_| true)?;
         if record.number("measures")? == 0 {
             return Err(format!("{RECORD} reads exit 0 with no judged line").into());
         }
         record.holds("workload_sha256", text(workload.sha256()), "unlike")?;
         record.holds("kind", text(workload.kind()), "unlike")?;
-        let Some(generator) = record.object("generator")? else {
-            let why = format!("{RECORD} states no share of the generator");
-            return Err(Refusal::new("generator", why));
-        };
-        let (generator_ppm, bound) = (generator.number("share_ppm")?, asked.bound_ppm);
-        if generator_ppm >= bound {
-            let why = format!(
-                "the harness's comparison of bytes held {generator_ppm} parts per million of the \
-                 owner's time, at or above the bound of {bound}"
-            );
-            return Err(Refusal::new("generator", why));
-        }
-        let (_, identity) = Members::opened(dir, IDENTITY)?;
+        let (generator_ppm, saturation) = record.generator(asked.bound_ppm)?;
+        let (meta, mut identity) = Members::read(&dir, IDENTITY)?;
         identity.holds("form", Value::Integer(FORM), "unlike")?;
         identity.holds("run", text(&asked.run), "stale")?;
         identity.holds("cycle", Value::Integer(asked.cycle), "stale")?;
-        let found = identity.text("serial")?;
-        if normal(found) != normal(serial) {
-            let why = format!("{IDENTITY} names the drive {}", quoted(found));
-            return Err(Refusal::new("another-drive", why));
+        let found = identity.text("serial", "text", |_| true)?.to_owned();
+        if !one_drive(workload.kind(), &found, serial) {
+            let why = format!("{IDENTITY} names the drive {}", quoted(&found));
+            return Err(refusal("another-drive", why));
         }
-        let shape = match record.object("shape")? {
-            Some(shape) => shape.shape()?,
-            None => "null".to_owned(),
-        };
+        let span = workload.volume_gib().saturating_mul(1 << 30);
+        identity.holds("bytes", Value::Integer(span), "unlike")?;
+        let node = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric());
+        identity.text("namespace", "name of letters and digits", node)?;
+        let named = meta.mtime() >= booted;
+        (identity.1).retain(|(name, _)| named || name != "namespace");
+        record.shaped()?;
+        record.text("class", "known class", |class| CLASSES.contains(&class))?;
+        record.text("tools_sha256", "SHA-256", sha256::is_hex)?;
+        record.number("seed")?;
+        let given = |key: &str| record.member(key).unwrap_or(&Value::Null);
+        let clock = matches!(given("clock"), Value::Null | Value::Text(_));
+        if !clock || !matches!(given("shape_selected"), Value::Null | Value::Bool(_)) {
+            return Err(format!("{RECORD} holds another form of clock or shape_selected").into());
+        }
         let cpus = record.object("cpus")?;
         let cpus = cpus.ok_or(format!("{RECORD} names no owner processor"))?;
         Ok(Unit {
-            dir: dir.to_owned(),
-            serial: found.to_owned(),
-            namespace: identity.text("namespace")?.to_owned(),
+            dir,
+            place,
+            record,
+            identity,
+            serial: found,
             cpu: cpus.number("owner")?,
-            samples_sha256: record.text("samples_sha256")?.to_owned(),
             generator_ppm,
-            carried: record.carried()?,
-            alike: [
-                ("class", quoted(record.text("class")?)),
-                ("seed", record.number("seed")?.to_string()),
-                ("tools_sha256", quoted(record.text("tools_sha256")?)),
-                ("shape", shape),
-                ("bytes", identity.number("bytes")?.to_string()),
-            ],
+            saturation,
         })
+    }
+
+    pub(super) fn stated(&self, key: &str) -> String {
+        let held = self.record.member(key).or(self.identity.member(key));
+        held.map_or("null".to_owned(), shown)
+    }
+
+    fn distinct(&self, other: &Unit, named: &str, kind: &str) -> Result<(), Refusal> {
+        let namespace = |unit: &Unit| unit.identity.member("namespace").ok().map(shown);
+        let namespace = namespace(self).filter(|name| namespace(other).as_ref() == Some(name));
+        let shared = [
+            ("serial", one_drive(kind, &self.serial, &other.serial)),
+            ("namespace", namespace.is_some()),
+            ("owner processor", self.cpu == other.cpu),
+        ];
+        if let Some((what, _)) = shared.iter().find(|(_, one)| *one) {
+            let why = format!("its {what} is that of the unit {named}");
+            return Err(refusal("doubled", why));
+        }
+        let differs = |key: &&&str| self.stated(key) != other.stated(key);
+        let differs = ALIKE.iter().find(differs);
+        let why = differs.map(|key| format!("it differs from the unit {named} in {key}"));
+        why.map_or(Ok(()), |why| Err(refusal("unlike", why)))
     }
 }
 
-pub(super) fn read(asked: &Asked, workload: &Workload, host: &Host) -> Result<Vec<Unit>, Refusal> {
+pub(super) fn read(call: &Call) -> Result<Vec<Unit>, Refusal> {
+    let (asked, workload, _) = call;
     let (named, owners) = (asked.units.len(), asked.owners);
     if owners == 0 || named as u64 != owners {
         return Err(format!("the call names {named} units and {owners} owners").into());
     }
-    let mut places: Vec<(u64, u64)> = Vec::new();
-    for (dir, serial) in &asked.units {
-        let unread = |error| Refusal::from(format!("{dir:?}: {error}")).of(serial);
-        let meta = fs::metadata(dir).map_err(unread)?;
-        let place = (meta.dev(), meta.ino());
-        if let Some(at) = places.iter().position(|held| *held == place) {
-            let why = format!("its directory is that of the unit {}", asked.units[at].1);
-            return Err(Refusal::new("doubled", why).of(serial));
-        }
-        places.push(place);
-    }
     let mut units: Vec<Unit> = Vec::new();
-    for (dir, serial) in &asked.units {
-        let unit = Unit::read((dir, serial), asked, workload, host);
-        let unit = unit.map_err(|refusal| refusal.of(serial))?;
-        for other in &units {
-            let shared = [
-                ("serial", normal(&unit.serial) == normal(&other.serial)),
-                ("namespace", unit.namespace == other.namespace),
-                ("owner processor", unit.cpu == other.cpu),
-            ];
-            if let Some((what, _)) = shared.iter().find(|(_, one)| *one) {
-                let why = format!("its {what} is that of the unit {}", other.serial);
-                return Err(Refusal::new("doubled", why).of(serial));
+    for (path, serial) in &asked.units {
+        let unit = || {
+            let mut options = File::options();
+            let options = options.read(true).custom_flags(libc::O_DIRECTORY);
+            let dir = options.open(path);
+            let dir = dir.and_then(|dir| Ok((dir.metadata()?, dir)));
+            let (meta, dir) = dir.map_err(|error| format!("{path:?}: {error}"))?;
+            let place = (meta.dev(), meta.ino());
+            if let Some(at) = units.iter().position(|other| other.place == place) {
+                let why = format!("its directory is that of the unit {}", asked.units[at].1);
+                return Err(refusal("doubled", why));
             }
-        }
-        if let Some(first) = units.first() {
-            let mut pairs = unit.alike.iter().zip(&first.alike);
-            if let Some(((key, _), _)) = pairs.find(|(one, other)| one != other) {
-                let why = format!("it differs from the unit {} in {key}", first.serial);
-                return Err(Refusal::new("unlike", why).of(serial));
+            let unit = Unit::read(dir, place, serial, call)?;
+            for (other, (_, named)) in units.iter().zip(&asked.units) {
+                unit.distinct(other, named, workload.kind())?;
             }
-        }
+            Ok(unit)
+        };
+        let unit = unit().map_err(|refusal: Refusal| refusal.of(serial))?;
         units.push(unit);
     }
     Ok(units)
