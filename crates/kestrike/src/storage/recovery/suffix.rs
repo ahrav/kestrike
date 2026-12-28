@@ -529,10 +529,6 @@ impl SuffixLog {
         payload_cap().saturating_sub(u64::from(above))
     }
 
-    pub fn payload_reach(&self) -> u64 {
-        payload_cap() / 2
-    }
-
     /// The tenure's bound: `J` blocks from its start, at most `LSN_LIMIT + 1`.
     fn exhausted(&self, j: u64) -> u64 {
         self.start.saturating_add(j).min(LSN_LIMIT + 1)

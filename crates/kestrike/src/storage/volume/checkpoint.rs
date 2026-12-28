@@ -174,6 +174,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         holds
     }
 
+    pub(crate) fn unit_share_span(&self, units: u64) -> u64 {
+        (self.recovery_io).span(units.saturating_mul(UNIT_LEN as u64))
+    }
+
     pub(crate) fn release_unit_turn(&mut self) {
         self.metadata.turn = Turn::Journal;
     }

@@ -583,6 +583,10 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
     }
 
     /// Whether the roll asked for a capture start that has yet to run.
+    pub(super) fn rolls_at_the_bound(&self) -> bool {
+        self.roll_due && (self.rolling.as_ref()).is_some_and(|roll| roll.roll_deadline.is_some())
+    }
+
     pub(super) fn roll_asks_start(&self) -> bool {
         (self.rolling.as_ref()).is_some_and(|roll| roll.capture == Some(Asked::Start))
     }

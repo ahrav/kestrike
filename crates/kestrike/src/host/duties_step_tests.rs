@@ -4245,74 +4245,12 @@ fn the_owner_s_report_holds_the_lost_tries_of_each_open_and_step_it_adopted() {
     );
 }
 
-#[test]
-fn a_pass_that_cannot_end_ahead_of_the_capacity_starts_at_the_margin_and_not_ahead() {
-    use crate::failover::takeover::tests::designate;
-    use crate::host::serve::tests::{inline, warm_volume_holding};
-    const UNDER: u64 = 6;
-    const LEFT: u64 = 6;
-    let margin = wide().margin;
-    assert!(margin < LEFT && 9 <= region() / 2, "the premise");
-    for (lets_in, expected) in [(3, LEFT), (9, margin)] {
-        let started = inline(|| {
-            let (store, media, _) =
-                warm_volume_holding((0, UNDER), false, |replace, _| vec![replace]);
-            designate(&store, None);
-            staged_over((store, media), |mut stage| {
-                let store = stage.store.clone();
-                let mut duties = step_duties_on(&stage, store, Some(policy_every(NEVER)), STEP_US);
-                duties.margin_only = false;
-                let storage = stage.storage;
-                let (mut churn, mut turn, mut started) = (Churn::new(), 0_u32, None);
-                stage.serve_until(
-                    |_, _, _| {},
-                    |owner, now| {
-                        turn += 1;
-                        tick_fills(storage, now);
-                        let read = storage.with_suffix(|log| (log.head(), log.headroom()));
-                        let (head, room) = read.unwrap();
-                        let capture = duties.capture.as_mut().unwrap();
-                        let measure = capture.measured.get_or_insert((0, 0));
-                        if let (Some((LEFT, UNDER)), Some((from_us, from_head))) =
-                            (room, capture.paced)
-                        {
-                            let (blocks, spent) = (head - from_head, now - from_us);
-                            *measure = (0, lets_in * spent / blocks);
-                        }
-                        let exit = duties.turn(owner, now);
-                        let pass = &duties.capture.as_ref().unwrap().pass;
-                        if !matches!(pass, Pass::Idle) {
-                            started = room.map(|(left, _)| left);
-                        }
-                        if duties.open == Open::Opened {
-                            churn.step(owner, storage, now);
-                        }
-                        let ended = started.is_some() || turn > 3_000;
-                        exit.or(ended.then_some(Exit::Stopped))
-                    },
-                );
-                started
-            })
-        });
-        assert_eq!(
-            started,
-            Some(expected),
-            "the blocks left to the capacity where the pass starts: the case sets the tenure's measure by hand, \
-             to a pass of no time at first and, with {LEFT} blocks left, to one that lets in {lets_in} blocks \
-             at the pace of the tenure's blocks"
-        );
-    }
-}
-
 struct Ahead {
     started_with_blocks_left: Option<u64>,
     single_free_slot: bool,
 }
 
-fn a_tenure_behind_publications_made_by_hand(
-    publications: u64,
-    mut measure: impl FnMut(u64, u64) -> (u64, u64),
-) -> Ahead {
+fn a_tenure_behind_publications_made_by_hand(publications: u64, measured: (u64, u64)) -> Ahead {
     use crate::failover::takeover::tests::designate;
     use crate::host::serve::tests::inline;
     inline(|| {
@@ -4331,7 +4269,7 @@ fn a_tenure_behind_publications_made_by_hand(
                     turn += 1;
                     tick_fills(storage, now);
                     let read = storage.with_suffix(|log| (log.head(), log.headroom()));
-                    let (head, room) = read.unwrap();
+                    let (_, room) = read.unwrap();
                     let left = room.map(|(left, _)| left);
                     let opened = duties.open == Open::Opened;
                     let capture = duties.capture.as_mut().unwrap();
@@ -4341,8 +4279,8 @@ fn a_tenure_behind_publications_made_by_hand(
                     }
                     let ready = idle && capture.published == publications;
                     if ready {
-                        let (from_us, from_head) = capture.paced.unwrap_or((now, head));
-                        capture.measured = Some(measure(head - from_head, now - from_us));
+                        capture.rates = [(1, 0, 1); 2];
+                        capture.measured = Some(measured);
                     }
                     let exit = duties.turn(owner, now);
                     let pass = &duties.capture.as_ref().unwrap().pass;
@@ -4369,23 +4307,16 @@ fn a_tenure_behind_publications_made_by_hand(
 }
 
 #[test]
-fn a_first_block_whose_pace_reads_a_pass_of_more_than_half_the_region_starts_no_pass_there() {
-    let margin = wide().margin;
-    assert!(
-        region() / 2 < 16 && 16 + margin >= region() - 2,
-        "the premise"
-    );
-    let ahead = a_tenure_behind_publications_made_by_hand(1, |blocks, spent| match blocks {
-        0 => (0, 0),
-        1 => (0, 16 * spent),
-        blocks => (0, 2 * spent / blocks),
-    });
+fn a_pass_that_lets_in_more_than_half_the_region_starts_half_the_region_ahead_of_the_bound() {
+    let (margin, half) = (wide().margin, region() / 2);
+    assert!(margin < half && half + margin < 64, "the premise");
+    let ahead = a_tenure_behind_publications_made_by_hand(1, (0, 64));
     assert_eq!(
         ahead.started_with_blocks_left,
-        Some(margin + 2),
+        Some(half),
         "the blocks left to the bound where the second pass starts: the case sets the tenure's measure by hand, \
-         to a pass that lets in 16 blocks at the pace of the first block behind the first publication, more than \
-         half the region and fewer than are left, and from the second block on to one that lets in 2"
+         to a pass that lets in 64 blocks at a block a microsecond, more than half the region, and a roll takes \
+         a cut that lies at most half the region under the bound"
     );
 }
 
@@ -4393,23 +4324,20 @@ fn a_first_block_whose_pace_reads_a_pass_of_more_than_half_the_region_starts_no_
 fn a_publication_ahead_of_the_bound_leads_by_the_margin_the_time_beside_the_units_and_each_unit() {
     const UNITS: u64 = 2;
     let margin = wide().margin;
-    let ahead = a_tenure_behind_publications_made_by_hand(1, |blocks, spent| {
-        let a_block_us = spent.checked_div(blocks).unwrap_or(0);
-        (4 * a_block_us / UNITS, 2 * a_block_us)
-    });
+    let ahead = a_tenure_behind_publications_made_by_hand(1, (4 / UNITS, 2));
     assert_eq!(
         ahead.started_with_blocks_left,
         Some(margin + 2 + 4),
         "the blocks left to the bound where the second pass starts: the case sets the tenure's measure by hand, \
-         to a time beside the units that lets in 2 blocks and to a unit's time that lets in 4 blocks over \
-         {UNITS} units, one for the pool's four members and one more"
+         at a block a microsecond, to a time beside the units that lets in 2 blocks and to a unit's time that \
+         lets in 4 blocks over {UNITS} units, one for the pool's four members and one more"
     );
 }
 
 #[test]
 fn a_tenure_with_a_single_free_slot_publishes_none_ahead_of_its_bound() {
     for (publications, single, started) in [(1, false, Some(wide().margin)), (2, true, None)] {
-        let ahead = a_tenure_behind_publications_made_by_hand(publications, |_, _| (0, 0));
+        let ahead = a_tenure_behind_publications_made_by_hand(publications, (0, 0));
         assert_eq!(
             ahead.single_free_slot, single,
             "the premise: behind {publications} publications of the tenure, of three slots"

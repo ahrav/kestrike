@@ -757,6 +757,9 @@ fn tenure_or_cut(
                     let room = storage.with_suffix(|log| log.headroom()).ok().flatten();
                     let within = room.is_none_or(|(left, _)| left <= duties.bounds.margin);
                     let owed_before = owed(&duties) || within || owner.replacing();
+                    if let Some(capture) = duties.capture.as_mut().filter(|_| shape.ahead) {
+                        capture.rates = [(1, 0, 1); 2];
+                    }
                     let exit = duties.turn(owner, now);
                     if !owed_before && owed(&duties) {
                         AHEAD.set(AHEAD.get() + 1);

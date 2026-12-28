@@ -1462,6 +1462,7 @@ struct Stepping {
     /// With `Some((nth, commit))`, the threaded lane's store returns `Unknown` for the `nth` shard-record write of
     /// the load, counted from one, and commits that write when `commit` is true.
     lost: Option<(u64, bool)>,
+    pass_run: Option<u32>,
 }
 
 const LAB: Stepping = Stepping {
@@ -1472,6 +1473,7 @@ const LAB: Stepping = Stepping {
     threaded: false,
     load_after: 0,
     lost: None,
+    pass_run: None,
 };
 
 /// Each delayed read or write leaves the `store` mutex available to other callers during `hold`.
@@ -1879,6 +1881,7 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
             if let Some((config, headroom, run_units)) = capture {
                 let policy = CapturePolicy::new(config, live * ROUND_US * 1_000, &mut budget);
                 let policy = policy.expect("the start's budget holds the policy's side list");
+                let run_units = stepping.pass_run.unwrap_or(run_units);
                 let policy = policy.in_runs(run_units).expect("the plan's run");
                 (duties.set_capturing(policy, headroom))
                     .expect("the duties take the plan's policy");
