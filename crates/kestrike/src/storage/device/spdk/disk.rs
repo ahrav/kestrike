@@ -1005,7 +1005,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         // SAFETY: `trid` and `opts` are valid, sized structures. `registration` borrows the process's one
         // environment, which stays on the thread that initialized it, so every connect runs on that thread. The held
         // device lock and the address just inserted into the attached set keep every other cooperating attach of
-        // this address, in this process or another, from connecting to it while this driver lives. Setting one byte of
+        // this address, in this process or another, from connecting to it while this driver lives. Setting fields of
         // the options `connect_options` filled keeps `opts` a valid, fully sized structure for the connect.
         // When `N::one_controller()` returns `true`, `SOLE` reserves this address before the native connect and holds
         // it until `release`.
@@ -1021,6 +1021,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             // and the NVMe base specification (2.0c, section 5.2) has the controller report an uncleared notice at most
             // once, until the driver's own read of the list behind a statistics page clears it (`read_changed_list`).
             opts.disable_read_changed_ns_list_log_page = 1;
+            opts.transport_retry_count = 0;
             super::connect::admit_within(
                 deadline,
                 "the attach outlived its deadline ahead of its connect",
@@ -1960,6 +1961,9 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
             attached().insert(address.to_owned()),
             "{address} is already attached"
         );
+        let slots = Slots::over(limits.depth, pairs, limits.commands);
+        let contexts = [0, limits.depth - 1].map(|index| slots.context(index).addr());
+        super::disk_tests::scripted_sector(contexts, limits.sector_size);
         let facts = AttachFacts {
             identity: AttachedIdentity {
                 serial: "vol0".to_owned(),
@@ -2003,7 +2007,7 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
             held: Vec::with_capacity(limits.depth as usize),
             pci: NonNull::new(std::ptr::without_provenance_mut(SCRIPTED_DEVICE)).unwrap(),
             picks_to_removal_read: PICKS_BEFORE_REMOVAL_READ,
-            slots: Some(Slots::over(limits.depth, pairs, limits.commands)),
+            slots: Some(slots),
             limits,
             reservation_limits: None,
             own: Some(Pair {

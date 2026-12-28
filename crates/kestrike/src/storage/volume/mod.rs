@@ -75,6 +75,7 @@ mod clock_tests;
 #[cfg(test)]
 mod closed_cursor_tests;
 mod composed;
+pub(crate) use composed::Counts;
 mod config;
 #[cfg(test)]
 mod config_tests;
@@ -235,6 +236,8 @@ mod sealed_older_slot_b_tests;
 mod sealed_probe_states_tests;
 #[cfg(test)]
 mod sealed_sim_tests;
+#[cfg(test)]
+pub(crate) use sealed_older_root_tests::older_root;
 #[cfg(test)]
 pub(crate) use sealed_sim_tests::wide_root;
 #[cfg(test)]
