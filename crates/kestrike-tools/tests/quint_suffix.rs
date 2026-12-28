@@ -46,10 +46,16 @@ const PROVENANCE: &str = r#"{
         "quint/check.py":"8747df080ea10438b2836b802fe1524cc37038d0",
         "quint/suffix_check.py":"470c4c1ec6b82bcc86154e779538364ed708b53b",
         "quint/tenure_check.py":"58142041de519358e8daf0b15e22077888bfc561",
-        "quint/suffix.qnt":"54790127e25dac81b54c3fdfbb7812527b3c68bd"
+        "quint/suffix.qnt":"50037cae1c43476ec8c977b40155d6fd35301037"
+    },
+    "again":{
+        "commit":"e28376ad3bb99f977aadd0547478bae10294ff92",
+        "paths":["quint/suffix.qnt"],
+        "rows":"the digest of the suffix.qnt copy in each row's results and files; and in the roster row the probe, the property, the bound, the trace length and the digests of case.qnt and of quint.log of suffix-mutant-transfer-before-publish, the absence of suffix-mutant-transfer-on-earlier-publish and the count of outcomes",
+        "command":"the digests of the input texts that the tool's `quint-check cases` lists for each case at commit, and blobs names the model's blob there; the probe of suffix-mutant-transfer-before-publish prints the count of states that its recipe there gives, one more than its actions, and every other part of each row stands as recorded"
     }
 }"#;
-const ROSTER_LEN: usize = 120;
+const ROSTER_LEN: usize = 119;
 const MAX_FILE: u64 = 1 << 20;
 const SHORT_REACH_PROBE: &str = "3d5af1fefb770ca0f200258f4b47a053f237363bc7401c3df4078a35c8891be0";
 const SHORT_REACH_CASE: &str = "suffix-run-tombLost-reached";
@@ -779,7 +785,7 @@ fn rejects_wrong_provenance_missing_row_and_zero_executions() {
     );
     assert_eq!(
         replay(original, |_| Ok(None)),
-        Err("executed 0 suffix cases, expected 152".into())
+        Err("executed 0 suffix cases, expected 151".into())
     );
 }
 

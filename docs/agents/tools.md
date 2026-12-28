@@ -819,6 +819,12 @@ laid this way under five recordings: the 44 input rows of `coverage_recorded.jso
 `the-join-family-runs-a-case` of `tests/quint_check_command_recorded.json`. Each row took the SHA-256
 of its copy of the model from the tool's `quint-check cases` at that commit, the two command rows the
 copy's byte length as well, and each keeps every other part of its first record.
+The suffix model whose planned transfer also takes a pass under way and a checkpoint that its tenure
+published before was laid this way under four recordings: the 119 case rows of `suffix_recorded.json`
+and its refusal rows that render the model, with one mutant that takes another recipe, replacement and
+property there and the row of `suffix-mutant-transfer-on-earlier-publish` taken out; each digest of the
+model's copy in `suffix_run_recorded.json`, with those two cases in its roster; and the pin and the rows
+of the join of capture with suffix in `join_recorded.json` and `join_cli_recorded.json`.
 Each of these recordings states in `again.command` how the tool gave the rows. The tool
 `tenure-fixtures` wrote the 21 traces at the commit that `traces_recorded.json` names, and its own
 recording is `quint_check/tenure/writer_recorded.json`. The eighteen cases of the resume stand in
