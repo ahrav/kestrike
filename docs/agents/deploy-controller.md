@@ -21,11 +21,15 @@ One gate acts for each zone, and the controller shows what keeps a second one ou
 
 The review outside this tree ran two loops of one zone on two releases, and the host of a shard's owner and the host of its standby were in flight together in 178 of the 180 runs that ended. The fleet harness of this tree admits no such shape (`a_wave_or_planned_handoff_shape_of_two_reconcilers_is_refused_before_any_draw` in `crates/kestrike/src/net/takeover_history_tests/fleet/wave_tests.rs`), so no case here repeats that run. One form of the premise was measured there: a claim word in the zone's census, which a loop that will act writes at its start and each survey reads at no added request a tick. It is a measured form and no decision of this tree.
 
+The first shipped service that opens a deploy phase brings the part that keeps a second gate from sending, with a case of the fleet harness that fails without it: the store holds one record for each zone with the start time of its open deploy phase, each phase reads it ahead of each send, and a phase that reads a later start than its own sends nothing (the entry of 2026-12-28 on that service under "Failover rollout" in `docs/DECISIONS.md`).
+
 ### 2. An admitted action is stored ahead of its send
 
 The controller stores each admitted action ahead of the loop's next `ZoneLoop::actuate`, which sends the action's first copy (LOGGED-FIRST in `crates/kestrike/src/failover/zone_loop/deploy.rs`). The loop returns an admission in `ZoneLoop::deployed` and sends nothing of it on that tick, and `ZoneLoop::unreleased` gives the same rows where a survey replaced the outcome. No built part checks that the caller stored them.
 
 A successor whose log is short of an action whose copy left holds no row for it: it charges no slot for the request in transit and proposes the shard again once the first restart has moved the record's tenure. In the review outside this tree a successor with such a log restarted the shard a second time in 378 of 488 fleet runs; no case here drives a log short of a sent action. `a_request_leaves_only_on_a_tick_after_the_one_whose_outcome_returned_its_admission` and `a_successor_that_rebuilds_from_a_log_without_the_last_admission_finds_no_request_of_it_delivered` in `crates/kestrike/src/failover/zone_loop_tests/deploy.rs` hold the loop's half: an admission that was never logged had left no request. A rebuild counts each transfer that it adds from the log as sent, since the log does not say whether a copy left (`Gate::rebuild`).
+
+The first shipped service that opens a deploy phase brings the part that holds this condition, with a case of the fleet harness that fails without it: each admitted action stands in the store ahead of its send, where a successor reads it (the entry of 2026-12-28 on that service under "Failover rollout" in `docs/DECISIONS.md`).
 
 ### 3. The gate's record has no stored form
 
@@ -55,6 +59,8 @@ Ahead of each `Start` and each `Rollback` the controller checks the release and 
 - A swap of two rows in every listed set is refused by the comparison with the gate's own build only where a swapped row falls outside that build's ranges (`own_build`); no case holds that reading.
 
 The checks that refuse the accepted faults read the host reports the loop holds, fresh and stale; `zone`, `observed_us` and `gate.release` of a status document of the run that will decide the command; the directory file, for the colors of the zone's hosts; each artifact's declared format set, which `kestrike-inspect format-set` prints; and the controller's own record of the installed release's descriptor and of the file each host's unit starts. `an_order_without_a_zone_color_reads_done_and_reaches_that_color_under_another_id_alone` in `crates/kestrike/src/failover/rollout_tests/release.rs` and `a_digest_the_list_lacks_passes_the_start_under_a_stale_report_and_halts_the_wave_once_fresh` in `crates/kestrike/src/failover/rollout_tests/ways_on.rs` show what two of the accepted faults cost: a color left on its build behind `Done`, and a wave that halts at the first fresh report.
+
+This tree holds no file form of a release: `Release` in `crates/kestrike/src/failover/rollout/gate.rs` is a value that its caller builds in memory, no built part writes one to a file or reads one from it, and the form that a person hands the controller, with a reader that refuses the faults above, is the contract's to define.
 
 ### 7. The preconditions of a host's move that the gate does not hold
 
