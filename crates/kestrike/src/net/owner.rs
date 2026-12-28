@@ -2182,6 +2182,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     #[cfg(test)]
+    pub(super) fn put_window_rests(&mut self, resting: bool) {
+        self.put.window_rests(resting);
+    }
+
+    #[cfg(test)]
     pub(crate) fn check_put_holding(&self) -> Result<(), String> {
         self.put.check_holding(&self.requests)
     }
@@ -3110,6 +3115,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                         u64::from(report.clock_unavailable);
                     self.report.maintenance_contended += report.contended as u64;
                     self.report.last_certify_stall = report.certify_stall;
+                    if report.headroom.ran {
+                        self.put.window_rests(report.window_resting);
+                    }
                     if !report.more_work {
                         self.maintain_rest_until_us = Some(now_us.saturating_add(MAINTAIN_REST_US));
                     }

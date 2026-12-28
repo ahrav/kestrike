@@ -1391,6 +1391,8 @@ pub(crate) use volume::{Holder, JoinedRefusal, KeyRead};
 pub(crate) use volume::{ReadShape, ReadSpan};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::{TEST_CLOCK, TEST_FEED, TEST_METADATA_UNITS, test_recovery, test_volume};
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use window::PASS as WINDOW_PASS;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use writable::{FillReserveError, PlacingFill, ReceiveError, WritableFill};
 

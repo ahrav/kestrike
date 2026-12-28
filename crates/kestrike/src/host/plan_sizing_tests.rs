@@ -536,6 +536,34 @@ fn the_sizing_page_states_the_plan_s_figures() {
          fills in flight meet none.",
         records[0], put.puts
     ));
+    // The owner scans up to `PASS` slot records per maintenance turn.
+    const PASS: u64 = crate::storage::WINDOW_PASS as u64;
+    assert_eq!(put.run_waiters, put.puts);
+    let widest = sized(4 * GIB, most_keys(4 * GIB, 4096), 4096);
+    let slots = u64::from(widest.layout.entries);
+    let turns = u64::from(put.puts) * slots.div_ceil(PASS);
+    page.states(&format!(
+        "A put that finds no free run for its object waits for one, {} ms at the most, and each of the owner's \
+         {} puts may wait at once. A client's waiting puts hold places of that client's own share, so they \
+         refuse no put of another client. Once the first put that waits has waited {} ms, no put behind it \
+         takes a free run until it has its run or ends, so a put behind it can end at its own {} ms; while \
+         the owner's pass rests, having found no run to make, the puts behind it take free runs again. Where the \
+         pool's window makes the run, it does so in one pass over the slot \
+         records, {} a turn: {} turns over the {} slots of a plan with the most keys. The runs of {} puts that \
+         wait at once take {} turns, so from a turn of {} microseconds on the last of them gets no run inside \
+         its {} ms and ends `StoragePressure`.",
+        put.run_wait_us / 1_000,
+        put.puts,
+        put.run_wait_us / 2_000,
+        put.run_wait_us / 1_000,
+        grouped(PASS),
+        slots.div_ceil(PASS),
+        grouped(slots),
+        put.puts,
+        grouped(turns),
+        put.run_wait_us / turns + 1,
+        put.run_wait_us / 1_000
+    ));
     let on = |kind| {
         let mapped = crate::host::recover_reach_tests::mapped(kind);
         let plan = Plan::of(&alone, CpuSet::empty(), Some(&mapped));
