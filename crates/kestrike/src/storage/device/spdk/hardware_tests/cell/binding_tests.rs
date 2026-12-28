@@ -1804,6 +1804,13 @@ const REPLACEMENTS: [(&str, &str, &str); 75] = [
         ADAPTER,
         concat!(
             "mod kinds;\n",
+            "#[cfg_attr(\n",
+            "    not(test),\n",
+            "    expect(\n",
+            "        unused_imports,\n",
+            "        reason = \"the composed measure, a module of the test build, alone calls `by_kind` and `labelled`\"\n",
+            "    )\n",
+            ")]\n",
             "pub(crate) use kinds::{by_kind, kinds_subcommand, labelled};\n",
             "\n",
         ),

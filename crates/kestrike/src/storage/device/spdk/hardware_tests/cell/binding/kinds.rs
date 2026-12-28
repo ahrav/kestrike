@@ -1027,6 +1027,13 @@ fn measuring(var: Var<'_>, binder: Binder) -> Result<Box<dyn Steps>, String> {
     Local::of(var, binder).map(|local| Box::new(local) as Box<dyn Steps>)
 }
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the composed measure, a module of the test build, alone calls it"
+    )
+)]
 pub(crate) fn by_kind(var: Var<'_>, word: &str, binder: Binder) -> Result<Box<dyn Steps>, String> {
     match word == super::KIND {
         true => Ok(Box::new(binder)),

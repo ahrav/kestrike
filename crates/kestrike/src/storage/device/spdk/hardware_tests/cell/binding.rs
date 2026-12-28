@@ -34,6 +34,13 @@ use crate::storage::test_platform::TestPlatform;
 use crate::storage::{AttachFacts, Crc32c, PersistenceProfile, ReservationLimits, Storage};
 
 mod kinds;
+#[cfg_attr(
+    not(test),
+    expect(
+        unused_imports,
+        reason = "the composed measure, a module of the test build, alone calls `by_kind` and `labelled`"
+    )
+)]
 pub(crate) use kinds::{by_kind, kinds_subcommand, labelled};
 
 pub(crate) mod proof;

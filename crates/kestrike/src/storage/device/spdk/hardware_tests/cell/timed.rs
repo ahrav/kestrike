@@ -20,6 +20,13 @@ pub(crate) enum Mode {
     Cycle {
         until_us: u64,
     },
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the composed measure, a module of the test build, alone constructs it"
+        )
+    )]
     Fresh {
         first: u64,
         until_us: u64,
