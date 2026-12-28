@@ -320,7 +320,7 @@ fn the_planned_watermarks_are_the_plan_s_for_the_shape_s_keys_the_turn_s_puts_an
 }
 
 #[test]
-fn the_word_reads_cell_where_it_is_unset_takes_plan_for_a_kind_the_host_plans_and_refuses_every_other_word()
+fn the_word_reads_cell_where_it_is_unset_takes_plan_for_a_characterization_of_a_kind_the_host_plans_and_refuses_every_other_word()
  {
     let var = |word: Option<&'static str>| {
         move |name: &str| {
@@ -328,23 +328,30 @@ fn the_word_reads_cell_where_it_is_unset_takes_plan_for_a_kind_the_host_plans_an
             word.map(std::ffi::OsString::from)
         }
     };
-    assert_eq!(named(&var(None), "ebs"), Ok(None));
-    assert_eq!(named(&var(Some("cell")), "ebs"), Ok(None));
+    let read = ("ebs", "characterization");
+    assert_eq!(named(&var(None), read), Ok(None));
+    assert_eq!(named(&var(Some("cell")), read), Ok(None));
     assert_eq!(stated(None), json!({"word": "cell"}));
     for other in ["", "Plan", "plan ", "shipped"] {
-        let refused = named(&var(Some(other)), "ebs").unwrap_err();
+        let refused = named(&var(Some(other)), read).unwrap_err();
         assert!(refused.starts_with("KESTRIKE_CELL_TURN: "), "{refused}");
         assert!(refused.ends_with(": cell or plan"), "{refused}");
     }
+    for class in ["candidate", "baseline", "noise"] {
+        assert_eq!(named(&var(None), ("ebs", class)), Ok(None), "{class}");
+        let refused = named(&var(Some("plan")), ("ebs", class)).unwrap_err();
+        let sealed = "KESTRIKE_CELL_TURN: plan: cell beside the classes candidate, baseline and noise, whose runs give a sealed row its values, and a sealed row is read under the cell's turn";
+        assert_eq!(refused, sealed, "{class}");
+    }
     super::cell::binding::head_form! {
-        let turn = named(&var(Some("plan")), "ebs").unwrap().expect("the plan's turn");
+        let turn = named(&var(Some("plan")), read).unwrap().expect("the plan's turn");
         assert_eq!(Some(turn), owner_turn("ebs"));
         assert_eq!(
             (turn.maintain, turn.rest_us, turn.run_waiters, turn.requests),
             (1, 1_000, turn.puts, 8 + turn.puts),
             "an ebs volume with no stated rate: the least work, the owner's rest, a waiter for each PUT and a slot for each GET and PUT"
         );
-        let refused = named(&var(Some("plan")), "made-full").unwrap_err();
+        let refused = named(&var(Some("plan")), ("made-full", read.1)).unwrap_err();
         assert!(refused.contains("the host plans no owner"), "{refused}");
     }
 }
