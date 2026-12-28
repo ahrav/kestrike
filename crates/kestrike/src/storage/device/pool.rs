@@ -1294,6 +1294,22 @@ impl NicHold<'_> {
         (self.pool.spec.kind, self.index, self.incarnation)
     }
 
+    #[inline]
+    pub(crate) fn memory(&self) -> DmaRange {
+        let offset = self.pool.offset(self.index as usize) + self.offset as usize;
+        DmaRange::new(self.device_addr(), offset, self.len)
+    }
+
+    #[inline]
+    pub(crate) fn belongs_to(&self, pools: &Pools) -> bool {
+        pools.holds(self.pool)
+    }
+
+    #[inline]
+    pub(crate) fn span(&self) -> (u32, u32) {
+        (self.offset, self.len)
+    }
+
     /// Detaches the reference from this value without returning it, for a
     /// device whose own descriptor return later calls [`BufferArena::nic_return`](super::BufferArena::nic_return)
     /// with the same identity.

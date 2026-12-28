@@ -472,6 +472,34 @@ fn a_write_leaves_the_first_pair_only_once_it_is_full_and_the_depth_is_both_pair
 }
 
 #[test]
+fn a_write_sent_apart_takes_the_last_pair_while_it_has_room_and_a_write_s_place_once_it_is_full() {
+    let apart = |disk: &mut SpdkDisk<'_, Scripted>, token: u64, pages: &mut [u8]| {
+        let at = usize::try_from(token).unwrap() * PAGE;
+        let page = &mut pages[at..at + PAGE];
+        let memory = DmaRange::new(NonNull::from(page).cast(), at, PAGE as u32);
+        let device = DeviceRange::new(0, PAGE as u32).unwrap();
+        unsafe { disk.submit_write_apart(CommandToken::from_raw(token), device, memory) }
+            .map_err(|refusal| refusal.reason)
+    };
+    let mut pages = vec![0u8; 13 * PAGE];
+    let mut disk = driver("scripted:pairs-apart", limits_of(8, 100, 2), 2, &mut pages);
+    assert!(disk.writes_apart(), "two pairs: a queue apart");
+    assert_eq!(submit(&mut disk, Kind::Write, 0, &mut pages), Ok(()));
+    for token in 1..8 {
+        assert_eq!(apart(&mut disk, token, &mut pages), Ok(()));
+    }
+    assert_eq!(
+        placed(),
+        [0, 1, 1, 1, 1, 1, 1, 0],
+        "six writes sent apart fill the last pair of 6 commands, and the seventh takes a write's place"
+    );
+    let mut disk = driver("scripted:pairs-one", limits_of(8, 100, 1), 1, &mut pages);
+    assert!(!disk.writes_apart(), "one pair: no queue apart");
+    assert_eq!(apart(&mut disk, 0, &mut pages), Ok(()));
+    assert_eq!(placed(), [0]);
+}
+
+#[test]
 fn a_pick_polls_each_pair_that_has_a_command_out_from_a_start_that_turns_and_no_other_pair() {
     let mut pages = vec![0u8; 4 * PAGE];
     let mut disk = driver("scripted:pairs-polled", limits_of(8, 10, 2), 2, &mut pages);
@@ -738,4 +766,89 @@ fn an_attach_takes_the_pairs_it_asks_while_the_controller_grants_them_and_states
         let left = SCRIPT.with_borrow(|script| script.live_pairs.clone());
         assert!(left.is_empty(), "{why}: the stop freed each pair");
     }
+}
+
+#[test]
+fn a_write_list_is_one_native_command_that_names_its_pieces_in_order_and_a_seam_off_a_page_is_refused_ahead_of_it()
+ {
+    let mut memory = vec![0u8; 12 * PAGE];
+    let skew = memory.as_ptr().align_offset(PAGE);
+    let pages = &mut memory[skew..skew + 10 * PAGE];
+    for (page, bytes) in pages.chunks_mut(PAGE).enumerate() {
+        bytes.fill(page as u8 + 1);
+    }
+    let mut disk = driver("scripted:pairs-list", limits_of(8, 10, 1), 1, pages);
+    let base = NonNull::new(pages.as_mut_ptr()).unwrap();
+    // SAFETY: each row's `at + len` lies inside the ten pages.
+    let piece = |at: usize, len: usize| DmaRange::new(unsafe { base.add(at) }, at, len as u32);
+    let device = |pages: usize| DeviceRange::new(3 * PAGE as u64, (pages * PAGE) as u32).unwrap();
+    let listed = [
+        piece(6 * PAGE, 2 * PAGE),
+        piece(2 * PAGE, PAGE),
+        piece(4 * PAGE, PAGE),
+    ];
+    // SAFETY: The pages stay mapped and unchanged, and the scripted layer reads them inside the call.
+    let taken = unsafe { disk.submit_write_list(CommandToken::from_raw(1), device(4), &listed) };
+    assert_eq!(taken.map_err(|refusal| refusal.reason), Ok(()));
+    let sectors = (PAGE / 512) as u64;
+    SCRIPT.with_borrow(|script| {
+        let commands: Vec<_> = (script.submits.iter())
+            .map(|submitted| (submitted.write, submitted.lba, submitted.count))
+            .collect();
+        assert_eq!(commands, [(true, 3 * sectors, 4 * sectors as u32)]);
+        let expected: Vec<u8> = [7, 8, 3, 5].iter().flat_map(|&byte| [byte; PAGE]).collect();
+        assert!(
+            script.gathered == [expected],
+            "the callbacks name the pieces in the list's order"
+        );
+    });
+    let rows = [
+        (
+            "a later piece that starts off a page",
+            vec![piece(0, PAGE), piece(2 * PAGE + 512, PAGE)],
+            2,
+        ),
+        (
+            "an earlier piece that ends off a page",
+            vec![piece(4, PAGE), piece(2 * PAGE, PAGE)],
+            2,
+        ),
+        (
+            "a first piece off a multiple of 4",
+            vec![piece(2, PAGE - 2), piece(PAGE, PAGE + 2)],
+            2,
+        ),
+        (
+            "lengths that sum to another length than the device range's",
+            vec![piece(0, PAGE), piece(PAGE, PAGE)],
+            3,
+        ),
+        ("an empty list", Vec::new(), 1),
+    ];
+    for (name, pieces, pages) in rows {
+        // SAFETY: The pages stay mapped and unchanged during validation. `submit_write_list` rejects these ranges before native submission.
+        let refused =
+            unsafe { disk.submit_write_list(CommandToken::from_raw(2), device(pages), &pieces) };
+        assert_eq!(
+            refused.map_err(|refusal| refusal.reason),
+            Err(RefusalReason::InvalidRange),
+            "{name}"
+        );
+    }
+    let inside = [piece(8, PAGE - 8), piece(PAGE, PAGE + 8)];
+    // SAFETY: The pages stay mapped and unchanged, and the scripted layer reads them inside the call.
+    let taken = unsafe { disk.submit_write_list(CommandToken::from_raw(3), device(2), &inside) };
+    assert_eq!(
+        taken.map_err(|refusal| refusal.reason),
+        Ok(()),
+        "a first piece may start at any multiple of 4 and a last piece may end anywhere"
+    );
+    assert_eq!(
+        SCRIPT.with_borrow(|script| script.submits.len()),
+        2,
+        "the native layer saw the two accepted lists and no refused one"
+    );
+    let mut picked = pick(&mut disk, 4);
+    picked.sort_unstable();
+    assert_eq!(picked, [1, 3], "each list is one command with one terminal");
 }

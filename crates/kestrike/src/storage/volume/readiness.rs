@@ -24,6 +24,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.storage.readiness.replace(false);
     }
 
+    pub(crate) fn lend_ahead(&mut self, ahead: bool) {
+        self.ahead = ahead;
+    }
+
+    pub(crate) fn lends_ahead(&self) -> bool {
+        self.ahead
+    }
+
     /// `begin_replay` begins replay under a subscription to `feed` resuming after feed position `from`, zero before the first event. The volume recovers no feed position, so a subscription of another feed contract, or one resuming past zero, withholds the attempt; a matching one over zero admitted bindings reaches `Live`, and one over the warm bootstrap's restored bindings enters `Replaying`, which [`complete_replay`](Self::complete_replay) ends.
     ///
     /// # Errors

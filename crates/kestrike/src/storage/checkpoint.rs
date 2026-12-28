@@ -884,7 +884,7 @@ fn suffix_floor(record: &ShardRecord) -> u64 {
 /// such a record can rebuild entries that the membership of the tenure of `session` does not count: those the
 /// conversion of that tenure's warm load omitted, those of a checkpoint unit that failed its checks at that load,
 /// and those of a suffix block that load took for the unflushed tail.
-fn inherited(record: &ShardRecord, session: u64) -> bool {
+pub(crate) fn inherited(record: &ShardRecord, session: u64) -> bool {
     record
         .checkpoint
         .is_some_and(|named| named.session != session)
