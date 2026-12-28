@@ -2316,7 +2316,7 @@
     },
     {
      "path": "crates/kestrike/src/host/plan.rs",
-     "symbol": "const ROLL_LEAST_US",
+     "symbol": "pub(super) const ROLL_LEAST_US",
      "sha256": null
     },
     {

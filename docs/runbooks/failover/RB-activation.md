@@ -253,8 +253,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
   start time up to its first status, and the detector window of each standby's agent, in the code the
   deployment the change leaves runs, in this change or in the earlier change that shipped it; and the measured time of the whole silent stretch of a start, from the host agent's receipt of the last status that renews its silence clock, whichever incarnation published it, to its receipt of the first status of a served tenure, on the deployment's hosts and devices, for each of a warm restart, a takeover and a cold restart that the deployment can take.
 - **Action:** confirm that the supervisor reruns an ended owner incarnation after a backoff between incarnations,
-  or with no wait behind a planned end of an incarnation that ran 50 s or longer,
-  and never gives up. A parked or waiting process whose store client withdrew ends `Rerun::Records` so that the
+  or with no wait behind a planned end of an incarnation that ran 50 s or longer, and never gives up. A parked or waiting process whose store client withdrew ends `Rerun::Records` so that the
   next incarnation reopens a client from the durable watermark (`host/exit.rs`); a hold that no takeover or
   fresh-host attach ends ends at the caller's rerun (`failover/restart.rs`, DEVICE-FAILURE-HOLD). A warm load refused with a cause the cold fallback covers reopens cold at the next incarnation ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)): the refusing tenure clears the named checkpoint and the next restart's record names none; [step 9](#step-9-serving-duties-hold-a-capture-policy-a-roll-cap-and-the-request-intake) holds the conditions of a composition that drops. The
   supervisor's rate is the only bound on those reruns. Confirm three more rules: two that no code enforces and
