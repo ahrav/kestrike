@@ -194,10 +194,6 @@ relies on a retained expiry pair rests on it.
   shows, in the row SHARD-ROOM its premise, the rule of the stated pair and what its three cases show, and in
   the row UNCHANGED-SIZE its premise and what follows from the cited refusal, none
   of which restates a place. In
-  ROW-PER-CONTROLLER it is also its premise and what a
-  reading of the pinned SPDK release's source found. In the cell of SECTOR-ATOMIC on who establishes it, it
-  and the two ends it draws from the cited checks, and in the row ONE-PREFIX its premise and what its case
-  shows, none of which restates a place. In
   ROW-PER-CONTROLLER it is also its two premises and what a
   reading of the pinned SPDK release's source found. In STORE-CONTRACT it is also the clause on the order of
   the endpoint's replies, in STOPPED-ENDS-LANDING the clause on a killed process with the figures of one
