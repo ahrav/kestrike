@@ -45,6 +45,15 @@ pub(super) fn stamp_mark(host: &crate::bind::Host, bdf: &str, mark: u64) {
     std::fs::write(host.pci(bdf).join(INSTANCE_MARK), format!("{mark}\n")).unwrap();
 }
 
+pub(super) fn record_mark(state: &Path, mark: u64) {
+    let path = state.join("mappings");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let rest = text
+        .strip_prefix("format=4\n")
+        .expect("a record of format 4");
+    std::fs::write(&path, format!("format=5\n{rest}nvme.mark={mark}\n")).unwrap();
+}
+
 /// A bound scripted controller with the environment and the arena of one case.
 pub(super) struct Rig {
     pub(super) setup: Setup,
@@ -333,6 +342,33 @@ fn the_withheld_attach_refuses_a_function_it_cannot_hold_to_the_bound_instance()
             "{what}: the device lock is free behind the refusal"
         );
     }
+}
+
+#[test]
+fn a_claim_under_the_mark_of_a_format_5_record_holds_the_bound_function_and_refuses_another() {
+    use super::attach_tests::script_controller;
+    use crate::storage::IdentityPart;
+    let bdf = "0000:b9:06.0";
+    let rig = rig(bdf);
+    let written = rig.setup.lock.mappings().unwrap();
+    assert_eq!(written.marks.nvme, None);
+    assert_eq!(
+        rig.claim(written.marks.nvme).err(),
+        Some(SpdkAttachError::Identity(IdentityPart::Unmarked))
+    );
+    record_mark(&rig.setup.state, MARK);
+    let record = rig.setup.lock.mappings().unwrap();
+    assert_eq!(record.marks.nvme, Some(InstanceMark::of(MARK)));
+    assert_eq!(record.nvme, written.nvme);
+    drop(rig.claim(record.marks.nvme).unwrap());
+    stamp_mark(rig.setup.host(), bdf, MARK + 1);
+    script_controller("vol0fedcba9876543210", 9);
+    assert_eq!(
+        rig.claim(record.marks.nvme).err(),
+        Some(SpdkAttachError::Identity(IdentityPart::Instance))
+    );
+    assert!(calls().is_empty(), "{:?}", calls());
+    assert!(!attached().contains(bdf));
 }
 
 #[test]
