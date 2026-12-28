@@ -1,37 +1,51 @@
+mod beside;
 mod pass;
 mod refused;
 
+use self::beside::Pace;
 use self::pass::{Pass, driven};
-use super::super::journal::{Admit, Clock, Counts, Ended, Planned, Refused};
+use super::super::journal::{Admit, Cause, Clock, Counts, Ended, Planned, Refused, Stored};
 use super::super::owner::{CellRig, Cut};
 use super::planned_record;
-use crate::failover::records::{Layout, ShardRecord};
+use crate::failover::records::{CoveragePage, Layout, Reach, ShardRecord, UNIT_ENTRIES};
+use crate::failover::restart::FENCE_ROUNDS;
 use crate::failover::retire::Target;
+use crate::host::plan::INTERVALS;
+use crate::storage::cache::coverage::{Fencing, Interval, Progress};
 use crate::storage::checkpoint::{
     LostTries, PossiblyNamed, SuffixBounds, open_suffix, suffix_step,
 };
 use crate::storage::store::sim::{MemLog, Shared};
-use crate::storage::store::{Client, Read};
+use crate::storage::store::{Client, Key, Read};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_cycle::RigVolume;
-use crate::storage::{CapturePolicy, Disk, EngineBudget, Storage};
+use crate::storage::{CacheVersion, CapturePolicy, Disk, EngineBudget, Storage};
 
 pub(crate) struct Store {
     client: Client<Shared, MemLog>,
     possible: PossiblyNamed,
     read: Read<ShardRecord>,
     own: Target,
+    fencing: Fencing,
+    moved: (u64, u64),
+    #[cfg(test)]
+    shared: Shared,
 }
+
+const PAGES: std::num::NonZeroU16 = std::num::NonZeroU16::new(256).expect("nonzero pages");
+const PAGE_CAP: std::num::NonZeroU32 =
+    std::num::NonZeroU32::new(1 << 16).expect("a nonzero page cap");
 
 impl Store {
     fn seeded<D: Disk>(
         volume: &RigVolume<'_, '_, D>,
-        layout: Layout,
-        stored: Option<&ShardRecord>,
+        (layout, alone): (Layout, bool),
+        stored: Option<&Stored>,
     ) -> Result<Self, Cut> {
         let session = volume.tenure();
         let own = session.target();
-        let history = stored.map(|stored| (stored.checkpoint, stored.cut, stored.ancestry));
+        let history = stored.map(|stored| &stored.record);
+        let history = history.map(|record| (record.checkpoint, record.cut, record.ancestry));
         let (checkpoint, cut, ancestry) = history.unwrap_or_default();
         let seed = ShardRecord {
             shard: session.shard(),
@@ -43,16 +57,34 @@ impl Store {
             checkpoint,
             cut,
             ancestry,
+            pages: PAGES,
+            page_cap: PAGE_CAP,
             ..planned_record()
         };
-        let client = Client::open(Shared::new(), MemLog::default());
+        let shared = Shared::new();
+        let client = Client::open(shared.clone(), MemLog::default());
         let mut client = client.map_err(|error| Cut::new(format!("store {:?}", error.kind())))?;
-        let read = client.create_shard(seed);
+        let stored_cut = |error| Cut::new(format!("store {error:?}"));
+        let read = client.create_shard(seed).map_err(stored_cut)?;
+        let pages = stored.map_or(&[][..], |stored| &stored.pages);
+        for (page, value) in (0..).zip(pages) {
+            if *value != CoveragePage::default() {
+                let empty = client.read::<CoveragePage>(Key::Page(seed.shard, page));
+                let empty = empty.map_err(stored_cut)?;
+                client.replace(&empty, value.clone()).map_err(stored_cut)?;
+            }
+        }
+        let fencing = Fencing::fenced(&mut client, read.value(), session, INTERVALS, FENCE_ROUNDS);
+        let possible = PossiblyNamed::new((seed.shard, session.get()), layout, checkpoint);
         Ok(Self {
-            read: read.map_err(|error| Cut::new(format!("store {error:?}")))?,
-            possible: PossiblyNamed::new((seed.shard, session.get()), layout, checkpoint),
+            read,
+            possible: possible.drained(alone),
             client,
             own,
+            fencing: fencing.map_err(|refused| Cut::new(format!("coverage {refused:?}")))?,
+            moved: (0, 0),
+            #[cfg(test)]
+            shared,
         })
     }
 }
@@ -63,6 +95,13 @@ pub(crate) struct Journal {
     policy: CapturePolicy,
     stamp: Option<u64>,
     counts: Counts,
+    beside: Option<Pass>,
+    pace: Pace,
+    /// When `cut` is `Some(entries)`, `last` models a power cut by pairing the store's existing checkpoint with `entries`, or returns `Cut` if the checkpoint is absent.
+    #[cfg(test)]
+    pub(crate) cut: Option<usize>,
+    #[cfg(test)]
+    pub(crate) held: bool,
 }
 
 impl Journal {
@@ -85,23 +124,28 @@ impl Journal {
     pub(crate) fn resumed<D: Disk>(
         volume: &mut RigVolume<'_, '_, D>,
         planned: Planned,
-        stored: &ShardRecord,
+        stored: &Stored,
         hooks: (Clock<'_>, Admit<'_>),
     ) -> Result<Self, Cut> {
         Self::seeded(volume, planned, Some(stored), hooks)?.logged(volume)
     }
 
     fn seeded<D: Disk>(
-        volume: &RigVolume<'_, '_, D>,
+        volume: &mut RigVolume<'_, '_, D>,
         (layout, bounds, capture): Planned,
-        stored: Option<&ShardRecord>,
+        stored: Option<&Stored>,
         (now, admit): (Clock<'_>, Admit<'_>),
     ) -> Result<Self, Cut> {
-        let store = Store::seeded(volume, layout, stored)?;
+        let table = volume.table_mut();
+        let kind = table.attach_facts().map(|facts| facts.kind);
+        let walk = kind.map_or(UNIT_ENTRIES as u32, crate::storage::AttachShape::walk_slots);
+        let alone = (table.single_reach()).is_some_and(|stated| stated.reach() != Reach::Shared);
+        let store = Store::seeded(volume, (layout, alone), stored)?;
         admit()?;
         let at = now().ok_or_else(|| Cut::new("clock"))?;
         let policy = CapturePolicy::new(capture, at, &mut EngineBudget::new(usize::MAX))
-            .and_then(|policy| policy.in_runs(super::checkpoint_run(volume)))
+            .and_then(|policy| policy.in_runs(volume.pass_run()))
+            .and_then(|policy| policy.walking(walk))
             .map_err(|error| Cut::new(format!("capture-policy {error:?}")))?;
         Ok(Self {
             store,
@@ -109,6 +153,12 @@ impl Journal {
             policy,
             stamp: None,
             counts: Counts::default(),
+            beside: None,
+            pace: Pace::default(),
+            #[cfg(test)]
+            cut: None,
+            #[cfg(test)]
+            held: false,
         })
     }
 
@@ -120,6 +170,7 @@ impl Journal {
             possible,
             read,
             own,
+            ..
         } = &mut self.store;
         let held = (read.clone(), *own);
         let storing = (volume.storage(), &ends);
@@ -154,12 +205,20 @@ impl Journal {
         self.counts.passes += 1;
         let parts = (&mut self.store, &mut self.policy);
         let ended = driven(rig, volume, parts, pass, (now, admit))?;
-        match &ended {
-            Ended::Published { .. } => self.counts.publications += 1,
-            Ended::Quarantined(_) => self.counts.quarantined += 1,
-            Ended::Unwritten(_) => {}
-        }
+        self.ended(&ended);
         Ok(Some(ended))
+    }
+
+    fn ended(&mut self, ended: &Ended) {
+        match ended {
+            Ended::Published { .. } => {
+                self.counts.publications += 1;
+                self.stamp = None;
+                self.pace.published();
+            }
+            Ended::Quarantined(_) => self.counts.quarantined += 1,
+            Ended::Unwritten(_) => self.pace.unwritten(),
+        }
     }
 }
 
@@ -186,14 +245,16 @@ impl Journal {
             possible,
             read,
             own,
+            ..
         } = &mut self.store;
         let held = (read.clone(), *own);
         let mut lost = LostTries::default();
         let (stepped, due) = suffix_step(client, possible, held, storage, self.bounds, &mut lost);
         *read = stepped.map_err(|refused| Cut::new(format!("suffix-step {refused:?}")))?;
-        if due.is_some() {
+        if let Some(due) = due {
             self.stamp = Some(storage.suffix_stamp());
             self.counts.steps += 1;
+            self.pace.due |= due.publication;
         }
         Ok(())
     }
@@ -203,6 +264,11 @@ impl Journal {
         let limits = self.bounds.limits;
         let read = storage.with_suffix(|log| refused::cause(log, &limits, now));
         let refused = match read {
+            Ok(Some(Cause::Room)) if self.frees() => {
+                self.pace.due = true;
+                Refused::By(Cause::Capacity)
+            }
+            Ok(Some(Cause::Capacity)) if !self.frees() => Refused::By(Cause::Region),
             Ok(Some(cause)) => Refused::By(cause),
             Ok(None) => Refused::Closed,
             Err(_) => Refused::Unread,
@@ -212,7 +278,16 @@ impl Journal {
     }
 
     pub(crate) fn counts(&self) -> Counts {
-        self.counts
+        let (pass_written_bytes, pass_read_bytes) = self.store.moved;
+        Counts {
+            pass_written_bytes,
+            pass_read_bytes,
+            ..self.counts
+        }
+    }
+
+    pub(crate) fn pace(&self) -> (u64, u32) {
+        (self.policy.paced_unit_ns(), self.policy.run_units())
     }
 
     pub(crate) fn acked(&mut self, records: u64, bytes: u64) {
@@ -234,6 +309,43 @@ impl Journal {
 
     pub(crate) fn record(&self) -> &ShardRecord {
         self.store.read.value()
+    }
+
+    pub(crate) fn stored(&self) -> Stored {
+        let record = *self.record();
+        let known = |page| {
+            self.store
+                .fencing
+                .known(page)
+                .map(|read| read.value().clone())
+        };
+        let pages = (0..record.pages.get()).map(|page| known(page).unwrap_or_default());
+        Stored {
+            record,
+            pages: pages.collect(),
+        }
+    }
+
+    /// `Ok(true)` acknowledges a coverage-page commit; `Ok(false)` means coverage remains unresolved.
+    pub(crate) fn covered(&mut self, key: &[u8; 32], version: u64) -> Result<bool, Cut> {
+        let version = CacheVersion(version);
+        let interval = Interval::new(version, version).ok_or_else(|| Cut::new("coverage"))?;
+        let Store {
+            client, fencing, ..
+        } = &mut self.store;
+        match fencing.cover_page(client, &[(*key, interval)]) {
+            Ok(Progress::Done) => {
+                self.counts.page_commits += 1;
+                Ok(true)
+            }
+            Ok(Progress::Unresolved) => Ok(false),
+            Err(withdraw) => Err(Cut::new(format!("coverage {withdraw:?}"))),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn store(&self) -> Shared {
+        self.store.shared.clone()
     }
 }
 
@@ -298,6 +410,13 @@ impl Journal {
                 return Err(Cut::new(format!("read-step {failure}")));
             }
             self.certify(storage)?;
+            if self.beside.is_some() {
+                self.beside(volume, false)?;
+                (since, polls) = (std::time::Instant::now(), 0);
+                admit()?;
+                super::super::owner::idle(rig, volume, &mut out);
+                continue;
+            }
             let read = storage.with_suffix(|log| (log.is_open(), log.idle(), log.durable()));
             match read {
                 Ok((false, ..)) => return Err(Cut::new("journal: the log closed")),
@@ -317,7 +436,7 @@ impl Journal {
     pub(crate) fn begun<'a, R: CellRig<'a>>(
         rig: &mut R,
         volume: &mut RigVolume<'_, 'a, R::Disk>,
-        (layout, stored): (Layout, Option<&ShardRecord>),
+        (layout, stored): (Layout, Option<&Stored>),
         admit: Admit<'_>,
     ) -> Result<Self, Cut> {
         let storage = volume.storage();
@@ -338,15 +457,22 @@ impl Journal {
         admit: Admit<'_>,
     ) -> Result<crate::storage::warm_cycle::Captured, Cut> {
         let storage = volume.storage();
+        let captured = |journal: &Self, entries| {
+            let named = journal.record().checkpoint;
+            let unnamed = || Cut::new("journal: the store names no checkpoint");
+            named
+                .map(|named| crate::storage::warm_cycle::Captured { named, entries })
+                .ok_or_else(unnamed)
+        };
+        #[cfg(test)]
+        if let Some(entries) = self.cut {
+            return captured(self, entries);
+        }
         self.drained(rig, volume, admit)?;
         let mut now = || crate::storage::Platform::now_ticks(&storage.platform);
         self.stopped(rig, volume, (&mut now, admit))?;
         self.drained(rig, volume, admit)?;
-        let named = self.record().checkpoint;
-        Ok(crate::storage::warm_cycle::Captured {
-            named: named.ok_or_else(|| Cut::new("journal: the store names no checkpoint"))?,
-            entries: Self::members(storage),
-        })
+        captured(self, Self::members(storage))
     }
 
     pub(crate) fn blocks(&self, storage: &Storage<TestPlatform>) -> Option<u64> {

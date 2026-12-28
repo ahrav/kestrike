@@ -170,6 +170,8 @@ use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::time::Duration;
 
 use super::config::Config;
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use super::duties::{Ahead, publish_ahead_due};
 use super::duties::{Composes, Filed, Periods};
 use super::incarnation::Serving;
 use super::lane::Plane;

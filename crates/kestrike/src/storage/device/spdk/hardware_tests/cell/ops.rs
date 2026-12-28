@@ -525,7 +525,7 @@ impl Reading {
     }
 }
 
-/// [`Ops`] over an open volume. A tenure that opened warm removes the owner file, synced, before its first fill or invalidation starts; a fill or an invalidation is acknowledged once its call returned and the journal settled while the volume is live and its metadata is open, and once the volume is lost, its readiness leaves `Live` or the metadata ends, each pending fill and invalidation reads `Error`. A get is a hit only on `Done { Complete }` with the pattern's bytes under the verified key. A `Done` of any status behind a chunk that differs from the pattern, or behind more bytes than the requested class holds, reads `Mismatched`, as does a `Done { Complete }` with another key, version, split or length. Every other `Done` reads `Error`. `start` passes a get to `Volume::read` and asks for up to `read_ahead` grants in the same call.
+/// [`Ops`] over an open volume. A tenure that opened warm removes the owner file, synced, before its first fill or invalidation starts; a fill or an invalidation is acknowledged once its call returned and the journal settled while the volume is live and its metadata is open, and once the volume is lost, its readiness leaves `Live` or the metadata ends, each pending fill and invalidation reads `Error`. With `journal` set, an invalidation is acknowledged once [`Journal::covered`] returns `Ok(true)` for it. A get is a hit only on `Done { Complete }` with the pattern's bytes under the verified key. A `Done` of any status behind a chunk that differs from the pattern, or behind more bytes than the requested class holds, reads `Mismatched`, as does a `Done { Complete }` with another key, version, split or length. Every other `Done` reads `Error`. `start` passes a get to `Volume::read` and asks for up to `read_ahead` grants in the same call.
 pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     rig: &'t mut R,
     storage: &'s Storage<TestPlatform>,
@@ -563,6 +563,7 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     offered: Vec<(u64, Request)>,
     ended: Option<String>,
     settling_bytes: u64,
+    covering: Vec<(u64, [u8; 32], u64, bool)>,
     settling_records: u64,
     revoked: Vec<u64>,
 }
@@ -634,6 +635,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             offered: Vec::new(),
             ended: None,
             settling_bytes: 0,
+            covering: Vec::new(),
             settling_records: 0,
             revoked: Vec::new(),
         })
@@ -677,7 +679,8 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     }
 
     pub(crate) fn in_flight(&self) -> usize {
-        self.fills.len() + self.reads.len() + self.draining.len() + self.settling.len()
+        let settling = self.settling.len() + self.covering.len();
+        self.fills.len() + self.reads.len() + self.draining.len() + settling
     }
 
     pub(crate) fn drained(&self) -> Drained {
@@ -799,7 +802,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         }
     }
 
-    fn invalidate(&mut self, id: u64, key: u64) -> Option<Outcome> {
+    fn invalidate(&mut self, id: u64, key: u64, version: u64) -> Option<Outcome> {
         let removed = match self
             .storage
             .invalidate(&key_bytes(key), TRIES, &mut budget())
@@ -816,6 +819,10 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         (self.revoked).extend(revoked.into_iter().map(|(fill, _): (u64, Request)| fill));
         self.marks.feed += 1;
         match self.storage.advance_coverage(self.marks.feed) {
+            Ok(_) if self.journal.is_some() => {
+                self.covering.push((id, key_bytes(key), version, removed));
+                None
+            }
             Ok(_) => {
                 self.settling.push(id);
                 self.settling_records += u64::from(removed);
@@ -1113,7 +1120,7 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
             (Op::Get, _) => self.get(id, request.key, class),
             (Op::Fill, None) => Some(Outcome::Refused),
             (Op::Fill, Some(body)) => self.fill(id, request, (class, body)),
-            (Op::Invalidate, _) => self.invalidate(id, request.key),
+            (Op::Invalidate, _) => self.invalidate(id, request.key, request.version),
         }
     }
 
@@ -1150,7 +1157,21 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
         let _ = self.storage.service(&mut budget());
         if let Some(journal) = self.journal.as_deref_mut() {
             let began = clock_ns();
-            let stepped = journal.certify(self.storage);
+            let mut stepped = journal.certify(self.storage);
+            for (id, key, version, removed) in std::mem::take(&mut self.covering) {
+                match journal.covered(&key, version) {
+                    Ok(true) => {
+                        self.settling.push(id);
+                        self.settling_records += u64::from(removed);
+                    }
+                    Ok(false) => self.covering.push((id, key, version, removed)),
+                    Err(cut) => {
+                        ended.push((id, Outcome::Error));
+                        stepped = stepped.and(Err(cut));
+                    }
+                }
+            }
+            let stepped = stepped.and_then(|()| journal.beside(self.volume, true));
             journal.timed(began.zip(clock_ns()));
             if let Err(cut) = stepped {
                 self.ended.get_or_insert(cut.what);
