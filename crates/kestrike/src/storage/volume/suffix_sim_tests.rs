@@ -7515,6 +7515,92 @@ fn a_unit_command_and_a_suffix_block_take_the_journal_cell_by_turns_while_each_t
 #[path = "suffix_entry_cap_tests.rs"]
 mod entry_cap;
 
+fn three_sealed_blocks<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    buffers: &'a crate::storage::BufferArena<TestPlatform>,
+) -> (Device<'s, 'a>, PossiblyNamed, StagedCheckpoint, u64) {
+    let mut dev = tenure(storage, buffers, 16);
+    for n in 1..=4 {
+        drop(publish(storage, &mut dev, &key(n), &[n; 40]).unwrap());
+    }
+    settle(storage, &mut dev.volume, &dev.control);
+    storage.start_capture(1024, true, 1024).unwrap();
+    let entries = drain(storage);
+    let session = predecessor_session().get();
+    let mut possible = PossiblyNamed::new((shard(), session), layout(), None);
+    let checkpoint = Checkpoint {
+        shard: shard(),
+        session,
+        capture: 9,
+    };
+    let stage = StagedCheckpoint::new(
+        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
+        &mut possible,
+        (checkpoint, &entries),
+        &EngineBudget::unlimited(),
+    )
+    .unwrap();
+    settle(storage, &mut dev.volume, &dev.control);
+    let first = storage.with_suffix(|log| log.durable()).unwrap();
+    let mut budget = WorkBudget::new(1 << 20);
+    for n in 2..=4 {
+        let removed = storage.invalidate(&key(n), 4, &mut budget).unwrap().removed;
+        assert!(removed.is_some(), "key {n}");
+        storage.with_suffix(SuffixLog::seal_cut).unwrap();
+    }
+    assert_eq!(storage.with_suffix(|log| log.head()), Ok(first + 3));
+    (dev, possible, stage, first)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Marked {
+    Never,
+    Stands,
+    Released,
+    ShareRefused,
+}
+
+fn ticks_to_three_durable_blocks(marked: Marked) -> u32 {
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let (mut dev, possible, mut stage, first) = three_sealed_blocks(&storage, &buffers);
+    if marked != Marked::Never {
+        assert_eq!(
+            dev.volume.stage_unit_write(&possible, &mut stage, 0),
+            Err(UnitRefused::Busy)
+        );
+    }
+    match marked {
+        Marked::Released => dev.volume.release_unit_turn(),
+        Marked::ShareRefused => assert!(!dev.volume.unit_share_holds(u32::MAX)),
+        Marked::Never | Marked::Stands => {}
+    }
+    let mut ticks = 0;
+    while storage.with_suffix(|log| log.durable()) != Ok(first + 3) {
+        ticks += 1;
+        assert!(ticks < 64, "the three blocks persist");
+        tick(&mut dev.volume, &dev.control);
+    }
+    let units_written = delta_units(&dev.control);
+    let blocks = [DELTA + first, DELTA + first + 1, DELTA + first + 2];
+    assert_eq!(units_written[units_written.len() - 3..], blocks);
+    dev.volume
+        .stage_unit_write(&possible, &mut stage, 0)
+        .unwrap();
+    ticks
+}
+
+#[test]
+fn a_turn_that_no_unit_command_takes_costs_the_waiting_block_one_stage_and_a_released_turn_none() {
+    let unmarked = ticks_to_three_durable_blocks(Marked::Never);
+    assert_eq!(ticks_to_three_durable_blocks(Marked::Stands), unmarked + 1);
+    assert_eq!(ticks_to_three_durable_blocks(Marked::Released), unmarked);
+    assert_eq!(
+        ticks_to_three_durable_blocks(Marked::ShareRefused),
+        unmarked
+    );
+}
+
 #[path = "admitted_layout_tests.rs"]
 mod admitted_layout;
 

@@ -4871,6 +4871,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.unit_share_holds(units)
     }
 
+    pub(crate) fn release_unit_turn(&mut self) {
+        self.volume.release_unit_turn();
+    }
+
     pub(crate) fn stage_unit_run(
         &mut self,
         possible: &PossiblyNamed,

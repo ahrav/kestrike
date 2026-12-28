@@ -988,6 +988,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         // A halted pass ends at a unit with no command outstanding, so the volume keeps the custody of one it issued.
         let unstaged = matches!(unit, Unit::Write(_) | Unit::Rewrite(..) | Unit::Read(..));
         if unstaged && self.halted(owner) {
+            owner.release_unit_turn();
             self.end_stage(staged);
             self.release(owner);
             return self.abandon(counter);
@@ -1088,6 +1089,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 retries,
             },
             None => {
+                owner.release_unit_turn();
                 self.end_stage(staged);
                 self.abandon(counter)
             }

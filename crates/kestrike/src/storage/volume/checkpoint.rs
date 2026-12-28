@@ -167,7 +167,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// suffix block while the share is short.
     pub(crate) fn unit_share_holds(&mut self, units: u32) -> bool {
         let bytes = u64::from(units) * UNIT_LEN as u64;
-        (self.recovery_io).holds(self.recovery.now(), bytes, IoClass::Bulk)
+        let holds = (self.recovery_io).holds(self.recovery.now(), bytes, IoClass::Bulk);
+        if !holds {
+            self.metadata.turn = Turn::Journal;
+        }
+        holds
+    }
+
+    pub(crate) fn release_unit_turn(&mut self) {
+        self.metadata.turn = Turn::Journal;
     }
 
     /// Stages the write of unit `unit` of `staged` into its reserved slot under `possible`'s layout, and records the
@@ -425,6 +433,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// staged suffix block write is dropped with no result, so its block stays outstanding in the log, which then
     /// refuses appends once the stall bound passes.
     pub(super) fn fail_unmapped_unit(&mut self) {
+        self.metadata.turn = Turn::Journal;
         let unwound = std::mem::take(&mut self.metadata.unit_unwound);
         let ends = unwound
             || self.metadata.commands[JOURNAL]
