@@ -703,12 +703,12 @@ struct Outage {
     fetched: Option<u64>,
 }
 
-const STREAM_KEYS: u64 = 16;
+const AWAY_KEYS: u64 = 16;
 /// A view of the fixture is due every 500 rounds, so a view sent this far behind the store's last answer failed.
 const SETTLE_ROUNDS: u64 = 1_000;
 const AWAY_ROUNDS: u64 = 100_000;
 const BEHIND_ROUNDS: u64 = 30_000;
-const RESEND_ROUNDS: u64 = 2_000;
+const AWAY_RESEND_ROUNDS: u64 = 2_000;
 /// The rounds between two records the case offers the log while the store is away. A writer that ran would seal
 /// each record's block at its flush interval and write it, a block every `PROBE_ROUNDS`, up to the reserved end.
 const PROBE_ROUNDS: u64 = 100;
@@ -741,8 +741,8 @@ fn store_away(commit: bool) -> (Exit, Outage) {
     let mut lost = None::<u64>;
     let (mut upload, mut putting, mut next) = (None, None::<(u64, u64)>, 0_u64);
     let (mut fetch, mut fetching) = (None, None::<u64>);
-    let mut stands = [None::<u64>; STREAM_KEYS as usize];
-    let mut leaving = [None::<(u64, u64)>; STREAM_KEYS as usize];
+    let mut stands = [None::<u64>; AWAY_KEYS as usize];
+    let mut leaving = [None::<(u64, u64)>; AWAY_KEYS as usize];
     let script = &mut |round: &mut Round<'_, '_>| {
         rounds += 1;
         if !open {
@@ -813,23 +813,23 @@ fn store_away(commit: bool) -> (Exit, Outage) {
             }
         }
         if rounds.is_multiple_of(10) {
-            let n = ((next + STREAM_KEYS / 2) % STREAM_KEYS) as usize;
+            let n = ((next + AWAY_KEYS / 2) % AWAY_KEYS) as usize;
             if let Some(version) = stands[n]
-                && leaving[n].is_none_or(|(_, sent)| rounds >= sent + RESEND_ROUNDS)
+                && leaving[n].is_none_or(|(_, sent)| rounds >= sent + AWAY_RESEND_ROUNDS)
                 && client.invalidate(ring_key(n as u64), 0, version).is_ok()
             {
                 leaving[n] = Some((version, rounds));
                 seen.asked_away.1 += u64::from(away);
             }
             if putting.is_none() {
-                putting = Some((next % STREAM_KEYS, 1 + next / STREAM_KEYS));
+                putting = Some((next % AWAY_KEYS, 1 + next / AWAY_KEYS));
                 next += 1;
                 seen.asked_away.0 += u64::from(away);
             }
             fetching = fetching.or_else(|| {
                 let from = next + 3;
-                (0..STREAM_KEYS)
-                    .map(|k| (from + k) % STREAM_KEYS)
+                (0..AWAY_KEYS)
+                    .map(|k| (from + k) % AWAY_KEYS)
                     .find(|k| stands[*k as usize].is_some() && leaving[*k as usize].is_none())
             });
         }
