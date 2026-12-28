@@ -23,28 +23,21 @@ use super::super::cell::rules::{CLOCK_MARK, Clock, Load, Said};
 use super::super::cell::state;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::portable::scripted::ScriptedClock;
-use crate::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT, START_WAIT};
-use crate::storage::{
-    ClockContract, ClockReport, ClockScale, PhysicalClock, RecoveryReport, SegmentV2, Storage,
-    Trust,
-};
+use crate::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT};
+use crate::storage::{ClockReport, PhysicalClock, RecoveryReport, Storage, Trust};
 
 pub(crate) const CLOCK: &str = "CLOCK";
 
-pub(crate) const CONTRACT: ClockContract = ClockContract {
-    scale: ClockScale::UtcSmeared,
-    max_uncertainty_ns: 10_000_000,
-    rate_error_ppb: 200_000,
-    provenance: 1,
+pub(crate) use super::super::cell::binding::{
+    CLOCK as CONTRACT, CLOCK_BRACKET_NS as BRACKET_NS, CLOCK_READ_ATTEMPTS as READ_ATTEMPTS,
 };
-pub(crate) const READ_ATTEMPTS: u32 = 4;
-pub(crate) const BRACKET_NS: u64 = 1_000_000;
 
 pub(crate) const WORDS: &str = "\
 The gated start and its owner also read:
   KESTRIKE_CELL_CLOCK        unset, or scripted: the owner's volume reads the cases' clock, which reports each
                              reading trusted, under the sizing's clock contract. segment: the owner opens the
-                             shipped clock provider over /var/run/clockbound/shm0 and /dev/vmclock0 with the
+                             shipped clock provider over the clock segment (/run/kestrike-clock/shm0 on
+                             AArch64, /var/run/clockbound/shm0 elsewhere) and /dev/vmclock0 with the
                              soak's arguments (smeared UTC, 4 read attempts, a bracket of 1 ms), and its volume
                              takes the soak's clock contract (10 ms, 200 ppm). Another word, an empty one
                              included, exits 2 ahead of every write. start hands its owner's unit the word
@@ -122,17 +115,7 @@ impl Provider {
 }
 
 pub(crate) fn opened_at(segment: &Path, marker: &Path) -> Result<Box<dyn PhysicalClock>, String> {
-    let opened = SegmentV2::open_waiting(
-        segment,
-        marker,
-        CONTRACT.scale,
-        READ_ATTEMPTS,
-        BRACKET_NS,
-        START_WAIT,
-        || false,
-        CONTRACT.max_uncertainty_ns,
-    );
-    let mut clock = opened.map_err(|error| format!("the shipped clock provider: {error:?}"))?;
+    let mut clock = super::super::cell::binding::segment_at(segment, marker, &|| false)?;
     if !clock.inputs().opened {
         return Err(format!(
             "the shipped clock provider: the segment {} or the marker device {} did not open",

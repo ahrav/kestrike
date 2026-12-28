@@ -25,7 +25,9 @@ struct Source {
     /// For `rule!` calls in function bodies before the `tests` cutoff, `Ok` holds the decoded literal and `Err`
     /// holds the concatenated path tokens.
     raised: Vec<Result<String, String>>,
-    constants: BTreeMap<String, Texts>,
+    /// `None` marks a definition that `credited` refuses, even when another selected definition supplies a
+    /// string literal.
+    constants: BTreeMap<String, BTreeSet<Option<String>>>,
     literals: Texts,
     /// `RuleText::listed` and `RuleText::unlisted` add the maker's name, and
     /// a literal handed to `cataloged` adds its token.
@@ -88,7 +90,7 @@ fn read(path: String, text: &str) -> Source {
                 let value = rest.iter().take(4).position(|token| *token == "=");
                 let value = value.and_then(|is| decoded(rest.get(is + 1)?));
                 let values = source.constants.entry((*name).to_owned()).or_default();
-                values.extend(value);
+                values.insert(value);
             }
             _ => {}
         }
@@ -140,7 +142,9 @@ fn in_a_history(text: &str) -> bool {
 ///
 /// # Panics
 ///
-/// Panics unless the selected constants hold exactly one text.
+/// `credited` panics when the selected constants resolve to zero or multiple distinct texts. Each selected
+/// definition must use a string literal as its value; violating this requirement also causes `credited` to
+/// panic.
 fn credited(sources: &[Source], source: &Source, argument: &Result<String, String>) -> String {
     let path = match argument {
         Ok(text) => return text.clone(),
@@ -148,27 +152,34 @@ fn credited(sources: &[Source], source: &Source, argument: &Result<String, Strin
     };
     let mut names = path.rsplit("::");
     let name = names.next().unwrap_or_default();
-    let module = names
-        .next()
-        .filter(|name| !["self", "super", "crate"].contains(name));
+    let qualifier = names.next();
+    let module = qualifier.filter(|name| !["self", "super", "crate"].contains(name));
     let file = |other: &&Source| {
         let stem = other.path.strip_suffix(".rs").unwrap_or(&other.path);
         stem.strip_suffix("/mod").unwrap_or(stem).rsplit('/').next() == module
     };
-    let own = source.constants.get(name).filter(|_| module.is_none());
-    let found: Texts = match own {
-        Some(own) => own.clone(),
+    let own = source
+        .constants
+        .get(name)
+        .filter(|_| qualifier.is_none_or(|qualifier| qualifier == "self"));
+    let found: BTreeSet<&Option<String>> = match own {
+        Some(own) => own.iter().collect(),
         None => {
             let others = sources
                 .iter()
                 .filter(|other| module.is_none() || file(other));
             let named = others.filter_map(|other| other.constants.get(name));
-            named.flatten().cloned().collect()
+            named.flatten().collect()
         }
     };
-    let mut found = found.into_iter();
+    assert!(
+        !found.contains(&None),
+        "{}: `rule!` reads {path}, which a source defines with no literal",
+        source.path
+    );
+    let mut found = found.into_iter().flatten();
     match (found.next(), found.count()) {
-        (Some(text), 0) => text,
+        (Some(text), 0) => text.clone(),
         (first, more) => panic!(
             "{}: `rule!` reads {path}, which names {} literals",
             source.path,
@@ -177,6 +188,8 @@ fn credited(sources: &[Source], source: &Source, argument: &Result<String, Strin
     }
 }
 
+/// `raised` credits each `rule!` occurrence in a function body regardless of how the function uses the rule or
+/// whether the function runs.
 fn raised(sources: &[Source]) -> Texts {
     let mut raised = Texts::new();
     for source in sources {
@@ -226,15 +239,17 @@ fn a_rule_in_a_table_row_alone_is_not_raised() {
 
 #[test]
 fn a_name_that_two_sources_define_credits_the_one_its_path_selects() {
-    let defined = |path: &str, text: &str| {
-        let constant = format!("pub(crate) const RULE: &str = \"{text}\";");
-        read(path.to_owned(), &constant)
+    let defined = |path: &str, text: &str, mixed: &str| {
+        let constants = format!(
+            "pub(crate) const RULE: &str = \"{text}\"; pub(crate) const MIXED: &str = {mixed};"
+        );
+        read(path.to_owned(), &constants)
     };
     let credit = |user: &str| {
         let user = read("net/check.rs".to_owned(), user);
         let sources = [
-            defined("net/one.rs", "one"),
-            defined("net/two/mod.rs", "two"),
+            defined("net/one.rs", "one", "\"mixed\""),
+            defined("net/two/mod.rs", "two", "concat!(\"mi\", \"xed\")"),
             user,
         ];
         std::panic::catch_unwind(|| raised(&sources)).map_err(|refusal| {
@@ -283,6 +298,17 @@ fn a_name_that_two_sources_define_credits_the_one_its_path_selects() {
         (
             format!("{local} const RULE: &str = \"other\"; fn check() {{ rule!(RULE); }}"),
             refused("RULE", 2),
+        ),
+        (
+            format!("{local} fn check() {{ rule!(super::RULE); }}"),
+            refused("super::RULE", 3),
+        ),
+        (
+            "fn check() { rule!(MIXED); }".to_owned(),
+            Err(
+                "net/check.rs: `rule!` reads MIXED, which a source defines with no literal"
+                    .to_owned(),
+            ),
         ),
     ] {
         assert_eq!(credit(&user), credited, "{user}");

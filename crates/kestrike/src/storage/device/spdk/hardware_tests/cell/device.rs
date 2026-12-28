@@ -918,15 +918,7 @@ impl<'a, 'l> Rig<'a> for Spdk<'a, 'l> {
     }
 
     fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
-        if self.failed.is_none()
-            && let Some(records) = &mut self.records
-            && let Err(failure) = super::binding::read_step(volume, records, &mut self.closed)
-        {
-            noted("read-step", &failure);
-            self.failed = Some(format!("{failure:?}"));
-            let _ = volume.close();
-        }
-        let _ = volume.poll_storage(0, out);
+        self.step_at(volume, out, 0);
     }
 
     fn read_failure(&self) -> Option<String> {
@@ -988,6 +980,16 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
         storage: &'s Storage<TestPlatform>,
         authority: ServingAuthority,
     ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
+        let clock = crate::storage::portable::scripted::ScriptedClock::trusted();
+        self.try_attach_under(storage, authority, clock)
+    }
+
+    fn try_attach_under<'s>(
+        &mut self,
+        storage: &'s Storage<TestPlatform>,
+        authority: ServingAuthority,
+        clock: Box<dyn crate::storage::PhysicalClock>,
+    ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
         let disk = self.start_under(&authority, ArenaRegistration::register, attach)?;
         let Planner {
             table_depth,
@@ -998,7 +1000,6 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
             .reservation_limits()
             .map_or(0, |limits| limits.commands());
         self.io = Some(io_shape(storage, self.arena, table_depth, reserved));
-        let clock = crate::storage::portable::scripted::ScriptedClock::trusted();
         let mut budget = EngineBudget::new(budget);
         match Volume::attach(
             storage,
@@ -1031,5 +1032,22 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
 
     fn stop_driver(&mut self, disk: Self::Disk) -> Result<(), Cut> {
         self.halt(disk.into_inner())
+    }
+
+    fn step_at(
+        &mut self,
+        volume: &mut RigVolume<'_, 'a, Self::Disk>,
+        out: &mut Vec<ReadEvent<'a>>,
+        now_us: u64,
+    ) {
+        if self.failed.is_none()
+            && let Some(records) = &mut self.records
+            && let Err(failure) = super::binding::read_step(volume, records, &mut self.closed)
+        {
+            noted("read-step", &failure);
+            self.failed = Some(format!("{failure:?}"));
+            let _ = volume.close();
+        }
+        let _ = volume.poll_storage(now_us, out);
     }
 }

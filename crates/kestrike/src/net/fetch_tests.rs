@@ -4452,6 +4452,45 @@ fn an_ack_behind_the_grant_s_last_fragment_goes_once_more_when_the_owner_stays_s
     assert_eq!((report.gap_acks, report.ack_retries), (0, 0));
 }
 
+#[test]
+fn a_grant_raised_again_behind_the_grant_s_last_fragment_still_repeats_its_ack() {
+    let crc = Crc32c::detect();
+    let pool = super::packet::test_pool(16, 2).unwrap();
+    let releases = Releases::new(1, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = client(&releases, 1, 4, 8);
+    let id = client
+        .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 900_000)
+        .unwrap();
+    let get = last_sent(&mut client, 0);
+    let start = start_for(&get, 12 * 8192);
+    client.start(SESSION, &start, 0);
+    let acks = |client: &mut Fetcher<'_>, now: u64| {
+        client.tick(now);
+        let mut acks = Vec::new();
+        client.poll(now, 4, |ask| {
+            acks.push((ask.header.index, ask.header.grant));
+            true
+        });
+        acks
+    };
+    assert_eq!(acks(&mut client, 0), [(0, 4)], "the manifest ACK");
+    for index in 0..4 {
+        deliver(&mut client, &pool, crc, SESSION, &start, index);
+    }
+    assert_eq!(acks(&mut client, 0), [(4, 4)]);
+    drop(client.take(id).unwrap());
+    assert_eq!(acks(&mut client, 100), [(4, 5)]);
+    drop([0; 3].map(|_| client.take(id).unwrap()));
+    assert_eq!(acks(&mut client, 200), [(4, 8)]);
+    assert_eq!(acks(&mut client, 200 + GAP_WAIT_US - 1), []);
+    assert_eq!(
+        acks(&mut client, 200 + GAP_WAIT_US),
+        [(4, 8)],
+        "the owner saw none of the three ACKs and sends nothing"
+    );
+    assert_eq!(acks(&mut client, 200 + GAP_WAIT_US + GAP_ACK_US), []);
+}
+
 /// A grant folded while the owner had credit becomes due once a fragment arrives that leaves the advertised grant within a burst of the highest fragment received: the owner reached its credit limit after the release, so the grant-only ACK carries the folded grant at once.
 #[test]
 fn a_folded_grant_becomes_due_when_a_later_fragment_runs_the_credit_low() {

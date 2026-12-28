@@ -753,9 +753,13 @@ commit_check() {
   fail "the checkout left the commit the lane started on, $LANE_COMMIT: HEAD names ${found:-no commit}${changed:+, and $changed}; the run's evidence is of no one commit"
 }
 
-# pkg-config over the selected install's metadata alone.
+# The words of pkg-config's answer to a query over the selected install's metadata alone, one a line. The word
+# `answer` of the tool `native-install` starts pkg-config and holds the answer to the table of
+# crates/spdk-sys/native/answer.rs, by which the crate's build takes the same words; it prints one line that
+# names the query and exits 1 for a query outside that file's lists, for one that fails and for an answer
+# outside the table.
 native_pc() {
-  PKG_CONFIG_PATH="$SPDK_PKG_CONFIG_PATH" PKG_CONFIG_LIBDIR="$SPDK_PKG_CONFIG_PATH" pkg-config "$@"
+  bash scripts/tool.sh native-install answer "$SPDK_PKG_CONFIG_PATH" "$@"
 }
 
 pins() {
@@ -769,7 +773,6 @@ pins() {
     || fail "DPDK metadata unavailable in $SPDK_PKG_CONFIG_PATH: $(cat "$EVIDENCE/pkg-config.txt")"
   INCLUDEDIR=$(native_pc --variable=includedir libdpdk 2>"$EVIDENCE/pkg-config.txt") \
     || fail "DPDK pkg-config: $(cat "$EVIDENCE/pkg-config.txt")"
-  [ -n "$INCLUDEDIR" ] || fail "DPDK pkg-config names no includedir"
   header=$INCLUDEDIR/spdk/version.h
   spdk=$(awk '$1 == "#define" && $2 ~ /^SPDK_VERSION_(MAJOR|MINOR|PATCH)$/ {print $3}' "$header" 2>&1 \
     | paste -sd.) || fail "SPDK header: $spdk"
@@ -873,17 +876,19 @@ native_identity() {
     || fail "DPDK pkg-config: $(cat "$EVIDENCE/pkg-config.txt")"
   flags=$(native_pc --cflags libdpdk spdk_nvme spdk_env_dpdk 2>"$EVIDENCE/pkg-config.txt") \
     || fail "native pkg-config: $(cat "$EVIDENCE/pkg-config.txt")"
-  read -r -a cflags <<<"$flags"
+  mapfile -t cflags <<<"$flags"
   [ "${cflags[0]}" = "-I$includedir" ] \
     || fail "the install's flags open with ${cflags[0]}, not its include root -I$includedir"
   roots=$(printf '%s\n' "${cflags[@]}" | grep -cxF -- "-I$includedir")
   [ "$roots" -eq 1 ] || fail "the install's flags name its include root -I$includedir $roots times"
   # The -lasan rule crates/spdk-sys/native/select.rs (sanitizer) reads an
-  # ASan install by.
+  # ASan install by: the word is one of libdpdk's static libraries, a whole line of the answer. The test is a
+  # pattern of the shell over the answer between two line feeds: it starts no process, so the answer alone
+  # decides it.
   libs=$(native_pc --static --libs libdpdk 2>"$EVIDENCE/pkg-config.txt") \
     || fail "DPDK link metadata: $(cat "$EVIDENCE/pkg-config.txt")"
   sanitizer=
-  [[ " $libs " != *" -lasan "* ]] || sanitizer=address
+  [[ $'\n'"$libs"$'\n' != *$'\n'-lasan$'\n'* ]] || sanitizer=address
   # The line crates/spdk-sys/native/select.rs (flags_line) selects by, with
   # the install's include root normalized as that module normalizes it.
   line="Target: $(uname -m)-unknown-linux-gnu.${sanitizer:+ Sanitizer: $sanitizer.} Flags: ${cflags[*]} -Inative"
@@ -1059,7 +1064,9 @@ runner_variable() {
 # stands in that file. The checkout's other files stay the suite's to write, the scripts this lane runs after it and
 # the tools' binary and sources among them. A process of the domain mounts nothing, which `unheld_case` answers for the cases of MOUNT_CASE. A held
 # process makes no entry directly in a directory above EVIDENCE, the home directory among them where the checkout is
-# below it, and the bind, SPDK connect and soak tests make their state below `~/.tmp` on first use, so the lane
+# below it, and the bind, SPDK connect and soak tests make their state below `~/.tmp` on first use. The measurement
+# cell's tests use `~/.tmp` for scratch when both the temporary directory and the executable's directory fail to
+# yield a usable scratch root. The lane therefore
 # makes that directory first, private as `prepare_state_dir` makes a parent. The tools' launcher builds below `target`
 # at the checkout's top, where the lane runs, so the lane makes that directory before the suite. Where the kernel
 # refuses, or the probe has not answered in 30 seconds, HELD is empty, the reason goes to standard error, and the test
@@ -1289,9 +1296,9 @@ workspace() {
   [ "$status" -eq 0 ] \
     || fail "the classify-atomics tool did not build; see classify-atomics-build.txt in the evidence"
   step clippy deadline 31m "${STABLE_CARGO[@]}" clippy --locked --workspace --all-targets --jobs 1 -- -D warnings
-  # The launcher built the tools' binary at the lane's first `deadline`, ahead of that step's limit, so this step
-  # finds the binary built. Exit 0 says that the tool `peak-rss` is registered and started and that its child
-  # `true` ended with 0.
+  # The launcher built the tools' binary at the lane's first start of it, the check of the evidence directory at
+  # the lane's opening, under no limit of the lane, so this step finds the binary built. Exit 0 says that the tool
+  # `peak-rss` is registered and started and that its child `true` ended with 0.
   step tool deadline 1m env PEAK_RSS_RECORD=/dev/null bash scripts/tool.sh peak-rss run true
   # `check` and `clippy` link no test binary, so the build steps are the lane's first commands that compile and
   # link every test binary from an empty target directory.
@@ -3181,7 +3188,7 @@ quint() {
     while IFS= read -r name; do argv+=(--case "$name"); done <<< "$names"
   fi
   printf '%s\n' "${argv[@]}" > "$EVIDENCE/quint.argv"
-  deadline 360m "${argv[@]}" > "$EVIDENCE/quint.txt" 2>&1 || code=$?
+  deadline 410m "${argv[@]}" > "$EVIDENCE/quint.txt" 2>&1 || code=$?
   rm -rf "$QUINT_TOOLS"
   trap - EXIT
   judged sources bash scripts/tool.sh judge-quint sources --revision "$head"

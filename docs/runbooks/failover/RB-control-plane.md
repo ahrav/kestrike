@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 68 |
+| Revision | 71 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -49,6 +49,8 @@
   ([the reconciler guide](../../agents/reconciler.md#exit-codes) names its source). On a host whose CPU lacks a feature that the check
   compares for the executable's native install, the check prints one line on standard error and the process exits 126:
   `kestrike-reconciler: refused: this host's CPU lacks <features>, which the native install in this process is compiled for (<core>); start it on a host whose CPU has them, or start a build made for this host's CPU`.
+  The line opens with the name the file was started under: `kestrike-reconciler` for the unit's file, and the
+  file's own name for a staged or a kept file that is started by its path.
   The features stand under the kernel's names for them in the `Features` line of `/proc/cpuinfo`, and the
   core is the one the executable was built for. The same file on the same host is refused at every start,
   so the unit leaves a run that exits 126 to an operator. The tree holds AArch64 install records for the
@@ -384,7 +386,8 @@
   the program's, which is `sudo`'s own. Behind an exit 2 that read names nothing: a line of `sudo` can stand
   ahead of the program's own, which may be a refused `{config}`. Behind an exit 126,
   `grep -q -x -E "kestrike-reconciler: refused: this host's CPU lacks [a-z0-9, ]+, which the native install in this process is compiled for \([a-z0-9-]+\); start it on a host whose CPU has them, or start a build made for this host's CPU" <capture>; echo $?`
-  tells by a 0 the CPU check's line, a line this step reads whole: it holds the kernel's names of CPU
+  tells by a 0 the CPU check's line, a line this step reads whole: it holds the name `kestrike-reconciler`,
+  under which this step's command starts the file, the kernel's names of CPU
   features and a core's name, and no word of `{config}`. Show the file (`cat <capture>`)
   only where one of these reads names a line this step reads whole; a capture that none of them names is an
   unclassified diagnostic and stays unread. Ahead of every run, the one permitted retry included, read
@@ -2085,8 +2088,14 @@ deployed with the row's window raised to twice that `tick_us`
 ([the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over)). The evaluator of a zone whose
 `silent_us + report_period_us + tick_us` is below 40 s is deployed with the window lowered to twice that
 `tick_us`: the row is the alarm of a zone whose ticks start more than that sum apart, which reads no nomination
-and fences no lost owner, and it fires on at least one of each two statuses of such a zone only where its window
-is at most half the sum. Compare `tick_us` of `{config}`
+and fences no lost owner. It fires on at least one of each two consecutive statuses of such a zone where its
+window is at most half the sum and the collection delay of the statuses falls, from one status to the second
+behind it, by no more than the sum less twice the window, 40 s at the defaults. Past that fall the row can stay
+quiet: a backlog that delivers late statuses no further apart than the window fires nothing, and no check holds
+the delivery to the bound. The difference of `observed_us` in two documents of one run whose `tick` numbers
+differ by one, held against
+the sum, shows the state whatever the delivery: the service replaces `status.json` at each tick, so two
+documents that a collector holds can stand several ticks apart. Compare `tick_us` of `{config}`
 with the window before reading a fault.
 
 ### The status-absent window

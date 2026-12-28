@@ -5451,20 +5451,24 @@ fn the_shipped_steps_name_the_first_shape_that_the_recorded_kind_expects() {
     let setup = recorded_serving_attach("0000:5c:1c.0");
     let nvme = setup.lock.mappings().unwrap().nvme.unwrap();
     let expected = [
-        (DeviceKind::Ebs, (16, 262_144)),
-        (DeviceKind::Hdd, (16, 262_144)),
-        (DeviceKind::Nvme, (24, 131_072)),
+        (DeviceKind::Ebs, (16, 262_144), 0),
+        (DeviceKind::Hdd, (16, 262_144), 262_144),
+        (DeviceKind::Nvme, (24, 131_072), 0),
     ];
-    let recorded = expected.map(|(kind, _)| NvmeBinding {
+    let recorded = expected.map(|(kind, _, _)| NvmeBinding {
         kind,
         ..nvme.clone()
     });
     let mut steps = shipped(&setup, &nvme);
-    for (binding, (kind, members)) in recorded.iter().zip(expected) {
+    for (binding, (kind, members, write_join)) in recorded.iter().zip(expected) {
         steps.nvme = binding;
         let first = steps.first_shape();
         assert_eq!((first.table_depth, first.buffer_bytes), members, "{kind}");
-        assert_eq!(first, selected(first.buffer_bytes), "{kind}");
+        let of_grant = AttachShape {
+            write_join,
+            ..selected(first.buffer_bytes)
+        };
+        assert_eq!(first, of_grant, "{kind}");
     }
 }
 

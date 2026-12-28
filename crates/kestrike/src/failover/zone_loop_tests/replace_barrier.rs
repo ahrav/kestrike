@@ -4382,6 +4382,12 @@ enum Span {
     Gap,
     /// The second loop's step at four ticks ahead of the settle time reads this on its clock behind its entry.
     Late(Option<u64>),
+    /// The second loop holds a settle time five seconds above the zone's, surveys on each tick, and reads its
+    /// clock six seconds behind its entry at each turn, the turn of the first barrier among them.
+    Dated,
+    /// The second loop decides five seconds into the tick of its first barrier and one second into each later
+    /// tick, and its last survey lies the span behind the survey of the first barrier.
+    Offset,
 }
 
 /// The times, behind the first barrier, of each later barrier that the second loop wrote, and whether the peer's
@@ -4391,7 +4397,15 @@ fn standing_barrier(span: Span) -> (Vec<u64>, bool) {
     let (mut cell, lost) = lost_zone();
     let quiet = Faults::default();
     let (hook, after) = (Hook::default(), After::default());
-    let mut second = Cell::open(&cell.fixture, &quiet, &hook, &after, &cell.bounds);
+    let bounds = match span {
+        Span::Dated => {
+            let mut config = cell.bounds.config().clone();
+            config.detach_settle_us += 5 * S;
+            config.validate().unwrap()
+        }
+        _ => cell.bounds.clone(),
+    };
+    let mut second = Cell::open(&cell.fixture, &quiet, &hook, &after, &bounds);
     let gate = StandbyGate::qualified();
     let mut second_turn = |cell: &mut Cell, later: Option<Option<u64>>| {
         let spare = cell.shard(1).spare.map(|(spare, _)| spare);
@@ -4425,7 +4439,14 @@ fn standing_barrier(span: Span) -> (Vec<u64>, bool) {
     let owner = instance(lost.owner.get());
     cell.fixture.world.attach(lost.active, owner);
     let (barred_at, before) = (cell.now_us, shard_commits(&cell));
-    second_turn(&mut cell, None);
+    let dated = |cell: &Cell, first: bool| match span {
+        Span::Dated => Some(Some(cell.now_us + 6 * S)),
+        Span::Offset if first => Some(Some(cell.now_us + 5 * S)),
+        Span::Offset => Some(Some(cell.now_us + S)),
+        _ => None,
+    };
+    let first = dated(&cell, true);
+    second_turn(&mut cell, first);
     assert_eq!(
         shard_commits(&cell),
         before + 1,
@@ -4442,14 +4463,16 @@ fn standing_barrier(span: Span) -> (Vec<u64>, bool) {
     cell.fixture.world.attach(lost.active, owner);
     cell.now_us += TICK_US;
     let last = match span {
-        Span::Ticks => listed + SETTLE_US,
+        Span::Ticks | Span::Dated => listed + SETTLE_US,
         Span::Gap | Span::Late(_) => listed + SETTLE_US - 3 * TICK_US,
+        Span::Offset => listed + SETTLE_US - 2 * TICK_US,
     };
     let mut written = Vec::new();
     while cell.now_us < last {
         let commits = shard_commits(&cell);
         let at = cell.now_us - barred_at;
         let later = match span {
+            Span::Dated | Span::Offset => dated(&cell, false),
             Span::Late(later) if at == SETTLE_US - 4 * TICK_US => {
                 Some(later.map(|us| barred_at + us))
             }
@@ -4610,5 +4633,208 @@ fn a_second_loop_behind_its_own_detach_reads_a_mark_of_another_clock_as_kept_evi
     assert!(flip_at >= detached + TICK_US + 2 * SETTLE_US);
 }
 
+fn unbound_peer_in_another_zone(unconfirmed: bool) -> (Cell, Host) {
+    use super::super::observe::unvalued;
+    let (mut cell, lost) = lost_zone();
+    named(&mut cell);
+    let third = unrecorded_hosts(&cell, lost.active)[0];
+    plant_record(&cell, lost.active, |held| {
+        let era = held.events[0].era;
+        held.push(EventKind::Attach, third, era).unwrap();
+    });
+    let world = &mut cell.fixture.world;
+    world.attach(lost.active, instance(third.get()));
+    let mut listing = super::super::directory::listing(cell.fixture.hosts, cell.fixture.shards);
+    let row = (listing.hosts.iter_mut()).find(|entry| entry.host == third);
+    row.unwrap().placement.zone = crate::failover::standbys::Zone(2);
+    cell.fixture.listing = Some(listing);
+    if unconfirmed {
+        cell.fixture.world.volume(lost.active, unvalued());
+    }
+    cell.restart();
+    (cell, third)
+}
+
+#[test]
+fn each_maker_of_the_loss_fence_binds_an_unbound_entry_by_its_host_s_row_in_another_zone() {
+    for restaged in [false, true] {
+        let (mut cell, third) = unbound_peer_in_another_zone(restaged);
+        let mut made = None;
+        for _ in 0..12 {
+            let step = verdict(&turn(&mut cell));
+            made = cell
+                .zone
+                .fence_witness(shard(1), None)
+                .map(|witness| (step, witness));
+            if made.is_some() {
+                break;
+            }
+        }
+        let (step, witness) = made.unwrap_or_else(|| panic!("restaged {restaged}: no fence"));
+        let waits = Some(Verdict::Wait(Reason::Unconfirmed));
+        assert_eq!(step == waits, restaged, "{step:?}");
+        let listed = instance(third.get());
+        assert!(
+            witness.bound(listed.as_str()).is_some(),
+            "restaged {restaged}: the witness binds no instance of {third:?}"
+        );
+    }
+}
+
+#[test]
+fn a_sighting_of_an_unbound_entry_s_instance_beside_unread_records_writes_the_barrier_for_each_maker()
+ {
+    for restaged in [false, true] {
+        let (mut cell, third) = unbound_peer_in_another_zone(restaged);
+        for _ in 0..12 {
+            if cell.zone.fence_witness(shard(1), None).is_some() {
+                break;
+            }
+            turn(&mut cell);
+        }
+        let kept = cell.zone.fence_witness(shard(1), None);
+        assert!(kept.is_some(), "restaged {restaged}: no fence");
+        let listed = instance(third.get()).as_str().to_owned();
+        let active = cell.shard(1).active;
+        let mut rows = cell.fixture.world.volumes.iter_mut();
+        let row = rows.find(|row| row.volume == active).unwrap();
+        row.attachments = vec![listed];
+        parked_shard_write(cell.store().clone());
+        let spare = cell.shard(1).spare.unwrap();
+        cell.faults.borrow_mut().unread = Some(Key::Volume(spare.0));
+        let before = shard_commits(&cell);
+        let unread = turn(&mut cell);
+        assert_eq!(verdict(&unread), None, "restaged {restaged}");
+        let written = shard_commits(&cell) - before;
+        let released = cell.store().release();
+        assert_eq!(
+            (written, released),
+            (1, vec![Written::NotCommitted(Refusal::Condition)]),
+            "restaged {restaged}: the barrier commits the shard record and the parked write refuses"
+        );
+    }
+}
+
 #[path = "replace_order.rs"]
 mod order;
+
+/// The span counts from the reading that the loop took ahead of the barrier's write. A loop that decides six
+/// seconds into each tick under a span of 275 s writes its second barrier at 280 s, 274 s behind the first
+/// write's reading. Dated by its survey, the first barrier reads 276 s old at the decision of 270 s and is
+/// written again one tick early.
+#[test]
+fn a_barrier_is_dated_by_the_reading_ahead_of_its_write() {
+    assert_eq!(
+        standing_barrier(Span::Dated),
+        (vec![SETTLE_US - 2 * TICK_US], false)
+    );
+}
+
+/// The first barrier is dated by a reading five seconds behind its survey. The survey that lies the span behind
+/// that survey decides one second into its tick, 266 s behind the reading, and the next survey would fall
+/// behind the peer's second clean listing. The span counts from the survey of the write as well as from its
+/// reading, so that survey writes the barrier again. The wrong rule this rejects counts from the reading alone,
+/// reuses the barrier, and the flip at the first version commits.
+#[test]
+fn a_barrier_dated_behind_its_survey_counts_its_span_from_that_survey_as_well() {
+    assert_eq!(
+        standing_barrier(Span::Offset),
+        (vec![SETTLE_US - 3 * TICK_US], false)
+    );
+}
+
+/// A kept witness is refused beside unread records, and the write-back stands as the barrier. At four ticks
+/// ahead of the settle time the clock moves past the tick's end ahead of the write-back's own read of the
+/// shard record, the read that tells the write-back that the barrier's version stands. The loop judges the
+/// span again behind that read and writes the shard record once more. The wrong step this rejects takes the
+/// reuse on the reading ahead of the read.
+#[test]
+fn a_write_back_that_finds_its_barrier_standing_judges_the_span_again_behind_its_shard_read() {
+    assert_eq!(
+        [1, 2].map(written_back_late),
+        [1, 1],
+        "the clock moves past the tick's end ahead of the write-back's reading, and ahead of the write-back's \
+         own read of the shard record: the shard record is written once more in both"
+    );
+}
+
+/// The shard commits that the turn at four ticks ahead of the settle time makes where the clock moves past the
+/// tick's end ahead of that turn's read `skip` of the shard record, counted from 0.
+fn written_back_late(skip: usize) -> usize {
+    let (mut cell, lost) = flip_tick();
+    written_back(cell.store().clone(), Key::Shard(shard(1)))();
+    parked_shard_write(cell.store().clone());
+    let owner = instance(lost.owner.get());
+    cell.fixture.world.attach(lost.active, owner);
+    cell.faults.borrow_mut().unread = Some(spare_of(&cell));
+    let (before, written_us) = (shard_commits(&cell), cell.now_us);
+    turn(&mut cell);
+    assert_eq!(shard_commits(&cell), before + 1);
+    refuses_the_parked_write(&cell, &lost, "unread records");
+    while cell.now_us - written_us < SETTLE_US - 4 * TICK_US {
+        turn(&mut cell);
+    }
+    assert_eq!(
+        shard_commits(&cell),
+        before + 1,
+        "the barrier stands inside its span on each survey"
+    );
+    let clock = cell.fixture.world.clock.clone();
+    let late: Box<dyn FnOnce()> = Box::new(move || clock.set(Some(2 * TICK_US)));
+    before_nth_read(&cell.faults, Key::Shard(shard(1)), skip, late);
+    turn(&mut cell);
+    shard_commits(&cell) - before - 1
+}
+
+/// A step that waits ahead of its fence over a standing barrier lists the spare's attachments first. At four
+/// ticks ahead of the settle time that provider read returns three ticks late, behind the span and the tick's
+/// end, and the step writes the barrier again.
+#[test]
+fn a_step_whose_provider_read_returns_behind_the_span_writes_the_barrier_again() {
+    let (mut cell, _) = barred_ahead_of_the_fence_by(Ahead::Unlisted, Seen::Bound, false);
+    let written_us = cell.now_us - TICK_US;
+    let before = shard_commits(&cell);
+    while cell.now_us - written_us < SETTLE_US - 4 * TICK_US {
+        turn(&mut cell);
+    }
+    assert_eq!(
+        shard_commits(&cell),
+        before,
+        "the barrier stands inside its span on each survey"
+    );
+    cell.call_us = 3 * TICK_US;
+    turn(&mut cell);
+    cell.call_us = 0;
+    assert_eq!(shard_commits(&cell), before + 1);
+}
+
+/// A fence's fresh listing shows the relisted owner beside a foreign instance, and the barrier stands. At four
+/// ticks ahead of the settle time the listing's provider read returns three ticks late, and the step writes the
+/// barrier again.
+#[test]
+fn a_fresh_mixed_listing_read_behind_the_span_writes_the_barrier_again() {
+    let (mut cell, lost) = flip_tick();
+    park(&cell, Key::Shard(shard(1)));
+    turn(&mut cell);
+    let owner = instance(lost.owner.get());
+    let world = &mut cell.fixture.world;
+    world.attach(lost.active, owner);
+    world.attach(lost.active, instance(9));
+    let written_us = cell.now_us;
+    let mixed = turn(&mut cell);
+    assert_eq!(verdict(&mixed), Some(Verdict::Alarm(Reason::Foreign)));
+    cell.store().release();
+    let before = shard_commits(&cell);
+    while cell.now_us - written_us < SETTLE_US - 4 * TICK_US {
+        turn(&mut cell);
+    }
+    assert_eq!(
+        shard_commits(&cell),
+        before,
+        "the barrier stands inside its span on each survey"
+    );
+    cell.call_us = 3 * TICK_US;
+    turn(&mut cell);
+    cell.call_us = 0;
+    assert_eq!(shard_commits(&cell), before + 1);
+}

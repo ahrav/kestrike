@@ -896,6 +896,9 @@ fn a_lost_owners_fence_waits_for_the_standby_s_nomination() {
         let (_, outcomes) = cell.tick();
         assert!(!outcomes.iter().any(owner_step(owner)), "{outcomes:?}");
     }
+    let successor = cell.shard(1).standby.unwrap();
+    assert_ne!(successor, standby);
+    let standby = successor;
     let nominated_from = cell.now_us;
     let seen = run(&mut cell, Some(standby), TICKS, |cell| {
         marked(&cell.volume(1), owner)

@@ -735,7 +735,7 @@ fn labeled_format<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     }
     #[cfg(test)]
     if planted(Plant::FormatDrawsItsOwnId) {
-        return formatted(owner.format());
+        return formatted(owner.format_from(os_entropy));
     }
     formatted(owner.format_from(|bytes| {
         *bytes = id.0;

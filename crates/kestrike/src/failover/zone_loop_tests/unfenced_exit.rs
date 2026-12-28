@@ -1817,7 +1817,7 @@ fn an_exit_open_at_the_last_allowed_attempt_keeps_that_attempt_as_a_confirmed_lo
     );
     let gate = StandbyGate::qualified();
     let mut other = Reconciler::new(reconciler_client(cell.store()));
-    let (issued, wrote) = other.create_planned(&gate, &exit, 0, &mut cell.fixture.world);
+    let (issued, wrote) = other.create_planned(&gate, &exit, (0, false), &mut cell.fixture.world);
     assert_eq!(
         (issued.map(|_| ()), wrote),
         (Err(ReconcileError::Stale), false),
@@ -1982,6 +1982,22 @@ fn held_while_its_create_waits(spent: bool, taken: bool) {
     let mut operator = Reconciler::new(reconciler_client(cell.store()));
     let released = operator.release_hold(&OperatorRelease::diagnosed(), &held);
     assert!(released.unwrap().value().released);
+    let ended = |cell: &Cell| pending(cell, 1).is_some_and(|kept| kept.cause == Cause::Loss);
+    cell.run_until(4 * FLIP_TICKS, ended);
+    let loss = pending(&cell, 1).unwrap();
+    assert_eq!(
+        (loss.phase, loss.held, loss.released, loss.attempt),
+        (Phase::Open, true, false, exit.attempt + 1),
+        "the exit's release does not serve the loss: the settled token opens the next attempt, and the \
+         write that ends it stores the loss's hold"
+    );
+    assert_eq!(
+        creates(&cell),
+        made,
+        "no create ahead of the loss's own release"
+    );
+    let released = operator.release_hold(&OperatorRelease::diagnosed(), &loss);
+    assert!(released.unwrap().value().released);
     flips_by_one_create(&mut cell, &named, (made, exit.attempt + 1));
 }
 
@@ -2062,8 +2078,9 @@ fn an_exit_that_a_loss_alone_ends_is_held_beside_an_impaired_peer_ahead_of_its_e
     let loss = pending(&cell, 1).unwrap();
     assert_eq!(
         (loss.cause, loss.attempt, loss.held, loss.released),
-        (Cause::Loss, exit.attempt, false, false),
-        "behind the release the loss alone ends the exit at its own attempt"
+        (Cause::Loss, exit.attempt, true, false),
+        "behind the release the loss alone ends the exit at its own attempt, held: the exit's release does not \
+         serve the loss"
     );
 }
 
@@ -2079,7 +2096,7 @@ fn a_released_open_exit_that_outlived_its_cause_ends_as_a_held_loss_beside_a_pee
         let _open = open();
         let (mut cell, named, exit, made) = outlived_exit(released());
         let whole = cell.bounds.clone();
-        let planted = plant_receipt(&cell, 1, |receipt| {
+        plant_receipt(&cell, 1, |receipt| {
             receipt.cause = exit.cause;
             receipt.released = true;
         });
@@ -2088,10 +2105,12 @@ fn a_released_open_exit_that_outlived_its_cause_ends_as_a_held_loss_beside_a_pee
         for _ in 0..20 {
             round(&mut cell);
         }
+        let ended = pending(&cell, 1).unwrap();
         assert_eq!(
-            pending(&cell, 1).as_ref(),
-            Some(&planted),
-            "spent {spent}: premise: the released receipt of the exit stands while the loss is confirmed"
+            (ended.held, ended.released, ended.cause),
+            (true, false, Cause::Loss),
+            "spent {spent}: the write that ends the released exit stores the loss's hold once the loss is \
+             confirmed, on ticks with no write left and ahead of any impaired peer"
         );
         if !spent {
             (cell.bounds, cell.zone.bounds) = (whole.clone(), whole.clone());
@@ -2158,7 +2177,7 @@ fn a_create_planned_for_an_issued_exit_settles_by_a_read_where_the_shard_names_a
     let (calls, before) = (cell.fixture.world.provider.calls, reads(&cell));
     let gate = StandbyGate::qualified();
     let mut other = Reconciler::new(reconciler_client(cell.store()));
-    let (created, _) = other.create_planned(&gate, &exit, 0, &mut cell.fixture.world);
+    let (created, _) = other.create_planned(&gate, &exit, (0, false), &mut cell.fixture.world);
     assert!(created.is_err(), "{created:?}");
     assert_eq!(
         (
@@ -2197,4 +2216,374 @@ fn a_latch_over_a_receipt_whose_cause_names_another_owner_holds_it_over_a_fenced
         page,
         "the latch reads no page of an exit that is over"
     );
+}
+
+/// A released receipt of the exit that outlived its owner while it stood `Issued`, over a token that made no
+/// volume (`made_volume` false) or one, which the loop records as `Created` and withdraws. The active volume's
+/// loss is confirmed while the receipt stands, a peer reads impaired for one tick, with a write left or with
+/// none, and reads healthy from then on. The write that ends the exit stores the loss's hold: over the empty
+/// token at the attempt that the settled token opened, and over the made volume in the abandon's write. The
+/// wrong step this rejects ends the exit as an unheld loss, and the create and the flip go out on the exit's
+/// release.
+fn a_released_exit_ends_as_a_held_loss(made_volume: bool, spent: bool, lapse: bool) {
+    let _open = open();
+    let (mut cell, named, exit, made) = outlived_exit_at(released(), Some(made_volume), true);
+    let whole = cell.bounds.clone();
+    let planted = plant_receipt(&cell, 1, |receipt| receipt.released = true);
+    spent_writes(&mut cell, 0);
+    cell.fixture.world.volume(named.active, error());
+    for _ in 0..20 {
+        round(&mut cell);
+    }
+    assert_eq!(
+        pending(&cell, 1).as_ref(),
+        Some(&planted),
+        "premise: the released receipt of the exit stands issued while the loss is confirmed"
+    );
+    if !spent {
+        (cell.bounds, cell.zone.bounds) = (whole.clone(), whole.clone());
+    }
+    cell.fixture.world.volume(volume(2), warning());
+    round(&mut cell);
+    cell.fixture.world.volume(volume(2), in_use());
+    (cell.bounds, cell.zone.bounds) = (whole.clone(), whole);
+    let mut recorded = false;
+    let mut lapsed = !lapse;
+    for _ in 0..4 * FLIP_TICKS {
+        let settled = pending(&cell, 1).is_some_and(|kept| kept.phase != Phase::Issued);
+        cell.fixture.world.faults.volumes = settled && !lapsed;
+        lapsed |= settled;
+        round(&mut cell);
+        cell.fixture.world.faults.volumes = false;
+        let kept = pending(&cell, 1).unwrap();
+        recorded |= matches!(kept.phase, Phase::Created(_));
+        if kept.cause == Cause::Loss {
+            break;
+        }
+    }
+    assert_eq!(
+        recorded, made_volume,
+        "a token that made a volume is recorded, and the receipt stands created ahead of its end"
+    );
+    let held = pending(&cell, 1).unwrap();
+    let read = (held.phase, held.held, held.released, held.cause);
+    assert_eq!(
+        (read, held.attempt),
+        ((Phase::Open, true, false, Cause::Loss), exit.attempt + 1),
+        "spent {spent}: the write that ends a released exit beside a confirmed loss stores the loss's hold"
+    );
+    cell.restart();
+    for _ in 0..40 {
+        round(&mut cell);
+    }
+    assert_eq!(
+        (
+            pending(&cell, 1).as_ref(),
+            creates(&cell),
+            cell.shard(1).generation
+        ),
+        (Some(&held), made, named.generation),
+        "spent {spent}: over a restart the held loss stands, with no create and no flip"
+    );
+    let mut operator = Reconciler::new(reconciler_client(cell.store()));
+    let released = operator.release_hold(&OperatorRelease::diagnosed(), &held);
+    assert!(released.unwrap().value().released);
+    flips_by_one_create(&mut cell, &named, (made, held.attempt));
+}
+
+#[test]
+fn a_released_issued_exit_over_an_empty_token_ends_as_a_held_loss_whatever_its_peers_read_at_its_end()
+ {
+    for spent in [false, true] {
+        a_released_exit_ends_as_a_held_loss(false, spent, false);
+    }
+}
+
+#[test]
+fn a_released_exit_whose_token_made_a_volume_ends_from_created_as_a_held_loss_at_the_next_attempt()
+{
+    for spent in [false, true] {
+        a_released_exit_ends_as_a_held_loss(true, spent, false);
+    }
+}
+
+/// The survey reads an open exit beside an impaired peer, and the owner returns and fences page 0 ahead of the
+/// latch. Over a whole volume the latch stores no hold and the next ticks end the exit unheld; over a volume
+/// that the survey read lost the hold stands. The wrong latch this rejects holds over every fenced page, and a
+/// served shard over a whole volume then stands held with no step that releases it.
+#[test]
+fn a_latch_behind_the_owner_s_fence_of_page_0_holds_an_exit_only_where_its_survey_read_the_volume_lost()
+ {
+    for lost in [false, true] {
+        let _open = open();
+        let (mut cell, named) = unfenced_zone(released());
+        cell.run_until(60, |cell| pending(cell, 1).is_some());
+        let started = pending(&cell, 1).unwrap();
+        assert_eq!((started.phase, started.held), (Phase::Open, false));
+        let whole = cell.bounds.clone();
+        spent_writes(&mut cell, 0);
+        if lost {
+            cell.fixture.world.volume(named.active, error());
+            for _ in 0..20 {
+                round(&mut cell);
+            }
+        }
+        assert_eq!(pending(&cell, 1).as_ref(), Some(&started));
+        cell.fixture.world.volume(volume(2), warning());
+        let mut latched = false;
+        for _ in 0..6 {
+            let survey = cell.survey();
+            let zone = survey.observation().zone.as_ref().unwrap();
+            let view = zone.shards.iter().find(|view| view.shard == shard(1));
+            let seen = view.unwrap().records.as_ref().unwrap().as_ref().unwrap();
+            let due = seen.judgement.others > 0 && seen.receipt.as_ref() == Some(&started);
+            if due {
+                returns(&mut cell, named.owner.get());
+                first_acquisition(&cell, 1);
+            }
+            cell.actuate(&survey);
+            cell.after_actuate();
+            if due {
+                latched = true;
+                break;
+            }
+        }
+        assert!(latched, "lost {lost}: a survey plans the latch");
+        let kept = pending(&cell, 1).unwrap();
+        assert_eq!(
+            (kept.held, kept.cause, kept.phase),
+            (lost, started.cause, Phase::Open),
+            "lost {lost}: the latch holds over a fenced page only where its survey read the volume lost"
+        );
+        cell.fixture.world.volume(volume(2), in_use());
+        (cell.bounds, cell.zone.bounds) = (whole.clone(), whole);
+        for _ in 0..20 {
+            round(&mut cell);
+        }
+        let after = pending(&cell, 1);
+        match lost {
+            true => assert_eq!(after.as_ref(), Some(&kept), "the held exit stands"),
+            false => assert!(
+                (after.as_ref()).is_none_or(|ended| !ended.held && ended.cause == Cause::Loss),
+                "the exit that its owner's fence ended ends unheld: {after:?}"
+            ),
+        }
+    }
+}
+
+#[test]
+fn a_create_planned_for_an_open_exit_is_refused_stale_where_the_shard_names_another_owner_than_its_cause()
+ {
+    use crate::storage::store::Tracked;
+    let _open = open();
+    let (mut cell, _, exit, made) = outlived_exit(released());
+    let planted = plant_receipt(&cell, 1, |receipt| receipt.cause = exit.cause);
+    assert_eq!(planted, exit);
+    let key = Key::Replacement(shard(1));
+    let version = cell.store().0.borrow().current(&key).unwrap().version;
+    let calls = cell.fixture.world.provider.calls;
+    let gate = StandbyGate::qualified();
+    let mut other = Reconciler::new(reconciler_client(cell.store()));
+    let world = &mut cell.fixture.world;
+    let (created, wrote) = other.create_planned(&gate, &planted, (0, false), world);
+    assert!(matches!(created, Err(ReconcileError::Stale)), "{created:?}");
+    assert_eq!(
+        (wrote, cell.fixture.world.provider.calls, creates(&cell)),
+        (false, calls, made),
+        "no issue write and no provider call"
+    );
+    assert_eq!(
+        cell.store().0.borrow().current(&key).unwrap().version,
+        version
+    );
+    assert_eq!(pending(&cell, 1).as_ref(), Some(&planted));
+}
+
+/// An unreleased receipt of the exit at `Created`, its volume named spare, whose owner returns and fences page 0.
+/// The active volume reads lost beside an impaired peer on ticks with no write left: the latch holds the receipt
+/// as it stands, and the hold stands over a restart with the peer healthy and the writes back.
+#[test]
+fn an_ended_exit_at_created_with_its_spare_named_is_held_beside_an_impaired_peer_and_stands_over_a_restart()
+ {
+    let _open = open();
+    let (mut cell, named) = unfenced_zone(released());
+    until(&mut cell, Replaced::Named);
+    let spare = cell.shard(1).spare.unwrap().0;
+    let exit = pending(&cell, 1).unwrap();
+    assert_eq!((exit.phase, exit.held), (Phase::Created(spare), false));
+    returns(&mut cell, named.owner.get());
+    first_acquisition(&cell, 1);
+    let whole = cell.bounds.clone();
+    spent_writes(&mut cell, 0);
+    cell.fixture.world.volume(named.active, error());
+    cell.fixture.world.volume(volume(2), warning());
+    cell.run_until(40, |cell| pending(cell, 1).is_some_and(|kept| kept.held));
+    let held = pending(&cell, 1).unwrap();
+    assert_eq!(
+        (held.phase, held.cause, held.released),
+        (Phase::Created(spare), exit.cause, false),
+        "the latch holds the ended exit at the phase and under the cause it stood at"
+    );
+    cell.restart();
+    cell.fixture.world.volume(volume(2), in_use());
+    (cell.bounds, cell.zone.bounds) = (whole.clone(), whole);
+    for _ in 0..20 {
+        round(&mut cell);
+    }
+    assert_eq!(pending(&cell, 1).as_ref(), Some(&held));
+}
+
+/// Page 0 is planted with a fence that reads unjudged. A latch over a receipt whose cause names the record's
+/// owner reads the page and is refused `Conflict`, which shows the plant. A latch over the receipt that outlived
+/// its owner holds it and leaves the page at the planted version: it reads no page.
+#[test]
+fn a_latch_over_an_outlived_receipt_holds_it_over_a_page_0_that_reads_unjudged_and_reads_no_page() {
+    use crate::storage::store::{Outcome, Store, Tracked, Write};
+    let _open = open();
+    let (cell, _, exit, _) = outlived_exit_at(released(), Some(false), true);
+    let key = Key::Page(shard(1), 0);
+    let mut page: CoveragePage = stored(cell.store(), key);
+    page.fence |= 1;
+    let expect = cell.store().0.borrow().current(&key).unwrap().version;
+    let value = page.encoded(&key).unwrap();
+    let written = (cell.store().clone()).write(&key, &Write::Exact { expect, value });
+    assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+    let planted = cell.store().0.borrow().current(&key).unwrap().version;
+    let gate = StandbyGate::qualified();
+    let mut other = Reconciler::new(reconciler_client(cell.store()));
+    plant_cause(&cell, 1, exit_of(&cell.shard(1), 1));
+    let own = pending(&cell, 1).unwrap();
+    assert_eq!(
+        other.latch(&gate, &own).map(drop),
+        Err(ReconcileError::Conflict),
+        "premise: page 0 reads unjudged for a receipt whose cause names the record's owner"
+    );
+    plant_cause(&cell, 1, exit.cause);
+    let latched = other.latch(&gate, &exit).unwrap();
+    assert!(latched.value().held);
+    assert_eq!(
+        cell.store().0.borrow().current(&key).unwrap().version,
+        planted,
+        "the latch over an exit that is over reads no page"
+    );
+}
+
+/// The volume listing fails on the first round behind the settled token, so the loop reads no health of the
+/// active volume and no confirmed loss on the tick at which the exit would end. The released exit waits through
+/// that tick and ends as a held loss once the loss reads confirmed again. The wrong step this rejects ends the
+/// exit unheld on the lapsed reading, and the create goes out with no release of the loss.
+#[test]
+fn a_released_exit_whose_reading_of_the_loss_lapses_on_the_tick_of_its_end_waits_and_ends_as_a_held_loss()
+ {
+    for made_volume in [false, true] {
+        a_released_exit_ends_as_a_held_loss(made_volume, false, true);
+    }
+}
+
+/// A released receipt of the exit at `Created`, whose spare and active volume both read lost while the owner
+/// still reads lost ahead of its fence: the survey plans the spare's withdrawal and no end of the exit. The
+/// owner's fence of page 0 lands ahead of the retirement's volume write, so the abandon's own read finds the
+/// exit over. The abandon takes the survey's reading of the loss and writes the loss held. The wrong step this
+/// rejects passes no reading there and writes the loss unheld beside a confirmed loss.
+#[test]
+fn a_released_created_exit_whose_owner_fences_page_0_behind_the_survey_is_abandoned_as_a_held_loss()
+{
+    let _open = open();
+    let (mut cell, named) = unfenced_zone(released());
+    until(&mut cell, Replaced::Named);
+    let spare = cell.shard(1).spare.unwrap().0;
+    let mut client = owner(cell.store());
+    let read = client.read::<ShardRecord>(Key::Shard(shard(1))).unwrap();
+    client.bump(&read).unwrap();
+    let exit = plant_receipt(&cell, 1, |receipt| receipt.released = true);
+    assert_eq!(exit.phase, Phase::Created(spare));
+    cell.fixture.world.volume(named.active, error());
+    cell.fixture.world.volume(spare, error());
+    let store = cell.store().clone();
+    *cell.hook.borrow_mut() = Some((Key::Volume(spare), Box::new(move || fence(&store, 1))));
+    let next = exit.attempt + 1;
+    cell.run_until(4 * FLIP_TICKS, |cell| {
+        receipt(cell, 1).is_some_and(|kept| kept.attempt == next)
+    });
+    assert!(
+        cell.hook.borrow().is_none(),
+        "the owner's fence landed ahead of a write of the spare's record"
+    );
+    let loss = receipt(&cell, 1).unwrap();
+    assert_eq!(
+        (loss.phase, loss.cause, loss.held, loss.released),
+        (Phase::Open, Cause::Loss, true, false),
+        "the abandon that finds the exit over writes the loss held on its survey's reading of the loss"
+    );
+}
+
+/// Two owners read lost on one tick, each ahead of its fence, and each exit is held beside the other over a
+/// whole volume. One owner returns and fences page 0: its exit is over and its hold was written while the exit
+/// ran, beside no loss of its volume. The release of that exact hold lets the loop end the exit unheld over the
+/// whole volume, and the shard's standby is enrolled.
+#[test]
+fn a_hold_written_while_an_exit_ran_is_released_once_the_exit_is_over_and_the_shard_enrolls_its_standby()
+ {
+    let _open = open();
+    let mut cell = Cell::with(HOSTS, 2, true, released());
+    cell.run_until(80, Cell::designated);
+    let named = [replace(&mut cell, 1), replace(&mut cell, 2)];
+    assert_ne!(named[0].owner, named[1].owner);
+    for owner in named {
+        cell.lose(owner.owner.get());
+    }
+    let held_at = |cell: &Cell, number: u32| pending(cell, number).is_some_and(|kept| kept.held);
+    cell.run_until(100, |cell| held_at(cell, 1) && held_at(cell, 2));
+    let held = pending(&cell, 1).unwrap();
+    assert_eq!(
+        (held.phase, held.cause),
+        (Phase::Open, exit_of(&named[0], 1))
+    );
+    returns(&mut cell, named[0].owner.get());
+    first_acquisition(&cell, 1);
+    for _ in 0..10 {
+        round(&mut cell);
+    }
+    assert_eq!(
+        pending(&cell, 1).as_ref(),
+        Some(&held),
+        "the hold of the exit stands over a whole volume behind the owner's fence"
+    );
+    let mut operator = Reconciler::new(reconciler_client(cell.store()));
+    let released = operator.release_hold(&OperatorRelease::diagnosed(), &held);
+    assert!(released.unwrap().value().released);
+    let mut reserved = false;
+    for _ in 0..80 {
+        let (_, outcomes) = round(&mut cell);
+        let slot = |outcome: &Outcome| {
+            outcome.verdict == Verdict::Advance
+                && matches!(outcome.step, Step::Reserve { shard: at, .. } if at == shard(1))
+        };
+        reserved |= outcomes.iter().any(slot);
+        if reserved {
+            break;
+        }
+    }
+    let ended = receipt(&cell, 1).unwrap();
+    assert_eq!(
+        (ended.cause, ended.held, ended.attempt),
+        (Cause::Loss, false, held.attempt),
+        "behind the release the exit ends unheld over the whole volume"
+    );
+    assert!(reserved, "the loop reserves a standby's slot for the shard");
+}
+
+/// A receipt of the exit whose cause names another owner than the shard record. A latch whose caller read no
+/// loss of the active volume leaves it unheld and unchanged; a latch whose caller read the loss holds it.
+#[test]
+fn a_latch_over_an_outlived_receipt_holds_it_only_for_a_caller_that_read_the_volume_lost() {
+    let _open = open();
+    let (cell, _, exit, _) = outlived_exit_at(released(), Some(false), true);
+    let gate = StandbyGate::qualified();
+    let mut other = Reconciler::new(reconciler_client(cell.store()));
+    let unheld = other.latch_over(&gate, &exit, false).unwrap();
+    assert!(!unheld.value().held, "no loss read: no hold");
+    assert_eq!(pending(&cell, 1).as_ref(), Some(&exit));
+    let held = other.latch_over(&gate, &exit, true).unwrap();
+    assert!(held.value().held);
 }

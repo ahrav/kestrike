@@ -852,7 +852,8 @@ of a checkout in which a tracked file differed from that commit: build again
 as above.
 
 A decoder built so runs on a host of the same architecture that holds no such
-install, where that host holds the shared libraries the file names. The file
+install, where that host holds the shared libraries the file names and its
+CPU has the features that the build's native install is compiled for. The file
 names no library of the install: a build on aarch64 names seven,
 `libc.so.6`, `libm.so.6`, `libgcc_s.so.1`, `libcrypto.so.3`, `libssl.so.3`,
 `libuuid.so.1` and `libnuma.so.1`, and the loader takes each from the host
@@ -867,7 +868,21 @@ first line of `type -a` names the copy. A host that lacks one of the libraries
 starts no decoder: the loader names the library on standard error, the
 commands below print that line ahead of `no decoder`, and a step that reads a
 store record there stops at the read and escalates to its runbook's
-escalation owner.
+escalation owner. A build on aarch64 holds the native layer's CPU check
+([the reconciler guide](../../agents/reconciler.md#exit-codes) names its
+source), which runs ahead of the decoder's own first instruction. A host
+whose CPU lacks a feature that the check compares for the build's native
+install starts no decoder either: the copy ends at status 126 with the
+check's line,
+`kestrike-record: refused: this host's CPU lacks <features>, which the native install in this process is compiled for (<core>); start it on a host whose CPU has them, or start a build made for this host's CPU`,
+which `--version` prints there and which the commands below print ahead of
+`no decoder`. `ldd` shows nothing of it. The record is then read on a host
+whose CPU has the features the line names, or by a decoder built against a
+native install made for that host's CPU
+([RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service)
+states the cores the tree holds an install record for and the host on which
+no build helps); where neither is at hand, a step that reads a store record
+there stops at the read and escalates to its runbook's escalation owner.
 
 Then, behind the reads of `type -a` and of `--version`, decode once the volume
 record this tree tracks, ahead of any record of the store. At the checkout's
