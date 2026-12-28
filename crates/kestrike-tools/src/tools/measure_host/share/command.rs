@@ -9,7 +9,7 @@ use super::super::unit::{Refusal, listed, refusal};
 use super::pairs::Judged;
 use super::rows::{self, members};
 use super::series::Series;
-use super::settings::BURST;
+use super::settings::{BURST, SPREAD};
 use crate::measure::input;
 use crate::measure::tape::quoted;
 use crate::stream::emit;
@@ -44,6 +44,9 @@ owner ran a shape that the product did not select. counted_s is the least count 
                                  from the submit; a fill's begins at the offer of its whole object.
                                  intended_ratio counts the cache from the intended send and has no bound:
                                  met does not cover the time that a request waited behind its schedule.
+                                 A latency reads no verdict over a ceiling of the kernel's road, whose own
+                                 time stands in the raw side's figure (kernel road), and where the bound
+                                 of delivered is under 0.95 (load not served): its figures stay printed.
                                  Over several drives met is read against the quickest drive's raw figure
                                  and missed against the slowest's
 limit names what bounds the saturation: drive where bound is 0.95 or more; in-flight where the workload holds
@@ -55,7 +58,7 @@ large object's second piece ahead of its first and the raw side writes in order,
 by that alone.
 A pair is void, by one word: absent, cut, late (a release other than 60 to 61 seconds behind the condition or
 a first request over 10 behind it), failed (more than 1 in 1,000 requests of the phase refused or failed),
-short (a side with under five seconds behind the burst), idle (a drive under half of an even share), band
+short (a side with under five seconds behind the burst, the cache's own fault where the raw side ran whole), idle (a drive under half of an even share, or a phase that counts nothing), band
 (the raw side outside 0.85 to 1.15 of the ceiling or of the offered load), segment-untrusted (a clock that
 lost a segment in this pair and not in each), or the word by which measure-host judge refused the cache's
 side. No verdict stands under ten whole pairs, behind two pairs in which the cache's own side was at fault,
@@ -64,8 +67,8 @@ sides' mean is outside 0.97 to 1.05 of the ceiling at saturation.
 A refusal prints one word and the reason, for unlike with both sides' settings:
   unread     a file or member that is absent, not read, of another digest or of no known form
   unlike     sides, ceiling, series or builds of different settings, or two metrics in one call
-  ceiling    a ceiling that is unsettled, absent or not of the series' drives, or a point that was paced or
-             left a drive idle
+  ceiling    a ceiling that is unsettled, absent or not of the series' drives, a sweep alone whose held rung
+             began inside the series' burst_s, or a point that was paced, too short or left a drive idle
   condition  a condition other than fresh and preconditioned
   count      under ten pairs, or another count than was set ahead of the first run
   order      instants against the stated order, or whole pairs of one order alone
@@ -133,7 +136,7 @@ pub(super) fn judged(paths: &[PathBuf]) -> Result<(Vec<Judged>, Vec<String>), Re
         let name = series.name.clone();
         let judged = series.judged().map_err(|refusal| refusal.within(&name))?;
         if let Some(first) = held.first() {
-            let own = ["boot", "rung", BURST];
+            let own = ["boot", "rung", SPREAD, BURST];
             let one = first.ceiling.settings.without(&own);
             let alike = one.alike(&judged.ceiling.settings);
             alike
