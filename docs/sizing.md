@@ -406,7 +406,7 @@ slot. Its arena holds 64 read buffers and 96 write buffers of 262,144 bytes,
 of 2 MiB. Inside its start's allowance an owner of one client on `hdd`
 charges 82,463,148 bytes for the arena, a cold attach, the endpoint, the
 native stages and the capture's side list, where one on `ebs` charges
-58,759,796.
+58,768,060.
 
 Each of the 32 puts on `hdd` has a waiting place for a free run of units and
 a fill record.
