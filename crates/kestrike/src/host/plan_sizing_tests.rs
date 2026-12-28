@@ -334,14 +334,14 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let large = Sizing::of(128 * GIB, many, 1024, raised).expect("the larger owner plans");
     page.states(&format!(
         "At {} keys of {} bytes on 128 GiB the engine charge is {} bytes. Under an `engine_bytes` of {} the \
-         start's allowance is {} bytes, the capture's headroom {} bytes and the sum {} bytes.",
+         start's allowance is about {} MB, the capture's headroom {} bytes and the sum about {} MB.",
         grouped(many),
         grouped(1024),
         grouped(large.engine_charge as u64),
         grouped(raised),
-        grouped(large.allowance as u64),
+        grouped(large.allowance as u64 / 1_000_000),
         grouped(large.headroom as u64),
-        grouped(large.budgets)
+        grouped(large.budgets / 1_000_000)
     ));
     assert_eq!(
         large.budgets,
