@@ -361,6 +361,18 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "{} bytes an entry for the warm attach",
         super::super::WARM_AN_ENTRY
     ));
+    let listed = planned(&configured(128 * GIB, 20_000_000, 1024, 4 * GIB).unwrap());
+    let (an_entry, a_region, region) = (8_u64, 4_u64, 256_u64);
+    let regions = listed.storage.geometry().payload_units().div_ceil(region);
+    let lists = an_entry * u64::from(listed.layout().entries) + a_region * regions;
+    let place = listed.place_bytes() as u64;
+    assert!(
+        (lists..=lists + 64).contains(&place),
+        "{place} bytes of lists for {lists} bytes of links and heads"
+    );
+    page.states(&format!(
+        "The lists take {an_entry} bytes an entry and {a_region} bytes for each {region} payload units"
+    ));
     page.states(&format!(
         "{} bytes an entry for its copy of the cut, {} bytes for each unit of the checkpoint slot",
         super::super::CUT_AN_ENTRY,
@@ -473,6 +485,18 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "bound a role's charges at {} bytes together",
         grouped((example.engine_budget + 2 * BUDGET) as u64)
     ));
+    let top = sized(GIB, 1_834_944, 1024);
+    page.states(&format!(
+        "at {} keys of {} bytes on 1 GiB the start's allowance is {} bytes and the three budgets hold {} bytes",
+        grouped(1_834_944),
+        grouped(1024),
+        grouped(top.allowance as u64),
+        grouped(top.budgets)
+    ));
+    assert_eq!(
+        top.budgets,
+        (top.engine_budget + top.allowance + top.headroom) as u64
+    );
     page.states(&format!(
         "an arena of {} bytes, {} pages of 2 MiB at a `registrant_max` of {registrants}",
         grouped(backing),

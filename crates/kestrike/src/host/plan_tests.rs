@@ -5897,10 +5897,11 @@ fn the_plan_admits_a_sizing_at_an_engine_bytes_of_its_charge_and_refuses_it_one_
         "needs more than one owner or a larger `engine_bytes`, which the host's memory bounds";
     assert!(past.refusal.contains(lifted), "{}", past.refusal);
     let most = keyed(1_834_944, ENGINE_BYTES).expect("the default's most keys");
-    assert_eq!(most.budgets(), 2_415_919_104);
+    assert_eq!(most.budgets(), 2_426_023_261);
     let plan = keyed(1_835_008, 303_971_600).expect("the sizing plans at its charge");
     assert_eq!(plan.storage.engine_budget().limit(), 303_971_600);
-    assert_eq!(plan.budgets(), 303_971_600 + (2 << 30));
+    assert_eq!(plan.allowance(), 1_083_867_128);
+    assert_eq!(plan.budgets(), 303_971_600 + 1_083_867_128 + (1 << 30));
     let under = keyed(1_835_008, 303_971_599).expect_err("one byte under the charge");
     assert_eq!(under.keys, named);
     let limit =
@@ -5916,24 +5917,31 @@ fn the_plan_admits_a_sizing_at_an_engine_bytes_of_its_charge_and_refuses_it_one_
 }
 
 #[test]
-fn the_start_s_allowance_and_the_capture_s_headroom_stand_at_one_gib_under_the_absent_key_and_follow_the_entries_past_it()
+fn the_capture_s_headroom_stands_at_one_gib_under_the_absent_key_the_start_s_allowance_at_its_charges_and_both_follow_the_entries_past_it()
  {
     let present = [
-        (1 << 30, KIB, 1_834_944),
-        (8 << 30, KIB, 1_834_172),
-        (TIB, 4 * KIB, 1_533_878),
-        (TIB, super::OBJECT_LIMIT, 1_533_878),
+        (1 << 30, KIB, 1_834_944, 1_083_740_381_usize),
+        (8 << 30, KIB, 1_834_172, 1_084_191_538),
+        (TIB, 4 * KIB, 1_533_878, 1_079_702_858),
+        (TIB, super::OBJECT_LIMIT, 1_533_878, 1_079_702_858),
     ];
-    for (volume, object, keys) in present {
+    let mut stated = Vec::new();
+    let mut planned_at = Vec::new();
+    for (volume, object, keys, allowance) in present {
         let plan = sized(volume, object, keys).expect("the sizing plans");
         let past = sized(volume, object, keys + 1).expect_err("one key more");
         assert!(past.refusal.starts_with(ENGINE), "{}", past.refusal);
-        assert_eq!(
-            (plan.allowance(), plan.headroom(), plan.budgets()),
-            (1 << 30, 1 << 30, 2_415_919_104),
-            "{volume} {object}"
-        );
+        stated.push((
+            allowance,
+            1 << 30,
+            ENGINE_BYTES + allowance as u64 + (1 << 30),
+        ));
+        planned_at.push((plan.allowance(), plan.headroom(), plan.budgets()));
     }
+    assert_eq!(
+        planned_at, stated,
+        "the allowance holds the lists by place, which pass 1 GiB with the other charges at the most keys"
+    );
     let keyed = |keys_max, engine_bytes| {
         planned(&Config {
             volume_bytes: 128 << 30,
@@ -7122,5 +7130,29 @@ fn a_fill_of_five_units_taken_from_the_kept_run_is_found_behind_the_run_s_repair
         "each fill of five units is found at the end, and its run costs at the most the five residents under \
          the low mark and the five of the window beside it: {gone} of 100 gone, {:?}, {refusals} refusals",
         &each[13..]
+    );
+}
+
+#[test]
+fn the_start_s_allowance_holds_the_pool_s_lists_by_place_and_a_thirty_second_of_them() {
+    let plan = planned(&Config {
+        volume_bytes: 128 << 30,
+        keys_max: 20_000_000,
+        object_bytes: KIB,
+        engine_bytes: 4 << 30,
+        ..configured()
+    })
+    .expect("the sizing plans");
+    let place = plan.place_bytes() as u64;
+    assert!(
+        place >= 8 * u64::from(plan.layout().entries),
+        "{place} bytes of lists for {} entries",
+        plan.layout().entries
+    );
+    let others = 7_693_265_528_u64;
+    let allowance = plan.allowance() as u64;
+    assert!(
+        allowance.abs_diff(others + place + place / 32) <= 1,
+        "{allowance} bytes for {others} bytes of the warm start's other charges and {place} bytes of lists"
     );
 }

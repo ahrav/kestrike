@@ -489,7 +489,7 @@ fn warm_terms(
     payload: usize,
     guard: usize,
     buffer_bytes: u32,
-    (side, backing): (usize, usize),
+    (side, backing, place): (usize, usize, usize),
 ) -> Option<usize> {
     let entries = layout.entries as usize;
     let limits = LoadLimits {
@@ -528,7 +528,8 @@ fn warm_terms(
         .and_then(|install| install.checked_add(read))
         .and_then(|sum| sum.checked_add(guard.checked_mul(2)?))
         .and_then(|sum| sum.checked_add(side))
-        .and_then(|sum| sum.checked_add(backing))?;
+        .and_then(|sum| sum.checked_add(backing))
+        .and_then(|sum| sum.checked_add(place))?;
     terms.checked_add(terms / TERMS_MARGIN)
 }
 
@@ -871,7 +872,7 @@ impl Plan {
         let guard = storage.volume().recovery.input_bytes;
         // `warm_terms` includes the charge measured by the first `CapturePolicy::new` call when sizing the
         // warm-start allowance.
-        let fixed = (side.used(), backing);
+        let fixed = (side.used(), backing, storage.place_bytes());
         let terms = warm_terms(&layout, payload, guard, shape.buffer_bytes, fixed);
         let passes = pass_bytes(&layout);
         let (Some(allowance), Some(headroom)) = (

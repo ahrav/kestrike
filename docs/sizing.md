@@ -141,7 +141,10 @@ from the layout's entries, `keys_max` and 64 more:
   start's charges: the storage's estimate of the checkpoint slot's decode
   and of the replay of a full delta region in four suffixes, 136 bytes an
   entry for the warm attach, the recovery's input bytes twice, the capture
-  policy's side list, the arena's backing, and a thirty-second of that sum.
+  policy's side list, the arena's backing, the pool's lists of slots by
+  place, and a thirty-second of that sum. The lists take 8 bytes an entry
+  and 4 bytes for each 256 payload units, and the pool allocates them at
+  its first search of a place for a kept run.
 - **The capture's headroom** is the larger of 1,073,741,824 bytes and a
   pass's charges: 88 bytes an entry for its copy of the cut, 4,105 bytes for
   each unit of the checkpoint slot, and a thirty-second of that sum.
@@ -150,8 +153,8 @@ The line `budgets` of the command prints both with their sum, and an owner's
 start ends with status 1 on a host whose available memory is below that sum.
 At 20,000,000 keys of 1,024 bytes on 128 GiB the engine charge is
 3,109,428,496 bytes. Under an `engine_bytes` of 4,294,967,296 the start's
-allowance is 7,693,265,528 bytes, the capture's headroom 3,880,034,268 bytes
-and the sum 15,868,267,092 bytes.
+allowance is 7,858,775,089 bytes, the capture's headroom 3,880,034,268 bytes
+and the sum 16,033,776,653 bytes.
 
 The layout follows `keys_max` and no budget, so a start under a changed
 `engine_bytes` opens warm over a volume that the same `keys_max` laid out.
@@ -195,7 +198,10 @@ each takes:
   `registrant_max` of 8. Where the configuration omits `engine_bytes`, the
   engine budget and the two budgets of that size
   bound a role's charges at 2,415,919,104 bytes together, and the hugepages
-  stand beside that sum. A larger owner's three budgets are larger
+  stand beside that sum. Near the most keys of the first table a warm
+  start's charges pass the start budget: at 1,834,944 keys of 1,024 bytes
+  on 1 GiB the start's allowance is 1,083,740,381 bytes and the three
+  budgets hold 2,425,917,661 bytes. A larger owner's three budgets are larger
   ([A larger owner](#a-larger-owner)). An owner's coverage stands beside both: at most
   208 bytes for each entry of its shard's pages (56 more while its table
   grows), which no budget holds
