@@ -27,6 +27,11 @@
 //!   re-read builds no [`KeyIndex`] of such a page and refuses it when the reply is applied, as a regression where
 //!   its fence is below the tenure's session and by the same check otherwise. The in-memory coverage applies the same
 //!   hull and page bounds, so the entries it holds for a page encode within `C_page` whatever the store's outcomes.
+//! - ROOM: the in-memory coverage holds at most `room` entries over its pages. The add that takes it past `room`
+//!   with its page within `C_page` saturates that page alone, whose entries the room takes back, and the page's
+//!   coverage writes are the saturated page from then on until its known value reads saturated. A record's room is
+//!   the entries its `B` pages take at `C_page`, which PAGE-CAP holds first, so the coverage of a record of this
+//!   tree never reaches it.
 //! - A page read showing a fence above the tenure's session withdraws the tenure ([`Withdraw::NewerFence`]). After
 //!   withdrawal, [`Fencing::fence`], [`Fencing::fence_all`], [`Fencing::cover_page`] and [`Fencing::cover_begin`]
 //!   return the withdrawal error before issuing a request, [`Fencing::cover_end`] returns it for the reply it awaits
@@ -72,6 +77,8 @@ mod ack_tests;
 mod crash_tests;
 #[cfg(test)]
 mod index_tests;
+#[cfg(test)]
+mod room_tests;
 #[cfg(test)]
 mod saturated_tests;
 #[cfg(test)]
@@ -758,7 +765,8 @@ fn saturated(fence: u64) -> CoveragePage {
 /// lies in an interval of `k` or `k`'s page is saturated, and a covered pair stays covered. An interval that a held
 /// interval of its key contains, or one on a saturated page, is not held. Past `limits.intervals` intervals a key
 /// holds their hull, and a page whose held intervals would encode past `limits.page_bytes` saturates, dropping its
-/// keys.
+/// keys. The coverage holds at most `room` entries over its pages: the add that takes it past `room` saturates its
+/// own page, and the room takes that page's entries back (ROOM).
 ///
 /// [`Coverage::adding`] merges the incoming interval with each held interval of the same key that overlaps or
 /// touches the growing union. The union covers exactly the versions in the incoming interval and the held
@@ -789,6 +797,8 @@ fn saturated(fence: u64) -> CoveragePage {
 pub struct Coverage {
     pages: NonZeroU16,
     limits: Limits,
+    /// The most entries the pages hold in all (ROOM).
+    room: usize,
     seeds: [u64; 5],
     control: Vec<u64>,
     slots: Vec<Slot>,
@@ -1310,6 +1320,7 @@ impl PartialEq for Coverage {
     fn eq(&self, other: &Self) -> bool {
         self.pages == other.pages
             && self.limits == other.limits
+            && self.room == other.room
             && self.on_page == other.on_page
             && self.saturated == other.saturated
             && self.entries() == other.entries()
@@ -1319,6 +1330,7 @@ impl PartialEq for Coverage {
 impl Eq for Coverage {}
 
 impl Coverage {
+    /// The empty coverage of `pages` pages under `limits`, with no bound on its room.
     fn new(pages: NonZeroU16, limits: Limits) -> Self {
         #[expect(
             clippy::disallowed_methods,
@@ -1333,6 +1345,7 @@ impl Coverage {
         Self {
             pages,
             limits,
+            room: usize::MAX,
             seeds,
             control: Vec::new(),
             slots: Vec::new(),
@@ -1360,7 +1373,10 @@ impl Coverage {
     }
 
     pub(crate) fn emptied(&self) -> Self {
-        Self::new(self.pages, self.limits)
+        Self {
+            room: self.room,
+            ..Self::new(self.pages, self.limits)
+        }
     }
 
     #[cfg(test)]
@@ -1551,20 +1567,21 @@ impl Coverage {
         self.full -= 1;
     }
 
-    /// Covers every version of `key` in `interval`.
-    fn add(&mut self, key: [u8; 32], interval: Interval) {
+    /// Covers every version of `key` in `interval`. Returns whether the add took the coverage past its room and
+    /// saturated `key`'s page for it (ROOM).
+    fn add(&mut self, key: [u8; 32], interval: Interval) -> bool {
         let hash = self.hash(&key);
-        self.add_on(page_of(&key, self.pages), key, interval, hash);
+        self.add_on(page_of(&key, self.pages), key, interval, hash)
     }
 
     /// [`Coverage::add`] of `key`, which lies on page `page` and has hash `hash`.
-    fn add_on(&mut self, page: u16, key: [u8; 32], interval: Interval, hash: KeyHash) {
+    fn add_on(&mut self, page: u16, key: [u8; 32], interval: Interval, hash: KeyHash) -> bool {
         let at = usize::from(page);
         if self.saturated[at] {
-            return;
+            return false;
         }
         let on_page = match self.adding(at, &key, hash, interval) {
-            Adding::Held => return,
+            Adding::Held => return false,
             Adding::Hull { hull, on_page } => {
                 while let Some(slot) = self.find(&key, hash, |_| true) {
                     self.remove(slot);
@@ -1589,9 +1606,14 @@ impl Coverage {
             }
         };
         self.on_page[at] = on_page;
-        if page_len(on_page) > self.limits.page_bytes {
+        let over = page_len(on_page) > self.limits.page_bytes;
+        // `full` counts the entries of the unsaturated pages. A page past its own bound saturates for that bound
+        // alone, and its coverage write judges the stored page's bytes (PAGE-CAP).
+        let past = !over && self.full > self.room;
+        if over || past {
             self.saturate(page);
         }
+        past
     }
 
     fn adding(&self, at: usize, key: &[u8; 32], hash: KeyHash, interval: Interval) -> Adding {
@@ -1624,8 +1646,8 @@ impl Coverage {
     }
 
     /// `admits_with` predicts admission for `version` of `key` after [`Coverage::add`] adds `(key, interval)`.
-    /// Version 0, a saturated page of `key` and a version inside one of the key's resulting intervals each
-    /// return `false`.
+    /// Version 0, a saturated page of `key`, a version inside one of the key's resulting intervals and an add
+    /// that saturates the key's page, for the page's bound or for the room, each return `false`.
     pub(crate) fn admits_with(&self, (key, interval): Entry, version: CacheVersion) -> bool {
         let at = usize::from(page_of(&key, self.pages));
         if version == CacheVersion(0) || self.saturated[at] {
@@ -1640,7 +1662,9 @@ impl Coverage {
                 (!interval.contains(version) && kept.is_none(), on_page)
             }
         };
-        outside && page_len(on_page) <= self.limits.page_bytes
+        outside
+            && page_len(on_page) <= self.limits.page_bytes
+            && self.full - self.on_page[at] + on_page <= self.room
     }
 
     fn saturate(&mut self, page: u16) {
@@ -1860,7 +1884,8 @@ pub struct PageRequest {
 #[derive(Debug)]
 enum Op {
     /// An exact-version compare-and-swap of `next` on `basis`, the page's known value, which the request shares
-    /// with the fencing. `saturating` marks the saturated write that follows a size rejection.
+    /// with the fencing. `saturating` marks a write of the saturated page: the one that follows a size rejection,
+    /// and the one of a page that the room saturated (ROOM).
     Write {
         basis: Arc<Read<CoveragePage>>,
         next: Next,
@@ -2076,6 +2101,9 @@ pub struct Fencing {
     pairs: usize,
     lengths: Vec<usize>,
     coverage: Arc<Coverage>,
+    /// `owed[p]` is true once an add saturated page `p` in memory for the room (ROOM): each coverage write of the
+    /// page is then the saturated page, until the page's known value reads saturated.
+    owed: Vec<bool>,
     withdrawn: Option<Withdraw>,
     id: u64,
     steps: u64,
@@ -2150,6 +2178,8 @@ impl Fencing {
             intervals,
             page_bytes,
         };
+        // The entries the record's pages take at `C_page`, which no coverage within PAGE-CAP passes (ROOM).
+        let room = usize::try_from(capacity(record)).unwrap_or(usize::MAX);
         Ok(Self {
             shard: record.shard,
             own: session.get(),
@@ -2161,7 +2191,11 @@ impl Fencing {
             saturated: 0,
             pairs: 0,
             lengths: vec![0; 2 * usize::from(record.pages.get())],
-            coverage: Arc::new(Coverage::new(record.pages, limits)),
+            coverage: Arc::new(Coverage {
+                room,
+                ..Coverage::new(record.pages, limits)
+            }),
+            owed: vec![false; usize::from(record.pages.get())],
             withdrawn: None,
             id: FENCINGS.fetch_add(1, Ordering::Relaxed),
             steps: 0,
@@ -2629,7 +2663,9 @@ impl Fencing {
     /// merged page on the page's known value, and [`Fencing::cover_end`] then awaits that request's reply for the
     /// page. A later call for the same page replaces the page's awaited request, and [`Fencing::cover_end`] rejects
     /// the earlier reply with [`Withdraw::Unpaired`]. Other pages retain their awaited requests. For an unfenced
-    /// page, [`Fencing::cover_begin`] returns `Ok(None)`.
+    /// page, [`Fencing::cover_begin`] returns `Ok(None)`. For a page that an add saturated for the room, in this
+    /// call or an earlier one, the write is the saturated page on the page's known value while that value reads
+    /// unsaturated (ROOM).
     ///
     /// Under a warm bootstrap the call changes the coverage that the warm source checks restored entries against,
     /// so its caller makes no call before the warm load's `LoadComplete`.
@@ -2646,23 +2682,31 @@ impl Fencing {
             return Err(withdraw);
         }
         let page = page_of(&entries[0].0, self.coverage.pages);
+        let at = usize::from(page);
         let coverage = Arc::make_mut(&mut self.coverage);
+        let mut past = false;
         for &(key, interval) in entries {
             let on = page_of(&key, coverage.pages);
             assert_eq!(on, page, "one write covers one page");
-            coverage.add(key, interval);
+            past |= coverage.add(key, interval);
         }
+        self.owed[at] |= past;
         if !self.complete() {
             return Ok(None);
         }
-        let basis = self.known[usize::from(page)]
+        let basis = self.known[at]
             .clone()
             .expect("every page is fenced and page_of is below B");
-        let index = self.index[usize::from(page)].as_deref();
-        let (coverage, marks) = (
-            Arc::make_mut(&mut self.coverage),
-            &mut self.marks[usize::from(page)],
-        );
+        if self.owed[at] && !basis.value().saturated {
+            let write = Op::Write {
+                basis,
+                next: Next::Whole(saturated(self.own)),
+                saturating: true,
+            };
+            return Ok(Some(self.issue(page, write)));
+        }
+        let index = self.index[at].as_deref();
+        let (coverage, marks) = (Arc::make_mut(&mut self.coverage), &mut self.marks[at]);
         // An entry's mark is new exactly when no key of the known value and no earlier entry has its mark, and the
         // marks then hold every key the write can commit.
         let fresh: Vec<bool> = (entries.iter())
@@ -2671,7 +2715,10 @@ impl Fencing {
         let limits = coverage.limits;
         let merged = |entry: Entry, change| match change {
             Change::Entry => {}
-            Change::Hull(hull) => coverage.add(entry.0, hull),
+            // The coverage holds an interval of the key inside the hull, so the add takes no entry of the room.
+            Change::Hull(hull) => {
+                coverage.add(entry.0, hull);
+            }
             Change::Saturated => coverage.saturate(page),
         };
         let lookup = index.map(|index| (index, basis.version()));
@@ -2834,7 +2881,10 @@ impl Fencing {
 
     /// Adds `entry` to the coverage with no request, so FILL admission refuses its versions while its write waits.
     pub fn hold(&mut self, (key, interval): Entry) {
-        Arc::make_mut(&mut self.coverage).add(key, interval);
+        let coverage = Arc::make_mut(&mut self.coverage);
+        let page = page_of(&key, coverage.pages);
+        let past = coverage.add(key, interval);
+        self.owed[usize::from(page)] |= past;
     }
 
     /// `spares` returns `true` when `version` exceeds the high end of `entry`'s interval, [`Fencing::coverage`]
