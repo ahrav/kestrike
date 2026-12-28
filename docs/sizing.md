@@ -72,8 +72,7 @@ with the engine budget.
 The table gives, for a volume size, the largest `keys_max` that the plan
 admits and, at that count, the most objects that rest for four values of
 `object_bytes`. One key more is refused at the engine budget. The counts
-are those of an owner on the device kinds `ebs` and `hdd`, which holds 4
-puts in all.
+are those of an owner on the device kind `ebs`, which holds 4 puts in all.
 
 `object_bytes` is the largest body an owner takes, and no mean of the
 bodies. Each count of objects is for objects that are all of that size. An
@@ -266,9 +265,8 @@ that cap. A get past its client's places ends in pressure and a put past
 them ends `Failed`, each with status 7, whatever the other kind holds. A get
 that ended keeps its place until the owner's port has returned the buffers
 its bytes left in, so a client whose gets end faster than those buffers
-return meets that pressure with fewer gets in flight than its places. The
-caps are the same on `ebs` and `hdd`. On a disk of the kind `hdd` that
-stands on the instance's own controller,
+return meets that pressure with fewer gets in flight than its places.
+On a disk of the kind `hdd` that stands on the instance's own controller,
 whose reads and writes share one queue, the storage holds a fill's write
 back while a get's read command stands at the device: one held write goes
 for each 8 such commands that end, and every held write goes once 1,000 ms
@@ -278,7 +276,7 @@ beside a standing read. On the disk a put keeps its place and its READY
 through that wait and ends by its own deadline. The count and the time start
 again behind each write that the count lets go, and held puts go in the
 order of their BEGINs, so where reads end at about 8 a second the last of
-four held puts waits close to 4,000 ms; at fewer, every held put goes at
+32 held puts waits close to 32,000 ms; at fewer, every held put goes at
 1,000 ms. A put of an object with no byte meets no such wait: its one write
 goes beside a standing read. A put holds its place from its BEGIN until the
 owner releases its record behind the put's end. A BEGIN that arrives at one
@@ -291,7 +289,7 @@ plan's cases two clients that keep 4 fills in flight meet none.
 
 A put whose object finds no free run of units waits for one, at most 60 ms,
 and keeps its place through the wait. The plan gives each put a waiting
-place, 4 on `ebs` and `hdd`, so no put ends for the count of the puts that
+place, 4 on `ebs`, so no put ends for the count of the puts that
 wait.
 
 A window is 16 fragments of 8,192 bytes, 131,072 bytes, for a get's
@@ -375,7 +373,7 @@ buffers: 65,011,712 bytes, 31 pages of 2 MiB. On `nvme` the owner takes 32
 datagrams in a poll and sends as many.
 
 Each of the 23 puts has a waiting place for a free run of units, as each of
-the 4 puts has on `ebs` and `hdd`.
+the 4 puts has on `ebs`.
 
 Its low-unit mark is 4,349 units where the mark of an owner of 4 puts is 758,
 so fewer objects rest on its volume than the table above gives, and a volume
@@ -392,6 +390,35 @@ buffers they take
 earlier build refuses a configuration that holds either key, so take both
 out before one starts
 ([the way back](agents/hosted-client.md#the-way-back-from-a-stated-rate)).
+
+## On a device of the kind hdd
+
+On a device of the kind `hdd` that sends no reservation Report the plan
+takes the same rule with neither rate key, under the kind's row: at most 8
+read commands at the device. The plan asks the driver for a table of 48
+commands: 8 for reads, 39 for writes and 1 for the metadata command. Its
+writes join in commands of up to 262,144 bytes. It holds 8 gets and 32 puts,
+40 request slots, and gives each of two clients a share of 20 and a session
+20 slots, 16 of them for a client's puts. At most 32 writes stand open at the
+device at once, one for each put, under the 39 write slots and the metadata
+slot. Its arena holds 64 read buffers and 96 write buffers of 262,144 bytes,
+16 maintenance buffers and 1,112 receive buffers: 67,108,864 bytes, 32 pages
+of 2 MiB. Inside its start's allowance an owner of one client on `hdd`
+charges 82,463,148 bytes for the arena, a cold attach, the endpoint, the
+native stages and the capture's side list, where one on `ebs` charges
+58,759,796.
+
+Each of the 32 puts on `hdd` has a waiting place for a free run of units and
+a fill record.
+
+On `hdd` the low-unit mark is 6,050 units, so up to 84 fewer objects of
+253,888 bytes rest on its volume than the table above gives, and the
+smallest volume that plans at 1,024 keys and that `object_bytes` is 41 MiB,
+where 20 MiB plan on `ebs`.
+
+Where the driver of an `hdd` device keeps 24 commands, the owner serves over
+the same arena with a table of 24: 8 reads and 15 writes, 8 gets and 15 puts.
+Where it keeps 16, the table is 16: 8 reads and 7 writes, 8 gets and 7 puts.
 
 ## How a tenure ends
 

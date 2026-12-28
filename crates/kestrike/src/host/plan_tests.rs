@@ -61,7 +61,7 @@ use crate::storage::device::identify_fixture::{
     Fields, HDD_8061, HDD_CD02, NVME_CD01, facts_sized,
 };
 use crate::storage::device::sim::{
-    Captured, Fault, Media, Mode, SCRIPT, SimConfig, SimControl, Stage, StatusForm, media,
+    Captured, Fault, Media, Mode, SCRIPT, SimConfig, SimControl, SimDisk, Stage, StatusForm, media,
     sim_attached,
 };
 use crate::storage::device::{
@@ -604,6 +604,7 @@ fn the_plan_and_the_serving_gate_agree_on_the_shape_of_each_kind() {
         write_join: 0,
     };
     let hdd = AttachShape {
+        table_depth: 48,
         write_join: 262_144,
         ..ebs
     };
@@ -663,9 +664,11 @@ fn the_plan_of_each_kind_holds_the_rule_s_result_under_the_kind_s_one_grant_memb
         (32, 8),
         "256 and 64 buffers of 131,072 bytes, of which a table of 96 uses 216 and 46"
     );
+    assert_eq!(bytes(DeviceKind::Ebs), (64, 24));
     assert_eq!(
-        (bytes(DeviceKind::Ebs), bytes(DeviceKind::Hdd)),
-        ((64, 24), (64, 24))
+        bytes(DeviceKind::Hdd),
+        (16, 24),
+        "64 and 96 buffers of 262,144 bytes, of which a table of 48 uses 16 and 71"
     );
     let batches = [DeviceKind::Nvme, DeviceKind::Ebs, DeviceKind::Hdd].map(AttachShape::batch);
     assert_eq!(batches, [32, 16, 16]);
@@ -799,15 +802,61 @@ fn the_serving_gate_lowers_an_nvme_plan_s_counts_to_a_driver_that_keeps_48_or_24
         }),
         "a driver under the 24 commands of the kind's least shape is refused by name"
     );
-    for (kind, shape) in [
-        (DeviceKind::Ebs, AttachShape::EBS),
-        (DeviceKind::Hdd, AttachShape::HDD),
-    ] {
-        let kept = Composed::of(kind)
-            .kept(kind, 24)
-            .map(|kept| kept.map(|kept| kept.shape));
-        assert_eq!(kept, Ok(Some(shape)), "{kind}: the shape of 16 commands");
-    }
+    let kept = Composed::of(DeviceKind::Ebs)
+        .kept(DeviceKind::Ebs, 24)
+        .map(|kept| kept.map(|kept| kept.shape));
+    assert_eq!(
+        kept,
+        Ok(Some(AttachShape::EBS)),
+        "ebs: the shape of 16 commands"
+    );
+}
+
+#[test]
+fn the_serving_gate_lowers_an_hdd_plan_s_counts_to_a_driver_that_keeps_24_or_16_commands_and_refuses_one_of_15()
+ {
+    let hdd = Composed::of(DeviceKind::Hdd);
+    let counts = |queue| {
+        let kept = hdd.kept(DeviceKind::Hdd, queue);
+        kept.map(|kept| {
+            let kept = kept.expect("the serving gate derives a shape");
+            let shape = kept.shape;
+            [
+                u32::from(shape.table_depth),
+                shape.read_commands,
+                kept.write_commands,
+                kept.gets,
+                kept.puts,
+                shape.write_join,
+            ]
+        })
+    };
+    let asked = [48, 8, 39, 8, 32, 262_144];
+    assert_eq!(counts(48), Ok(asked), "the driver keeps the table asked");
+    assert_eq!(
+        counts(192),
+        Ok(asked),
+        "a driver that keeps more than the table asked"
+    );
+    assert_eq!(
+        counts(24),
+        Ok([24, 8, 15, 8, 15, 262_144]),
+        "23 slots beside the metadata command: 8 for the reads and 15 for the writes, a PUT for each"
+    );
+    assert_eq!(
+        counts(16),
+        Ok([16, 8, 7, 8, 7, 262_144]),
+        "15 slots beside the metadata command: the 7 writes of the shape of 16 commands and 8 reads"
+    );
+    assert_eq!(
+        counts(15),
+        Err(ShapeRefusal::BelowToday {
+            member: ShapeMember::TableDepth,
+            derived: 15,
+            today: 16,
+        }),
+        "a driver under the 16 commands of the kind's least shape is refused by name"
+    );
 }
 
 #[test]
@@ -2528,7 +2577,7 @@ fn single_reach_tenure_on(
 #[test]
 fn the_plan_asks_two_queue_pairs_of_an_nvme_device_and_one_of_every_other() {
     let config = Config {
-        volume_bytes: 1 << 25,
+        volume_bytes: 1 << 26,
         object_bytes: 253_888,
         ..six_keys()
     };
@@ -2622,12 +2671,12 @@ fn put_behind_a_held_read(entry: NvmeBinding, fields: Fields) -> u64 {
     use crate::storage::device::Operation;
     use crate::storage::owner_fixture::last_read;
     let config = Config {
-        volume_bytes: 1 << 24,
+        volume_bytes: 1 << 26,
         object_bytes: 253_888,
         ..six_keys()
     };
     let plan = Plan::of(&config, cpus(), Some(&entry)).expect("the configuration plans");
-    assert_eq!((plan.owner.put.puts, plan.owner.put.peer_puts), (4, 2));
+    assert_eq!((plan.owner.put.puts, plan.owner.put.peer_puts), (32, 16));
     let record = VolumeRecord {
         layout: plan.layout(),
         ..volume_record()
@@ -7199,6 +7248,75 @@ fn the_start_s_allowance_and_the_capture_s_headroom_stand_at_one_gib_under_the_a
     }
 }
 
+fn beside_the_attach(
+    plan: &Plan,
+    storage: &Storage<TestPlatform>,
+    arena: &BufferArena<TestPlatform>,
+    device: SimDisk,
+) -> usize {
+    let mut side = EngineBudget::new(usize::MAX);
+    CapturePolicy::new(plan.capture, 0, &mut side).expect("the side list alone");
+    let attached = Attached::attach(
+        storage,
+        arena,
+        device,
+        ScriptedClock::trusted(),
+        ServingAuthority::fixture(),
+        plan.depth(),
+        TICK,
+        &mut EngineBudget::new(plan.allowance()),
+    );
+    let attached = attached.map_err(|(error, _)| error).expect("a cold attach");
+    let dataplane = plan.dataplane();
+    let peers = dataplane.peers.len();
+    let caps = plan.owner(storage).expect("the plan's caps");
+    let clients = u16::try_from(peers).unwrap();
+    let endpoint = Owner::<'_, '_, '_, _, _, Mux<'_>>::charges(&caps, &attached, clients);
+    let endpoint = endpoint.and_then(|charges| charges.total()).unwrap();
+    let responses = arena.config().pool(PoolKind::ReadResponse).count as usize;
+    let native = 2 * PacketMempool::ARENA_CHARGE
+        + PacketMempool::payload_charge(dataplane.descriptors).unwrap()
+        + Addressing::charge(peers).unwrap()
+        + peers * size_of::<Station>()
+        + Burst::<EnaPort<'_>>::charge(responses, peers, dataplane.batch).unwrap();
+    arena.config().charge() + native + endpoint + side.used()
+}
+
+fn hdd_facts(capacity: u64) -> AttachFacts {
+    let facts = facts_sized(HDD_8061, capacity / 512);
+    let (name, pci) = (String::new, mapped(DeviceKind::Hdd).pci);
+    DeviceAcceptance::form_over(DeviceKind::Hdd, name(), name(), pci, facts, true).0
+}
+
+pub(super) fn cold_start_charge(config: &Config, kind: Option<DeviceKind>) -> usize {
+    let entry = kind.map(mapped);
+    let plan = Plan::of(config, cpus(), entry.as_ref()).expect("the configuration plans");
+    let (plan, bytes) = (&plan, config.volume_bytes);
+    let arena = arena_of(plan);
+    let device = || {
+        let facts = match kind {
+            Some(DeviceKind::Hdd) => hdd_facts(bytes),
+            _ => facts_for(bytes, 262_144),
+        };
+        let sim = SimConfig {
+            seed: 7,
+            capacity: bytes,
+            queue_depth: plan.spdk().queue_depth,
+            max_transfer: 262_144,
+            form: StatusForm::Kernel,
+            mode: Mode::Direct,
+            script: SCRIPT,
+        };
+        sim_attached(sim, media(bytes), facts).0
+    };
+    let storage = plan.storage(TestPlatform::heap(4096));
+    let storage = storage.expect("the storage initializes");
+    let (disk, clock, depth) = (device(), ScriptedClock::trusted(), plan.depth());
+    let authority = ServingAuthority::fixture();
+    let cold = Attached::attach_charge(&storage, &arena, &disk, &*clock, &authority, depth, TICK);
+    cold.unwrap() + beside_the_attach(plan, &storage, &arena, device())
+}
+
 #[test]
 fn a_warm_attach_past_the_default_s_keys_fits_the_plan_s_allowance_beside_the_start_s_other_charges()
  {
@@ -7264,32 +7382,7 @@ fn a_warm_attach_past_the_default_s_keys_fits_the_plan_s_allowance_beside_the_st
                     .unwrap()
             };
             let (full, cold) = (charge(&warm()), charge(&ServingAuthority::fixture()));
-            let mut side = EngineBudget::new(usize::MAX);
-            CapturePolicy::new(plan.capture, 0, &mut side).expect("the side list alone");
-            let attached = Attached::attach(
-                &storage,
-                &arena,
-                device(),
-                ScriptedClock::trusted(),
-                ServingAuthority::fixture(),
-                plan.depth(),
-                TICK,
-                &mut EngineBudget::new(plan.allowance()),
-            );
-            let attached = attached.map_err(|(error, _)| error).expect("a cold attach");
-            let dataplane = plan.dataplane();
-            let peers = dataplane.peers.len();
-            let caps = plan.owner(&storage).expect("the plan's caps");
-            let clients = u16::try_from(peers).unwrap();
-            let endpoint = Owner::<'_, '_, '_, _, _, Mux<'_>>::charges(&caps, &attached, clients);
-            let endpoint = endpoint.and_then(|charges| charges.total()).unwrap();
-            let responses = arena.config().pool(PoolKind::ReadResponse).count as usize;
-            let native = 2 * PacketMempool::ARENA_CHARGE
-                + PacketMempool::payload_charge(dataplane.descriptors).unwrap()
-                + Addressing::charge(peers).unwrap()
-                + peers * size_of::<Station>()
-                + Burst::<EnaPort<'_>>::charge(responses, peers, dataplane.batch).unwrap();
-            let beside = arena.config().charge() + native + endpoint + side.used();
+            let beside = beside_the_attach(&plan, &storage, &arena, device());
             (full, cold, beside)
         };
         let allowance = plan.allowance();
@@ -8226,7 +8319,7 @@ fn a_large_hit_that_loses_one_receipt_ack_ends_within_a_millisecond_of_a_hit_tha
 fn the_plan_gives_each_put_a_waiting_place_for_the_span_of_a_client_s_resends() {
     for (kind, puts) in [
         (DeviceKind::Ebs, 4),
-        (DeviceKind::Hdd, 4),
+        (DeviceKind::Hdd, 32),
         (DeviceKind::Nvme, 23),
     ] {
         for clients in [1, 2] {
