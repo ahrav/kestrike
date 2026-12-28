@@ -3939,6 +3939,103 @@ fn an_owner_whose_tenures_end_in_a_power_cut_keeps_four_reads_in_five_of_a_popul
     );
 }
 
+/// `OLD_GETS_GONE` bounds cumulative `LookupError::Missing` counts in [`old_quarter_reads`]: 51 after ten
+/// fillings and 918 after thirty.
+const OLD_GETS_GONE: [u64; 2] = [51, 918];
+
+/// After every 20 new-key publications, the reader checks the next of the 1,024 old keys in rotation.
+fn old_quarter_reads(kind: DeviceKind) -> [(u64, u64); 2] {
+    use crate::storage::{LookupError, Maintained, WorkBudget};
+    const KEYS: u64 = 4_096;
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        keys_max: KEYS,
+        volume_bytes: 1 << 30,
+        ..configured()
+    };
+    let plan = planned_on(&config, kind).expect("the sizing plans");
+    let storage = plan.storage(TestPlatform::heap(4096));
+    let storage = storage.expect("the storage initializes");
+    set_clock(&storage, &[Some(1)]);
+    let least = storage.maintain_minimum();
+    let work = || WorkBudget::new(1 << 16);
+    let rest = || {
+        loop {
+            match storage.maintain(&mut WorkBudget::new(least)) {
+                Ok(Maintained::Open(report)) if report.more_work => {}
+                Ok(Maintained::Open(_)) => break,
+                other => panic!("an open report: {other:?}"),
+            }
+        }
+    };
+    let fill = |n: u64| {
+        let reserved = loop {
+            match storage.reserve(Some(4), Some(1_024), &mut work()) {
+                Ok(reserved) => break reserved,
+                Err(_) => rest(),
+            }
+        };
+        let Ok(completed) = reserved.complete(numbered(n), u64::MAX, &mut work()) else {
+            panic!("object {n} binds");
+        };
+        assert!(completed.publish(4, &mut work()).is_ok(), "object {n} publishes");
+        rest();
+    };
+    let mut reader = storage.register().expect("a reader registers");
+    let mut found = |n: u64| match reader.lookup(&numbered(n), 3, &mut WorkBudget::new(1_024)) {
+        Ok(lease) => {
+            drop(lease);
+            true
+        }
+        Err(LookupError::Missing) => false,
+        Err(other) => panic!("a GET of key {n} ended {other:?}"),
+    };
+    let old = KEYS / 4;
+    (0..old).for_each(&fill);
+    assert!((0..old).all(&mut found), "premise: each old key is read once");
+    let (mut gets, mut gone) = (0_u64, 0_u64);
+    let mut ends = [(0, 0); 2];
+    for put in 0..30 * KEYS {
+        fill(old + put);
+        if put % 20 == 19 {
+            let n = gets % old;
+            gets += 1;
+            if !found(n) {
+                gone += 1;
+                fill(n);
+            }
+        }
+        if put + 1 == 10 * KEYS {
+            ends[0] = (gets, gone);
+        }
+    }
+    ends[1] = (gets, gone);
+    ends
+}
+
+#[test]
+fn keys_read_once_in_five_fillings_lose_51_gets_of_2_048_in_ten_fillings_and_918_of_6_144_in_thirty() {
+    for kind in [DeviceKind::Ebs, DeviceKind::Nvme] {
+        let [ten, thirty] = old_quarter_reads(kind);
+        assert_eq!(
+            (ten.0, thirty.0),
+            (2_048, 6_144),
+            "{kind}: premise: each old key is asked twice in ten fillings and six times in thirty"
+        );
+        assert!(
+            ten.1 <= OLD_GETS_GONE[0] && thirty.1 <= OLD_GETS_GONE[1],
+            "{kind}: {} of {} GETs found their key gone in ten fillings and {} of {} in thirty. The hand \
+             returns to the tail behind four victims a member, so a key with no read in four fillings goes \
+             at the next return and is this reader's loss. A hand that returned only past the head lost \
+             none of these GETs and nine in ten GETs of a reader three fills behind each fill",
+            ten.1,
+            ten.0,
+            thirty.1,
+            thirty.0
+        );
+    }
+}
+
 #[test]
 fn a_capture_of_this_build_states_in_unit_0_the_parts_of_the_version_its_row_declares_as_written() {
     use crate::failover::rollout::{Family, FormatSet};
