@@ -211,6 +211,11 @@ impl Record {
         })
     }
 
+    pub(crate) fn selected(kind: &str) -> Result<Option<Self>, String> {
+        let members = super::binding::selected(kind);
+        (members.map(|members| Self::parse(members.to_string().as_bytes()))).transpose()
+    }
+
     pub(crate) fn values(&self) -> Values {
         self.values
     }

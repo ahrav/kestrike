@@ -71,7 +71,7 @@ fn staging(call: Staging, loss: Loss) -> Result<(bool, usize), String> {
                 vec![Box::new([0; UNIT_LEN])],
             );
             let mut cut = Cut::new();
-            cut.save(Vec::new());
+            cut.save(Vec::new().into());
             let mut other = PossiblyNamed::new(tenure, layout(), None);
             let reservation = (other.reserve_stage(checkpoint, &cut)).map_err(|refusal| {
                 format!("premise: an empty cut reserves a stage: {refusal:?}")
