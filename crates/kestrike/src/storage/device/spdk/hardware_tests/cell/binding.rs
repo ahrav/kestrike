@@ -2068,6 +2068,106 @@ pub(crate) fn attach_budget(kind: &str) -> usize {
     }
 }
 
+pub(crate) const CLOCK: crate::storage::ClockContract = crate::storage::ClockContract {
+    scale: crate::storage::ClockScale::UtcSmeared,
+    max_uncertainty_ns: 10_000_000,
+    rate_error_ppb: 200_000,
+    provenance: 1,
+};
+pub(crate) const CLOCK_READ_ATTEMPTS: u32 = 4;
+pub(crate) const CLOCK_BRACKET_NS: u64 = 1_000_000;
+pub(crate) const CLOCK_WORDS: &str = "segment or scripted";
+
+pub(crate) fn clock_segment(word: Option<&str>) -> Option<bool> {
+    match word {
+        None | Some("segment") => Some(true),
+        Some("scripted") => Some(false),
+        Some(_) => None,
+    }
+}
+
+pub(crate) fn segment_at(
+    segment: &Path,
+    marker: &Path,
+) -> Result<crate::storage::SegmentV2, String> {
+    let opened = crate::storage::SegmentV2::open_waiting(
+        segment,
+        marker,
+        CLOCK.scale,
+        CLOCK_READ_ATTEMPTS,
+        CLOCK_BRACKET_NS,
+        crate::storage::portable::START_WAIT,
+        || false,
+        CLOCK.max_uncertainty_ns,
+    );
+    opened.map_err(|error| format!("the shipped clock provider: {error:?}"))
+}
+
+pub(crate) fn segment() -> Result<Box<dyn crate::storage::PhysicalClock>, String> {
+    use crate::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT};
+    let clock = segment_at(Path::new(DEFAULT_SEGMENT), Path::new(DEFAULT_MARKER))?;
+    Ok(Box::new(clock))
+}
+
+pub(crate) fn clock_said(report: &crate::storage::ClockReport) -> Result<(), String> {
+    use crate::storage::portable::Absent;
+    let absent = [
+        Absent::Untrusted,
+        Absent::WidthExceeded,
+        Absent::EarliestZero,
+        Absent::MonotonicUnavailable,
+        Absent::LiveDeadlinePassed,
+        Absent::Overflow,
+    ];
+    let counted = absent
+        .into_iter()
+        .find(|&cause| report.absent.of(cause) != 0);
+    match (report.trust, counted) {
+        (None, _) => Err("unread".to_owned()),
+        (Some(crate::storage::Trust::Untrusted(cause)), _) => Err(format!("{cause:?}")),
+        (Some(crate::storage::Trust::Trusted), Some(cause)) => Err(format!("absent {cause:?}")),
+        (Some(crate::storage::Trust::Trusted), None) => Ok(()),
+    }
+}
+
+pub(crate) fn label(records: Option<&Records>) -> &'static str {
+    use crate::failover::records::LabelState;
+    let Some(records) = records else {
+        return "shared";
+    };
+    match records.enrolled().and_then(|read| read.value().label) {
+        None => "unlabeled",
+        Some(label) if label.state == LabelState::Committed => "committed",
+        Some(_) => "pending",
+    }
+}
+
+pub(crate) fn shape_of(kind: DeviceKind) -> serde_json::Value {
+    let granted = crate::storage::AttachShape::expected(kind, super::owner::CHUNK_LEN);
+    serde_json::json!({
+        "read_ops": granted.read_ops,
+        "read_commands": granted.read_commands,
+        "read_ahead": granted.read_ahead,
+        "buffer_bytes": granted.buffer_bytes,
+        "table_depth": granted.table_depth,
+        "metadata_commands": granted.metadata_commands,
+        "write_join": granted.write_join,
+    })
+}
+
+pub(crate) fn selected(kind: &str) -> Option<serde_json::Value> {
+    DeviceKind::parse(kind).map(shape_of)
+}
+
+pub(crate) fn shape_admitted<D: crate::storage::Disk>(
+    storage: &Storage<TestPlatform>,
+    arena: &crate::storage::BufferArena<TestPlatform>,
+    disk: &D,
+    depth: u16,
+) -> Option<bool> {
+    Some(crate::storage::AttachShape::admit_granted(storage, arena, disk, depth).is_ok())
+}
+
 pub(crate) const WAITS: &str = "Recovery::Waits";
 
 pub(crate) fn ended_code(ended: crate::failover::report::Ended) -> String {

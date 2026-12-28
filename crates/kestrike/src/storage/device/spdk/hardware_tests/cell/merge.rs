@@ -79,7 +79,8 @@ merge's twenty keys, in at most 1048576 bytes, of the merge's form, whose compar
 where units lists no unit and, where it lists one, of the type and the form the merge admits in a unit's record: a
 run of 1 to 64 letters, digits, ., _ or -, a kind of 1 to 32 lowercase letters, digits or -, a class of baseline,
 noise, characterization or candidate, a seed under 16777216, a commit of 40 lowercase hexadecimal digits, a
-workload_sha256, an executable_sha256 and a tools_sha256 of 64, a clock of scripted, a compare of whole or
+workload_sha256, an executable_sha256 and a tools_sha256 of 64, a clock of scripted, segment or
+segment-untrusted, a compare of whole or
 edges, a journal of closed or open, and a shape that is null where unit 1's
 shape_sha256 is null and otherwise one whose sha256 is that digest and whose members the rules below admit, whose
 units are at most 64 objects of the eight members the record lists for a unit, of their types, each with a
@@ -157,7 +158,8 @@ one whose
 share_ppm is not the quotient of its other members or whose span_us and hit_bytes are not the saturation's in
 the unit's samples file, one whose hit_bytes is the largest 64-bit count, or is 0 beside compared_bytes above 0
 or above 0 beside compared_bytes of 0, one whose compared_bytes stand below its hit_bytes under the whole
-compare, or a share_ppm at or above the bound; a clock other than scripted, a compare other than whole or
+compare, or a share_ppm at or above the bound; a clock other than scripted, segment or segment-untrusted, a compare
+other than whole or
 edges, a journal other than closed or open, phases other than the five in order, which a unit that ended
 behind its saturation states, or the five phases beside no restart or refill key of
 gets_reported_from_draining or payload_writes; an owner CPU at or past the driver's
@@ -661,7 +663,7 @@ pub(crate) struct Shaped {
 }
 
 fn clocked(clock: &str) -> bool {
-    clock == "scripted"
+    ["scripted", "segment", "segment-untrusted"].contains(&clock)
 }
 
 fn compared(word: &str) -> bool {
@@ -757,6 +759,10 @@ struct Record {
     #[serde(deserialize_with = "stated")]
     shape: Option<Keyed<Shaped>>,
     clock: String,
+    #[serde(deserialize_with = "stated")]
+    clock_cause: Option<String>,
+    #[serde(deserialize_with = "stated")]
+    shape_selected: Option<bool>,
     compare: String,
     phases: Vec<String>,
     journal: String,

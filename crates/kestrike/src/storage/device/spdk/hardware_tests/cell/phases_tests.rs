@@ -5099,7 +5099,7 @@ fn run_taking(plan: &Plan, pool: Option<&Pool>, end: End, step_us: u64) -> Ran {
         now.set(now.get() + step_us);
         Some(now.get())
     };
-    let taken = (pool, end);
+    let taken = (pool, end, None);
     let ran = gated_pooled(&mut rig, scratch.path(), plan, &tape, clock, None, taken);
     assert_eq!(rig.starts, rig.sim.stops, "every driver started is stopped");
     ran
@@ -5253,7 +5253,7 @@ fn a_gated_run_that_ends_behind_its_saturation_asks_three_words_and_ends_its_gat
     let (ends, mut step) = gate();
     let (ran, heard) = std::thread::scope(|scope| {
         let heard = scope.spawn(|| starter(ends, (&steps, &readings), |_| Release::Now));
-        let taken = (None, End::Saturation);
+        let taken = (None, End::Saturation, None);
         let (dir, clock) = (scratch.path(), walled(&now));
         let ran = gated_pooled(&mut rig, dir, &plan, &tape, clock, Some(&mut step), taken);
         drop(step);

@@ -1,0 +1,314 @@
+//! `KESTRIKE_CELL_CLOCK` selects the clock provider for a measured run's volumes.
+
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::ffi::OsString;
+use std::path::Path;
+
+use super::binding;
+use super::inputs::Reader;
+use super::owner::{CellRig, Cut, Refused};
+use super::shape::{Dry, Planner};
+use crate::storage::test_platform::TestPlatform;
+#[cfg(test)]
+use crate::storage::warm_cycle::Captured;
+use crate::storage::warm_cycle::{Patience, Rig, RigVolume};
+use crate::storage::{BufferArena, Disk, PhysicalClock, ReadEvent, ServingAuthority, Storage};
+
+pub(crate) const VARIABLE: &str = "CLOCK";
+
+pub(crate) const UNDRAWN: &str = "the last draw holds no reader for this attach";
+
+type Opener = Box<dyn Fn() -> Result<Box<dyn PhysicalClock>, String>>;
+type Ticks = Box<dyn Fn() -> Option<u64>>;
+
+fn monotonic_ns() -> Option<u64> {
+    crate::storage::os::clock_ticks(libc::CLOCK_MONOTONIC)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Provider {
+    Scripted,
+    Segment,
+}
+
+impl Provider {
+    pub(crate) fn named(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Self, String> {
+        let word = Reader(var).set(VARIABLE)?;
+        match binding::clock_segment(word.as_deref()) {
+            Some(true) => Ok(Self::Segment),
+            Some(false) => Ok(Self::Scripted),
+            None => {
+                let word = word.unwrap_or_default();
+                Err(Reader::refused(VARIABLE, &word, binding::CLOCK_WORDS))
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Note {
+    pub(crate) wait_us: Option<u64>,
+    pub(crate) label: Option<&'static str>,
+}
+
+pub(crate) struct Clocks {
+    open: Option<Opener>,
+    ticks: Ticks,
+    readers: RefCell<VecDeque<(Box<dyn PhysicalClock>, u64)>>,
+    standing: Cell<Option<u64>>,
+    notes: RefCell<Vec<Note>>,
+    said: RefCell<Option<Result<(), String>>>,
+    selected: Cell<Option<bool>>,
+}
+
+impl Clocks {
+    pub(crate) fn scripted() -> Self {
+        Self::of(None, Box::new(monotonic_ns))
+    }
+
+    pub(crate) fn over(open: Opener, ticks: Ticks) -> Self {
+        Self::of(Some(open), ticks)
+    }
+
+    fn of(open: Option<Opener>, ticks: Ticks) -> Self {
+        Self {
+            open,
+            ticks,
+            readers: RefCell::new(VecDeque::new()),
+            standing: Cell::new(None),
+            notes: RefCell::new(Vec::new()),
+            said: RefCell::new(None),
+            selected: Cell::new(None),
+        }
+    }
+
+    pub(crate) fn under(provider: Provider) -> Self {
+        match provider {
+            Provider::Scripted => Self::scripted(),
+            Provider::Segment => Self::over(Box::new(binding::segment), Box::new(monotonic_ns)),
+        }
+    }
+
+    pub(crate) fn shipped(&self) -> bool {
+        self.open.is_some()
+    }
+
+    pub(crate) fn draw(&self, opens: usize) -> Result<(), Cut> {
+        let mut readers = self.readers.borrow_mut();
+        readers.clear();
+        let Some(open) = &self.open else {
+            return Ok(());
+        };
+        for _ in 0..opens.saturating_mul(2) {
+            let ahead = (self.ticks)();
+            let mut clock = open().map_err(|why| Cut::new(format!("clock-provider: {why}")))?;
+            let _ = clock.read();
+            let waited = ahead.zip((self.ticks)());
+            let waited = waited.and_then(|(ahead, behind)| behind.checked_sub(ahead));
+            let wait_us = waited.ok_or_else(|| Cut::new("clock"))? / 1_000;
+            readers.push_back((clock, wait_us));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn noted(&self, label: Option<&'static str>) {
+        let wait_us = self.standing.take();
+        self.notes.borrow_mut().push(Note { wait_us, label });
+    }
+
+    pub(crate) fn read<D: Disk>(&self, volume: &RigVolume<'_, '_, D>) {
+        if !self.shipped() {
+            return;
+        }
+        let read = binding::clock_said(&volume.report().clock);
+        let mut said = self.said.borrow_mut();
+        *said = match said.take() {
+            Some(Err(first)) => Some(Err(first)),
+            _ => Some(read),
+        };
+    }
+
+    pub(crate) fn word(&self) -> &'static str {
+        match (self.shipped(), &*self.said.borrow()) {
+            (false, _) => "scripted",
+            (true, Some(Ok(()))) => "segment",
+            (true, _) => "segment-untrusted",
+        }
+    }
+
+    pub(crate) fn cause(&self) -> Option<String> {
+        match (self.shipped(), &*self.said.borrow()) {
+            (false, _) | (true, Some(Ok(()))) => None,
+            (true, Some(Err(cause))) => Some(cause.clone()),
+            (true, None) => Some("unread".to_owned()),
+        }
+    }
+
+    pub(crate) fn selected(&self) -> Option<bool> {
+        self.selected.get()
+    }
+
+    pub(crate) fn notes(&self) -> Vec<Note> {
+        self.notes.borrow().clone()
+    }
+}
+
+pub(crate) struct Clocked<'c, 'r, R> {
+    rig: &'r mut R,
+    clocks: &'c Clocks,
+    now_us: u64,
+}
+
+impl<'c, 'r, R> Clocked<'c, 'r, R> {
+    pub(crate) fn over(rig: &'r mut R, clocks: &'c Clocks) -> Self {
+        Self {
+            rig,
+            clocks,
+            now_us: 0,
+        }
+    }
+}
+
+impl<'a, R: CellRig<'a>> Rig<'a> for Clocked<'_, '_, R> {
+    type Disk = R::Disk;
+
+    const PATIENCE: Patience = R::PATIENCE;
+
+    #[cfg(test)]
+    fn attach<'s>(
+        &mut self,
+        storage: &'s Storage<TestPlatform>,
+        authority: ServingAuthority,
+    ) -> RigVolume<'s, 'a, Self::Disk> {
+        self.try_attach(storage, authority).expect("attach")
+    }
+
+    fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
+        if !self.clocks.shipped() {
+            return self.rig.step(volume, out);
+        }
+        let ticks = (self.clocks.ticks)();
+        volume.storage().platform.ticks(&[ticks]);
+        self.now_us = ticks.map_or(self.now_us, |ticks| self.now_us.max(ticks / 1_000));
+        self.rig.step_at(volume, out, self.now_us);
+    }
+
+    fn read_failure(&self) -> Option<String> {
+        self.rig.read_failure()
+    }
+
+    #[cfg(test)]
+    fn fault(&mut self, volume: RigVolume<'_, 'a, Self::Disk>, captured: Captured) {
+        self.rig.fault(volume, captured);
+    }
+
+    #[cfg(test)]
+    fn close(&mut self, volume: RigVolume<'_, 'a, Self::Disk>) {
+        self.rig.close(volume);
+    }
+}
+
+impl<'a, R: CellRig<'a>> CellRig<'a> for Clocked<'_, '_, R> {
+    fn arena(&self) -> &'a BufferArena<TestPlatform> {
+        self.rig.arena()
+    }
+
+    fn serial(&self) -> &str {
+        self.rig.serial()
+    }
+
+    fn cap(&self) -> u64 {
+        self.rig.cap()
+    }
+
+    fn scope(&self) -> (&str, u64) {
+        self.rig.scope()
+    }
+
+    fn planner(&self) -> Planner {
+        self.rig.planner()
+    }
+
+    fn authority(&mut self) -> Result<ServingAuthority, Refused> {
+        self.rig.authority()
+    }
+
+    fn records(&mut self) -> Option<&mut binding::Records> {
+        self.rig.records()
+    }
+
+    fn try_attach<'s>(
+        &mut self,
+        storage: &'s Storage<TestPlatform>,
+        authority: ServingAuthority,
+    ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
+        let mut volume = match self.clocks.shipped() {
+            false => self.rig.try_attach(storage, authority)?,
+            true => {
+                let drawn = self.clocks.readers.borrow_mut().pop_front();
+                let (clock, wait_us) = drawn.ok_or_else(|| Refused {
+                    reason: Some(UNDRAWN.to_owned()),
+                    ..Refused::new("clock-provider")
+                })?;
+                let volume = self.rig.try_attach_under(storage, authority, clock)?;
+                self.clocks.standing.set(Some(wait_us));
+                volume
+            }
+        };
+        let depth = self.rig.planner().table_depth;
+        let attached = Dry::attached(&mut volume);
+        let admitted = binding::shape_admitted(storage, self.rig.arena(), &attached, depth);
+        let earlier = self.clocks.selected.get().unwrap_or(true);
+        self.clocks
+            .selected
+            .set(admitted.map(|admitted| admitted && earlier));
+        Ok(volume)
+    }
+
+    fn device_dir(&self) -> Result<&Path, Refused> {
+        self.rig.device_dir()
+    }
+
+    fn driver(&mut self) -> Result<Self::Disk, Refused> {
+        self.rig.driver()
+    }
+
+    fn service(&mut self) {
+        self.rig.service();
+    }
+
+    fn stop_driver(&mut self, disk: Self::Disk) -> Result<(), Cut> {
+        self.rig.stop_driver(disk)
+    }
+
+    fn contain<T>(&mut self, held: T) {
+        self.rig.contain(held);
+    }
+
+    fn contracted(&self, mut storage: Storage<TestPlatform>) -> Storage<TestPlatform> {
+        if self.clocks.shipped() {
+            storage.clock = binding::CLOCK;
+            storage.platform.ticks(&[(self.clocks.ticks)()]);
+        }
+        self.rig.contracted(storage)
+    }
+
+    fn try_attach_under<'s>(
+        &mut self,
+        storage: &'s Storage<TestPlatform>,
+        authority: ServingAuthority,
+        clock: Box<dyn PhysicalClock>,
+    ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
+        self.rig.try_attach_under(storage, authority, clock)
+    }
+
+    fn step_at(
+        &mut self,
+        volume: &mut RigVolume<'_, 'a, Self::Disk>,
+        out: &mut Vec<ReadEvent<'a>>,
+        now_us: u64,
+    ) {
+        self.rig.step_at(volume, out, now_us);
+    }
+}

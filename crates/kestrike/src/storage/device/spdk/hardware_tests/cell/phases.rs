@@ -9,6 +9,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use super::clocked::{Clocked, Clocks};
 use super::measure::StepEnds;
 use super::ops::{Drained, Local, Pool, STAGED_LIMIT, Written, overstaged};
 use super::owner::{
@@ -187,6 +188,7 @@ pub(crate) struct Runner<'r, C: FnMut() -> Option<u64>> {
     busy: Vec<(&'static str, Busy)>,
     pool: Option<&'r Pool>,
     end: End,
+    clocks: Option<&'r Clocks>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -740,6 +742,12 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         let cut = record.cut.clone();
         let unproven = record.unproven;
         let stopped = (record.stop.as_deref()).map_or(Ok(()), |stop| Err(Cut::new(stop)));
+        if let Some(clocks) = self.clocks {
+            let records = tenure
+                .as_ref()
+                .map(|_| rig.records().map(|records| &*records));
+            clocks.noted(records.map(super::binding::label));
+        }
         self.peaks.push(warm_reads_peak(&record, tenure.as_ref()));
         self.opens.push(record);
         match (tenure, command) {
@@ -811,6 +819,9 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         let written = ops.written();
         let counted = ops.pool.map(|_| ops.compared());
         drop(ops);
+        if let Some(clocks) = self.clocks {
+            clocks.read(tenure.volume());
+        }
         self.drained.push((span.phase, drained));
         self.written.push((span.phase, written));
         let ended = match ran {
@@ -1000,11 +1011,22 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         rig: &mut R,
         stretch: Stretch,
     ) -> Result<(), Cut> {
+        let Some(clocks) = self.clocks else {
+            return self.carried(rig, stretch);
+        };
+        self.carried(&mut Clocked::over(rig, clocks), stretch)
+    }
+
+    fn carried<'a, R: CellRig<'a>>(&mut self, rig: &mut R, stretch: Stretch) -> Result<(), Cut> {
         match stretch {
             Stretch::Zero => self.zeroed(rig),
             Stretch::Serve => self.served(rig),
             Stretch::Refill => self.refilled(rig),
         }
+    }
+
+    fn readers(&self, opens: usize) -> Result<(), Cut> {
+        self.clocks.map_or(Ok(()), |clocks| clocks.draw(opens))
     }
 }
 
@@ -1036,12 +1058,14 @@ fn ordered<'a, B: Bench<'a>, C: FnMut() -> Option<u64>>(
     };
     bench.over(run, Stretch::Zero)?;
     bench.draw(SERVE_OPENS)?;
+    run.readers(SERVE_OPENS)?;
     bench.over(run, Stretch::Serve)?;
     if run.end == End::Saturation {
         return Ok(());
     }
     bench.over(run, Stretch::Zero)?;
     bench.draw(REFILL_OPENS)?;
+    run.readers(REFILL_OPENS)?;
     bench.over(run, Stretch::Refill)
 }
 
@@ -1067,7 +1091,15 @@ pub(crate) fn gated<'a, B: Bench<'a>>(
     clock: impl FnMut() -> Option<u64>,
     step: Option<&mut Step>,
 ) -> Ran {
-    gated_pooled(bench, dir, plan, tape, clock, step, (None, End::Refill))
+    gated_pooled(
+        bench,
+        dir,
+        plan,
+        tape,
+        clock,
+        step,
+        (None, End::Refill, None),
+    )
 }
 
 pub(crate) fn gated_pooled<'a, B: Bench<'a>>(
@@ -1077,7 +1109,7 @@ pub(crate) fn gated_pooled<'a, B: Bench<'a>>(
     tape: &Tape,
     clock: impl FnMut() -> Option<u64>,
     step: Option<&mut Step>,
-    (pool, end): (Option<&Pool>, End),
+    (pool, end, clocks): (Option<&Pool>, End, Option<&Clocks>),
 ) -> Ran {
     let samples = Samples::bounded(plan.samples_limit);
     let opens = Vec::new();
@@ -1109,6 +1141,7 @@ pub(crate) fn gated_pooled<'a, B: Bench<'a>>(
         busy: Vec::new(),
         pool,
         end,
+        clocks,
     };
     let cut = (runner.samples.header(tape.header(), &plan.run))
         .and_then(|()| ordered(bench, &mut runner))

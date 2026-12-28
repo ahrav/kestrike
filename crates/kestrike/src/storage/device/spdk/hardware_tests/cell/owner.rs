@@ -548,7 +548,36 @@ pub(crate) trait CellRig<'a>: Rig<'a> {
     fn contain<T>(&mut self, held: T) {
         std::mem::forget(held);
     }
+
+    fn contracted(&self, storage: Storage<TestPlatform>) -> Storage<TestPlatform> {
+        storage
+    }
+
+    /// The default returns `Refused` with code `clock-provider` and reason [`NO_PROVIDER`].
+    fn try_attach_under<'s>(
+        &mut self,
+        _storage: &'s Storage<TestPlatform>,
+        _authority: ServingAuthority,
+        _clock: Box<dyn crate::storage::PhysicalClock>,
+    ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
+        Err(Refused {
+            reason: Some(NO_PROVIDER.to_owned()),
+            ..Refused::new("clock-provider")
+        })
+    }
+
+    /// The default delegates to [`Rig::step`] for every `_now_us` value.
+    fn step_at(
+        &mut self,
+        volume: &mut RigVolume<'_, 'a, Self::Disk>,
+        out: &mut Vec<ReadEvent<'a>>,
+        _now_us: u64,
+    ) {
+        self.step(volume, out);
+    }
 }
+
+pub(crate) const NO_PROVIDER: &str = "this rig attaches its own clock and takes no provider";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Opened {
@@ -624,12 +653,13 @@ pub(crate) struct Storages {
 }
 
 impl Storages {
-    fn slot<'s>(
+    fn slot<'s, 'a, R: CellRig<'a>>(
         &'s self,
         cell: &'s OnceCell<Storage<TestPlatform>>,
         (shape, warm): (&Shape, bool),
+        rig: &R,
     ) -> Result<&'s Storage<TestPlatform>, Refused> {
-        let storage = shape.storage(warm).map_err(Refused::shape)?;
+        let storage = rig.contracted(shape.storage(warm).map_err(Refused::shape)?);
         let taken = || Refused::shape("storages: the cell holds a storage");
         cell.set(storage).map_err(|_| taken())?;
         cell.get().ok_or_else(taken)
@@ -1423,7 +1453,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
         }
         let mut drawn = None;
         if let Some(file) = placing {
-            let storage = storages.slot(&storages.first, (shape, true))?;
+            let storage = storages.slot(&storages.first, (shape, true), &*rig)?;
             hooks.admit()?;
             let authority = rig.authority()?;
             note(&mut record, &authority);
@@ -1459,7 +1489,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
             Some(_) => &storages.fallback,
             None => &storages.first,
         };
-        let storage = storages.slot(cell, (shape, false))?;
+        let storage = storages.slot(cell, (shape, false), &*rig)?;
         let authority = match drawn {
             Some(authority) => authority,
             None => {

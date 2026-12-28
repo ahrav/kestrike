@@ -1321,7 +1321,7 @@ fn the_command_hands_ended_the_generator_as_the_probe_states_it() {
         "                        tape,\n",
         "                        clock_us,\n",
         "                        step.as_mut(),\n",
-        "                        (pool.as_ref(), end),\n",
+        "                        (pool.as_ref(), end, Some(&clocks)),\n",
         "                    );\n",
         "                    let (buffer, seed) = (plan.shape.values().buffer_bytes, tape.header().seed);\n",
         "                    let clock: Clock<'_> = (&mut clock_us, plan.limit_us);\n",
@@ -2691,14 +2691,14 @@ fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
     assert!(USAGE.contains(tried));
     let device = include_str!("device.rs");
     assert_eq!(device.matches("self.io").count(), 3);
-    let from = device.find("    fn try_attach<'s>(").unwrap();
+    let from = device.find("    fn try_attach_under<'s>(").unwrap();
     let body = &device[from..];
     let body = &body[..body.find("\n    }\n").unwrap()];
     let at = |body: &str, line: &str| {
         assert_eq!(body.matches(line).count(), 1, "{line}");
         body.find(line).unwrap()
     };
-    let assigned = "\n        let disk = self.start_under(&authority, ArenaRegistration::register, attach)?;\n        let Planner {\n            table_depth,\n            tick,\n            budget,\n        } = self.planner();\n        let reserved = disk\n            .reservation_limits()\n            .map_or(0, |limits| limits.commands());\n        self.io = Some(io_shape(storage, self.arena, table_depth, reserved));\n        let clock = crate::storage::portable::scripted::ScriptedClock::trusted();\n        let mut budget = EngineBudget::new(budget);\n        match Volume::attach(\n";
+    let assigned = "\n        let disk = self.start_under(&authority, ArenaRegistration::register, attach)?;\n        let Planner {\n            table_depth,\n            tick,\n            budget,\n        } = self.planner();\n        let reserved = disk\n            .reservation_limits()\n            .map_or(0, |limits| limits.commands());\n        self.io = Some(io_shape(storage, self.arena, table_depth, reserved));\n        let mut budget = EngineBudget::new(budget);\n        match Volume::attach(\n";
     at(body, assigned);
     assert_eq!(body.matches("self.io").count(), 1);
     let from = device
@@ -3969,11 +3969,11 @@ fn a_run_with_no_get_reported_from_the_draining_state_reads_zeros_in_every_phase
     let workload = digest();
     let generator = stated_generator();
     let ahead = format!(
-        r#"{{"authority":"fixture","class":"baseline","clock":"scripted","commit":"0123456789abcdef0123456789abcdef01234567","commit_patches":"{committed}","compare":"whole","coverage":"harness","cpus":{{"owner":5,"recovery":3}},"cut":null,"cycle":0,"executable_sha256":"{e}","exit":0,"form":1,"generator":{generator},"#
+        r#"{{"authority":"fixture","class":"baseline","clock":"scripted","clock_cause":null,"commit":"0123456789abcdef0123456789abcdef01234567","commit_patches":"{committed}","compare":"whole","coverage":"harness","cpus":{{"owner":5,"recovery":3}},"cut":null,"cycle":0,"executable_sha256":"{e}","exit":0,"form":1,"generator":{generator},"#
     );
     let opens = r#"[{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901894,"warm_reads_peak":null},{"authority":"fixture","coverage":"harness","fallback":"harness","format_version":32772,"generation":3,"open":"cold","owner_file":true,"reason_code":"Unloadable","session":12884901898,"warm_reads_peak":null},{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901900,"warm_reads_peak":null}]"#;
     let behind = format!(
-        r#""hugepages":null,"install_patches":{installed},"io":null,"journal":"closed","judge":null,"kernel_read":"ok","kind":"made","limit":null,"load_end":"0.40 0.50 0.60","load_source":"/proc/loadavg","load_start":"0.10 0.20 0.30","measures":0,"opens":{opens},{WHOLE_WRITTEN}"phases":["load","steady","saturation","restart","refill"],"release":null,"restart_wait_us":null,"run":"made-run-1","rustc":{rustc},"samples_sha256":"{a}","seed":6,"shape":null,"targets_sha256":"{b}","teardown":null,"tools_sha256":"{f}","unstopped":null,"verdict":"none","warm":{{"install_run":1048576}},"wc_manifest_sha256":"{c}","workload_sha256":"{workload}"}}"#
+        r#""hugepages":null,"install_patches":{installed},"io":null,"journal":"closed","judge":null,"kernel_read":"ok","kind":"made","limit":null,"load_end":"0.40 0.50 0.60","load_source":"/proc/loadavg","load_start":"0.10 0.20 0.30","measures":0,"opens":{opens},{WHOLE_WRITTEN}"phases":["load","steady","saturation","restart","refill"],"release":null,"restart_wait_us":null,"run":"made-run-1","rustc":{rustc},"samples_sha256":"{a}","seed":6,"shape":null,"shape_selected":null,"targets_sha256":"{b}","teardown":null,"tools_sha256":"{f}","unstopped":null,"verdict":"none","warm":{{"install_run":1048576}},"wc_manifest_sha256":"{c}","workload_sha256":"{workload}"}}"#
     );
     assert_eq!(
         end.record.to_string(),
@@ -4238,7 +4238,7 @@ fn a_get_in_error_reported_from_the_draining_state_is_counted_in_the_record_of_a
 }
 
 #[test]
-fn the_record_line_stays_within_4339_bytes_with_every_count_and_both_patch_sets_at_their_largest() {
+fn the_record_line_stays_within_4586_bytes_with_every_count_and_both_patch_sets_at_their_largest() {
     let storage = plan().shape.storage(false).unwrap();
     let arena = plan().shape.arena(TestPlatform::heap(4096));
     let scratch = Scratch::new();
@@ -4273,11 +4273,21 @@ fn the_record_line_stays_within_4339_bytes_with_every_count_and_both_patch_sets_
         hugepages: Some(serde_json::from_str(hugepages).unwrap()),
         ..provenance()
     };
-    let unstarted = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
     let refused = Err(long.clone());
     let sets = (Some(PATCH_SET), PATCH_SET);
     let run = (&inputs, "made");
-    let end = ended_on(sets, run, Ok(&ran), refused, unstarted, noted);
+    let note = super::clocked::Note {
+        wait_us: Some(u64::MAX),
+        label: Some("committed"),
+    };
+    let attached = Attached {
+        clock: "segment-untrusted",
+        clock_cause: Some("absent MonotonicUnavailable".to_owned()),
+        shape_selected: Some(false),
+        notes: vec![note; 3],
+        ..Attached::scripted()
+    };
+    let end = super::record::ended_attached(sets, run, &ran, refused, (noted, attached));
     let counted = &end.record["gets_reported_from_draining"];
     for phase in ["load", "steady", "saturation", "restart", "refill"] {
         let pair = (&counted[phase]["hit"], &counted[phase]["other"]);
@@ -4305,15 +4315,24 @@ fn the_record_line_stays_within_4339_bytes_with_every_count_and_both_patch_sets_
     assert!(amended.record["unsynced"].is_string());
     let line = format!("RECORD {}", amended.record);
     let members = [
-        r#""clock":"scripted""#,
-        r#""compare":"whole""#,
-        r#""journal":"closed""#,
-        r#""phases":["load","steady","saturation","restart","refill"]"#,
+        (r#""clock":"segment-untrusted""#, 1),
+        (r#""clock_cause":"absent MonotonicUnavailable""#, 1),
+        (r#""shape_selected":false"#, 1),
+        (r#""compare":"whole""#, 1),
+        (r#""journal":"closed""#, 1),
+        (
+            r#""phases":["load","steady","saturation","restart","refill"]"#,
+            1,
+        ),
+        (r#""clock_wait_us":18446744073709551615"#, 3),
+        (r#""label":"committed""#, 3),
     ];
-    let added: usize = members.iter().map(|member| member.len() + 1).sum();
-    assert_eq!(added, 115);
-    for member in members {
-        assert_eq!(line.matches(member).count(), 1, "{member}");
+    let added: usize = (members.iter())
+        .map(|(member, times)| times * (member.len() + 1))
+        .sum();
+    assert_eq!(added, 362);
+    for (member, times) in members {
+        assert_eq!(line.matches(member).count(), times, "{member}");
     }
     let bound = 4096 + 2 * PATCH_SET.len() + added;
     assert!(line.len() <= bound, "{}", line.len());
@@ -4654,6 +4673,10 @@ fn the_record_states_the_clock_the_compare_the_phases_and_the_journal() {
     assert_eq!(member(&plain, "phases"), five);
     let judge = || Ok::<_, Unjudged>(Vec::new());
     let edges = Attached {
+        clock: "scripted",
+        clock_cause: None,
+        shape_selected: None,
+        notes: Vec::new(),
         compare: "edges",
         end: super::phases::End::Saturation,
     };

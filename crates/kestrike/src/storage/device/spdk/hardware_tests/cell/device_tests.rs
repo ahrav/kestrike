@@ -5456,11 +5456,11 @@ fn each_rig_closes_the_volume_in_the_arm_that_latches_a_read_step_failure_ahead_
     let rigs = [
         (
             include_str!("device.rs"),
-            "        let _ = volume.poll_storage(0, out);\n",
+            "        let _ = volume.poll_storage(now_us, out);\n",
         ),
         (
             include_str!("sim.rs"),
-            "        step(\n            volume,\n",
+            "        let control = self.control.as_ref().expect(\"an attached disk\");\n",
         ),
     ];
     for (source, poll) in rigs {
@@ -5496,7 +5496,7 @@ fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
     assert_eq!(start.concat(), forward, "{start:?}");
     let started = body(device, "\n    pub(super) fn start_by(", "\n    }\n");
     let admitted = body(device, "\n    pub(super) fn admitted(", "\n    }\n").concat();
-    let tried = body(device, "\n    fn try_attach<'s>(", "\n    }\n").concat();
+    let tried = body(device, "\n    fn try_attach_under<'s>(", "\n    }\n").concat();
     let under = body(device, "\n    pub(super) fn start_under(", "\n    }\n").concat();
     let driven = body(device, "\n    fn driver(&mut self)", "\n    }\n").concat();
     let gate = body(

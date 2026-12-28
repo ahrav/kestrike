@@ -2172,6 +2172,46 @@ pub(crate) fn attach_budget(_kind: &str) -> usize {
     super::owner::ENGINE_BUDGET
 }
 
+pub(crate) const CLOCK: crate::storage::ClockContract = crate::storage::ClockContract {
+    scale: crate::storage::ClockScale::UtcSmeared,
+    max_uncertainty_ns: 10_000_000,
+    rate_error_ppb: 200_000,
+    provenance: 1,
+};
+pub(crate) const CLOCK_WORDS: &str = "scripted";
+
+pub(crate) fn clock_segment(word: Option<&str>) -> Option<bool> {
+    match word {
+        None | Some("scripted") => Some(false),
+        Some(_) => None,
+    }
+}
+
+pub(crate) fn segment() -> Result<Box<dyn crate::storage::PhysicalClock>, String> {
+    Err("the start form opens no shipped clock provider".to_owned())
+}
+
+pub(crate) fn clock_said(_report: &crate::storage::ClockReport) -> Result<(), String> {
+    Err("unread".to_owned())
+}
+
+pub(crate) fn label(_records: Option<&Records>) -> &'static str {
+    "shared"
+}
+
+pub(crate) fn selected(_kind: &str) -> Option<serde_json::Value> {
+    None
+}
+
+pub(crate) fn shape_admitted<D: crate::storage::Disk>(
+    _storage: &Storage<TestPlatform>,
+    _arena: &crate::storage::BufferArena<TestPlatform>,
+    _disk: &D,
+    _depth: u16,
+) -> Option<bool> {
+    None
+}
+
 pub(crate) fn gated_returned(_code: &str) -> bool {
     false
 }

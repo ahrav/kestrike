@@ -19,14 +19,24 @@ authority with harness-saved coverage; no product binary serves here. A run over
 objects inside KESTRIKE_CELL_BYTES, and removes the state directory's owner file and soak store: name a
 disposable volume and a state directory of this cell alone. An admitted run removes the state directory's
 cell-record and cell-samples of an earlier run ahead of the bind: save them before a retry.
-Each tenure attaches with the bounds of the shape record KESTRIKE_CELL_SHAPE names. The default, where the
-variable is unset, holds the harness's bounds: a command table of 8
+Each tenure attaches with the bounds of the shape record KESTRIKE_CELL_SHAPE names. Where the variable is
+unset, the tenure attaches with the shape that the product selects for the workload's kind, and the run holds
+as many requests in flight as that shape has read operations, whatever rates.concurrency reads. That shape
+passes the checks a record passes: a population whose attach passes the kind's attach budget is refused, at
+the input check or, on the plan sized from the tape, behind the bind with exit 1. Such a run takes a smaller
+population or names a record.
+A run for a row that an earlier seal holds names KESTRIKE_CELL_CLOCK=scripted and its shape record. Where such
+a row ran with no record, it ran with the harness's bounds: a command table of 8
 over a requested SPDK queue depth of 10, 4 read commands, 1 metadata command, 2 reservation commands, a read-ahead
 of 0 and buffers of 16384 bytes, whatever rates.concurrency reads, and read operations of the larger of
-rates.concurrency and 2. RECORD states under io the bounds the run's last volume attach was tried with, also
+rates.concurrency and 2. As a record those bounds are read_ops the larger of rates.concurrency and
+2, read_commands 4, read_ahead 0, buffer_bytes 16384, table_depth 8 and metadata_commands 1.
+RECORD states under io the bounds the run's last volume attach was tried with, also
 where that attach was refused, and null where the run tried no volume attach; under shape it states the record
-that was read: null for the default, else an object of the file's sha256 and its members, write_join among them
-where it is nonzero. Two runs compare by those members; the digest names the file.
+that was read: null where the variable is unset, else an object of the file's sha256 and its members, write_join
+among them where it is nonzero; and under shape_selected whether the product's own shape check admitted every
+volume attach of the run over the attached drive: true, false, or null where the run attached no volume. Two
+runs compare by the members of io and shape; the digest names the file.
 A recovery helper pool of the test build waits up to 60 seconds at each receive of a running job's terminal,
 and one poll of the owner makes up to 34 such receives back to back, the tenure's adoption bound, where a
 shipped build's receive returns at once: the warm load of restart reaps the device's completions once in each
@@ -338,9 +348,38 @@ states under phases the names of the phases whose timed loop ran to its closing 
 five of a run that ran to its end, load, steady and saturation of a run that ended behind its saturation,
 and fewer for a run that was cut; in the record of a run under KESTRIKE_CELL_ENDS=saturation,
 gets_reported_from_draining and payload_writes hold those three phases' keys and no key of restart or refill.
-RECORD states under clock the word scripted, since each tenure's volume
-attaches the cases' clock, which reports each reading trusted, and under journal the word closed, since the
-measured owner acknowledges a fill with no suffix log open.
+Optional: KESTRIKE_CELL_CLOCK, the clock provider of each tenure's volume: segment, which is also what an
+unset variable reads, or scripted. Another word, an empty one included, is refused at the input check. Under
+scripted the volume attaches the cases' clock, which reports each reading trusted, its storage's tick stands
+and each poll's time is 0. Under segment the volume attaches the shipped provider, the reader of the
+bounded-clock daemon's segment over the host's default segment path and /dev/vmclock0 with a shipped start's
+arguments (smeared UTC, 4 read attempts, a bracket of 1 ms), and its storage takes that start's clock contract
+(10 ms, 200 ppm); each turn of the owner reads CLOCK_MONOTONIC once, hands the reading to the storage as its
+tick and polls the volume with it in microseconds. Each reader is opened and read once at the draw of its
+session, ahead of the phase that opens its tenure, two readers an open. A reader waits until the daemon has
+written once more, about a second where the files stand and no writer shows. Each open of RECORD states under
+clock_wait_us the wait of the reader whose attach stands, in microseconds on CLOCK_MONOTONIC around its opening
+and first read, and null under scripted. A shipped start pays that wait inside its restart: read a restart's
+row with that figure beside it.
+RECORD states under clock the word scripted, or, under the shipped provider, segment where the volume's clock
+report behind every phase states the provider's last reading trusted and counts no publication without a
+portable deadline, and segment-untrusted where one phase's report does not or the run closed no phase.
+clock_cause is null beside scripted and segment, and beside segment-untrusted the first such cause: unread, the
+reader's cause, or absent and the cause of the count.
+A run that reads segment-untrusted serves for tuning and gives no restart figure of a shipped owner. An
+untrusted reading stores a fill with no portable deadline, the warm load of restart omits each such entry, and
+the open falls back to a cold one with the code Installed, so first-recovered-hit reads the whole restart span.
+The provider reads trusted on a host whose bounded-clock daemon writes the segment: on AArch64 the daemon of
+crates/kestrike/clock-daemon, installed as /usr/local/bin/kestrike-clockbound under the units
+kestrike-clock.service and kestrike-clock-record.service, with /dev/vmclock0 and chrony's maxclockerror 50; on
+x86-64 the vendor's clockbound daemon. kestrike-inspect clock-probe shows that it stands: it prints
+writer=admitted and a trusted reading.
+Each open of RECORD states under label the label that the open stood under: shared where the tenure holds the
+shared reach's session alone, else committed or pending by the enrolled record's label, or unlabeled; a
+refused open states null.
+RECORD states under journal the word closed, since the measured owner acknowledges a fill with no suffix log
+open. A shipped owner writes a block of its journal for its fills, so no fill figure and no mixed figure of
+this command is a shipped owner's.
 The two words are the measure command's own: the composed measure and the measure of io2 read neither, compare
 whole, draw each body ahead of its fill and run five phases.
 Behind its last phase, while its environment stands, the owner's thread compares 67108864 pattern bytes that it

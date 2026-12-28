@@ -114,10 +114,20 @@ fn the_shipped_provider_s_arguments_and_contract_are_the_soak_s() {
         soak.contains("match owner_clock(clock_wait) {"),
         "the soak's start reads through that open"
     );
+    let cell = include_str!("../cell/binding.rs");
+    let opens = "SegmentV2::open_waiting(\n        segment,\n        marker,\n        CLOCK.scale,\n        \
+                 CLOCK_READ_ATTEMPTS,\n        CLOCK_BRACKET_NS,\n        crate::storage::portable::START_WAIT,\n        \
+                 || false,\n        CLOCK.max_uncertainty_ns,\n    )";
+    assert_eq!(cell.matches("SegmentV2::open_waiting(").count(), 1);
+    assert!(cell.contains(opens), "the cell's open");
     let own = include_str!("clock.rs");
-    let opens = "SegmentV2::open_waiting(";
-    assert_eq!(own.matches("SegmentV2::open_waiting(").count(), 1);
-    assert!(own.contains(opens), "this module's open");
+    let through = "super::super::cell::binding::segment_at(segment, marker)?";
+    assert_eq!(own.matches("SegmentV2::open_waiting(").count(), 0);
+    assert_eq!(
+        own.matches(through).count(),
+        1,
+        "this module opens through it"
+    );
     let paths = "opened_at(Path::new(DEFAULT_SEGMENT), Path::new(DEFAULT_MARKER))";
     assert_eq!(
         own.matches("opened_at(").count(),
