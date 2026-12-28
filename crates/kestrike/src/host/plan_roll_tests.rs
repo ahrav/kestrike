@@ -171,7 +171,7 @@ fn a_tenure_publishes_while_fills_go_on_and_its_roll_starts_no_capture_pass() {
         ExitKind::Roll { publish: true },
     );
     for (by_margin, kinds, publications) in [
-        ((false, false), [ahead, ahead], (2, 2)),
+        ((false, false), [ahead, ahead], (2, 1)),
         ((true, true), [own, own], (2, 1)),
         ((true, false), [own, ahead], (2, 1)),
     ] {
@@ -199,8 +199,7 @@ fn a_tenure_publishes_while_fills_go_on_and_its_roll_starts_no_capture_pass() {
                 Some(MARGIN + 2 * 5),
                 "the blocks the first tenure's cut lies under its bound: the margin, and twice the 5 that a \
                  pass of the lab's pool lets in, 39 rounds at a block each 8 to 9 rounds; the second tenure \
-                 opens more than the margin under its bound, so it publishes at its open and once more \
-                 ahead of its bound"
+                 publishes once, that far ahead of its capacity, and its cut lies within the roll's reach"
             );
         }
         assert!(second.last_published_version.len() > 900);
@@ -293,15 +292,10 @@ fn a_warm_tenure_under_its_bound(under: u64, lead: Vec<ExitKind>, margin: (Vec<E
         assert_eq!(left.under_the_bound_at_the_open, Some(under), "the premise");
         assert_eq!(left.exit, Exit::Rerun(Rerun::Planned), "{by_margin}");
         assert_eq!(left.started, kinds, "{by_margin}: the roll");
-        let passes = match by_margin || under <= MARGIN {
-            true => 1,
-            false => 2,
-        };
         assert_eq!(
             (left.checkpoint_changes, left.resumes),
-            (passes, 0),
-            "{by_margin}: the tenure's passes and resumes; ahead of the margin a tenure whose capacity lies \
-             more than the margin under its bound runs a pass at its open and one ahead of its bound"
+            (1, 0),
+            "{by_margin}: the tenure's passes and resumes"
         );
         let [at_the_roll] = left.above_the_cut_at_each_start[..] else {
             panic!("{by_margin}: one roll starts");
@@ -313,11 +307,16 @@ fn a_warm_tenure_under_its_bound(under: u64, lead: Vec<ExitKind>, margin: (Vec<E
             );
             continue;
         }
+        let under_the_capacity = match under > MARGIN {
+            true => under,
+            false => 0,
+        };
         assert!(
-            0 < at_the_roll && at_the_roll <= 2 * MARGIN,
+            under_the_capacity < at_the_roll && at_the_roll <= under_the_capacity + 2 * MARGIN,
             "the head above the record's cut at the roll's start, {at_the_roll}: the cut lies the margin and \
-             twice what a pass lets in under the bound, the stage's pass of one run lets in fewer blocks \
-             than the margin, and the roll starts the margin ahead of the bound"
+             twice what a pass lets in under the capacity, or under the bound where the capacity lies \
+             within the margin of it; the stage's pass of one run lets in fewer blocks than the margin, \
+             and the roll starts the margin ahead of the bound"
         );
         assert_eq!(
             left.refused_ahead_of_the_exit, 0,
@@ -551,9 +550,9 @@ fn a_tenure_whose_measured_pass_lets_in_more_than_the_region_starts_none_ahead_a
 }
 
 #[test]
-fn nine_tenures_in_a_row_refuse_no_put_ahead_of_their_rolls_and_open_the_same_blocks_under_their_bounds()
- {
+fn nine_tenures_in_a_row_run_one_pass_each_and_refuse_no_put_ahead_of_their_rolls() {
     let (plan, bytes, volume) = standby_named();
+    let reach = super::delta_blocks(&plan.layout()) / 2;
     let ahead = ExitKind::Roll { publish: false };
     let (mut under, mut passes) = (Vec::new(), Vec::new());
     for tenure in 0..9_u64 {
@@ -571,20 +570,23 @@ fn nine_tenures_in_a_row_refuse_no_put_ahead_of_their_rolls_and_open_the_same_bl
         passes.push(left.checkpoint_changes);
     }
     assert_eq!(
-        passes, [2; 9],
-        "the publications of each tenure: the fresh tenure's opening one and a warm tenure's one at its \
-         open, for its capacity, and one ahead of each tenure's bound, for its roll; the tenures opened \
-         {under:?} blocks under their bounds"
+        passes,
+        [2, 1, 1, 1, 1, 1, 1, 1, 1],
+        "the publications of each tenure: the fresh tenure's opening one and one ahead of its bound, and one \
+         for each warm tenure, ahead of its capacity; the tenures opened {under:?} blocks under their bounds"
     );
     assert_eq!(
         under[0], 0,
         "the fresh tenure's capacity stands at its bound"
     );
-    for (tenure, &opened) in under.iter().enumerate().skip(1) {
+    for tenure in 1..9 {
+        let (opened, earlier) = (under[tenure], under[tenure - 1]);
         assert!(
-            MARGIN < opened && opened <= 3 * MARGIN,
-            "tenure {tenure} opens {opened} blocks under its bound: the margin and twice what a pass lets \
-             in, and the stage's pass of one run lets in fewer blocks than the margin"
+            earlier + MARGIN < opened && opened <= earlier + 3 * MARGIN && opened <= reach,
+            "tenure {tenure} opens {opened} blocks under its bound behind one that opened {earlier} under: a \
+             tenure's cut lies the margin and twice what its pass lets in under its capacity, the stage's \
+             pass lets in fewer blocks than the margin, and the next tenure opens that much further under \
+             its bound, within {reach}"
         );
     }
 }

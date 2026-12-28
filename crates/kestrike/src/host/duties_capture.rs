@@ -769,8 +769,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let bytes_in = running.1.max(last.1).max(earlier.1);
         let lets = blocks_in.saturating_add(margin);
         let outside = unpublished || behind.is_some_and(|behind| behind > reach);
-        let for_capacity = unpublished && short > margin;
-        let edge = reach.min(blocks_in.saturating_mul(2).saturating_add(margin));
+        let nearer = blocks_in.saturating_mul(2).saturating_add(margin);
+        let for_capacity = unpublished && short > margin && left <= nearer;
+        let edge = reach.min(nearer);
         let for_bound = outside && lets <= reach.saturating_mul(2) && to_bound <= edge;
         let seen = [running_window, capture.rates[0], capture.rates[1]];
         let (seen_blocks, seen_bytes) = seen.iter().fold((0_u128, 0_u128), |sum, window| {

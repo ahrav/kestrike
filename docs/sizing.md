@@ -285,8 +285,10 @@ beside the walk of the pool's slots. A
 tenure publishes a checkpoint ahead of the end that comes first, while PUTs
 go on. A tenure that opens with its capacity more than 32 blocks under its
 last block, because its predecessor's roll took a checkpoint that far
-behind, has published nothing of its own and starts a pass at its open,
-which gives it its whole region. Ahead of its last block a tenure whose own
+behind, has published nothing of its own: it starts a pass where the blocks
+left to that capacity are 32 and twice what a pass lets in, at its open
+where the capacity lies that near, and the publication gives it its whole
+region. Ahead of its last block a tenure whose own
 checkpoint lies more than half the delta blocks behind starts a pass where
 the blocks left are 32 and twice what a pass lets in, and at most half the
 delta blocks. Ahead of its records' bytes it starts one where the bytes left
