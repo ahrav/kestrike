@@ -1820,14 +1820,15 @@ enrollment, and opens its serving window by an acknowledged read of the shard re
 read renews. Each case holds the kind's label on its thread, so the device's own answers decide the
 supply rows S1 and S2.
 
-**The shape.** The owner opens the disk with the attach shape that the cache expects of the kind. On a
+**The shape.** The owner opens the disk with the attach shape of the host plan for the kind, with no rate
+stated; the row of `hdd` below is that plan's. On a
 thread that holds the kind's label, the start's check ahead of its launch and the owner's tenure both take
 that shape for the rig's shape record:
 
 | Kind | Read operations | Read commands | Read-ahead | Buffer bytes | Table depth | Metadata commands | Write join |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `nvme` | 8 | 16 | 1 | 131,072 | 24 | 1 | 0 |
-| `hdd` | 8 | 8 | 0 | 262,144 | 16 | 1 | 0 |
+| `nvme` | 72 | 72 | 1 | 131,072 | 96 | 1 | 0 |
+| `hdd` | 8 | 8 | 0 | 262,144 | 48 | 1 | 262,144 |
 
 The arena's pools, the storage, the table's depth and the endpoint follow the record. The layout reads no
 member of the shape, so a hold is armed by the regions that the same workload gives under the cell's

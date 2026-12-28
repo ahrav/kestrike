@@ -252,8 +252,22 @@ pub(crate) struct Resends<'a> {
     took_us: u64,
     bound_us: u64,
     tick_us: u64,
+    relost: Option<&'a mut Relost>,
     /// The caller supplies clock readings in microseconds.
     clock: Option<&'a mut dyn FnMut() -> Option<u64>>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Relost {
+    before: BTreeSet<Key>,
+    now: BTreeSet<Key>,
+}
+
+impl Relost {
+    /// Starts a tick: `now` becomes `before`.
+    pub(crate) fn turn(&mut self) {
+        self.before = std::mem::take(&mut self.now);
+    }
 }
 
 impl<'a> Resends<'a> {
@@ -263,6 +277,7 @@ impl<'a> Resends<'a> {
             took_us: 0,
             bound_us: 0,
             tick_us: 0,
+            relost: None,
             clock: None,
         }
     }
@@ -277,8 +292,14 @@ impl<'a> Resends<'a> {
             took_us,
             bound_us: tick_us / 2,
             tick_us,
+            relost: None,
             clock: Some(clock),
         }
+    }
+
+    pub(crate) fn over(mut self, relost: &'a mut Relost) -> Self {
+        self.relost = Some(relost);
+        self
     }
 
     pub(crate) fn left(&self) -> u32 {
@@ -289,18 +310,26 @@ impl<'a> Resends<'a> {
         self.took_us
     }
 
-    /// `sends` holds the clock's readings at the start and at the end of the first send. When `sends` is `Some` and
-    /// the first send ended before `tick_us`, `take` requires a retry of the first send's duration to finish before
-    /// `tick_us`, measured from the first send's end. A first send that ended at or after `tick_us`, and `None`,
-    /// satisfy this timing check automatically.
-    fn take(&mut self, sends: Option<(u64, u64)>) -> bool {
-        let fits = sends.is_none_or(|(first_us, second_us)| {
+    fn take(&mut self, key: &Key, sends: Option<(u64, u64)>) -> bool {
+        let held = (self.relost.as_ref()).is_some_and(|relost| relost.before.contains(key));
+        let late = sends.is_some_and(|(first_us, second_us)| {
             let first_took_us = second_us.saturating_sub(first_us);
-            second_us >= self.tick_us || second_us.saturating_add(first_took_us) < self.tick_us
+            second_us < self.tick_us && second_us.saturating_add(first_took_us) >= self.tick_us
         });
+        if held && late {
+            return false;
+        }
         let left = self.left.checked_sub(1);
-        let left = left.filter(|_| fits && self.took_us < self.bound_us);
+        let left = left.filter(|_| self.took_us < self.bound_us);
         left.map(|left| self.left = left).is_some()
+    }
+
+    fn lost(&mut self, key: &Key, resent: bool) {
+        if let Some(relost) = self.relost.as_mut()
+            && (resent || relost.before.contains(key))
+        {
+            relost.now.insert(*key);
+        }
     }
 
     fn now_us(&mut self) -> Option<u64> {
@@ -730,8 +759,10 @@ impl Tracked for ShardRecord {
         mark.check_checkpoint(self)?;
         mark.check_presence(self, version)?;
         let raised = mark.observe(key, (version, (self.generation.get(), self.attempts)))?;
-        mark.note_presence(self);
-        Ok(raised)
+        // A presence that differs from the one the mark held is written with the mark, so the log holds what
+        // the client last observed: a client that reopens compares it as this one does.
+        let noted = mark.note_presence(self);
+        Ok(raised || noted)
     }
 
     fn adopt(&self, mark: &mut Watermark) {
@@ -1072,6 +1103,22 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.read_until(keys, usize::MAX, |_| false)
     }
 
+    /// Reads `keys` as [`Client::read_all`] does, in store calls of at most `width(bytes).min(AT_ONCE)` keys. A key
+    /// whose first send returns [`ReadFailure::Lost`] gets one retry if `resends` admits it.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Client::read_all`].
+    pub(crate) fn read_all_resent<R: Tracked>(
+        &mut self,
+        keys: &[Key],
+        bytes: usize,
+        resends: &mut Resends<'_>,
+    ) -> Vec<Result<Read<R>, StoreError>> {
+        let width = self.width(bytes).min(AT_ONCE);
+        self.read_groups(keys, width, resends, |_| false)
+    }
+
     /// `read_until` reads records of at most `bytes` bytes by key and passes each result to `refuses` in key order
     /// before the log write. The first
     /// result for which `refuses` answers `true` ends the reads. One log write then makes every mark raised by
@@ -1092,13 +1139,23 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         &mut self,
         keys: &[Key],
         bytes: usize,
+        refuses: impl FnMut(Result<&R, StoreError>) -> bool,
+    ) -> Vec<Result<Read<R>, StoreError>> {
+        let width = self.width(bytes);
+        self.read_groups(keys, width, &mut Resends::none(), refuses)
+    }
+
+    fn read_groups<R: Tracked>(
+        &mut self,
+        keys: &[Key],
+        width: usize,
+        resends: &mut Resends<'_>,
         mut refuses: impl FnMut(Result<&R, StoreError>) -> bool,
     ) -> Vec<Result<Read<R>, StoreError>> {
         let results = self.batch(|client| {
             let mut results = Vec::with_capacity(keys.len());
             let mut ended = false;
             let mut rest = keys;
-            let width = client.width(bytes);
             while !rest.is_empty() {
                 // The loop judges each read of a key before it issues another read of that key.
                 let most = rest.len().min(width);
@@ -1107,7 +1164,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
                 rest = later;
                 let issued = client.admit().is_ok();
                 let mut items = match issued {
-                    true => whole(client.store.read_all(group), group.len()).into_iter(),
+                    true => client.sent_all(group, resends).into_iter(),
                     false => Vec::new().into_iter(),
                 };
                 for &key in group {
@@ -1822,7 +1879,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
 
     /// Each [`Store::read_all`] or [`Store::write_all`] call for records of at most `bytes` bytes handles at most
     /// `width(bytes)` records.
-    fn width(&self, bytes: usize) -> usize {
+    pub(crate) fn width(&self, bytes: usize) -> usize {
         let within = self.store.call_bytes() / bytes.max(1);
         self.store.at_once().min(within).max(AT_ONCE)
     }
@@ -1866,7 +1923,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             return read.map_err(|_| Unavailable);
         }
         let second_us = resends.now_us();
-        if resends.take(first_us.zip(second_us)) {
+        let resent = resends.take(key, first_us.zip(second_us));
+        if resent {
             self.tally.add(key, Tallied::Unavailable);
             read = self.store.read_cause(key);
             // A read lost at both sends adds the time of both to `took_us`; any other second send adds its own.
@@ -1879,7 +1937,49 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
                 resends.took_us = resends.took_us.saturating_add(took_us);
             }
         }
+        if read == Err(ReadFailure::Lost) {
+            resends.lost(key, resent);
+        }
         read.map_err(|_| Unavailable)
+    }
+
+    fn sent_all(
+        &mut self,
+        keys: &[Key],
+        resends: &mut Resends<'_>,
+    ) -> Vec<Result<Option<Item>, Unavailable>> {
+        let first_us = resends.now_us();
+        let mut read = whole(self.store.read_all_cause(keys), keys.len());
+        let second_us = resends.now_us();
+        let lost = |item: &Result<Option<Item>, ReadFailure>| *item == Err(ReadFailure::Lost);
+        let sends = first_us.zip(second_us);
+        let again: Vec<usize> = (0..read.len())
+            .filter(|&at| lost(&read[at]) && resends.take(&keys[at], sends))
+            .collect();
+        if !again.is_empty() {
+            let resent: Vec<Key> = again.iter().map(|&at| keys[at]).collect();
+            for key in &resent {
+                self.tally.add(key, Tallied::Unavailable);
+            }
+            let second = whole(self.store.read_all_cause(&resent), resent.len());
+            let from_us = match second.iter().any(lost) {
+                true => first_us,
+                false => second_us,
+            };
+            if let Some((from_us, after_us)) = from_us.zip(resends.now_us()) {
+                let took_us = after_us.saturating_sub(from_us);
+                resends.took_us = resends.took_us.saturating_add(took_us);
+            }
+            let mut second = second.into_iter();
+            for &at in &again {
+                read[at] = second.next().unwrap_or(Err(ReadFailure::Other));
+            }
+        }
+        for at in (0..read.len()).filter(|&at| lost(&read[at])) {
+            resends.lost(&keys[at], again.contains(&at));
+        }
+        let read = read.into_iter();
+        read.map(|item| item.map_err(|_| Unavailable)).collect()
     }
 
     fn available(

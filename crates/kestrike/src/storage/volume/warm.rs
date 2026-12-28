@@ -99,8 +99,7 @@
 //! - BOUNDED: the stage refuses a load whose [`warm_bytes`] the engine budget cannot hold; the conversion holds the
 //!   load's own entries and hands the consumed chunks to helper jobs that free them after the commit or a refused
 //!   conversion; each install
-//!   tick takes at most [`INSTALL_RUN`] entries per lane, the last install tick also reads each slot's word at most
-//!   once in the search for the policy list's tail, and each publication tick takes as many pairs per destination; the
+//!   tick takes at most [`INSTALL_RUN`] entries per lane and each publication tick as many pairs per destination; the
 //!   marks walk the bitmap once, and the allocator's hold resets the allocator's tables and walks its runs twice, to
 //!   check and count them and to build the free index. A withdrawal waits for the hold in progress: at most that
 //!   reset and those walks, one install tick, or the commit's ledger read and readiness event. The decode keeps at most
@@ -121,7 +120,7 @@ use super::super::budget::WorkBudget;
 use super::super::cache::coverage::Coverage;
 use super::super::capture::PoisonOnUnwind;
 use super::super::checkpoint::{READ_LEN, ReaderRefusal, SlotReader, Taken, WINDOWS};
-use super::super::device::{AttachShape, Disk, PoolKind};
+use super::super::device::{Disk, PoolKind};
 use super::super::extent::ExtentLocator;
 use super::super::gate::GateError;
 use super::super::layout::record_len;
@@ -148,7 +147,7 @@ use super::metadata::{Command, Phase, Target};
 use super::report::RecoveryPhase;
 
 /// What a tenure's acknowledged shard record names for its warm bootstrap. Its expiry pairs convert under the shard's
-/// configured clock contract, which the writer must have shared: no record carries the writer's scale, and attach
+/// configured clock contract. A RESET root carries its writer's clock contract. For a checkpoint, attach
 /// checks the clock against the local configuration alone (ONE-CONTRACT). The source names the checkpoint, its cut and the ancestry's
 /// suffixes, the records layout of the volume, the reader session, which admits the predecessor sessions of the
 /// tenure's generation below its own, and a copy of the tenure's fenced coverage, which every restored entry is checked
@@ -507,7 +506,8 @@ impl Placed {
             },
             expires_at_s: self.expires_at_s,
             locator: self.locator,
-            tail: entry.tail,
+            tail: entry.tail(),
+            visited: entry.visited(),
         }
     }
 }
@@ -628,7 +628,7 @@ pub(super) fn convert<const BEHIND: bool>(job: Convert) -> Converted {
                     && locator.start_unit() + u64::from(locator.len_units()) <= split.payload_units
             };
             if !extents.iter().all(geometry)
-                || usize::from(entry.tail) >= IO_UNIT
+                || usize::from(entry.tail()) >= IO_UNIT
                 || slot_of(entry) >= split.slots
                 || at.max(index) > u32::MAX as usize
             {
@@ -683,7 +683,7 @@ pub(super) fn convert<const BEHIND: bool>(job: Convert) -> Converted {
             }
             let locator = ExtentLocator::from_bits(bits);
             let (start, units) = (locator.start_unit(), locator.len_units());
-            let len = record_len(units, entry.tail);
+            let len = record_len(units, entry.tail());
             let payload = fits_largest(units, job.max_units)
                 .then(|| job.record.payload_of(len))
                 .flatten();
@@ -1401,6 +1401,7 @@ pub(super) struct Warm {
     /// The load certified these predecessor suffix ends.
     certified: Vec<(u64, u64)>,
     replacing: bool,
+    hand: Option<u32>,
 }
 
 impl Warm {
@@ -1645,6 +1646,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             installed: 0,
             certified,
             replacing,
+            hand: load.hand,
         }));
         self.metadata.phase = Phase::Warm;
     }
@@ -1722,11 +1724,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Err(ReaderRefusal::Memory) => return self.refuse(LoadRefusal::Memory, None, None),
             Err(ReaderRefusal::Slot) => return self.refuse(LoadRefusal::Limits, None, None),
         };
-        let mut reader = reader;
-        let kind = self.table.attach_facts().map(|facts| facts.kind);
-        reader
-            .decode()
-            .runs(kind.map_or(1, AttachShape::suffix_run));
         let reader = match source.captures_until {
             Some(until) => reader.reading_units(self.metadata.retries, until),
             None => reader,
@@ -2283,10 +2280,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             places.push((bound, taken.collect::<Vec<_>>()));
         }
         let installed: usize = folds.iter().map(|fold| fold.installed).sum();
+        let turn = spent.then_some(super::super::tables::Turn {
+            writer,
+            hand: warm.hand,
+        });
         // A panic in the fold found the tables malformed, and the fold's unwind poisons the capture, also in a tick
         // made while its thread already unwinds.
         let walk = PoisonOnUnwind(&mut capture);
-        let folded = tables.fold_lanes(pool, walk.0, folds, spent.then_some(writer));
+        let folded = tables.fold_lanes(pool, walk.0, folds, turn);
         walk.returned();
         if folded {
             pool.publish_deadline_bound(tables.state.earliest_deadline);
@@ -2404,6 +2405,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if committed {
             pool.commit_warm();
             pool.list_places();
+            let clock = pool.insert_step.load(std::sync::atomic::Ordering::Relaxed);
+            storage.sweep_behind_load(clock);
         }
         access.release();
         if !committed {

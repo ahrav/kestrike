@@ -338,14 +338,20 @@ fn a_start_over_a_full_file_system_names_the_file_and_the_cause_at_each_of_its_w
     let page = "soak store: Unknown: STORE/page-1-0: ";
     let shard = "soak store: Unknown: STORE/shard-1: ";
     let renewed = "soak store: Unavailable: STORE/shard-1: ";
-    let rows: [(&NvmeBinding, bool, &[&str]); 4] = [
-        (&shared, false, &[watermark, label, watermark, page, shard]),
-        (&shared, true, &[watermark, renewed]),
-        (&single, false, &[watermark, watermark, page, shard]),
-        (&single, true, &[watermark, renewed]),
+    let marked = "soak store: Log: STORE/watermark: ";
+    let fresh = [watermark, label, watermark, page, shard];
+    let rows: [(&NvmeBinding, bool, &[&str], usize); 4] = [
+        (&shared, false, &fresh, 2),
+        (&shared, true, &[watermark, renewed], 1),
+        (&single, false, &[watermark, watermark, page, shard], 2),
+        (&single, true, &[watermark, renewed], 1),
     ];
-    for (nvme, ran, writes) in rows {
+    for (nvme, ran, writes, marks) in rows {
         for step in [RecordStep::Create, RecordStep::Write, RecordStep::FileSync] {
+            let mut writes = writes.to_vec();
+            if step == RecordStep::FileSync {
+                writes.extend([marked].repeat(marks));
+            }
             for ahead in 0..=writes.len() {
                 let state = state("full-start");
                 let store = state.join(STORE_DIR).display().to_string();

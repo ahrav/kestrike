@@ -53,7 +53,7 @@ use crate::failover::report::tests::bare;
 use crate::failover::report::{Ended, Phase, RecordedRole, VolumeEntry, Withdrawal};
 use crate::failover::serving;
 use crate::host::agent::RESTART_GRACE_US;
-use crate::host::link::{Incarnation, STATUS_LEN, Status, StatusCell, encode_status};
+use crate::host::link::{Incarnation, STATUS_LEN, Status, StatusCell, VERSION, encode_status};
 use crate::host::supervise::{Policy, Terms};
 use crate::host::time_namespace::Source;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
@@ -405,6 +405,8 @@ fn ran(
             assert_eq!(encode_status(&laid, &mut frame), Ok(STATUS_LEN));
             fs::write(file(name), frame).unwrap();
             fs::write(file("short"), &frame[..STATUS_LEN - 1]).unwrap();
+            frame[..2].copy_from_slice(&(VERSION + 1).to_be_bytes());
+            fs::write(file("later"), frame).unwrap();
         }
         let (incarnation, status) = (incarnation.get().to_string(), status.to_string());
         let dir = stage.dir.as_os_str().to_owned();
@@ -842,7 +844,12 @@ fn orphaned(stage: &Stage, plant: Option<Plant>, bound: Duration) -> Result<(), 
         let starter = scope.spawn(|| {
             PLANT.set(plant);
             let first = Incarnation::new(1).unwrap();
-            let launched = launch(Path::new("/bin/sh"), &|_| words.clone(), first, None);
+            let launched = launch(
+                Path::new("/bin/sh"),
+                &|_| words.clone(),
+                (first, false),
+                None,
+            );
             let Launch::Started(child) = launched else {
                 panic!("the stub's launch: {launched:?}");
             };
@@ -1176,7 +1183,12 @@ fn a_proc_that_refuses_the_descriptor_s_checks_makes_no_child() {
                 .collect();
             let first = Incarnation::new(1).unwrap();
             refuse(libc::SYS_openat2, libc::EACCES);
-            let launched = launch(Path::new("/bin/sh"), &|_| words.clone(), first, None);
+            let launched = launch(
+                Path::new("/bin/sh"),
+                &|_| words.clone(),
+                (first, false),
+                None,
+            );
             let Launch::None(refused) = launched else {
                 panic!("a launch under a `/proc` that refuses the checks: {launched:?}");
             };
@@ -1572,7 +1584,12 @@ fn a_record_closes_a_part_a_write_left_and_adds_no_line_behind_a_write_that_took
 fn fed(stage: &Stage, name: &str, bytes: &[u8]) -> Child {
     let words = ["-c", "exit 0"].map(OsString::from);
     let first = Incarnation::new(1).unwrap();
-    let mut child = match launch(Path::new("/bin/sh"), &|_| words.to_vec(), first, None) {
+    let mut child = match launch(
+        Path::new("/bin/sh"),
+        &|_| words.to_vec(),
+        (first, false),
+        None,
+    ) {
         Launch::Started(child) => child,
         other => panic!("the stub's launch: {other:?}"),
     };
@@ -2070,6 +2087,55 @@ fn a_status_of_another_incarnation_or_volume_and_a_refused_frame_are_dropped_and
                 "status 1 phase=Serving",
                 "end 1 exit=3 label=rerun",
                 "start 2",
+                "end 2 exit=0 label=stopped",
+            ];
+            assert_eq!(stage.told(), told);
+        },
+    );
+}
+
+#[test]
+fn each_frame_of_another_link_version_counts_in_the_cell_and_a_child_s_first_one_takes_the_line() {
+    exact_child::run(
+        "bind::supervise::tests::each_frame_of_another_link_version_counts_in_the_cell_and_a_child_s_first_one_takes_the_line",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-later");
+            let cell = StatusCell::default();
+            let acts = [
+                "f=starting,f=later,f=short,f=later,f=serving,b,x=3",
+                "t,f=later,f=serving,b,i",
+            ];
+            let (ended, said) = staged(&stage, &acts, &cell, &tenure, |stage| {
+                until("the second start", || stage.starts().get(1).cloned());
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            let starts = stage.starts();
+            let line = |began: &Began, refusal: &str| {
+                format!(
+                    "kestrike-owner: supervise: a frame of incarnation {}'s status pipe is refused and \
+                     dropped: {refusal}\n",
+                    began.incarnation
+                )
+            };
+            let version = "Version; the child's later frames of another link version are counted and not said";
+            let lines = [
+                line(&starts[0], version),
+                line(&starts[0], "Length"),
+                line(&starts[1], version),
+            ];
+            assert_eq!(said, lines.concat());
+            assert_eq!(cell.take_other_version(), 3);
+            assert_eq!(cell.take_other_version(), 0);
+            let serving = status(run_of(&starts[1]), Phase::Serving, Some(Ended::Rerun));
+            assert_eq!(cell.take(), Some(serving));
+            let told = [
+                "start 1",
+                "status 1 phase=Starting",
+                "status 1 phase=Serving",
+                "end 1 exit=3 label=rerun",
+                "start 2",
+                "status 2 phase=Serving",
                 "end 2 exit=0 label=stopped",
             ];
             assert_eq!(stage.told(), told);
@@ -2866,5 +2932,67 @@ fn a_planned_rerun_is_written_behind_a_serving_tenure_s_planned_withdrawal_alone
     assert_eq!(
         named_outside_tests(&["Withdraw", "(", "Cause", "::", "Planned", ")"]),
         rows(&[("crates/kestrike/src/host/duties_roll.rs", 1)])
+    );
+}
+
+#[test]
+fn the_start_s_bit_reads_true_for_its_one_word_and_false_for_a_missing_or_another_word() {
+    use std::ffi::OsStr;
+
+    assert!(crate::host::supervise::spaced_of(Some(OsStr::new("1"))));
+    for word in [
+        None,
+        Some("0"),
+        Some(""),
+        Some("2"),
+        Some("true"),
+        Some("1 "),
+    ] {
+        assert!(
+            !crate::host::supervise::spaced_of(word.map(OsStr::new)),
+            "{word:?}"
+        );
+    }
+}
+
+/// A launch gives its child the start's bit under [`SPACED_NAME`](crate::host::supervise::SPACED_NAME), `1` for a spaced start and `0` for
+/// every other, and the same words either way: the stub prints its count of words and the name's value. A
+/// launch that carried the bit as a word would start a program that reads no such word with a command line
+/// it refuses.
+#[test]
+fn a_launch_gives_its_child_the_start_s_bit_in_the_environment_and_the_same_words_either_way() {
+    exact_child::run(
+        "bind::supervise::tests::a_launch_gives_its_child_the_start_s_bit_in_the_environment_and_the_same_words_either_way",
+        CHILD_DEADLINE,
+        || {
+            use std::io::Read;
+
+            let script = format!(
+                "echo \"$# ${{{}-unset}}\"",
+                crate::host::supervise::SPACED_NAME
+            );
+            let words = ["-c", script.as_str(), "stub", "a", "b"].map(OsString::from);
+            let said = |spaced: bool| {
+                let first = Incarnation::new(1).unwrap();
+                let launched = launch(
+                    Path::new("/bin/sh"),
+                    &|_| words.to_vec(),
+                    (first, spaced),
+                    None,
+                );
+                let Launch::Started(mut child) = launched else {
+                    panic!("the stub's launch: {launched:?}");
+                };
+                let ended = descriptor::wait(&child.descriptor, true).unwrap();
+                assert_eq!(ended.and_then(|status| status.code()), Some(0));
+                let mut out = String::new();
+                let mut pipe = child.out.take().expect("the stub's standard output");
+                pipe.read_to_string(&mut out).unwrap();
+                (out, child.words.clone())
+            };
+            let (spaced, close) = (said(true), said(false));
+            assert_eq!((spaced.0.as_str(), close.0.as_str()), ("2 1\n", "2 0\n"));
+            assert_eq!(spaced.1, close.1);
+        },
     );
 }

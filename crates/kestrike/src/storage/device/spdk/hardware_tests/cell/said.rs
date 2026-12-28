@@ -128,17 +128,7 @@ enum Second {
     Own(File),
 }
 
-fn kind(out: libc::c_int) -> Option<libc::mode_t> {
-    let mut found = std::mem::MaybeUninit::<libc::stat>::uninit();
-    // SAFETY: `found` is writable for one `stat` record.
-    if unsafe { libc::fstat(out, found.as_mut_ptr()) } != 0 {
-        return None;
-    }
-    // SAFETY: a zero result means the kernel filled the whole record.
-    Some(unsafe { found.assume_init() }.st_mode & libc::S_IFMT)
-}
-
-/// After a character device or FIFO rejects `RWF_NOWAIT`, `second` sets `O_NONBLOCK` on a separate open file description to preserve `out`'s status flags.
+/// For a character device or FIFO, `second` sets `O_NONBLOCK` on a separate open file description to preserve `out`'s status flags.
 fn second(out: libc::c_int) -> Option<Second> {
     match kind(out)? {
         libc::S_IFCHR | libc::S_IFIFO => {
@@ -152,6 +142,16 @@ fn second(out: libc::c_int) -> Option<Second> {
         }
         _ => None,
     }
+}
+
+fn kind(out: libc::c_int) -> Option<libc::mode_t> {
+    let mut found = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: `found` is writable for one `stat` record.
+    if unsafe { libc::fstat(out, found.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    // SAFETY: a zero result means the kernel filled the whole record.
+    Some(unsafe { found.assume_init() }.st_mode & libc::S_IFMT)
 }
 
 fn sent(out: libc::c_int, own: &mut Option<Second>, bytes: &[u8]) -> Sent {
@@ -208,7 +208,7 @@ fn sent(out: libc::c_int, own: &mut Option<Second>, bytes: &[u8]) -> Sent {
 /// `wait` sets one poll budget for all lines. Each poll event permits one write attempt of at most `PIPE_BUF` bytes. The return value counts each line with at least one byte written, including a partially written final line.
 pub(crate) fn written_until(out: libc::c_int, lines: &[String], wait: Duration) -> usize {
     let began = Instant::now();
-    // For regular files, `Second::Direct` writes through `out`, advancing its file offset.
+    // `poll` always reports regular files writable. Direct writes advance `out`'s offset by the number of bytes written.
     let mut own = (kind(out) == Some(libc::S_IFREG)).then_some(Second::Direct);
     for (whole, line) in lines.iter().enumerate() {
         let text = format!("{line}\n");

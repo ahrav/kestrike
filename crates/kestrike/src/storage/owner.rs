@@ -131,8 +131,9 @@ pub(super) struct Pool {
     /// admission is open, the slot waits until that block is durable (HOLD-UNTIL-DURABLE); once a service call
     /// observed admission closed, the slot returns at zero rights whatever its position.
     pub(super) suffix_tail: std::sync::atomic::AtomicU64,
-    /// `suffix_due` encodes when the delta writer must next check the suffix, in nanoseconds: `0` while a sealed
-    /// block waits, the open block's flush time, and `u64::MAX` while nothing waits.
+    /// `suffix_due` encodes when the delta writer must next check the suffix, in nanoseconds: `0` while a write
+    /// command for sealed blocks is due, the write deadline for a shorter run of sealed blocks, the open block's
+    /// flush time, and `u64::MAX` while nothing waits.
     pub(super) suffix_due: std::sync::atomic::AtomicU64,
     pub(super) suffix_stamp: std::sync::atomic::AtomicU64,
     /// The [`CaptureEpoch`](super::recovery::CaptureEpoch): the count of wholesale membership replacements.
@@ -333,6 +334,7 @@ impl<P: Platform> Storage<P> {
     }
 
     /// The terms of [`ValidatedConfig::structural_floor`] as this storage recorded them from its configuration, or `None` unless the storage is live.
+    /// `ceiling` is the placeable units of an empty payload of one part. Validation held `low_units` to [`ValidatedConfig::placeable_ceiling`], which is at most that value.
     pub(crate) fn floor_terms(&self) -> Option<super::config::FloorTerms> {
         let pool = self.live_pool()?;
         Some(super::config::FloorTerms {
@@ -340,9 +342,32 @@ impl<P: Platform> Storage<P> {
             record_units: pool.image.largest_units,
             ceiling: super::extent::empty_placeable(
                 pool.descriptor().geometry.payload_units(),
+                0,
                 pool.image.largest.units(0),
+                1,
             ),
             marks: pool.watermarks(),
+        })
+    }
+
+    /// Returns the storage limits for `encoding` with `admitted` set to `false`. `None` unless the storage is live,
+    /// each count is nonzero and the largest record's units fit 32 bits.
+    pub fn stated_limits(
+        &self,
+        encoding: super::device::BlockWrite,
+    ) -> Option<crate::failover::records::StatedLimits> {
+        use core::num::{NonZeroU32, NonZeroU64};
+        let pool = self.live_pool()?;
+        let descriptor = pool.descriptor();
+        let largest = u32::try_from(pool.image.largest.units(0)).ok()?;
+        Some(crate::failover::records::StatedLimits {
+            slots: NonZeroU64::new(descriptor.slot_count as u64)?,
+            payload_units: NonZeroU64::new(descriptor.geometry.payload_units())?,
+            reserve_units: NonZeroU64::new(pool.image.reserve_units)?,
+            chunk_len: NonZeroU32::new(self.record.chunk_len())?,
+            encoding,
+            largest_units: NonZeroU32::new(largest)?,
+            admitted: false,
         })
     }
 
@@ -675,7 +700,7 @@ impl<P: Platform> Storage<P> {
     pub(crate) fn capture_key_pair(&self) -> Option<KeyPair> {
         let index = self.index()?;
         let keyed = super::CHECKPOINT_KEYED_VERSION;
-        let drawn = super::CHECKPOINT_WRITTEN_VERSION == keyed;
+        let drawn = super::CHECKPOINT_WRITTEN_VERSION >= keyed;
         #[cfg(test)]
         let drawn = drawn && !READER_CAPTURE.get();
         match drawn {
@@ -1087,6 +1112,22 @@ impl Pool {
             .expect("a sequence holds every extent its lookup names");
         access.release();
         Some(ExtentLocator::from_bits(bits))
+    }
+
+    /// `sequence_hint` returns the locator at `index` of the prefix that `id`'s slot names, read under one [`try_lock_quiet`](Self::try_lock_quiet).
+    /// It returns `None` if `try_lock_quiet` fails, the slot's locator does not decode as `Held::Sequence`, `prefix(block, id, count)` fails, or `index` falls outside the returned prefix.
+    pub(super) fn sequence_hint(&self, id: AllocationId, index: u32) -> Option<ExtentLocator> {
+        let mut access = self.try_lock_quiet().ok()?;
+        let mut tables = access.tables();
+        let bits = match Held::decode(tables.held_locator(id.slot().0)) {
+            Some(Held::Sequence { block, count }) => {
+                (tables.blocks().prefix(block, id, count).ok())
+                    .and_then(|prefix| prefix.get(index as usize).copied())
+            }
+            _ => None,
+        };
+        access.release();
+        bits.map(ExtentLocator::from_bits)
     }
 
     /// The headroom watermarks, or `None` for a storage configured without

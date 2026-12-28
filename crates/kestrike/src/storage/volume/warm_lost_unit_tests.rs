@@ -1,8 +1,9 @@
 use super::*;
-use crate::storage::FillReserveError;
-use crate::storage::device::DeviceStatus;
 use crate::storage::device::sim::Captured;
+use crate::storage::device::{BlockWrite, DeviceStatus};
 use crate::storage::recovery::Labeled;
+use crate::storage::recovery::checkpoint::Units;
+use crate::storage::{FillReserveError, word};
 
 const UNREADABLE: Fault = Fault::Status(DeviceStatus::Nvme((2 << 9) | (0x81 << 1)));
 const ABORTED: Fault = Fault::Status(DeviceStatus::Nvme(0x07 << 1));
@@ -735,9 +736,10 @@ fn a_lost_unit_beside_a_damaged_one_in_one_read_window_costs_the_rows_of_both_an
     assert_eq!(store.borrow()[..], before[..], "the media are unchanged");
 }
 
-fn keyed_wide_checkpoint(pair: crate::index::KeyPair) -> Checkpointed {
-    use crate::storage::device::BlockWrite;
-    use crate::storage::recovery::key_pair_tests::keyed;
+/// The second return value lists the zero-based units of the slot whose stored bytes `encode` changed.
+fn encoded_wide_checkpoint(
+    encode: impl FnOnce(Checkpoint, &[CaptureEntry]) -> Units,
+) -> (Checkpointed, Vec<usize>) {
     let objects = (1..=WIDE as u16).map(|n| (wide_key(n), vec![n as u8; 40]));
     let (store, entries, named, layout, session, _) =
         checkpointed_on(&wide(|_| {}), WIDE_LAYOUT, objects);
@@ -746,23 +748,133 @@ fn keyed_wide_checkpoint(pair: crate::index::KeyPair) -> Checkpointed {
         session,
         capture: named.capture,
     };
-    let units = keyed(BlockWrite::Atomic, checkpoint, &entries, pair);
+    let units = encode(checkpoint, &entries);
+    assert_eq!(
+        units.len(),
+        named.units as usize,
+        "premise: the slot's units"
+    );
     let slot = slot_start(named, &layout) as usize;
+    let mut changed = Vec::new();
     {
         let mut media = store.borrow_mut();
-        assert_eq!(
-            media[slot + IO_UNIT..][..IO_UNIT],
-            units[1][..],
-            "premise: the keyed encoding holds the written slot's data units"
-        );
-        assert_ne!(
-            media[slot..][..IO_UNIT],
-            units[0][..],
-            "premise: the written unit 0 states no key pair"
-        );
-        media[slot..][..IO_UNIT].copy_from_slice(&units[0][..]);
+        for (at, unit) in units.iter().enumerate() {
+            let held = &mut media[slot + at * IO_UNIT..][..IO_UNIT];
+            if held[..] != unit[..] {
+                held.copy_from_slice(&unit[..]);
+                changed.push(at);
+            }
+        }
     }
-    (store, entries, named, layout)
+    ((store, entries, named, layout), changed)
+}
+
+fn keyed_wide_checkpoint(pair: crate::index::KeyPair) -> Checkpointed {
+    use crate::storage::recovery::key_pair_tests::keyed;
+    let (checkpointed, changed) = encoded_wide_checkpoint(|checkpoint, entries| {
+        keyed(BlockWrite::Atomic, checkpoint, entries, pair)
+    });
+    assert_eq!(
+        changed,
+        [0],
+        "premise: the written slot holds the keyed encoding's data units and a unit 0 that states no key pair"
+    );
+    checkpointed
+}
+
+#[test]
+fn a_lost_data_unit_of_a_slot_that_states_the_hand_costs_its_rows_alone_and_its_lost_unit_0_holds_the_load()
+ {
+    use crate::storage::policy::PolicySlot;
+    use crate::storage::recovery::CutHand;
+    use crate::storage::recovery::read_mark_tests::{encoded, third};
+    let (k0, k1) = WIDE_HASH;
+    let pair = crate::index::KeyPair::new(k0, k1);
+    let mut stated = 0;
+    let ((store, entries, named, layout), changed) =
+        encoded_wide_checkpoint(|checkpoint, entries| {
+            stated = entries[2 * ROWS].slot();
+            let hand = CutHand {
+                slot: stated as u32,
+                swept: true,
+            };
+            let parts = (Some(pair), Some(hand));
+            encoded(BlockWrite::Atomic, checkpoint, entries, parts)
+        });
+    assert_eq!(
+        changed,
+        (0..named.units as usize).collect::<Vec<_>>(),
+        "premise: unit 0 states the pair and the hand, and each data unit holds a marked row"
+    );
+    let before = store.borrow().clone();
+    let slot = slot_start(named, &layout);
+    let at = slot + 3 * UNIT;
+    let lost = 2 * ROWS..3 * ROWS;
+    let slots_of = |marked: bool| {
+        let rows = entries.iter().enumerate();
+        let kept = rows.filter(|(row, _)| !lost.contains(row) && (!marked || third(*row)));
+        let mut slots: Vec<usize> = kept.map(|(_, entry)| entry.slot()).collect();
+        slots.sort_unstable();
+        slots
+    };
+    let (every, marked) = (slots_of(false), slots_of(true));
+    let split = every.partition_point(|&slot| slot < stated);
+    let from_the_hand = [&every[split..], &every[..split]].concat();
+    for (buffer_len, windows) in [(4096, 0), (16_384, 1)] {
+        let storage = wide(|_| {});
+        let retries = storage.metadata_retries as usize;
+        let ended = attached(
+            storage,
+            (&store, named, layout),
+            (buffer_len, true, &[]),
+            covering(at, UNREADABLE),
+            |storage, volume, _| {
+                live(storage, volume);
+                let pool = storage.live_pool().unwrap();
+                let mut access = pool.lock().unwrap();
+                let mut order = access.tables().queue().members();
+                access.release();
+                order.reverse();
+                assert_eq!(
+                    order, from_the_hand,
+                    "the hand's own member is lost: the list starts at the next installed slot behind it"
+                );
+                let visited =
+                    |&slot: &usize| word::checked(pool.records()[slot].word()) & word::VISITED != 0;
+                let marks: Vec<usize> = every.iter().copied().filter(visited).collect();
+                assert_eq!(marks, marked, "each installed entry keeps its read mark");
+                let mut reader = storage.register().unwrap();
+                assert!(
+                    matches!(
+                        lookup(&mut reader, &entries[0].key, 4),
+                        Err(LookupError::Contended)
+                    ),
+                    "a restored slot grants nothing while the slot waits for its replacement"
+                );
+            },
+        );
+        assert_eq!(
+            (ended.outcome, ended.resident, ended.writes, ended.replacing),
+            (MetadataOutcome::Open, WIDE - ROWS, 0, true),
+            "reads of {buffer_len} bytes: the 359 entries off the lost unit install with no device write"
+        );
+        let warm = ended.warm;
+        assert_eq!(
+            (warm.failed_units, warm.unread_units, warm.first_damage),
+            (0, 1, Some(UnitDamage::Unread { unit: 3 })),
+            "reads of {buffer_len} bytes"
+        );
+        assert_eq!(ended.reads_of(at), windows + retries + 1);
+    }
+    let counts = attached(
+        wide(|_| {}),
+        (&store, named, layout),
+        (4096, true, &[]),
+        covering(slot, UNREADABLE),
+        untouched,
+    );
+    held(&counts, "unit 0, which states the hand");
+    assert_eq!(store.borrow()[..], before[..], "the media are unchanged");
 }
 
 #[test]
