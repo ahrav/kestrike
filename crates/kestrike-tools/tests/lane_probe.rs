@@ -393,11 +393,13 @@ fn a_command_whose_exit_is_not_read_exits_1_with_the_reason_on_a_line_of_its_own
 /// 255 in decimal digits. Each row of such a status names a command that does not exist: a tool that started
 /// its command ahead of its read of the status would exit 1 with the reason of the failed start, and with no
 /// usage. The usage is stated here once by its text, and each row holds the tool's line to the constant.
-/// Behind the rows, four starts with such a status, `two` and `256`, each plain and behind the word `pair`,
-/// name a command that can start: a `bash` program that makes a file in a directory of the case's own. A
-/// start ahead of the four, with the same command behind a status the tool can read, shows that the command
+/// Behind the rows, six starts with such a status, `two`, `256` and `+2`, each plain and behind the word
+/// `pair`, name a command that can start: a `bash` program that makes a file in a directory of the case's
+/// own. `+2` is a word that a number's reader takes for 2 and that no command gives as a status, so a tool
+/// that read its status with such a reader would start the command behind it. A
+/// start ahead of the six, with the same command behind a status the tool can read, shows that the command
 /// makes that file where the tool starts it, and the case then removes the file. Behind the usage of each
-/// of the four no entry stands at that file's name, so a tool that ran its command and then stated the
+/// of the six no entry stands at that file's name, so a tool that ran its command and then stated the
 /// usage fails here, where it passes each row of the missing command if it passes over a start that fails.
 /// A tool that started the command and did not wait for it can pass: the case reads the name once, behind
 /// the tool's exit.
@@ -435,7 +437,14 @@ fn words_the_tool_cannot_read_exit_2_with_the_usage_and_start_no_command() {
     let made = marker.symlink_metadata().is_ok_and(|entry| entry.is_file());
     assert!(made, "the control: the started command makes its file");
     std::fs::remove_file(&marker).expect("the control's file is removed");
-    let statuses: [&[&str]; 4] = [&["two"], &["pair", "two"], &["256"], &["pair", "256"]];
+    let statuses: [&[&str]; 6] = [
+        &["two"],
+        &["pair", "two"],
+        &["256"],
+        &["pair", "256"],
+        &["+2"],
+        &["pair", "+2"],
+    ];
     for status in statuses {
         let words = [status, &command].concat();
         let ran = probed(&words);
