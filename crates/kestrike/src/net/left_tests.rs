@@ -132,7 +132,11 @@ fn a_frame_of_a_get_the_owner_ended_or_of_a_live_get_draws_no_cancel() {
     client.data(SESSION, &data, lease_of(&pool, &bytes), 0);
     assert_eq!(client.outcome(complete), Some(Outcome::Complete));
     let receipt = (Kind::Ack, get.request, 0);
-    assert_eq!(polled(&mut client, 4), [receipt], "the final ACK");
+    assert_eq!(
+        polled(&mut client, 4),
+        [],
+        "the final ACK waits one gap wait in the kept record"
+    );
     for retired in [false, true] {
         assert!(
             !retired || client.close(complete),
@@ -140,11 +144,10 @@ fn a_frame_of_a_get_the_owner_ended_or_of_a_live_get_draws_no_cancel() {
         );
         client.start(SESSION, &start, 0);
         client.data(SESSION, &data, lease_of(&pool, &bytes), 0);
-        let again: &[(Kind, u64, u16)] = if retired { &[] } else { &[receipt] };
         assert_eq!(
             polled(&mut client, 4),
-            again,
-            "a late copy of a complete GET"
+            [receipt],
+            "a late copy of a complete GET draws its final ACK, retired {retired}"
         );
     }
     let (missing, get) = fetched(&mut client, [8; 32]);
@@ -303,6 +306,7 @@ fn begun(core: &mut UploadCore<'_>, requests: &mut ClientRequests<'_>, n: u8) ->
         serial: SERIAL,
         status: Status::Cancelled,
         operation: Operation::Put,
+        receipt: None,
     };
     (id, left)
 }

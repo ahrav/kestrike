@@ -869,7 +869,10 @@ fn run(scenario: Scenario<'_>) -> Run {
         let report = pool.report();
         assert_eq!(report.data + report.control + report.free, report.count);
         assert!(report.data <= data_boxes);
-        if closed.iter().all(|closed| *closed) && held.is_empty() {
+        let settled = owner.requests().census() == Default::default()
+            && client.deadline().is_none()
+            && !client.due();
+        if closed.iter().all(|closed| *closed) && held.is_empty() && settled {
             break;
         }
     }
@@ -973,6 +976,10 @@ fn lost_final_controls_are_recovered() {
         if lose == Lose::Get {
             assert!(run.get_retries > 0);
         } else {
+            assert!(
+                run.owner_retries > 0,
+                "the owner resends its last fragment, and the kept record answers"
+            );
             assert_eq!(
                 run.ack_retries, 0,
                 "the client retries no ACK behind its outcome"
@@ -1478,20 +1485,98 @@ fn the_first_fragment_binds_the_manifest_and_the_last_one_ends_the_request() {
     }
     let object: Vec<u8> = (0..9000).map(|n| n as u8).collect();
     assert_eq!(bytes, object);
-    assert!(!client.close(id), "the final ACK is due");
-    assert_eq!(client.poll(0, 4, |_| false), 0);
-    assert!(!client.close(id), "a send that takes nothing leaves it due");
-    asks.clear();
-    client.poll(0, 4, |ask| {
-        asks.push(ask.header);
+    assert_eq!(
+        client.poll(0, 4, |_| true),
+        0,
+        "the final ACK waits in the kept record"
+    );
+    assert!(client.close(id), "the slot is free at the outcome");
+    client.check_timers();
+    client.tick(GAP_WAIT_US - 1);
+    assert_eq!(client.poll(GAP_WAIT_US - 1, 4, |_| true), 0);
+    client.tick(GAP_WAIT_US);
+    assert_eq!(client.poll(GAP_WAIT_US, 4, |_| false), 0);
+    let acks = |client: &mut Fetcher<'_>, now: u64| {
+        let mut acks = Vec::new();
+        client.poll(now, 4, |ask| {
+            let ask = ask.header;
+            acks.push((ask.kind, ask.index, ask.count, ask.allocation, ask.total));
+            true
+        });
+        acks
+    };
+    assert_eq!(
+        acks(&mut client, GAP_WAIT_US),
+        [(Kind::Ack, 2, 2, 9, 9000)],
+        "the lone final ACK leaves one gap wait behind the outcome"
+    );
+    assert_eq!(acks(&mut client, 2 * GAP_WAIT_US), [], "it leaves once");
+    let (header, lease) = data(1);
+    client.data(SESSION, &header, lease, 3 * GAP_WAIT_US);
+    assert_eq!(
+        acks(&mut client, 3 * GAP_WAIT_US),
+        [(Kind::Ack, 2, 2, 9, 9000)],
+        "a resent fragment that names the kept record draws the final ACK at once"
+    );
+    client.check_timers();
+}
+
+/// When a GET reuses a completed request's wire slot, the client discards the retained final ACK and ignores retransmitted DATA for the completed request.
+#[test]
+fn a_get_on_the_wire_slot_of_a_completed_request_drops_the_kept_final_ack() {
+    let crc = Crc32c::detect();
+    let mut budget = EngineBudget::new(1 << 24);
+    let pool = pool8();
+    let releases = Releases::new(4, &mut budget).unwrap();
+    let mut client =
+        Fetcher::new(FETCH, RequestTable::new(4, 1, 4), &releases, &mut budget).unwrap();
+    let id = client
+        .fetch(SESSION, [7; 32], 1 << 10, 1 << 20, 0, 1_000_000)
+        .unwrap();
+    let get = last_sent(&mut client, 0);
+    let body = vec![7u8; 1000];
+    let header = Header {
+        kind: Kind::Data,
+        allocation: 9,
+        total: 1000,
+        metadata_len: 0,
+        body_len: 1000,
+        index: 0,
+        count: 1,
+        offset: 0,
+        grant: 0,
+        remaining_ms: 0,
+        ..get
+    };
+    let bytes = datagram(crc, header, 3, 1, [&body, &[]]);
+    let header = parse(crc, &bytes, false).unwrap().header();
+    client.data(SESSION, &header, lease_of(&pool, &bytes), 0);
+    assert_eq!(client.outcome(id), Some(Outcome::Complete));
+    drop(client.take(id).expect("the fragment"));
+    assert!(client.close(id));
+    let next = client
+        .fetch(SESSION, [8; 32], 1 << 10, 1 << 20, 100, 1_000_000)
+        .unwrap();
+    let mut sent = Vec::new();
+    client.tick(GAP_WAIT_US);
+    client.poll(GAP_WAIT_US, 4, |ask| {
+        sent.push((ask.header.kind, ask.header.request >> 48));
         true
     });
-    let acks: Vec<_> = (asks.iter())
-        .map(|ask| (ask.kind, ask.index, ask.count, ask.allocation, ask.total))
-        .collect();
-    assert_eq!(acks, [(Kind::Ack, 2, 2, 9, 9000)]);
+    assert_eq!(
+        sent,
+        [(Kind::Get, get.request >> 48)],
+        "the GET on the same wire slot leaves alone"
+    );
+    client.data(SESSION, &header, lease_of(&pool, &bytes), 2 * GAP_WAIT_US);
+    client.tick(2 * GAP_WAIT_US);
+    assert_eq!(
+        client.poll(2 * GAP_WAIT_US, 4, |_| true),
+        0,
+        "a frame of the earlier identity draws nothing"
+    );
+    assert_eq!(client.outcome(next), None);
     client.check_timers();
-    assert!(client.close(id), "the slot is free behind the final ACK");
 }
 
 /// Only an application release grows the client's grant: received and duplicate fragments add nothing, each dropped lease adds one, and the lease stays readable after its request closed.
@@ -2679,11 +2764,13 @@ fn a_gap_queues_acks_with_the_receipt_mask_once_it_outlasts_the_wait() {
     assert_eq!(client.report().gap_acks, 2);
     assert_eq!(client.report().ack_retries, 0, "a gap ACK spends no retry");
     deliver_at(&mut client, &pool, crc, SESSION, &start, 3, again_at + 10);
-    let filled = last_sent(&mut client, again_at + 10);
+    assert_eq!(client.outcome(id), Some(Outcome::Complete));
+    client.tick(again_at + 10 + GAP_WAIT_US);
+    let filled = last_sent(&mut client, again_at + 10 + GAP_WAIT_US);
     assert_eq!(
         (filled.index, filled.offset),
         (6, 0),
-        "every held fragment acknowledged"
+        "every held fragment acknowledged, one gap wait behind the outcome"
     );
     while client.take(id).is_some() {}
     assert_eq!(client.outcome(id), Some(Outcome::Complete));
@@ -4361,18 +4448,23 @@ fn an_ack_behind_the_grant_s_last_fragment_goes_once_more_when_the_owner_stays_s
     let last = 2_500;
     deliver_at(&mut client, &pool, crc, SESSION, &start, 4, last);
     deliver_at(&mut client, &pool, crc, SESSION, &start, 5, last);
-    assert_eq!(acks(&mut client, last), [(6, 8)]);
     assert_eq!(
         client.outcome(id),
         Some(Outcome::Complete),
         "the last fragment decides the request"
     );
+    assert_eq!(acks(&mut client, last), []);
+    assert_eq!(acks(&mut client, last + GAP_WAIT_US - 1), []);
     assert_eq!(
         acks(&mut client, last + GAP_WAIT_US),
+        [(6, 8)],
+        "the final ACK leaves one gap wait behind the outcome"
+    );
+    assert_eq!(
+        acks(&mut client, last + GAP_WAIT_US + GAP_ACK_US),
         [],
         "the final ACK goes once"
     );
-    assert_eq!(acks(&mut client, last + GAP_WAIT_US + GAP_ACK_US), []);
     let report = client.report();
     assert_eq!((report.gap_acks, report.ack_retries), (0, 0));
 }
@@ -4434,16 +4526,16 @@ fn acks_of_a_get(window: u32, count: u32, group: u32) -> Vec<[Vec<(u32, u32)>; 2
     let get = last_sent(&mut client, 0);
     let start = start_for(&get, u64::from(count) * 8192);
     client.start(session, &start, 0);
-    let acks = |client: &mut Fetcher<'_>| {
+    let acks = |client: &mut Fetcher<'_>, now: u64| {
         let mut acks = Vec::new();
-        client.poll(0, 4, |ask| {
+        client.poll(now, 4, |ask| {
             assert_eq!(ask.header.kind, Kind::Ack);
             acks.push((ask.header.index, ask.header.grant));
             true
         });
         acks
     };
-    assert_eq!(acks(&mut client), [(0, window)], "the manifest ACK");
+    assert_eq!(acks(&mut client, 0), [(0, window)], "the manifest ACK");
     let (mut steps, mut next, mut advertised) = (Vec::new(), 0, window);
     while next < count {
         let end = (next + group).min(count).min(advertised);
@@ -4452,13 +4544,20 @@ fn acks_of_a_get(window: u32, count: u32, group: u32) -> Vec<[Vec<(u32, u32)>; 2
             deliver(&mut client, &pool, crc, session, &start, index);
         }
         next = end;
-        let receipts = acks(&mut client);
+        let mut receipts = acks(&mut client, 0);
+        // The final ACK leaves from the kept record one gap wait behind the outcome.
+        let now = if next == count { GAP_WAIT_US } else { 0 };
+        if next == count {
+            assert_eq!(receipts, [], "the final ACK waits");
+            client.tick(now);
+            receipts = acks(&mut client, now);
+        }
         while let Some(lease) = client.take(id) {
             drop(lease);
         }
-        let alone = acks(&mut client);
+        let alone = acks(&mut client, now);
         assert!(!client.due(), "a poll with nothing new has no frame");
-        assert_eq!(acks(&mut client), [], "a poll with nothing new");
+        assert_eq!(acks(&mut client, now), [], "a poll with nothing new");
         client.check_timers();
         advertised = receipts
             .iter()

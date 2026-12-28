@@ -22,6 +22,7 @@ use super::fetch::{Fetch, FetchCoreError, Releases};
 use super::frame::{Header, Status};
 use super::namespace::{Operated, Operation};
 use super::requests::{RequestId, RequestPressure, RequestTable};
+use super::serve::Manifest;
 use super::session::Admitted;
 use super::upload::Upload;
 
@@ -53,6 +54,13 @@ pub struct Left {
     pub serial: u64,
     pub status: Status,
     pub operation: Operation,
+    pub receipt: Option<Receipt>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Receipt {
+    pub manifest: Manifest,
+    pub grant: u32,
 }
 
 /// One endpoint's requests of every operation, with their wire identities and their release-board slots.
@@ -176,6 +184,23 @@ impl<'p, R: ClientRecord> ClientNamespace<'p, R> {
 
     pub(super) fn leave(&mut self, left: Left) {
         self.wires.leave(left);
+    }
+
+    pub(super) fn leave_received(&mut self, left: Left, due_us: u64) {
+        self.wires.leave(left);
+        self.wires
+            .wait(left.peer, RequestId::from_wire(left.wire).slot(), due_us);
+    }
+
+    pub(super) fn ack_deadline(&self) -> Option<u64> {
+        (self.wires.waits > 0).then_some(self.wires.ack_floor)
+    }
+
+    #[inline]
+    pub(super) fn ripen(&mut self, now_us: u64) {
+        if self.wires.waits > 0 && now_us >= self.wires.ack_floor && self.wires.ripen(now_us) {
+            self.releases.mark_left(self.table.slots());
+        }
     }
 
     #[cold]
@@ -360,6 +385,9 @@ struct Wires {
     armed: Box<[u64]>,
     uploads: Box<[u64]>,
     dues: u32,
+    ack_at: Box<[u64]>,
+    waits: u32,
+    ack_floor: u64,
 }
 
 fn of(operation: Operation) -> usize {
@@ -377,7 +405,7 @@ impl Wires {
 
     fn charge(peers: u16, width: u32) -> Option<usize> {
         usize::from(peers).checked_mul(
-            width as usize * (size_of::<u16>() + size_of::<[Option<Left>; 2]>())
+            width as usize * (size_of::<u16>() + size_of::<[Option<Left>; 2]>() + size_of::<u64>())
                 + 6 * width.div_ceil(64) as usize * size_of::<u64>(),
         )
     }
@@ -396,6 +424,9 @@ impl Wires {
             armed: vec![0; peers * words].into_boxed_slice(),
             uploads: vec![0; peers * words].into_boxed_slice(),
             dues: 0,
+            ack_at: vec![u64::MAX; peers * width as usize].into_boxed_slice(),
+            waits: 0,
+            ack_floor: u64::MAX,
         }
     }
 
@@ -436,7 +467,13 @@ impl Wires {
         if self.refused[at] & 1 << (slot % 64) != 0 {
             self.refused[row..row + self.words].fill(0);
         }
-        self.routes[usize::from(peer.0) * self.width as usize + usize::from(slot)] = table;
+        let place = usize::from(peer.0) * self.width as usize + usize::from(slot);
+        self.routes[place] = table;
+        if self.left[place][0].is_some_and(|left| left.receipt.is_some()) {
+            self.left[place][0] = None;
+            self.lower(Operation::Get, at, 1 << (slot % 64));
+            self.unwait(place);
+        }
     }
 
     /// `mark` sets the refusal bit only when `peer` has a row and `slot` is below `width`.
@@ -509,6 +546,9 @@ impl Wires {
         if !(unanswered && self.left[at][of(Operation::Put)].is_some()) {
             self.lower(left.operation, word, bit);
             self.left[at][of(left.operation)] = Some(left);
+            if left.operation == Operation::Get {
+                self.unwait(at);
+            }
         }
         if left.operation == Operation::Put {
             self.armed[word] |= bit;
@@ -520,14 +560,58 @@ impl Wires {
 
     fn answer(&mut self, session: Admitted, header: &Header, operation: Operation) -> bool {
         match self.named(session, header, operation) {
-            Some((_, word, bit)) => {
+            Some((at, word, bit)) => {
                 if operation == Operation::Put {
                     self.armed[word] &= !bit;
+                } else {
+                    self.unwait(at);
                 }
                 self.raise(operation, word, bit)
             }
             None => false,
         }
+    }
+
+    fn wait(&mut self, peer: PeerId, slot: u16, due_us: u64) {
+        if let Some((at, ..)) = self.place(peer, slot) {
+            self.unwait(at);
+            self.ack_at[at] = due_us;
+            self.waits += 1;
+            self.ack_floor = self.ack_floor.min(due_us);
+        }
+    }
+
+    fn unwait(&mut self, at: usize) {
+        if self.ack_at[at] != u64::MAX {
+            self.ack_at[at] = u64::MAX;
+            self.waits -= 1;
+            if self.waits == 0 {
+                self.ack_floor = u64::MAX;
+            }
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn ripen(&mut self, now_us: u64) -> bool {
+        let (width, mut raised, mut floor) = (self.width as usize, false, u64::MAX);
+        for at in 0..self.ack_at.len() {
+            let due_us = self.ack_at[at];
+            if due_us > now_us {
+                floor = floor.min(due_us);
+                continue;
+            }
+            self.ack_at[at] = u64::MAX;
+            self.waits -= 1;
+            let (peer, slot) = (at / width, at % width);
+            raised |= self.raise(
+                Operation::Get,
+                peer * self.words + slot / 64,
+                1 << (slot % 64),
+            );
+        }
+        self.ack_floor = floor;
+        raised
     }
 
     fn heard(&mut self) -> bool {
@@ -602,5 +686,8 @@ impl Wires {
         self.armed.fill(0);
         self.uploads.fill(0);
         self.dues = 0;
+        self.ack_at.fill(u64::MAX);
+        self.waits = 0;
+        self.ack_floor = u64::MAX;
     }
 }

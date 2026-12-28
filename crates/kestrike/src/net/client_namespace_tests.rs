@@ -455,6 +455,7 @@ fn left(peer: u16, wire: u64, operation: Operation) -> Left {
         serial: 0,
         status: Status::Cancelled,
         operation,
+        receipt: None,
     }
 }
 
@@ -730,9 +731,9 @@ fn an_upload_its_spent_resends_ended_marks_its_wire_slot_and_an_ended_get_marks_
 }
 
 #[test]
-fn the_namespace_charges_two_identities_of_64_bytes_for_each_wire_slot() {
+fn the_namespace_charges_two_identities_of_96_bytes_and_a_due_time_for_each_wire_slot() {
     let table = RequestTable::<Record>::new(8, 2, 4);
-    let wire_slot = size_of::<u16>() + 2 * 64;
+    let wire_slot = size_of::<u16>() + 2 * 96 + size_of::<u64>();
     let words = 6 * size_of::<u64>();
     assert_eq!(
         ClientNamespace::charge(&table),
