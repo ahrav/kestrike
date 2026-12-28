@@ -428,7 +428,7 @@ fn standing(out: &Path) -> [bool; 4] {
     NAMES.map(|name| out.join(name).exists())
 }
 
-/// `Syncs` records the path of each sync and the names that stand at the call, and fails each call from the `sound`th on.
+/// `Syncs` records the path of each sync and the names that stand at the call, passes the first `sound` calls and fails each one behind them.
 struct Syncs<'a> {
     out: &'a Path,
     sound: usize,

@@ -409,8 +409,10 @@ Each of the 23 puts has a waiting place for a free run of units, as each of
 the 4 puts has on `ebs` and `hdd`.
 
 Its low-unit mark is 4,349 units where the mark of an owner of 4 puts is 2,268,
-so fewer objects rest on its volume than the table above gives, and a volume
-that places fewer units than the mark is refused at the plan.
+both under an `object_bytes` of 253,888. The mark falls with `object_bytes`,
+since the plan builds it from the units of the largest object. So fewer
+objects rest on the volume than the table above gives, and the plan refuses a
+volume whose units do not hold the mark and one largest object beside it.
 
 Where the driver keeps 48 commands, the same owner attaches once and serves
 over the same arena with a table of 48: 36 reads and 11 writes, 36 gets and
@@ -722,8 +724,9 @@ first request behind its load, so the read takes the device's time. The
 share goes on pacing the serving owner's capture pass and journal blocks. A
 slot holds 41 entries in each unit of 4 KiB behind its first unit, so a
 checkpoint of 131,072 objects is 13,099,008 bytes in 51 commands, and one of
-1,835,008 objects, the most a plan admits, is 183,328,768 bytes in 700
-commands.
+1,835,008 objects, about the most under the absent `engine_bytes`, is
+183,328,768 bytes in 700 commands. A larger `engine_bytes` admits more, and
+the read grows with them.
 
 On a device that serves two commands side by side the read takes the count
 of commands times the answer time, over two: for the 700 commands 0.35 s
@@ -757,6 +760,43 @@ those bytes hold, sixteen at the least. That is two store round trips for
 each such call, so 32 round trips for 1,024 pages where a call carries 64,
 and up to 30 s on a table sized by
 [the store guide's rule](agents/reconciler.md#store-reads).
+
+Two rules for a planner follow from the two bounds:
+
+- **Size an owner of 4,096 keys or more by its keys times its changes.** A
+  tenure that its delta blocks end takes about as many changes that arrive
+  apart as its layout holds delta blocks. Where the roll that ends it runs
+  a checkpoint pass, the pass covers every resident; a roll runs none where
+  a publication of its tenure stands near the log's head
+  (`publication_stands` in `crates/kestrike/src/host/duties_roll.rs`). Over
+  `n` residents the pass writes and reads back
+  `1 + ceil(n / 41)` units in runs of the attach shape's command length,
+  one command in flight, which is `2 * ceil((1 + ceil(n / 41)) / 64)`
+  commands on an EBS volume (`CapturePolicy::in_runs` in
+  `crates/kestrike/src/storage/recovery/capture_policy.rs`; `UNIT_ENTRIES` in
+  `crates/kestrike/src/failover/records.rs`). The roll stops fills while
+  its pass runs. At 4,096 keys or more the layout holds 16,387 delta blocks
+  whatever the keys, so there the share of changes that an owner refuses
+  for its passes grows with its keys times its changes a second times the
+  device's answer time; below 4,096 keys the blocks grow with the keys, and
+  the share does not grow with them. This page gives a pass no length in
+  seconds, since the plan holds no answer time of a device. A roll that has
+  not withdrawn the tenure inside 10 seconds resumes it in place.
+- **The time a suffix step takes bounds the changes a second.** A suffix
+  step reserves the log 64 blocks above its head, and
+  the owner sends a step ahead of its period once the head stands within
+  32 blocks of the reserved end (`SUFFIX` in
+  `crates/kestrike/src/host/plan.rs`; `Duties::needed` in
+  `crates/kestrike/src/host/duties.rs`). A change that arrives alone takes
+  a block, and the log admits a change only up to the reserved end. So
+  from that step's submit until the log takes its new end the log admits at
+  most 32 such changes. That time holds the wait for the store lane, the
+  step's store request and the apply behind its commit, and an owner whose
+  changes arrive apart faster than about 32 in that time has the rest
+  refused until the log takes the new end. `view_us` paces the steps where the step by need is held: behind
+  an early step that stored nothing, and behind the second store error of a
+  run, the next step waits for its period (`Duties::stepped`). No case
+  holds a figure of this rate on a device or against a real store.
 
 ## Invalidated keys
 
