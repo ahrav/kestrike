@@ -2104,6 +2104,16 @@
      "path": "crates/kestrike/src/host/recover.rs",
      "symbol": "pub(super) fn unheld_status",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/agent.rs",
+     "symbol": "pub const STALE_US",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/report.rs",
+     "symbol": "pub const MAX_ENTRIES",
+     "sha256": null
     }
    ],
    "alarms": [
