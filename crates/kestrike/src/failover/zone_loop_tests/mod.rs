@@ -20,6 +20,7 @@ mod loss;
 mod moves;
 mod no_device;
 pub(crate) mod observe;
+mod outside_wave;
 mod over_ticks;
 mod owed;
 mod reclaim;
