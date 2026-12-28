@@ -183,7 +183,8 @@ pub(crate) enum Outcome {
         left: Option<Exit>,
         /// What the run holds of its store cycle.
         cycle: Cycle,
-        /// The refusal of the connect's install, of either kind, which the fencer does not keep.
+        /// The refusal of the connect's install, of either kind. The fencer keeps an install's attach error for
+        /// the open's cause and nothing of a readiness sample that failed.
         install: Option<String>,
     },
 }
@@ -435,7 +436,8 @@ where
             None => pending.install_fresh(metadata, registration),
             Some(record) => pending.install_restart(registration, record),
         };
-        // The fencer keeps neither refusal of an install: the run's last line names it.
+        // The run's last line names either refusal of an install. The fencer keeps an install's attach error
+        // for the open's cause, and nothing of a readiness sample that failed.
         match &connected {
             Err(ConnectError::Unready(_, unready)) => install.set(Some(format!("{unready:?}"))),
             Err(ConnectError::Controller(_)) => {

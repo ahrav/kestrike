@@ -319,10 +319,14 @@ fn lane_inline(fault: Fault, completion: Completion) -> Granted {
                     Fault::Gone => control.set_gone(),
                     Fault::ResetStop => {
                         control.set_quiesce(QuiesceMode::Reset);
-                        let stopped = owner.close(now);
+                        // The owner's stop first waits for its open commands' terminals, which this device
+                        // never gives, and asks the driver's stop at the bound of that wait.
+                        let waiting = owner.close(now);
+                        let stopped = owner.close(now + crate::host::serve::STOP_WAIT_US);
                         if stopped != QuiesceProgress::Quiesced(Quiesced::DeviceStopped) {
                             granted = Err(format!(
-                                "premise: the close proves the device's reset stop: {stopped:?}"
+                                "premise: the close proves the device's reset stop behind its wait: {waiting:?}, \
+                                 then {stopped:?}"
                             ));
                             return Some(Exit::Stopped);
                         }

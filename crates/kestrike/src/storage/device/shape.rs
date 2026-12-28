@@ -352,8 +352,9 @@ fn lent_to(shape: &AttachShape, write_commands: u32, read_share: ReadShare) -> u
 /// The argument is about availability. A Report takes a slot of its own, and the device ends it behind the
 /// commands it accepted earlier, at most the table's other slots. A volume that completes `rate` commands a
 /// second ends that many in half the deadline, so the Report returns with the other half left for its own
-/// service. A Report past its deadline makes the owner withdraw, which ends its serving and writes nothing: the
-/// bound keeps a full table from causing that, and no safety property rests on it. The stated rate is taken as
+/// service. A Report past its deadline renews no serving window, so an owner whose Reports stay late serves to
+/// its window's end and nothing behind it, and writes nothing: the bound keeps a full table from causing that,
+/// and no safety property rests on it. The stated rate is taken as
 /// a lower bound on what the volume completes, which holds where the provider provisions it.
 fn report_bound(deadline_us: u64, rate: u64) -> u32 {
     let commands = u128::from(deadline_us) * u128::from(rate) / 2_000_000;
@@ -531,6 +532,12 @@ impl AttachShape {
             Some(shape) => Ok(shape),
             None => Self::select(granted, chunk),
         }
+    }
+
+    /// Whether an owner's start takes a rate stated of a volume of `kind`: the kind whose row a stated rate
+    /// selects ([`Follows::Stated`]).
+    pub(crate) const fn takes_rate(kind: DeviceKind) -> bool {
+        matches!(Self::facts(kind).follows, Follows::Stated)
     }
 
     pub(crate) const fn facts(kind: DeviceKind) -> KindFacts {

@@ -2189,6 +2189,11 @@
      "path": "crates/kestrike/src/host/config.rs",
      "symbol": "pub enum ConfigError",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/plan.rs",
+     "symbol": "pub fn starting",
+     "sha256": null
     }
    ],
    "alarms": [],

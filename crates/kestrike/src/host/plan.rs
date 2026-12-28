@@ -270,9 +270,6 @@ const OPEN_WRITES: Option<u32> = None;
 /// the command table is computed under.
 const RATE: [&str; 3] = ["volume_iops", "volume_bytes_per_sec", "report_deadline_us"];
 const STATED: [&str; 2] = [RATE[0], RATE[1]];
-const RATE_WAITS: &str = "no owner starts from a stated rate of its volume: the table a rate derives waits for the \
-                          stop that ends an owner's open writes ahead of the disable, and for its runs on a device; \
-                          take both keys out of the configuration, and the owner starts with the shape of its kind";
 /// Fragments of a PUT's window, and of a session's.
 const WINDOW: u32 = 16;
 const RESERVE_UNITS: u64 = 1;
@@ -891,13 +888,26 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// The plan an owner starts with over `mapped`: [`Plan::of`], for a configuration that states no rate of
+    /// its volume and for one whose device is of the kind that takes a stated rate.
+    ///
+    /// # Errors
+    ///
+    /// The two keys of the volume's rate, in the plan's words, for a configuration that states either over a
+    /// device whose kind takes none (`AttachShape::takes_rate`): the rule's own answer there moves no count,
+    /// so the start refuses the statement. Then each refusal of [`Plan::of`].
     pub fn starting(
         config: &Config,
         recovery: CpuSet,
         mapped: Option<&NvmeBinding>,
     ) -> Result<Self, Refused> {
-        if config.volume_iops.is_some() || config.volume_bytes_per_sec.is_some() {
-            return Err(refused(&STATED)(RATE_WAITS.to_owned()));
+        let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
+        let stated = config.volume_iops.is_some() || config.volume_bytes_per_sec.is_some();
+        if stated && !AttachShape::takes_rate(kind) {
+            return Err(refused(&STATED)(format!(
+                "a volume of kind {kind} takes no stated rate: the two keys move no count of its plan; take \
+                 both keys out of the configuration, and the owner starts with the shape of its kind"
+            )));
         }
         Self::of(config, recovery, mapped)
     }

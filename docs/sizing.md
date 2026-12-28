@@ -441,14 +441,12 @@ polling CPU of its own, and no more than 2 hosts read a whole zone that way.
 
 An owner's file may hold the two rates its volume is provisioned for,
 `volume_iops` and `volume_bytes_per_sec`, both or neither, and the loader
-reads them. An owner that starts from a file with either key is refused at
-its start, by both keys, on every kind of device, and `kestrike-inspect plan`
-plans through the same function (`Plan::starting`). The table a rate derives
-waits for the stop that ends an owner's open writes ahead of the disable, and
-for its runs on a device, so an owner's file states neither key today. On
-`hdd` the two keys move no count of the plan, and on a local `nvme` drive,
-which sends no reservation Report, they move none either. The rest of this
-section states what the plan's rule (`Plan::of`) derives from the two rates.
+reads them. An owner on an `ebs` volume starts from them, and
+`kestrike-inspect plan`, which takes no rate, plans through the same function
+(`Plan::starting`). An owner on `hdd` or on `nvme` whose file states either key
+is refused at its start, by both keys: the two keys move no count of a plan
+on those kinds, so the start refuses the statement. The rest of this section
+states what the plan's rule derives from the two rates.
 
 With both,
 the plan takes its command table, its request slots and its buffers from one
@@ -481,8 +479,16 @@ returns in time. A volume of 3,000 operations and 131,072,000 bytes a second
 ends 25 commands of 262,144 bytes in half that deadline, and its table is 25.
 A rate whose bound is under the table of an owner with no stated rate is
 refused at the plan, with both numbers. The bound holds for a volume that
-completes at its stated rates: an owner whose Report returns late serves
-nothing until its next Report certifies, and keeps its state.
+completes at its stated rates: a Report that returns late renews no serving
+window, so an owner whose Reports stay late serves to its window's end and
+nothing behind it until a Report certifies, and keeps its state.
+
+A rated plan keeps more of the volume free for its 32 puts than the plan of
+no stated rate keeps for its 4: its low-unit mark is 6,050 units, 24,780,800
+bytes. A volume too small to hold an object of the largest size beside that
+mark therefore plans with no rate and is refused with one, by the sizing
+keys. With 1,024 keys and objects of 253,888 bytes that is a volume under
+42,323,968 bytes.
 
 With neither key the plan is the one this page states above: a table of 16
 commands, 8 gets and 4 puts. A volume's layout is the same under every rate
