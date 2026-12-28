@@ -2649,13 +2649,13 @@ fn a_lend_that_finds_no_free_write_buffer_hands_its_piece_back_and_takes_it_once
     let before = super::volume_fixture::writes(&dev.control);
     let sent = |dev: &Device<'_, '_>| super::volume_fixture::writes(&dev.control) - before;
     assert_eq!(
-        holder.receive(&mut dev.volume, &other[..5000], &mut ample_io()),
-        Ok(5000)
+        holder.receive(&mut dev.volume, &other[..ends[1] + 1], &mut ample_io()),
+        Ok(ends[1] + 1)
     );
     assert_eq!(
         (free(), sent(&dev)),
-        (1, 0),
-        "premise: the other fill holds its header's unit and the buffer of the command behind it"
+        (0, 1),
+        "premise: the other fill holds its first segment's buffer, the buffer of its second segment's command at the device and a third for the segment it began"
     );
 
     let first = &payload[fragments[0].clone()];
@@ -2668,7 +2668,7 @@ fn a_lend_that_finds_no_free_write_buffer_hands_its_piece_back_and_takes_it_once
     let offered = (piece.identity(), piece.span());
     let (back, refusal) = fill
         .lend(&mut dev.volume, piece, stated, &mut ample_io())
-        .expect_err("a first piece with no buffer free for the command behind the header's unit");
+        .expect_err("a first piece with no buffer free for the fill's first segment");
     assert_eq!(
         (refusal, (back.identity(), back.span())),
         (ReceiveError::PoolExhausted, offered),
@@ -2681,14 +2681,10 @@ fn a_lend_that_finds_no_free_write_buffer_hands_its_piece_back_and_takes_it_once
     );
     assert_eq!(
         (fill.received(), sent(&dev), free()),
-        (0, 0, 0),
-        "the refused lend took no byte and sent no command; the fill holds its header's buffer alone"
+        (0, 1, 0),
+        "the refused lend took no byte, sent no command and holds no buffer"
     );
 
-    assert_eq!(
-        holder.receive(&mut dev.volume, &other[5000..ends[0]], &mut ample_io()),
-        Ok(ends[0] - 5000)
-    );
     settle(&mut dev.volume, &dev.control);
     assert_eq!(
         (free(), sent(&dev)),
@@ -2706,7 +2702,7 @@ fn a_lend_that_finds_no_free_write_buffer_hands_its_piece_back_and_takes_it_once
     assert_eq!(
         (fill.received(), sent(&dev), free()),
         (lengths[0] as u64, 1, 0),
-        "the first piece is copied across the header's unit and the buffer behind it"
+        "the first piece is copied behind the header into the first segment's buffer, which waits"
     );
     let second = &payload[fragments[1].clone()];
     assert_eq!(offer(&mut dev, &mut fill, &packets[1], second), None);
@@ -2714,23 +2710,10 @@ fn a_lend_that_finds_no_free_write_buffer_hands_its_piece_back_and_takes_it_once
     settle(&mut dev.volume, &dev.control);
     assert_eq!(
         (fill.received(), sent(&dev), free()),
-        (ends[0] as u64, 2, 1),
-        "premise: the command behind the header's unit went out and its buffer came back"
+        (ends[0] as u64, 1, 0),
+        "the second piece ends the first segment, which stays staged: the fill sent no command and took no buffer"
     );
 
-    assert_eq!(
-        holder.receive(
-            &mut dev.volume,
-            &other[ends[0]..ends[0] + 1],
-            &mut ample_io()
-        ),
-        Ok(1)
-    );
-    assert_eq!(
-        free(),
-        0,
-        "premise: the other fill took the one free buffer for its next command"
-    );
     let third = &payload[fragments[2].clone()];
     let stated = crc.checksum(third);
     let source = packets[2].source(IO_UNIT..IO_UNIT + third.len()).unwrap();
@@ -2746,19 +2729,19 @@ fn a_lend_that_finds_no_free_write_buffer_hands_its_piece_back_and_takes_it_once
     );
     assert_eq!(
         (fill.received(), sent(&dev), free()),
-        (ends[0] as u64, 2, 0),
+        (ends[0] as u64, 1, 0),
         "the refused lend took no byte and sent no command"
     );
     assert_eq!(
-        holder.receive(
-            &mut dev.volume,
-            &other[ends[0] + 1..ends[1]],
-            &mut ample_io()
-        ),
-        Ok(ends[1] - ends[0] - 1)
+        holder.receive(&mut dev.volume, &other[ends[1] + 1..], &mut ample_io()),
+        Ok(len - ends[1] - 1)
     );
     settle(&mut dev.volume, &dev.control);
-    assert_eq!((free(), sent(&dev)), (1, 3));
+    assert_eq!(
+        (free(), sent(&dev)),
+        (2, 3),
+        "the other fill's last segment and its first, sent last, ended and their buffers are free"
+    );
     let taken = fill.lend(&mut dev.volume, back, stated, &mut ample_io());
     assert!(
         taken.is_ok(),
@@ -2767,7 +2750,7 @@ fn a_lend_that_finds_no_free_write_buffer_hands_its_piece_back_and_takes_it_once
     );
     assert!(fill.verified(fragments[2].start as u64, stated));
     assert!(
-        packets[2].device_held() && free() == 0,
+        packets[2].device_held() && free() == 1,
         "the piece is lent, and the fill holds the buffer of its command"
     );
     for n in [3, 4] {
@@ -2784,8 +2767,8 @@ fn a_lend_that_finds_no_free_write_buffer_hands_its_piece_back_and_takes_it_once
     settle(&mut dev.volume, &dev.control);
     assert_eq!(
         (sent(&dev), free()),
-        (5, 2),
-        "the lending fill's three commands are out, its first segment's last, and its buffers are back"
+        (6, 3),
+        "the lending fill's three commands are out, its first segment's last, and every buffer is back"
     );
     assert!(
         packets.iter().all(|packet| !packet.device_held()),
@@ -2800,11 +2783,6 @@ fn a_lend_that_finds_no_free_write_buffer_hands_its_piece_back_and_takes_it_once
         .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
         .unwrap();
     assert!(dev.read(&lease) == payload);
-    assert_eq!(
-        holder.receive(&mut dev.volume, &other[ends[1]..], &mut ample_io()),
-        Ok(len - ends[1])
-    );
-    settle(&mut dev.volume, &dev.control);
     assert_eq!(
         first_difference_from_the_encoded_record(&storage, &dev, &holder, copied, &other),
         None,
