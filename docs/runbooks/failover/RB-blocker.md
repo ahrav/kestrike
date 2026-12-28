@@ -81,7 +81,8 @@ takes the difference of two entries of one `entries.tenure`, and a count below t
 tenure. Two readings matter. Where `entries.missed` rises while `entries.evicted` stands still, the keys were
 never stored here, or an INVALIDATE or the expiry sweep removed them, or the owner withholds its reads
 (`entries.withheld`). Where both rise, the volume is too small for the stream of keys. A GET that ends with
-another status than missing moves neither count.
+another status than missing moves neither count. A fourth count, `entries.reports_late`, holds the Reports of the
+serving authority that passed their deadline in the tenure.
 
 ### The health bit of a host
 

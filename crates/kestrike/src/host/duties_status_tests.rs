@@ -740,9 +740,9 @@ fn a_status_counts_a_get_that_ends_whole_in_served_and_each_answer_of_missing_in
         assert_eq!(
             count_bytes(&status),
             [
-                1, 0, 0, 0, 0, 0, 0, 0, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+                1, 0, 0, 0, 0, 0, 0, 0, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0
             ],
-            "two answers of missing, no eviction and an absent count of late Reports"
+            "two answers of missing, no eviction and no late Report"
         );
     });
 }
@@ -1288,6 +1288,25 @@ fn a_report_past_its_deadline_counts_in_pending_until_its_late_terminal() {
         "the tenure served idle ahead of the deadline: {ahead:?}"
     );
     let held = &statuses[at..at + LATE];
+    let given_up = |turned: &Turned| turned.status.entry.and_then(|entry| entry.reports_late);
+    assert_eq!(
+        given_up(ahead),
+        Some(0),
+        "the tenure gave up no Report ahead of the deadline: {ahead:?}"
+    );
+    assert!(
+        given_up(&held[0]) >= Some(1),
+        "the detached Report counts as given up: {held:?}"
+    );
+    let counts: Vec<Option<u32>> = statuses[at - 1..].iter().map(given_up).collect();
+    assert!(
+        counts.windows(2).all(|pair| pair[0] <= pair[1]),
+        "the count only rises: {counts:?}"
+    );
+    assert!(
+        (held.iter()).any(|turned| turned.commands == 2 && given_up(turned) >= Some(2)),
+        "a status whose table holds two detached Reports counts two given up: {held:?}"
+    );
     let mut before = ahead;
     let mut replaced = 0;
     for turned in held {

@@ -1934,6 +1934,7 @@ fn fields_and_fixtures() {
             absent_pairs: Some(0),
             missed: Some(0),
             evicted: Some(0),
+            reports_late: Some(0),
             ..bare("vol-0a", RecordedRole::Owner)
         };
         assert_eq!(

@@ -2630,6 +2630,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let recovery = self.volume.recovery_record();
         let (io_peak, io_saturated) = self.volume.recovery_io_peak();
         let reads = self.volume.counters();
+        let late = self.volume.authority_report_counts().given_up;
         let metadata = self.volume.metadata_outcome();
         let census = self.coverage.as_ref().and_then(Fencing::census);
         let gauge = |used: usize, limit: usize| Gauge::known(used as u64, limit as u64);
@@ -2738,7 +2739,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             )),
             missed: Some(self.serve.report().errors_of(Status::Missing)),
             evicted: Some(self.volume.storage().maintain_totals().evicted),
-            reports_late: None,
+            reports_late: Some(u32::try_from(late).unwrap_or(u32::MAX)),
         })
     }
 
