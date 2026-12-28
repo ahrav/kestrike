@@ -756,8 +756,9 @@ impl Provision {
     /// In order: `Host`; `State`, for a state directory that fails the walk, for one whose identity, or
     /// whose store directory's, cannot be read, and for one whose path runs through an entry the commands
     /// remove; for the configuration and then for the key file, `Path`,
-    /// `Staging`, `Above`, `Spelling`, `Entry`, `Store`, `Through` and `Link`; for the key file, `Unstaged`;
-    /// then `Keys`.
+    /// `Staging`, `Above`, `Elsewhere` for a name in another owner's state directory, `Spelling`, `Entry`,
+    /// `Store`, `Elsewhere` for a path at or below another owner's store directory, `Through` and `Link`;
+    /// for the key file, `Unstaged`; then `Keys`.
     fn admitted(path: &Path, config: &Config, host: &Host) -> Result<Self, Unplaced> {
         let user = user().map_err(|_| Unplaced::Host)?;
         let procs = host.proc_mounts().map_err(|_| Unplaced::Host)?;
