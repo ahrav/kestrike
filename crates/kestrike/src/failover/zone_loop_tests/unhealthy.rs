@@ -420,7 +420,7 @@ fn an_owner_lost_while_the_successor_of_a_standby_at_the_count_enrolls_moves_no_
         let successor = slot_host(&cell, 1);
         assert_eq!(standbys(&cell)[0], Some(3), "enrolled {enrolled}");
         cell.lose(2);
-        for at in 0..30 {
+        for at in 0..20 {
             let (survey, _) = cell.tick();
             let held = (standbys(&cell)[0], slot_host(&cell, 1), owners(&cell)[0]);
             assert_eq!(
@@ -434,6 +434,9 @@ fn an_owner_lost_while_the_successor_of_a_standby_at_the_count_enrolls_moves_no_
                 survey.plan().steps
             );
         }
+        let named = successor.map(Host::get);
+        cell.run_until(30, |cell| standbys(cell)[0] == named);
+        assert_eq!(owners(&cell)[0], 2, "enrolled {enrolled}");
     }
 }
 

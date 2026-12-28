@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::pre_push_checks::push::Run;
+use crate::pre_push_checks::push::{Run, which};
 use crate::restart::executable;
 use crate::rust_lane_deadline::{cut as functions_of, lane_script};
 
@@ -137,6 +137,54 @@ fn a_head_that_moves_or_a_tracked_file_that_changes_during_the_lane_fails_its_ch
             "{name}"
         );
     }
+}
+
+/// `deadline` starts each of the lane's Git reads of its commit and gives it 60 seconds. The stand-in
+/// hands its limit to the program that it starts, and the `git` ahead of the system's own on the path
+/// notes the limit of each call, or `none`. A read that passes its deadline leaves no record at the start and fails the check.
+#[test]
+fn each_git_read_of_the_lane_s_commit_runs_under_a_deadline() {
+    let lane = Lane::new();
+    let functions = cut(&["commit_changes", "commit_record", "commit_check"]);
+    let system = which("git");
+    let system = system.display();
+    let noted = format!(
+        "#!/bin/sh\necho \"${{HELD:-none}}\" >> \"$EVIDENCE/held\"\nexec {system} \"$@\"\n"
+    );
+    made(&lane.path("noted"));
+    executable(&lane.path("noted/git"), &noted);
+    let held_reads =
+        "PATH=$NOTED:$PATH\ndeadline() { local limit=$1; shift; HELD=$limit \"$@\"; }\n";
+    let late = "deadline() { return 124; }\n";
+
+    let held = checkout(&lane, "held");
+    let head = git(&lane, &held, &["rev-parse", "HEAD"]);
+    let program = format!("{functions}{held_reads}commit_record\ncommit_check\n");
+    let noted = lane.path("noted");
+    let noted = noted.to_str().expect("the path is text");
+    let step = started(&lane, &held, &program, &[("NOTED", noted)]);
+    assert_eq!((step.code, step.stderr.as_str()), (Some(0), ""), "{step:?}");
+    assert_eq!(record(&held), Some(format!("{head}\n")));
+    let limits = fs::read_to_string(held.join("evidence/held")).expect("the reads are noted");
+    assert_eq!(limits, "60s\n".repeat(7));
+
+    let stalled = checkout(&lane, "stalled-start");
+    let step = started(
+        &lane,
+        &stalled,
+        &format!("{functions}{late}commit_record\n"),
+        &[],
+    );
+    assert_eq!(step.code, Some(0), "{step:?}");
+    assert_eq!(record(&stalled), None);
+
+    let stalled = checkout(&lane, "stalled-check");
+    let program = format!("{functions}commit_record\n{late}commit_check\n");
+    let step = started(&lane, &stalled, &program, &[]);
+    let why = "HEAD names no commit, and Git cannot read the checkout's status or index";
+    assert_eq!(step.code, Some(1), "{step:?}");
+    assert!(step.stdout.contains(why), "{step:?}");
+    assert_eq!(record(&stalled), None);
 }
 
 #[test]

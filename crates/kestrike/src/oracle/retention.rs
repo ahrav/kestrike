@@ -214,9 +214,9 @@ use super::obligation::Obligation;
 use super::outcome::{LoadCause, Outcome, VisibilityCause};
 use super::row::Row;
 use super::tenure::{Activation, ActivationLog, Place};
-use super::verdict::{Activations, Inconclusive, Violation};
+use super::verdict::{Activations, Inconclusive, RuleText, Violation};
 
-const fn fail(op: OpId, rule: &'static str) -> Violation {
+const fn fail(op: OpId, rule: RuleText) -> Violation {
     Violation {
         obligation: Obligation::Restart,
         op,
@@ -1972,7 +1972,7 @@ fn revived(
                 }
             })
     })?;
-    Some(fail(hit.op, EXCLUSION_REVIVED))
+    Some(fail(hit.op, rule!(EXCLUSION_REVIVED)))
 }
 
 /// `judge_revived` fails `activation` with the first [`revived`] violation
@@ -2104,7 +2104,10 @@ pub(crate) fn judge_retention(
         let retired = (drops.iter())
             .any(|(dropper, _)| dropper.at < activation.at && dropper.cut == Some(cut));
         if retired {
-            return Err(fail(op, "host loss activated a cut no capture recorded"));
+            return Err(fail(
+                op,
+                rule!("host loss activated a cut no capture recorded"),
+            ));
         }
         judge_revived(rows, log, activation, &drops, &bound, &mut *search)?;
         let captured = captured_in(rows, activation, cut);
@@ -2153,9 +2156,9 @@ fn judge_cold_start(
     Err(fail(
         op,
         if activation.cut.is_some() {
-            "host loss activated a cut no capture recorded"
+            rule!("host loss activated a cut no capture recorded")
         } else {
-            "host loss replaced a retained cut with a cold start"
+            rule!("host loss replaced a retained cut with a cold start")
         },
     ))
 }
@@ -2205,9 +2208,9 @@ fn judge_cut(
             return Err(fail(
                 entry.op,
                 if stale {
-                    "a recovery-time stale refusal stood in for a recorded eviction"
+                    rule!("a recovery-time stale refusal stood in for a recorded eviction")
                 } else {
-                    "a retained entry outside every damage set was lost on host loss"
+                    rule!("a retained entry outside every damage set was lost on host loss")
                 },
             ));
         }
@@ -2220,7 +2223,7 @@ fn judge_cut(
     }) {
         return Err(fail(
             restore.op,
-            "a recovery restored an entry its cut never captured",
+            rule!("a recovery restored an entry its cut never captured"),
         ));
     }
     // Every restore left names an entry the cut captured.
@@ -2263,7 +2266,7 @@ fn judge_cut(
         })
     };
     if let Some(row) = restored.or_else(read) {
-        return Err(fail(row.op, "a recovery restored a live-only entry"));
+        return Err(fail(row.op, rule!("a recovery restored a live-only entry")));
     }
     Ok(())
 }

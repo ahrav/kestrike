@@ -13,7 +13,6 @@ use super::super::bringup_tests::{
     Hooks, Plant, Process, hosted_native, hosted_started, process_latch,
 };
 use super::super::dataplane_tests::{BOOT, COVERS, MOUNTS, OTHER_BOOT, host, mappings};
-use super::super::ena::PortError;
 use super::super::hosted::runtime::HELD_IN_REACH;
 use super::super::hosted::{Given, HEARD, Kind, Start, Streams};
 use super::{
@@ -429,7 +428,7 @@ fn a_start_whose_release_holds_at_its_port_s_stop_keeps_its_mark() {
     });
 }
 
-/// A start that ends with its network function in reach keeps its mark, also behind a release that ran to its end: the port's attach refuses, the function's clear is not shown, the release runs whole, the end record reads `held=none`, and the starter parks. The mark stands at the park, which the starter reaches behind the polling thread's end.
+/// A start that ends with its network function in reach keeps its mark, also behind a release that ran to its end: the environment's initialization fails, the function's clear is not shown, the release runs whole, the end record reads `held=none`, and the starter parks. The mark stands at the park, which the starter reaches behind the polling thread's end.
 ///
 /// The case rejects a start that lifts its mark wherever its release ran to its end: the process a service manager's stop timeout then ends would leave no mark, and the boot's next start would map its arena.
 #[cfg_attr(
@@ -453,8 +452,7 @@ fn a_start_that_parks_with_its_function_in_reach_keeps_its_mark_behind_a_release
                 function: Some(0),
                 ..Scene::default()
             };
-            let refusal = Plant::Attach(PortError::Native("mtu", -libc::EINVAL));
-            let script = (Stage::PortAttach, Some(refusal));
+            let script = (Stage::Environment, None);
             started_over(&given, &given.client.start, unshown, script, Vec::new());
         });
         let (notice, mark) = parked.recv_timeout(DEADLINE).expect("the start parks");
@@ -462,7 +460,7 @@ fn a_start_that_parks_with_its_function_in_reach_keeps_its_mark_behind_a_release
         assert_eq!(mark, laid(), "the mark at the park");
         let end = record(&site.client.state, "end");
         let facts = ["failed", "held"].map(|key| value(&end, key));
-        assert_eq!(facts, ["PortAttach", "none"], "the release ran to its end");
+        assert_eq!(facts, ["Environment", "none"], "the release ran to its end");
         assert!(!start.is_finished(), "the start ended behind its park");
         std::mem::forget(start);
         // The parked thread keeps the case's site to the end of its process, so the site's directories are removed here.

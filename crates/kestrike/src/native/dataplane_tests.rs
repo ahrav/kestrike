@@ -17,7 +17,8 @@ use super::env::PciAddress;
 use super::pci::Command;
 use super::pci_tests::{BDF, Dir, Scratch, command_at, function_files, set_pending};
 use crate::bind::{
-    DeviceKind, Eni, EniBinding, Host, Mappings, NetState, NvmeBinding, VFIO, WcManifest, WcModule,
+    DeviceKind, Eni, EniBinding, HeldDirectory, Host, Mappings, NetState, NvmeBinding, VFIO,
+    WcManifest, WcModule,
 };
 use crate::net::envelope::{HostBudget, OwnerDemand, Supported, check};
 
@@ -205,6 +206,7 @@ const RECORDED_MAC: [u8; 6] = [0x0a, 0x11, 0x22, 0x33, 0x44, 0x55];
 /// The network function, on `vfio-pci`, by the reading of the port at its recorded address, which the stop asks once and of that address alone, each row with the caller's hold of a controller given as held:
 ///
 /// - A port of the ENA driver, with the recorded MAC or with another: cleared, and the stop is proven.
+/// - On no driver the rule is the same one: with a port of the ENA driver the function is cleared, and with no port it takes no write and the stop is unproven.
 /// - No port, a reading that failed, and a port of another driver's name: no write. With bus mastering on the stop is unproven; with it off the function counts as stopped and the stop is proven; with a register that reads all zeroes, which no read takes for a register, the stop is unproven.
 ///
 /// The volume's controller, on `vfio-pci` beside the ENI, by the caller's hold alone, each row with the start's own port at the ENI's address:
@@ -212,7 +214,7 @@ const RECORDED_MAC: [u8; 6] = [0x0a, 0x11, 0x22, 0x33, 0x44, 0x55];
 /// - Held: cleared.
 /// - Not held: no write. With bus mastering on the stop is unproven, and the ENI behind that controller is cleared all the same; with it off the controller counts as stopped.
 ///
-/// The case rejects a stop that clears a function by its driver link alone, which writes a function another holder drives; one that takes the caller's hold for the network function, or a port for the controller; one that asks the recorded MAC of the port, which leaves enabled the function of a start whose port's attach refused for its MAC; one that takes any port's name for the ENA driver's; one that counts a function with no control shown as stopped whatever its register reads; and one that ends at the first function with no control shown.
+/// The case rejects a stop that clears a function by its driver link alone, which writes a function another holder drives; one that takes the caller's hold for the network function, or a port for the controller; one that asks the recorded MAC of the port, which leaves enabled the function of a start whose port's attach refused for its MAC; one that takes any port's name for the ENA driver's; one that counts a function with no control shown as stopped whatever its register reads; one that ends at the first function with no control shown; and one that clears a function on no driver whatever shows of the start's control.
 #[test]
 fn the_stop_of_the_allowed_functions_writes_one_only_where_the_start_is_shown_to_control_it() {
     let recorded = mappings(false);
@@ -243,6 +245,22 @@ fn the_stop_of_the_allowed_functions_writes_one_only_where_the_start_is_shown_to
         );
         assert_eq!(seen, (stopped, Some(ends)), "row {row}: {reading:?}");
         assert_eq!(asked.get(), 1, "row {row}: the port is read once");
+    }
+
+    // On no driver the rule of control is the same one: a function the start is not shown to control takes no write.
+    for (reading, stopped, ends) in [
+        (ena_port(RECORDED_MAC), Ok(()), QUIET),
+        (PortReading::Absent, Err(Unproven), LIVE),
+    ] {
+        let scratch = Scratch::new("");
+        let host = scratch.host();
+        function_files(&host.pci(BDF), LIVE, Some(true));
+        let port = |_: &str| reading.clone();
+        let seen = (
+            stop_allowed(host, &recorded, port, true, file_backed),
+            command_at(&host.pci(BDF)),
+        );
+        assert_eq!(seen, (stopped, Some(ends)), "on no driver: {reading:?}");
     }
 
     let owner = mappings(true);
@@ -957,4 +975,35 @@ fn only_a_current_inventory_with_an_eni_attaches() {
         current_eni(&host, &current).err(),
         Some(DataplaneError::Inventory("host"))
     );
+}
+
+/// The host fixture asks for a root of mode 0700, so no umask leaves it a group or other bit: in a child process of the case's own, whose umask is zero, the fixture's root reads mode 0700. Under a umask of 077 a request of 0777 reads 0700 too, so the check of clear group and other bits beside the attach's case passes on a wider request there; under a umask of zero, in a parent that carries no default ACL, the request reads as it was made. A parent's default ACL stands in the umask's place for a directory made there and can narrow a wider request as a umask does, so the case asserts that the fixture's parent carries none.
+///
+/// The case rejects a fixture that asks for a wider mode and leaves the umask to narrow it.
+#[test]
+fn the_host_fixture_s_root_reads_mode_0700_under_an_open_umask() {
+    const ID: &str =
+        "native::dataplane_tests::the_host_fixture_s_root_reads_mode_0700_under_an_open_umask";
+    crate::exact_child::run(ID, std::time::Duration::from_secs(60), || {
+        // SAFETY: `umask` takes the mask by value, reads no memory and changes the calling process's file mode creation mask alone. The child runs this one case, so no other case sees the changed mask, and the second call's answer is asserted below as the premise.
+        let umask = unsafe {
+            libc::umask(0);
+            libc::umask(0)
+        };
+        assert_eq!(umask, 0, "premise: the child's umask");
+        let (_, root) = host();
+        let parent = root
+            .parent()
+            .expect("the fixture's root stands in its base");
+        let inherits = HeldDirectory::open(parent).and_then(|held| held.inherits_acl());
+        let inherits = inherits.map_err(|error| error.kind());
+        let mode = std::fs::symlink_metadata(&root).unwrap().mode() & 0o777;
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(
+            inherits,
+            Ok(false),
+            "premise: the fixture's parent carries no default ACL"
+        );
+        assert_eq!(mode, 0o700, "the fixture's root: {mode:o}");
+    });
 }

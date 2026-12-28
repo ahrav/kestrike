@@ -846,7 +846,9 @@ fn advance_pass(world: &mut Mixed<'_, '_, '_>, now: u64, pass: &mut Pass) -> Adv
             (pass.reading, pass.submitted) = (true, false);
             Advanced::Waiting
         }
-        Some(UnitDone::Read { slot: at, unit: of }) if pass.reading && (at, of) == (slot, unit) => {
+        Some(UnitDone::Read {
+            slot: at, unit: of, ..
+        }) if pass.reading && (at, of) == (slot, unit) => {
             (pass.reading, pass.submitted) = (false, false);
             pass.unit += 1;
             Advanced::Waiting
@@ -1681,7 +1683,7 @@ pub(super) fn judged(
 ) -> u64 {
     match verdict {
         None => mark(world, KEPT),
-        Some(Some((obligation, rule))) => fail(world, obligation, rule),
+        Some(Some((obligation, rule))) => fail(world, obligation, cataloged(rule)),
         Some(None) => premised(world, false, UNJUDGED),
     }
 }
@@ -3243,7 +3245,7 @@ pub(crate) mod tests {
             })
         };
         let refused = || Err(Refused::Input(String::from("no manifest")));
-        let ruled = Some(Failure::Violation(Obligation::History, UNNAMED));
+        let ruled = Some(Failure::Violation(Obligation::History, rule!(UNNAMED)));
         let truncated_rule = format!(
             "recorded the terminal Infrastructure(Truncated) and ended in a violation of History by \
              the rule \"{UNNAMED}\""

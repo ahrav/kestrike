@@ -275,7 +275,7 @@ fn a_first_format_over_media_that_hold_no_block_reads_the_delta_region_in_runs_o
 }
 
 #[test]
-fn a_cold_open_under_the_plan_s_layout_reads_4206592_bytes_in_257_commands_of_its_16384_byte_buffer_and_writes_its_two_roots_alone()
+fn a_cold_open_over_1027_delta_blocks_reads_them_in_257_commands_of_its_16384_byte_buffer_and_writes_its_two_roots_alone()
  {
     for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
         let _facts = (write == BlockWrite::Sealed).then(|| OneBlock::hold(write));
@@ -469,7 +469,12 @@ fn a_crash_at_each_command_of_a_cold_open_leaves_a_volume_that_a_later_start_ope
     let shard = session_at(1, 0).shard();
     let rows = [(true, false), (true, true), (false, false), (false, true)];
     for (formats, seeds) in rows {
-        let (count, zeroing) = if seeds { (18, 11) } else { (11, 0) };
+        let second_reads = if formats { 2 } else { 0 };
+        let (count, zeroing) = if seeds {
+            (18 + second_reads, 11 + second_reads)
+        } else {
+            (11 + second_reads, 0)
+        };
         for landed in 0..=count {
             let case = format!("a first format {formats}, blocks {seeds}, command {landed}");
             let store = used_media(1 << 22);
@@ -503,46 +508,66 @@ fn a_crash_at_each_command_of_a_cold_open_leaves_a_volume_that_a_later_start_ope
 }
 
 #[test]
-fn a_cold_reset_over_a_lower_root_of_another_format_id_leaves_that_root_s_delta_block_and_zeros_a_later_session_s_block_ahead_of_both_roots()
+fn a_cold_reset_over_a_lower_root_of_another_format_id_reads_the_delta_region_ahead_of_slot_a_and_a_stop_at_each_command_leaves_roots_that_a_later_start_resets_under_the_higher_id()
  {
-    let shard = session_at(1, 0).shard();
-    for (seeds, count) in [(false, 11), (true, 17)] {
-        for landed in 0..=count {
-            let case = format!("a later block {seeds}, command {landed}");
+    let reads = runs(SMALL_AT, SURVEY.0, SURVEY.1);
+    let reads = reads.iter().map(|&(at, len)| (Operation::Read, at, len));
+    let probes = ROOTS.map(|(at, len)| (Operation::Read, at, len));
+    let roots = ROOTS.map(|(at, len)| (Operation::Write, at, len));
+    let zero = (Operation::Write, 26 * UNIT, 4_096);
+    for seeds in [false, true] {
+        let behind: Vec<_> = match seeds {
+            true => std::iter::once(zero).chain(reads.clone()).collect(),
+            false => roots.to_vec(),
+        };
+        let order: Vec<_> = (probes.into_iter().chain(reads.clone()))
+            .chain(behind)
+            .collect();
+        for landed in 0..=order.len() {
+            let case = format!("a block at or above the session {seeds}, command {landed}");
             let store = used_media(1 << 22);
-            let (low, high) = (next_session().get(), next_session().get());
+            let earlier = next_session();
+            let (low, high) = (earlier.get(), next_session().get());
             let slots = super::super::recovery::Layout {
                 unit: 4096,
                 metadata_units: SMALL.units,
             };
             place(&store, slots, STALE, &reset_at(low), Slot::A);
             place(&store, slots, FORMAT, &reset_at(high), Slot::B);
-            put(&store, 15, &block(BlockWrite::Atomic, shard, low));
+            put(&store, 15, &block(BlockWrite::Atomic, earlier.shard(), low));
+            let stopped = upcoming_session();
             if seeds {
-                let raised = upcoming_session() + (1 << 32);
-                put(&store, 26, &block(BlockWrite::Atomic, shard, raised));
-            }
-            let mut left = store.borrow().clone();
-            let outstanding = crashed(&store, landed);
-            assert_eq!(outstanding.is_some(), landed < count, "{case}");
-            if seeds || landed < 10 {
-                assert_eq!(
-                    formats(&store),
-                    [Some((STALE, low)), Some((FORMAT, high))],
-                    "{case}: the stop leaves both roots"
+                let raised = stopped + (1 << 32);
+                put(
+                    &store,
+                    26,
+                    &block(BlockWrite::Sealed, earlier.shard(), raised),
                 );
             }
+            let mut left = store.borrow().clone();
+
+            assert_eq!(
+                crashed(&store, landed),
+                order.get(landed).copied(),
+                "{case}: the held command"
+            );
+            let behind_the_stop = match (seeds, landed) {
+                (false, 11) => [Some((FORMAT, stopped)); 2],
+                (false, 10) => [Some((FORMAT, stopped)), Some((FORMAT, high))],
+                _ => [Some((STALE, low)), Some((FORMAT, high))],
+            };
+            assert_eq!(formats(&store), behind_the_stop, "{case}: the roots");
             let (starts, session) = opened(&store);
-            let twice = seeds && landed < 10;
+            let twice = seeds && landed <= 9;
             assert_eq!(starts, if twice { 2 } else { 1 }, "{case}");
+            assert_eq!(formats(&store), [Some((FORMAT, session)); 2], "{case}");
             if seeds {
                 left[(26 * UNIT) as usize..][..4096].fill(0);
             }
             assert!(
                 store.borrow()[2 * 4096..] == left[2 * 4096..],
-                "{case}: the lower root's block stands and the later one is zeroed"
+                "{case}: the units left and zeroed"
             );
-            assert_eq!(formats(&store), [Some((FORMAT, session)); 2], "{case}");
         }
     }
 }
@@ -621,6 +646,15 @@ fn a_format_and_an_adoption_under_an_authority_that_binds_no_layout_read_no_unit
 fn format_faulting(
     volume: &mut TestVolume<'_, '_>,
     control: &SimControl,
+    faulted: impl FnMut(usize, (Operation, u64, u32)) -> bool,
+) -> Vec<((u64, u32), Vec<u8>)> {
+    format_reporting(volume, control, DeviceStatus::Kernel(-5), faulted)
+}
+
+fn format_reporting(
+    volume: &mut TestVolume<'_, '_>,
+    control: &SimControl,
+    status: DeviceStatus,
     mut faulted: impl FnMut(usize, (Operation, u64, u32)) -> bool,
 ) -> Vec<((u64, u32), Vec<u8>)> {
     volume
@@ -632,7 +666,7 @@ fn format_faulting(
         let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
         for (token, command) in accepted(control).split_off(seen) {
             if faulted(seen - from, command) {
-                control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+                control.fault(token, Fault::Status(status));
             }
             if command.0 == Operation::Write {
                 let bytes = control.submitted(token).expect("pending");
@@ -908,6 +942,20 @@ fn a_failed_first_read_of_the_look_holds_a_first_format_back_and_the_next_attach
 #[test]
 fn a_survey_read_that_fails_has_its_units_zeroed_and_the_region_read_again_and_the_next_start_writes_its_roots_alone()
  {
+    a_survey_read_reports(DeviceStatus::Kernel(-5), 1);
+}
+
+/// The survey retries once when a read reports its full length but leaves the buffer unchanged. When the retry also
+/// leaves the buffer unchanged, the survey zeroes the units of that range. The survey reads a unit that matches the
+/// first read's fill twice and preserves its bytes.
+#[test]
+fn a_survey_read_that_moves_no_byte_twice_has_its_units_zeroed_and_a_unit_that_holds_the_first_fill_is_kept()
+ {
+    a_survey_read_reports(DeviceStatus::Kernel(16_384), 2);
+    a_surveyed_unit_that_holds_the_first_read_s_fill_is_kept();
+}
+
+fn a_survey_read_reports(status: DeviceStatus, reads: usize) {
     let store = used_media(1 << 22);
     let (storage, arena) = (storage_under(SMALL), arena_maintaining(1, 16_384));
     let (disk, control) = device(&store, 16_384);
@@ -915,10 +963,11 @@ fn a_survey_read_that_fails_has_its_units_zeroed_and_the_region_read_again_and_t
     assert_eq!(run(&mut volume, &control, 64), MetadataOutcome::Unformatted);
     let probes = commands(&control).len();
     let failed = (SMALL_AT + 2 * 16_384, 16_384);
-    let fails = |n, command| n < 7 && command == (Operation::Read, failed.0, failed.1);
-    let sent = format_faulting(&mut volume, &control, fails);
-    assert_eq!(sent, [(failed, vec![0; 16_384])]);
+    let fails = |n, command| n < 6 + reads && command == (Operation::Read, failed.0, failed.1);
+    let sent = format_reporting(&mut volume, &control, status, fails);
+    assert_eq!(sent, [(failed, vec![0; 16_384])], "{status:?}");
     let mut expected = survey_reads();
+    expected.splice(3..3, vec![expected[2]; reads - 1]);
     expected.push((Operation::Write, failed.0, failed.1));
     expected.extend(survey_reads());
     assert_eq!(commands(&control).split_off(probes), expected);
@@ -940,6 +989,34 @@ fn a_survey_read_that_fails_has_its_units_zeroed_and_the_region_read_again_and_t
     let surveyed = commands(&control).split_off(probes);
     assert_eq!(surveyed[..7], survey_reads());
     holds_zeros_in(&store, zeroed);
+}
+
+fn a_surveyed_unit_that_holds_the_first_read_s_fill_is_kept() {
+    let store = used_media(1 << 22);
+    let range = (SMALL_AT + 2 * 16_384, 16_384);
+    let unit = range.0 as usize + 4096..range.0 as usize + 8192;
+    let fill = b"\xA5NOBYTE\x5A".repeat(512);
+    store.borrow_mut()[unit.clone()].copy_from_slice(&fill);
+    let (storage, arena) = (storage_under(SMALL), arena_maintaining(1, 16_384));
+    let (disk, control) = device(&store, 16_384);
+    let mut volume = attach(&storage, &arena, disk, SMALL);
+    assert_eq!(run(&mut volume, &control, 64), MetadataOutcome::Unformatted);
+    let probes = commands(&control).len();
+    let sent = format_faulting(&mut volume, &control, |_, _| false);
+    assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+    let roots: Vec<_> = sent.iter().map(|&(range, _)| range).collect();
+    assert_eq!(
+        roots, ROOTS,
+        "over a unit of the medium that holds the fill of a first survey read, the format clears no unit"
+    );
+    let mut expected = survey_reads();
+    expected.insert(3, (Operation::Read, range.0, range.1));
+    assert_eq!(
+        commands(&control).split_off(probes)[..8],
+        expected,
+        "the range of that unit is read twice"
+    );
+    assert!(store.borrow()[unit] == fill[..], "the unit keeps its bytes");
 }
 
 #[test]

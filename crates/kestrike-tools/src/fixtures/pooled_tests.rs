@@ -969,7 +969,7 @@ fn the_limit_stops_the_process_group_of_a_pooled_job() {
     let failure = outcome.expect_err("the job ran past its limit");
     assert_eq!(
         failure.to_string(),
-        "Quint ran past 2 seconds; its process group was stopped"
+        "Quint ran past 2 seconds; its leader ended and its process group was sent the stop's signals"
     );
     assert!(
         elapsed >= limit && elapsed < Duration::from_secs(20),
@@ -1001,7 +1001,7 @@ fn a_job_that_runs_past_its_limit_is_stopped_whatever_its_start_took() {
     let failure = outcome.expect_err("the job ran past its limit");
     assert_eq!(
         failure.to_string(),
-        "Quint ran past 2 seconds; its process group was stopped"
+        "Quint ran past 2 seconds; its leader ended and its process group was sent the stop's signals"
     );
     let Failure::Group { cause, .. } = failure else {
         panic!("{failure:?}");
@@ -1457,6 +1457,46 @@ fn a_failed_read_of_a_running_leader_stops_its_group() {
         .expect("the handle reads")
         .expect("the stop reaped the leader");
     assert!(status.signal().is_some(), "{status}");
+}
+
+/// `led_by` treats `EINTR` as `Held::Running`, so retries share the original job deadline.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_read_of_the_leader_that_a_signal_interrupts_is_taken_again_under_the_job_s_limit() {
+    use super::super::quint::{Cause, Failure, led_by};
+    use std::os::unix::process::ExitStatusExt;
+
+    let scratch = Scratch::new("pool-interrupted-read");
+    let quint = scratch.0.join("quint");
+    let token = format!("interrupted-read-{}", std::process::id());
+    super::super::tests::script(&quint, &grouped(&token, "wait"));
+    let mut child = leader(&quint, &scratch.0);
+    let pinned = member(&scratch.0.join("member"), &token);
+    let mut reads = 0;
+    let mut interrupted = |_: u32| {
+        reads += 1;
+        Err(io::Error::from_raw_os_error(libc::EINTR))
+    };
+    let limit = Duration::from_millis(300);
+    let open = &mut crate::process::pidfd;
+    let outcome = led_by(&mut child, limit, &|| None, open, &mut interrupted);
+    let member_ended = pinned
+        .as_ref()
+        .is_ok_and(|pinned| ends_within(pinned, Duration::from_secs(10)));
+    let left = child.try_wait();
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(reads >= 2, "{reads} reads: the first one ended the wait");
+    assert!(member_ended, "the member outlived the limit: {outcome:?}");
+    let Err(Failure::Group { cause, end }) = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert!(matches!(cause, Cause::Limit(passed) if passed == limit));
+    let status = end
+        .expect("the stop succeeds")
+        .expect("the stop reaped the leader");
+    assert!(status.signal().is_some(), "{status}");
+    assert!(matches!(left, Ok(Some(_))), "{left:?}");
 }
 
 #[cfg(target_os = "linux")]

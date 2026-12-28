@@ -2,9 +2,6 @@
 //!
 //! - PROVED-LOSS: [`drive`] returns `Runs(receipt.phase)` for a matching, unheld receipt after checking for exhaustion
 //!   and a newly latched hold.
-//! - WRITE-ORDER: a replacement tick that writes uses one of these call sequences: `Reconciler::claim`,
-//!   `create_attempt`, `record_attach_bound`, `supersede` followed by `retire`, or `retire_created` followed by
-//!   `abandon`.
 //! - ATTEMPTS-BY-LIST: `abandon` retires the attempt's disk, so the directory's disk list bounds the attempts.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,7 +22,7 @@ use crate::failover::zone_loop::evidence::{HostEvidence, ListedVolumeState};
 use crate::failover::zone_loop::observe::{ShardRecords, ShardView, ZoneView};
 use crate::failover::zone_loop::plan::{Moves, created, pending, stated};
 use crate::failover::zone_loop::replace::Replaced;
-use crate::failover::zone_loop::sources::ListedVolume;
+use crate::failover::zone_loop::sources::{ListedVolume, VolumeSource};
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::net::ownership::Shard;
 use crate::storage::store::{Store, WatermarkLog};
@@ -235,7 +232,12 @@ fn read_of(shard: &ShardView) -> Option<&ShardRecords> {
 }
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
-    pub(super) fn prove(&mut self, view: &mut ZoneView, now_us: u64) {
+    pub(super) fn prove(
+        &mut self,
+        view: &mut ZoneView,
+        now_us: u64,
+        sources: &mut impl VolumeSource,
+    ) {
         let single = |records: &&ShardRecords| records.record.reach != Reach::Shared;
         for records in view.shards.iter().filter_map(read_of).filter(single) {
             let record = &records.record;
@@ -276,13 +278,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let actives: BTreeMap<Shard, VolumeId> = (read().filter(single))
             .map(|records| (records.record.shard, records.record.active))
             .collect();
-        let owed = (self.swept.as_ref()).is_none_or(|swept| {
-            let kept = |(shard, active)| swept.get(shard) == Some(active);
-            !actives.iter().all(kept)
-        });
-        if owed || read().any(picks) {
-            view.disks = self.disk_records(&view.directory);
-            self.sweep(view, actives);
+        let fresh = read().any(picks);
+        if view.census.is_ok() {
+            self.sweep(view, actives, fresh, sources);
         }
     }
 
@@ -326,10 +324,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let record = &records.record;
         let (verdict, decision) = match self.reconciler.claim(gate, record.shard, evidence) {
-            Ok(Some(read)) => match (read.value().held, read.value().request) {
-                (true, made) => (Verdict::Wait(Reason::Held), Decision::Hold(Some(made))),
-                (false, made) => (Verdict::Advance, Decision::Provision(made)),
-            },
+            Ok(Some(read)) => {
+                let held = read.value();
+                if held.held && matches!(held.phase, Phase::Created(_)) {
+                    let kept = (held.request, held.attempt);
+                    self.hold_barred.insert(record.shard, kept);
+                }
+                match (held.held, held.request) {
+                    (true, made) => (Verdict::Wait(Reason::Held), Decision::Hold(Some(made))),
+                    (false, made) => (Verdict::Advance, Decision::Provision(made)),
+                }
+            }
             Ok(None) => return (Verdict::Wait(Reason::Moved), None),
             Err(error) => return (self.failed(error), None),
         };
@@ -409,7 +414,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Ok(Replaced::Flipped)
             }
             Crossing::Abandon => (self.reconciler.retire_created(gate, receipt))
-                .and_then(|retired| (self.reconciler).abandon(gate, shard, receipt, &retired, 0))
+                .and_then(|retired| {
+                    (self.reconciler).abandon(gate, shard, receipt, &retired, 0, false)
+                })
                 .map(|_| Replaced::Abandoned),
         };
         match crossed {

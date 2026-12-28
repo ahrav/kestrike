@@ -63,8 +63,8 @@ fn waits_and_formats(name: &str, store: &Media) {
     let waited = run(&mut volume, &control);
     assert_eq!(
         (waited, writes(&control), read_starts(&control)),
-        (MetadataOutcome::Unformatted, vec![], vec![0, 4096]),
-        "seed {ARBITRARY:#x}: the {name} medium waits unformatted behind one read of each root slot and no write (Plant::MagicAlone fails here)"
+        (MetadataOutcome::Unformatted, vec![], vec![0, 4096, 0, 4096]),
+        "seed {ARBITRARY:#x}: the {name} medium waits unformatted behind two reads of each root slot and no write (Plant::MagicAlone fails here)"
     );
     assert!(*store.borrow() == before, "{name}: the medium is unchanged");
     let requested = volume.format_from(fixture_format);
@@ -206,7 +206,7 @@ fn a_never_formatted_atomic_device_waits_formats_on_request_and_reopens_warm_wha
     assert_eq!(reopened[1], over_zeros, "seed {ARBITRARY:#x}");
     let failed = armed(|| waits_and_formats("arbitrary", &arbitrary()));
     assert!(
-        failed.contains("the arbitrary medium waits unformatted behind one read of each root slot and no write (Plant::MagicAlone fails here)"),
+        failed.contains("the arbitrary medium waits unformatted behind two reads of each root slot and no write (Plant::MagicAlone fails here)"),
         "{failed}"
     );
     let formatted = arbitrary();

@@ -106,6 +106,7 @@ pub(super) struct Crash {
     pub(super) unread: Option<Key>,
     /// The next `read_cause` call for this key consumes the fault and returns `Err(ReadFailure::Lost)`.
     pub(super) lost: Option<Key>,
+    pub(super) absent: Option<Key>,
     /// The callback runs once, before the loop's next read of the stored key.
     pub(super) before: Option<(Key, Box<dyn FnOnce()>)>,
     /// The keys whose writes by the loop return unknown and commit nothing, for as long as they stand here.
@@ -149,6 +150,9 @@ impl Store for Probe {
         let faults = self.faults.borrow();
         if faults.dead || faults.unread == Some(*key) {
             return Err(Unavailable);
+        }
+        if faults.absent == Some(*key) {
+            return Ok(None);
         }
         drop(faults);
         let due = matches!(&self.faults.borrow().before, Some((at, _)) if at == key);
@@ -3940,4 +3944,75 @@ fn a_reservation_over_a_slot_host_attached_again_since_the_survey_waits_taken() 
     assert_eq!(after, before);
     let slot = census_of(cell.store()).unwrap().slot(shard(1)).unwrap();
     assert_eq!(slot.host, candidate);
+}
+
+const ROLL_TICKS: usize = 5;
+const _: () = assert!(ROLL_TICKS as u64 * 10 * S == 50_000_000);
+
+fn named_beside_rolls(first: usize, period: usize, ticks: usize) -> Option<(usize, u32)> {
+    let mut cell = Cell::new(6, 1);
+    let mut named = None;
+    for tick in 0..ticks {
+        if tick >= first && (tick - first).is_multiple_of(period) {
+            plant_shard(&cell, 1, |record| record.attempts += 1);
+        }
+        cell.tick();
+        let record = cell.shard(1);
+        match (record.standby, named) {
+            (Some(_), None) => named = Some((tick + 1, record.attempts)),
+            (None, Some(at)) => panic!("the standby named at {at:?} is unnamed at tick {tick}"),
+            _ => {}
+        }
+    }
+    cell.clean();
+    named
+}
+
+#[test]
+fn the_loop_names_a_standby_beside_an_owner_whose_e_rises_each_fifty_seconds() {
+    let unmoved = named_beside_rolls(usize::MAX, ROLL_TICKS, 60).map(|(tick, _)| tick);
+    let unmoved = unmoved.expect("premise: the loop names a standby at one tenure");
+    for first in 0..ROLL_TICKS {
+        let named = named_beside_rolls(first, ROLL_TICKS, 60);
+        let (tick, attempts) = named.unwrap_or_else(|| panic!("first rise at tick {first}"));
+        assert!(
+            tick <= unmoved + ROLL_TICKS,
+            "first rise at tick {first}: named at tick {tick}, one tenure behind tick {unmoved}"
+        );
+        assert!(attempts > 0, "premise: `E` rose ahead of the designation");
+    }
+}
+
+#[test]
+fn control_the_loop_names_no_standby_beside_an_owner_whose_e_rises_each_tick() {
+    for first in 0..ROLL_TICKS {
+        assert_eq!(
+            named_beside_rolls(first, 1, 120),
+            None,
+            "first rise at tick {first}"
+        );
+    }
+}
+
+/// The cell seals a report each tick, so the guide's three ticks and one report period are four ticks.
+const EDGE_TICKS: usize = 4;
+
+#[test]
+fn the_loop_names_a_standby_beside_a_tenure_of_four_ticks_and_down_to_two() {
+    let unmoved = named_beside_rolls(usize::MAX, ROLL_TICKS, 60).map(|(tick, _)| tick);
+    let unmoved = unmoved.expect("premise: the loop names a standby at one tenure");
+    for period in 2..=EDGE_TICKS {
+        let late = ROLL_TICKS - period;
+        for first in 0..period {
+            let named = named_beside_rolls(first, period, 60);
+            let (tick, attempts) =
+                named.unwrap_or_else(|| panic!("a rise each {period} ticks from tick {first}"));
+            assert!(
+                tick <= unmoved + late,
+                "a rise each {period} ticks from tick {first}: named at tick {tick}, more than {late} \
+                 behind tick {unmoved}"
+            );
+            assert!(attempts > 0, "premise: `E` rose ahead of the designation");
+        }
+    }
 }

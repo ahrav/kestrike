@@ -193,6 +193,7 @@ fn the_same_unit_commands_without_the_fault_end_once_as_written_and_read() {
             UnitDone::Read {
                 slot: SLOT,
                 unit: UNIT,
+                count: 1,
             },
         ),
     ] {

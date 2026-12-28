@@ -500,7 +500,11 @@ fn the_statement_s_gate_value_opens_the_medium_for_the_driver_s_own_pair_alone()
         Err(RefusalReason::Unsupported)
     );
     assert_eq!(read(&mut disk, memory), Ok(()));
-    assert_eq!(device_commands(&calls()), 1);
+    assert_eq!(
+        device_commands(&calls()),
+        0,
+        "on nvme an accepted read waits for the next read or the next pick"
+    );
     let mut done = Vec::with_capacity(1);
     for _ in 0..16 {
         if !done.is_empty() {
@@ -508,6 +512,7 @@ fn the_statement_s_gate_value_opens_the_medium_for_the_driver_s_own_pair_alone()
         }
         disk.pick_completions(&mut CompletionSink::new(&mut done, 1));
     }
+    assert_eq!(device_commands(&calls()), 1);
     assert_eq!(done.len(), 1, "the read completes");
     finish(disk, registration);
     drop(buffer);
@@ -3742,11 +3747,16 @@ fn an_overdue_bootstrap_read_behind_a_native_poll_that_spends_its_budget_stays_o
                 volume.report().metadata_submitted
             ),
             (
-                vec![0, crate::storage::IO_UNIT as u64],
+                vec![
+                    0,
+                    crate::storage::IO_UNIT as u64,
+                    0,
+                    crate::storage::IO_UNIT as u64
+                ],
                 MetadataOutcome::Unformatted,
-                2
+                4
             ),
-            "behind the applied probe of slot A the bootstrap reads slot B's root block and ends its two probes unformatted"
+            "behind the applied probe of slot A the bootstrap reads slot B's root block, reads each slot a second time and ends unformatted"
         );
         assert!(!storage.is_closed(), "the open is not held");
     });
@@ -3818,11 +3828,16 @@ fn an_overdue_bootstrap_read_the_second_native_poll_reaps_applies_at_the_next_ti
                 storage.is_closed()
             ),
             (
-                vec![0, crate::storage::IO_UNIT as u64],
+                vec![
+                    0,
+                    crate::storage::IO_UNIT as u64,
+                    0,
+                    crate::storage::IO_UNIT as u64
+                ],
                 MetadataOutcome::Unformatted,
                 false
             ),
-            "behind the applied probe of slot A the bootstrap reads slot B's root block and ends its two probes unformatted"
+            "behind the applied probe of slot A the bootstrap reads slot B's root block, reads each slot a second time and ends unformatted"
         );
     });
 }

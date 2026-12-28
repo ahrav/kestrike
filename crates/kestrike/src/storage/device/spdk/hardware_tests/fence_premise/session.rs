@@ -93,8 +93,8 @@ pub(super) const HISTORY_MOST: u64 = 1 << 31;
 ///
 /// Unmeasured, and no part of the sum: what the allocator adds to each block; a trial's Reports, notes and
 /// fence while its line is written; the arena and the driver's own memory; and, in the restart's form, the
-/// earlier incarnation's writes, which the writer's budget bounds and which stand until the trial's line is
-/// written.
+/// earlier incarnation's writes, and in the own key's form its trial's writes, which the writer's budget bounds
+/// and which stand until the trial's line is written.
 pub(super) const fn history(slots: u64, trials: u64, region_bytes: u64) -> u64 {
     let kept = (slots + TRIAL_AS_SLOTS) * trials * SLOT_KEPT;
     let scans = 2 * region_bytes + region_bytes / UNIT as u64 * (2 * 24 + 16);
@@ -255,8 +255,9 @@ pub(super) const LIMITS: [&str; 4] = [
 
 /// What the restart's form shows and what it does not, written behind [`LIMITS`] into that form's header.
 const RESTART_LIMITS: [&str; 2] = [
-    "the restart's form shows what the device does with writes outstanding at a controller disable, a successor's \
-     connect and a completed self Preempt-and-Abort; between the disable and the self-preempt stand the reset the \
+    "the restart's form records, for each write outstanding at a controller disable, a successor's connect and \
+     a completed self Preempt-and-Abort, the status with which that write ended or, where the disable ended it \
+     with no status, that it had no end there; between the disable and the self-preempt stand the reset the \
      disable is, the detach, the connect, the ready check, the first Report and the epoch's bump",
     "the restart's form shows no abrupt death: the time from a process's death to the reset the kernel makes for \
      it, in which the device goes on with what it holds; a successor in a new process with a new attach; and a \
@@ -267,7 +268,8 @@ const RESTART_LIMITS: [&str; 2] = [
 const OWN_KEY_LIMITS: [&str; 3] = [
     "the own key's form records, for each stamped write of the sender's own registration that its host had set \
      up and whose terminal no poll had returned when it sent a Preempt-and-Abort of its own key over the attach \
-     that carries them, the status with which that write ended, with no controller disable ahead of the fence; \
+     that carries them, the status with which that write ended or, for a write whose terminal no poll admitted \
+     by the collection's bound returned, that it had no terminal, with no controller disable ahead of the fence; \
      a counted trial holds an identified earlier write of the sender's own whose terminal the side received \
      with the status of an abort by a preempt, status type 0 and code 0x1b; it shows neither that the service \
      held no further attempt, nor that no byte of that write reached the medium, nor a time at the device",
@@ -476,9 +478,9 @@ pub(super) fn write_until<'a, D: Disk>(
 /// One trial of the holder: [`take`], then stamped writes in flight on `in_flight` units until the fence meets
 /// the writer at its first refused completion, then the collection of every terminal still owed. A trial whose
 /// writing ended by a fault collects its terminals the same way, with no further write set up, so the trial
-/// holds the end of every write the device answers within the collection's bound; a write silent past that bound
-/// takes its end from the case's stop, by [`settle`]. A run whose regions do not lie whole on the volume takes
-/// no step: its trial reads `failure` with neither the reservation nor the medium touched.
+/// holds the end of every write whose terminal a poll admitted by the collection's bound returns; a write silent
+/// past that bound takes its end from the case's stop, by [`settle`]. A run whose regions do not lie whole on the
+/// volume takes no step: its trial reads `failure` with neither the reservation nor the medium touched.
 pub(super) fn hold<'a, D: Disk>(
     side: &mut Side<'_>,
     table: &mut CommandTable<'a, D>,

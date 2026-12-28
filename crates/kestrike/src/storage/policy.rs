@@ -193,6 +193,9 @@ pub(crate) struct Domain {
     /// pending marks.
     pub retired_units: u64,
     pub apart_units: u64,
+    /// Objects bound since the Headroom stage last read the volume as
+    /// meeting its watermarks.
+    pub bound_since: u32,
 }
 
 impl Domain {
@@ -207,6 +210,7 @@ impl Domain {
         in_flight_units: 0,
         retired_units: 0,
         apart_units: 0,
+        bound_since: 0,
     };
 }
 

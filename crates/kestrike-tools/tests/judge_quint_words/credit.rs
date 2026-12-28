@@ -161,9 +161,9 @@ fn states_each_trace_s_bounds(report: &str, of: &str) {
     for (trace, own) in [
         (
             "uncertifiedCap",
-            r#"{"BOUND": 9, "UNCERTIFIED": 2, "driven": 7}"#,
+            r#"{"BOUND": 9, "UNCERTIFIED": 2, "driven": 9}"#,
         ),
-        ("tombLost", r#"{"BOUND": 8, "UNCERTIFIED": 4, "driven": 3}"#),
+        ("tombLost", r#"{"BOUND": 8, "UNCERTIFIED": 4, "driven": 6}"#),
     ] {
         let stated = json::line_sorted(&Value::Object(member(&bounds, trace)));
         assert_eq!(stated, own, "{of}: {trace}");

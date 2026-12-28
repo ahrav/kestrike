@@ -105,7 +105,7 @@ use super::link::{Faults, LinkEnd, Net, TxRelease, network};
 use super::observe::Cuts;
 use super::owner::{Bundle, Keys, Owner, Shutdown};
 use super::owner_tests::{
-    OWNER, PRINCIPALS, TestOwner, client_config, entries, key, payload, pool, start,
+    MEASURED_OWNER, PRINCIPALS, TestOwner, client_config, entries, key, payload, pool, start,
 };
 use super::packet::PacketPool;
 use super::requests::{RequestId, RequestTable};
@@ -612,7 +612,7 @@ fn serve_the_volume<'e>(
     let cache = storage.issue_cache().unwrap();
     let cache_registration = cache.register().unwrap();
     let mut owner = Owner::start(
-        OWNER,
+        MEASURED_OWNER,
         Bundle {
             cache,
             registration: cache_registration,
@@ -1071,7 +1071,7 @@ fn ends<'m, D: Datagrams<'m>>(
     );
 }
 
-/// Fetches record `n`, getting it again while the owner answers `RequestPressure`: the owner keeps a cancelled or timed-out GET active on its wire slot until its read drains and its terminal is sent, so a GET that reuses the slot sooner meets pressure until then.
+/// Fetches record `n`, getting it again while the owner answers `RequestPressure`: the CANCEL of a cancelled or timed-out GET frees its wire slot, and the GET's record keeps its table slot and its peer's share until its read drains, so a later GET can meet pressure until then.
 fn fetch_admitted<'m, D: Datagrams<'m>>(
     client: &mut Client<'m, D>,
     n: usize,

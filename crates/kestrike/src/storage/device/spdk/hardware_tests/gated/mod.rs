@@ -7,7 +7,7 @@ macro_rules! unit_test {
 pub(super) mod authority;
 mod authority_tests;
 pub(super) mod boundary;
-mod boundary_tests;
+pub(super) mod boundary_tests;
 mod check;
 mod check_tests;
 mod clock;

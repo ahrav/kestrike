@@ -1,7 +1,7 @@
 //! `Kind` and `Status` are closed sets: an unlisted value rejects the
 //! frame. The kinds are the bytes 1 to 29 and the statuses the values 1 to 28.
 //!
-//! The inputs are the byte-assembled version 3 vectors of `fuzz/corpus/frame`,
+//! The inputs are the byte-assembled version 4 vectors of `fuzz/corpus/frame`,
 //! one for each kind byte 1 to 29. Each kind and status test edits the kind
 //! byte, or the status field, of a vector at its literal offset and
 //! recomputes the header crc with the bitwise crc of `net::frame_tests`, so
