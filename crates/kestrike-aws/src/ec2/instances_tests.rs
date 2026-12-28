@@ -547,10 +547,14 @@ fn another_zone_s_rows_without_a_configured_host_s_instance_are_no_listing() {
 /// and the place. A repeat of the first page's first instance that opens
 /// the second page, equal to it in ID, state and both checks and of another
 /// zone, is refused as the fourth row too: the zone alone refuses it, since
-/// the same row of the zone's own lists again. The case rejects a read that
+/// the same row of the zone's own lists again. With a row of the zone that
+/// the adapter cannot read placed ahead of that repeat, the read holds the
+/// unreadable row, the fourth, and not the repeat behind it: the adapter
+/// holds a read's first failure. The case rejects a read that
 /// judges a reply by its first row or by most of its rows, one that leaves
 /// the row out and lists the other eight, one that counts a row's place
-/// within its page, and one that holds only a new instance to the zone.
+/// within its page, one that holds only a new instance to the zone, and
+/// one that checks a page's zone fields ahead of reading its rows.
 #[test]
 fn a_row_of_another_zone_among_the_zone_s_own_leaves_the_instances_unlisted() {
     let (view, sent, refusal) = read_held(&one_renamed(bodies(), 1, false));
@@ -577,6 +581,18 @@ fn a_row_of_another_zone_among_the_zone_s_own_leaves_the_instances_unlisted() {
     bodies[1] = prepended(&bodies[1], SET, &again.replace(NAMED, OTHER));
     let (view, sent, refusal) = read_held(&bodies);
     assert_eq!(view, Err(Unlisted), "a repeat of a listed instance");
+    assert_eq!(sent, 2);
+    assert_eq!(refusal, Some(row_refused(4)));
+    let unread = row(
+        "i-0000000000000a002",
+        (16, "hibernated"),
+        ("ok", "passed"),
+        ("ok", "passed"),
+    );
+    assert!(unread.contains(NAMED));
+    bodies[1] = prepended(&bodies[1], SET, &unread);
+    let (view, sent, refusal) = read_held(&bodies);
+    assert_eq!(view, Err(Unlisted), "an unreadable row ahead of the repeat");
     assert_eq!(sent, 2);
     assert_eq!(refusal, Some(row_refused(4)));
 }
