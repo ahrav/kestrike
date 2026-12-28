@@ -490,7 +490,7 @@ fn a_request_word_asks_through_the_directory_its_walk_judged() {
         (
             1,
             vec![format!(
-                "{socket:?}: No such file or directory (os error 2)"
+                "{socket:?}: No such file or directory (os error 2); no service listens: no start has bound a socket in this directory"
             )],
         )
     };

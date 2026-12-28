@@ -682,10 +682,13 @@ fn a_word_s_line_reaches_the_service_over_the_socket_and_its_reply_comes_back() 
     drop(listener);
     let unserved =
         asked(&state, rule(), "status", LIMIT).expect_err("no service listens behind the stop");
-    let refused = std::io::Error::from_raw_os_error(libc::ECONNREFUSED).to_string();
-    assert!(
-        unserved.contains("requests") && unserved.contains(&refused),
-        "{unserved}"
+    let refused = std::io::Error::from_raw_os_error(libc::ECONNREFUSED);
+    let socket = state.join(SOCKET);
+    assert_eq!(
+        unserved,
+        format!(
+            "{socket:?}: {refused}; no service listens: the start that bound this socket takes no request by now"
+        )
     );
 }
 

@@ -980,7 +980,19 @@ pub(crate) fn asked(
     wait: Duration,
 ) -> Result<String, String> {
     let socket = state.join(SOCKET);
-    let unreached = |error: std::io::Error| format!("{socket:?}: {error}");
+    // A start binds the entry once it serves and leaves it behind its end, so an absent entry and a refused connect each read as no service, with the start's part in it.
+    let unreached = |error: std::io::Error| {
+        let unserved = match error.kind() {
+            std::io::ErrorKind::NotFound => {
+                "; no service listens: no start has bound a socket in this directory"
+            }
+            std::io::ErrorKind::ConnectionRefused => {
+                "; no service listens: the start that bound this socket takes no request by now"
+            }
+            _ => "",
+        };
+        format!("{socket:?}: {error}{unserved}")
+    };
     let until = Instant::now() + wait;
     let pinned = pinned(held, trusted).map_err(unreached)?;
     let stream = dialed(pinned, until).map_err(unreached)?;
