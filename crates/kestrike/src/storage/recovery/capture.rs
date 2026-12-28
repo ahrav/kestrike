@@ -278,9 +278,7 @@ pub struct Capture {
     counter: u64,
     pass: Option<Pass>,
     pub(crate) scratch: CaptureEntry,
-    /// The insertion step of the eviction list's oldest member at the start of the pass in flight, or zero for an
-    /// empty list.
-    pub(crate) oldest: u64,
+    pub(crate) span: u32,
     /// The tenure's mutation suffix, guarded by the same mutex as the membership so its sequence is the
     /// linearization order of membership changes and capture starts.
     pub(crate) suffix: super::suffix::SuffixLog,

@@ -3752,3 +3752,31 @@ fn a_walk_gives_each_member_its_read_mark_and_the_class_of_its_step_between_the_
     assert_eq!(ages.iter().flatten().count(), 156);
     assert_eq!(ages[ids[256].1.slot_index()], Some(77 << 1));
 }
+
+#[test]
+fn a_walk_takes_an_oldest_member_more_than_u32_max_steps_under_the_cut_as_that_many_under_it() {
+    let s = storage(8, &index_config(&[8], (1, 1), 2));
+    let clock = &s.pool().insert_step;
+    let relaxed = std::sync::atomic::Ordering::Relaxed;
+    let mut slots = Vec::new();
+    for (n, ahead) in [
+        (0_u8, 0_u64),
+        (1, (1 << 33) + (1 << 31) - 1),
+        (2, (1 << 33) + (1 << 32) - 1),
+    ] {
+        clock.store(ahead, relaxed);
+        let id = completed(&s, key(n)).publish(TRIES, &mut budget()).unwrap();
+        slots.push(id.slot_index());
+    }
+    assert_eq!(clock.load(relaxed), (1 << 33) + (1 << 32));
+    let counter = s.start_capture(8, true, 8).unwrap();
+    let mut ages = [None; 8];
+    assert_eq!(
+        s.capture_walk(counter, 8, |entry, age| ages[entry.slot()] = Some(age)),
+        Ok(8)
+    );
+    let classes: Vec<Option<u8>> = (slots.iter())
+        .map(|&slot| ages[slot].map(|age| age >> 1))
+        .collect();
+    assert_eq!(classes, [Some(0), Some(63), Some(127)]);
+}

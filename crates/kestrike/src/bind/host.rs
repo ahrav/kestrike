@@ -157,8 +157,9 @@ pub trait Kernel {
     /// This is the plain listing primitive: [`list`](Self::list),
     /// [`list_within`](Self::list_within) and [`list_at`](Self::list_at)
     /// are built on it, so an implementation that judges a listing run, or
-    /// answers one itself, does so here and in none of the three. A
-    /// capture's programs and a replay's route read start through
+    /// answers one itself, does so here and in none of the three. The
+    /// two programs of a capture that list routes and rules and a
+    /// replay's route read start through
     /// [`start_settled_listing`](Self::start_settled_listing) instead. An
     /// implementation that starts a process for a listing, or wraps one
     /// that does, overrides or forwards this method as well: with no bound,
@@ -197,8 +198,8 @@ pub trait Kernel {
     /// has, and returns the later one's output as that run printed it. Two
     /// runs agree where they print the same bytes but for two things that
     /// move with no write to a table: the count of seconds of a countdown,
-    /// the number `ip` prints behind `valid_lft`, `preferred_lft` or
-    /// `expires`, which falls with the clock alone; and the words
+    /// the number `ip` prints behind `expires`, which falls with the clock
+    /// alone; and the words
     /// `linkdown` and `dead`, which `ip` prints on a route by the state of
     /// its device's link, as a release's own link set up changes it while
     /// its route read runs.
@@ -212,8 +213,9 @@ pub trait Kernel {
     /// later one, which stood throughout, out of the listing. The kernel
     /// flags no such listing as interrupted, so `ip` prints nothing on its
     /// standard error and a plain listing run reads the listing as whole. A
-    /// read of routes or of rules is therefore a settled listing run: a
-    /// capture's two programs and a replay's route read. No one change of
+    /// read of routes or of rules is therefore a settled listing run: the
+    /// two programs of a capture that list routes and rules and a
+    /// replay's route read. No one change of
     /// the table hides an entry from both of the two runs that agree, and
     /// the listing handed out lacks no line that any run of the read
     /// printed: an entry that one run listed and the two that agree lack
@@ -621,11 +623,10 @@ impl Fed for SettledListing {
 
 /// What a settled listing run compares of one run's output: its lines, in
 /// their order, each as the run printed it but for the count of seconds of
-/// a countdown and the two flags of a link's state. `ip` prints an
-/// address's lifetimes behind `valid_lft` and
-/// `preferred_lft` and a route's expiry behind `expires`, each as a count
+/// a countdown and the two flags of a link's state. `ip` prints a route's
+/// expiry behind `expires`, as a count
 /// of seconds that falls with the clock alone on a table nothing changed.
-/// The count directly behind one of those three words, digits with `sec`
+/// The count directly behind that word, digits with `sec`
 /// behind them and a minus sign ahead of them where `ip` prints one, is
 /// left out. `ip` prints the words `linkdown` and `dead` on a route whose
 /// device has no carrier or is down: they follow the link's state and no
@@ -634,7 +635,7 @@ impl Fed for SettledListing {
 /// word `linkdown` or `dead` is left out, as the route readers drop both.
 /// In a listing of rules such a word can be a device's name, and leaving
 /// it out of both runs alike hides no change of a route. Every other byte
-/// counts: `forever` in a count's place, a count with no `sec` behind it,
+/// counts: a count with no `sec` behind it,
 /// a word gained or lost, a line's place and each line's end.
 pub(super) fn compared(output: &str) -> Vec<String> {
     let line = |line: &str| {
@@ -648,7 +649,7 @@ pub(super) fn compared(output: &str) -> Vec<String> {
                 !count.is_empty() && count.bytes().all(|digit| digit.is_ascii_digit())
             });
             let kept = if counted && seconds { "sec" } else { word };
-            counted = matches!(word, "valid_lft" | "preferred_lft" | "expires");
+            counted = word == "expires";
             Some(kept)
         });
         words.collect::<Vec<&str>>().join(" ")
@@ -1182,12 +1183,25 @@ impl Host {
     /// text exceeds the bound or causes [`meminfo_bytes`](Self::meminfo_bytes) to return `None` for
     /// `MemAvailable`.
     pub fn available_memory(&self) -> io::Result<u64> {
+        self.meminfo_field("MemAvailable")
+    }
+
+    /// `total_memory` returns the `MemTotal` field of `meminfo` in bytes.
+    ///
+    /// # Errors
+    ///
+    /// `total_memory` propagates open and read errors. It returns `InvalidData` when the text exceeds
+    /// [`STATUS_BYTES`] bytes or holds no single well-formed `MemTotal` line.
+    pub fn total_memory(&self) -> io::Result<u64> {
+        self.meminfo_field("MemTotal")
+    }
+
+    fn meminfo_field(&self, name: &str) -> io::Result<u64> {
         let unread = |what: String| io::Error::new(io::ErrorKind::InvalidData, what);
         let text = Self::fitting(Self::regular(&self.proc.join("meminfo"))?, STATUS_BYTES)?
             .ok_or_else(|| unread(format!("meminfo holds more than {STATUS_BYTES} bytes")))?;
-        Self::meminfo_bytes(&text, "MemAvailable").ok_or_else(|| {
-            unread("meminfo holds no single well-formed MemAvailable line".to_owned())
-        })
+        Self::meminfo_bytes(&text, name)
+            .ok_or_else(|| unread(format!("meminfo holds no single well-formed {name} line")))
     }
 
     /// The host path of `absolute` under [`root`](Self::root).

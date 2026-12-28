@@ -171,8 +171,9 @@
 //!   for up to the tool runner's cleanup bound, a deadline that the
 //!   runner reads between its waits: behind it the bind leaves that
 //!   `ip` unreaped, the first run of a settled listing run of the system
-//!   kernel's `start_settled_listing`, a listing run that writes nothing
-//!   and holds no file of the lock
+//!   kernel's `start_settled_listing` or the address listing's plain
+//!   listing run of its `start_listing`, each a listing run that writes
+//!   nothing and holds no file of the lock
 //!   (`Drop for Running` in `tool.rs`).
 //!   It keeps it through the read of the loaded
 //!   modules and the three driver writes of the move, which the kernel
@@ -602,7 +603,9 @@ impl OwnerLock {
             looked.is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
         };
         HeldDirectory::open(state_dir).is_ok_and(|directory| {
-            absent(&directory, LOCK_NAME) && absent(&directory, MAPPINGS_NAME)
+            directory.is_local()
+                && absent(&directory, LOCK_NAME)
+                && absent(&directory, MAPPINGS_NAME)
         })
     }
 
@@ -1205,7 +1208,7 @@ impl DeviceLock {
 ///
 /// Those [`DeviceLock::acquire`] lists from the read of `/proc/sys/kernel/overflowuid` to the errors of the entry's
 /// pin, open and create, in that order.
-fn lock_directory_entry(dir: &Path, name: &str, owner: u32) -> io::Result<File> {
+pub(super) fn lock_directory_entry(dir: &Path, name: &str, owner: u32) -> io::Result<File> {
     if owner == overflow_uid()? {
         return Err(OverflowUserRefusal::error(
             Path::new(OVERFLOW_UID),

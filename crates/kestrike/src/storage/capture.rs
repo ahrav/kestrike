@@ -553,7 +553,13 @@ impl<P: Platform> Storage<P> {
             checkpoint_slot_free,
             cap,
         )?;
-        capture.oldest = oldest;
+        capture.span = match oldest
+            .checked_sub(1)
+            .and_then(|below| t0.checked_sub(below + 1))
+        {
+            Some(span) => u32::try_from(span).unwrap_or(u32::MAX),
+            None => 0,
+        };
         // The start sealed the open block, which now waits for its write.
         pool.suffix_wake(&capture.suffix);
         Ok(super::recovery::CaptureStarted { counter, t0, hand })
@@ -588,7 +594,7 @@ impl<P: Platform> Storage<P> {
     }
     /// `capture_walk` holds the `capture` mutex and pool gate so entry copying and cursor advancement share one membership state.
     ///
-    /// `sink` receives each entry with an age byte. Bit 0 holds the slot word's `VISITED` bit; bits 1–7 hold `age_class(step, oldest, t0)`. `step` is the slot's insertion step. At pass start, `oldest` records the queue tail's insertion step, or 0 for an empty queue.
+    /// `sink` receives each entry with an age byte. Bit 0 holds the slot word's `VISITED` bit; bits 1–7 hold `age_class(step, oldest, t0)`. `step` is the slot's insertion step. `oldest` is `t0` less the span the pass start recorded: the steps from the queue tail's insertion step to `t0`, at most `u32::MAX`, and zero for an empty queue or a tail step outside `1..=t0`.
     ///
     /// `sink` runs under the `capture` mutex and pool gate, so membership changes it attempts fail their nonblocking lock acquisition.
     ///
@@ -621,7 +627,7 @@ impl<P: Platform> Storage<P> {
         let mut capture = unsettled.settle();
         capture.check_counter(counter).map_err(refused)?;
         let (t0, slots) = capture.batch(max).map_err(refused)?;
-        let oldest = capture.oldest;
+        let oldest = t0 - u64::from(capture.span);
         let mut access = pool.try_lock_quiet().map_err(|gate| refused(gate.into()))?;
         let (end, visited) = (slots.end, slots.len());
         let mut tables = access.tables();

@@ -849,7 +849,7 @@ fn withdraw_on_each_trigger() {
 }
 
 #[test]
-fn report_timeout_admits_nothing() {
+fn serving_expiry_admits_nothing() {
     let session = crate::storage::next_session();
     let (token, machines) = rows(&session);
     let mut serving = machines[3].clone();
