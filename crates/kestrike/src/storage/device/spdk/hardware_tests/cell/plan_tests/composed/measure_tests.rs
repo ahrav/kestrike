@@ -294,6 +294,46 @@ fn with_no_shape_named_the_input_check_takes_the_product_s_shape_of_the_file_s_k
 }
 
 #[test]
+fn a_workload_at_72_in_flight_on_nvme_attaches_under_the_plan_s_turn_and_is_refused_by_name_under_the_cell_s()
+ {
+    let scratch = Scratch::new();
+    let whole = composed_inputs(&scratch);
+    let changes = [
+        ("\"kind\": \"made-composed\"", "\"kind\": \"nvme\""),
+        ("\"concurrency\": 2,", "\"concurrency\": 72,"),
+        ("\"retired_units\": 150,", "\"retired_units\": 8000,"),
+    ];
+    let mut text = WORKLOAD.to_owned();
+    for (from, to) in changes {
+        assert_eq!(text.matches(from).count(), 1, "{from}");
+        text = text.replace(from, to);
+    }
+    let workload = scratch.path().join("wide.json");
+    std::fs::write(&workload, text).unwrap();
+    let check = |turn: &str| {
+        let changes = [
+            ("WORKLOAD", workload.to_str().unwrap()),
+            ("CLASS", "characterization"),
+            ("TURN", turn),
+        ];
+        let changed = given(&whole, &changes);
+        on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)))
+    };
+    let puts = binding::owner_turn("nvme").expect("the plan's turn").puts;
+    let buffers = binding::buffers("nvme").expect("the plan's buffers").1;
+    assert!(
+        puts < buffers && buffers <= 72,
+        "{puts} PUTs, {buffers} buffers"
+    );
+    let read = check("plan").unwrap_or_else(|why| panic!("{why}"));
+    assert_eq!(read.plan.shape.concurrency, 72);
+    assert_eq!(read.turn.as_ref().map(|(turn, _)| turn.puts), Some(puts));
+    assert_eq!(read.plan.shape.values().fills, Some(puts));
+    let refused = check("cell").map(drop).unwrap_err();
+    assert_eq!(refused, "shape-record: ReceiveBuffersBelowFills");
+}
+
+#[test]
 fn the_input_check_refuses_an_input_that_crosses_a_link_at_the_composed_file_s_name() {
     let scratch = Scratch::new();
     let whole = composed_inputs(&scratch);

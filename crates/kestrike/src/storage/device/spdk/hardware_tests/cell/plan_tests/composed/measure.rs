@@ -336,10 +336,13 @@ pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
     }
     (plan.shape.prefix()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
     plan.shape.record = shaped(inputs.shape.as_deref(), &composed.workload.kind)?;
+    let turn = turn::named(var, (&composed.workload.kind, &inputs.class))?;
+    if let Some(turn) = &turn {
+        plan.shape.record = plan.shape.record.map(|record| record.filling(turn.puts));
+    }
     composed.spared(fills, plan.shape.concurrency)?;
     composed.held(&plan)?;
     composed.planned(&plan)?;
-    let turn = turn::named(var, (&composed.workload.kind, &inputs.class))?;
     let spare = composed.member.spare_slots;
     let turn = (turn.map(|turn| turn::marked(&plan, turn, spare))).transpose()?;
     let tools = match Tools::pinned(&inputs.tools) {
