@@ -2861,15 +2861,15 @@ fn negative_control_a_stop_that_ends_a_sent_put_not_started() {
     );
 }
 
-/// Behind a containment the stop closes its driver on a lost link, and the port takes no frame. Over the native transport on a mock port a reset stands pending from the start, so the service behind the first turn runs a recovery ahead of the client's first send: the opening frame falls due in the second turn. Under a watch whose deadline is zero the recovery's watchdog expires at its first check and asks its supervisor, which returns where the runtime's own would hold the thread. The link reads lost behind the body's return, as it stood at the close, and the port took no frame, under a body stopped directly behind the recovery's turn and under one stopped three turns later, whose polls offer the opening frame to the lost link. The premise: with no reset pending, those four turns bring the port that frame. The control is a recovery whose stop of the port is not proven and whose watchdog asked nothing: its link is lost as well, and its port took no frame. The engine holds no get over a mock port, so the close itself offers the lost link no frame; that a send on a link that is not up is closed before it reaches the port is the burst's own, which `a_watchdog_that_cannot_arm_refuses_recovery_before_any_device_call` holds.
+/// Behind a containment the link stays lost through the stop, and the port takes no frame. Over the native transport on a mock port a reset stands pending from the start, so the service behind the first turn runs a recovery ahead of the client's first send: the opening frame falls due in the second turn. Under a watch whose deadline is zero the recovery's watchdog expires at its first check and asks its supervisor, which returns where the runtime's own would hold the thread. The link reads lost behind the body's return, as it stood at the close, and the port took no frame, under a body stopped directly behind the recovery's turn and under one stopped three turns later, whose polls offer the opening frame to the lost link. The premise: with no reset pending, those four turns bring the port that frame. The control is a recovery whose stop of the port is not proven and whose watchdog asked nothing: its link is lost as well, and its port took no frame. The engine holds no get over a mock port, so the close itself offers the lost link no frame and the case is no witness of the close: a body that dropped its driver unclosed passes it. That a send on a link that is not up is closed before it reaches the port is the burst's own, which `a_watchdog_that_cannot_arm_refuses_recovery_before_any_device_call` holds.
 ///
-/// The case rejects a recovery whose watchdog asked to contain and which leaves the link up, for the turns behind it or for the stop's close: its port takes the opening frame.
+/// The case rejects a recovery whose watchdog asked to contain and which leaves the link up for the turns behind it: its port takes the opening frame.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-fn a_stop_behind_a_containment_closes_its_driver_on_a_lost_link_and_the_port_takes_no_frame() {
+fn a_stop_behind_a_containment_finds_its_link_lost_and_the_port_takes_no_frame() {
     let stopped = |port: fn(&mut MockPort), watch: RecoveryWatch, turns: u32| {
         let step = |_: &Counted, _: &Handle, turn: u32| turn < turns;
         let (link, report) = over_watched_mock_port(SIX, port, watch, |_| {}, step);
