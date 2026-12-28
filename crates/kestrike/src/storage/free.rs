@@ -77,8 +77,10 @@ const fn level0_words(slot_count: usize) -> usize {
 /// equal in their high half share a window for every power-of-two window
 /// count, and for any other count differ only when the low half carries
 /// into the quotient, fewer than `windows / 2^32` of high halves. The
-/// bucket and tag come from the low bits, so the window is decorrelated from
-/// them. `None` for a pool with fewer slots than one window.
+/// bucket's low bits and the tag come from the low bits, and the bucket's part
+/// above them, for a base count that is no power of two, from the word spread
+/// by an odd multiplier, which follows every bit, so the window is decorrelated
+/// from them. `None` for a pool with fewer slots than one window.
 #[inline(always)]
 pub(crate) fn window_of(fingerprint: u64, slot_count: usize) -> Option<usize> {
     let windows = (slot_count / WINDOW) as u64;
