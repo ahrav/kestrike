@@ -131,7 +131,7 @@ impl Journal {
         admit()?;
         let at = now().ok_or_else(|| Cut::new("clock"))?;
         let policy = CapturePolicy::new(capture, at, &mut EngineBudget::new(usize::MAX))
-            .and_then(|policy| policy.in_runs(super::checkpoint_run(volume)))
+            .and_then(|policy| policy.in_runs(volume.pass_run()))
             .map_err(|error| Cut::new(format!("capture-policy {error:?}")))?;
         Ok(Self {
             store,
@@ -188,7 +188,10 @@ impl Journal {
         let parts = (&mut self.store, &mut self.policy);
         let ended = driven(rig, volume, parts, pass, (now, admit))?;
         match &ended {
-            Ended::Published { .. } => self.counts.publications += 1,
+            Ended::Published { .. } => {
+                self.counts.publications += 1;
+                self.stamp = None;
+            }
             Ended::Quarantined(_) => self.counts.quarantined += 1,
             Ended::Unwritten(_) => {}
         }

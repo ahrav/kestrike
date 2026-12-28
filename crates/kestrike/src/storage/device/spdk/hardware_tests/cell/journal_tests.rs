@@ -939,4 +939,100 @@ fn a_removal_is_acknowledged_behind_its_page_s_commit_and_a_cut_behind_it_finds_
     drop(ops);
     stop(&mut rig, tenure).unwrap();
 }
+
+/// Rejects a certificate step that returns where the log's stamp stands: a publication moves the floor and none of the ends the stamp holds, so that form runs no store step behind it and the log keeps its record bytes paid.
+#[test]
+fn the_store_step_behind_a_publication_gives_the_record_bytes_back_with_no_block_sealed_since() {
+    let shape = planned_shape(400);
+    let scratch = Scratch::new();
+    let arena = shape.cell_arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &shape);
+    zero(&mut sim, scratch.path(), &shape).unwrap();
+    let (tick, clocks) = clocks();
+    clocks.draw(1).unwrap();
+    let mut rig = Clocked::over(&mut sim, &clocks);
+    let layout = shape.admitted().unwrap();
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let storage = tenure.volume().storage();
+    let (volume, _) = tenure.parts();
+    let mut journal = Journal::begun(&mut rig, volume, (layout, None), &mut || Ok(())).unwrap();
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &shape.classes).unwrap();
+    ops.journal = Some(&mut journal);
+    for key in 0..KEYS {
+        assert_eq!(sent(&mut ops, key, fill(key, 1), &mut || {}), Some(Outcome::Acked));
+    }
+    drop(ops);
+    let (volume, _) = tenure.parts();
+    journal.drained(&mut rig, volume, &mut || Ok(())).unwrap();
+    let paid = storage.with_suffix(|log| (log.paid(), log.head())).unwrap();
+    assert!(paid.0 > 0, "the fills' records paid no byte");
+
+    let mut now = || Some(tick.get());
+    let published = journal.stopped(&mut rig, volume, (&mut now, &mut || Ok(())));
+    let members = KEYS as usize;
+    assert_eq!(published, Ok(Some(Ended::Published { members })));
+    let behind = storage.with_suffix(|log| (log.paid(), log.head()));
+    assert_eq!(behind, Ok(paid), "premise: the pass sealed no block and freed no byte");
+    journal.certify(storage).unwrap();
+    assert_eq!(storage.with_suffix(|log| log.paid()), Ok(0));
+    stop(&mut rig, tenure).unwrap();
+}
+
+/// Rejects a pass whose policy takes the volume's write join for its run: over a shape that joins no writes that pass writes each unit in a command of its own, six commands here.
+#[test]
+fn a_pass_writes_as_many_units_a_command_as_a_buffer_of_the_shape_holds() {
+    // The shape's maintenance buffers hold 16,384 bytes, four units.
+    const RUN: u32 = 4;
+    const FILLED: u64 = 200;
+    let shape = planned_shape(400);
+    let scratch = Scratch::new();
+    let arena = shape.cell_arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &shape);
+    zero(&mut sim, scratch.path(), &shape).unwrap();
+    let control = watched(&mut sim);
+    let (tick, clocks) = clocks();
+    clocks.draw(1).unwrap();
+    let mut rig = Clocked::over(&mut sim, &clocks);
+    let layout = shape.admitted().unwrap();
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let (volume, _) = tenure.parts();
+    let mut journal = Journal::begun(&mut rig, volume, (layout, None), &mut || Ok(())).unwrap();
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &shape.classes).unwrap();
+    ops.journal = Some(&mut journal);
+    for key in 0..FILLED {
+        assert_eq!(sent(&mut ops, key, fill(key, 1), &mut || {}), Some(Outcome::Acked));
+    }
+    drop(ops);
+    let (volume, _) = tenure.parts();
+    journal.drained(&mut rig, volume, &mut || Ok(())).unwrap();
+    let control = control.borrow().clone().expect("the rig attached a driver");
+    control.clear_capture();
+
+    let mut now = || Some(tick.get());
+    let published = journal.stopped(&mut rig, volume, (&mut now, &mut || Ok(())));
+    let members = FILLED as usize;
+    assert_eq!(published, Ok(Some(Ended::Published { members })));
+    let named = journal.record().checkpoint.unwrap();
+    // 200 entries at 41 a unit take five units, and the checkpoint's root one more.
+    assert_eq!(named.units, 6);
+    let first = layout.prefix_unit(named.slot, 0).unwrap() * IO_UNIT as u64;
+    let slot = first..first + u64::from(layout.slot_units) * IO_UNIT as u64;
+    let capture = control.capture();
+    assert!(!capture.overflow, "the capture holds every event");
+    let write = |event: &Captured| match *event {
+        Captured::Submitted {
+            operation: Operation::Write,
+            device,
+            ..
+        } if slot.contains(&device.start()) => Some(device.byte_len() / IO_UNIT as u32),
+        _ => None,
+    };
+    let runs: Vec<u32> = capture.events.iter().filter_map(write).collect();
+    assert_eq!(runs, [RUN, 2], "the units of each write command of the pass");
+    stop(&mut rig, tenure).unwrap();
+}
 }
