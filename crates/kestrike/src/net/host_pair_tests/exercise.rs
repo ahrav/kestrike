@@ -174,10 +174,16 @@ impl Load {
     }
 }
 
+/// The value of the variable `name` of the process's environment, as text. A value that is no text is
+/// given with the replacement character in the place of what does not read: no number holds one, so such
+/// a word is refused where it is read as a number, and never read as unset.
+fn word(name: &str) -> Option<String> {
+    std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
+}
+
 /// The load of the process's environment, or a panic with the refusal's line.
 fn stated() -> Load {
-    Load::of(&|name| std::env::var(name).ok())
-        .unwrap_or_else(|refused| panic!("{refused}; see the module docs"))
+    Load::of(&word).unwrap_or_else(|refused| panic!("{refused}; see the module docs"))
 }
 
 /// The bytes of the object of key `n` at `generation`, `bytes` long, the same in every process. The seed
@@ -623,7 +629,7 @@ fn check() {
 /// takes are not read.
 fn read_load() -> Load {
     let fills = ["KESTRIKE_EXERCISE_FIRST_KEY", "KESTRIKE_EXERCISE_PASSES"];
-    let word = |name: &str| std::env::var(name).ok().filter(|_| !fills.contains(&name));
+    let word = |name: &str| word(name).filter(|_| !fills.contains(&name));
     Load::of(&word).unwrap_or_else(|refused| panic!("{refused}; see the module docs"))
 }
 
