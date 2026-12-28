@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-the-table-accepts-the-st1-identity-of-hdd",
+  "kind": "contract-change",
+  "changed": "The device table gives S4 of hdd on 1d0f:8061, an st1 volume on the EBS controller, its mechanism, the label at open with the volume's state, in every build, as it gives it to nvme on 1d0f:cd01. S4 of hdd on 1d0f:cd02, the directly attached disk, stays behind the selection of a crate test or of the measure build, whose kinds entries select the label for that disk alone. The record single-reach-label-decides-every-open states both: with no selection the st1 record reads S1 to S4 accepted, an attach authority is admitted for it only on the thread of a crate test that selected hdd (serves_kind), and the captured Identify data of the disk on 1d0f:cd02 refuse S1 and S2 for their volatile write cache with and without the label. The record assignment-authentication-and-first-failure-order names the st1 row beside the nvme row among the accepted rows that the three local-record writers refuse. The cases storage::device::acceptance_tests::the_table_accepts_the_st1_row_with_no_selection_and_serves_kind_refuses_it_there and the_direct_seek_disk_on_1d0f_cd02_stays_refused_by_s1_with_and_without_the_label hold them, and no_mechanism_is_s4_of_the_hdd_row_on_1d0f_cd02_outside_the_assumed_supplies holds the one row that keeps no mechanism.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "single-reach-label-decides-every-open",
+    "reason": "The label at open was shown on an st1 volume, so the table states it for that identity in every build. The directly attached disk reports a volatile write cache and no run has shown the label on it, so its S4 stays behind the selection and its S1 refuses it. The serving doors keep the st1 row closed by the rule that holds the nvme row."
+  }
+}

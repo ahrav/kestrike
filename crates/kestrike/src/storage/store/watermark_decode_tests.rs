@@ -200,7 +200,7 @@ fn a_record_of_a_later_generation_than_its_shard_s_mark_adopts_no_checkpoint() {
     let observed = watermark.observe(Key::Shard(shard), (Version::FIRST, (5, 0)));
     assert_eq!(observed, Ok(true));
     let mut seen = Vec::new();
-    for generation in [6, 5] {
+    for generation in [6, 5, 6] {
         watermark.adopt_checkpoint(&record(generation));
         let adopted = watermark.marks[&Entry::Shard(shard)].adopted;
         let loaded = Watermark::decode(&watermark.encode().unwrap());
@@ -209,9 +209,9 @@ fn a_record_of_a_later_generation_than_its_shard_s_mark_adopts_no_checkpoint() {
     let at_the_mark = Some((ShardGeneration::new(5).unwrap(), named));
     assert_eq!(
         seen,
-        [(None, true), (at_the_mark, true)],
+        [(None, true), (at_the_mark, true), (at_the_mark, true)],
         "(the adopted checkpoint, the encoding decodes to the watermark): a record one generation above the \
-         mark, then one at the mark's generation"
+         mark, then one at the mark's generation, then one above the mark again, which leaves the adoption"
     );
 }
 
@@ -312,12 +312,22 @@ fn a_table_of_each_slot_count_and_fill_that_a_record_a_raise_or_a_converting_rel
         }
         watermark
     };
-    for count in [MIN_SLOTS, MIN_SLOTS + 1, MIN_SLOTS + 2, 2 * MIN_SLOTS] {
-        let all_free = [header(count), free(0, count)].concat();
+    let all_free = |count: usize| [header(count), free(0, count)].concat();
+    assert_eq!(
+        Watermark::default().encode().unwrap(),
+        all_free(MIN_SLOTS),
+        "a record of no mark writes the least table"
+    );
+    assert_eq!(
+        Watermark::decode(&all_free(MIN_SLOTS)),
+        Ok(Watermark::default()),
+        "the table a record of no mark writes, which a converting reload keeps at its source's count"
+    );
+    for count in [MIN_SLOTS + 1, MIN_SLOTS + 2, 2 * MIN_SLOTS] {
         assert_eq!(
-            Watermark::decode(&all_free),
-            Ok(Watermark::default()),
-            "{count} free slots, the table a reload converts from a source that holds no mark"
+            Watermark::decode(&all_free(count)),
+            Err(CodecError::Length),
+            "{count} free slots and no mark: more slots than a record of no mark writes"
         );
     }
     let below = [header(MIN_SLOTS - 1), free(0, MIN_SLOTS - 1)].concat();
@@ -412,4 +422,107 @@ fn a_shard_value_outside_its_generation_or_its_attempts_is_refused_at_its_observ
         (Ok(true), Ok(&watermark)),
         "control: the same key and version at the greatest generation and attempts"
     );
+}
+
+#[test]
+fn a_merge_of_two_clients_marks_keeps_the_later_version_value_and_adopted_checkpoint_of_the_two() {
+    let shard = Shard::new(1).unwrap();
+    let named = |session: u64, capture| NamedCheckpoint {
+        slot: 1,
+        session: (5 << 32) | session,
+        capture,
+        units: 4,
+    };
+    let at = |generation, named| Some((ShardGeneration::new(generation).unwrap(), named));
+    let marked = |(version, value, adopted)| {
+        let mark = Mark {
+            version: Version::new(version).unwrap(),
+            value,
+            adopted,
+            seen: super::Presence::default(),
+        };
+        let mut watermark = Watermark::default();
+        watermark.marks.insert(Entry::Shard(shard), mark);
+        watermark
+    };
+    let (early, late) = (at(5, named(2, 1)), at(5, named(2, 3)));
+    let mut seen = Vec::new();
+    let rows = [
+        // A later version with no checkpoint, one with an earlier capture, and one of a later generation.
+        ((6, (5, 2), late), (7, (5, 3), None), (7, (5, 3), late)),
+        ((6, (5, 2), late), (7, (5, 3), early), (7, (5, 3), late)),
+        (
+            (6, (5, 2), late),
+            (7, (6, 0), at(6, named(0, 1))),
+            (7, (6, 0), at(6, named(0, 1))),
+        ),
+    ];
+    for (one, other, merged) in rows {
+        for (held, from) in [(one, other), (other, one)] {
+            let mut floor = marked(held);
+            let agreed = floor.adopt(&marked(from), &[Key::Shard(shard)]);
+            let loads = Watermark::decode(&floor.encode().unwrap()).as_ref() == Ok(&floor);
+            seen.push((agreed, floor == marked(merged), loads));
+        }
+    }
+    assert_eq!(
+        seen,
+        [(true, true, true); 6],
+        "(the merge is accepted, the merged mark is the row's, its encoding loads), each row in both orders"
+    );
+    let other = |slot, units| {
+        let named = NamedCheckpoint {
+            slot,
+            units,
+            ..named(2, 3)
+        };
+        at(5, named)
+    };
+    let conflicts = [
+        ("another value at one version", (6, (5, 3), late)),
+        ("a later version of a lower value", (7, (4, 9), late)),
+        ("another slot of one checkpoint", (7, (5, 3), other(2, 4))),
+        (
+            "another unit count of one checkpoint",
+            (7, (5, 3), other(1, 5)),
+        ),
+    ];
+    let covering = [
+        ("the same mark", (6, (5, 2), late), true),
+        ("a later version of the same value", (7, (5, 2), late), true),
+        ("a later version and value", (7, (5, 3), late), true),
+        ("a later checkpoint", (6, (5, 2), at(5, named(2, 4))), true),
+        ("an earlier version", (5, (5, 2), late), false),
+        ("a lower value", (6, (5, 1), late), false),
+        ("no checkpoint", (7, (5, 3), None), false),
+        ("an earlier checkpoint", (7, (5, 3), early), false),
+    ];
+    let live = marked((6, (5, 2), late));
+    for (what, mark) in conflicts {
+        let candidate = marked(mark);
+        for (held, from) in [(&live, &candidate), (&candidate, &live)] {
+            let mut floor = held.clone();
+            let adopted = floor.adopt(from, &[Key::Shard(shard)]);
+            assert_eq!((adopted, &floor), (false, held), "{what}: a merge");
+            assert!(!held.covers(from), "{what}: a comparison");
+        }
+    }
+    let mut more = live.clone();
+    more.marks
+        .extend(marked((6, (5, 2), late)).marks.into_values().map(|mark| {
+            let page = Mark {
+                value: (5, 0),
+                adopted: None,
+                ..mark
+            };
+            (Entry::Page(shard, 0), page)
+        }));
+    assert_eq!(
+        (more.covers(&live), live.covers(&more)),
+        (true, false),
+        "one mark more"
+    );
+    for (what, mark, covers) in covering {
+        assert_eq!(marked(mark).covers(&live), covers, "{what}");
+    }
 }

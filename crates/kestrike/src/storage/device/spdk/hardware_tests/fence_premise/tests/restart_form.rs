@@ -213,7 +213,7 @@ fn a_refusal_in_a_round_ahead_of_the_stop_sets_up_no_replacement_and_fails_the_r
 }
 
 /// The restart form's record states in its header what that form does not show. Behind the four limits that
-/// every record states, and that the other keys' form states alone, it holds two more: what the form shows,
+/// every record states, and that the other keys' form states alone, it holds two more: what the form records,
 /// with what stands between the disable and the self-preempt, and that it shows no abrupt death, with the three
 /// things an abrupt death holds and this form does not.
 #[test]
@@ -239,8 +239,9 @@ fn the_restart_forms_record_states_that_it_shows_no_abrupt_death() {
     );
     assert_eq!((every.len(), restart.len()), (4, 6));
     assert_eq!(restart[..4], every[..]);
-    let shown = "the restart's form shows what the device does with writes outstanding at a controller \
-                 disable, a successor's connect and a completed self Preempt-and-Abort; between the disable \
+    let shown = "the restart's form records, for each write outstanding at a controller disable, a successor's \
+                 connect and a completed self Preempt-and-Abort, the status with which that write ended or, \
+                 where the disable ended it with no status, that it had no end there; between the disable \
                  and the self-preempt stand the reset the disable is, the detach, the connect, the ready \
                  check, the first Report and the epoch's bump";
     assert_eq!(restart[4], shown);
@@ -646,8 +647,10 @@ const PARKED_FOR: Duration = Duration::from_secs(1);
 /// The life of a child of the finish cases that no parent reaps. A parent that a signal ended leaves its parked
 /// children behind, and each then ends by itself.
 const STRAY: Duration = Duration::from_secs(600);
-/// The ends of the restart's form that its last stop takes: a successor's driver, the driver of a restart that
-/// failed, a fencer released unconnected, and no stop.
+/// Four of the five ends of the restart's form that its last stop takes: a successor's driver, the driver of a
+/// restart that failed, a fencer released unconnected, and no stop. The fifth, a restart that failed and released
+/// a table that still owns a command, shares the failed release's arm of the last stop and has no child here, and
+/// no child runs an unregistration that outlasts its deadline.
 const ENDS: [&str; 4] = ["successor", "failed", "unconnected", "none"];
 
 /// Ends the calling child with status 4 behind [`STRAY`], from a thread of its own.
@@ -687,7 +690,8 @@ fn last_stop_at(
     }
 }
 
-/// A finish of the restart's form that outlasts its deadline ends parked, at each end of the form: behind a
+/// A finish of the restart's form that outlasts its deadline ends parked, at each of the four ends of
+/// [`ENDS`]: behind a
 /// successor's stop, behind the stop of a restart that failed, behind the unregistration of a fencer released
 /// unconnected, and where no stop stands. A child for each end gives that end to the form's last stop, over
 /// the scripted driver where the end holds one, waits until the watchdog it got back has expired, and runs
@@ -763,12 +767,15 @@ fn a_finish_of_the_restarts_form_that_outlasts_its_deadline_ends_parked_at_each_
     assert_eq!(read, ENDS.map(|end| (end, true, true)), "{ended:?}");
 }
 
-/// The form's last stop ends what its end holds, at each end: behind it no driver of the process holds the
+/// The form's last stop ends what its end holds, at each of the four ends of [`ENDS`]: behind it no driver
+/// of the process holds the
 /// scripted address, and the stand-in environment, which counts its registrations, finishes under the
 /// watchdog returned, whose deadline has time left, with no native finalizer run. An unconnected arm that left
 /// its registration standing, where the form ends it through the connect module's unregistration, would have
 /// that finish refused as registered. The finish case does not tell such an arm: each of its children finishes
-/// under an expired watchdog, whose drop parks ahead of the finish's result.
+/// under an expired watchdog, whose drop parks ahead of the finish's result. This control runs in the test
+/// process under the watchdog the last stop returned, which parks where it expires: a pause of the process past
+/// that watchdog's bound between the last stop and the finish parks the test binary where the case should fail.
 #[test]
 fn the_restarts_last_stop_leaves_no_driver_attached_and_no_registration_live_at_each_end() {
     const BDF: &str = "scripted:restart-last-stop-ends";
@@ -861,7 +868,7 @@ fn of_entry_0(id: u8) -> LocalRecord {
 /// pair, then the enrollment of the admitted record in the successor's fixture.
 fn checked(setup: &Setup) -> Result<Enrolled, String> {
     let recorded = recorded_pair(&setup.lock, setup.host())?;
-    enrolled(recorded.record().clone(), limits())
+    enrolled(recorded, limits())
 }
 
 /// A recorded pair that the restart's fixture cannot enroll is refused inside the case's check, with no

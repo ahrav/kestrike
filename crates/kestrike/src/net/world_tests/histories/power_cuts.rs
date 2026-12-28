@@ -407,7 +407,7 @@ fn cut_unit_stage(world: &mut Mixed<'_, '_, '_>, now: u64, offer: Offer) -> u64 
     }
     let stored = stored_record(world).checkpoint;
     if answer == Offered::Accepted || stored.is_some_and(|_| stored != first) {
-        return fail(world, Obligation::Restart, TORN_NAMED);
+        return fail(world, Obligation::Restart, rule!(TORN_NAMED));
     }
     if stored.is_none() {
         return premised(world, false, FIRST_NAMED);
@@ -617,7 +617,7 @@ fn judge_torn_root(world: &mut Mixed<'_, '_, '_>, torn: Slot, see: fn(Gated) -> 
     TORN_JUDGED.set(Some(judged));
     match judged {
         TornRoot::Held => mark(world, ROOT_INVALID),
-        TornRoot::Broken => fail(world, Obligation::Restart, TORN_ROOT),
+        TornRoot::Broken => fail(world, Obligation::Restart, rule!(TORN_ROOT)),
         TornRoot::Unformed(premise) => premised(world, false, premise),
     }
 }
@@ -839,7 +839,7 @@ fn preload(
             Ok(named)
         }
         Some((_, damage)) if torn && damage > 0 => {
-            Err(fail(world, Obligation::Restart, TORN_BLOCK))
+            Err(fail(world, Obligation::Restart, rule!(TORN_BLOCK)))
         }
         _ => Err(premised(world, false, PRELOADED)),
     }
@@ -926,13 +926,13 @@ fn attach_over(world: &mut Mixed<'_, '_, '_>, facts: (Fields, BlockWrite), behin
     let sent = control.driver_calls() - calls;
     drop(attached);
     if admitted {
-        return fail(world, Obligation::Restart, CACHE_ATTACHED);
+        return fail(world, Obligation::Restart, rule!(CACHE_ATTACHED));
     }
     if premised(world, refused, REFUSED) == 0 {
         return 0;
     }
     if sent != 0 {
-        return fail(world, Obligation::Restart, CACHE_COMMAND);
+        return fail(world, Obligation::Restart, rule!(CACHE_COMMAND));
     }
     mark(world, NO_COMMAND)
 }
@@ -1027,13 +1027,13 @@ fn certified_past(block: Option<Block>, ends: &[(u64, u64)]) -> bool {
 fn tail_of(world: &mut Mixed<'_, '_, '_>, reopen: &Reopen) -> Tail {
     let block = world.history.cuts.as_ref().and_then(|cuts| cuts.block);
     let report = world.scene.owner.recovery_report().warm;
-    let ends = world.scene.owner.certified().unwrap_or_default();
+    let ends = (world.scene.owner.certified()).expect("the reopened owner's attach committed");
     Tail {
         served: reopen.served.contains(&3),
         resident: reopen.resident.contains(&3),
         tails: report.suffix_tails,
         damage: report.suffix_damage,
-        certified_past: certified_past(block, &ends),
+        certified_past: certified_past(block, ends.as_slice()),
     }
 }
 
@@ -1067,7 +1067,7 @@ fn judge_cut_loaded(
         return judged_restart(world, ended);
     }
     if torn && !tail_ended(tail_of(world, &reopen)) {
-        return fail(world, Obligation::Restart, TORN_BLOCK);
+        return fail(world, Obligation::Restart, rule!(TORN_BLOCK));
     }
     if first.is_some() {
         let named = stored_record(world).checkpoint == first;
@@ -1527,7 +1527,7 @@ mod tests {
         warm_state,
     };
 
-    /// In `pc1-root`, a cut at root 66 leaves the sealed root slot with both whole old sectors and whole new sectors.
+    /// In `pc1-root`, a cut at root 84 leaves the sealed root slot with both whole old sectors and whole new sectors.
     const ROOTS: [u64; 18] = [
         1,
         2,
@@ -1537,7 +1537,7 @@ mod tests {
         13,
         21,
         34,
-        66,
+        84,
         140,
         144,
         233,
@@ -1645,7 +1645,7 @@ mod tests {
     fn the_hiding_control_fails_through_the_lost_entry_rule_under_its_pinned_roots() {
         let control = listed("pc2-cache-hidden");
         assert!(!control.premise.is_empty());
-        let lost = "a retained entry outside every damage set was lost on host loss";
+        let lost = rule!("a retained entry outside every damage set was lost on host loss");
         for root in CONTROL_ROOTS {
             let failed = first_failure(control.name, root);
             assert_eq!(
@@ -1862,14 +1862,14 @@ mod tests {
 
     #[test]
     fn a_reopen_that_restores_the_invalidated_key_fails_through_the_covered_restore_rule() {
-        let covered = "a recorded restore of a covered version";
+        let covered = rule!("a recorded restore of a covered version");
         let end = Failure::Violation(Obligation::History, covered);
         ends(&[&UNCOVERED, &UNFENCED], "pc1-block", &end);
     }
 
     #[test]
     fn a_reopen_that_replays_no_suffix_fails_through_the_torn_block_rule() {
-        let rule = "a torn delta block did not end its suffix's tail";
+        let rule = rule!("a torn delta block did not end its suffix's tail");
         let end = Failure::Violation(Obligation::Restart, rule);
         let scripts: [&'static [Step]; 3] = [&UNREPLAYED, &UNREPLAYED_UNINSTALLED, &DAMAGED];
         ends(&scripts, "pc1-block", &end);
@@ -2090,7 +2090,7 @@ mod tests {
         }
     }
 
-    fn broken(rule: &'static str) -> Failure {
+    fn broken(rule: crate::oracle::RuleText) -> Failure {
         Failure::Violation(Obligation::Restart, rule)
     }
 
@@ -2098,7 +2098,7 @@ mod tests {
     /// `InvalidAsUnread` for its attach alone, takes the slot's returned read as unread.
     #[test]
     fn a_torn_root_slot_the_successor_forwards_as_unread_fails_through_the_torn_root_rule() {
-        let rule = "a torn sealed root slot read other than root-invalid";
+        let rule = rule!("a torn sealed root slot read other than root-invalid");
         torn_root_ends(&FORWARDED_UNREAD, TornRoot::Broken, &broken(rule));
     }
 
@@ -2106,14 +2106,14 @@ mod tests {
     #[test]
     fn a_torn_root_slot_the_successor_forwards_under_another_refusal_fails_through_the_torn_root_rule()
      {
-        let rule = "a torn sealed root slot read other than root-invalid";
+        let rule = rule!("a torn sealed root slot read other than root-invalid");
         torn_root_ends(&FORWARDED_OTHER_LAYOUT, TornRoot::Broken, &broken(rule));
     }
 
     /// The judge sees a root as the successor's one verdict for the torn slot, behind the slot's returned read.
     #[test]
     fn a_torn_root_slot_the_successor_reads_as_a_root_fails_through_the_torn_root_rule() {
-        let rule = "a torn sealed root slot read other than root-invalid";
+        let rule = rule!("a torn sealed root slot read other than root-invalid");
         torn_root_ends(&READ_AS_ROOT, TornRoot::Broken, &broken(rule));
     }
 
@@ -2192,7 +2192,7 @@ mod tests {
 
     #[test]
     fn a_published_stage_with_a_torn_unit_fails_through_the_torn_checkpoint_rule() {
-        let rule = "a checkpoint with a torn unit was named";
+        let rule = rule!("a checkpoint with a torn unit was named");
         let end = Failure::Violation(Obligation::Restart, rule);
         let scripts: [&'static [Step]; 3] = [&FORGED, &LOST_REPLY, &ANSWERED_UNVERIFIED];
         ends(&scripts, "pc1-unit", &end);
@@ -2210,7 +2210,7 @@ mod tests {
 
     #[test]
     fn an_accepted_stage_with_a_torn_unit_fails_the_rule_where_the_store_keeps_its_record() {
-        let rule = "a checkpoint with a torn unit was named";
+        let rule = rule!("a checkpoint with a torn unit was named");
         let end = Failure::Violation(Obligation::Restart, rule);
         ends(&[&LOST_WRITE], "pc1-unit", &end);
     }
@@ -2261,7 +2261,7 @@ mod tests {
 
     #[test]
     fn a_forged_stage_behind_a_whole_old_unit_is_not_offered() {
-        let rule = "a checkpoint with a torn unit was named";
+        let rule = rule!("a checkpoint with a torn unit was named");
         for root in CONTROL_ROOTS {
             let ended = ended_under(&FORGED_OVER_OLD, "pc1-unit", root);
             assert_ne!(
@@ -2306,14 +2306,15 @@ mod tests {
 
     #[test]
     fn an_attach_that_is_not_refused_fails_through_the_reported_cache_rule() {
-        let rule = "an attach over facts that report a cache was not refused VolatileWriteCache";
+        let rule =
+            rule!("an attach over facts that report a cache was not refused VolatileWriteCache");
         let end = Failure::Violation(Obligation::Restart, rule);
         ends(&[&UNREPORTED], "pc3-cache-reported", &end);
     }
 
     #[test]
     fn a_refused_attach_that_calls_the_driver_fails_through_the_device_command_rule() {
-        let rule = "an attach refused for a reported cache called the device's driver";
+        let rule = rule!("an attach refused for a reported cache called the device's driver");
         let end = Failure::Violation(Obligation::Restart, rule);
         ends(&[&SERVICED], "pc3-cache-reported", &end);
     }
@@ -2428,10 +2429,10 @@ mod tests {
 
     #[test]
     fn a_pinned_root_tears_a_sealed_root_into_whole_old_and_whole_new_sectors() {
-        ends_as_declared_at(listed("pc1-root"), 66);
+        ends_as_declared_at(listed("pc1-root"), 84);
         assert!(
             MIXED.get(),
-            "root 66 leaves whole old and whole new sectors"
+            "root 84 leaves whole old and whole new sectors"
         );
         assert_eq!(IMAGE.get(), Some(IMAGE_TORN));
     }

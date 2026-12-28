@@ -15,6 +15,9 @@ use crate::bind::configfs_pin_tests::{NO_MOUNT, in_a_copy_by};
 use crate::bind::fixture::{not_run, quiet_noting, run_body};
 use crate::bind::held_directory_tests::{OWNER_ALONE, default_acl};
 
+#[path = "receipt_kept_tests.rs"]
+mod kept;
+
 /// Opens the receipt under the owner lock of `state`, as the soak does.
 ///
 /// A child cloned while a case holds an owner lock inherits a descriptor of the lock's open file description. If
@@ -1768,6 +1771,51 @@ fn a_dangling_link_at_a_listed_fixed_name_refuses_a_receipt_that_an_absent_fixed
     );
 }
 
+#[test]
+fn a_fixed_record_whose_read_behind_its_pin_answers_not_found_refuses_the_receipt() {
+    let state = state("receipt-fixed-unread");
+    let outside = state.with_extension("receipts");
+    fs::create_dir(&outside).unwrap();
+    let receipt = outside.join("receipt");
+    fs::write(&receipt, b"a receipt").unwrap();
+    fs::write(state.join(MAPPINGS_NAME), b"a record").unwrap();
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let shown = lock.state_dir().join(MAPPINGS_NAME);
+    let plain = open_receipt(&receipt, &lock).map(drop);
+    let operations = ["statx", "fstat"];
+    let refused = operations.map(|operation| {
+        let mut placed = operation == "statx";
+        crate::bind::STAND_IN_READ.set(Some(Box::new(move |asked, opened| {
+            let ours = opened.to_string() == MAPPINGS_NAME;
+            let failed = ours && asked == operation && placed;
+            placed |= ours && asked == "statx";
+            failed.then_some(libc::ENOENT)
+        })));
+        let opened = open_receipt(&receipt, &lock).map(drop);
+        crate::bind::STAND_IN_READ.set(None);
+        opened
+    });
+    drop(lock);
+    let kept = fs::read(&receipt).unwrap();
+    fs::remove_file(&receipt).unwrap();
+    fs::remove_dir(&outside).unwrap();
+    remove(&state);
+    assert_eq!(
+        plain,
+        Ok(()),
+        "premise: the receipt opens beside the record"
+    );
+    let missing = std::io::Error::from_raw_os_error(libc::ENOENT);
+    let expected = operations.map(|operation| {
+        Err(format!(
+            "receipt: {}: {operation} of {MAPPINGS_NAME} behind its open: {missing}",
+            shown.display()
+        ))
+    });
+    assert_eq!(refused, expected, "[the mount read, the metadata read]");
+    assert_eq!(kept, b"a receipt", "the receipt's bytes");
+}
+
 /// `BEHIND_OPEN` moves a fixed record or its staging file out of the state directory ahead of the fixed-name
 /// probes, and `BEHIND_FIXED` puts it back between those probes and the state listing. The receipt is a hard link
 /// in another directory, so its parent and its resolved path stand outside the state, and the state listing alone
@@ -1923,7 +1971,7 @@ fn still_store_refuses_a_file_at_the_store_name_behind_a_scan_that_listed_the_st
     let outside = state.with_extension("receipt");
     fs::write(&outside, b"a receipt").unwrap();
     let lock = OwnerLock::acquire(&state).unwrap();
-    let scanned = alias(&lock, &fs::metadata(&outside).unwrap());
+    let scanned = alias(&lock, &fs::metadata(&outside).unwrap(), &outside);
     let aside = state.with_extension("store-aside");
     fs::rename(&store, &aside).unwrap();
     fs::write(&store, b"no directory").unwrap();
@@ -3258,6 +3306,7 @@ fn a_run_behind_a_stalled_one(name: &str, attempt: Attempt) {
     let open = |lock: &OwnerLock, seed| {
         let given = |value| Given { value, given: true };
         let taken = InForce::soak(
+            None,
             given(60),
             given(seed),
             Given {
@@ -3371,6 +3420,7 @@ fn a_truncation_past_its_time_ends_the_first_record_and_cuts_no_byte_of_the_next
 #[test]
 fn a_receipt_opened_for_a_run_s_inputs_holds_them_whole_ahead_of_its_first_record() {
     use super::super::inputs::{Given, InForce};
+    const REVISION: &str = "0123456789abcdef0123456789abcdef01234567";
     let state = state("receipt-run-inputs");
     let path = state.join("receipt");
     fs::write(&path, b"an earlier receipt").unwrap();
@@ -3388,7 +3438,7 @@ fn a_receipt_opened_for_a_run_s_inputs_holds_them_whole_ahead_of_its_first_recor
         given: true,
     };
     let bound = |name: &'static str| (name == "KESTRIKE_N_REG").then(|| "3".to_owned());
-    let taken = InForce::soak(seconds, seed, switch, bound);
+    let taken = InForce::soak(Some(REVISION), seconds, seed, switch, bound);
     let mut file = Locked::under(&lock).open_receipt(&path, &taken).unwrap();
     let opened = fs::read(&path).unwrap();
     put(&mut file, b"record 1\n").unwrap();
@@ -3402,6 +3452,7 @@ fn a_receipt_opened_for_a_run_s_inputs_holds_them_whole_ahead_of_its_first_recor
     assert_eq!(
         written,
         "{\"envelope\": {\"version\": 1, \"section\": \"inputs\"}, \"inputs\": {\"mode\": \"soak\", \
+         \"revision\": \"0123456789abcdef0123456789abcdef01234567\", \
          \"KESTRIKE_SOAK_SECONDS\": {\"value\": 60, \"given\": false}, \
          \"KESTRIKE_SOAK_SEED\": {\"value\": 9, \"given\": true}, \
          \"KESTRIKE_ALLOW_NO_IOMMU\": {\"value\": true, \"given\": true}, \
@@ -3493,6 +3544,7 @@ fn a_receipt_another_run_still_writes_is_refused_to_a_run_on_another_state_direc
     fs::hard_link(&path, &link).unwrap();
     let given = |value| Given { value, given: true };
     let taken = InForce::soak(
+        None,
         given(60),
         given(1),
         Given {
@@ -5178,7 +5230,7 @@ fn a_receipt_whose_file_takes_no_further_block_is_refused_at_the_open_and_keeps_
                 (refused, stages, read(path))
             });
             let grown = fs::metadata(&standing).unwrap().blocks() - allocated;
-            let entries = fs::read_dir(&outside).unwrap().count();
+            let entries = counted(&outside);
             drop(lock);
             fs::remove_dir_all(&outside).unwrap();
             remove(&state);
@@ -5286,22 +5338,28 @@ fn a_record_the_last_check_alone_refuses_is_refused_ahead_of_the_room_check() {
                 BEHIND_OPEN.set(Some(Box::new(move || fs::rename(&at, &moved).unwrap())));
                 let (at, moved) = (record.clone(), aside.clone());
                 BEHIND_ALIAS.set(Some(Box::new(move || fs::rename(&moved, &at).unwrap())));
+                BEHIND_END.set(Some(Box::new(|| {})));
                 soft_file_size_limit(RECORD.len() as u64);
                 let refused = open_receipt(&receipt, &lock).err();
                 soft_file_size_limit(1 << 20);
                 let moved = BEHIND_OPEN.take().is_none() && BEHIND_ALIAS.take().is_none();
+                let unentered = BEHIND_END.take().is_some();
                 let kept = read(&record);
                 fs::remove_file(&receipt).unwrap();
                 fs::remove_file(&record).unwrap();
-                (name, moved, refused, kept)
+                (name, moved, unentered, refused, kept)
             });
             drop(lock);
             fs::remove_dir(&outside).unwrap();
             remove(&state);
-            for (name, moved, refused, kept) in seen {
+            for (name, moved, unentered, refused, kept) in seen {
                 assert!(
                     moved,
                     "{name}: premise: the record stood aside through the scan and back for the last checks"
+                );
+                assert!(
+                    unentered,
+                    "{name}: the room check read no length of the record: its hook behind that read stands"
                 );
                 assert_eq!(
                     refused,
@@ -5319,12 +5377,14 @@ fn a_record_the_last_check_alone_refuses_is_refused_ahead_of_the_room_check() {
     );
 }
 
+const FRACTION: u32 = 123_456_789;
+
 #[test]
 fn a_standing_receipt_that_a_run_opens_and_does_not_write_keeps_its_modification_time() {
     let state = state("receipt-standing-time");
     let receipt = state.join("receipt");
     fs::write(&receipt, b"the previous run's receipt lines\n").unwrap();
-    let earlier = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_797_501_600);
+    let earlier = std::time::SystemTime::UNIX_EPOCH + Duration::new(1_797_501_600, FRACTION);
     fs::File::options()
         .write(true)
         .open(&receipt)
@@ -5335,6 +5395,11 @@ fn a_standing_receipt_that_a_run_opens_and_does_not_write_keeps_its_modification
     let opened = open(&receipt, &state).map(drop);
     let behind = fs::metadata(&receipt).unwrap();
     remove(&state);
+    assert_eq!(
+        before.mtime_nsec(),
+        i64::from(FRACTION),
+        "premise: the file system keeps the seeded fraction of a second"
+    );
     assert_eq!(
         opened,
         Ok(()),
@@ -5353,7 +5418,7 @@ fn a_standing_receipt_whose_reservation_fails_behind_a_moved_time_keeps_its_modi
     let state = state("receipt-refused-time");
     let receipt = state.join("receipt");
     fs::write(&receipt, b"the previous run's receipt lines\n").unwrap();
-    let earlier = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_797_501_600);
+    let earlier = std::time::SystemTime::UNIX_EPOCH + Duration::new(1_797_501_600, FRACTION);
     fs::File::options()
         .write(true)
         .open(&receipt)
@@ -5379,6 +5444,11 @@ fn a_standing_receipt_whose_reservation_fails_behind_a_moved_time_keeps_its_modi
         )
     });
     remove(&state);
+    assert_eq!(
+        before.mtime_nsec(),
+        i64::from(FRACTION),
+        "premise: the file system keeps the seeded fraction of a second"
+    );
     let full = io::Error::from_raw_os_error(libc::ENOSPC);
     let refused = format!("{} has no room for a first line: {full}", link.display());
     let stood = (before.len(), before.mtime(), before.mtime_nsec());

@@ -1,9 +1,11 @@
 //! Owner-thread admission binds work to the tenure's token and its Report window.
 //! FRESH-AT-EFFECT: every device command, publication and reply is admitted by [`ServingAuthority::admit`] on a serving-clock reading taken for it.
-//! A check that reads state and issues none of these, a fill's progress or the precheck of a receive, a publication or a turn's replies, is admitted at the owner's latest deadline sample; after the window ends it passes at most until the next deadline sample, and the effect it leads to is refused on that effect's own reading.
+//! A command's reading guards the device, a publication's reading guards the index, and a reply's reading guards the wire: each control reply takes one, and a round of data frames takes one ahead of each transport call.
+//! A check that reads state and issues none of these, a fill's progress or the precheck of a receive, a publication or a turn's replies, is admitted at the owner's latest deadline sample; after the window ends it passes at most until the next deadline sample, and the effect it leads to is refused on that effect's own reading. The availability withhold is judged once, at a GET's admission, at that sample.
 //! An owner turn takes a deadline sample in `poll_terminals` and another in its work step before it applies a terminal or submits a Report.
 //! Serving outside the window and Withdrawn keep metadata state and command custody; Withdrawn issues no medium
 //! command and, after a deposing status or a lapsed deferral's withdrawal, only periodic Reports.
+//! On a failed clock read, the deadline pass closes the window at `mark`. If the clock reports a suspend and the machine is `Recovering` or `Serving`, the pass then withdraws tenure with `Cause::Suspend` before acknowledging the suspend. Engine deadlines use `CLOCK_MONOTONIC`, which pauses during suspend. On load, the next incarnation converts each stored expiry pair using its own physical clock reading.
 
 use super::super::device::{CommandToken, Disk, Refusal, ReservationCommand, Terminal};
 use super::super::os::Platform;
@@ -29,6 +31,10 @@ use crate::storage::EndedPreempt;
 pub trait ServingClock {
     fn now_us(&self) -> Option<u64>;
     fn clear_suspend(&mut self) {}
+    /// `suspended` returns `true` from the reading that detects a suspend until `clear_suspend` clears the latch. For a read failure alone, `now_us` returns `None` and `suspended` returns `false`.
+    fn suspended(&self) -> bool {
+        false
+    }
 }
 
 /// Linux boot time includes suspended time; cooldown uses its separate clock.
@@ -48,6 +54,9 @@ impl ServingClock for BootClock {
     }
     fn clear_suspend(&mut self) {
         self.suspended.set(false);
+    }
+    fn suspended(&self) -> bool {
+        self.suspended.get()
     }
 }
 
@@ -138,6 +147,7 @@ pub struct ServingAuthority {
     /// The authority Report whose deadline passed after the table collected its terminal, and whether the attach
     /// gate still awaited it at that deadline.
     pub(super) expired: Option<(ReportSubmission, bool)>,
+    pub(super) reports: ReportCounts,
     pub(super) next_report: u64,
     /// `refused` counts the periodic Report refusals that `tick::for_good` selects since the last accepted periodic Report submit. The count saturates at `u32::MAX`.
     pub(super) refused: u32,
@@ -159,6 +169,7 @@ pub struct ServingAuthority {
     /// admits no checkpoint unit and no suffix work.
     pub(super) layout: Option<Layout>,
     pub(super) label: crate::storage::recovery::Labeled,
+    pub(super) store_label: crate::storage::recovery::StoreLabel,
     /// The activation's recorded pairs, which each [`Volume::owner_poll`] volume-record read replaces.
     pub(super) recorded: Option<Box<[Pair]>>,
     /// The count of trailing pairs of `recorded` that a Report listed under an ended attach's key; the pairs before
@@ -321,6 +332,16 @@ pub struct AuthorityReport {
     pub hold: HoldState,
 }
 
+/// `submitted` includes the pending Report.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReportCounts {
+    /// Reports the table accepted.
+    pub submitted: u64,
+    pub ended: u64,
+    /// Reports the deadline pass took past the Report deadline.
+    pub given_up: u64,
+}
+
 /// One parsed Report of the own pair, judged against the own pair and the recorded pairs.
 struct Judged {
     /// The serving refusal, which a deferred registrant leaves `None`.
@@ -471,6 +492,7 @@ impl ServingAuthority {
             faulted_at: None,
             report: None,
             expired: None,
+            reports: ReportCounts::default(),
             next_report: 0,
             refused: 0,
             ordinal: 0,
@@ -483,6 +505,7 @@ impl ServingAuthority {
             warm: None,
             layout: None,
             label: crate::storage::recovery::Labeled::Shared,
+            store_label: crate::storage::recovery::StoreLabel::Unstated,
             recorded: None,
             ended_admitted: 0,
             ended_pairs: Box::new([]),
@@ -498,7 +521,7 @@ impl ServingAuthority {
     }
 
     /// The authority of a restart that reached the fencing boundary, or a takeover that reached its admission capability, with its coverage fencing: its machine starts before the boundary without a token, and on a driver that states reservation limits the attach gate passes on the restart's FB value with no gate command, issuing the token for the pair Report #2 confirmed. The warm source the record named moves in, so the attach's bootstrap probes both root slots and then reads the named slot and its suffix blocks in place of the cold RESET, and the volume record's layout moves in beside it, so a cold attach binds the layout a warm attach would read under. The source checks restored entries against a copy of the returned fencing's coverage, so the caller keeps that fencing's coverage unchanged until the warm load's `LoadComplete` and hands it to the owner with no `hold`, `cover_begin` or `cover_page` before then; an INVALIDATE the owner receives while the readiness reads `Detached` or `Loading` refuses `Contended`, which keeps the two equal.
-    pub fn restarted(
+    pub(crate) fn restarted(
         bounds: Bounds,
         clock: Box<dyn ServingClock>,
         restarted: crate::failover::restart::Restarted,
@@ -528,7 +551,7 @@ impl ServingAuthority {
 
     /// Creates the authority for a fresh activation that reached the fencing boundary and returns its coverage
     /// fencing. The authority carries the layout of the enrollment's volume record, which its cold attach binds.
-    pub fn activated(
+    pub(crate) fn activated(
         bounds: Bounds,
         clock: Box<dyn ServingClock>,
         activated: crate::failover::fresh::Activated,
@@ -567,6 +590,13 @@ impl ServingAuthority {
         self.label
     }
 
+    pub(crate) fn store_labeled(self, store_label: crate::storage::recovery::StoreLabel) -> Self {
+        Self {
+            store_label,
+            ..self
+        }
+    }
+
     /// Takes the warm source a restart or takeover named, so the attach starts cold.
     #[cfg(test)]
     pub(crate) fn take_warm(&mut self) -> Option<Box<super::warm::WarmSource>> {
@@ -586,6 +616,12 @@ impl ServingAuthority {
     /// The warm source a restart or takeover named, until the attach takes it.
     pub(crate) fn warm(&self) -> Option<&super::warm::WarmSource> {
         self.warm.as_deref()
+    }
+
+    pub(crate) fn capturing(&mut self, captures: bool) {
+        if let Some(warm) = self.warm.as_deref_mut() {
+            warm.capturing(captures);
+        }
     }
 
     fn crossed(
@@ -773,6 +809,10 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         (self.authority_report_on(now), admitted.is_ok())
     }
 
+    pub fn authority_report_counts(&self) -> ReportCounts {
+        self.authority.reports
+    }
+
     fn authority_report_on(&self, now: Option<u64>) -> AuthorityReport {
         let a = &self.authority;
         let basis = a.machine.basis();
@@ -862,21 +902,25 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         self.authority.admit_at_sample(operation, token)
     }
 
-    /// A clock fault or a Report past its deadline expires the authority window. A closed machine keeps its recorded
-    /// refusal through both and its stored Report through the deadline; the fault records its sample, which retires
-    /// every earlier Report from the poll, and the deadline detaches the Report's command. Returns whether this pass
-    /// recorded a clock fault.
+    /// At the `Report` deadline, the pass records `ReportTimeout` if the machine is open.
     ///
     /// The pass reads through [`ServingAuthority::reading`], so a reading below a check's reading since the previous
     /// pass is a clock fault. The fault records the last deadline sample as `faulted_at` and closes the window at
     /// `mark`. The pass uses the second successful reading as its new deadline sample, or retains `mark` if the
     /// second call to `reading` returns `None`.
+    ///
+    /// If the clock reports a suspend and the machine is `Recovering` or `Serving`, the pass withdraws the machine
+    /// with `Cause::Suspend` after it closes the window and before it acknowledges the suspend.
     pub(crate) fn authority_deadlines(&mut self) -> bool {
         let a = &mut self.authority;
         let now = a.reading();
         if let Some(now) = now {
             a.now = now;
         } else {
+            let suspended = a.clock.suspended()
+                && matches!(a.machine.state(), State::Recovering | State::Serving);
+            #[cfg(test)]
+            let suspended = suspended && !suspend_plant::KEEP_TENURE.get();
             if a.machine.state() != State::Closed {
                 a.refusal = Some(AuthorityRefusal::Clock);
             }
@@ -884,6 +928,10 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             a.now = a.mark.get();
             // The pass closes the window at `mark` before it acknowledges the fault, so the window stays closed if the second clock read unwinds.
             a.machine.step(Event::Expire { now: a.now });
+            if suspended {
+                self.authority_apply(Event::Withdraw(Cause::Suspend));
+            }
+            let a = &mut self.authority;
             a.clock.clear_suspend();
             a.now = a.reading().unwrap_or(a.now);
             a.machine.step(Event::Expire { now: a.now });
@@ -896,6 +944,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             let gate = self.gate_awaits(command);
             let collected = !self.table.timeout_report(command);
             let a = &mut self.authority;
+            a.reports.given_up = a.reports.given_up.saturating_add(1);
             let open = a.machine.state() != State::Closed;
             if !collected && open {
                 a.polled = None;
@@ -908,7 +957,9 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             if open {
                 a.refusal = Some(AuthorityRefusal::ReportTimeout);
             }
-            a.machine.step(Event::Expire { now: a.now });
+            if a.machine.state() == State::PreBoundary {
+                a.machine.step(Event::Expire { now: a.now });
+            }
         }
         faulted
     }
@@ -1036,6 +1087,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         })?;
         let a = &mut self.authority;
         a.report = Some((token, a.machine.token(), now));
+        a.reports.submitted = a.reports.submitted.saturating_add(1);
         a.next_report = now.saturating_add(a.bounds.report_period());
         Ok(token)
     }
@@ -1107,6 +1159,8 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         let report = match self.authority.report {
             Some(report) if report.0 == terminal.token() => {
                 self.authority.report = None;
+                let counts = &mut self.authority.reports;
+                counts.ended = counts.ended.saturating_add(1);
                 Some((report, true, self.gate_awaits(report.0)))
             }
             _ => self
@@ -1844,6 +1898,15 @@ pub(crate) mod fault_plant {
     }
 }
 
+#[cfg(test)]
+pub(crate) mod suspend_plant {
+    use std::cell::Cell;
+
+    thread_local! {
+        pub(crate) static KEEP_TENURE: Cell<bool> = const { Cell::new(false) };
+    }
+}
+
 /// The EndOrder control's planted defect: while `DROP_ON_STATUS` is set, a preempt whose terminal carries a success
 /// status counts as the receipt that its key left, and the next reclaim step returns the ended pairs under that key.
 #[cfg(test)]
@@ -2032,3 +2095,7 @@ mod clock_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "suspend_tests.rs"]
+mod suspend_tests;

@@ -9,10 +9,11 @@
 //! through `dlopen`.
 //!
 //! No case starts a runtime: each holds what a process shows without one,
-//! as its own comment states. The ready line's case runs a `serve` to its
-//! end over `c_client/scripted.c`, a stand-in for the library whose start
-//! answers with no runtime behind it. The service's loop, its steps and its
-//! threads run against a started runtime alone, on the lab's host pair.
+//! as its own comment states. The ready line's case and the signals' case
+//! each run a `serve` to its end over `c_client/scripted.c`, a stand-in for
+//! the library whose start answers with no runtime behind it. The service's
+//! loop, its steps and its threads run against a started runtime alone, on
+//! the lab's host pair.
 //!
 //! The cases need `cc`, `readelf`, `/bin/sh` with `flock`, `kill` and `sleep`
 //! on its default path, a procfs at `/proc`, and the native install, and a
@@ -146,15 +147,32 @@ const TURN: Duration = Duration::from_millis(50);
 /// How long a `serve` over the stand-in has to end.
 const LIMIT: Duration = Duration::from_secs(120);
 
+/// The three signals a write of the service can raise, each with its number
+/// in Linux's generic signal table, which AArch64 and x86-64 use.
+const WRITE_SIGNALS: [(&str, u32); 3] = [("SIGPIPE", 13), ("SIGTTOU", 22), ("SIGXFSZ", 25)];
+
 /// What a `serve` over the stand-in left: its status, the lines of its
-/// standard output that hold a byte, its error stream, and each datagram
-/// that reached the notify socket.
+/// standard output that hold a byte, its error stream, each datagram that
+/// reached the notify socket, and the signals it ignored where the first
+/// datagram arrived, which a run that told nothing leaves unread.
 #[derive(Debug)]
 struct Served {
     status: Option<i32>,
     lines: Vec<String>,
     err: String,
     told: Vec<String>,
+    ignored: Option<u64>,
+}
+
+/// The signals the process `id` ignores, as the kernel records them: the
+/// `SigIgn` line of the process's `status` under `/proc`, in which bit
+/// `n - 1` stands for the signal of number `n`.
+fn ignores(id: u32) -> u64 {
+    let status = fs::read_to_string(format!("/proc/{id}/status"));
+    let status = status.expect("the process's status is read");
+    let set = status.lines().find_map(|line| line.strip_prefix("SigIgn:"));
+    let set = set.expect("the status holds its SigIgn line");
+    u64::from_str_radix(set.trim(), 16).expect("the set is hexadecimal")
 }
 
 /// Sends the process `id` the service manager's stop, SIGTERM, through the
@@ -170,8 +188,11 @@ fn stopped(id: u32) {
 /// this call's own, under the first free name of the abstract namespace
 /// among those of this process's id and a count, its standard output is a
 /// pipe that this call reads to its end, and the first datagram is answered
-/// with the stop. A run that told nothing is waited for with no stop: a
-/// start whose ready went unreported ends by itself.
+/// with the stop. The service's ignored signals are read at that datagram,
+/// ahead of the stop: the service sends it behind its signal setup and its
+/// `READY` line and stays up until the stop. A run that told nothing is
+/// waited for with no stop: a start whose ready went unreported ends by
+/// itself.
 ///
 /// Without `late`, the run's script is `inside`: the stand-in holds back
 /// its answer that standard output has room for a tenth of a second and
@@ -236,8 +257,10 @@ fn served(scene: &Scene, service: &Path, late: Option<Duration>) -> Served {
         told.push(String::from_utf8_lossy(&datagram[..length]).into_owned());
         Some(told.len())
     };
+    let mut ignored = None;
     let status = loop {
         if heard(&manager) == Some(1) {
+            ignored = Some(ignores(unit.id()));
             stopped(unit.id());
         }
         let ended = unit.try_wait().expect("the service is waited for");
@@ -266,6 +289,7 @@ fn served(scene: &Scene, service: &Path, late: Option<Duration>) -> Served {
         lines: lines.map(str::to_owned).collect(),
         err,
         told,
+        ignored,
     }
 }
 
@@ -347,16 +371,16 @@ fn valued(line: &[String], word: &str, value: &str) -> Vec<String> {
 /// text and evaluates no expression of either language. The rows hold each
 /// constant's declaration and, for a member of the record, its use.
 const STATED: &str = "\
-native/hosted.rs :: const WINDOW: u32 = 4; :: c_words.h :: #define WINDOW 4
-native/hosted.rs :: const WINDOW: u32 = 4; :: c_words.h :: client->window = WINDOW;
-native/hosted.rs :: const WINDOW: u32 = 4; :: c_words.h :: client->fetch_window = WINDOW;
-native/hosted.rs :: const UPLOAD_RETRY_US: u64 = FetchConfig::DEFAULT_RETRY_US; :: c_words.h :: #define UPLOAD_RETRY_US KESTRIKE_FETCH_RETRY_US_DEFAULT
-native/hosted.rs :: const UPLOAD_ATTEMPTS: u32 = 20; :: c_words.h :: #define UPLOAD_ATTEMPTS 20
+native/hosted.rs :: const WINDOW: u32 = 16; :: c_words.h :: #define WINDOW 16
+native/hosted.rs :: const WINDOW: u32 = 16; :: c_words.h :: client->window = WINDOW;
+native/hosted.rs :: const WINDOW: u32 = 16; :: c_words.h :: client->fetch_window = WINDOW;
+native/hosted.rs :: pub(crate) const UPLOAD_RETRY_US: u64 = FetchConfig::DEFAULT_RETRY_US; :: c_words.h :: #define UPLOAD_RETRY_US KESTRIKE_FETCH_RETRY_US_DEFAULT
+native/hosted.rs :: pub(crate) const UPLOAD_ATTEMPTS: u32 = 20; :: c_words.h :: #define UPLOAD_ATTEMPTS 20
 native/hosted.rs :: const BOOTSTRAP_RETRY_US: u64 = 5_000; :: c_words.h :: #define BOOTSTRAP_RETRY_US 5000
 net/session.rs :: pub const CONFIRM_REPEATS: u32 = 2; :: c_words.h :: #define CONFIRM_REPEATS 2
 native/hosted.rs :: const BOOTSTRAP_ATTEMPTS: u32 = CONFIRM_REPEATS + 2; :: c_words.h :: #define BOOTSTRAP_ATTEMPTS (CONFIRM_REPEATS + 2)
 native/hosted.rs :: const BACKOFF_CEILING_US: u64 = 4 * (BOOTSTRAP_ATTEMPTS as u64 + 1) * BOOTSTRAP_RETRY_US; :: c_words.h :: #define BACKOFF_CEILING_US (4 * (BOOTSTRAP_ATTEMPTS + 1) * BOOTSTRAP_RETRY_US)
-native/hosted.rs :: const SILENCE_FLOOR_US: u64 = UPLOAD_RETRY_US; :: c_words.h :: #define SILENCE_FLOOR_US UPLOAD_RETRY_US
+native/hosted.rs :: pub(crate) const SILENCE_FLOOR_US: u64 = 150_000; :: c_words.h :: #define SILENCE_FLOOR_US 150000
 net/driver/mod.rs :: pub(crate) const INVALIDATED_INBOX: u32 = 64; :: c_words.h :: #define INVALIDATED_INBOX 64
 host/keys.rs :: pub const EPOCH: u32 = 1; :: c_words.h :: #define EPOCH 1
 host/config.rs :: pub const FILE_BYTES: u64 = 64 << 10; :: c_words.h :: #define FILE_BYTES (64 << 10)
@@ -381,6 +405,7 @@ native/hosted.rs :: bootstrap_attempts: BOOTSTRAP_ATTEMPTS, :: c_words.h :: clie
 native/hosted.rs :: batch: batch.min(self.reserve).min(INVALIDATED_INBOX), :: c_words.h :: client->batch = INVALIDATED_INBOX;
 native/hosted.rs :: key_epoch: credential.epoch, :: c_words.h :: config->key_epoch = EPOCH;
 native/hosted.rs :: endpoints: vec![0], :: c_words.h :: start->endpoint = 0;
+native/hosted.rs :: key_function: KeyFunction::KeyNumber, :: c_words.h :: config->key_function = KESTRIKE_KEY_FUNCTION_KEY_NUMBER;
 native/hosted.rs :: entries: words::ENTRIES.max(self.slots), :: c_words.h :: config->entries = read[SLOTS] > ENTRIES ? (uint32_t)read[SLOTS] : ENTRIES;
 native/hosted.rs :: metadata_cap: words::METADATA, :: c_words.h :: config->metadata_cap = METADATA;
 native/hosted.rs :: body_cap: words::BODY_CAP, :: c_words.h :: config->body_cap = BODY_CAP;
@@ -432,8 +457,8 @@ mod program {
     use kestrike::storage::{BufferConfig, HugepageSize, NodeMask, PoolKind, PoolSpec};
 
     use super::{
-        OTHER, PAST, PROBE, STATED, Scene, Served, bound, client, entries, keyed, ran, reload,
-        scripted, served, shipped, symlink, valued,
+        OTHER, PAST, PROBE, STATED, Scene, Served, WRITE_SIGNALS, bound, client, entries, keyed,
+        ran, reload, scripted, served, shipped, symlink, valued,
     };
 
     /// Both programs compile under [`BUILD`] against the one header and
@@ -495,7 +520,7 @@ mod program {
         let unvalued = [&without[..], &["--shard".to_owned()]].concat();
         let unnamed = [&["nonsense".to_owned()], &whole[1..]].concat();
         let state = scene.state.to_str().expect("the path is text");
-        let changed = "--port 65536 --page 4K --state state --mappings bind/mappings --mappings /bind/other --key-file key --peer 10.0.2.7 --pool read-response:16384 --slots 6a --node 1024 --no-iommu maybe";
+        let changed = "--port 65536 --page 4K --state state --mappings bind/mappings --mappings /bind/other --key-file key --peer 10.0.2.7 --pool read-response:16384 --slots 6a --node 1024 --no-iommu maybe --port +9000 --slots 064 --pool read-response:+1x16384 --pool read-response:1x016384 --peer 10.0.2.7:09000 --recovery-ms 0 --recovery-ms 999 --recovery-ms 86400001 --teardown-ms 0 --teardown-ms 999 --teardown-ms 86400001";
         let changed = changed.split(' ').collect::<Vec<_>>();
         let changed = changed.chunks(2).map(|at| valued(&whole, at[0], at[1]));
         let lines = [
@@ -565,6 +590,9 @@ mod program {
         let up = ended("a hosted service holds the state directory's lock");
         assert_eq!(ran(client(), &words), up);
         scene.kept(&["bind.lock", "end"], "a hosted service is up");
+        // If a child inherits the open file description, `hosted.unlock()` releases the shared lock
+        // even while the child holds its descriptor.
+        hosted.unlock().expect("the lock is given back");
         drop(hosted);
         let all = ["bind.lock", "c_client.lock", "end", "ready", "requests"];
         fs::write(scene.state.join("ready"), "a record\n").expect("a record stands");
@@ -587,9 +615,9 @@ mod program {
         assert_eq!(ran(client(), &valued(&words, "--state", kernel)), other);
         assert_eq!(entries(Path::new(kernel)), stood);
         let members = [
-            ("--recovery-ms", "0", 103),
-            ("--teardown-ms", "0", 104),
+            ("--pool", "read-response:0x16384", 102),
             ("--port", "65535", 105),
+            ("--hugepage-dir", "dev/hugepages", 107),
             ("--batch", "0", 112),
             ("--reserve", "1024", 113),
             ("--slots", "0", 114),
@@ -600,6 +628,15 @@ mod program {
             let run = ran(client(), &valued(&words, word, value));
             let returned = format!("the start returned {number}");
             assert_eq!(run, ended(&returned), "{word}");
+        }
+        for (word, value) in [
+            ("--recovery-ms", "1000"),
+            ("--recovery-ms", "86400000"),
+            ("--teardown-ms", "1000"),
+            ("--teardown-ms", "86400000"),
+        ] {
+            let run = ran(client(), &valued(&words, word, value));
+            assert_eq!(run, ended("the start returned 109"), "{word} {value}");
         }
         scene.seeded();
         let own = held("c_client.lock");
@@ -665,6 +702,36 @@ mod program {
         assert!(lined(&late), "the late line: {late:?}");
         assert!(recorded("ready=false"), "the late start's record: {late:?}");
         assert_eq!((late.status, late.err.as_str()), (Some(1), ""));
+        fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
+    }
+
+    /// A `serve` that is up ignores the three signals a write of its can
+    /// raise: SIGPIPE and SIGXFSZ, whose default action ends the process,
+    /// and SIGTTOU, whose default action stops it. The kernel's record of
+    /// the service is read where the service manager is told ready, behind
+    /// the service's signal setup and its `READY` line and ahead of the
+    /// stop. The stand-in set the three to their default actions at its
+    /// load, so the record shows what the service set. A service that
+    /// ignores SIGPIPE and SIGXFSZ alone shows SIGTTOU at its default
+    /// action there: its `READY` line, written from the background of a
+    /// terminal that has `TOSTOP` set, would stop it with the port held and
+    /// the service manager not told ready.
+    #[test]
+    fn a_serve_that_is_up_ignores_the_three_signals_a_write_can_raise() {
+        let scene = Scene::made();
+        let service = scripted(&scene.own);
+        let run = served(&scene, &service, None);
+        assert_eq!(
+            run.told,
+            ["READY=1"],
+            "premise: the service came up: {run:?}"
+        );
+        let ignored = run.ignored.expect("the read at the first datagram");
+        let left = WRITE_SIGNALS
+            .iter()
+            .filter(|(_, number)| ignored & (1 << (number - 1)) == 0);
+        let left: Vec<&str> = left.map(|(name, _)| *name).collect();
+        assert_eq!(left, [""; 0], "not ignored, of a SigIgn of {ignored:#x}");
         fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
     }
 
@@ -825,6 +892,7 @@ mod program {
     /// hosted `stop`'s rule. It ends at 0 only where the words ended at 0,
     /// a whole `ready` record named a run ahead of them and no `end` record
     /// stood, the `end` record behind them is the writer's and that run's,
+    /// its first and second counts equal the `ready` record's,
     /// its verdict is `ok=true`, and the host's free hugepages, which the
     /// case reads from the kernel's own file, are the record's first count;
     /// on a host with no free page of any pool no record passes, and the
@@ -849,6 +917,10 @@ mod program {
     /// group can write or on a
     /// file system outside the rule of owner's list. Where the host's count
     /// moved during the case, each failure says so first.
+    /// `stop` exits with status 1 if either `ready` count differs from its
+    /// counterpart in an otherwise passing `end` record.
+    /// Each row testing a later check writes `ready` counts that match the
+    /// first two `end` counts so `stop` reaches that check.
     #[test]
     fn stop_runs_its_words_and_judges_the_end_record_they_leave_by_the_host_s_count() {
         let scene = Scene::made();
@@ -875,9 +947,13 @@ mod program {
             let last = format!("backing={backing}\nshortfall={short}\nok={verdict}\n");
             format!("format=c1\nword=serve\n{facts}\n{counts}\n{last}")
         };
-        let counts = format!("first={size}:{first}\nsecond={size}:{}", first - 1);
-        let ready = format!("format=c1\nword=serve\nrun=a\n{counts}\nstart_us=5\n");
-        fs::write(scene.state.join("ready"), &ready).expect("the ready record stands");
+        let noted = |first: u64, second: u64| {
+            let counts = format!("first={size}:{first}\nsecond={size}:{second}");
+            let ready = format!("format=c1\nword=serve\nrun=a\n{counts}\nstart_us=5\n");
+            fs::write(scene.state.join("ready"), &ready).expect("the ready record stands");
+            ready
+        };
+        let ready = noted(first, first - 1);
         let stop = |script: &str| {
             let words = ["stop", "--state", state, "--", "/bin/sh", "-c", script];
             let (status, _, err) = ran(client(), &words.map(str::to_owned));
@@ -924,13 +1000,20 @@ mod program {
         let unfreed = failed("the end record reads no stop that freed");
         let stage = record("a", "3", near, 1, "false");
         runs.push((stop(&leaves(&stage)), unfreed.clone()));
+        let counts = "the ready and end records of the run disagree on their counts";
+        noted(first + 1, first - 1);
+        runs.push((stop(&leaving), failed(counts)));
         let more = record("a", "none", [first + 1, first - 1, first + 1], 1, "true");
         runs.push((stop(&leaves(&more)), other.clone()));
+        noted(first, first);
+        runs.push((stop(&leaving), failed(counts)));
         // Eleven pages left the pool over a backing of nine: one came back, and then nine.
+        noted(1024, 1013);
         let short = record("a", "none", [1024, 1013, 1014], 9, "false");
         runs.push((stop(&leaves(&short)), unfreed));
         let back = record("a", "none", [1024, 1013, 1022], 9, "true");
         runs.push((stop(&leaves(&back)), passes(1024)));
+        noted(first, first - 1);
         let none = failed("the state directory holds no whole end record");
         let unwritten = [
             whole.trim_end().to_owned(),

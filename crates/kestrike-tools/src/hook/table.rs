@@ -572,6 +572,7 @@ pub(super) fn suite_input(path: &str) -> bool {
     SUITE_READS.contains(&path)
 }
 
+/// A change at or under this directory runs the cell start scan's cases at any tip.
 const CELL_STARTS_OWN: [&str; 1] = ["crates/kestrike-tools/tests/cell_start_scan/"];
 
 const CELL_STARTS_SOURCES: [&str; 1] =
@@ -579,6 +580,7 @@ const CELL_STARTS_SOURCES: [&str; 1] =
 
 const CELL_STARTS_SPAWNER: &str = "crates/kestrike/src/exact_child.rs";
 
+/// When `cell_starts_own` holds for a changed path, the cell start scan's cases run at any tip.
 pub(super) fn cell_starts_own(path: &str) -> bool {
     at_or_under(&CELL_STARTS_OWN, path)
 }

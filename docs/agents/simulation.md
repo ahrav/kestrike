@@ -116,7 +116,9 @@ other text after the owner answers; that correction is a minor bug fix.
   history's documentation.
 - Judge through existing rule texts and cataloged bounds, such as a request's
   one deadline. A new rule text enters with the citation of the property it
-  states and with its catalog line, in the same change.
+  states and with its catalog line, in the same change. A check makes its
+  text with `rule!`; a text that arrives at run time goes through
+  `cataloged`.
 - Keep premises apart from judgments. A premise that fails to form ends the
   run `Unsuccessful` under the premise's name. Read each premise from state
   that exists with and without the defect.
@@ -633,7 +635,7 @@ bash scripts/tool.sh reproduce-test --package kestrike --target lib --test PROOF
 `failover` build in `failover_unit`, but for those of the modules that define
 their own `unit_test!`, those of `host` in `failover_unit` too, with no such
 module, those of `storage` in `storage_unit`, but for those of
-the 36 modules a lane names in the library's target, which define their own,
+the 39 modules a lane names in the library's target, which define their own,
 those of the trees `batch`, `cell` and `gated` below
 `storage/device/spdk/hardware_tests/` in `cell_unit`, but for the ignored
 commands that stand directly in the modules of those trees that define
@@ -641,8 +643,9 @@ their own (a module declared above such a module's `unit_test!`, as
 `cell::binding::kinds::tests` and `cell::measure::recovery_tests` are,
 builds in `cell_unit`),
 and those of `net` in `net_unit`, but for the modules
-`net/mod.rs` declares above its `unit_test!` and those of `client` and
-`owner`, which define their own and keep their tests in the library's
+`net/mod.rs` declares above its `unit_test!` and those of `client`,
+`owner` and `takeover_history_tests::preserve_replay`, which define
+their own and keep their tests in the library's
 target. The library's executable does
 not list such a test, and the tool rejects an ID its target does not list
 (exit 2), which leaves the plant with no verdict;
@@ -772,7 +775,7 @@ takeover and successive-owner cell tables. The other scenarios of
 `hosts::Scenario` run on their own tests: the drawn cycles, the deploy waves
 and their cases, the planned handoffs and their fault cells, `UnknownBump`,
 `Forged`, `ForeignAttach`, `RecordNamespace`, `SharedStall`, `EarlierFormat`,
-`ColdFallback` and the two
+`ColdFallback`, `Reaches`, `SingleLoss` and the two
 reconciler-read scenarios. A legal scenario requires credit `pass`: every fleet check the
 scenario judges passes and every witness `hosts::expected` names is reached.
 A hostile scenario runs under a profile whose episodes break a premise of the
@@ -1234,7 +1237,7 @@ the other tests of `net`, and the library's test target lists none of them.
 A frame of one in a backtrace reads `net_unit::net::world_tests::`.
 
 The unit tests of `storage` build in a fourth unit-test target,
-`storage_unit`, but for those of the 36 modules that define their own
+`storage_unit`, but for those of the 39 modules that define their own
 `unit_test!`: the SPDK hardware tests with
 `warm_cycle`, and the modules whose tests a lane, a record or the
 inventory's `loom` entries name in the library's target, which
@@ -1260,11 +1263,11 @@ under one of the three trees, run
 `cargo test -p kestrike --test cell_unit -- storage::device::spdk::hardware_tests::`;
 after a change under `crates/kestrike/src/host/`, run
 `cargo test -p kestrike --test failover_unit -- host::`. A frame of a test
-of `cell_unit` reads `cell_unit::storage::`. The 23 ignored commands of
+of `cell_unit` reads `cell_unit::storage::`. The 43 ignored commands of
 those trees build in both the library's test executable, which a cell and
 its recipe run, and `cell_unit`, where the trees' cases start them in a
 child of their own executable. The workspace lane builds the target in its
-step `build-cell`, with a deadline of 11 minutes.
+step `build-cell`, with a deadline of 13 minutes.
 
 After a change to `KNOWN` or to a history a row pins, also run the
 protocol contract case. It compiles only under its own cfg, so build it in
@@ -1288,7 +1291,9 @@ below), `unreached` with how far the run came (`measured`) and a reason row,
 variant declared after the named run. The header names the run and keeps
 the live count of `unplaced` rows. The tool under `verification/reach/tool/`
 writes the register; `oracle::reach_guard_tests` in the workspace suite
-fails when register and source disagree.
+fails when register and source disagree or a row stands out of the order
+`sync` writes, and the case `reach_paths` of the tools' test target fails on
+each path the tool refuses.
 
 Each reason row that an `unreached` row names carries `kind` and
 `missing`. `kind` is `step` (a workload step no profile takes), `fault` (a
@@ -1326,7 +1331,16 @@ opens with that value and a colon, no empty `functions`, `kind` or
 fails a reason row that no `unreached` row names: `sync` and `measure` keep
 such a row, so delete it when the guard reports it.
 
-When the guard reports a variant without a row or a row without a variant,
+When `reach_paths` reports a path, the path names a variant that two
+or more enums of one name hold, one of them listed, and the tool's rule
+gives the path to no single one of them, so `sync`, `measure` and `compare`
+exit 2 on it. The tool follows no re-export: write the path from the crate
+root through the module that declares its enum, or through a parent of
+that module that holds no second enum of the name, as
+`crate::net::driver::Refusal::Busy`, or import the enum by such a path.
+
+When the guard reports a variant without a row, a row without a variant or
+a row out of order,
 run the command it prints for the family that failed and commit the
 register. The command parses the source alone and takes seconds:
 
@@ -1335,9 +1349,11 @@ cargo run --locked --release --manifest-path verification/reach/tool/Cargo.toml 
 ```
 
 `sync` adds an `unmeasured` row for each new variant, removes the row of
-each deleted one, and leaves every other row as it stands; it also keeps
-every reason row, so delete a reason row that no row names before you
-commit. `sync --status`
+each deleted one, and writes the source's `sites` into every other row. That
+row's state, count, `measured`, reason and cause stay those of the named run,
+so its `sites` can name a function that the run's commit did not hold. `sync`
+also keeps every reason row, so delete a reason row that no row names before
+you commit. `sync --status`
 prints the number of `unmeasured` rows and the rows. This line reads the
 date of the oldest `unmeasured` row of any family on `main`:
 
@@ -1473,3 +1489,10 @@ The tool's own checks run in no lane. After a change under
 cargo test --locked --manifest-path verification/reach/tool/Cargo.toml
 cargo clippy --locked --manifest-path verification/reach/tool/Cargo.toml --all-targets -- -D warnings
 ```
+
+`verification/reach/tool/src/cfg.rs` and
+`verification/reach/tool/src/source.rs` also compile in the test target
+`tools` of `kestrike-tools`, where
+`crates/kestrike-tools/tests/reach_paths.rs` runs them, so a change to
+either runs the workspace's check and clippy commands and
+`cargo test -p kestrike-tools --test tools -- reach_paths::` as well.

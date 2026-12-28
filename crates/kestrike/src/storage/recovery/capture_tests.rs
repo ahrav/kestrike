@@ -159,6 +159,25 @@ pub(crate) fn pass_standing<R>(
         }
     }
 }
+/// `during` sees the capture before the walk begins. The side list has room for all `members` one-extent members and contains the first `removed`.
+pub(crate) fn pass_removed<R>(
+    members: u8,
+    removed: u8,
+    during: impl FnOnce(&Storage<TestPlatform>, u32) -> R,
+) -> R {
+    let slots = usize::from(members);
+    let s = storage(slots, &index_config(&[slots], (1, 1), 2));
+    let ids: Vec<_> = (0..members)
+        .map(|n| completed(&s, key(n)).publish(TRIES, &mut budget()).unwrap())
+        .collect();
+    let counter = s.start_capture(slots, true, slots).unwrap();
+    for n in 0..removed {
+        s.remove(&key(n), ids[usize::from(n)], TRIES, &mut budget())
+            .unwrap();
+    }
+    assert_eq!(s.capture_side_len(counter), Ok(usize::from(removed)));
+    during(&s, counter)
+}
 /// When a snapshot member is removed before the cursor reaches it, the checkpoint preserves its pre-removal ownership and disjoint member extents across unit reuse and reload.
 #[test]
 fn removed_entry_unit_reuse_crash() {
@@ -1187,6 +1206,37 @@ fn capture_triggers() {
     assert!(!p.due(0, true, false));
     assert!(p.due(0, true, true));
 }
+
+#[test]
+fn unchanged_restarts_the_ceiling_and_clears_the_bytes_of_an_idle_policy() {
+    let cfg = config();
+    let mut p = CapturePolicy::new(cfg, 0, &mut engine()).unwrap();
+    p.changed_bytes(cfg.byte_trigger);
+    assert!(p.due(0, false, false));
+    p.unchanged(700);
+    assert!(!p.due(700, false, false), "the byte count is cleared");
+    assert!(!p.due(700 + cfg.time_ceiling_ns - 1, false, false));
+    assert!(
+        p.due(700 + cfg.time_ceiling_ns, false, false),
+        "the ceiling counts from the call"
+    );
+    p.started(2_000).unwrap();
+    p.unchanged(5_000);
+    p.finished();
+    assert!(!p.due(2_000 + cfg.time_ceiling_ns - 1, false, false));
+    assert!(
+        p.due(2_000 + cfg.time_ceiling_ns, false, false),
+        "a call during a pass keeps the ceiling at the pass's start"
+    );
+    p.started(4_000).unwrap();
+    p.changed_bytes(cfg.byte_trigger);
+    p.unchanged(4_500);
+    p.finished();
+    assert!(
+        p.due(4_000, false, false),
+        "a call during a pass keeps the bytes fed during it"
+    );
+}
 #[test]
 fn load_guard_refuses() {
     let a = entry(0, 1, 0);
@@ -1954,7 +2004,13 @@ fn a_proof_on_a_storage_whose_bound_layout_holds_no_delta_block_is_refused_and_r
     };
     assert_eq!(
         (floor.check_floor(), floor.check_created()),
-        (Ok(()), Err(LayoutRefusal::NoDeltaBlock { units: 16 })),
+        (
+            Ok(()),
+            Err(LayoutRefusal::TooFewDeltaBlocks {
+                units: 16,
+                least: 22
+            })
+        ),
         "premise: the layout stands at its floor"
     );
     let few = Layout { slots: 2, ..floor };
@@ -1971,7 +2027,7 @@ fn a_proof_on_a_storage_whose_bound_layout_holds_no_delta_block_is_refused_and_r
     ];
     for (name, bound, proves) in rows {
         assert_eq!(
-            bound.check_created().is_ok(),
+            bound.check_floor().is_ok() && delta_blocks(&bound) > 0,
             proves,
             "{name}: premise: {bound:?}"
         );

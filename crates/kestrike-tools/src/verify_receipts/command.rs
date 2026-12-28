@@ -41,17 +41,19 @@ const UNHELD: &str = "unheld.txt";
 const MALFORMED_LISTED: usize = 100;
 
 static CONTRACT_CASE: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^CONTRACT_CASE=(\S+)$"));
-static PEAK_MIB: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^LIBRARY_PEAK_MIB=(\d+)$"));
-static TREE_MIB: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^LIBRARY_TREE_PEAK_MIB=(\d+)$"));
+static PEAK_MIB: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^LIBRARY_PEAK_MIB=(\d+)\r?$"));
+static TREE_MIB: LazyLock<Regex> =
+    LazyLock::new(|| compiled(r"(?m)^LIBRARY_TREE_PEAK_MIB=(\d+)\r?$"));
 static PROCESSES: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"(?m)^UNIT_TEST_PROCESSES=\(([^()]*)\)$"));
 static QUOTED: LazyLock<Regex> = LazyLock::new(|| compiled(r"'([^']+)'"));
 static LISTED: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"^[ \t\n]*(?:'[^'\r]+'(?:[ \t\n]+'[^'\r]+')*[ \t\n]*)?$"));
-const SETTINGS: [&str; 4] = [
+const SETTINGS: [&str; 5] = [
     "CONTRACT_CASE",
     "LIBRARY_PEAK_MIB",
     "LIBRARY_TREE_PEAK_MIB",
+    "MOUNT_CASE",
     "UNIT_TEST_PROCESSES",
 ];
 
@@ -59,12 +61,15 @@ fn assigned(script: &str, name: &str) -> usize {
     let assigns = |line: &str, at: usize| {
         let part = |c: char| c == '_' || c == '$' || c.is_ascii_alphanumeric();
         let behind = &line[at + name.len()..];
-        let element = behind.starts_with('[')
-            && !behind.starts_with("[@]")
-            && !behind.starts_with("[*]")
-            && (behind.contains("]=") || behind.contains("]+="));
-        let whole = behind.starts_with('=') || behind.starts_with("+=");
-        !line[..at].ends_with(part) && (element || whole)
+        let writes = |tail: &str| tail.starts_with('=') || tail.starts_with("+=");
+        let listed = behind
+            .strip_prefix("[@]")
+            .or_else(|| behind.strip_prefix("[*]"));
+        let element = match listed {
+            Some(tail) => writes(tail),
+            None => behind.starts_with('[') && (behind.contains("]=") || behind.contains("]+=")),
+        };
+        !line[..at].ends_with(part) && (element || writes(behind))
     };
     script
         .lines()
@@ -141,7 +146,7 @@ fn bounds(top: &Path) -> Result<Bounds, Fault> {
         peak_mib,
         tree_mib,
         processes,
-        script: crate::text::newlines(read),
+        script: read,
     })
 }
 
@@ -307,12 +312,13 @@ fn git_revision(top: &Path) -> Result<Text, Fault> {
 ///
 /// `imported` returns the crash `unreadable <path>: <reason>` if metadata lookup, UTF-8
 /// decoding or JSON parsing fails, and where the parser's allocator refuses a reservation,
-/// with the reason `<count> more bytes do not fit in memory`. A symbolic link or a
+/// with the reason `<count> more bytes do not fit in memory`, as a crash of
+/// [`Crash::no_room`]. A symbolic link or a
 /// [`hit_gate::read_file`] refusal produces a `Refusal` fault.
 fn imported(path: &OsStr) -> Result<Value, Fault> {
     let shown = Text::from_os(path);
-    let unreadable =
-        |reason: String| Fault::from(Crash::new(text!("unreadable ", shown, ": ", reason)));
+    let sentence = |reason: String| text!("unreadable ", shown, ": ", reason);
+    let unreadable = |reason: String| Fault::from(Crash::new(sentence(reason)));
     let status = std::fs::symlink_metadata(path)
         .map_err(|error| unreadable(super::shared::system(&error, Some(&shown.repr()))))?;
     if status.file_type().is_symlink() {
@@ -329,7 +335,8 @@ fn imported(path: &OsStr) -> Result<Value, Fault> {
     )
     .map_err(refusal)?;
     let text = std::str::from_utf8(&bytes).map_err(|error| unreadable(decoded(&bytes, error)))?;
-    let parsed = json::try_parse(text).map_err(|unfit| unreadable(unfit.to_string()))?;
+    let parsed = json::try_parse(text)
+        .map_err(|unfit| Fault::from(Crash::no_room(sentence(unfit.to_string()))))?;
     parsed.map_err(|error| unreadable(error.to_string()))
 }
 
@@ -376,7 +383,9 @@ pub(super) struct Judged {
 ///    refusals for the job `barriers`.
 /// 5. Otherwise it credits the records through [`credited`] over the receipt. Where the credit of
 ///    an imported receipt that differs from the derived one faults with a class other than
-///    `Refusal`, it credits the derived receipt in its place.
+///    `Refusal`, it credits the derived receipt in its place. A fault of
+///    [`Fault::found_no_room`] is no such fault: it says nothing of the imported receipt, so
+///    `judged` returns it and credits nothing in its place.
 pub(super) fn judged(
     checkout: &Checkout<'_>,
     lane: (&str, &Text, Option<&Text>, &Path, Option<&OsStr>, bool),
@@ -529,10 +538,11 @@ pub(super) fn judged(
     })
 }
 
-/// `lane_fault` holds for the fault classes under which a judgment of an imported receipt
-/// falls back to the derived receipt; the caller propagates a `Refusal` unchanged.
+/// `lane_fault` holds for the faults under which a judgment of an imported receipt falls back
+/// to the derived receipt; the caller propagates a `Refusal` and a fault of
+/// [`Fault::found_no_room`] unchanged.
 fn lane_fault(fault: &Fault) -> bool {
-    fault.class() != "Refusal"
+    fault.class() != "Refusal" && !fault.found_no_room()
 }
 
 /// `credited` names the lane's committed inputs, its evidence files, its selection cfg and the

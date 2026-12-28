@@ -11,7 +11,9 @@ use super::bootstrap_tests::{
     FORMAT, arena, arena_maintaining, attach_with, over, read_starts, storage_at, writes,
 };
 use super::sealed_older_root_tests::{ADMITTED, older_root, pieces};
-use super::sealed_sim_tests::{CANDIDATES, ROUNDS, constructed_as, planted, refusals, wide_root};
+use super::sealed_sim_tests::{
+    CANDIDATES, ROUNDS, constructed_as, planted, read_twice, refusals, wide_root,
+};
 use super::volume_tests::storage as plain;
 
 /// One piece of a sealed root-area read, in bytes.
@@ -136,23 +138,23 @@ fn a_sealed_cold_bootstrap_charges_each_read_past_its_two_slot_probes_to_the_rec
         let reset = polled(&valid_pair(BlockWrite::Sealed), AMPLE);
         assert_eq!(
             (reset.outcome, reset.starts()),
-            (MetadataOutcome::Open, scan.clone())
+            (MetadataOutcome::Open, read_twice(&scan, &[0, PIECE]))
         );
         assert_eq!(
             reset.report.io_peak_bytes,
-            CANDIDATES.len() as u64 * PIECE,
-            "a RESET's three candidate reads"
+            2 * CANDIDATES.len() as u64 * PIECE,
+            "two reads of each of a RESET's three candidates"
         );
 
         let blank = polled(&media(MEDIA), AMPLE);
         assert_eq!(
             (blank.outcome, blank.starts()),
-            (MetadataOutcome::Unformatted, scan)
+            (MetadataOutcome::Unformatted, read_twice(&scan, &[]))
         );
         assert_eq!(
             blank.report.io_peak_bytes,
-            CANDIDATES.len() as u64 * PIECE,
-            "the unformatted end's three candidate reads"
+            (CANDIDATES.len() + scan.len()) as u64 * PIECE,
+            "the unformatted end's three candidate reads and the second read of each of its five blocks"
         );
 
         let longer = polled(&planted(0, &wide), AMPLE);
@@ -216,7 +218,7 @@ fn ignoring(run: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
 #[test]
 fn a_sealed_cold_bootstrap_above_the_recovery_io_share_defers_its_candidate_reads() {
     let _facts = OneBlock::hold(BlockWrite::Sealed);
-    let scan = [&[0, PIECE][..], &CANDIDATES[..]].concat();
+    let scan = read_twice(&[&[0, PIECE][..], &CANDIDATES[..]].concat(), &[0, PIECE]);
     let run = || paced(&valid_pair(BlockWrite::Sealed), Labeled::Shared, &scan);
     assert_eq!(run(), Ok(()));
     let ignored = ignoring(run);
@@ -238,28 +240,32 @@ fn root_area_blocks() -> Vec<u64> {
 #[test]
 fn a_labeled_atomic_cold_bootstrap_charges_each_read_past_its_two_slot_probes_to_the_recovery_io_share()
  {
-    for (label, store, outcome) in [
+    let rooted = [0, PIECE];
+    for (label, store, outcome, rooted) in [
         (
             Labeled::Committed(FORMAT),
             valid_pair(BlockWrite::Atomic),
             MetadataOutcome::Open,
+            &rooted[..],
         ),
         (
             Labeled::Unlabeled,
             media(MEDIA),
             MetadataOutcome::Unformatted,
+            &rooted[..0],
         ),
     ] {
         let labeled = polled_under(&store, AMPLE, label);
+        let reads = read_twice(&root_area_blocks(), rooted);
         assert_eq!(
             (labeled.outcome, labeled.starts()),
-            (outcome, root_area_blocks()),
+            (outcome, reads.clone()),
             "{label:?}"
         );
         assert_eq!(
             labeled.report.io_peak_bytes,
-            6 * PIECE,
-            "{label:?}: the six reads behind the two slot probes"
+            (reads.len() as u64 - 2) * PIECE,
+            "{label:?}: the six reads behind the two slot probes, and the second read of each block that holds no valid root"
         );
     }
 }
@@ -268,6 +274,7 @@ fn a_labeled_atomic_cold_bootstrap_charges_each_read_past_its_two_slot_probes_to
 fn a_labeled_atomic_cold_bootstrap_at_a_12288_byte_unit_charges_its_third_block_s_whole_length() {
     const BLOCK: u64 = 12_288;
     let _unit = Unit::hold(BLOCK as u32);
+    let reads = vec![0, BLOCK, 2 * BLOCK, 0, BLOCK, 2 * BLOCK];
     for (label, outcome) in [
         (Labeled::Unlabeled, MetadataOutcome::Unformatted),
         (Labeled::Pending(FORMAT), MetadataOutcome::Unformatted),
@@ -276,12 +283,13 @@ fn a_labeled_atomic_cold_bootstrap_at_a_12288_byte_unit_charges_its_third_block_
         let labeled = polled_under(&media(MEDIA), AMPLE, label);
         assert_eq!(
             (labeled.outcome, labeled.starts()),
-            (outcome, vec![0, BLOCK, 2 * BLOCK]),
+            (outcome, reads.clone()),
             "{label:?}"
         );
         assert_eq!(
-            labeled.report.io_peak_bytes, BLOCK,
-            "{label:?}: the read at byte 24,576 charges its 12,288 bytes, of which 8,192 lie in the root area"
+            labeled.report.io_peak_bytes,
+            (reads.len() as u64 - 2) * BLOCK,
+            "{label:?}: the read at byte 24,576 charges its 12,288 bytes, of which 8,192 lie in the root area, and each second read of a block charges its length"
         );
     }
 }
@@ -294,13 +302,17 @@ fn an_atomic_scan_read_the_device_refuses_at_its_submit_returns_its_charge_to_th
     let full = polled_refusing(&store, AMPLE, label, (2, RefusalReason::QueueFull));
     assert_eq!(
         (full.outcome, full.starts(), full.refused),
-        (MetadataOutcome::Open, root_area_blocks(), 1),
+        (
+            MetadataOutcome::Open,
+            read_twice(&root_area_blocks(), &[0, PIECE]),
+            1
+        ),
         "one queue-full refusal ahead of the first scan read's submit"
     );
     assert_eq!(
         full.report.io_peak_bytes,
-        6 * PIECE,
-        "the refused submit's charge was returned: six scan reads, 24,576 bytes"
+        12 * PIECE,
+        "the refused submit's charge was returned: two reads of each of six blocks, 49,152 bytes"
     );
     let gone = polled_refusing(&store, AMPLE, label, (2, RefusalReason::InvalidRange));
     assert_eq!(
@@ -357,7 +369,7 @@ fn a_sealed_candidate_read_refused_queue_full_under_a_tight_share_reaches_the_de
 /// the preceding read. Ignoring the share produces a gap shorter than five ticks between consecutive reads.
 #[test]
 fn a_labeled_atomic_cold_bootstrap_above_the_recovery_io_share_defers_its_reads_of_the_root_area() {
-    let scan = root_area_blocks();
+    let scan = read_twice(&root_area_blocks(), &[0, PIECE]);
     let run = || {
         paced(
             &valid_pair(BlockWrite::Atomic),
@@ -437,10 +449,11 @@ fn each_tick_of_a_labeled_atomic_cold_bootstrap_makes_zero_heap_allocations_and_
     ] {
         let labeled = polled_under(&store, AMPLE, label);
         assert_eq!(labeled.outcome, outcome, "{label:?}");
+        let second = 6 + 2 * usize::from(outcome == MetadataOutcome::Unformatted);
         assert_eq!(
             labeled.starts().len(),
-            8,
-            "{label:?}: the scan read the root area"
+            8 + second,
+            "{label:?}: the scan read the root area, and each block that holds no valid root was read twice"
         );
         assert_eq!(labeled.allocations, 0, "{label:?}: a tick allocated");
     }
@@ -488,8 +501,8 @@ fn each_tick_of_a_labeled_atomic_cold_bootstrap_makes_zero_heap_allocations_and_
     for label in [Labeled::Shared].into_iter().chain(labels) {
         assert_eq!(
             charge(&sealed, label),
-            shared,
-            "{label:?}: a sealed area's attach charges the 4,096-byte atomic area's shared amount"
+            shared + (128 - 8) * 16,
+            "{label:?}: a sealed area's attach charges the 4,096-byte atomic area's shared amount and 16 bytes for each of its 128 readings above the atomic area's 8"
         );
         assert_eq!(
             copy(label),
@@ -599,13 +612,13 @@ fn a_candidate_read_the_device_refuses_at_its_submit_returns_its_charge_to_the_r
     );
     assert_eq!(
         (refused.outcome, refused.starts(), refused.refused),
-        (MetadataOutcome::Open, scan.clone(), 1),
+        (MetadataOutcome::Open, read_twice(&scan, &[0, PIECE]), 1),
         "one queue-full refusal ahead of the first candidate's submit"
     );
     assert_eq!(
         refused.report.io_peak_bytes,
-        CANDIDATES.len() as u64 * PIECE,
-        "the refused submit's charge was returned: three candidate reads, 12,288 bytes"
+        2 * CANDIDATES.len() as u64 * PIECE,
+        "the refused submit's charge was returned: two reads of each of three candidates, 24,576 bytes"
     );
     for held in 0..CANDIDATES.len() {
         let store = valid_pair(BlockWrite::Sealed);
@@ -668,7 +681,7 @@ fn paced_as(refused: &Polled, clean: &Polled, nth: usize) -> Result<(), String> 
 #[test]
 fn a_candidate_read_the_device_refuses_at_its_submit_returns_its_charge_to_the_pacing_bucket() {
     let _facts = OneBlock::hold(BlockWrite::Sealed);
-    let scan = [&[0, PIECE][..], &CANDIDATES[..]].concat();
+    let scan = read_twice(&[&[0, PIECE][..], &CANDIDATES[..]].concat(), &[0, PIECE]);
     let clean = polled(&valid_pair(BlockWrite::Sealed), TIGHT);
     let refused = polled_refusing(
         &valid_pair(BlockWrite::Sealed),

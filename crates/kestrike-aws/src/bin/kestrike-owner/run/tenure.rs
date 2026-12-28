@@ -8,16 +8,15 @@
 //!   its caller, which built them from the qualification of a verified assignment, and the endpoint's caps
 //!   from the plan over the storage the caller initialized (`Plan::owner`). The serving values are the
 //!   plan's (`Plan::serving`), over the configured listing and the configuration's periods.
-//! - VET-COMPARES-LAYOUT: the vetting step hands `Plan::vet` the volume record alone, ahead of every write
-//!   of the sequence. It compares the record's layout with the plan's, reads no coverage page and writes
-//!   nothing. A shard's pages are judged once, at the fence, so no page is read at the vetting step that
-//!   could change behind it.
-//! - STANDBY-ENDS: this build runs no standby's wait. The incarnation function calls `park` for two
-//!   callers: a standby's wait, whose first view period it is, ahead of every stop; and the park behind an
-//!   exit, behind the composition's stop. One cell tells them apart. A park that no stop preceded sets the
-//!   stop request and answers that its period passed, so the wait ends ahead of its first role read, and
-//!   the run ends with the status of a host the records name standby. A stop request that lands in that
-//!   turn ends the run with the same status.
+//! - VET-COMPARES-LAYOUT: For `Role::Restart` and `Role::Fresh`, `Plan::vet` runs before the sequence's first write.
+//!   `Plan::vet` requires `shard.reach == self.reach` and `volume.layout == self.layout`.
+//! - STANDBY-ENDS: this build runs no waiting role's wait. The incarnation function calls `park` for two
+//!   callers: the wait of a standby or an unnamed role, whose first view period it is, ahead of every stop;
+//!   and the park behind an exit, behind the composition's stop. One cell tells them apart. A park that no
+//!   stop preceded sets the stop request and answers that its period passed, so the wait ends ahead of its
+//!   first role read, and the run ends with the status of a waiting role: the role `begin` read tells a
+//!   host the records name standby from one they name in no role. A stop request that lands in that turn
+//!   ends the run with the same status.
 //! - STOP-ORDER: the stop takes the disk side to its proven stop first, the driver or the fencer's table it
 //!   is handed or the controller no connect took, and then the port, whose stop proves its DMA off. Behind
 //!   either stop unproven, and behind a custody that holds its driver or dropped it, the process is kept
@@ -48,21 +47,47 @@
 //!   through its patience and ends. The clock keeps whether its failure raised a stop request that did not
 //!   stand: where it did, a stopped end of the incarnation or of its park reads as the clock's fault, and a
 //!   stop that stood ahead of the failure stays a stop.
-//! - LINES-NEVER-WAIT: the open line goes to the handoff in front of standard output, and the recovery line
-//!   and the clock line to the one in front of standard error; no write of the composition's, on an
-//!   incarnation that goes on, reaches a descriptor from the owner's thread. The one line that thread
-//!   writes itself is the line of a kept process (`hold`), behind which it never returns. One write of the
-//!   library's stands outside this: a port's recovery, which the owner's poll runs, replays the driver's
-//!   reset log to the native environment's stream, the process's standard error where it holds none, and
-//!   can wait there on a reader. The body formats no open line: the library writes each open's one line.
+//! - LINES-NEVER-WAIT: the open line goes to the handoff in front of standard output, and the recovery line,
+//!   the clock line and each line of the port's reset log to the one in front of standard error, which the
+//!   start lends the bring-up for its port. The reset log is what DPDK's log stream took while the driver's
+//!   re-initialization ran, captured in memory, whichever library wrote a line of it; each of its lines is
+//!   offered to the handoff, which can refuse one. No write of the composition's, on an incarnation that
+//!   goes on, reaches a descriptor from the owner's thread, and a recovery of the port inside the owner's
+//!   poll writes its reset log to none. The one line that thread writes itself is the line of a kept
+//!   process (`hold`), behind which it never returns. The native libraries' lines outside that capture
+//!   reach no descriptor from that thread either: DPDK writes each such line, and SPDK each line of its
+//!   own, on the thread that makes the native call, and the owner's poll makes such calls, but to the
+//!   stream of the native log's destination, which the environment's first pre-init hook sets up and
+//!   which takes each line without a wait or drops and counts it. Where the capture's memory stream did
+//!   not open, the re-initialization's lines are such lines too, and the reset log is empty. The ENA
+//!   driver's watchdog runs inside the port's service on that thread, outside the capture, and its
+//!   `Keep alive timeout` and `Trigger reset is on` lines go the same way, so a write of one waits on no
+//!   reader. The body formats no open line: the library writes each open's one line.
+//! - STATUSES-RELAYED: a run that was given a status descriptor publishes through the incarnation
+//!   function's link with the status period, its `Starting` status first, and a relay on a thread of the
+//!   incarnation's scope takes each status of the link's cell and writes it to the descriptor as one frame
+//!   of the link codec, whole or not at all (`kestrike::bind::supervise::frames`). The incarnation waits a
+//!   status period at the most for the relay's take of its `Starting` status, so that status is on its way
+//!   to the supervisor ahead of the role read. The relay places itself on the recovery CPUs ahead of its
+//!   first take: a thread the owner's thread starts inherits the owner's one CPU, where a relay would wake
+//!   beside the owner's poll. A relay whose start or placement fails relays nothing, and the body says so
+//!   once, ahead of the incarnation. The incarnation
+//!   holds a sender for as long as it runs, and the relay ends when that sender drops, at the
+//!   incarnation's return and where it unwinds. Each status the cell still holds and the final status the
+//!   incarnation returned unpublished are then written from the body's thread, so the run's last frame
+//!   rests on no ordering between the two threads. A run with no descriptor starts no relay, publishes to a
+//!   cell that nothing takes from, and its tenure publishes no status.
 
 use std::cell::Cell;
 use std::convert::Infallible;
+use std::fs::File;
 use std::io;
 use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::time::Duration;
 
+use kestrike::bind::supervise::frames;
 use kestrike::bind::{FreshRecords, Metadata};
 use kestrike::failover::admission::AdmissionError;
 use kestrike::failover::attachments::InstanceId;
@@ -75,14 +100,18 @@ use kestrike::failover::report::{Ended as Label, RecoveryStatus};
 use kestrike::failover::restart::LocalSource;
 use kestrike::host::config::Config;
 use kestrike::host::cycle::CycleEnd;
-use kestrike::host::incarnation::{Announce, Composition, Device, Ending, Held, Opening, Stopped};
+use kestrike::host::duties::STATUS_US;
+use kestrike::host::incarnation::{
+    Announce, Composition, Device, Ending, Held, Opening, Serving, Stopped,
+};
 use kestrike::host::lab::{LabHanded, lab_clock};
 use kestrike::host::lane::Plane;
-use kestrike::host::link::{Link, Run};
+use kestrike::host::link::{Link, Run, Status};
 use kestrike::host::plan::{self, Plan};
 use kestrike::host::recover::Role;
 use kestrike::host::serve::{Attachment, Endpoint};
-use kestrike::host::{Duties, Exit, HostGate, Incarnated, Inputs, Lane, Rerun, incarnate};
+use kestrike::host::time_namespace::Source;
+use kestrike::host::{Duties, Exit, HostGate, Inputs, Lane, Rerun, incarnate};
 use kestrike::native::{Burst, Dataplane, EnaPort, Handoff, Port, Returned};
 use kestrike::net::{Keys, Owner, OwnerConfig};
 use kestrike::storage::device::connect::ConnectError;
@@ -90,12 +119,13 @@ use kestrike::storage::store::{Client, Store, WatermarkLog};
 use kestrike::storage::{BootClock, CpuSet, LinuxPlatform, ServingClock, SpdkAttachError, Storage};
 
 use super::hold::hold;
-use super::lines::kept_panic;
+use super::lines::{kept_panic, said};
 use super::stage::Stage;
 
-/// The tries of the `Starting` publication and of each hand-over of a final status: no agent takes a status
-/// of this process, so one try is every try.
-const TRIES: NonZeroU32 = NonZeroU32::MIN;
+/// The tries of the `Starting` publication and of each hand-over of a final status. The one taker of this
+/// process's statuses is the relay of its status pipe, which holds the cell for one copy of a status, so a
+/// second try follows a take it met. With no relay nothing takes from the cell and the first try holds.
+const TRIES: NonZeroU32 = NonZeroU32::new(3).unwrap();
 /// The drain bound of each teardown, in microseconds of the turn clock.
 const PATIENCE_US: u64 = 30_000_000;
 /// How often a serving turn reads the store client's gain, in microseconds of the turn clock.
@@ -109,7 +139,8 @@ const PARK_US: u64 = 1_000_000;
 /// What the start hands the body beside the dataplane: the gates, the plan and the configuration it was
 /// built from, the endpoint's caps the plan gave over the storage, the run and the label of the volume's
 /// last end, the inputs of the sequences, the store's client, the host-local records, the storage, and the
-/// process's stop flag and two handoffs.
+/// process's stop flag and two handoffs, and the write end of its supervisor's status pipe where it was
+/// given one.
 pub(crate) struct Parts<'p, 'l, S: Store, L: WatermarkLog> {
     pub(crate) gate: &'p HostGate,
     pub(crate) standby: StandbyGate,
@@ -119,6 +150,7 @@ pub(crate) struct Parts<'p, 'l, S: Store, L: WatermarkLog> {
     pub(crate) keys: Keys<'p>,
     pub(crate) run: Run,
     pub(crate) ended: Option<Label>,
+    pub(crate) unsettled: bool,
     pub(crate) inputs: Inputs,
     pub(crate) client: Client<S, L>,
     pub(crate) local: FreshRecords<'l>,
@@ -129,12 +161,14 @@ pub(crate) struct Parts<'p, 'l, S: Store, L: WatermarkLog> {
     pub(crate) stop: &'p AtomicBool,
     pub(crate) out: &'p Handoff,
     pub(crate) err: &'p Handoff,
+    /// The write end of the supervisor's status pipe, where the run was given one (STATUSES-RELAYED).
+    pub(crate) status: Option<&'p File>,
 }
 
 /// How the body's incarnation ended.
 #[derive(Debug)]
 pub(crate) enum Outcome {
-    /// The records name this host in no role the incarnation function runs: it returned at its role read.
+    /// The records name this host in no role: the wait ended at its first view period (STANDBY-ENDS).
     Waits(Role),
     /// The records name this host standby: the wait ended at its first view period (STANDBY-ENDS).
     Standby,
@@ -196,7 +230,7 @@ impl Cycle {
 pub(crate) enum Parking {
     /// No stop of the composition has run and no park was called.
     Unstopped,
-    /// A park was called ahead of every stop: a standby's wait.
+    /// A park was called ahead of every stop: the wait of a standby or an unnamed role.
     Standby,
     /// The composition's stop has run: a park behind it is an exit's.
     Stopped,
@@ -346,6 +380,7 @@ where
         keys,
         run,
         ended,
+        unsettled,
         inputs,
         client,
         mut local,
@@ -355,6 +390,7 @@ where
         stop,
         out,
         err,
+        status,
     } = parts;
     let (arena, registration) = (dataplane.arena, dataplane.registration);
     let volume = inputs.holder().volume;
@@ -370,9 +406,9 @@ where
     let now_us = || turns.turn(reading(&mut boot), stop, std::thread::sleep);
     // The role the vetting step was called with, which the connect installs its authority for.
     let role = Cell::new(None::<Role>);
-    let vet = |_: &mut Client<S, L>, named: Role, volume: &VolumeRecord, _: &ShardRecord| {
+    let vet = |_: &mut Client<S, L>, named: Role, volume: &VolumeRecord, shard: &ShardRecord| {
         role.set(Some(named));
-        plan.vet(volume)
+        plan.vet(volume, shard)
     };
     let install = Cell::new(None::<String>);
     let connect = || {
@@ -406,14 +442,18 @@ where
     // A standby's wait reads neither: its first view period ends it (STANDBY-ENDS).
     let mut witness_us = || turns.last();
     let mut persist = |_: Key| Err::<LocalRecord, AdmissionError>(AdmissionError::Record);
+    let mut attached = || false;
     let (mut opens, mut record, mut sink) = (out, err, err);
+    let time = Source::host();
     let composition = Composition {
         announce: Announce {
             link: &link,
             run,
             ended,
+            unsettled,
             tries: TRIES,
-            taken_us: 0,
+            // A relayed run waits for the relay's take of its `Starting` status (STATUSES-RELAYED).
+            taken_us: status.map_or(0, |_| STATUS_US),
         },
         inputs: &inputs,
         instance: &unbound,
@@ -426,13 +466,14 @@ where
             connect,
             arena,
             clock: fencing,
+            single: None,
         },
         clock: Box::new(BootClock::default()),
         recovery: &mut recovery,
         attachment: Attachment {
             storage,
             clock: lab_clock(),
-            depth: plan::DEPTH,
+            depth: plan.depth(),
             tick: plan::TICK,
         },
         endpoint: Endpoint {
@@ -442,22 +483,58 @@ where
             receive: dataplane.view,
         },
         budget: dataplane.budget,
-        serving: plan.serving(Plane(Box::new(config.listing(volume))), config.periods),
+        serving: Serving {
+            status_us: status.map(|_| STATUS_US),
+            ..plan.serving(Plane(Box::new(config.listing(volume))), config.periods)
+        },
         stop,
         witness_us: &mut witness_us,
         window_us: 0,
         persist: &mut persist,
+        attached: &mut attached,
         record: &mut record,
         sink: &mut sink,
         opens: &mut opens,
         patience_us: PATIENCE_US,
+        time: &time,
     };
     // The port the stop took out of the transport and stopped, for the release.
     let stopped_port = Cell::new(None::<EnaPort<'e>>);
     let cycle = Cell::new(None::<CycleEnd>);
     let (parking, parked) = (Cell::new(Parking::Unstopped), Cell::new(0_u64));
     let mut checked = 0_u64;
-    let incarnated = std::thread::scope(|threads| {
+    // The relay runs for as long as the incarnation holds this sender, which it drops at its return and
+    // where it unwinds (STATUSES-RELAYED).
+    let (publishing, published) = mpsc::channel::<Infallible>();
+    let ending = std::thread::scope(|threads| {
+        if let Some(mut pipe) = status {
+            let cell = &link.status;
+            let (placed, placement) = mpsc::sync_channel(1);
+            let started = std::thread::Builder::new().spawn_scoped(threads, move || {
+                let applied = cpus.apply_current();
+                let relays = applied.is_ok();
+                let _ = placed.send(applied);
+                if relays {
+                    frames::relay(cell, &mut pipe, published);
+                }
+            });
+            // The handoff is this thread's own, so this thread says what the relay's start or its placement
+            // refused.
+            match started.map(|_| placement.recv()) {
+                Err(error) => said(
+                    err,
+                    format_args!("the status relay did not start and relays nothing: {error}"),
+                ),
+                Ok(Ok(Err(error))) => said(
+                    err,
+                    format_args!(
+                        "the status relay is not placed on the recovery CPUs and relays nothing: {error}"
+                    ),
+                ),
+                Ok(_) => {}
+            }
+        }
+        let _publishing = publishing;
         let lane = |client: &mut Option<Client<S, L>>| {
             let start = |client: &mut Option<Client<S, L>>| {
                 Lane::start(gate, threads, client, storage, cpus)
@@ -506,44 +583,47 @@ where
         )
     });
     let install = install.take();
-    let (returned, outcome) = match incarnated {
-        Incarnated::Waits {
-            role, transport, ..
-        } => (Some(transport), Outcome::Waits(role)),
-        Incarnated::Ended(ending) => {
-            let Ending {
-                exit,
-                left,
-                stopped,
-                client,
-                ..
-            } = ending;
-            // The tally of the client's whole life names an end that the serving turns' gain did not
-            // show: a request of the role read, of the sequence or of the park.
-            let tallied = client.map(|client| CycleEnd::of(&client.outcomes()));
-            let returned = match stopped {
-                Stopped::Nothing(transport) => Some(transport),
-                Stopped::Custody(Ok(())) => None,
-                Stopped::Custody(Err(never)) => match never {},
-            };
-            let (exit, left) = turns.ended(exit, left);
-            let outcome = match parking.get() {
-                Parking::Standby => Outcome::Standby,
-                Parking::Unstopped | Parking::Stopped => Outcome::Ended {
-                    cycle: Cycle::read(
-                        cycle.get(),
-                        tallied,
-                        &exit,
-                        left.as_ref(),
-                        kept_panic().is_some(),
-                    ),
-                    exit,
-                    left,
-                    install,
-                },
-            };
-            (returned, outcome)
+    // The relay has returned: each status the cell still holds and, behind them, the final status the
+    // incarnation returned unpublished are the run's last frames (STATUSES-RELAYED).
+    let last_frames = |unpublished: Option<&Status>| {
+        if let Some(mut pipe) = status {
+            frames::finish(&link.status, &mut pipe, unpublished);
         }
+    };
+    let Ending {
+        exit,
+        role,
+        left,
+        stopped,
+        client,
+        unpublished,
+        ..
+    } = ending;
+    last_frames(unpublished.as_deref());
+    // The tally of the client's whole life names an end that the serving turns' gain did not
+    // show: a request of the role read, of the sequence or of the park.
+    let tallied = client.map(|client| CycleEnd::of(&client.outcomes()));
+    let returned = match stopped {
+        Stopped::Nothing(transport) => Some(transport),
+        Stopped::Custody(Ok(())) => None,
+        Stopped::Custody(Err(never)) => match never {},
+    };
+    let (exit, left) = turns.ended(exit, left);
+    let outcome = match (parking.get(), role) {
+        (Parking::Standby, Some(Role::Unnamed)) => Outcome::Waits(Role::Unnamed),
+        (Parking::Standby, _) => Outcome::Standby,
+        (Parking::Unstopped | Parking::Stopped, _) => Outcome::Ended {
+            cycle: Cycle::read(
+                cycle.get(),
+                tallied,
+                &exit,
+                left.as_ref(),
+                kept_panic().is_some(),
+            ),
+            exit,
+            left,
+            install,
+        },
     };
     let returned = match (returned, stopped_port.take()) {
         (Some(transport), _) => Returned::Transport(transport),

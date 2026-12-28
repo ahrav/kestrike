@@ -235,28 +235,46 @@ fn a_member_past_the_join_s_bytes_and_members_opens_a_second_run() {
     bounded_at_two_units(|_| {});
 }
 
-/// A segment whose bytes would carry a run below `write_join` past it opens its own run, even where the run's buffer holds both.
 #[test]
-fn a_segment_that_would_carry_a_run_below_the_join_past_it_opens_its_own_run() {
+fn a_segment_past_the_join_at_a_run_s_front_or_at_an_older_run_s_end_opens_its_own_run_whole() {
+    let unit = u64::from(UNIT);
+    opens_its_own_run_whole(&[2, 1], &[1, 0], &[(2 * unit, UNIT), (0, 2 * UNIT)]);
+    opens_its_own_run_whole(
+        &[1, 2, 1, 1],
+        &[0, 3, 1],
+        &[(0, UNIT), (4 * unit, UNIT), (unit, 2 * UNIT)],
+    );
+}
+
+fn opens_its_own_run_whole(units: &[u32], order: &[usize], writes: &[(u64, u32)]) {
     let storage = joined_storage(2 * UNIT);
     let arena = arena_with(4, 8);
     let (mut volume, control) = attach(&storage, &arena, TICK);
-    let sets = adjacent(&storage, &mut volume, &[1, 2]);
+    let sets = adjacent(&storage, &mut volume, units);
     control.clear_capture();
-    assert_eq!(segment(&mut volume, &arena, sets[0].1, 0, 1), Ok(()));
-    assert_eq!(segment(&mut volume, &arena, sets[1].1, 1, 2), Ok(()));
-    assert_eq!(volume.open_runs.len(), 2, "the second segment opens a run");
+    for &index in order {
+        assert_eq!(
+            segment(&mut volume, &arena, sets[index].1, index, units[index]),
+            Ok(())
+        );
+    }
+    assert_eq!(
+        volume.open_runs.len(),
+        order.len(),
+        "{units:?}: the two-unit segment opens a run of its own"
+    );
     let mut out = Vec::with_capacity(8);
     poll(&mut volume, &mut out);
     let first = device_byte(&storage, sets[0].0.locator()) as u64;
     assert_eq!(
         accepted_writes(&control),
-        [(first, UNIT), (first + u64::from(UNIT), 2 * UNIT)]
+        Vec::from_iter(writes.iter().map(|&(at, len)| (first + at, len))),
+        "{units:?}: each run goes out as it was opened, and the two-unit segment whole"
     );
     super::super::volume_fixture::settle(&mut volume, &control);
-    for (index, (_, set)) in sets.iter().enumerate() {
-        let progress = volume.write_progress(*set).expect("live");
-        assert!(progress.is_ready(), "set {index}: {progress:?}");
+    for &index in order {
+        let progress = volume.write_progress(sets[index].1).expect("live");
+        assert!(progress.is_ready(), "{units:?}: set {index}: {progress:?}");
     }
     held_matches_census(&volume, "the terminals");
 }
@@ -528,6 +546,43 @@ fn a_segment_longer_than_the_join_is_submitted_alone_at_once() {
     assert!(volume.write_progress(set).expect("live").is_ready());
     assert_eq!(slot_refs(&storage, &reservation), 0);
     assert_eq!(volume.report().write_members, 1);
+}
+
+/// The set's extent starts on the volume's last payload unit and spans three, so its segment of at most the join ends past the volume.
+/// The refusal returns the caller's buffer and preserves the slot reference count, the set's write progress, the open-run count, and the device's accepted writes.
+#[test]
+fn a_joining_segment_that_ends_past_the_volume_is_refused_out_of_capacity_with_its_buffer() {
+    use super::volume_tests::{ATTEMPT, ATTEMPT_SERIAL};
+    let storage = joined_storage(JOIN);
+    let arena = arena_with(4, 8);
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let (reservation, inside) = write_set(&storage, &mut volume, 3);
+    volume.end_fill(inside);
+    let last = storage.pool().descriptor().geometry.payload_units() - 1;
+    let past = super::super::extent::ExtentLocator::new(last, 3).expect("a locator");
+    let set = volume
+        .begin_fill(reservation.id(), past, 3, &ATTEMPT, ATTEMPT_SERIAL)
+        .expect("a set");
+    control.clear_capture();
+    let standing = |volume: &TestVolume<'_, '_>| {
+        (
+            volume.write_progress(set),
+            volume.open_runs.len(),
+            accepted_writes(&control),
+            slot_refs(&storage, &reservation),
+        )
+    };
+    let before = standing(&volume);
+
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).expect("free");
+    let index = buffer.index();
+    let refused = volume
+        .write_at(set, buffer, 0)
+        .map_err(|(buffer, refusal)| (buffer.index(), refusal));
+    assert_eq!(refused, Err((index, Refusal::OutOfCapacity)));
+    assert_eq!(standing(&volume), before);
+    volume.end_fill(set);
+    drop(reservation);
 }
 
 /// `write_at` at a nonzero join returns `ForeignArena` for another arena's buffer and preserves the set's command and unit counts and its slot right.
@@ -4427,6 +4482,12 @@ fn a_joined_run_past_a_131_072_grant_leaves_as_two_commands_and_a_join_above_the
 
 #[path = "write_claim_tests.rs"]
 mod claims;
+
+#[path = "write_cut_tests.rs"]
+mod cuts;
+
+#[path = "write_hold_tests.rs"]
+mod holds;
 
 #[path = "write_mark_tests.rs"]
 mod marks;

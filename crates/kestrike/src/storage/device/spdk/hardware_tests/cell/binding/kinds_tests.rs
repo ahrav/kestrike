@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::super::super::binding_tests::{
-    BDF, EBS, on_driver, planted, rebooted, standing_record, stated,
+    BDF, EBS, HELD_DISCARD, on_driver, planted, rebooted, standing_record, stated,
 };
 use super::super::super::commands::{Owner, Settle, owner_by, ruled_by, settle_by, stop_by};
 use super::super::super::commands_tests::euid;
@@ -21,8 +21,8 @@ use super::super::super::owner::{Refused, cpus_of};
 use super::super::super::owner_tests::{Scratch, put, scripted};
 use super::super::super::record::{Binding, Unjudged, ended};
 use super::super::{
-    Binder, HANDING, HANDOFF, Handing, Host, Manifest, OwnerLock, Record, RecordStep, Recorded,
-    Scripted, held, mappings_path, moved, serial_admitted, spawn_quiet,
+    Binder, DISCARD, HANDING, HANDOFF, Handing, Host, Manifest, OwnerLock, Record, RecordStep,
+    Recorded, Scripted, held, mappings_path, moved, serial_admitted, spawn_quiet,
 };
 use super::{KIND, Local, OWNER_CASE, SERIAL, Stated, VOLUME, owned, stopping};
 use crate::bind::{DeviceKind, DeviceRequest, NvmeBinding, SerialRule, SysfsKernel};
@@ -34,7 +34,7 @@ const VOLUME_ID: &str = "vol-0123456789abcdef0";
 const VOLUME_SERIAL: &str = "vol0123456789abcdef0";
 const SPARE_SERIAL: &str = "AWS1F2E3D4C5B6A7981";
 const OTHER_BDF: &str = "0000:00:1e.0";
-const UNNAMED_VOLUME: &str = "KESTRIKE_CELL_VOLUME: the cache's name beside KESTRIKE_CELL_SERIAL or, under kind hdd, the volume ID of an st1 volume without it";
+const UNNAMED_VOLUME: &str = "KESTRIKE_CELL_VOLUME is not set: the cache's name beside KESTRIKE_CELL_SERIAL or, under kind hdd, the volume ID of an st1 volume without it";
 
 const CACHE_NAME: &str = "vol-0a1b2c3d4e5f60718";
 const LOCAL_SERIAL: &str = "AWS1F2E3D4C5B6A7980";
@@ -390,7 +390,7 @@ fn a_changed_serial_address_namespace_boot_or_driver_reuses_and_restores_no_reco
     record.write_in_the_other_format(&cell.held());
     let before = unmoved();
     let lock = cell.lock();
-    let unread = "the mappings file: Version".to_owned();
+    let unread = "the mappings file: OtherVersion { record: 3, build: 4 }".to_owned();
     assert_eq!(local.held(&lock, pair), Err(unread.clone()));
     assert_eq!(probed(&base, &local, &lock), Err(unread));
     let admitted = local.admitted(&lock, pair, LOCAL_SERIAL, None);
@@ -803,6 +803,19 @@ fn a_refused_attach_ends_with_its_code_and_one_release_and_an_unproven_stop_hold
         matches!(&bound, Err(untenured) if untenured.is_marked()),
         "{bound:?}"
     );
+    let proof = "no proof of a quiet controller lifts its mark";
+    assert!(
+        matches!(&bound, Err(untenured) if untenured.why().contains(proof)),
+        "the start's read of a mark of this boot is the proof's: {bound:?}"
+    );
+    let mark = std::fs::read_to_string(state.join("cell-unstopped")).unwrap();
+    assert_eq!(mark, handed.boot, "the mark behind the refused proof");
+    let start = "let start = pooled(self.host(), no_iommu_allowed(), started(cpus));";
+    let pooled = include_str!("kinds.rs").matches(start).count();
+    assert_eq!(
+        pooled, 1,
+        "the environment's start behind the hugepage counts"
+    );
     assert_eq!(handed.device(), held);
 }
 
@@ -942,7 +955,7 @@ fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_s
     let measure = include_str!("../measure.rs");
     ordered(
         measure,
-        "\nfn measured(",
+        "\nunsafe fn measured(",
         &[
             concat!(
                 "if unsafe { libc::geteuid() } != 0 || !host.in_initial_pid_namespace().is_ok_and(|own| own) {\n",
@@ -2289,6 +2302,14 @@ impl crate::bind::Kernel for Moved<'_> {
         SysfsKernel.start(program, args)
     }
 
+    fn start_settled_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+    ) -> std::io::Result<Box<dyn crate::bind::Started + 'k>> {
+        SysfsKernel.start_settled_listing(program, args)
+    }
+
     fn solicit(&self, netdev: &str, hop: std::net::Ipv4Addr) -> std::io::Result<()> {
         SysfsKernel.solicit(netdev, hop)
     }
@@ -3512,6 +3533,7 @@ fn a_stop_s_release_and_a_measure_s_release_are_asked_for_what_their_limit_leave
         bind: &unbound,
         steps: std::cell::RefCell::default(),
         passed: None,
+        stands: None,
     };
     let now = std::cell::Cell::new(0u64);
     let mut clock = || {
@@ -3535,14 +3557,15 @@ fn a_stop_s_release_and_a_measure_s_release_are_asked_for_what_their_limit_leave
     );
 
     let handed = Handed::new();
+    const LIMIT_US: u64 = 500_000;
+    let opened = clock_us().unwrap();
     let told = Unbinding {
         kind: &handed.local,
         bind: &unbound,
         steps: std::cell::RefCell::default(),
         passed: None,
+        stands: Some(opened),
     };
-    const LIMIT_US: u64 = 500_000;
-    let opened = clock_us().unwrap();
     let released = release(LOCAL_SERIAL, Some(&handed.recorded), &told, || {
         opened + LIMIT_US
     });
@@ -3550,10 +3573,10 @@ fn a_stop_s_release_and_a_measure_s_release_are_asked_for_what_their_limit_leave
         released.is_err(),
         "this tree holds no block node: {released:?}"
     );
-    let left = asked(told.steps.take(), "release");
-    assert!(
-        (1..=LIMIT_US / 1_000 - 100).contains(&left),
-        "the command's limit less the node's reserve and the time since: {left} ms"
+    assert_eq!(
+        asked(told.steps.take(), "release"),
+        400,
+        "the command's limit less the node's reserve, on a clock that stands at the limit's start"
     );
     assert_eq!(handed.device().0, None, "the release ran");
 }
@@ -4039,6 +4062,7 @@ fn a_hand_back_gives_its_release_a_parting_s_span_and_no_time_behind_a_stop_requ
             bind: &unbound,
             steps: std::cell::RefCell::default(),
             passed: None,
+            stands: None,
         };
         let now = std::cell::Cell::new(0u64);
         let clock = || {
@@ -4112,6 +4136,7 @@ fn a_parting_with_no_reading_of_a_requested_stop_takes_no_time() {
             bind: &unbound,
             steps: std::cell::RefCell::default(),
             passed: None,
+            stands: None,
         };
         let now = std::cell::Cell::new(0u64);
         let clock = || {
@@ -4664,6 +4689,61 @@ fn a_release_refuses_with_its_record_where_the_recorded_device_shows_at_no_poll_
     assert_eq!((back.0, back.2.as_str()), (None, "\n"));
 }
 
+#[test]
+fn a_release_at_a_time_the_clock_cannot_add_refuses_a_first_miss_inside_a_window_of_0_ms() {
+    let _quiet = spawn_quiet();
+    let handed = Handed::new();
+    handed.relinked(None);
+    let _late = Late::hidden(&handed);
+    let before = (handed.cell.record(), listing(&handed.cell.state));
+    let polled = |settle: u32| panic!("settle {settle} inside a window of 0 ms");
+    let unaddable = || Duration::MAX;
+    let refused = {
+        let kernel = handed.settling(true, &polled);
+        let lock = handed.cell.lock();
+        let whole = Some(&handed.recorded);
+        (handed.local).released_through(lock, LOCAL_SERIAL, whole, (kernel, &unaddable))
+    };
+    let refused = refused.unwrap_err();
+    let named = format!("release: override failed: {UNSHOWN_BOUND}; device now");
+    assert!(refused.starts_with(&named), "{refused}");
+    let after = (handed.cell.record(), listing(&handed.cell.state));
+    assert_eq!(after, before);
+    assert_eq!(handed.device().2, "nvme");
+}
+
+#[test]
+fn the_local_kinds_reader_takes_a_record_parked_at_the_discard_name_and_its_probe_refuses_a_file_there()
+ {
+    let handed = Handed::new();
+    let state = &handed.cell.state;
+    let read = || handed.local.recorded_serial();
+    let shown = Ok(Some(LOCAL_SERIAL.to_owned()));
+    assert_eq!(read(), shown, "the record at the mappings name");
+    let kept = state.with_file_name("kept");
+    std::fs::rename(mappings_path(state), state.join(DISCARD)).unwrap();
+    assert_eq!(read(), shown, "the record at the discard name alone");
+    std::fs::rename(state.join(DISCARD), &kept).unwrap();
+    std::fs::write(state.join(DISCARD), b"no record\n").unwrap();
+    assert_eq!(
+        read(),
+        Ok(None),
+        "a file that is no record at the discard name"
+    );
+    std::fs::remove_file(state.join(DISCARD)).unwrap();
+    (handed.approved).write_in_the_other_format(&handed.cell.held());
+    let version = Err("the mappings record: Version".to_owned());
+    assert_eq!(read(), version, "the other format at the mappings name");
+    std::fs::rename(mappings_path(state), state.join(DISCARD)).unwrap();
+    assert_eq!(read(), version, "the other format at the discard name");
+    std::fs::write(state.join(DISCARD), b"no record\n").unwrap();
+    let lock = handed.cell.lock();
+    let pair = (super::super::INSTANCE, handed.boot.as_str());
+    let parked = format!("the mappings file: no file, and {HELD_DISCARD}");
+    assert_eq!(handed.local.held(&lock, pair), Err(parked));
+    assert_eq!(std::fs::read(state.join(DISCARD)).unwrap(), b"no record\n");
+}
+
 /// A record whose saved override is a text is released with that text as the function's override, and the guard over that record passes no other value for a function on the kernel driver.
 #[test]
 fn a_release_writes_the_admitted_record_s_saved_override_and_its_guard_passes_no_other_value() {
@@ -4994,7 +5074,7 @@ fn each_entry_runs_its_own_command_over_its_own_factory_behind_the_two_signal_di
     assert_eq!(kinds.matches("measure_command(").count(), 2);
     let calls = [
         (
-            "\nfn measure_command(",
+            "\nunsafe fn measure_command(",
             "command(var, &|binder| measuring(var, binder))",
         ),
         (
@@ -5011,7 +5091,7 @@ fn each_entry_runs_its_own_command_over_its_own_factory_behind_the_two_signal_di
         ),
         (
             "\nfn start_command(",
-            "start_of(var, &|binder, word| owned(var, binder, word))",
+            "start_of(var, &super::super::holds::owning(var, &kind))",
         ),
         (
             "\nfn stop_command(",
@@ -5181,12 +5261,15 @@ fn the_release_its_guard_the_admission_and_the_read_follow_the_binding_file_s_in
     assert_eq!(between(kinds, "\n    fn held(", "\n    }\n"), held);
 }
 
-/// `Unbinding` answers each bind with `bind`'s result and records each release step that reaches the kind it wraps.
+/// `Unbinding` returns `bind`'s result for each bind and records each release it forwards to `kind`. When
+/// `stands` is set and `release` receives an absolute deadline, the recorded step and `kind.release` use that
+/// deadline's end and a clock that caps its readings at `stands` and preserves `None`.
 struct Unbinding<'k> {
     kind: &'k dyn Owner,
     bind: &'k dyn Fn() -> Result<Option<Recorded>, super::super::Unbound>,
     steps: std::cell::RefCell<Vec<String>>,
     passed: Option<Vec<(String, String)>>,
+    stands: Option<u64>,
 }
 
 impl Reads for Unbinding<'_> {
@@ -5249,6 +5332,21 @@ impl Steps for Unbinding<'_> {
         whole: Option<&Recorded>,
         left: super::super::super::measure::Left<'_>,
     ) -> Result<Recorded, String> {
+        let stood = self.stands.zip(left.absolute());
+        let clock = || {
+            let (stands, deadline) = stood?;
+            let now = (deadline.clock)()?;
+            let real = super::super::super::measure::clock_us()?;
+            (now <= real).then(|| now.min(stands))
+        };
+        let stood = stood.map(|(_, deadline)| super::super::super::measure::ReadDeadline {
+            end: deadline.end,
+            clock: &clock,
+        });
+        let left: super::super::super::measure::Left<'_> = match &stood {
+            Some(stood) => stood,
+            None => left,
+        };
         let (at, left_ms) = (
             whole.map_or("by serial", Recorded::bdf),
             left.remaining().as_millis(),
@@ -5308,6 +5406,8 @@ impl Owner for Unbinding<'_> {
 }
 
 const UNRECORDED: &str = "KESTRIKE_CELL_CASE_UNRECORDED";
+const AMPLE_US: u64 = 3_600_000_000;
+const CUT_US: u64 = 4;
 const UNRECORDED_ROW: &str = "KESTRIKE_CELL_CASE_UNRECORDED_ROW";
 
 fn standing(kind: &dyn Owner) -> Recorded {
@@ -5323,7 +5423,7 @@ fn unrecorded_start(
     (arm, replace): (&str, &dyn Fn() -> Recorded),
     stands: &dyn Fn(),
     replaced_at: &Path,
-    ended: &Path,
+    (ended, limit_us): (&Path, u64),
 ) {
     use super::super::super::commands::{held_or_kept, prelaunch, released_by, settled_on};
     use super::super::super::measure::{handed_serial, held_to};
@@ -5346,6 +5446,7 @@ fn unrecorded_start(
         bind: &answer,
         steps: std::cell::RefCell::default(),
         passed: None,
+        stands: None,
     };
     let taken = || OwnerLock::acquire(&base.state).map_err(|_| "the owner lock".to_owned());
     let lock = freed(taken).unwrap();
@@ -5370,7 +5471,7 @@ fn unrecorded_start(
         let given = whole.map_or("no record", Recorded::bdf);
         told.steps.borrow_mut().push(format!("handed {given}"));
         let mut ticks = clock();
-        let settled = settled_on(&told, serial, whole, (&mut ticks, 4), (read, unread));
+        let settled = settled_on(&told, serial, whole, (&mut ticks, limit_us), (read, unread));
         released_by(settled, &mut Vec::new()).0
     };
     let release = |made: Option<&Recorded>| {
@@ -5418,8 +5519,14 @@ fn a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replac
     let row = std::env::var(UNRECORDED_ROW).ok();
     if let (Some(dir), Some(row)) = (std::env::var_os(UNRECORDED), row) {
         report(&entered(case));
-        let (kind, arm) = row.split_once(' ').unwrap();
-        let ended = Path::new(&dir);
+        let mut words = row.split(' ');
+        let (kind, arm) = (words.next().unwrap(), words.next().unwrap());
+        let limit_us = if words.next() == Some("cut") {
+            CUT_US
+        } else {
+            AMPLE_US
+        };
+        let ended = (Path::new(&dir), limit_us);
         if kind == "ebs" {
             let bound = super::super::super::binding_tests::Bound::on("nvme");
             std::fs::remove_file(mappings_path(&bound.state)).unwrap();
@@ -5469,9 +5576,19 @@ fn a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replac
     drop(quiet);
     assert_eq!(super::super::super::tools::children_awaited(), Ok(()));
     let held = "cell: start holds no record of its bind: it handed nothing back, and the binding stands for stop";
-    for (kind, at) in [("ebs", REPLACED_AT), ("local", OTHER_BDF)] {
+    let rows = [
+        ("ebs", REPLACED_AT, false),
+        ("local", OTHER_BDF, false),
+        ("local", OTHER_BDF, true),
+    ];
+    for (kind, at, cut) in rows {
         for arm in ["refused", "empty", "misbound"] {
-            let row = format!("{kind} {arm}");
+            let row = format!("{kind} {arm}{}", if cut { " cut" } else { "" });
+            let left_ms = if cut {
+                0
+            } else {
+                (AMPLE_US - 100_000 - 1) / 1000
+            };
             let scratch = Scratch::checked();
             let env = [
                 (UNRECORDED, scratch.path().as_os_str()),
@@ -5483,9 +5600,9 @@ fn a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replac
             let told = told.join("\n");
             let read = |name: &str| std::fs::read_to_string(scratch.path().join(name)).ok();
             let handed = |given: &str| {
-                format!("[\"handed {given}\", \"release_under {at} with 0 ms left\"]")
+                format!("[\"handed {given}\", \"release_under {at} with {left_ms} ms left\"]")
             };
-            let restored = if kind == "local" {
+            let restored = if cut {
                 "true Some(\"nvme\") Some(\"(null)\\n\")"
             } else {
                 "false Some(\"nvme\") Some(\"\\n\")"
@@ -5889,7 +6006,8 @@ fn the_kind_variable_and_the_serial_select_one_identity_row_or_are_refused() {
         name if name == kind_name => Some(std::ffi::OsString::from_vec(vec![b'h', 0xff])),
         name => var(&local)(name),
     });
-    assert_eq!(broken.unwrap_err(), nvme_or_hdd);
+    let torn = "KESTRIKE_CELL_KIND: h\u{fffd}: a value in UTF-8: nvme or hdd";
+    assert_eq!(broken.unwrap_err(), torn);
     let cache =
         format!("{volume}: the cache's name, vol- and 1 to 17 lowercase hexadecimal digits");
     for given in ["vol-0A1B2C3D4E5F60718", "vol-0a1b2c3d4e5f607180"] {
@@ -6253,7 +6371,7 @@ fn each_entry_holds_the_label_at_open_of_its_stated_kind_on_its_command_s_thread
         (&[(VOLUME, VOLUME_ID)], DeviceKind::Hdd, (0x1d0f, 0x8061)),
     ];
     for (pairs, kind, pci) in rows {
-        let everywhere = kind == DeviceKind::Nvme;
+        let everywhere = pci != (0x1d0f, 0xcd02);
         let unheld = everywhere.then_some(Mechanism::LabelAtOpen);
         assert_eq!(loss_mechanism(kind, pci), unheld, "{kind}: no entry runs");
         assert_eq!(attaches_kind(kind, pci), everywhere, "{kind}");
@@ -6265,7 +6383,7 @@ fn each_entry_holds_the_label_at_open_of_its_stated_kind_on_its_command_s_thread
             "{kind}"
         );
         assert!(attaches_kind(kind, pci), "{kind}");
-        if everywhere {
+        if kind == DeviceKind::Nvme {
             let other = loss_mechanism(DeviceKind::Hdd, (0x1d0f, 0xcd02));
             assert_eq!(other, None, "{kind}: the selection is its kind's alone");
         }
@@ -6286,7 +6404,10 @@ fn each_entry_holds_the_label_at_open_of_its_stated_kind_on_its_command_s_thread
     for pairs in unstated {
         assert!(super::labelled(&var(pairs)).is_none(), "{pairs:?}");
         assert_eq!(loss_mechanism(DeviceKind::Hdd, (0x1d0f, 0xcd02)), None);
-        assert_eq!(loss_mechanism(DeviceKind::Hdd, (0x1d0f, 0x8061)), None);
+        assert_eq!(
+            loss_mechanism(DeviceKind::Hdd, (0x1d0f, 0x8061)),
+            Some(Mechanism::LabelAtOpen)
+        );
     }
 
     let kinds = include_str!("kinds.rs");
@@ -6488,6 +6609,7 @@ fn an_st1_owner_s_unit_unsets_each_read_name_its_launch_hands_no_value_of_and_th
             bind: &|| Ok(None),
             steps: std::cell::RefCell::default(),
             passed: Some(full(st1)),
+            stands: None,
         };
         let launch: &dyn Owner = if volume_alone { &alone } else { &start };
         let unstarted = || Err(Unlaunched::Unstarted(UNSTARTED.to_owned()));
@@ -7053,4 +7175,174 @@ fn the_kinds_owner_subcommand_names_the_case_the_owner_unit_runs() {
         lane(super::OWNER_CASE, Started::Binary),
         Ok(vec!["kinds-owner".to_owned()])
     );
+}
+
+#[test]
+fn a_start_wrapped_for_a_hold_states_the_volume_that_its_kind_states() {
+    let scratch = Scratch::checked();
+    let words = var(&[(KIND, "nvme"), (SERIAL, LOCAL_SERIAL), (VOLUME, CACHE_NAME)]);
+    let kind = |binder, word: Option<&str>| owned(&words, binder, word);
+    let binder = Binder::new(Host::system(), scratch.path().to_owned());
+    let owner = super::super::super::holds::owning(&words, &kind)(binder, Some("nvme")).unwrap();
+    assert_eq!(owner.stated_volume(), Some(CACHE_NAME.to_owned()));
+}
+
+/// The gated cases' `fill`, `reuse` and `check` hold the stated kind, serial and volume to the cycle's identity
+/// record and to the record its start wrote, ahead of their first request. A wrong implementation that reads
+/// the words for the label alone passes each refused row here.
+#[test]
+fn the_gated_fill_reuse_and_check_hold_the_stated_words_to_the_cycle_s_records() {
+    let nvme = [(VOLUME, CACHE_NAME), (SERIAL, LOCAL_SERIAL), (KIND, "nvme")];
+    let hdd = [(VOLUME, VOLUME_ID), (KIND, "hdd")];
+    type Change<'r> = (&'r str, Option<&'r str>);
+    type Row<'r> = (
+        &'r str,
+        &'r [(&'r str, &'r str)],
+        &'r str,
+        Record,
+        [(Change<'r>, &'r str); 4],
+    );
+    let rows: [Row<'_>; 2] = [
+        (
+            "nvme",
+            &nvme,
+            LOCAL_SERIAL,
+            Record::local(),
+            [
+                (
+                    (SERIAL, Some(SPARE_SERIAL)),
+                    "another serial than the stated one",
+                ),
+                (
+                    (VOLUME, Some("vol-0a1b2c3d4e5f60719")),
+                    "another cache name or volume ID",
+                ),
+                (
+                    (KIND, Some("hdd")),
+                    "the mappings file records another kind",
+                ),
+                ((KIND, None), "KESTRIKE_CELL_KIND: nvme or hdd"),
+            ],
+        ),
+        (
+            "hdd",
+            &hdd,
+            VOLUME_SERIAL,
+            Record::st1(),
+            [
+                (
+                    (SERIAL, Some(SPARE_SERIAL)),
+                    "another serial than the stated one",
+                ),
+                (
+                    (VOLUME, Some("vol-0123456789abcdef1")),
+                    "another serial than the stated one",
+                ),
+                (
+                    (KIND, Some("nvme")),
+                    "kind nvme: KESTRIKE_CELL_SERIAL is unset",
+                ),
+                ((KIND, None), "KESTRIKE_CELL_KIND: nvme or hdd"),
+            ],
+        ),
+    ];
+    for (word, pairs, serial, own, refusals) in rows {
+        let cycle = Cycle::of(word, pairs, serial);
+        let held = |change: Option<Change<'_>>| {
+            let mut vars = cycle.vars.clone();
+            match change {
+                Some((short, Some(value))) => {
+                    drop(vars.insert(Reader::name(short), value.to_owned()))
+                }
+                Some((short, None)) => drop(vars.remove(&Reader::name(short))),
+                None => {}
+            }
+            let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+            let base = Reader(&var).base().unwrap();
+            super::gated::held_to_cycle(&var, &base, cycle.binder())
+        };
+        let unrecorded = held(None).expect_err("no record of a start");
+        assert!(
+            unrecorded.contains("holds no mappings record"),
+            "{word}: {unrecorded}"
+        );
+        {
+            use super::super::super::commands_tests::opened;
+            use super::super::super::exercise::{Ended, end_record, open_record, record_name};
+            use super::super::super::owner::Opened;
+            use super::super::super::state as files;
+            let var = |name: &str| cycle.vars.get(name).map(std::ffi::OsString::from);
+            let base = Reader(&var).base().unwrap();
+            let (open, end) = (record_name("open", 1), record_name("end", 1));
+            let put = |name: &str, text: String| {
+                files::publish(&cycle.held(), name, text.as_bytes()).unwrap();
+            };
+            put(&open, open_record(&base, 1, &opened(Opened::Warm)));
+            let serving = held(None).expect_err("an accepted open with no end record");
+            assert!(
+                serving.contains("holds no mappings record"),
+                "{word}: {serving}"
+            );
+            put(&end, end_record(&base, 1, Ended::Failed));
+            assert_eq!(held(None), Ok(()), "{word}: an end record stands");
+            std::fs::write(cycle.held().join(&end), "end\n").unwrap();
+            let unread = held(None).expect_err("an end record that does not read");
+            assert!(unread.contains(&end), "{word}: {unread}");
+            std::fs::remove_file(cycle.held().join(&end)).unwrap();
+            put(&open, open_record(&base, 1, &opened(Opened::Refused)));
+            assert_eq!(held(None), Ok(()), "{word}: a refused open");
+            for (change, why) in [refusals[0], refusals[3]] {
+                let refused = held(Some(change)).expect_err(why);
+                assert!(refused.contains(why), "{word}: {change:?}: {refused}");
+            }
+            std::fs::write(cycle.held().join(&open), "open\n").unwrap();
+            let unread = held(None).expect_err("an open record that does not read");
+            assert!(unread.contains(&open), "{word}: {unread}");
+            std::fs::remove_file(cycle.held().join(&open)).unwrap();
+        }
+        own.write(&cycle.held());
+        assert_eq!(held(None), Ok(()), "{word}");
+        {
+            use super::super::super::exercise::record_name;
+            use super::super::super::state as files;
+            let var = |name: &str| cycle.vars.get(name).map(std::ffi::OsString::from);
+            let base = Reader(&var).base().unwrap();
+            let name = record_name("gated", 1);
+            let start = |played: Option<&[&str]>| {
+                let mut value = serde_json::json!({
+                    "form": 1, "run": base.run, "cycle": base.cycle, "ordinal": 1,
+                    "owner": "gated", "why": "w", "checkpoint_named": false, "seeded": [],
+                    "first_publish": null, "seed": 1, "keys": 1,
+                });
+                if let Some(played) = played {
+                    value["played"] = played.into();
+                }
+                files::publish(&cycle.held(), &name, format!("{value}\n").as_bytes()).unwrap();
+            };
+            start(Some(&["attachment-listing"]));
+            assert_eq!(held(None), Ok(()), "{word}: a start that played no attach");
+            start(Some(&["attachment-listing", "restart-attach"]));
+            let played = held(None).expect_err("a restart through the rig's bind");
+            let why = format!("{name} states restart-attach among its plays");
+            assert!(played.starts_with(&why), "{word}: {played}");
+            start(None);
+            let unlisted = held(None).expect_err("a start's record with no plays");
+            assert!(
+                unlisted.contains("states no list of its plays"),
+                "{word}: {unlisted}"
+            );
+            std::fs::remove_file(cycle.held().join(&name)).unwrap();
+        }
+        for (change, why) in refusals {
+            let refused = held(Some(change)).expect_err(why);
+            assert!(refused.contains(why), "{word}: {change:?}: {refused}");
+        }
+        let identity = cycle.held().join(super::super::super::record::IDENTITY);
+        std::fs::remove_file(identity).unwrap();
+        let unread = held(None).expect_err("no identity record");
+        assert!(
+            unread.contains("holds no identity record"),
+            "{word}: {unread}"
+        );
+    }
 }

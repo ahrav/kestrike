@@ -2,7 +2,9 @@ use std::sync::LazyLock;
 
 use super::super::step_tests::versioned;
 use super::*;
-use crate::failover::report::alarm_tests::{EntryRows, entry_rows, fired_on_entries};
+use crate::failover::report::alarm_tests::{
+    EntryRows, entry_rows, fired_on_entries, timed_fired_on_entries,
+};
 use crate::storage::page_coverage::Interval;
 use crate::storage::{CacheVersion, Decision, FillPublishError, ReceiveError, WritableFill};
 
@@ -15,17 +17,28 @@ static ROWS: LazyLock<EntryRows> = LazyLock::new(entry_rows);
 /// tenure, every time window has zero gain, so `store-unknown-rate` stays silent. A monitor that holds the writer's
 /// report one sequence below with no entry of the tenure counts that first reading from zero, and no case here
 /// judges it.
+/// The reference evaluator checks `store-refused-rate` and `store-unavailable-rate` with successive entries one
+/// fixture step apart.
 fn firing(entries: &[VolumeEntry]) -> Vec<(&'static str, usize)> {
     let (counted, timed) = &*ROWS;
     let timed: Vec<(&str, &str)> = (timed.iter())
         .map(|(id, signal)| (id.as_str(), signal.as_str()))
         .collect();
-    assert_eq!(timed, [("store-unknown-rate", "entries.store.unknown")]);
+    assert_eq!(
+        timed,
+        [
+            ("store-unknown-rate", "entries.store.unknown"),
+            ("store-refused-rate", "entries.store.refused"),
+            ("store-unavailable-rate", "entries.store.unavailable"),
+        ]
+    );
     let unknown = entries[0].store.unknown;
     let gained = entries.iter().any(|entry| entry.store.unknown != unknown);
+    let evaluated = (timed[1..].iter()).map(|(id, _)| (*id, timed_fired_on_entries(id, entries)));
     (counted.iter())
         .map(|id| (id.as_str(), fired_on_entries(id, entries)))
         .chain([(timed[0].0, usize::from(gained))])
+        .chain(evaluated)
         .filter(|(_, count)| *count != 0)
         .collect()
 }
@@ -853,7 +866,7 @@ struct Told {
 
 #[test]
 fn a_payload_unit_that_fails_every_write_is_handed_out_again_and_fails_each_fill_of_its_command() {
-    let unit = crate::storage::warm_sim::PREFIX + 20;
+    let unit = crate::storage::warm_sim::prefix() + 20;
     let under = |write_join: u32| {
         let _staged = staged(4, write_join);
         crate::storage::warm_sim::MARKS.with(|cell| cell.set(Some((22, 4, 16))));

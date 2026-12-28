@@ -12,11 +12,15 @@ use std::path::{Path, PathBuf};
 
 use super::fault::Fault;
 use super::register::kind_at;
-use super::shared::{Link, bounded_read, open_nowait, spelled};
+use super::shared::{Link, Unread, bounded_read, open_nowait, spelled};
 pub(super) use super::walk::Status;
 use super::walk::{self, Unopened};
 use crate::json::Text;
 use crate::text::text;
+
+/// The command and its arms share this byte limit for named evidence records.
+#[cfg(target_os = "linux")]
+const RECORD_LIMIT: u64 = 1 << 16;
 
 pub(super) fn named(evidence: &Path, name: &str) -> PathBuf {
     spelled(&evidence.join(name))
@@ -24,6 +28,10 @@ pub(super) fn named(evidence: &Path, name: &str) -> PathBuf {
 
 fn open(root: &Path, name: &Path, status: Status) -> Result<File, Unopened> {
     walk::open_with(&spelled(root), name, false, status, &mut |_| {})
+}
+
+pub(crate) fn open_named(root: &Path, name: &str) -> Result<File, Unopened> {
+    open(root, Path::new(name), kind_at)
 }
 
 /// `fault` is the fault of the file `name` below `root` that [`open`] left unopened: an `OSError`
@@ -103,6 +111,26 @@ pub(super) fn read_open(file: File, path: &Path, limit: u64) -> Result<Vec<u8>, 
     bounded_read(file, limit).map_err(|unread| Fault::unread(path, &unread))
 }
 
+/// `bytes_of` returns `Ok(None)` when `name` is absent from `evidence`.
+#[cfg(target_os = "linux")]
+pub(super) fn bytes_of(evidence: &Path, name: &str, limit: u64) -> Result<Option<Vec<u8>>, Fault> {
+    match opened(evidence, name)? {
+        Some(file) => read_open(file, &named(evidence, name), limit).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// `recorded` rejects symbolic links and reads `name` through a single file handle. It
+/// returns `None` for an absent entry.
+///
+/// # Errors
+///
+/// The entry is a link, fails to read, or exceeds [`RECORD_LIMIT`] bytes.
+#[cfg(target_os = "linux")]
+pub(super) fn recorded(evidence: &Path, name: &str) -> Result<Option<Vec<u8>>, Fault> {
+    bytes_of(evidence, name, RECORD_LIMIT)
+}
+
 /// # Errors
 ///
 /// `read_once` returns the fault of [`fault`] if [`open`] fails, including when a component of
@@ -121,6 +149,30 @@ pub(super) fn read_once_with(
     let name = name.as_ref();
     let file = open(root, name, status).map_err(|unopened| fault(root, name, unopened))?;
     read_open(file, &spelled(&root.join(name)), limit)
+}
+
+/// `read_or_none` is [`read_once`] for a caller that takes a file it cannot read as a file it
+/// does not hold: `None` for every fault of the open and of the read but one.
+///
+/// # Errors
+///
+/// `read_or_none` returns the fault of [`read_open`] for a read buffer that finds no room
+/// ([`Unread::NoRoom`]). Such a read says nothing of the file, so no caller takes it as a
+/// file that is absent or changed.
+pub(super) fn read_or_none(
+    root: &Path,
+    name: impl AsRef<Path>,
+    limit: u64,
+) -> Result<Option<Vec<u8>>, Fault> {
+    let name = name.as_ref();
+    let Ok(file) = open(root, name, kind_at) else {
+        return Ok(None);
+    };
+    match bounded_read(file, limit) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(unread @ Unread::NoRoom(_)) => Err(Fault::unread(&spelled(&root.join(name)), &unread)),
+        Err(_) => Ok(None),
+    }
 }
 
 /// `read_committed` reads a file of the checkout at `path` once and follows symbolic links. It

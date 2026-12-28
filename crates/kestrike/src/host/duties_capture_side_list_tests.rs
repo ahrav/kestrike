@@ -12,7 +12,7 @@ use crate::host::duties::tests::{Filling, fill_bytes_until};
 use crate::host::serve::loop_tests::{Stage, staged_fresh};
 use crate::host::serve::tests::content;
 use crate::storage::checkpoint::Cut;
-use crate::storage::owner_fixture::{residents, set_clock, try_reserve_at};
+use crate::storage::owner_fixture::{ask_sweep, residents, set_clock, try_reserve_at};
 use crate::storage::warm_sim::object_key;
 use crate::storage::{CaptureError, EngineBudget, FillPublishError, WorkBudget};
 
@@ -71,16 +71,20 @@ fn judged_under(q_cap: usize, removals: Removals) -> Judged {
     tenure_under(q_cap, removals).0
 }
 
-/// The tenure's passes start on the byte trigger alone, which `tenure_under` feeds: once to open the suffix log,
-/// once more where the log refuses a FILL at its bound, and once for the judged pass behind the last FILL. The
-/// second value is the owner's report entry over the duties' values on the tenure's last turn.
+/// The tenure's first pass starts at its open, which owes the cold tenure's first publication, and that pass's
+/// Publish opens the suffix log; `tenure_under` feeds no bytes for it. Every later pass starts on the byte trigger
+/// alone, which `tenure_under` feeds: for the judged pass behind the last FILL, for the second pass of
+/// [`Removals::BurstThenBudget`] and [`Removals::BurstThenPublish`], and for one more pass wherever the log
+/// refuses a FILL `History`. The second value is the owner's report entry over the duties' values on the tenure's
+/// last turn.
 fn tenure_under(q_cap: usize, removals: Removals) -> (Judged, Option<VolumeEntry>) {
     staged_fresh(fresh_store(), |mut stage| {
         let mut duties = duties_with_side(&stage, q_cap);
         let storage = stage.storage;
         let mut filling: Filling<'_> = None;
         let (mut filled, mut removed, mut saved) = (0u8, 0usize, 0usize);
-        let (mut asked, mut judged) = (0u64, None);
+        // The pass at the open is the first one counted.
+        let (mut asked, mut judged) = (1u64, None);
         let mut marked = Err(CaptureError::Idle);
         let mut entry = None;
         let (mut was_idle, mut sweeping) = (true, false);
@@ -101,6 +105,7 @@ fn tenure_under(q_cap: usize, removals: Removals) -> (Judged, Option<VolumeEntry
                     let _ = storage.service_fills(crate::index::ShardIndex(shard), 2, &mut budget);
                 }
                 if sweeping {
+                    ask_sweep(storage);
                     let _ = storage.expire_step(&mut WorkBudget::new(1 << 20));
                 }
                 let exit = duties.turn(owner, now);
@@ -118,9 +123,6 @@ fn tenure_under(q_cap: usize, removals: Removals) -> (Judged, Option<VolumeEntry
                 let settled = idle && capture.published == asked;
                 second_ran |= second && !idle;
                 if duties.open != Open::Opened {
-                } else if asked == 0 {
-                    capture.policy.changed_bytes(u64::MAX);
-                    asked = 1;
                 } else if filled < RESIDENTS {
                     let n = filled + 1;
                     if settled && filling.is_none() {
@@ -479,4 +481,42 @@ fn a_walk_turn_ends_a_pass_with_the_mark_its_visit_read_and_raises_the_flag_for_
         turn(storage, counter)
     });
     assert_eq!(ended, Some(true), "a pass the storage ended");
+}
+
+/// Each removal counts the entry it saves, so the turn that takes the side list counts none: a walk turn counts at
+/// most the members of its [`UNIT_ENTRIES`](crate::failover::records::UNIT_ENTRIES) slots.
+#[test]
+fn the_turn_that_takes_the_side_list_counts_none_of_its_entries() {
+    use super::super::capture::{Walked, walk_turn};
+    use crate::failover::records::UNIT_ENTRIES;
+    use crate::storage::{RECOVERY_COUNTED, capture_pass_removed};
+    const MEMBERS: u8 = 205;
+    const REMOVED: u8 = 164;
+    let counted = || RECOVERY_COUNTED.with(Cell::get);
+    let before = counted();
+    let (saves, turns, cut) = capture_pass_removed(MEMBERS, REMOVED, |storage, counter| {
+        let saves = counted() - before;
+        let (mut turns, mut cut) = (Vec::new(), Cut::new());
+        let done = loop {
+            let at = counted();
+            let walked = walk_turn(storage, EngineBudget::unlimited(), counter, cut);
+            turns.push(counted() - at);
+            match walked {
+                Walked::More(more) => cut = more,
+                Walked::Done(done, _) => break done,
+                Walked::Abandoned { .. } => panic!("premise: the walk ends with its side list"),
+            }
+        };
+        (saves, turns, done)
+    });
+    let most = turns.iter().copied().max();
+    assert!(
+        most <= Some(UNIT_ENTRIES),
+        "a walk turn counted {most:?} entries: {turns:?}"
+    );
+    assert_eq!(turns.len(), 6, "five turns of 41 slots, then the side list");
+    assert_eq!(turns[5], 0);
+    assert_eq!(turns.iter().sum::<u64>(), u64::from(MEMBERS - REMOVED));
+    assert_eq!(saves, u64::from(REMOVED));
+    assert_eq!((cut.len(), cut.counted().rows), (205, 205));
 }

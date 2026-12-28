@@ -4,13 +4,13 @@ use crate::failover::records::{
     CreationSource, Layout, Lineage, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::serving::{Cause, Event, State, Token};
-use crate::net::owner_tests::PRINCIPALS;
+use crate::net::owner_tests::{ONE_REPLY_RING, PRINCIPALS};
 use crate::net::owner_view::tenure_of;
 use crate::net::ownership::{
     ActivatedEpoch, OwnershipBody, Shard, ShardGeneration, Tenure, Validity,
     VolumeState as WireState,
 };
-use crate::net::put_tests::{Scene, request, scene};
+use crate::net::put_tests::{Scene, keep_answers, request, scene, scene_with};
 use crate::storage::store::{Key as StoreKey, Read, sim::Shared};
 
 impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'_, 'a, '_, P, D, T> {
@@ -306,6 +306,110 @@ fn install_view_at(scene: &mut Scene<'_, '_>, token: Token) {
     );
 }
 
+/// A standalone owner observes, at `now_us`, the same shard and volume view that [`install_view_at`] supplies to a [`Scene`] under the owner's own serving token.
+pub(crate) fn install_view_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &mut Owner<'_, 'a, '_, P, D, T>,
+    now_us: u64,
+) {
+    let token = owner.volume.serving_token().unwrap();
+    let record = shard_at(token, token.generation.get(), token.epoch.get() / 2);
+    let binding = (record.owner, token.exhid);
+    let volume = volume_record("vol-0a", VolumeState::Active);
+    let (shard_read, volume_read) = reads(Some(record), Some(volume));
+    owner.observe_shard_view(
+        VolumeId::new("vol-0a").unwrap(),
+        shard_read.as_ref(),
+        volume_read.as_ref(),
+        Some(binding),
+        now_us,
+    );
+}
+
+pub(crate) fn install_retired_view_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &mut Owner<'_, 'a, '_, P, D, T>,
+    now_us: u64,
+) {
+    let token = owner.volume.serving_token().unwrap();
+    let record = shard_at(token, token.generation.get(), token.epoch.get() / 2);
+    let volume = volume_record("vol-0a", VolumeState::Retired);
+    let (shard_read, volume_read) = reads(Some(record), Some(volume));
+    owner.observe_shard_view(
+        VolumeId::new("vol-0a").unwrap(),
+        shard_read.as_ref(),
+        volume_read.as_ref(),
+        None,
+        now_us,
+    );
+}
+
+pub(crate) fn install_flipped_view_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &mut Owner<'_, 'a, '_, P, D, T>,
+    now_us: u64,
+) {
+    let token = owner.volume.serving_token().unwrap();
+    let record = ShardRecord {
+        owner: crate::failover::records::Host::new(99).unwrap(),
+        active: VolumeId::new("vol-0b").unwrap(),
+        spare: None,
+        ..shard_at(token, token.generation.get() + 1, 0)
+    };
+    let volume = volume_record("vol-0a", VolumeState::Retired);
+    let (shard_read, volume_read) = reads(Some(record), Some(volume));
+    owner.observe_shard_view(
+        VolumeId::new("vol-0a").unwrap(),
+        shard_read.as_ref(),
+        volume_read.as_ref(),
+        None,
+        now_us,
+    );
+}
+
+pub(crate) fn install_returned_view_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &mut Owner<'_, 'a, '_, P, D, T>,
+    now_us: u64,
+) {
+    let token = owner.volume.serving_token().unwrap();
+    let record = shard_at(token, token.generation.get(), token.epoch.get() / 2 + 2);
+    let volume = volume_record("vol-0a", VolumeState::Active);
+    let (shard_read, volume_read) = reads(Some(record), Some(volume));
+    owner.observe_shard_view(
+        VolumeId::new("vol-0a").unwrap(),
+        shard_read.as_ref(),
+        volume_read.as_ref(),
+        None,
+        now_us,
+    );
+}
+
+pub(crate) fn install_deposed_view_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &mut Owner<'_, 'a, '_, P, D, T>,
+    now_us: u64,
+) {
+    let token = owner.volume.serving_token().unwrap();
+    let record = ShardRecord {
+        owner: crate::failover::records::Host::new(99).unwrap(),
+        ..shard_at(token, token.generation.get(), token.epoch.get() / 2 + 1)
+    };
+    let volume = volume_record("vol-0a", VolumeState::Active);
+    let (shard_read, volume_read) = reads(Some(record), Some(volume));
+    owner.observe_shard_view(
+        VolumeId::new("vol-0a").unwrap(),
+        shard_read.as_ref(),
+        volume_read.as_ref(),
+        None,
+        now_us,
+    );
+}
+
+/// The owner clears every peer's active and pending sessions, then retires peer 0's requests at `now_us`.
+pub(crate) fn drop_session_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &mut Owner<'_, 'a, '_, P, D, T>,
+    now_us: u64,
+) {
+    owner.sessions.end_sessions();
+    owner.retire_peer(PeerId(0), now_us, None);
+}
+
 /// What one Holder reply asserts: its validity bits, the volume it names with its state, and its tenure.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Holder {
@@ -389,6 +493,7 @@ fn send_error(scene: &mut Scene<'_, '_>, token: Token, epoch: u64, request: u64)
         headers: &mut owner.headers,
         exhausted: &mut owner.exhausted,
         report: &mut owner.report,
+        denied: None,
     };
     sender.send(&mut std::iter::once(frame));
     owner.report.sent - sent
@@ -428,7 +533,7 @@ fn ready_and_frames_need_current_token() {
         assert!(scene.owner.reply(ready_for(&scene, old)));
         scene.owner.volume.serve_later_tenure();
         let sent = scene.owner.report.sent;
-        assert!(scene.owner.send_replies(0).is_some());
+        assert!(matches!(scene.owner.send_replies(0), ReplyRound::Left(..)));
         assert_eq!(scene.owner.report.sent, sent);
         assert_eq!(scene.owner.waiting, 0, "the READY slot is released");
         assert!(scene.owner.replies.iter().all(Option::is_none));
@@ -438,7 +543,7 @@ fn ready_and_frames_need_current_token() {
         let token = token(&scene);
         let ready = ready_for(&scene, tenure_of(token));
         assert!(scene.owner.reply(ready));
-        assert!(scene.owner.send_replies(0).is_some());
+        assert!(matches!(scene.owner.send_replies(0), ReplyRound::Left(..)));
         scene.turns(2);
         let ready_bytes = controls(&mut scene);
         let frame = parse(scene.owner.crc, &ready_bytes[0], false).unwrap();
@@ -451,7 +556,7 @@ fn ready_and_frames_need_current_token() {
         assert!(scene.owner.reply(ready));
         (scene.owner.volume).authority_event(Event::Expire { now: 0 });
         let sent = scene.owner.report.sent;
-        assert_eq!(scene.owner.send_replies(0), None);
+        assert_eq!(scene.owner.send_replies(0), ReplyRound::Refused);
         assert_eq!(scene.owner.report.sent, sent);
         (scene.owner).authority_event(Event::Withdraw(Cause::Flipped), scene.turn * 100);
         assert!(scene.owner.sessions.active(peer).is_none());
@@ -892,7 +997,7 @@ fn shard_view_judges_reads_against_the_session() {
 
     let mut view = OwnerView::default();
     let elsewhere = ShardRecord {
-        owner: Host::new(99).unwrap(),
+        owner: crate::failover::records::Host::new(99).unwrap(),
         ..own
     };
     assert_eq!(
@@ -1118,7 +1223,7 @@ fn holder_age_tracks_serving_clock_at_encoding() {
         inject_query(&mut scene, Kind::WhoHolds, None, true);
         scene.nets[0].borrow_mut().advance(scene.turn);
         scene.owner.receive_batch(scene.turn * 100);
-        assert_eq!(scene.owner.send_ownership(0), Some(1));
+        assert_eq!(scene.owner.send_ownership(0), OwnershipSend::Spent(1));
         scene.nets[0].borrow_mut().advance(scene.turn + 4);
         let replies = controls(&mut scene);
         let frame = parse(scene.owner.crc, &replies[0], false).unwrap();
@@ -1458,7 +1563,21 @@ fn a_hello_of_another_version_counts_under_version_and_changes_no_session() {
             "the version 4 HELLO's CHALLENGE is queued"
         );
         assert_ne!(scene.owner.sessions.view(peer).pending, view.pending);
+        assert_eq!(scene.owner.report().other_version_frames(), 3);
     });
+}
+
+#[test]
+fn the_frames_of_another_version_sum_the_lone_and_the_packed_drops_under_version() {
+    let mut report = OwnerReport {
+        dropped_by: [10, 20, 30, 3, 40, 50, 60, 70, 80, 90],
+        packed_dropped_by: [0, 0, 0, 4, 5, 6, 7, 0, 0, 0],
+        ..OwnerReport::default()
+    };
+    assert_eq!(crate::net::DropReason::Version as usize, 3);
+    assert_eq!(report.other_version_frames(), 7);
+    report.dropped_by[3] = u64::MAX;
+    assert_eq!(report.other_version_frames(), u64::MAX);
 }
 
 /// For an authentic Heartbeat recast to version 2, 3, or 5, the client drops the frame at parse. Only the receiving poll reports `OtherVersion`, with the received version and the expected version 4. The shard route stays `Bound` to the session's tenure, and the session stays active. The version 4 Heartbeat moves the route to `Candidate` at the higher tenure.
@@ -1842,16 +1961,16 @@ fn ownership_replies_wait_per_peer_in_rotation() {
             "a second peer's query waits beside the first"
         );
         assert_eq!(pending(&scene.owner), 2);
-        assert_eq!(scene.owner.send_ownership(0), Some(1));
+        assert_eq!(scene.owner.send_ownership(0), OwnershipSend::Spent(1));
         assert!(
             scene.owner.ownership[0].is_none() && scene.owner.ownership[1].is_some(),
             "the reply at the cursor goes first"
         );
         assert_eq!(pending(&scene.owner), 1);
-        assert_eq!(scene.owner.send_ownership(0), Some(1));
+        assert_eq!(scene.owner.send_ownership(0), OwnershipSend::Spent(1));
         assert!(scene.owner.ownership.iter().all(Option::is_none));
         assert_eq!(pending(&scene.owner), 0);
-        assert_eq!(scene.owner.send_ownership(0), Some(0));
+        assert_eq!(scene.owner.send_ownership(0), OwnershipSend::Spent(0));
     });
 }
 
@@ -1869,7 +1988,11 @@ fn a_blocked_ownership_reply_stays_queued() {
             ..UNBOUNDED
         });
         let sent = scene.owner.report.sent;
-        assert_eq!(scene.owner.send_ownership(scene.turn * 100), None);
+        assert_eq!(
+            scene.owner.send_ownership(scene.turn * 100),
+            OwnershipSend::Spent(1),
+            "a reply the transport blocks costs its visit as a sent one does"
+        );
         assert_eq!(scene.owner.report.sent, sent);
         assert_eq!(
             pending(&scene.owner),
@@ -1877,7 +2000,10 @@ fn a_blocked_ownership_reply_stays_queued() {
             "a reply the transport blocks stays queued for the next turn"
         );
         scene.nets[0].borrow_mut().set_limits(UNBOUNDED);
-        assert_eq!(scene.owner.send_ownership(scene.turn * 100), Some(1));
+        assert_eq!(
+            scene.owner.send_ownership(scene.turn * 100),
+            OwnershipSend::Spent(1)
+        );
         assert_eq!(scene.owner.report.sent, sent + 1);
         assert_eq!(pending(&scene.owner), 0);
     });
@@ -1896,7 +2022,10 @@ fn wrong_owner_sequence_exhaustion_retires_the_peer() {
         scene.owner.replies[0] = Some(ready_for(&scene, own));
         scene.owner.waiting += 1;
         scene.owner.exhaust_sends(PeerId(0));
-        assert_eq!(scene.owner.send_ownership(scene.turn * 100), Some(0));
+        assert_eq!(
+            scene.owner.send_ownership(scene.turn * 100),
+            OwnershipSend::Spent(0)
+        );
         assert!(scene.owner.sessions.active(PeerId(0)).is_none());
         assert!(
             scene.owner.replies[0].is_none() && scene.owner.waiting == 0,
@@ -1904,6 +2033,211 @@ fn wrong_owner_sequence_exhaustion_retires_the_peer() {
         );
         assert_eq!(pending(&scene.owner), 0);
     });
+}
+
+/// What the receive step that took a HELLO of peer 1 left at the owner: the INVALIDATED answers the owner keeps, whether an ownership reply waits for the peer, whether the peer's session is active, and how far the step raised the peers the session table retired, the frames it refused as stale, and the datagrams the owner dropped for the session.
+#[derive(Debug, PartialEq, Eq)]
+struct BehindAHello {
+    kept: usize,
+    ownership: bool,
+    active: bool,
+    retired: u64,
+    stale: u64,
+    dropped: u64,
+}
+
+/// The owner has issued peer 1 its last epoch. The peer's client opens anew and the owner's receive step alone takes its HELLO, so no send stands between the HELLO and the reading: the HELLO as the client sent it, above its nonce's floor, or with `stale` under the sequence that floor already holds, which the session table refuses ahead of the epoch.
+fn hello_at_a_spent_epoch(scene: &mut Scene<'_, '_>, stale: bool) -> BehindAHello {
+    let peer = PeerId(1);
+    let (now, crc) = (scene.turn * 100, scene.owner.crc);
+    scene.clients[1].session(now);
+    let _ = scene.clients[1].poll(now);
+    // The client's HELLO, taken off the link with whatever else its poll sent.
+    let mut hello = None;
+    scene.nets[1].borrow_mut().retain(1, |bytes| {
+        let frame = parse(crc, bytes, false).expect("a frame of the client");
+        if frame.header().kind == Kind::Hello {
+            hello = Some((frame.header(), frame.raw_body().to_vec()));
+        }
+        false
+    });
+    let (hello, body) = hello.expect("premise: the opening sends a HELLO");
+    let (_, floor) = (scene.owner.sessions.view(peer).active_floor)
+        .expect("premise: the active session's nonce holds a floor");
+    assert!(
+        hello.sequence > floor,
+        "premise: the client's HELLO stands above the floor"
+    );
+    let header = Header {
+        sequence: if stale { floor } else { hello.sequence },
+        ..hello
+    };
+    scene.owner.sessions.set_counters(peer, u64::MAX, 0);
+    let session = DropReason::Session as usize;
+    let before = (
+        scene.owner.session_report(),
+        scene.owner.report().dropped_by[session],
+    );
+    scene.inject_edited(1, &header, &body, |_| {});
+    scene.nets[1].borrow_mut().advance(scene.turn);
+    scene.owner.receive_batch(now);
+    let after = scene.owner.session_report();
+    BehindAHello {
+        kept: scene.owner.kept_invalidated().len(),
+        ownership: scene.owner.ownership[1].is_some(),
+        active: scene.owner.sessions.active(peer).is_some(),
+        retired: after.retired_peers - before.0.retired_peers,
+        stale: after.stale - before.0.stale,
+        dropped: scene.owner.report().dropped_by[session] - before.1,
+    }
+}
+
+/// At reply rings of one, peer 1 holds one INVALIDATED in its ring and two with the owner, and the HOLDER to its WHO HOLDS waits for it. [`hello_at_a_spent_epoch`] then takes the peer's HELLO.
+fn behind_a_hello_at_a_spent_epoch(stale: bool) -> BehindAHello {
+    let mut left = None;
+    scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
+        install_view(&mut scene);
+        let _covered = keep_answers(&mut scene, 3);
+        inject_query_from(&mut scene, 1, Kind::WhoHolds, None, true);
+        scene.nets[1].borrow_mut().advance(scene.turn);
+        scene.owner.receive_batch(scene.turn * 100);
+        assert!(
+            scene.owner.ownership[1].is_some(),
+            "premise: the HOLDER waits for peer 1"
+        );
+        left = Some(hello_at_a_spent_epoch(&mut scene, stale));
+    });
+    left.expect("the scene ran")
+}
+
+/// A HELLO the session table refuses at an exhausted epoch retires its peer at the owner as a spent send sequence does. The session table retired the peer and ended its session, so nothing the owner holds for it can be sent: the INVALIDATED answers the owner kept for the peer's full ring and the ownership reply queued for it leave with it, and the frame counts as dropped for the session.
+#[test]
+fn a_hello_refused_at_an_exhausted_epoch_retires_its_peer_at_the_owner() {
+    assert_eq!(
+        behind_a_hello_at_a_spent_epoch(false),
+        BehindAHello {
+            kept: 0,
+            ownership: false,
+            active: false,
+            retired: 1,
+            stale: 0,
+            dropped: 1,
+        }
+    );
+}
+
+/// The control of the case above: at the same spent epoch a HELLO the session table refuses as stale is a dropped frame alone. The table checks the sequence ahead of the epoch and retires no peer, the session stays active, and the two answers the owner keeps and the queued ownership reply stand.
+#[test]
+fn a_hello_refused_as_stale_at_a_spent_epoch_retires_nothing() {
+    assert_eq!(
+        behind_a_hello_at_a_spent_epoch(true),
+        BehindAHello {
+            kept: 2,
+            ownership: true,
+            active: true,
+            retired: 0,
+            stale: 1,
+            dropped: 1,
+        }
+    );
+}
+
+/// A page write that ends across a HELLO refused at an exhausted epoch answers every asker but the retired peer, once. At reply rings of one, peers 0 and 1 each hold a wire INVALIDATE of one entry, taken in `order`, and the page write that carries the entry is in flight when peer 1's HELLO finds its epochs spent. Both pairs stand held behind the HELLO. With `retry` peer 0 then sends its INVALIDATE again under its session's next sequence, and the receive step alone takes it: the pair count stands. The write then completes: the entry is acknowledged once and no pair stays held, peer 1's ring stands empty, which it shows by taking an answer offered to it, and in the turns behind it peer 0 receives one INVALIDATED and peer 1 none.
+fn a_page_write_ends_across_a_hello_refused_at_an_exhausted_epoch(order: [usize; 2], retry: bool) {
+    use crate::net::owner_tests::key;
+    use crate::net::put_tests::{fenced_coverage, versions};
+    use crate::storage::page_coverage::Cover;
+    scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
+        let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
+        let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
+        scene.owner.install_coverage(fencing).unwrap();
+        let invalidate = |scene: &mut Scene<'_, '_>, peer: usize| {
+            let frame = scene.frame(peer, Kind::Invalidate, request(1, 1), 5, |header| {
+                header.allocation = 3;
+                header.offset = 5;
+            });
+            scene.inject(peer, &frame);
+            frame
+        };
+        let mut asked = [None; 2];
+        for peer in order {
+            asked[peer] = Some(invalidate(&mut scene, peer));
+            scene.turns(4);
+        }
+        let asked = asked.map(|frame| frame.expect("each peer asked"));
+        let entry = (key(5), versions(3, 5));
+        let write = scene.owner.cover_begin(None, 0).unwrap().expect("a write");
+        assert_eq!(
+            scene.owner.held_invalidations(),
+            2,
+            "premise: each peer holds the entry"
+        );
+        let left = hello_at_a_spent_epoch(&mut scene, false);
+        assert_eq!(
+            (left.retired, left.active),
+            (1, false),
+            "premise: the HELLO retires peer 1"
+        );
+        assert_eq!(
+            scene.owner.held_invalidations(),
+            2,
+            "both pairs stand held behind the HELLO"
+        );
+        if retry {
+            let again = invalidate(&mut scene, 0);
+            assert!(
+                again.sequence > asked[0].sequence,
+                "premise: the retry bears a later sequence of peer 0's session"
+            );
+            scene.nets[0].borrow_mut().advance(scene.turn);
+            scene.owner.receive_batch(scene.turn * 100);
+            assert_eq!(
+                scene.owner.held_invalidations(),
+                2,
+                "the retry joins peer 0's own pair"
+            );
+        }
+        let mut acknowledged = Vec::new();
+        let ended = (scene.owner).cover_end(write.run(&mut client), &mut acknowledged, 0);
+        assert!(matches!(ended, Ok(Cover::Done)), "{ended:?}");
+        assert_eq!(
+            (acknowledged, scene.owner.held_invalidations()),
+            (vec![entry], 0),
+            "the write acknowledges the entry once and no pair stays held"
+        );
+        let again = crate::net::serve::Asker {
+            peer: PeerId(1),
+            epoch: asked[1].epoch,
+            request: asked[1].request,
+            sequence: asked[1].sequence,
+        };
+        assert!(
+            scene.owner.serve.queue_invalidated(again, entry),
+            "the retired peer's ring of one stands empty: it takes an answer"
+        );
+        scene.turns(4);
+        let answers = [0, 1].map(|peer| {
+            let sent = scene.sent(peer);
+            let answers = sent.iter().filter(|frame| frame.kind == Kind::Invalidated);
+            answers.map(|frame| frame.request).collect::<Vec<_>>()
+        });
+        assert_eq!(
+            answers,
+            [vec![asked[0].request], Vec::new()],
+            "peer 0 receives one INVALIDATED of its request and the retired peer none"
+        );
+    });
+}
+
+#[test]
+fn a_page_write_that_ends_across_a_hello_refused_at_an_exhausted_epoch_answers_no_retired_peer() {
+    a_page_write_ends_across_a_hello_refused_at_an_exhausted_epoch([0, 1], false);
+}
+
+/// The retiring peer asked first, so its pair, which the HELLO leaves under no asker, stands ahead of peer 0's in the held list when peer 0 asks again.
+#[test]
+fn an_asker_s_retry_behind_a_hello_refused_at_an_exhausted_epoch_is_answered_once() {
+    a_page_write_ends_across_a_hello_refused_at_an_exhausted_epoch([1, 0], true);
 }
 
 #[test]
@@ -1929,7 +2263,10 @@ fn pending_ownership_replies_end_with_their_peer_or_tenure() {
         assert!(scene.owner.ownership[0].is_some());
         let sent = scene.owner.report.sent;
         scene.owner.volume.serve_later_tenure();
-        assert_eq!(scene.owner.send_ownership(scene.turn * 100), Some(0));
+        assert_eq!(
+            scene.owner.send_ownership(scene.turn * 100),
+            OwnershipSend::Spent(0)
+        );
         assert_eq!(
             scene.owner.report.sent, sent,
             "a WrongOwner bound to a replaced tenure is not sent"
@@ -3376,32 +3713,79 @@ fn a_shard_read_alone_naming_the_next_activation_grants_no_bit_to_the_new_tenure
             assert_eq!(holder(&mut scene, 1).bits, Validity::ALL);
             let attempts = old.epoch.get() / 2;
             let next = shard_at(old, old.generation.get(), attempts + 1);
-            if read_first {
-                observe(&mut scene, Some(next), None, old.exhid);
-            }
-            serve_at(&mut scene, old.generation.get(), attempts);
-            let new = token(&scene);
-            assert_eq!(new.epoch.get() / 2, attempts + 1);
-            if !read_first {
-                assert_eq!(holder(&mut scene, 1).bits, 0, "the old tenure's view");
-                observe(&mut scene, Some(next), None, new.exhid);
-            }
-            let alone = holder(&mut scene, 1);
-            assert_eq!(alone.tenure, Some(tenure_of(new)));
-            observe(
-                &mut scene,
-                Some(next),
-                Some(volume_record("vol-0a", VolumeState::Active)),
-                new.exhid,
-            );
-            let both = holder(&mut scene, 1).bits;
-            answers.push((read_first, alone.bits, both));
+            let (alone, both) = bits_across_a_replacement(&mut scene, next, read_first);
+            answers.push((read_first, alone, both));
         });
     }
     assert_eq!(
         answers,
         [(false, 0, Validity::ALL), (true, 0, Validity::ALL)],
         "(read first, bits after the shard read alone, bits after both reads)"
+    );
+}
+
+fn bits_across_a_replacement(
+    scene: &mut Scene<'_, '_>,
+    next: ShardRecord,
+    read_first: bool,
+) -> (u8, u8) {
+    let old = token(scene);
+    if read_first {
+        observe(scene, Some(next), None, old.exhid);
+    }
+    serve_at(scene, next.generation.get(), next.attempts - 1);
+    let new = token(scene);
+    assert_eq!(
+        (new.generation, new.epoch.get() / 2),
+        (next.generation, next.attempts)
+    );
+    if !read_first {
+        assert_eq!(holder(scene, 1).bits, 0, "the old tenure's view");
+        observe(scene, Some(next), None, new.exhid);
+    }
+    let alone = holder(scene, 1);
+    assert_eq!(alone.tenure, Some(tenure_of(new)));
+    let active = volume_record("vol-0a", VolumeState::Active);
+    observe(scene, Some(next), Some(active), new.exhid);
+    (alone.bits, holder(scene, 1).bits)
+}
+
+#[test]
+fn a_shard_read_alone_grants_no_bit_where_both_reads_named_another_generation_or_owner() {
+    let mut answers = Vec::new();
+    for part in ["generation", "owner"] {
+        for read_first in [false, true] {
+            scene(&PRINCIPALS, |mut scene| {
+                install_view(&mut scene);
+                let old = token(&scene);
+                let (generation, attempts) = (old.generation.get(), old.epoch.get() / 2);
+                let next = if part == "generation" {
+                    shard_at(old, generation + 1, attempts)
+                } else {
+                    let next = shard_at(old, generation, attempts + 1);
+                    let other = ShardRecord {
+                        owner: crate::failover::records::Host::new(99).unwrap(),
+                        ..next
+                    };
+                    let active = volume_record("vol-0a", VolumeState::Active);
+                    let exhid = Exhid::new([0xA5; 16]).unwrap();
+                    observe(&mut scene, Some(other), Some(active), exhid);
+                    next
+                };
+                let (alone, both) = bits_across_a_replacement(&mut scene, next, read_first);
+                answers.push((part, read_first, alone, both));
+            });
+        }
+    }
+    assert_eq!(
+        answers,
+        [
+            ("generation", false, 0, Validity::ALL),
+            ("generation", true, 0, Validity::ALL),
+            ("owner", false, 0, Validity::ALL),
+            ("owner", true, 0, Validity::ALL),
+        ],
+        "(part, read first, bits after the shard read alone, bits after both reads)"
     );
 }
 

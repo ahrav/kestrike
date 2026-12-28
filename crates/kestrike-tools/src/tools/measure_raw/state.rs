@@ -7,7 +7,7 @@
 //! `Locked::probed` repeats the owner, mode and emptiness checks and returns an error before
 //! creating the probe if one fails.
 //! Admission then makes one probe file, moves it with the rename that each removal starts with,
-//! and unlinks it: a directory whose file system refuses that rename is refused ahead of fio.
+//! and unlinks it: a directory whose file system refuses that rename is refused ahead of `fio-run`.
 //! `State` creates each file with `O_EXCL` and `O_NOFOLLOW`.
 //! A read opens the entry with `O_PATH` and `O_NOFOLLOW` and requires a regular file.
 //! The command reopens the verified file through its descriptor, reads it, and syncs it.
