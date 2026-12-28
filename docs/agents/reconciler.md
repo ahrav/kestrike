@@ -729,6 +729,10 @@ no receipt and the reads go on. Each added read has its condition (`shard_record
   to the first read that fails. So the list adds one failed read to a
   tick at most, sent twice where its request was lost
   ([Store reads](#store-reads)).
+  Where reads fail, such a tick sees the disks up to the first failure
+  alone. A receipt at `Issued` whose create landed then waits for the tick
+  that reads its disk, and a receipt at `Open` can take a disk that is not
+  the first of the order of choice.
 
 Each listing has
 a deadline of 10 s and each store read one of 1 s
