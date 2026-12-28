@@ -1180,14 +1180,8 @@ fn a_transfer_whose_lane_refuses_its_submit_issues_no_write_and_restarts_once() 
     );
 }
 
-/// The entries of every status a linked tenure of the warm volume published, in order, after it received `request`
-/// and the transfer write met `answer`: those the link took on each turn, then the exit turn's status from the
-/// link. Nothing in this harness holds the link's cell, so every turn's publication reaches it. A status before the
-/// owner observed a shard view carries no entry and is left out, and every status after the first entry carries one.
-pub(crate) fn published(
-    request: Request,
-    answer: Answer,
-) -> Vec<crate::failover::report::VolumeEntry> {
+/// Returns the warm volume's linked statuses in publication order.
+fn published_statuses(request: Request, answer: Answer) -> Vec<crate::host::link::Status> {
     use crate::host::link::Link;
     let link: &'static Link = Box::leak(Box::default());
     let statuses = std::cell::RefCell::new(Vec::new());
@@ -1210,10 +1204,18 @@ pub(crate) fn published(
         |_| take(),
     );
     take();
+    statuses.into_inner()
+}
+
+/// After the first status with an entry, every later status carries one.
+pub(crate) fn published(
+    request: Request,
+    answer: Answer,
+) -> Vec<crate::failover::report::VolumeEntry> {
     // The serving loop ends a tenure whose duty unwinds as `Rerun(Unwound)`, so the statuses are judged here, after
     // the tenure, where a failed assertion fails the test.
     let mut entries = Vec::new();
-    for status in statuses.into_inner() {
+    for status in published_statuses(request, answer) {
         assert!(
             status.entry.is_some() || entries.is_empty(),
             "a status after the first entry carries one"
@@ -1221,6 +1223,73 @@ pub(crate) fn published(
         entries.extend(status.entry);
     }
     entries
+}
+
+fn step(status: crate::failover::report::ExitStatus) -> u8 {
+    use crate::failover::report::ExitStatus;
+    match status {
+        ExitStatus::Received => 0,
+        ExitStatus::Draining => 1,
+        ExitStatus::Withdrawn => 2,
+        ExitStatus::Waiting => 3,
+        ExitStatus::Exited
+        | ExitStatus::Overtaken
+        | ExitStatus::Resumed(_)
+        | ExitStatus::Restarting(_) => 4,
+    }
+}
+
+/// Returns the first index where an exit request steps back within one run, tenure and operation.
+fn stepped_back(statuses: &[crate::host::link::Status]) -> Option<usize> {
+    let of = |status: &crate::host::link::Status| {
+        let exit = status.entry?.exit?;
+        Some((
+            (status.run(), status.tenure, exit.operation),
+            step(exit.status),
+        ))
+    };
+    (1..statuses.len()).find(|&at| {
+        let Some((key, now)) = of(&statuses[at]) else {
+            return false;
+        };
+        let ahead = statuses[..at].iter().filter_map(of);
+        ahead.filter(|(of, _)| *of == key).any(|(_, was)| was > now)
+    })
+}
+
+#[test]
+fn the_samples_of_an_exit_request_reach_the_link_in_the_order_of_its_steps() {
+    let histories = [
+        (
+            "a refused transfer",
+            transfer_request as Request,
+            Answer::Moved,
+        ),
+        (
+            "a lost reply that committed nothing",
+            transfer_request,
+            Answer::Unknown { commit: false },
+        ),
+        (
+            "a lost reply that committed",
+            transfer_request,
+            Answer::Unknown { commit: true },
+        ),
+        ("a requested restart", restart_request, Answer::Commit),
+    ];
+    for (name, request, answer) in histories {
+        let statuses = published_statuses(request, answer);
+        let steps: Vec<u8> = (statuses.iter())
+            .filter_map(|status| status.entry?.exit)
+            .map(|exit| step(exit.status))
+            .collect();
+        assert_eq!(stepped_back(&statuses), None, "{name}: {steps:?}");
+        assert_eq!(steps.last(), Some(&4), "{name}: {steps:?}");
+        assert!(steps[0] < 4, "{name}: {steps:?}");
+        let earlier = statuses[statuses.len() - steps.len()];
+        let replayed = [&statuses[..], &[earlier]].concat();
+        assert_eq!(stepped_back(&replayed), Some(statuses.len()), "{name}");
+    }
 }
 
 /// `exit-restarting`, its planned-exit labels: the statuses a tenure publishes after a transfer the store refuses,

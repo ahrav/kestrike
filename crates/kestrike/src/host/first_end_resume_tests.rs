@@ -51,9 +51,18 @@ impl<F: fresh::Device> fresh::Device for Ending<'_, F> {
         self.device.report()
     }
 
-    fn write(&mut self, _: &Fenced, _: u64, _: &[u8; RECORD_LEN]) -> Result<(), Failed> {
+    fn look(
+        &mut self,
+        _: &Fenced,
+        _: u64,
+        _: &crate::storage::Session,
+    ) -> Result<Option<crate::storage::Unwritten>, Failed> {
         assert_eq!(self.behind, Behind::Report, "the first start ended");
         resume_unwind(Box::new(Exited))
+    }
+
+    fn write(&mut self, _: &Fenced, _: u64, _: &[u8; RECORD_LEN]) -> Result<(), Failed> {
+        unreachable!("the first start ends ahead of its look")
     }
 
     fn read(&mut self, _: &Fenced, _: u64) -> Result<Vec<u8>, Failed> {
@@ -356,7 +365,7 @@ fn a_resume_whose_activation_write_fails_ends_the_recovery_with_the_fresh_refusa
     let own = fresh_tests::own();
     let (disk, control) = host_over(&volume.registry, &volume.media, own);
     let arena = arena_with(16, 9);
-    let clock = Driving::new(&control, [Some(Fault::Status(FAILING))]);
+    let clock = Driving::new(&control, behind_the_look([Some(Fault::Status(FAILING))]));
     let mut attempts = RecoveryStatus::NO_ATTEMPT;
     let mut refusals = Refusals::default();
     let _resuming = Resuming::set();
@@ -696,4 +705,83 @@ fn a_restart_whose_self_preempt_unregisters_its_caller_is_resumed_cold_at_the_ne
         }
         assert_eq!(refusals, Refusals::default(), "fenced {fenced}");
     }
+}
+
+#[test]
+fn a_resume_over_a_volume_whose_first_format_the_guard_holds_back_ends_at_its_look_and_changes_no_byte()
+ {
+    use crate::failover::report::{RecoveryCheck, RecoveryNext};
+    use crate::storage::activation::Fault as Refused;
+    use crate::storage::foreign_images::{Held, images};
+    use crate::storage::{HeldBack, Unwritten};
+    let volume = first_start_ending(Behind::Bump, 2);
+    let image = images(crate::storage::IO_UNIT)
+        .into_iter()
+        .find(|image| image.name == "a LUKS2 header");
+    let image = image.expect("the fixture's LUKS2 image");
+    image.written(&mut volume.media.borrow_mut());
+    let before = volume.media.borrow().clone();
+    let own = fresh_tests::own();
+    let (disk, control) = host_over(&volume.registry, &volume.media, own);
+    let arena = arena_with(16, 9);
+    let clock = Driving::new(&control, []);
+    let mut attempts = RecoveryStatus::NO_ATTEMPT;
+    let mut refusals = Refusals::default();
+    let _resuming = Resuming::set();
+    let recovery = recover(
+        (&HostGate::qualified(), &Source::INITIAL),
+        (Role::Restart, reached_over(&volume.store)),
+        (&inputs(), &[]),
+        Sources {
+            client: &mut client(&volume.store),
+            local: &mut owner_records(&volume.setup),
+            plane: &mut fresh_tests::plane(),
+            refusals: &mut refusals,
+        },
+        fencer_of(disk, own, &arena, &clock),
+        Box::new(crate::storage::gate_fixture::ZeroClock),
+        (&mut attempts, 0),
+    );
+    let Recovery::Ended(ended) = recovery else {
+        panic!("the resume activated over a volume the guard holds back");
+    };
+    assert_eq!(
+        fresh_tests::shard_now(&volume.store).attempts,
+        2,
+        "the admission passed and the bump committed"
+    );
+    assert_eq!(ended.exit, Exit::Rerun(crate::host::Rerun::Unactivated));
+    let Some(super::super::cause::Cause::Fresh(fresh::Check::Activation(Refused::Held(
+        Unwritten::Guard(HeldBack::Pattern { slot, block, .. }),
+    )))) = ended.cause.clone()
+    else {
+        panic!("the resume ended on {:?}", ended.cause);
+    };
+    assert_eq!(image.held, Held::Pattern(slot, block));
+    let part = attempts.recovery(0);
+    assert_eq!(
+        (part.kind, part.outcome, part.check, part.next),
+        (
+            Some(RecoveryKind::Fresh),
+            Some(RecoveryOutcome::Refused),
+            Some(RecoveryCheck::Activation),
+            Some(RecoveryNext::Restart)
+        )
+    );
+    assert_eq!((refusals.after_fb, refusals.flip_requests), (1, 0));
+    assert!(
+        !marker_path(&volume.setup, &fresh_tests::local_record()).exists(),
+        "a held look retains no refusal"
+    );
+    assert_eq!(fence_of(&volume, 0), 0);
+    assert_eq!(
+        volume.registry.borrow().medium,
+        SLOT_READS,
+        "the look ends at the root slots"
+    );
+    assert!(
+        *volume.media.borrow() == before,
+        "the resume changed a byte of the volume"
+    );
+    drop(ended);
 }

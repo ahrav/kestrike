@@ -99,7 +99,8 @@
 //! - BOUNDED: the stage refuses a load whose [`warm_bytes`] the engine budget cannot hold; the conversion holds the
 //!   load's own entries and hands the consumed chunks to helper jobs that free them after the commit or a refused
 //!   conversion; each install
-//!   tick takes at most [`INSTALL_RUN`] entries per lane and each publication tick as many pairs per destination; the
+//!   tick takes at most [`INSTALL_RUN`] entries per lane, the last install tick also reads each slot's word at most
+//!   once in the search for the policy list's tail, and each publication tick takes as many pairs per destination; the
 //!   marks walk the bitmap once, and the allocator's hold resets the allocator's tables and walks its runs twice, to
 //!   check and count them and to build the free index. A withdrawal waits for the hold in progress: at most that
 //!   reset and those walks, one install tick, or the commit's ledger read and readiness event. The decode keeps at most
@@ -379,17 +380,15 @@ pub(super) fn clock_verdict(
     Recovery::new(&contract.encode(), contract, reading, *sample).verdict()
 }
 
-/// `destinations` returns the count of enabled shards a warm load installs into.
-///
 /// # Errors
 ///
 /// `destinations` returns `MetadataFailed` when the storage has no index and `Unloadable(Limits)` when the index
 /// has zero enabled shards.
-pub(super) fn destinations(index: Option<&ValidatedIndex>) -> Result<usize, MetadataOutcome> {
+pub(super) fn destinations(index: Option<&ValidatedIndex>) -> Result<(), MetadataOutcome> {
     match index.map(|index| index.enabled().len()) {
         None => Err(MetadataOutcome::MetadataFailed),
         Some(0) => Err(MetadataOutcome::Unloadable(LoadRefusal::Limits)),
-        Some(count) => Ok(count),
+        Some(_) => Ok(()),
     }
 }
 
@@ -539,6 +538,7 @@ pub(super) struct Converted {
 }
 
 impl Converted {
+    /// If `cause` is `Some(c)` and `c.droppable()` is true, `refuse` stores the refusal and cause only in an empty refusal slot and returns `false`. Otherwise, `refuse` stores both unconditionally and returns `true`.
     fn refuse(&mut self, refusal: LoadRefusal, cause: Option<LoadCause>) -> bool {
         let holds = !cause.is_some_and(LoadCause::droppable);
         if holds || self.refusal.is_none() {
@@ -1290,6 +1290,7 @@ pub(super) struct Warm {
     sample: (Option<u64>, Reading),
     /// Conversions dispatched and not yet landed.
     converting: usize,
+    /// `deferred` retains the first `Unloadable` piece refusal with a droppable cause, along with that cause.
     deferred: Option<(LoadRefusal, Option<LoadCause>)>,
     units: usize,
     payload: usize,
@@ -1595,7 +1596,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     pub(super) fn begin_warm(&mut self, (source, planned): (WarmSource, Planned)) {
         let index = self.storage.index();
         let index = match (index, destinations(index.map(|index| &index.geometry))) {
-            (Some(index), Ok(_)) => index,
+            (Some(index), Ok(())) => index,
             (_, Err(MetadataOutcome::Unloadable(refusal))) => {
                 return self.refuse(refusal, None, None);
             }
@@ -1788,10 +1789,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     /// The predecessor suffix ends this attach certified, `Some` exactly while the volume is open. The value holds
-    /// zero ends after a cold attach and after a warm load that raised none.
+    /// zero ends after a cold attach and after a warm load that raised none, and says which of the two made it.
     pub fn certified(&self) -> Option<LoadedEnds> {
         let warm = self.metadata.warm.as_ref();
-        let raised = || warm.map_or(Vec::new(), |warm| warm.certified.clone());
+        let raised = || warm.map(|warm| warm.certified.clone());
         (self.metadata.is_open()).then(|| LoadedEnds::of(self.authority.session(), raised()))
     }
 

@@ -205,7 +205,7 @@ const PROFILES: [Profile; 7] = [
     Profile {
         name: "fragmentation",
         row: 13,
-        weights: [4, 4, 1, 1, 2, 2, 2],
+        weights: [4, 4, 1, 1, 2, 2, 8],
         keys: 8,
         hot: 1,
         sizes: (1, 200),
@@ -501,11 +501,11 @@ impl Run {
         match &self.verdict {
             Err(refusal) => Class::TerminalRefusal(refusal),
             Ok(Verdict::Pass(_)) => Class::Pass,
-            Ok(Verdict::Violation(violation)) if EXHAUSTION.contains(&violation.rule) => {
-                Class::ProgressExhausted(violation.obligation, violation.rule)
+            Ok(Verdict::Violation(violation)) if EXHAUSTION.contains(&violation.rule.text()) => {
+                Class::ProgressExhausted(violation.obligation, violation.rule.text())
             }
             Ok(Verdict::Violation(violation)) => {
-                Class::Safety(violation.obligation, violation.rule)
+                Class::Safety(violation.obligation, violation.rule.text())
             }
             Ok(Verdict::Inconclusive(inconclusive)) => Class::Incomplete(*inconclusive),
         }

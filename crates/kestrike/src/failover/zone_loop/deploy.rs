@@ -102,6 +102,10 @@
 //!   the opened phase is the zone's first. With `Predecessor::Unread`, a first open halts the opened gate
 //!   ([`Gate::presume`]). After rebuild, `ZoneLoop::moving` reports the hosts holding moves even while the gate
 //!   is halted.
+//!   `ZoneLoop::handover` returns `None` for a closed phase and for an open phase whose gate awaits its first
+//!   successful rebuild. `ZoneLoop::rebuilt` returns `None` for the closed phase and `Some(false)` for the open phase.
+//!   For the open phase, the caller opens the successor with `Predecessor::Unread`, which carries a halt latched by
+//!   [`Gate::presume`], and passes the caller's last record to the successor's rebuild.
 //!   A reopen takes its gate from [`Gate::succeeding`], which keeps the halt of the open phase's gate.
 //! - DESIGNATING: `designating` counts every `Replace` step that can attach, name or flip
 //!   its replacement on the step's host this tick, and the gate holds `Enrolling` on a tick with a designation.
@@ -123,10 +127,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 
-use crate::failover::loss::Cause;
 use crate::failover::planned::{Kind, PlannedRequest, Sequence, encode};
-use crate::failover::reconcile::{PageZero, StandbyGate};
-use crate::failover::records::{Host, VolumeId};
+use crate::failover::reconcile::StandbyGate;
+use crate::failover::records::{Host, Reach, VolumeId};
 use crate::failover::report::{HostReport, VolumeEntry};
 use crate::failover::rollout::grade::{
     admitted_entries, ended_exit, ended_in_progress, in_progress, target, transfer_entries,
@@ -142,9 +145,9 @@ use crate::failover::zone_loop::actuate::{Budget, records};
 use crate::failover::zone_loop::config::{Controller, ZoneBounds};
 use crate::failover::zone_loop::directory::{DirectoryState, MAX_HOSTS};
 use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
-use crate::failover::zone_loop::observe::{Observation, ZoneView, debtor};
+use crate::failover::zone_loop::observe::{Exit, Observation, ZoneView, debtor};
 use crate::failover::zone_loop::plan::{
-    Moves, Plan, Step, Survey, complete_loss, created, displaced, exit_admits, inert, need_of,
+    Moves, Plan, Step, Survey, admitted, created, displaced, evidenced, inert, need_of,
     next_generation, owner_hold, pending,
 };
 use crate::failover::zone_loop::replace::admits;
@@ -195,6 +198,8 @@ pub enum Predecessor {
     /// The caller read the preceding gate after its last deploy phase, or the opened phase is the zone's first.
     /// `Read` requires the caller of a successor to pass the [`ZoneLoop::handover`] record of that reading to
     /// [`ZoneLoop::rebuild_deploy`].
+    /// The pair (`None` from [`ZoneLoop::handover`], `Some(false)` from [`ZoneLoop::rebuilt`]) identifies a gate that
+    /// awaits its first successful rebuild. The caller passes `Unread` for the successor of that gate.
     Read,
     /// With `Unread`, a first open latches `Reason::Halted` on the opened gate.
     Unread,
@@ -254,8 +259,10 @@ impl Deploy {
             owner: action.host,
             deadline_us,
         };
-        let delivery = sink.deliver(action.host, &encode(&request, &key));
+        // An attempt counts as sent from ahead of the sink's call, so one whose answer an unwind takes is no
+        // first copy that a later `Resume` renews.
         self.gate.sent(action.id);
+        let delivery = sink.deliver(action.host, &encode(&request, &key));
         #[cfg(test)]
         if delivery == Delivery::Unknown
             && super::tests::deploy::planted(super::tests::deploy::Plant::TimeoutFreesSlot)
@@ -299,9 +306,15 @@ fn answered(view: &ZoneView, action: &Action) -> bool {
     })
 }
 
+/// Whether the owner's report shows the transfer's request not taken: the owner's host reads live, the tick's read
+/// of its report answered, and the report holds an entry of the shard on `active` at the admitted tenure with no
+/// exit of the action in progress. The final entry of an incarnation that ended held ([`VolumeEntry::held_shape`])
+/// is left out, whichever session its tenure names: its incarnation is held and serves nothing, so it shows
+/// nothing of an exit of the action. A report that holds no other entry of the shard there reads as a report that
+/// holds none.
 fn idle(view: &ZoneView, action: &Action, active: VolumeId) -> bool {
     let owner = (view.hosts.iter()).find(|host| host.entry.host == action.host);
-    let read = owner.filter(|host| host.verdict == HostEvidence::Live && host.answered);
+    let read = owner.filter(|host| host.verdict == HostEvidence::Live && host.read);
     let Some(report) = read.and_then(|host| host.report.as_deref()) else {
         return false;
     };
@@ -314,7 +327,10 @@ fn idle(view: &ZoneView, action: &Action, active: VolumeId) -> bool {
             .flatten()
             .any(|exit| exit.operation == action.id)
     };
-    let mut entries = transfer_entries(report, action, Some(active)).peekable();
+    let own = |entry: &&VolumeEntry| entry.held_shape().is_none();
+    let mut entries = transfer_entries(report, action, Some(active))
+        .filter(own)
+        .peekable();
     entries.peek().is_some() && !entries.any(exits)
 }
 
@@ -458,6 +474,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
 
     /// The controller hands the phase gate's complete [`Gate::handover`] record to its successor. The controller
     /// keeps its last record on `None`, and `Some` replaces that record.
+    /// `handover` returns `None` for a closed phase and for an open phase whose gate awaits its first successful
+    /// rebuild. [`ZoneLoop::rebuilt`] returns `None` for the closed phase and `Some(false)` for the open phase. For
+    /// the open phase, the controller opens the successor with [`Predecessor::Unread`], which carries a halt latched
+    /// by [`Gate::presume`], and passes the controller's last record to the successor's rebuild.
     pub fn handover(&self) -> Option<Handover> {
         let seeded = (self.deploy.as_ref()).filter(|deploy| deploy.gate.seeded());
         seeded.map(|deploy| deploy.gate.handover())
@@ -698,6 +718,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .filter(|host| host.entry.state == DirectoryState::Retired)
             .map(|host| host.entry.host)
             .collect();
+        let terminated = (view.hosts.iter())
+            .filter(|host| host.entry.state != DirectoryState::Retired)
+            .filter(|host| host.verdict == HostEvidence::Lost)
+            .filter(|host| view.terminated.contains(&host.entry.instance))
+            .filter(|host| {
+                host.last_stated
+                    .is_none_or(|stated| stated == host.entry.instance)
+            })
+            .map(|host| host.entry.host)
+            .collect();
         let rows = &survey.status().shards;
         let shards = (view.shards.iter())
             .filter_map(|seen| {
@@ -711,7 +741,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     standby.is_some_and(|standby| records.active.enrolled(standby).is_some())
                 });
                 let latching = matches!(row.state, ShardState::Replacing { .. })
-                    && records.is_some_and(|records| self.hold_due(records));
+                    && records.is_some_and(|records| self.hold_due(view, records));
                 let hold = match every {
                     true => records.and_then(owner_hold),
                     false => None,
@@ -755,6 +785,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             volumes: view.volumes.as_deref().ok(),
             retired,
             retirees,
+            terminated,
             inputs: Inputs {
                 store: complete.store && !unread,
                 control_plane: complete.instances && complete.volumes,
@@ -857,8 +888,8 @@ fn name_owner_holds(
 pub(crate) type GateAnswer = (TickOutcome, Vec<Result<(), Reason>>, String);
 
 /// Whether `survey`'s plan designates a standby this tick, by a `Designate` step or a `Replace` that names a host.
-/// `designating` skips a `Replace` that the survey's records of its shard stop, as DESIGNATING lists them, with
-/// `needed` the loss run of `complete_loss`.
+/// `designating` returns true when the survey's plan contains a `Designate` step or a `Replace` step that names a
+/// host and passes the DESIGNATING checks on the survey's records for that shard.
 fn designating(survey: &Survey, bounds: &ZoneBounds) -> bool {
     let needed = loss_run(bounds.config().loss_ticks);
     let view = survey.observation().zone.as_ref().ok();
@@ -870,19 +901,23 @@ fn designating(survey: &Survey, bounds: &ZoneBounds) -> bool {
             return false;
         };
         let kept = survey.plan().kept.contains(&shard) && records.judgement.complete;
-        let caused = pending(records).is_some_and(|receipt| receipt.cause != Cause::Loss);
-        let exit = caused && exit_admits(bounds, view, records);
+        let exit = records.exit();
+        let shared = records.record.reach == Reach::Shared;
+        let evident = match shared {
+            true => evidenced(bounds, view, records),
+            false => admitted(records, needed),
+        };
         let waits = pending(records).is_some_and(|receipt| {
             !next_generation(&records.record, receipt)
-                || !(complete_loss(&records.judgement, needed) || kept || exit)
-                || admits(view, &records.record, host).is_some()
+                || !(evident || kept)
+                || (shared && admits(view, &records.record, host).is_some())
         });
         let made = pending(records).and_then(|receipt| receipt.phase.volume());
         let fenced = made.is_some_and(|made| {
             let attacher = created(records, made).and_then(debtor);
             let named = records.record.spare == Some((made, host)) && attacher == Some(host);
             let displaced = view.listing(records.record.active);
-            let unsealed = caused && records.page() != Some(PageZero::Sealed);
+            let unsealed = !matches!(exit, Exit::Outside | Exit::Sealed);
             named && (unsealed || displaced.is_none_or(|ids| !ids.is_empty()))
         });
         inert(records, host) || waits || fenced
@@ -931,8 +966,14 @@ pub(super) fn status(
 
 /// The shards of the gate's unreleased transfers whose record still names the outgoing owner at the admitted tenure,
 /// less each whose owner reads lost with its named standby absent, lost, or holding a live attach of the active
-/// volume with no enrolled pair ([`Need::Fresh`]).
-pub(super) fn held(deploy: Option<&Deploy>, observation: &Observation) -> BTreeMap<Shard, Host> {
+/// volume with no enrolled pair ([`Need::Fresh`]). `idle` takes out of the owner's report each final entry of an
+/// incarnation that ended held ([`VolumeEntry::held_shape`]), so a report that holds no other entry of the shard at
+/// the admitted tenure keeps the shard held.
+pub(super) fn held(
+    deploy: Option<&Deploy>,
+    observation: &Observation,
+    silent: &BTreeSet<Shard>,
+) -> BTreeMap<Shard, Host> {
     let (Some(deploy), Ok(view)) = (deploy, observation.zone.as_ref()) else {
         return BTreeMap::new();
     };
@@ -954,10 +995,9 @@ pub(super) fn held(deploy: Option<&Deploy>, observation: &Observation) -> BTreeM
             }
             let need = need_of(records, lost);
             let slot = (view.census.as_ref().ok()).and_then(|census| census.slot(shard));
-            let live = |host| reads(host, HostEvidence::Live);
             let unserved = need == Some(Need::Standby)
                 || record.standby != Some(to)
-                || displaced(records, slot, live).is_some();
+                || displaced(view, records, slot, silent.contains(&shard)).is_some();
             let undelivered = unserved && idle(view, action, record.active);
             (need != Some(Need::Fresh) && !undelivered).then_some((shard, to))
         })

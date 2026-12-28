@@ -133,7 +133,7 @@ fn judge_result(
     rows.put_result(op, KEY, LABEL_B, put_outcome(outcome));
     let verdict = check(&rows.finish());
     if let Some((_, rule)) = verdict.violated() {
-        return fail(world, Obligation::History, rule);
+        return fail(world, Obligation::History, cataloged(rule));
     }
     if !verdict.satisfies(&[Obligation::History]) {
         world.first.record(Failure::Unsuccessful(
@@ -145,10 +145,12 @@ fn judge_result(
     let crossed = captured(world, Kind::PutResult, false);
     match outcome {
         UploadOutcome::Published if unbacked(Some(outcome), received, crossed) => {
-            fail(world, Obligation::History, UNBACKED)
+            fail(world, Obligation::History, rule!(UNBACKED))
         }
         UploadOutcome::Published => mark(world, PUBLISHED),
-        UploadOutcome::Unknown if received > 0 => fail(world, Obligation::History, UNPUBLISHED),
+        UploadOutcome::Unknown if received > 0 => {
+            fail(world, Obligation::History, rule!(UNPUBLISHED))
+        }
         UploadOutcome::Unknown if crossed == 0 => mark(world, UNKNOWN),
         _ => 1,
     }
@@ -373,7 +375,7 @@ mod tests {
     /// count alone.
     #[test]
     fn a_publication_one_count_alone_backs_fails_the_rule() {
-        let unbacked = || Some(Failure::Violation(Obligation::History, UNBACKED));
+        let unbacked = || Some(Failure::Violation(Obligation::History, rule!(UNBACKED)));
         for root in [1, 250, 500] {
             assert_eq!(
                 ended_under("so1-put-result-lost", root, &COUNTED_OVER_A_DROP, None),

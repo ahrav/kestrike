@@ -23,7 +23,7 @@ use crate::storage::next_start_fixture::Composition;
 use crate::storage::owner_fixture::set_clock;
 use crate::storage::store::sim::{Arm, Shared};
 use crate::storage::volume_fixture::{BUFFER, specs_with};
-use crate::storage::{FillPublishError, InvalidateError, LoadedEnds, NextStart};
+use crate::storage::{FillPublishError, InvalidateError, NextStart};
 
 thread_local! {
     static STARTED: Cell<Option<ExitKind>> = const { Cell::new(None) };
@@ -1918,6 +1918,13 @@ fn a_due_roll_starts_only_while_every_start_condition_holds() {
                         },
                     ),
                     (
+                        "E one below its last value",
+                        ShardRecord {
+                            attempts: ATTEMPTS_MAX - 1,
+                            ..viewed
+                        },
+                    ),
+                    (
                         "g at its last value",
                         ShardRecord {
                             generation: last_generation,
@@ -1936,6 +1943,14 @@ fn a_due_roll_starts_only_while_every_start_condition_holds() {
                     roll.viewed = Some(record);
                     assert!(!duties.roll_starts(&roll, owner, now), "{case}");
                 }
+                roll.viewed = Some(ShardRecord {
+                    attempts: ATTEMPTS_MAX - 2,
+                    ..viewed
+                });
+                assert!(
+                    duties.roll_starts(&roll, owner, now),
+                    "E two below its last value"
+                );
                 roll.viewed = None;
                 assert!(
                     !duties.roll_starts(&roll, owner, now),
@@ -1975,9 +1990,6 @@ fn a_due_roll_starts_only_while_every_start_condition_holds() {
 
                 // A log that stayed closed since its open, with every predecessor suffix certified, rolls over a
                 // record that holds no suffix of the tenure and not over one that holds its own suffix.
-                let tenure = (owner.tenure().shard(), owner.tenure().get());
-                let none = LoadedEnds::assumed(tenure, viewed.active, &[]);
-                let ends = duties.ends.replace(none);
                 duties.open_again = true;
                 assert!(
                     !duties.roll_starts(&roll, owner, now),
@@ -1992,7 +2004,7 @@ fn a_due_roll_starts_only_while_every_start_condition_holds() {
                     "no own suffix on a log that stayed closed"
                 );
                 roll.viewed = Some(viewed);
-                (duties.open_again, duties.ends) = (false, ends);
+                duties.open_again = false;
                 assert!(
                     duties.roll_starts(&roll, owner, now),
                     "the open log is restored"
@@ -2091,9 +2103,6 @@ fn a_due_roll_over_a_single_reach_record_waits_for_a_composition_and_for_the_lea
                         "{reach:?}: at the least period's end"
                     );
 
-                    let tenure = (owner.tenure().shard(), owner.tenure().get());
-                    let none = LoadedEnds::assumed(tenure, closed.active, &[]);
-                    let ends = duties.ends.replace(none);
                     duties.open_again = true;
                     roll.viewed = Some(closed);
                     assert!(
@@ -2105,7 +2114,7 @@ fn a_due_roll_over_a_single_reach_record_waits_for_a_composition_and_for_the_lea
                         !duties.roll_starts(&roll, owner, now),
                         "{reach:?}: a closed log inside the least period"
                     );
-                    (duties.open_again, duties.ends) = (false, ends);
+                    duties.open_again = false;
                 }
                 (roll.viewed, roll.least_us) = (Some(viewed), 0);
                 duties.rolling = Some(roll);
@@ -2550,6 +2559,7 @@ fn a_restart_request_at_the_bound_over_a_shared_record_that_names_no_standby_res
         "premise"
     );
     reset();
+    crate::net::owner_drain_tests::reset_drains();
     let (exit, after, refused) = staged_over(volume, |mut stage| {
         let store = stage.store.clone();
         let storage = stage.storage;
@@ -2594,6 +2604,8 @@ fn a_restart_request_at_the_bound_over_a_shared_record_that_names_no_standby_res
         (Exit::Stopped, Some(Resume::Standby))
     );
     assert_eq!(started_kind(), Some(ExitKind::Restart));
+    let drains = crate::net::owner_drain_tests::drains_begun();
+    assert_eq!(drains, 0, "a drain stage ahead of the resume");
     assert_eq!(
         (after.attempts, after.standby),
         (before.attempts + 1, None),

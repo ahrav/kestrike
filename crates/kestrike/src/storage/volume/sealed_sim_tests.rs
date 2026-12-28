@@ -63,10 +63,6 @@ const SLOTS: Slots = Slots {
 
 const SLOT_ZERO_FIRST_UNIT: u64 = ROOT_UNITS + 1;
 
-fn sealed_area() -> Area {
-    sealed_area_of(LAYOUT.metadata_units)
-}
-
 fn sealed_area_of(units: u64) -> Area {
     use super::super::device::identify_fixture::{NVME_CD01, facts as captured};
     let profile = PersistenceProfile::derive(&captured(NVME_CD01)).expect("the capture derives");
@@ -473,7 +469,7 @@ pub(super) fn cold_faulting(
 }
 
 /// A cold attach gets at most `ROUNDS` ticks to reach an outcome.
-pub(super) const ROUNDS: usize = 256;
+pub(super) const ROUNDS: usize = 512;
 
 /// Attaches cold and polls until the bootstrap leaves `Bootstrapping` or `ROUNDS` polls pass. A `fault` of `(nth, fault)`
 /// lands on the read at zero-based index `nth` once the device accepts that read. A poll that ends the bootstrap in a
@@ -672,6 +668,14 @@ pub(super) fn planted(at: usize, block: &[u8]) -> Media {
 
 pub(super) const CANDIDATES: [u64; 3] = [8192, 12_288, 16_384];
 
+pub(super) fn read_twice<T: Copy + PartialEq>(first: &[T], rooted: &[T]) -> Vec<T> {
+    let once = |read: &&T| {
+        first.iter().filter(|other| other == read).count() == 1 && !rooted.contains(read)
+    };
+    let again = first.iter().filter(once);
+    first.iter().chain(again).copied().collect()
+}
+
 pub(super) fn refusals(other_version: bool, slot: Slot) -> MetadataOutcome {
     match other_version {
         false => MetadataOutcome::FormatMismatch,
@@ -719,7 +723,7 @@ fn a_root_of_a_larger_unit_on_a_sealed_area_is_read_at_its_recorded_size_and_jud
                     (
                         MetadataOutcome::Open,
                         2,
-                        [&[0, 4096][..], &CANDIDATES[..]].concat()
+                        read_twice(&[&[0, 4096][..], &CANDIDATES[..]].concat(), &[0])
                     ),
                     "{case}: slot B at byte 4096 is one sealed block on the bytes held"
                 );
@@ -739,7 +743,7 @@ fn a_root_of_a_larger_unit_on_a_sealed_area_is_read_at_its_recorded_size_and_jud
                 );
                 assert_eq!(
                     reads,
-                    [&slot_a[..], &[4096], &CANDIDATES[..]].concat(),
+                    read_twice(&[&slot_a[..], &[4096], &CANDIDATES[..]].concat(), &[]),
                     "{case}"
                 );
                 for fault in FAILS {
@@ -845,7 +849,7 @@ fn a_whole_slot_b_of_a_longer_layout_refuses_a_sealed_cold_attach_whatever_damag
             (
                 MetadataOutcome::Unformatted,
                 0,
-                torn_at(u64::from(recorded))
+                read_twice(&torn_at(u64::from(recorded)), &[])
             ),
             "a recorded unit of {recorded} bytes on a block that verifies at no length is read at that length, \
              reads torn and the cold decision goes on to slot B, the candidates and the block at byte {recorded}"
@@ -859,7 +863,7 @@ fn a_whole_slot_b_of_a_longer_layout_refuses_a_sealed_cold_attach_whatever_damag
         (
             MetadataOutcome::Unformatted,
             0,
-            [&[0, 4096][..], &CANDIDATES[..]].concat()
+            read_twice(&[&[0, 4096][..], &CANDIDATES[..]].concat(), &[])
         ),
         "a recorded unit above the wider read's bound is judged on the bytes held"
     );
@@ -870,7 +874,7 @@ fn a_whole_slot_b_of_a_longer_layout_refuses_a_sealed_cold_attach_whatever_damag
         (
             MetadataOutcome::Unformatted,
             0,
-            [&[0, 4096][..], &CANDIDATES[..]].concat()
+            read_twice(&[&[0, 4096][..], &CANDIDATES[..]].concat(), &[])
         ),
         "a root that records 16384 bytes at byte 8192 is no root of that offset"
     );
@@ -917,7 +921,11 @@ fn a_whole_slot_b_of_a_longer_layout_refuses_a_sealed_cold_attach_whatever_damag
     );
     let (outcome, writes, reads) = cold_faulting(&media(MEDIA), None);
     assert_eq!((outcome, writes), (MetadataOutcome::Unformatted, 0));
-    assert_eq!(reads, [&[0, 4096][..], &CANDIDATES[..]].concat(), "blank");
+    assert_eq!(
+        reads,
+        read_twice(&[&[0, 4096][..], &CANDIDATES[..]].concat(), &[]),
+        "blank"
+    );
     for (at, _) in CANDIDATES.iter().enumerate() {
         for fault in FAILS {
             let (outcome, writes, _) = cold_faulting(&media(MEDIA), Some((2 + at, fault)));
@@ -979,7 +987,7 @@ fn a_torn_sealed_slot_a_that_records_a_longer_unit_recovers_over_the_whole_seale
         let slot_a: Vec<u64> = (0..u64::from(unit / 4096))
             .map(|piece| piece * 4096)
             .collect();
-        let probes = [&slot_a[..], &[4096], &CANDIDATES[..]].concat();
+        let probes = read_twice(&[&slot_a[..], &[4096], &CANDIDATES[..]].concat(), &[4096]);
         let store = torn_wide_beside_valid(unit);
         let (outcome, requested, writes, reads) = cold_then_format(&store);
         assert_eq!(
@@ -989,7 +997,7 @@ fn a_torn_sealed_slot_a_that_records_a_longer_unit_recovers_over_the_whole_seale
         );
         assert_eq!(
             reads, probes,
-            "{case}: slot A's pieces, slot B at its own block, each candidate"
+            "{case}: slot A's pieces, slot B at its own block, each candidate, then a second read of slot A's first block and of each candidate"
         );
         assert_eq!(
             decoded_roots(&store, LAYOUT).map(|root| root.map(|(format, _)| format)),
@@ -1101,7 +1109,7 @@ fn a_whole_root_at_the_longer_unit_of_a_torn_slot_a_refuses_beside_a_whole_seale
         let clean = cold_faulting(&torn_wide_beside_valid(unit), None).2;
         for nth in 0..clean.len() {
             for fault in FAILS {
-                let slot = if nth < pieces as usize {
+                let slot = if nth < pieces as usize || clean[nth] == 0 {
                     Slot::A
                 } else {
                     Slot::B
@@ -1145,9 +1153,9 @@ fn a_torn_sealed_slot_b_that_records_a_longer_unit_begins_no_fold_at_byte_4096()
             (
                 MetadataOutcome::Open,
                 2,
-                [&[0, 4096][..], &CANDIDATES[..]].concat()
+                read_twice(&[&[0, 4096][..], &CANDIDATES[..]].concat(), &[0])
             ),
-            "unit {unit}: slot B's read ends at byte 8192 and each candidate is read once"
+            "unit {unit}: slot B's read ends at byte 8192, and slot B's block and each candidate are read twice"
         );
     }
 }
@@ -1206,10 +1214,15 @@ fn a_whole_root_at_a_longer_layouts_slot_b_refuses_a_sealed_cold_reset_with_no_w
             (MetadataOutcome::Open, 2),
             "{a:?} {b:?}: no root at a longer offset"
         );
+        let rooted: Vec<u64> = [(a, 0), (b, 4096)]
+            .into_iter()
+            .filter(|(state, _)| matches!(state, Sealed::Valid))
+            .map(|(_, at)| at)
+            .collect();
         assert_eq!(
             reads,
-            [&[0, 4096][..], &CANDIDATES[..]].concat(),
-            "{a:?} {b:?}: five reads ahead of the first write"
+            read_twice(&[&[0, 4096][..], &CANDIDATES[..]].concat(), &rooted),
+            "{a:?} {b:?}: five reads, then a second read of each block that holds no valid root, ahead of the first write"
         );
         for at in CANDIDATES {
             for other_version in [false, true] {
@@ -1314,7 +1327,7 @@ fn a_never_formatted_sealed_device_reads_the_same_blocks_and_formats_on_request_
             "seed {ARBITRARY:#x}: the block at byte {at} holds nonzero bytes"
         );
     }
-    let blank = [&[0, 4096][..], &CANDIDATES[..]].concat();
+    let blank = read_twice(&[&[0, 4096][..], &CANDIDATES[..]].concat(), &[]);
     for (name, store) in [("zeroed", zeroed), ("arbitrary", arbitrary)] {
         let before = store.borrow().clone();
         let (outcome, writes, reads) = cold_faulting(&store, None);
@@ -1952,14 +1965,17 @@ fn a_whole_older_root_at_byte_12288_between_two_blank_sealed_slots_ends_the_scan
 
 #[test]
 fn a_format_request_during_the_slot_b_scan_is_refused_and_changes_nothing() {
-    let blank = [&[0, 4096][..], &CANDIDATES[..]].concat();
+    let blank = read_twice(&[&[0, 4096][..], &CANDIDATES[..]].concat(), &[]);
     for held in 0..blank.len() {
         format_refused_while_held(media(MEDIA), &blank, held);
     }
     let mut longer = wide_root(16_384, false, Slot::A);
     longer[12..16].copy_from_slice(&20_480u32.to_le_bytes());
     let slot_a: Vec<u64> = (0..5).map(|piece| piece * 4096).collect();
-    let torn = [&slot_a[..], &[4096], &CANDIDATES[..], &[20_480]].concat();
+    let torn = read_twice(
+        &[&slot_a[..], &[4096], &CANDIDATES[..], &[20_480]].concat(),
+        &[],
+    );
     for held in 0..torn.len() {
         format_refused_while_held(planted(0, &longer), &torn, held);
     }

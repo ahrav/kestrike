@@ -7,11 +7,11 @@ use super::owner::INVALIDATIONS;
 use super::owner_drain_tests::{
     Plant, commits, fenced, invalidated_toward, wire_invalidate_over, with_plant,
 };
-use super::owner_tests::{PRINCIPALS, key};
-use super::put_tests::{request, scene, versions};
-use crate::storage::page_coverage::{Cover, ENTRY_LEN, page_len, page_of};
+use super::owner_tests::{PRINCIPALS, key, wide_key};
+use super::put_tests::{fenced_coverage, request, scene, versions};
+use crate::storage::page_coverage::{Cover, ENTRY_LEN, Progress, page_len, page_of};
 use crate::storage::store::sim::Arm;
-use crate::storage::store_tests::record;
+use crate::storage::store_tests::{record, seeded_under};
 use crate::storage::{CacheVersion, WorkBudget};
 
 /// The owner replies on receipt using the repeat's request ID.
@@ -38,6 +38,45 @@ fn a_repeat_of_an_acknowledged_invalidate_is_answered_with_no_page_write() {
             .cover_pending(&mut client, &mut later, 0)
             .unwrap();
         assert_eq!((later, commits(&store, 1)), (Vec::new(), before));
+    });
+}
+
+/// The predecessor's page write committed the entry over `[3, 5]`, and the owner's fence write committed that
+/// page under the owner's session. That commit lets the owner acknowledge the `[3, 5]` resend on receipt. The
+/// owner holds the wider `[3, 6]` until its own page write commits it.
+#[test]
+fn a_successor_answers_a_resend_of_an_entry_its_fence_write_committed_with_no_page_write() {
+    let earlier = crate::storage::next_session();
+    scene(&PRINCIPALS, |mut scene| {
+        let store = seeded_under(scene.owner.tenure());
+        assert_eq!(earlier.generation(), scene.owner.tenure().generation());
+        assert!(
+            earlier.get() < scene.owner.tenure().get(),
+            "premise: the scene's tenure follows the earlier session"
+        );
+        let (mut predecessor, mut lane) = fenced_coverage(&store, &earlier);
+        assert_eq!(
+            predecessor.cover_page(&mut lane, &[(key(1), versions(3, 5))]),
+            Ok(Progress::Done)
+        );
+        let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
+        scene.owner.install_coverage(fencing).unwrap();
+        let before = commits(&store, 1);
+        let resend = wire_invalidate_over(&mut scene, 1, 2, 1, (3, 5));
+        assert_eq!(invalidated_toward(&mut scene, 1), [resend.request]);
+        assert_eq!(scene.owner.held_invalidations(), 0);
+        let wider = wire_invalidate_over(&mut scene, 1, 3, 1, (3, 6));
+        assert!(invalidated_toward(&mut scene, 1).is_empty());
+        assert_eq!(scene.owner.held_invalidations(), 1);
+        assert_eq!(commits(&store, 1), before);
+        let mut acknowledged = Vec::new();
+        (scene.owner)
+            .cover_pending(&mut client, &mut acknowledged, 0)
+            .unwrap();
+        scene.turns(4);
+        assert_eq!(acknowledged, [(key(1), versions(3, 6))]);
+        assert_eq!(commits(&store, 1), before + 1);
+        assert_eq!(invalidated_toward(&mut scene, 1), [wider.request]);
     });
 }
 
@@ -134,6 +173,7 @@ fn a_repeat_inside_the_acknowledged_interval_is_answered_and_a_wider_one_takes_a
 
 #[test]
 fn a_repeat_is_answered_at_a_full_held_list_where_a_new_entry_is_declined() {
+    crate::storage::store_tests::PAGE_CAP.with(|cap| cap.set(409_600));
     scene(&PRINCIPALS, |mut scene| {
         let (_store, mut client) = fenced(&mut scene);
         wire_invalidate_over(&mut scene, 1, 2, 1, (3, 5));
@@ -143,10 +183,10 @@ fn a_repeat_is_answered_at_a_full_held_list_where_a_new_entry_is_declined() {
             .unwrap();
         scene.turns(4);
         let _ = invalidated_toward(&mut scene, 1);
-        for name in 100..100 + INVALIDATIONS as u8 {
+        for name in 100..100 + INVALIDATIONS as u16 {
             let mut budget = WorkBudget::new(1 << 12);
             (scene.owner)
-                .invalidate_interval(&key(name), versions(3, 5), 4, &mut budget)
+                .invalidate_interval(&wide_key(name), versions(3, 5), 4, &mut budget)
                 .unwrap();
         }
         assert_eq!(scene.owner.held_invalidations(), INVALIDATIONS);
@@ -267,7 +307,7 @@ fn a_repeat_on_a_page_saturated_in_memory_is_answered_while_the_store_is_away() 
         assert_eq!(invalidated_toward(&mut scene, 1), [first.request]);
         let mut filled = 1;
         while filled < fits {
-            let batch = (fits - filled).min(INVALIDATIONS);
+            let batch = (fits - filled).min(64);
             for name in names.by_ref().take(batch) {
                 let mut budget = WorkBudget::new(1 << 12);
                 (scene.owner)

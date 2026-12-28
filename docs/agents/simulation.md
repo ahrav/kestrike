@@ -116,7 +116,9 @@ other text after the owner answers; that correction is a minor bug fix.
   history's documentation.
 - Judge through existing rule texts and cataloged bounds, such as a request's
   one deadline. A new rule text enters with the citation of the property it
-  states and with its catalog line, in the same change.
+  states and with its catalog line, in the same change. A check makes its
+  text with `rule!`; a text that arrives at run time goes through
+  `cataloged`.
 - Keep premises apart from judgments. A premise that fails to form ends the
   run `Unsuccessful` under the premise's name. Read each premise from state
   that exists with and without the defect.
@@ -633,7 +635,7 @@ bash scripts/tool.sh reproduce-test --package kestrike --target lib --test PROOF
 `failover` build in `failover_unit`, but for those of the modules that define
 their own `unit_test!`, those of `host` in `failover_unit` too, with no such
 module, those of `storage` in `storage_unit`, but for those of
-the 36 modules a lane names in the library's target, which define their own,
+the 38 modules a lane names in the library's target, which define their own,
 those of the trees `batch`, `cell` and `gated` below
 `storage/device/spdk/hardware_tests/` in `cell_unit`, but for the ignored
 commands that stand directly in the modules of those trees that define
@@ -772,7 +774,7 @@ takeover and successive-owner cell tables. The other scenarios of
 `hosts::Scenario` run on their own tests: the drawn cycles, the deploy waves
 and their cases, the planned handoffs and their fault cells, `UnknownBump`,
 `Forged`, `ForeignAttach`, `RecordNamespace`, `SharedStall`, `EarlierFormat`,
-`ColdFallback`, `Reaches` and the two
+`ColdFallback`, `Reaches`, `SingleLoss` and the two
 reconciler-read scenarios. A legal scenario requires credit `pass`: every fleet check the
 scenario judges passes and every witness `hosts::expected` names is reached.
 A hostile scenario runs under a profile whose episodes break a premise of the
@@ -1234,7 +1236,7 @@ the other tests of `net`, and the library's test target lists none of them.
 A frame of one in a backtrace reads `net_unit::net::world_tests::`.
 
 The unit tests of `storage` build in a fourth unit-test target,
-`storage_unit`, but for those of the 36 modules that define their own
+`storage_unit`, but for those of the 38 modules that define their own
 `unit_test!`: the SPDK hardware tests with
 `warm_cycle`, and the modules whose tests a lane, a record or the
 inventory's `loom` entries name in the library's target, which
@@ -1260,7 +1262,7 @@ under one of the three trees, run
 `cargo test -p kestrike --test cell_unit -- storage::device::spdk::hardware_tests::`;
 after a change under `crates/kestrike/src/host/`, run
 `cargo test -p kestrike --test failover_unit -- host::`. A frame of a test
-of `cell_unit` reads `cell_unit::storage::`. The 36 ignored commands of
+of `cell_unit` reads `cell_unit::storage::`. The 43 ignored commands of
 those trees build in both the library's test executable, which a cell and
 its recipe run, and `cell_unit`, where the trees' cases start them in a
 child of their own executable. The workspace lane builds the target in its

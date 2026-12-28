@@ -39,7 +39,7 @@ use super::hold::{
 use super::instant::Instant;
 use super::instants::Given;
 use super::owner::{BOUNDS, Inside, Tenured};
-use super::owner_tests::{Doubled, Run, rig, shape, shard_record, tenured_by, widened};
+use super::owner_tests::{Doubled, Paced, Run, rig, shape, shard_record, tenured_by, widened};
 use super::reading::{
     self, Beneath, CLASSES, Driven, Failed, Found, Gate, Judged, Medium, Observed, Open, Owed,
     Prebind, READING, Report, Retained, Road, Settled, Start, UNHELD, UNREAD, UNSTORED, Under,
@@ -8541,6 +8541,7 @@ fn hung_by(
             stop: Some(&stop),
             stops_at_open: instant.opens(),
             patience_us: 200_000,
+            serving_clock: &Paced::open,
             ..Run::of(1)
         };
         let tenured = {
@@ -8790,7 +8791,9 @@ fn each_cycle_held_in_its_first_start_runs_through_its_second_start_and_the_chec
         let at_park =
             (hung.at_park.as_ref()).unwrap_or_else(|| panic!("{name}: {:?}", hung.tenured));
         assert_eq!(hung.tenured.open, Opened::Refused, "{name}: no open");
-        std::fs::remove_file(dir.join(record_name("open", 1))).unwrap();
+        for behind in ["open", "status"] {
+            std::fs::remove_file(dir.join(record_name(behind, 1))).unwrap();
+        }
         // At `activation-write`, the unit remains parked before its tenure writes the retained-refusal
         // marker. When the case's park returns, the tenure adds the refused open record and that marker.
         let refusal = |entry: &String| entry.starts_with("authority-refused-");
@@ -9247,10 +9250,10 @@ fn a_trip_record_put_at_its_name_between_the_two_roads_is_none_the_second_road_r
 
 /// A cycle held at `activation-write` in a state directory that holds no entry of an earlier cycle, over
 /// the device as an earlier cycle left it: that cycle activated the volume, formatted the head and was
-/// held in its fill. A wipe clears the state directory and writes nothing to the device, and every cycle
-/// behind it runs under the same session. With `other`, unit 8 holds zeros ahead of the later cycle. It
-/// returns the later cycle's trip record, and what its second start's reading states of the held unit
-/// with the reading's failing fact.
+/// held in its fill. Cycles after the state-directory wipe share a session. The fixture clears the earlier
+/// cycle's roots before starting the later cycle. With `other`, unit 8 holds zeros ahead of the later cycle.
+/// `activated_again` returns the later cycle's trip record, the second start's reading of the held unit,
+/// and the reading's optional failing fact.
 fn activated_again(other: bool) -> (Trip, reading::Unit, Option<&'static str>) {
     use crate::failover::records::ACTIVATION_UNIT;
     let earlier = owner_setup();
@@ -9261,8 +9264,9 @@ fn activated_again(other: bool) -> (Trip, reading::Unit, Option<&'static str>) {
     let wiped = owner_setup();
     let again = shape().arena(TestPlatform::heap(4096));
     let mut rig = rebooted(&rig, &again);
+    let at = (ACTIVATION_UNIT * UNIT) as usize;
+    rig.media.borrow_mut()[..at].fill(0);
     if other {
-        let at = (ACTIVATION_UNIT * UNIT) as usize;
         rig.media.borrow_mut()[at..at + PIECE].fill(0);
     }
     let held = hung(&wiped, &mut rig, Instant::ActivationWrite, true);
@@ -9312,13 +9316,6 @@ fn a_cycle_at_activation_write_over_a_unit_of_other_bytes_reads_as_its_hold_requ
     assert_eq!(fact, None);
 }
 
-/// What a cycle's first start finds over a head that an earlier cycle formatted, in a state directory of
-/// no earlier entry and so under the earlier cycle's session. The open behind the activation probes both
-/// root slots and refuses a valid root at or above its session: over the roots an earlier cycle left the
-/// start ends as `StaleSession` with no write of its state's, whether or not unit 8 was given other
-/// bytes. Over a root area of zeros the start formats anew:
-/// the first root slot's write is held with two images, a cycle of a fill's state opens cold and is held,
-/// and its suffix write is held over the unit the format zeroed.
 #[test]
 fn a_start_past_its_activation_refuses_an_earlier_cycle_s_roots_and_formats_over_zeros() {
     let stale = "MetadataOutcome::StaleSession";
@@ -9340,7 +9337,6 @@ fn a_start_past_its_activation_refuses_an_earlier_cycle_s_roots_and_formats_over
         (&formatted, Instant::RootSlotWrite, 8..9, true),
         (&formatted, Instant::RootSlotWrite, 0..8, false),
         (&formatted, Instant::SegmentWrite, 0..8, false),
-        (&landed, Instant::SuffixWrite, 0..8, false),
     ];
     for (medium, instant, zeros, refused) in rows {
         let row = format!("{} over units {zeros:?} of zeros", instant.name());
@@ -9363,19 +9359,70 @@ fn a_start_past_its_activation_refuses_an_earlier_cycle_s_roots_and_formats_over
         if !instant.opens() {
             assert_eq!(held.tenured.open, Opened::Cold, "{row}");
         }
-        if instant == Instant::SuffixWrite {
-            // The format zeroed the earlier cycle's landed block, so this cycle's block is held over a zero unit.
-            let left = block.as_ref().expect("the earlier cycle's trip record");
-            assert_eq!((left.start, left.len), (trip.start, trip.len), "{row}");
-            assert_ne!(
-                left.new, trip.old,
-                "{row}: the earlier cycle's block is gone"
-            );
-            // SHA-256 of 4,096 zero bytes.
-            let zeros = "ad7facb2586fc6e966c004d7d1d16b024f5805ff7cb47c7a85dabd8b48892ca7";
-            assert_eq!(trip.old, [zeros], "{row}: the format zeroed the unit");
-        }
     }
+    let left = block.expect("the earlier cycle's trip record");
+    let start_over = |medium: &[u8], instant: Instant| {
+        let wiped = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        rig.media.borrow_mut().clone_from_slice(medium);
+        rig.media.borrow_mut()[..(8 * UNIT) as usize].fill(0);
+        let held = hung(&wiped, &mut rig, instant, true);
+        let medium = rig.media.borrow().clone();
+        (
+            held.tenured,
+            held.at_park.and_then(|park| park.trip),
+            medium,
+        )
+    };
+    let (ended, trip, zeroed) = start_over(&landed, Instant::RootSlotWrite);
+    assert_eq!(trip, None, "the start that zeroed a unit writes no root");
+    assert_eq!(
+        (ended.open, ended.code.as_str(), ended.reason.as_deref()),
+        (Opened::Refused, "Exit::Rerun Cleared", None),
+        "{ended:?}"
+    );
+    let block = left.start as usize..left.start as usize + left.len as usize;
+    assert!(
+        zeroed[block.clone()].iter().all(|&byte| byte == 0),
+        "the start zeroed the earlier cycle's landed block"
+    );
+    let layout = shape().layout().expect("the shape lays out");
+    let (prefix, region) = (
+        layout.units as usize,
+        (layout.units - crate::failover::records::delta_blocks(&layout)) as usize,
+    );
+    let units = landed
+        .as_chunks::<{ UNIT as usize }>()
+        .0
+        .iter()
+        .zip(zeroed.as_chunks::<{ UNIT as usize }>().0);
+    let changed: Vec<usize> = (0..prefix)
+        .zip(units)
+        .filter_map(|(unit, (before, after))| (before != after).then_some(unit))
+        .filter(|unit| *unit > 8)
+        .collect();
+    let at = block.start / UNIT as usize;
+    let zero = |unit: &usize| {
+        let at = unit * UNIT as usize;
+        *unit >= region && zeroed[at..at + UNIT as usize].iter().all(|&byte| byte == 0)
+    };
+    assert!(
+        changed.contains(&at) && changed.iter().all(zero),
+        "in the metadata prefix behind its activation unit the start changed units {changed:?}: \
+         each is a unit of the delta region, from unit {region}, that reads zero"
+    );
+    let (_, trip, _) = start_over(&zeroed, Instant::SuffixWrite);
+    let trip = trip.expect("the next start's hold");
+    assert_eq!((left.start, left.len), (trip.start, trip.len));
+    // SHA-256 of 4,096 zero bytes.
+    let zeros = "ad7facb2586fc6e966c004d7d1d16b024f5805ff7cb47c7a85dabd8b48892ca7";
+    assert_eq!(
+        trip.old,
+        [zeros],
+        "the next start's block is held over zeros"
+    );
+    assert_ne!(trip.old, trip.new, "two images");
 }
 
 /// The line of an arming that ended with no hold at the write of the piece at `start`.

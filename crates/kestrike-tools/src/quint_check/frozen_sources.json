@@ -21,7 +21,7 @@
   "quint/creation_fixtures.py": "6065753fef520ebdcdb62800fa447c7e67889092",
   "quint/custody.qnt": "0c5d968ab7ed7945249a71abeb4f3d011d5f1f0e",
   "quint/custody_check.py": "ef26dbf54343b1038f769933d89d88b35936eb8b",
-  "quint/detect.qnt": "29020b0875b2715b5fc3ba31062aa1560a6d1a3e",
+  "quint/detect.qnt": "67afc968791921383c8f44c19f06d0f15f7babaa",
   "quint/detect_route_check.py": "4571b4ef941722c12c9a1c50514ec695976b6dd0",
   "quint/detect_witness_fixtures.py": "a613c3304348b533af08cbedb88526e14965f080",
   "quint/episode.qnt": "8866225339432ba6a804a9d2b01e86a121bc94fb",

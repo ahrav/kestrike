@@ -365,6 +365,8 @@ mod put_expired_clock_tests;
 #[cfg(test)]
 mod put_fragment_length_tests;
 #[cfg(test)]
+mod put_newest_member_tests;
+#[cfg(test)]
 mod put_permission_rekey_tests;
 #[cfg(test)]
 mod put_receipt_base_tests;
@@ -456,6 +458,8 @@ mod sha_lanes;
 pub(crate) mod sha_one;
 #[cfg(test)]
 mod shaper_held_count_tests;
+#[cfg(test)]
+mod short_request_pass_tests;
 mod slot_index;
 #[cfg(test)]
 mod sources_refusal_tests;

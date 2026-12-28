@@ -183,6 +183,14 @@ pub trait Store {
             .collect()
     }
 
+    fn pause(&mut self, _us: u64) -> Option<u64> {
+        None
+    }
+
+    fn limit(&self, _key: &Key) -> usize {
+        ITEM_LIMIT
+    }
+
     /// The identity of this store instance. The production class returns the identity of the table instance its
     /// exchange read when it was built: one value for the life of one table instance and a different value for every
     /// other instance, a restored or repointed table included. The holder of a production store rebuilds the store

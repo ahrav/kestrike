@@ -205,7 +205,7 @@ const UNLISTED: &str = "vol-0fedcba9876543210";
 /// Sets the modification time of the entry at `path`, a file, a directory or
 /// a FIFO, to a fixed past instant: a write of the entry in place would move
 /// its modification time off that instant.
-fn aged(path: &Path) {
+pub(super) fn aged(path: &Path) {
     use std::os::unix::fs::OpenOptionsExt;
     use std::time::{Duration, SystemTime};
     let past = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
@@ -220,7 +220,7 @@ fn aged(path: &Path) {
 
 /// What stands at `path`, following no link there: the entry's inode, its
 /// type and mode, its modification time and, for a regular file, its bytes.
-fn standing(path: &Path) -> (u64, u32, std::time::SystemTime, Option<Vec<u8>>) {
+pub(super) fn standing(path: &Path) -> (u64, u32, std::time::SystemTime, Option<Vec<u8>>) {
     use std::os::unix::fs::MetadataExt;
     let entry = fs::symlink_metadata(path).unwrap();
     let bytes = entry.is_file().then(|| fs::read(path).unwrap());
@@ -915,10 +915,22 @@ fn release_refuses_a_stale_record_or_a_device_it_did_not_bind() {
 
 pub(super) const PEERS: [Ipv4Addr; 2] = [Ipv4Addr::new(10, 0, 1, 9), Ipv4Addr::new(10, 0, 2, 7)];
 pub(super) const SECONDARY_BDF: &str = "0000:00:07.0";
+/// When `release` restores the fixture's ENI, it runs these commands in order.
+pub(super) const ENI_REPLAY: [&str; 9] = [
+    fake_links::VERSION,
+    fake_links::LINKS,
+    "ip link set dev if6 mtu 9001",
+    "ip link set dev if6 up",
+    "ip addr replace 10.0.1.5/24 brd 10.0.1.255 metric 1003 dev if6",
+    ROUTE_READ[0],
+    ROUTE_READ[1],
+    ROUTE_READ[2],
+    "ip route replace 10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003 dev if6",
+];
 
 /// Binds the fixture's ENI, with the volume when `volume` is set.
-pub(super) fn bind_eni(
-    binder: &Binder<FakeKernel>,
+pub(super) fn bind_eni<K: Kernel>(
+    binder: &Binder<K>,
     volume: Option<&str>,
     metadata: &FakeMetadata,
 ) -> Result<Mappings, BindError> {
@@ -1279,20 +1291,7 @@ fn release_restores_the_eni_and_its_network_state() {
         (Some("ena".into()), Some("ena".into()))
     );
     assert_eq!(observed(&fixture, BDF), (Some("nvme".into()), None));
-    assert_eq!(
-        *binder.kernel.runs.borrow(),
-        [
-            fake_links::VERSION,
-            fake_links::LINKS,
-            "ip link set dev if6 mtu 9001",
-            "ip link set dev if6 up",
-            "ip addr replace 10.0.1.5/24 brd 10.0.1.255 metric 1003 dev if6",
-            ROUTE_READ[0],
-            ROUTE_READ[1],
-            ROUTE_READ[2],
-            "ip route replace 10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003 dev if6",
-        ]
-    );
+    assert_eq!(*binder.kernel.runs.borrow(), ENI_REPLAY);
     assert!(!mappings_path(&fixture.state_dir()).exists());
 
     let fixture = Fixture::new(4096);
@@ -4617,7 +4616,7 @@ fn release_refuses_a_recorded_device_whose_driver_link_it_cannot_read() {
 #[test]
 fn an_unrecordable_mtu_or_broadcast_address_refuses_before_any_write() {
     type Edit = (fn(&Fixture, &FakeKernel), EniError);
-    let edits: [Edit; 3] = [
+    let edits: [Edit; 4] = [
         (
             |f, _| fs::remove_file(f.host.sys.join("class/net/ens6/mtu")).unwrap(),
             EniError::Unverifiable("mtu"),
@@ -4634,6 +4633,17 @@ fn an_unrecordable_mtu_or_broadcast_address_refuses_before_any_write() {
                 );
             },
             EniError::Unverifiable("addresses"),
+        ),
+        (
+            |_, kernel| {
+                let under =
+                    "3: ens6    inet 10.0.1.6/24 brd 10.0.1.5 scope global secondary ens6\n";
+                kernel.outputs.borrow_mut().insert(
+                    "ip -4 -o addr show dev ens6".into(),
+                    Some(format!("{ENS6_ADDRESS}{under}")),
+                );
+            },
+            EniError::Unverifiable("broadcast"),
         ),
     ];
     for (edit, expected) in edits {
@@ -4830,33 +4840,48 @@ fn bind_eni_through(
 const SHOW_ADDR: &str = "ip -4 -o addr show dev ens6";
 const SHOW_ROUTE: &str = "ip -4 -o route show table all dev ens6";
 
-/// The ENI's second check refuses with `Changed`, writing no driver
-/// attribute and leaving no record, when its addresses, broadcast address,
-/// routes, link state or MTU changed after the first; reordered addresses
-/// and routes, a lease countdown that moved, a route the kernel marks
-/// `linkdown` and a carrier flag that changed still bind.
+/// The ENI's second check refuses with `Changed` and writes nothing when
+/// the addresses, their listed order, a broadcast address, the routes, the
+/// link state or the MTU changed after the first check. Reordered routes,
+/// a moved lease countdown, a `linkdown` route flag and a changed carrier
+/// flag still bind.
 #[test]
 fn the_eni_s_second_check_refuses_a_changed_network_state() {
     let line = |address: &str, flags: &str| {
-        format!("3: ens6    inet {address}/24 scope global {flags}ens6\n")
+        format!("3: ens6    inet {address} scope global {flags}ens6\n")
     };
-    let other = line("10.0.2.5", "noprefixroute ");
-    let [six, seven] = ["10.0.1.6", "10.0.1.7"].map(|address| line(address, "secondary "));
+    let other = line("10.0.2.5/24", "noprefixroute ");
+    let [six, seven] = ["10.0.1.6/24", "10.0.1.7/24"].map(|address| line(address, "secondary "));
     let two = format!("{ENS6_ADDRESS}{other}{six}{seven}");
-    // The reordering preserves each prefix's primary.
-    let two_reordered = format!(
-        "{other}{}{seven}{six}",
-        ENS6_ADDRESS.replace("3000sec", "2990sec")
-    );
-    // 10.0.2.6 replaces 10.0.2.5 as the primary of 10.0.2.0/24. Both carry `noprefixroute`, which keeps the
-    // route listing the same under either primary.
+    let two_later = two.replace("3000sec", "2990sec");
+    assert_ne!(two_later, two, "premise: the lease countdown moved");
+    // Each swap keeps every address, every route and each prefix's primary.
+    let primaries_swapped = format!("{other}{ENS6_ADDRESS}{six}{seven}");
+    let secondaries_swapped = format!("{ENS6_ADDRESS}{other}{seven}{six}");
+    let second_six = line("10.0.2.6/24", "secondary noprefixroute ");
+    let across = [[&six, &second_six], [&second_six, &six]]
+        .map(|[first, second]| format!("{ENS6_ADDRESS}{other}{first}{second}"));
+    // 10.0.2.6 replaces 10.0.2.5 as the primary of 10.0.2.0/24. Both addresses carry `noprefixroute`, so the
+    // promotion preserves the recorded main-table routes. The promotion changes `src` in the local-table
+    // entries.
     let promoted = [
-        [("10.0.2.5", ""), ("10.0.2.6", "secondary ")],
-        [("10.0.2.6", ""), ("10.0.2.5", "secondary ")],
+        [("10.0.2.5/24", ""), ("10.0.2.6/24", "secondary ")],
+        [("10.0.2.6/24", ""), ("10.0.2.5/24", "secondary ")],
     ]
     .map(|pair| {
         let [first, second] =
             pair.map(|(address, role)| line(address, &format!("{role}noprefixroute ")));
+        format!("{ENS6_ADDRESS}{first}{second}")
+    });
+    // 10.0.1.0/25 shares its network address with the /24 of `ENS6_ADDRESS`. `ENS6_ADDRESS` stays first
+    // while the two /25 addresses exchange roles.
+    let nested = [
+        ["10.0.1.6/25", "10.0.1.7/25"],
+        ["10.0.1.7/25", "10.0.1.6/25"],
+    ]
+    .map(|[first, second]| {
+        let first = line(first, "noprefixroute ");
+        let second = line(second, "secondary noprefixroute ");
         format!("{ENS6_ADDRESS}{first}{second}")
     });
     let routes =
@@ -4877,16 +4902,36 @@ fn the_eni_s_second_check_refuses_a_changed_network_state() {
         let bound = bind_eni_through(&binder, &FakeMetadata::new());
         (fixture, binder, bound)
     };
-    let (_, _, bound) = bind_seeing([two.clone(), two_reordered], routes_reordered);
+    let (_, _, bound) = bind_seeing([two.clone(), two_later], routes_reordered);
     assert!(bound.is_ok(), "{bound:?}");
     let removed = routes.lines().next().unwrap().to_owned() + "\n";
     let ip_cases = [
-        ("an added address", [ENS6_ADDRESS.into(), two], routes),
+        (
+            "an added address",
+            [ENS6_ADDRESS.into(), two.clone()],
+            routes,
+        ),
         (
             "a prefix's secondary promoted to its primary",
             promoted,
             routes,
         ),
+        (
+            "a promotion in a longer prefix at the network address of the first address's prefix",
+            nested,
+            routes,
+        ),
+        (
+            "the primaries of two prefixes swapped",
+            [two.clone(), primaries_swapped],
+            routes,
+        ),
+        (
+            "two secondaries of one prefix swapped",
+            [two, secondaries_swapped],
+            routes,
+        ),
+        ("two secondaries of two prefixes swapped", across, routes),
         (
             "a changed broadcast address",
             [
@@ -7538,7 +7583,7 @@ fn each_refusal_prints_its_first_line_from_its_name() {
     let cases: Vec<(BindError, String)> = vec![
         (
             BindError::Lock(io::ErrorKind::WouldBlock.into()),
-            "Lock(Kind(WouldBlock))".to_owned(),
+            "Lock(Kind(WouldBlock)): operation would block".to_owned(),
         ),
         (
             BindError::OtherOwner {
@@ -7585,7 +7630,7 @@ fn each_refusal_prints_its_first_line_from_its_name() {
         (BindError::Host, "Host".to_owned()),
         (
             BindError::Mappings(MappingsError::Io(io::ErrorKind::NotFound.into())),
-            "Mappings(Io(Kind(NotFound)))".to_owned(),
+            "Mappings(Io(Kind(NotFound))): entity not found".to_owned(),
         ),
         (
             BindError::Mappings(MappingsError::Format("state directory")),
@@ -7704,9 +7749,17 @@ fn a_release_of_a_directory_with_no_record_is_told_apart_only_to_the_caller_that
         Err(BindError::Mappings(MappingsError::Io(error))) => Err(error.kind()),
         Err(other) => panic!("another refusal than the record's read: {other}"),
     };
+    let entries = || {
+        let listed = fs::read_dir(fixture.state_dir()).unwrap();
+        let mut names: Vec<_> = listed.map(|entry| entry.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
     let found = kind(binder.release_found(&[]).0);
+    let unmade = entries();
     let kept = kind(binder.release_kept(&[]).0.map(Some));
     let plain = kind(binder.release(&[]).map(|()| None));
+    let locked = (kind(binder.release_found(&[]).0), entries());
     let record = mappings_path(&fixture.state_dir());
     symlink(fixture.state_dir().join("absent"), &record).unwrap();
     let over_a_link = binder.release_found(&[]).0;
@@ -7722,6 +7775,12 @@ fn a_release_of_a_directory_with_no_record_is_told_apart_only_to_the_caller_that
             Ok(Some(Released::Restored)),
         ),
         "(release_found with no record, release_kept there, release there, release_found over a bind)"
+    );
+    assert_eq!(
+        (unmade, locked),
+        (Vec::new(), (Ok(None), vec![super::LOCK_NAME.into()])),
+        "(the entries behind release_found in a directory with no lock file, release_found and the \
+         entries where the lock file stands)"
     );
     assert!(
         matches!(over_a_link, Err(BindError::Mappings(_))),
@@ -8119,7 +8178,7 @@ pub(super) fn rebooted(
     record
 }
 
-fn rewritten(binder: &Binder<FakeKernel>, change: impl FnOnce(&mut Mappings)) {
+pub(super) fn rewritten(binder: &Binder<FakeKernel>, change: impl FnOnce(&mut Mappings)) {
     let path = mappings_path(&binder.state_dir);
     let mut record = Mappings::read(&path).unwrap();
     change(&mut record);
