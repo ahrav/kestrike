@@ -1359,6 +1359,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         };
         let capture = self.counts();
         let pressed = (capture.policy.unit_price()).is_some_and(|(fast, paced)| fast < paced);
+        let run = capture.policy.run_units().min(owner.pass_run()).max(1);
+        let paced_run_us = match pressed {
+            true => (u64::from(run).saturating_mul(capture.policy.paced_unit_ns())).div_ceil(1_000),
+            false => 0,
+        };
         match owner.storage().finish_capture(&mut capture.policy, counter) {
             Ok(()) => {}
             Err(CaptureError::Unavailable) => return Pass::Finishing { counter },
@@ -1368,9 +1373,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         if let (Some(from), Some((proved, runs))) = (capture.units_from, capture.proved.take()) {
             let written = proved.saturating_sub(from);
             let beside = now.saturating_sub(capture.began).saturating_sub(written);
-            if !pressed {
-                capture.measured = Some((written.div_ceil(runs.max(1)), beside));
-            }
+            let run_us = written.div_ceil(runs.max(1)).max(paced_run_us);
+            capture.measured = Some((run_us, beside));
             capture.ended = now;
         }
         if std::mem::take(&mut capture.serving_due) && capture.publish_due {

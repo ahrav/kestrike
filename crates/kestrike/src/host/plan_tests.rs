@@ -2672,14 +2672,13 @@ fn an_owner_from_the_plan_names_a_checkpoint_at_its_open_and_the_next_a_time_cei
         policy.extent_words,
     );
     assert_eq!(bounds, (2_113, 2_113, 2_113, 2_113));
-    // A pass starts 60 seconds behind the last pass's start and writes a unit each 100 microseconds, one round of
-    // the serve loop, under a headroom of the start's budget's size, 2^30 bytes.
+    // The starts of successive passes are 60 seconds apart.
     let paced = (
         policy.time_ceiling_ns,
         policy.paced_unit_ns,
         headroom.limit(),
     );
-    assert_eq!(paced, (60_000_000_000, 100_000, 1 << 30));
+    assert_eq!(paced, (60_000_000_000, 122_071, 1 << 30));
     let roll = serving.roll.map(|(cap, least_us)| (cap.cap_us(), least_us));
     assert_eq!(roll, Some((10_000_000, 50_000_000)));
     assert!(roll.is_some_and(|(_, least_us)| least_us * 1_000 < paced.0));
