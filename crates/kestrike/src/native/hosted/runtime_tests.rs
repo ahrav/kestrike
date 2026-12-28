@@ -39,9 +39,9 @@ use crate::net::link::rx_drawn_stands;
 use crate::net::ownership::Shard;
 use crate::net::rules::Message;
 use crate::net::{
-    ClientError, DatagramError, Datagrams, EndpointConfigError, EntropyError, FRAGMENT_LEN,
-    FetchCoreError, Kind, Outgoing, PacketLease, PacketPool, Received, SessionObserved,
-    SessionState, SourcesError, Status,
+    ClientError, ClientRequest, DatagramError, Datagrams, EndpointConfig, EndpointConfigError,
+    EntropyError, FRAGMENT_LEN, FetchCoreError, Kind, Outgoing, PacketLease, PacketPool, Received,
+    SessionObserved, SessionState, SourcesError, Status,
 };
 use crate::storage::{CpuSet, EngineBudget, EngineBudgetExceeded, PoolKind, PoolSpec};
 
@@ -1474,14 +1474,43 @@ fn a_budget_that_holds_the_buffers_and_not_the_backing_is_refused_at_the_arena_s
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
-/// Starts `config` over the scripted stages with its limit at its own public sum, and holds the budget's use where the start returns to that sum. The budget's own count is the reference: each constructor of the start debits it, apart from the sum's composition.
+/// The budget's own refusal inside a stage's cause, where the cause is one a hosted start's body can give: the memory stage's, the source slots', the driver's build's, and the engine client's for its own state or for its fetch core. `None` for every other cause, a refused thread and an engine's own check among them.
+fn budget_s_refusal(cause: &Failure) -> Option<EngineBudgetExceeded> {
+    match cause {
+        Failure::Budget(exceeded)
+        | Failure::Sources(SourcesError::Budget(exceeded))
+        | Failure::Driver(
+            DriverError::Budget(exceeded)
+            | DriverError::Client(
+                ClientError::Budget(exceeded)
+                | ClientError::Fetch(FetchCoreError::Budget(exceeded)),
+            ),
+        ) => Some(*exceeded),
+        _ => None,
+    }
+}
+
+/// Starts `config` over the scripted stages with its limit at its own public sum, and holds the budget's use where the start returns to that sum. The budget's own count is the reference: each constructor of the start debits it, apart from the sum's composition. A start that a stage refuses because its charge passes the sum, by the budget's own refusal with the sum as its limit, panics with words of its own, which the negative controls expect; every other refusal, a refused thread among them, panics with other words, so a control passes only where the sum was short of what the start charges.
 fn started_at_its_sum(mut config: Config) {
     let sum = whole(&config);
     config.dataplane.engine_bytes = sum;
     let scene = Scripted::new();
     let runtime = match scene.start(config, None, None) {
         Ok(runtime) => runtime,
-        Err(refused) => panic!("a start at the sum comes up: {refused:?}"),
+        Err(refused) => {
+            let exceeded = match &refused {
+                StartError::Stage(refusal) => budget_s_refusal(&refusal.cause),
+                _ => None,
+            };
+            let passed = |exceeded: EngineBudgetExceeded| {
+                exceeded.limit == sum && exceeded.requested > sum - exceeded.used
+            };
+            assert!(
+                exceeded.is_some_and(passed),
+                "a start at the sum comes up: {refused:?}"
+            );
+            panic!("a stage's charge passed the sum: {refused:?}");
+        }
     };
     let charged = runtime.charged();
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
@@ -1505,28 +1534,56 @@ fn a_start_at_the_public_sum_comes_up_with_its_budget_s_use_at_the_sum() {
     started_at_its_sum(other);
 }
 
-/// Negative control of the equality: a sum that leaves out the entries' fixed bytes, their records and their waiters, states less than the start charges, so the start at that sum is refused at the stage whose charge passes it.
-#[cfg_attr(
-    miri,
-    ignore = "the packet layout comes from a native size computation"
-)]
-#[test]
-#[should_panic(expected = "a start at the sum comes up: Stage(")]
-fn negative_control_a_sum_without_the_entries_fixed_bytes_fails_the_start_at_the_sum() {
-    DROPPED.set(Some(FIXED_BYTES));
+/// Starts the fixture at its public sum with `name` left out of that sum, a negative control's plant. The sum is read first with no plant, and the planted sum must be less by `bytes`, the left-out storage's own figure, so a plant that drops nothing, or something else, fails with words no control expects. The plant is taken away where the call returns or unwinds, so the thread's later sums are whole.
+fn started_without(name: &'static str, bytes: usize) {
+    struct Planted;
+    impl Drop for Planted {
+        fn drop(&mut self) {
+            DROPPED.set(None);
+        }
+    }
+    let unplanted = whole(&config());
+    let _planted = Planted;
+    DROPPED.set(Some(name));
+    let planted = whole(&config());
+    assert_eq!(planted, unplanted - bytes, "the sum without {name}");
     started_at_its_sum(config());
 }
 
-/// Negative control of the equality: a sum that leaves out one part of the driver's eight, the client's request table, states less than the start charges, so the start at that sum is refused at the stage whose charge passes it.
+/// Negative control of the equality: a sum that leaves out the entries' fixed bytes, their records and their waiters, states less than the start charges by exactly those bytes, so the start at that sum is refused at the stage whose charge passes it, by the budget's own refusal under that sum.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-#[should_panic(expected = "a start at the sum comes up: Stage(")]
+#[should_panic(expected = "a stage's charge passed the sum: Stage(")]
+fn negative_control_a_sum_without_the_entries_fixed_bytes_fails_the_start_at_the_sum() {
+    started_without(FIXED_BYTES, config_tests::fixed_bytes(&config()));
+}
+
+/// Negative control of the equality: a sum that leaves out one part of the driver's eight, the client's request table, states less than the start charges by that table's own charge, which the case forms from the engine's validator apart from the sum, so the start at that sum is refused at the stage whose charge passes it, by the budget's own refusal under that sum.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+#[should_panic(expected = "a stage's charge passed the sum: Stage(")]
 fn negative_control_a_sum_without_the_driver_s_request_table_fails_the_start_at_the_sum() {
-    DROPPED.set(Some("request table"));
-    started_at_its_sum(config());
+    let fixture = config();
+    let arena = fixture.dataplane.config().arena.validate();
+    let client = &fixture.clients[0];
+    let shape = EndpointConfig {
+        peers: 1,
+        request_slots: client.caps.slots,
+        peer_requests: client.caps.slots,
+        receive_reserve: fixture.dataplane.reserve,
+        batch: client.batch,
+    };
+    let table = shape.validate::<ClientRequest>(&arena.expect("the fixture's arena"));
+    started_without(
+        "request table",
+        table.expect("the fixture's shape").charge(),
+    );
 }
 
 /// The parts of what a start charges, in the order the start charges them, as a refusal names them: the case's own list, read from the start's body.
