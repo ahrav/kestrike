@@ -519,9 +519,14 @@ bump committed and not whose: this start's, or that of another incarnation of th
 The code holds a sequence that would finish such a first acquisition by itself (`Fresh::resume`), and no build that
 runs on a host calls it, so take no wait for it as a step. What is known of it comes from cases over stand-ins: a
 store in memory, a reservation table in memory and a simulated disk. No case read a real table or a real volume, and
-none shows what a volume does with a write that it accepted from an owner that ended. On a host, a process keeps the
-device's VFIO group while it lives, stopped or not, so a second incarnation opens the device only once the first has
-ended.
+none shows what a volume does with a write that it accepted from an owner that ended.
+
+Three things stand between an earlier owner process of a host and the host's next start. One process holds the VFIO
+group of the device's function while it lives, stopped or not, and another process's open of that group is refused
+([the row ONE-GROUP-HOLDER](../../storage-assumptions.md#the-assumptions)); this was read on two shared volumes. The
+lock of the state directory refuses a second start over the same directory. Behind a forced detach and a new attach
+the volume stands behind another function, and the earlier process's function is gone. The last two are known from the
+code alone.
 
 ### Step U1: Confirm the reservation state
 

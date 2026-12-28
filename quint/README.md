@@ -1732,7 +1732,7 @@ before.
 | The record names the restart's host at `E > 0`. | `rec` holds the generation, volume and owner that `restartRecords` read, at an `E` above 0 and below `EMAX`. | The shard record, read again, names this host owner of this active volume at `E > 0`. |
 | The listing is exactly the owner's attachment. | `listed` of the volume is the host alone. | `poll::resumed` over the control plane's listing. |
 | The volume record holds the owner's attach alone. | `events` of the volume is the host alone. | The volume record's whole history is the host's one attach. |
-| Page 0 holds an earlier generation's fence. | `fb` holds no attempt of the record's generation. | The fence of page 0 names a generation below the record's. |
+| Page 0 holds no fence of a tenure of the record's generation. | `fb` holds no attempt of the record's generation. | Page 0 holds zero, a seal at or below the record's generation, or an activated session of an earlier generation. |
 
 The admission takes the `E` the record holds at the Report for its bump,
 as the code's admission reads the shard record again. A bump of an earlier
@@ -1822,7 +1822,10 @@ The model's ended first acquisition is an attempt whose bump's reply was
 lost. It issues no later command, and the model holds no coverage page, no
 record version and no Confirm step of its own. The late writes of an ended
 process therefore rest on the code alone, on the cases the obligation record
-`fresh-acquisition-resume-unfenced` names:
+`fresh-acquisition-resume-unfenced` names. The write that closes a first
+acquisition behind its last page fence (`close` in `failover/fresh.rs`), and
+with it a first start that pauses behind its Confirm, stands outside the model
+as well:
 
 | Late write of the ended process | What the Rust cases hold | Model |
 | --- | --- | --- |
