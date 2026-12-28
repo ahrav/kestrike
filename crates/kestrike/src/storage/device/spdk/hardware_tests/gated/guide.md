@@ -1748,8 +1748,9 @@ state it.
 | `KESTRIKE_CELL_LOAD_FILLS` | unset or empty, or the refills the load sends at the most: a whole number above 0, beside the two words of the rate. It stands beside no instant, or beside `KESTRIKE_CELL_POINT=segment-write`; beside another point or a word of `KESTRIKE_CELL_INSTANT` it exits 2. |
 
 Each start of a cycle carries the three words as the cycle's first start read them: they size the layout the
-first tenure seeds, and a start that sizes another is refused `sizing-carried`. A `fill` and a `mark` whose
-words state another rate or load than the start's exit 2.
+first tenure seeds, and a start that sizes another is refused `sizing-carried`. A `fill` at a point whose words
+state another rate or load than the start's armed record exits 2. A `mark` whose words give another count than
+the head of the former's table record reads that record void.
 
 **The shape.** Under a rate the owner takes its shape from the one rule the product's start plan takes it from,
 `AttachShape::derive` in `crates/kestrike/src/storage/device/shape.rs`, under the grant the kind's driver is
@@ -1805,13 +1806,13 @@ first payload write that reaches the recording wrapper while the read commands t
 not handed back stand at 128 and the payload writes, that write among them, at 32, and it keeps that write
 from the device. Two things bring the table there. A payload write that would be the 32nd while fewer than 128
 read commands stand is answered as behind a full queue, and the cache submits it again. And from the turn the
-pending read commands and payload writes pass half the count, the wrapper hands the cache no completion: what
+pending read commands and payload writes reach half the count, the wrapper hands the cache no completion: what
 the driver completes waits in its order, so each read and each write the load opens stays pending. The stall
 ends at the hold. A table that does not fill inside 16,777,216 picks ends the arming behind an `unheld` line,
 the completions flow again, and `fill` ends 1 at its limit with no `HELD`.
 
-The `armed` line of `cell-writes` states the count the hold waited for, `"full":{"reads":128,"writes":32,
-"depth":192}`, beside `"behind":"publication"`, and the replay holds such a hold to a payload write behind a
+The `armed` line of `cell-writes` states the count the hold waited for, `"full":{"depth":192,"reads":128,
+"writes":32}`, beside `"behind":"publication"`, and the replay holds such a hold to a payload write behind a
 publication, whichever it is: the record states no read, so it does not show which write stood at the count.
 The armed record `cell-armed.<ordinal>` states `rate`, the two rates, and `load`, the refills. The trip record
 gains the member `table`:
@@ -1854,7 +1855,7 @@ owner's record counts each act as owed, and then reads the owner's table record 
 count. It prints that line as `FULL` and exits 0, and the caller asks for the detach at that line; where no
 window reaches the count inside `KESTRIKE_CELL_LIMIT_S` it exits 1. The detach is the provider's and comes at
 no turn the owner chooses, so the owner states its table as its turns read it, in `cell-table.<ordinal>` of the
-state directory: a first line of the tenure (`run`, `cycle`, `ordinal`, `session`), the count (`reads`,
+state directory: a first line of `form`, the tenure (`run`, `cycle`, `ordinal`, `session`), the count (`reads`,
 `writes`, `depth`) and `period_us`, and then one line for each 10,000 us of the turn clock in which the load
 ran, 2,000 lines at the most:
 
