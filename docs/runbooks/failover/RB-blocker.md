@@ -517,9 +517,11 @@ registered or not, and each later start's restart refuses `unheld` and parks as 
 bump committed and not whose: this start's, or that of another incarnation of the host.
 
 The code holds a sequence that would finish such a first acquisition by itself (`Fresh::resume`), and no build that
-runs on a host calls it, so take no wait for it as a step. What is known of it comes from cases over stand-ins: a store in memory, a reservation table in memory and a simulated disk. No case
-read a real table or a real volume. In particular no reading shows that a volume ends the commands of a controller that
-a new start reset, or what a volume does with a write that it accepted from an owner that ended.
+runs on a host calls it, so take no wait for it as a step. What is known of it comes from cases over stand-ins: a
+store in memory, a reservation table in memory and a simulated disk. No case read a real table or a real volume, and
+none shows what a volume does with a write that it accepted from an owner that ended. On a host, a process keeps the
+device's VFIO group while it lives, stopped or not, so a second incarnation opens the device only once the first has
+ended.
 
 ### Step U1: Confirm the reservation state
 
