@@ -738,9 +738,9 @@ first of the two to its capacity.
 In a delta region of fewer
 than 1,024 blocks each 128 of this paragraph reads 32. What a pass lets in is its
 time at the tenure's own pace, the highest of
-its last two view periods and the one that runs, which is read over the time
-since the turn before its first block or record byte and over a quarter view
-period at the least. The time of a pass's units
+its last two view periods and the one that runs, which counts once a quarter
+view period has passed since the turn before its first block or record byte
+and is read over that time. The time of a pass's units
 is the longest of three: the paced interval of 100 microseconds a unit for
 each run but the last; the units' writes and read-backs above the share's
 bulk room, at what the recovery share leaves beside the journal's blocks at

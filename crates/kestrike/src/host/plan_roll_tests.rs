@@ -1196,8 +1196,8 @@ fn a_pace_that_returns_behind_a_rest_under_the_bound_is_read_in_a_quarter_view_p
             left.refused_ahead_of_the_exit, 0,
             "{view_us}: PUTs refused ahead of the roll: 100 PUTs a second bring the head to {UNDER} blocks \
              under the bound, the stream rests three view periods and returns at a block a millisecond; the \
-             running sample divides its blocks by the time since the turn before the first of them, and by \
-             a quarter view period at the least"
+             running sample divides its blocks by the time since the turn before the first of them, once \
+             that time is a quarter view period"
         );
     }
 }
