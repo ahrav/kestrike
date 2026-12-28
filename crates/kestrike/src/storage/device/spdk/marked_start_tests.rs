@@ -1,0 +1,431 @@
+//! - LIFTED-BY-THE-PROOF: the start walks the proof's whole order, removes the mark at the proof's last step, passes its admission and attaches in the same boot. The proof ends before the first native call.
+//! - MARK-KEPT: a refusal before the first controller call or at an intermediate proof step preserves the mark's inode and bytes. Admission then refuses the start.
+//! - STANDING-READS: the admission judges a mark of another boot, a malformed mark and a missing mark, and the controller's log stays empty.
+//! - REMOVES-ITS-FILE: a proven lift removes the file the start read. A replacing file and changed bytes stay.
+
+use std::cell::Cell;
+use std::fs;
+use std::os::unix::fs::MetadataExt;
+use std::path::PathBuf;
+
+use super::super::disk_tests::{Call, calls};
+use super::super::quiet::tests::{DISABLED, Double, LEFT, ORDER, Scene};
+use super::super::quiet::{Certificate, admitted};
+use super::super::withheld::Handed;
+use super::super::withheld_tests::{MARK, Rig, released, rig, stamp_mark};
+use super::{quiet_boot, under_mark};
+use crate::bind::{DEVICE_LOCKS, DeviceLock, InstanceMark};
+use crate::native::{Unopened, registration_tests};
+
+const NAME: &str = "cell-unstopped";
+const EARLIER: &str = "f0e1d2c3-b4a5-4968-8776-5a4b3c2d1e0f";
+
+fn line(why: &str) -> String {
+    format!(
+        "cell-unstopped holds this boot's id: a process may have taken this state directory's device in this \
+         boot, and no proof of a quiet controller lifts the mark: {why}; reboot the host before the next start"
+    )
+}
+
+struct Place {
+    rig: Rig,
+    instance: String,
+    boot: String,
+}
+
+impl Place {
+    fn new(bdf: &str) -> Self {
+        let rig = rig(bdf);
+        let mappings = rig.setup.lock.mappings().unwrap();
+        Self {
+            rig,
+            instance: mappings.instance,
+            boot: mappings.boot,
+        }
+    }
+
+    fn mark(&self) -> PathBuf {
+        self.rig.setup.state.join(NAME)
+    }
+
+    /// Plants the mark a killed owner leaves: the running boot's id.
+    fn killed(&self) {
+        fs::write(self.mark(), &self.boot).unwrap();
+    }
+
+    /// The inode detects replacement even when the bytes match; the bytes detect edits to the same inode.
+    fn standing(&self) -> Option<(u64, Vec<u8>)> {
+        let inode = fs::metadata(self.mark()).ok()?.ino();
+        Some((inode, fs::read(self.mark()).unwrap()))
+    }
+
+    fn shown(&self) -> Option<(&str, &str)> {
+        Some((&self.instance, &self.boot))
+    }
+
+    fn bound() -> Option<InstanceMark> {
+        Some(InstanceMark::of(MARK))
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Read {
+    /// The line of a start that ended marked: the proof's refusal, or the admission's.
+    marked: Option<String>,
+    /// The count of native calls when the proof removed the mark.
+    native_at_lift: Option<usize>,
+}
+
+fn read(
+    place: &Place,
+    double: &Double,
+    shown: Option<(&str, &str)>,
+    mark: Option<InstanceMark>,
+) -> Read {
+    let (lock, host) = (&place.rig.setup.lock, place.rig.setup.host());
+    let at_lift = Cell::new(None);
+    let proved = under_mark(host, lock, shown, mark, |_, lift| {
+        let pause = |interval| double.paused(interval);
+        admitted(double, pause, |proof| {
+            at_lift.set(Some(calls().len()));
+            lift(proof)
+        })
+    });
+    let boot = shown.map(|(_, boot)| boot);
+    let admission =
+        proved.and_then(|()| lock.admit_boot(boot).map_err(|refused| refused.to_string()));
+    Read {
+        marked: admission.err(),
+        native_at_lift: at_lift.get(),
+    }
+}
+
+const ADMITTED: Read = Read {
+    marked: None,
+    native_at_lift: None,
+};
+
+#[test]
+fn a_start_under_a_mark_of_the_running_boot_lifts_it_behind_the_proof_and_attaches_in_the_same_boot()
+ {
+    let place = Place::new("0000:c9:01.0");
+    let lock = &place.rig.setup.lock;
+    place.killed();
+    let double = Double::over(Scene::killed());
+
+    let first = read(&place, &double, place.shown(), Place::bound());
+    let proven = Read {
+        marked: None,
+        native_at_lift: Some(0),
+    };
+    assert_eq!(first, proven, "the proof ends before the first native call");
+    assert_eq!(double.log(), ORDER[..16], "the proof's calls, in its order");
+    assert_eq!(double.writes(), [DISABLED], "one write: the disable");
+    assert_eq!(
+        place.standing(),
+        None,
+        "the proof's last step removed the mark"
+    );
+
+    let laid = lock.lay_boot_mark(&place.boot).unwrap();
+    let mut registration = registration_tests::registered(&place.rig.env, &place.rig.arena);
+    let pending = place.rig.checked(&mut registration);
+    assert!(calls().contains(&Call::Connect), "the start attached");
+    released(Handed::Pending(pending), registration);
+    lock.lift_boot_mark(laid).unwrap();
+
+    let again = Double::over(Scene::killed());
+    let second = read(&place, &again, place.shown(), Place::bound());
+    assert_eq!(second, ADMITTED, "the next start meets no mark");
+    assert_eq!(again.log(), [""; 0], "and calls no controller");
+    assert_eq!(place.standing(), None);
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Refused {
+    line: String,
+    controller_calls: usize,
+    native_calls: usize,
+    mark_kept: bool,
+}
+
+fn refused(
+    place: &Place,
+    scene: Scene,
+    shown: Option<(&str, &str)>,
+    mark: Option<InstanceMark>,
+) -> (Refused, Vec<u32>) {
+    let planted = place.standing();
+    let double = Double::over(scene);
+    let left = read(place, &double, shown, mark);
+    assert_eq!(left.native_at_lift, None, "a refused start removes no mark");
+    let refused = Refused {
+        line: left.marked.expect("the start ends marked"),
+        controller_calls: double.log().len(),
+        native_calls: calls().len(),
+        mark_kept: planted.is_some() && place.standing() == planted,
+    };
+    (refused, double.writes())
+}
+
+fn kept(why: &str, controller_calls: usize) -> Refused {
+    Refused {
+        line: line(why),
+        controller_calls,
+        native_calls: 0,
+        mark_kept: true,
+    }
+}
+
+#[test]
+fn a_refusal_ahead_of_the_proof_calls_no_controller_and_keeps_the_mark() {
+    let unmarked = Place::new("0000:c9:02.0");
+    unmarked.killed();
+    let why = "the mapped device entry carries no mark of the instance its bind bound";
+    assert_eq!(
+        refused(&unmarked, Scene::killed(), unmarked.shown(), None).0,
+        kept(why, 0),
+        "an entry with no instance mark"
+    );
+
+    let other = Place::new("0000:c9:03.0");
+    other.killed();
+    stamp_mark(other.rig.setup.host(), "0000:c9:03.0", MARK + 1);
+    assert_eq!(
+        refused(&other, Scene::killed(), other.shown(), Place::bound()).0,
+        kept("the bound claim: Identity(Instance)", 0),
+        "a function of another instance at the recorded address"
+    );
+
+    let model = Place::new("0000:c9:04.0");
+    model.killed();
+    let device = model.rig.setup.host().pci("0000:c9:04.0").join("device");
+    fs::write(device, "0x8062\n").unwrap();
+    let why = "the bound claim: Identity(Pci { read: Some((7439, 32866)) })";
+    assert_eq!(
+        refused(&model, Scene::killed(), model.shown(), Place::bound()).0,
+        kept(why, 0),
+        "a function of another PCI pair at the recorded address"
+    );
+
+    let held = Place::new("0000:c9:05.0");
+    held.killed();
+    let locks = held
+        .rig
+        .setup
+        .host()
+        .under_root(std::path::Path::new(DEVICE_LOCKS));
+    let address = DeviceLock::acquire(&locks, "0000:c9:05.0").unwrap();
+    assert_eq!(
+        refused(&held, Scene::killed(), held.shown(), Place::bound()).0,
+        kept("the bound claim: DeviceLock(WouldBlock)", 0),
+        "another holder of the address lock"
+    );
+    drop(address);
+
+    let moved = Place::new("0000:c9:06.0");
+    fs::write(moved.mark(), EARLIER).unwrap();
+    let shown = Some((moved.instance.as_str(), EARLIER));
+    let why = "the mappings are not this host's from this boot: Boot";
+    assert_eq!(
+        refused(&moved, Scene::killed(), shown, Place::bound()).0,
+        kept(why, 0),
+        "mappings of another boot than the running one"
+    );
+}
+
+#[test]
+fn a_proof_that_ends_at_a_middle_step_keeps_the_mark() {
+    let busy = Place::new("0000:c9:07.0");
+    busy.killed();
+    let mut scene = Scene::killed();
+    scene.unopened = Some(|| Unopened::Busy);
+    let why = "step 3 (the function's device file): the group has another holder";
+    assert_eq!(
+        refused(&busy, scene, busy.shown(), Place::bound()),
+        (kept(why, 3), vec![]),
+        "a device file that does not open"
+    );
+
+    let mastering = Place::new("0000:c9:08.0");
+    mastering.killed();
+    let mut scene = Scene::killed();
+    scene.behind_open = LEFT;
+    let why = "step 4 (the command register): bus mastering reads set";
+    assert_eq!(
+        refused(&mastering, scene, mastering.shown(), Place::bound()),
+        (kept(why, 4), vec![]),
+        "bus mastering still set behind the open"
+    );
+
+    let ready = Place::new("0000:c9:09.0");
+    ready.killed();
+    let mut scene = Scene::killed();
+    scene.drops_ready = None;
+    let why =
+        "step 6 (the controller's disable): ready stayed set through 1000 reads of the status";
+    assert_eq!(
+        refused(&ready, scene, ready.shown(), Place::bound()),
+        (kept(why, 1008), vec![DISABLED]),
+        "a controller that keeps ready set behind the disable's write"
+    );
+}
+
+#[test]
+fn a_mark_of_another_standing_reaches_the_admission_with_the_controller_uncalled() {
+    let place = Place::new("0000:c9:0a.0");
+    let double = Double::over(Scene::killed());
+    let judged = |shown, mark| {
+        let left = read(&place, &double, shown, mark);
+        (
+            left,
+            double.log().len(),
+            place.standing().map(|(_, bytes)| bytes),
+        )
+    };
+    let marked = |line: &str| Read {
+        marked: Some(line.to_owned()),
+        native_at_lift: None,
+    };
+
+    assert_eq!(
+        judged(place.shown(), Place::bound()),
+        (ADMITTED, 0, None),
+        "no mark"
+    );
+
+    fs::write(place.mark(), EARLIER).unwrap();
+    assert_eq!(
+        judged(place.shown(), Place::bound()),
+        (ADMITTED, 0, None),
+        "the admission removes a mark of another boot"
+    );
+
+    fs::write(place.mark(), "no boot's id").unwrap();
+    let malformed = "cell-unstopped holds no boot's id; reboot the host before the next start and remove the file";
+    assert_eq!(
+        judged(place.shown(), Place::bound()),
+        (marked(malformed), 0, Some(b"no boot's id".to_vec())),
+        "a malformed mark"
+    );
+    let equal = Some((place.instance.as_str(), "no boot's id"));
+    let current = "cell-unstopped holds this boot's id: a process may have taken this state directory's device in \
+                   this boot, and no stop of it was proven; reboot the host before the next start";
+    assert_eq!(
+        judged(equal, Place::bound()),
+        (marked(current), 0, Some(b"no boot's id".to_vec())),
+        "a mark that equals a malformed boot id"
+    );
+
+    place.killed();
+    let unread = "cell-unstopped stands and the host's boot id cannot be read; reboot the host before the next start";
+    assert_eq!(
+        judged(None, Place::bound()),
+        (marked(unread), 0, Some(place.boot.clone().into_bytes())),
+        "a host whose instance and boot do not read"
+    );
+}
+
+#[test]
+fn the_host_s_own_route_refuses_a_function_whose_config_does_not_open_and_keeps_the_mark() {
+    let place = Place::new("0000:c9:0b.0");
+    place.killed();
+    let planted = place.standing();
+    let (lock, host) = (&place.rig.setup.lock, place.rig.setup.host());
+    let refused = quiet_boot(host, lock, place.shown(), Place::bound()).unwrap_err();
+    let step = line("step 1 (the function's open by its config): ");
+    let (opening, _) = step.split_once("; reboot").unwrap();
+    assert!(refused.starts_with(opening), "{refused}");
+    assert!(
+        refused.ends_with("; reboot the host before the next start"),
+        "{refused}"
+    );
+    assert_eq!(place.standing(), planted);
+    assert_eq!(calls(), [], "the route makes no native call");
+}
+
+fn certificate() -> Certificate {
+    let double = Double::over(Scene::killed());
+    let mut made = None;
+    let kept = |proof| {
+        made = Some(proof);
+        Ok(())
+    };
+    admitted(&double, |interval| double.paused(interval), kept).unwrap();
+    made.unwrap()
+}
+
+#[test]
+fn a_proven_lift_removes_the_file_the_start_read_and_no_other() {
+    let place = Place::new("0000:c9:0c.0");
+    let lock = &place.rig.setup.lock;
+    let boot = place.boot.as_str();
+
+    place.killed();
+    let read = lock.current_boot_mark(boot).unwrap();
+    lock.lift_proven_boot_mark(read, boot, certificate())
+        .unwrap();
+    assert_eq!(place.standing(), None, "the mark the start read is removed");
+
+    place.killed();
+    let read = lock.current_boot_mark(boot).unwrap();
+    fs::remove_file(place.mark()).unwrap();
+    place.killed();
+    let replaced = place.standing();
+    let displaced = lock
+        .lift_proven_boot_mark(read, boot, certificate())
+        .unwrap_err();
+    assert_eq!(
+        displaced.to_string(),
+        "cell-unstopped: its name links another file than the one this process laid or read, which stays as \
+         it stands"
+    );
+    assert_eq!(
+        place.standing(),
+        replaced,
+        "a file that replaced the mark stays"
+    );
+
+    let read = lock.current_boot_mark(boot).unwrap();
+    fs::write(place.mark(), EARLIER).unwrap();
+    let changed = place.standing();
+    let reread = lock
+        .lift_proven_boot_mark(read, boot, certificate())
+        .unwrap_err();
+    assert_eq!(
+        reread.to_string(),
+        "cell-unstopped: second read: the mark holds the running boot's id no longer"
+    );
+    assert_eq!(
+        place.standing(),
+        changed,
+        "bytes that changed in place stay"
+    );
+}
+
+#[test]
+fn only_a_mark_that_holds_a_well_formed_running_boot_s_id_reads_as_current() {
+    let place = Place::new("0000:c9:0d.0");
+    let lock = &place.rig.setup.lock;
+    let current = |held: Option<&str>, boot: &str| {
+        let _ = fs::remove_file(place.mark());
+        if let Some(held) = held {
+            fs::write(place.mark(), held).unwrap();
+        }
+        lock.current_boot_mark(boot).is_some()
+    };
+    let boot = place.boot.as_str();
+    assert!(current(Some(boot), boot), "the running boot's id");
+    assert!(!current(None, boot), "no mark");
+    assert!(!current(Some(EARLIER), boot), "another boot's id");
+    assert!(!current(Some("no boot's id"), boot), "a malformed mark");
+    assert!(
+        !current(Some("no boot's id"), "no boot's id"),
+        "a malformed boot id"
+    );
+    let longer = format!("{boot}\n");
+    assert!(
+        !current(Some(&longer), boot),
+        "the id with a byte behind it"
+    );
+}

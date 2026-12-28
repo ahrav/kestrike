@@ -3,10 +3,10 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 68 |
+| Revision | 69 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
-| Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
+| Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would create, attach or detach a volume, or re-enable I/O, before the decision step names its command and approver. |
 | Required access | `{report_viewer}`; `{state_dir}` on `{reconciler_host}`; a read of the journal of the unit `kestrike-reconciler` on `{reconciler_host}` (step V1's reread); `{directory_file}` on `{reconciler_host}` (the owner host's instance, step D1); `{ec2_read_role}` in `{region}`; `{store_read_role}`. The access of the device registrant read (steps F0 and F1), of the registrant removal (step F2), of the enable-I/O act (step V4) and of step D1's boot ID read on the owner's host: `TBD - BLOCKS EXECUTION`. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
@@ -661,6 +661,69 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the decision record.
+
+## A start that the mark of the boot refuses
+
+An owner's start reads the mark of the boot, the entry `cell-unstopped` of its state directory, under the
+directory's owner lock (`bind/boot_mark.rs`). On a host that its configuration lists as one that may run with no
+IOMMU, the start lays the mark ahead of its dataplane and lifts it behind an end that left no device in reach of
+memory, so an owner that was killed leaves a mark that holds the running boot's id. The next start of that boot
+makes the proof of a quiet
+controller (`storage/device/spdk/marked_start.rs`): under the bound claim of the recorded device entry it
+disables the volume's controller while the controller cannot write memory, reads it back as stopped and
+removes the mark. A start whose proof is refused ends with status 10 and one line on standard error. The line
+opens `kestrike-owner: run: cell-unstopped holds this boot's id`, names what refused behind the words
+`no proof of a quiet controller lifts the mark:`, and ends `reboot the host before the next start`.
+The supervisor starts the next owner behind its backoff, which is capped at 8 s
+(`POLICY` in `bind/supervise/shell.rs`), and each such
+start is refused again until a start's proof passes or the host boots again. The alarm catalog holds no row
+for these ends.
+
+On this tree the owner binary is a lab build ([RB-activation](RB-activation.md)). Its start gives the proof no
+mark of the instance the entry's bind bound, since the mappings file's format holds none, so the proof refuses
+ahead of every device access, with `the mapped device entry carries no mark of the instance its bind bound`,
+and every start under a mark of the running boot ends with status 10 until the host boots again.
+
+A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) is given no standby, so
+nothing serves it until a start passes.
+
+### Step M1: Read the refused start and ask for the reboot
+
+- **Effect:** READ-ONLY
+- **Precondition:** the journal of the owner's unit on the owner's host shows runs of one volume that end with
+  status 10, or the newest end of that volume's supervisor record reads `exit=10`.
+- **Target proof:** the run's line names `cell-unstopped`, and the state directory that the volume's
+  configuration names holds an entry of that name.
+- **Action:** read the last line that each refused run wrote to standard error, in the journal of the owner's
+  unit, and the newest end of the supervisor's record, which the owner binary's word `status` prints. The
+  access of both reads on the owner's host: `TBD - BLOCKS EXECUTION`. Read the shard record's reach and its
+  standby. Take the line by its form:
+
+  | The line | What it asks |
+  | --- | --- |
+  | `cell-unstopped holds this boot's id: ... no proof of a quiet controller lifts the mark: <what refused>; reboot the host before the next start` | A reboot of the owner's host. `<what refused>` is the entry with no instance mark, the mappings, the bound claim, or a step of the proof by its number and name. |
+  | `cell-unstopped holds no boot's id; reboot the host before the next start and remove the file` | A reboot of the owner's host, and behind it the removal of the entry `cell-unstopped` from the state directory. |
+  | `cell-unstopped stands and the host's boot id cannot be read; reboot the host before the next start`, or the same line with `is malformed` | A reboot of the owner's host. |
+  | `cell-unstopped: <step>: <error>` | No reboot by this line alone: a read or a removal of the mark failed. Escalate with the line. |
+
+  Ask `{escalation_owner}` for the reboot by that word, with the host, the volume and the line: a reboot of the
+  instance, which keeps the host's local disks and its attachments. Say with the request that a stop and start
+  of the instance, its termination and its replacement are other acts, and that each of them loses the bytes of
+  a disk that leaves with its instance, as the disk of a shard of reach `Reach::Instance` does. The reboot's
+  command and its approver: `TBD - BLOCKS EXECUTION`, since no owner ruling names either, and the reboot takes
+  every owner of that host down for its length.
+- **Expected invariant:** every refused run leaves the mark with its bytes and takes no memory of the
+  dataplane.
+  The first start under another boot id reads the mark as stale, removes it and goes on.
+- **Timeout:** none for the read. A shard of single reach serves nothing while the starts are refused.
+- **Deviation:** a later run of the same boot passes and the owner serves: a start's proof lifted the mark;
+  record the run and stop. The line names step 6 or step 7 of the proof on each start: the controller does not
+  read as stopped; ask for the reboot and name the step. The runs end with another status than 10: this
+  section does not apply; read the status in the owner binary's usage text.
+- **Retry or reconcile:** the supervisor repeats the start; the operator repeats the read behind the reboot.
+- **Rollback or roll-forward:** none.
+- **Evidence:** the lines, the supervisor record's newest start and end, the shard record's reach and standby,
+  and the request for the reboot with its answer.
 
 ## A recorded acceptance output
 

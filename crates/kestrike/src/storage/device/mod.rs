@@ -222,10 +222,14 @@ pub use shape::{AttachShape, ShapeMember, ShapeRefusal};
 pub use spdk::BoundClaim;
 #[cfg(test)]
 pub use spdk::CanaryError;
+#[cfg(any(test, kestrike_lab))]
+pub(crate) use spdk::QuietCertificate;
 pub use spdk::connect;
 #[cfg(all(feature = "measure", not(test)))]
 #[doc(hidden)]
 pub use spdk::measure;
+#[cfg(any(test, kestrike_lab))]
+pub use spdk::quiet_boot;
 #[cfg(kestrike_lab)]
 pub(crate) use spdk::withheld;
 #[cfg(test)]

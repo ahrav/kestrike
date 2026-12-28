@@ -369,3 +369,45 @@ impl OwnerLock {
         removed(self.directory(), &laid.0, None)
     }
 }
+
+/// `CurrentMark` holds the mark's file, which held the caller's `boot` id when
+/// [`OwnerLock::current_boot_mark`] read it.
+#[cfg(any(test, kestrike_lab))]
+#[derive(Debug)]
+pub(crate) struct CurrentMark(File);
+
+#[cfg(any(test, kestrike_lab))]
+impl OwnerLock {
+    pub(crate) fn current_boot_mark(&self, boot: &str) -> Option<CurrentMark> {
+        let file = self.directory().regular(name(), false).ok()?;
+        let held = held(&file).ok()?;
+        let current = formed_boot_id(boot) && MarkedBoot::of(&held, boot) == MarkedBoot::Current;
+        current.then_some(CurrentMark(file))
+    }
+
+    /// `lift_proven_boot_mark` removes `mark` and syncs the directory (REMOVES-ITS-FILE). It consumes
+    /// `proof`, the certificate of a quiet controller. It reads `mark` again first and removes the entry only
+    /// if the file still holds `boot`.
+    ///
+    /// # Errors
+    ///
+    /// [`BootMarkRefusal::Step`] if the second read fails or finds other bytes than `boot`; the mark's entry
+    /// is then unchanged. Otherwise the refusals of [`OwnerLock::lift_boot_mark`].
+    pub(crate) fn lift_proven_boot_mark(
+        &self,
+        mark: CurrentMark,
+        boot: &str,
+        proof: crate::storage::device::QuietCertificate,
+    ) -> Result<(), BootMarkRefusal> {
+        let _ = proof;
+        let held = held(&mark.0).map_err(at("second read"))?;
+        if MarkedBoot::of(&held, boot) != MarkedBoot::Current {
+            let other = "the mark holds the running boot's id no longer";
+            return Err(BootMarkRefusal::Step(
+                "second read",
+                io::Error::other(other),
+            ));
+        }
+        removed(self.directory(), &mark.0, None)
+    }
+}

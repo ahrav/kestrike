@@ -110,12 +110,14 @@ mod inline_refusal_tests;
 mod limits;
 #[cfg(test)]
 mod limits_tests;
+#[cfg(any(test, kestrike_lab))]
+mod marked_start;
 mod native;
 #[cfg(test)]
 mod notice_tests;
 #[cfg(test)]
 mod outstanding_tests;
-#[cfg(any(test, feature = "measure"))]
+#[cfg(any(test, feature = "measure", kestrike_lab))]
 mod quiet;
 #[cfg(test)]
 mod reach_tests;
@@ -169,6 +171,8 @@ pub(crate) use hardware_tests::cpus_of as cell_cpus_of;
 pub use hardware_tests::measure;
 pub use limits::LimitsError;
 pub(crate) use limits::MAX_COMMAND;
+#[cfg(any(test, kestrike_lab))]
+pub use marked_start::quiet_boot;
 pub(crate) use native::{Native, Spdk};
 #[cfg(test)]
 pub(crate) use outstanding_tests::{
@@ -176,6 +180,8 @@ pub(crate) use outstanding_tests::{
     scripted_qpair_requests, scripted_registers, scripted_silent, scripted_silent_over,
     scripted_table,
 };
+#[cfg(any(test, kestrike_lab))]
+pub(crate) use quiet::Certificate as QuietCertificate;
 #[cfg(test)]
 pub(crate) use reservation_tests::{scripted_reserving, withdraw_with};
 pub use statistics::{

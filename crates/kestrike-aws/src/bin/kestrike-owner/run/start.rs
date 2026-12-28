@@ -94,6 +94,7 @@ use kestrike::host::time_namespace::{self, Source};
 use kestrike::host::{HostGate, Inputs, LabQualification};
 use kestrike::native::{Ended, bring_up};
 use kestrike::net::OwnerConfig;
+use kestrike::storage::device::quiet_boot;
 use kestrike::storage::{CpuSet, EngineBudget, LinuxPlatform, Storage};
 
 use super::exits::{End, LABELS, TAKEOVERS, takeover_word, usage, word};
@@ -530,6 +531,12 @@ impl Start<'_> {
         let boot = identity.as_ref().map(|(_, boot)| boot.as_str());
         let listed = dataplane.dma.allow_no_iommu;
         let (host, metadata) = (self.host, self.metadata);
+        let shown = identity
+            .as_ref()
+            .map(|(instance, boot)| (instance.as_str(), boot.as_str()));
+        if let Err(refused) = quiet_boot(host, &lock, shown, None) {
+            return (End::Marked, refused);
+        }
         // The steps under the mark and the bring-up with its release, to the custody they left.
         let up = |lock: &mut OwnerLock| {
             let short = |line: String| Custody::Released(((End::Failed, line), false));

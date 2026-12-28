@@ -693,7 +693,7 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
 }
 
 /// MARK-BEFORE-MEMORY through a whole run. A mark of the running boot ends the run with status 10 and the
-/// admission's line: the mark stands, no other entry changes, and the owner lock is free behind the run. So
+/// `quiet_boot` refusal line. The run preserves the mark and all other entries and leaves the owner lock available. So
 /// does every mark where the host's boot does not read. A mark of another boot is removed, and the run goes
 /// on to its next steps under the mark. A run whose boot does not read ends with status 1 ahead of them: on a
 /// host its configuration lists as one that may run without an IOMMU, since it can lay no mark, and on an
@@ -716,7 +716,8 @@ fn a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up()
     std::fs::write(&mark, BOOT).expect("a mark of the running boot");
     let before = snapshot([&files, &state]);
     let current = "kestrike-owner: run: cell-unstopped holds this boot's id: a process may have taken this \
-                   state directory's device in this boot, and no stop of it was proven; reboot the host \
+                   state directory's device in this boot, and no proof of a quiet controller lifts the mark: \
+                   the mapped device entry carries no mark of the instance its bind bound; reboot the host \
                    before the next start\n";
     assert_eq!(run(&config, Some(BOOT)), (10, current.to_owned()));
     let unread = "kestrike-owner: run: cell-unstopped stands and the host's boot id cannot be read; reboot \
