@@ -2556,11 +2556,14 @@ fn a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a
 /// refusal says that the build constructs no host gate, and a lab build's `run` constructs both gates. An
 /// entry that answers nothing for such a command line, which leaves it to the default build's refusal,
 /// fails the case, and so does one that answers the refusal only where a first word stands, one that reads
-/// a lab word behind the first word, one that passes over a first word it cannot decode or decodes it with
-/// loss, one that writes the refusal ahead of the lab line or for a lab word
+/// a lab word behind the first word, one that passes over a first word it cannot decode, one that decodes
+/// such a word with loss and then takes a lab word at the start of what it decoded, one that panics on it,
+/// one that writes the refusal ahead of the lab line or for a lab word
 /// as well, one that hands a lab word to no module or hands its module less than the whole command line,
 /// and one whose refusal, where its stream refuses the
-/// line, panics or gives another status. The child's deadline runs from its start.
+/// line, panics or gives another status. An entry that decodes a first word with loss and compares the
+/// whole of what it decoded answers the refusal as this entry does and passes. The child's deadline runs
+/// from its start.
 #[test]
 fn a_command_line_that_opens_with_no_lab_word_ends_with_the_lab_build_s_refusal_and_status_2() {
     let deadline = Duration::from_secs(60);
