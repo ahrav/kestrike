@@ -358,10 +358,25 @@ impl Journal {
             .map(|limits| limits.io)
     }
 
-    pub(crate) fn planned(layout: Layout, storage: &Storage<TestPlatform>) -> Option<Planned> {
-        let slots = storage.pool().records().len();
-        let capture = crate::host::plan::capture(slots);
-        Some((layout, crate::host::plan::SUFFIX, capture))
+    /// The bounds are those of the attached device's kind. A driver that states no facts takes the bounds of
+    /// `SUFFIX`.
+    pub(crate) fn planned(
+        layout: Layout,
+        storage: &Storage<TestPlatform>,
+        facts: Option<&crate::storage::AttachFacts>,
+    ) -> Option<Planned> {
+        use crate::host::plan::{SUFFIX, capture, suffix_bounds};
+        use crate::storage::AttachShape;
+        let region = crate::failover::records::delta_blocks(&layout);
+        let bounds = facts.map_or(SUFFIX, |facts| {
+            let flush_ns = AttachShape::suffix_flush_ns(facts.kind);
+            suffix_bounds(
+                flush_ns,
+                AttachShape::suffix_uncertified(facts.kind),
+                region,
+            )
+        });
+        Some((layout, bounds, capture(storage.pool().records().len())))
     }
 
     pub(crate) fn members(storage: &Storage<TestPlatform>) -> usize {
@@ -415,7 +430,9 @@ impl Journal {
         admit: Admit<'_>,
     ) -> Result<Self, Cut> {
         let storage = volume.storage();
-        let planned = Self::planned(layout, storage).ok_or_else(|| Cut::new("journal: no plan"))?;
+        let facts = volume.table_mut().attach_facts();
+        let planned =
+            Self::planned(layout, storage, facts).ok_or_else(|| Cut::new("journal: no plan"))?;
         let mut now = || crate::storage::Platform::now_ticks(&storage.platform);
         match stored {
             Some(stored) => Self::resumed(volume, planned, stored, (&mut now, admit)),

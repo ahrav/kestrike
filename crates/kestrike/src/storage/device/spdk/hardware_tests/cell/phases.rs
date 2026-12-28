@@ -80,7 +80,6 @@ pub(crate) struct Ran {
     pub(crate) busy: Vec<(&'static str, Busy)>,
     pub(crate) concurrency: u32,
     pub(crate) fills: u32,
-    /// `journal` holds the opening of the run's last journal and the journal's reading behind each phase of a tenure that held one, in execution order.
     pub(crate) journal: Journaled,
     pub(crate) cut: Option<Cut>,
 }
@@ -789,7 +788,6 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         }
     }
 
-    /// Opens the journal of a cold tenure whose shape carries the journal's word, behind its open and ahead of its first request.
     fn journaled<'s, 'a, R: CellRig<'a>>(
         &mut self,
         rig: &mut R,
@@ -827,7 +825,6 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         Ok(tenure)
     }
 
-    /// Writes out the blocks that a phase left unwritten, so the next phase counts its own blocks.
     fn drained<'s, 'a, R: CellRig<'a>>(
         &mut self,
         rig: &mut R,

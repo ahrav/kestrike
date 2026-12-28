@@ -562,9 +562,10 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     pub(crate) again: bool,
     offered: Vec<(u64, Request)>,
     ended: Option<String>,
-    /// The bytes of the fills in `settling`, which an acknowledgment over an open journal counts.
     settling_bytes: u64,
-    covering: Vec<(u64, [u8; 32], u64)>,
+    covering: Vec<(u64, [u8; 32], u64, bool)>,
+    settling_records: u64,
+    revoked: Vec<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -635,6 +636,8 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             ended: None,
             settling_bytes: 0,
             covering: Vec::new(),
+            settling_records: 0,
+            revoked: Vec::new(),
         })
     }
 
@@ -800,25 +803,29 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     }
 
     fn invalidate(&mut self, id: u64, key: u64, version: u64) -> Option<Outcome> {
-        match self
+        let removed = match self
             .storage
             .invalidate(&key_bytes(key), TRIES, &mut budget())
         {
-            Ok(_) => {}
+            Ok(invalidated) => invalidated.removed.is_some(),
             Err(InvalidateError::History) => return self.declined(None),
             Err(InvalidateError::BudgetExhausted | InvalidateError::Contended) => {
                 return Some(Outcome::Refused);
             }
             Err(_) => return Some(Outcome::Error),
-        }
+        };
+        let (revoked, kept) = (self.offered.drain(..)).partition(|(_, offer)| offer.key == key);
+        self.offered = kept;
+        (self.revoked).extend(revoked.into_iter().map(|(fill, _): (u64, Request)| fill));
         self.marks.feed += 1;
         match self.storage.advance_coverage(self.marks.feed) {
             Ok(_) if self.journal.is_some() => {
-                self.covering.push((id, key_bytes(key), version));
+                self.covering.push((id, key_bytes(key), version, removed));
                 None
             }
             Ok(_) => {
                 self.settling.push(id);
+                self.settling_records += u64::from(removed);
                 None
             }
             Err(_) => Some(Outcome::Error),
@@ -887,6 +894,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                     drop(lease);
                     self.settling.push(id);
                     self.settling_bytes = self.settling_bytes.saturating_add(bytes as u64);
+                    self.settling_records += 1;
                     super::holds::published(id);
                 }
                 Err(FillPublishError::History) => {
@@ -1141,6 +1149,7 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
 
     fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         self.deliver(ended);
+        ended.extend(self.revoked.drain(..).map(|id| (id, Outcome::Error)));
         self.offer(ended);
         self.advance(ended);
         self.reclaim();
@@ -1149,10 +1158,13 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
         if let Some(journal) = self.journal.as_deref_mut() {
             let began = clock_ns();
             let mut stepped = journal.certify(self.storage);
-            for (id, key, version) in std::mem::take(&mut self.covering) {
+            for (id, key, version, removed) in std::mem::take(&mut self.covering) {
                 match journal.covered(&key, version) {
-                    Ok(true) => self.settling.push(id),
-                    Ok(false) => self.covering.push((id, key, version)),
+                    Ok(true) => {
+                        self.settling.push(id);
+                        self.settling_records += u64::from(removed);
+                    }
+                    Ok(false) => self.covering.push((id, key, version, removed)),
                     Err(cut) => {
                         ended.push((id, Outcome::Error));
                         stepped = stepped.and(Err(cut));
@@ -1178,7 +1190,7 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
             Some(journal) => {
                 let outcome = recorded(live, journaled, metadata);
                 if outcome == Outcome::Acked {
-                    journal.acked(self.settling.len() as u64, self.settling_bytes);
+                    journal.acked(self.settling_records, self.settling_bytes);
                 }
                 Some(outcome)
             }
@@ -1187,7 +1199,7 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
         if let Some(outcome) = outcome {
             debug_assert!(self.settling.is_empty() || self.marks.retired());
             ended.extend(self.settling.drain(..).map(|id| (id, outcome)));
-            self.settling_bytes = 0;
+            (self.settling_bytes, self.settling_records) = (0, 0);
         }
     }
 }
