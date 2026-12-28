@@ -1179,7 +1179,8 @@ const LISTED: usize = 1 << 14;
 /// # Errors
 ///
 /// `scanned_entry` returns an error with the text [`MOUNTED`] when the opened entry's mount ID differs from
-/// `mount`. It propagates the errors of the open, of [`Place::of`] and of the metadata reads.
+/// `mount`. `scanned_entry` propagates errors from `directory.entry` and `directory.target_metadata`. For
+/// [`Place::of`] and `entry.metadata()`, it propagates errors returned by `Opened::read`.
 fn scanned_entry(
     directory: &HeldDirectory,
     mount: u64,
@@ -1187,10 +1188,11 @@ fn scanned_entry(
     followed: bool,
 ) -> io::Result<Metadata> {
     let entry = directory.entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)?;
-    if Place::of(&entry)?.mount != mount {
+    let opened = crate::bind::Opened::Named(name);
+    if opened.read("statx", || Place::of(&entry))?.mount != mount {
         return Err(io::Error::other(MOUNTED));
     }
-    let own = entry.metadata()?;
+    let own = opened.read("fstat", || entry.metadata())?;
     if followed && own.file_type().is_symlink() {
         return directory.target_metadata(name);
     }

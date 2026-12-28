@@ -41,7 +41,7 @@ use super::whole::{parent, sync, write_file};
 use crate::hardware_lane::{HELD, INTERRUPTED};
 use crate::host_stop::{Delivered, Files, Interrupted, Record, Signal};
 use crate::json::{self, Integer, Value};
-use crate::python::{equal, str_of, truthy};
+use crate::python::{equal, say, str_of, truthy};
 use crate::text::{Text, text};
 
 /// One write, then one for each of two signals of different numbers.
@@ -403,11 +403,16 @@ impl<C: Case> Closing<'_, '_, C> {
         Ok(())
     }
 
+    /// `lines` writes the verdict's line to `out` in one write through [`say`], and the receipt's
+    /// line to `err` where `written` is set. `say` escapes each code point of U+0000 to U+001F,
+    /// U+007F to U+009F, U+2028 and U+2029 as Python's `repr` does and writes each surrogate as
+    /// `\udXXX`, the surrogate that stands for a byte that is no UTF-8 among them, so the verdict's
+    /// line is one line whatever a name, a path or a text of the first failure holds.
     fn lines(
         &self,
         name: &Text,
         written: bool,
-        out: &mut dyn Write,
+        mut out: &mut dyn Write,
         err: &mut dyn Write,
     ) -> io::Result<()> {
         let section = &self.episode.section;
@@ -421,7 +426,7 @@ impl<C: Case> Closing<'_, '_, C> {
                     .map_or_else(|| Text::from("None"), str_of),
             );
         }
-        out.write_all(&encoded(&line))?;
+        say(&mut out, &line)?;
         if written {
             writeln!(
                 err,
@@ -466,18 +471,6 @@ fn look<C: Case>(case: &mut C) -> Option<i32> {
             None
         }
     }
-}
-
-/// `encoded` appends a line feed. It encodes each code point representing a byte outside UTF-8
-/// as that byte unless `line` contains another surrogate, in which case it uses `Display` for the
-/// entire line.
-pub(super) fn encoded(line: &Text) -> Vec<u8> {
-    let mut bytes = match line.to_os() {
-        Some(raw) => raw.into_encoded_bytes(),
-        None => line.to_string().into_bytes(),
-    };
-    bytes.push(b'\n');
-    bytes
 }
 
 fn unconfirmed(section: &mut Section, progress: &Progress, classed: Text) {

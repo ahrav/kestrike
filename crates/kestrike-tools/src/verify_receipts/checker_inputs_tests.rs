@@ -468,35 +468,38 @@ fn a_job_with_no_profiles_and_a_job_that_is_no_checker_are_refused_with_no_start
 /// `judge-tlc profile-cases`. Under the thread's limit the reader is refused the one
 /// reservation of the list's wide array, and with the limit lifted the same output is the
 /// list. The control of each is an output that is no JSON ahead of its wide array, which is
-/// the judge's own crash under the limit, on no refused request, and without it.
+/// the judge's own crash under the limit, on no refused request, and without it. Each crash
+/// of the read carries the mark of a refused reservation (`found_no_room`) through the
+/// reader that asked, and each control's carries none; a start that builds its crash with no
+/// mark, and a reader that words the crash again without it, fail.
 #[test]
 fn a_printed_list_whose_parse_finds_no_room_is_a_crash_of_the_read_and_no_other_list() {
     const AMPLE: Limit = Limit::new(NonZeroU32::new(5).unwrap(), 1 << 17);
-    type Answer = fn(&Starts) -> Result<usize, String>;
+    type Answer = fn(&Starts) -> Result<usize, (String, bool)>;
     let paths: Answer = |starts| {
         let verus = Checker::of("verus").expect("a checker job");
         let inputs = checker_inputs(starts, AMPLE, verus, Path::new("evidence"));
         inputs
             .map(|inputs| inputs.len())
-            .map_err(|fault| fault.to_string())
+            .map_err(|fault| (fault.to_string(), fault.found_no_room()))
     };
     let profiles: Answer = |starts| {
         let declared = kani_declaration(starts, AMPLE);
         declared
             .map(|_| 1)
-            .map_err(|crash| format!("Crash: {crash}"))
+            .map_err(|crash| (format!("Crash: {crash}"), crash.found_no_room()))
     };
     let cases: Answer = |starts| {
         let mut judges = CheckerJudges::new(starts, AMPLE);
         let cases = judges.profile_cases("tlc", &Value::Null, &Text::from("scheduled"));
         cases
             .map(|cases| cases.len())
-            .map_err(|fault| fault.to_string())
+            .map_err(|fault| (fault.to_string(), fault.found_no_room()))
     };
     let list = |first: &str| wide(first, r#""a""#);
     let object = |first: &str| format!(r#"{{"pr": {}}}"#, wide(first, r#""a""#));
     let no_json = "holds NaN, which is no JSON value";
-    type Read = (Result<usize, String>, usize);
+    type Read = (Result<usize, (String, bool)>, usize);
     let held = |answer: Answer, document: &dyn Fn(&str) -> String| -> [Read; 4] {
         let checkout = Checkout::new("inputs-no-room", &document(r#""a""#));
         let under = refusals(|| limited(ROOM, || answer(&checkout.starts)));
@@ -508,9 +511,9 @@ fn a_printed_list_whose_parse_finds_no_room_is_a_crash_of_the_read_and_no_other_
     let wanted = |started: &str, valid: String, count: usize, blamed: &str| -> [Read; 4] {
         let room = no_room(&valid);
         let fault = format!("Crash: {started} printed an output whose read found no room: {room}");
-        let blamed = Err(format!("Crash: {blamed}"));
+        let blamed = Err((format!("Crash: {blamed}"), false));
         [
-            (Err(fault), 1),
+            (Err((fault, true)), 1),
             (Ok(count), 0),
             (blamed.clone(), 0),
             (blamed, 0),

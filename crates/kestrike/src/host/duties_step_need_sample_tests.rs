@@ -74,3 +74,83 @@ fn a_need_whose_sample_lost_the_capture_mutex_is_sampled_again_on_the_next_turn_
         );
     });
 }
+
+#[test]
+fn a_step_behind_a_publish_whose_sample_lost_the_capture_mutex_is_followed_by_a_step_over_a_log_that_stands()
+ {
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let mut duties = step_duties_every(&stage, Some(policy_every(NEVER)), 1 << 40);
+        let (storage, shared) = (stage.storage, stage.store.clone());
+        let mut churn = Churn::new();
+        let first = shard_record(&shared).checkpoint;
+        let capacity = || storage.with_suffix(|log| log.capacity());
+        let (mut turn, mut lost_at, mut stepped_at) = (0_u32, None::<u32>, None::<u32>);
+        let (mut before, mut after) = (None::<u64>, None::<u64>);
+        let (mut lost, mut stood, mut submitted) = ((0, 0), false, false);
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                turn += 1;
+                if duties.open != Open::Opened {
+                    return duties.turn(owner, now);
+                }
+                let published = shard_record(&shared).checkpoint != first;
+                let at = duties.step_at;
+                let exit = match published && lost_at.is_none() {
+                    true => {
+                        before = capacity().ok();
+                        let stamp = storage.suffix_stamp();
+                        stood = duties.suffix_seen == stamp;
+                        lost.0 = owner.report().lane_lost.sample;
+                        let exit = storage
+                            .with_suffix(|_| duties.turn(owner, now))
+                            .expect("the capture mutex");
+                        stood &= storage.suffix_stamp() == stamp;
+                        (lost_at, submitted) = (Some(turn), duties.stepping);
+                        exit
+                    }
+                    false => duties.turn(owner, now),
+                };
+                if lost_at.is_some_and(|lost| lost + 1 == turn) {
+                    lost.1 = owner.report().lane_lost.sample;
+                }
+                let early = duties.step_at != at && now < at;
+                if lost_at.is_some_and(|lost| lost < turn) && stepped_at.is_none() && early {
+                    stepped_at = Some(turn);
+                }
+                let running = (duties.capture.as_ref())
+                    .is_some_and(|capture| !matches!(capture.pass, Pass::Idle));
+                if !published && !running {
+                    churn.step(owner, storage, now);
+                }
+                if stepped_at.is_some_and(|stepped| stepped + 2 <= turn) {
+                    after = capacity().ok();
+                }
+                exit.or((after.is_some() || turn > 6_000).then_some(Exit::Stopped))
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let lost_at = lost_at.expect("premise: the tenure's pass published");
+        assert!(
+            submitted,
+            "premise: the turn that adopts the Publish submits the step behind it"
+        );
+        assert!(
+            lost.1 > lost.0,
+            "premise: the step's sample lost its try of the capture mutex"
+        );
+        assert!(
+            stood,
+            "premise: the need had read the log's ends, and they stood through the lost step"
+        );
+        assert_eq!(
+            stepped_at,
+            Some(lost_at + 2),
+            "the turn behind the lost step's adoption submits a step by need, over a log that did not move"
+        );
+        assert!(
+            after > before,
+            "that step raises the capacity to the floor the Publish settled: {before:?} to {after:?}"
+        );
+    });
+}

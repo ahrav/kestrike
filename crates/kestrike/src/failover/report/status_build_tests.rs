@@ -181,14 +181,18 @@ fn build_fed(
     bounds: &Bounds,
     now_us: u64,
 ) -> ZonePart {
-    build_classed(hosts, shards, &[], memory, bounds, now_us).0
+    build_classed(hosts, shards, none(), memory, bounds, now_us).0
+}
+
+fn none() -> PageReads {
+    PageReads::default()
 }
 
 /// The part [`build_fed`] builds, beside the class `Builder::shard` returned for each of `shards`, in their order.
 fn build_classed(
     hosts: &[(&HostView, bool)],
     shards: &[(ShardStatus, Option<ShardRecords>)],
-    page_zero: &[(Shard, Target)],
+    page_zero: PageReads,
     memory: &mut Memory,
     bounds: &Bounds,
     now_us: u64,
@@ -205,7 +209,7 @@ fn build_classed(
     };
     let fed = hosts.iter().copied();
     let mut builder = Builder::new((Zone(1), &status), fed, memory, bounds, store, clock);
-    builder.page_zero(page_zero.iter().copied().collect());
+    builder.page_zero(page_zero);
     let classes = (shards.iter())
         .map(|(row, records)| builder.shard(row, records.as_ref(), false))
         .collect();
@@ -336,7 +340,7 @@ fn the_class_a_shard_returns_is_the_class_the_part_counts_for_it() {
         let shards = [(row(1, state, None), records)];
         let fed = [(&host, false)];
         let (part, returned) =
-            build_classed(&fed, &shards, &[], &mut Memory::default(), &wide(), 5);
+            build_classed(&fed, &shards, none(), &mut Memory::default(), &wide(), 5);
         let mut counted = [0; CLASSES.len()];
         counted[at_code(CLASSES, expected)] = 1;
         assert_eq!(part.classes, counted, "{state:?}, records read: {read}");
@@ -370,7 +374,7 @@ fn the_class_a_shard_returns_is_its_own_tick_s_under_a_memory_that_holds_another
         let records = entries.map(|entries| records(1, v3(), entries));
         let shards = [(row(1, state, None), records)];
         let fed = [(&host, false)];
-        let (part, returned) = build_classed(&fed, &shards, &[], &mut memory, &wide(), now_us);
+        let (part, returned) = build_classed(&fed, &shards, none(), &mut memory, &wide(), now_us);
         let mut counted = [0; CLASSES.len()];
         counted[at_code(CLASSES, expected)] = 1;
         assert_eq!(part.classes, counted, "{state:?} at {now_us}");
@@ -404,7 +408,7 @@ fn each_shard_of_one_build_returns_the_class_the_part_counts_for_it() {
         (row(5, ShardState::Initial, None), None),
     ];
     let fed = [(&host, false)];
-    let (part, returned) = build_classed(&fed, &shards, &[], &mut Memory::default(), &wide(), 5);
+    let (part, returned) = build_classed(&fed, &shards, none(), &mut Memory::default(), &wide(), 5);
     let expected = [
         Class::Blocked,
         Class::Served,
@@ -2866,6 +2870,227 @@ fn a_volume_last_read_lost_counts_as_lost_through_failed_listings_and_whole_ones
     }
 }
 
+#[test]
+fn a_shard_counted_exhausted_stays_counted_while_its_volume_counts_lost_and_no_row_decides_otherwise()
+ {
+    use crate::failover::loss::Phase as Attempt;
+    use crate::failover::records::VolumeId;
+    type Row = (ShardState, Option<Blocker>);
+    type Step = (Row, (bool, bool), Option<Option<Health>>, u32);
+    type Seen<'a> = (u64, HostEvidence, bool, &'a VolumeEntry);
+    let exhausted: Row = (
+        ShardState::ReplacementExhausted,
+        Some(Blocker::ReplacementExhausted),
+    );
+    let unconfirmed: Row = (ShardState::LossUnconfirmed, Some(Blocker::LossUnconfirmed));
+    let impaired_row: Row = (ShardState::VolumeImpaired, Some(Blocker::VolumeImpaired));
+    let unknown: Row = (ShardState::OwnerUnknown, None);
+    let unread: Row = (
+        ShardState::Unobserved(Source::Store(StoreError::Unavailable)),
+        Some(Blocker::StoreUnavailable),
+    );
+    let replacing: Row = (
+        ShardState::Replacing {
+            phase: Attempt::Open,
+        },
+        None,
+    );
+    let held: Row = (ShardState::ReplacementHeld, Some(Blocker::CorrelatedHold));
+    let retiring: Row = (
+        ShardState::RetirementRequested,
+        Some(Blocker::RetirementRequested),
+    );
+    let protected: Row = (ShardState::Protected, None);
+    let initial: Row = (ShardState::Initial, None);
+    let lost = Some(Some(Health::Lost));
+    let impaired = Some(Some(Health::Impaired));
+    let available = Some(Some(Health::Available));
+    let unjudged = Some(None);
+    let (failed, error, other) = ((false, false), (true, true), (true, false));
+    let histories: [&[Step]; 10] = [
+        &[
+            (exhausted, error, lost, 1),
+            (unread, error, None, 1),
+            (unconfirmed, error, lost, 1),
+            (exhausted, error, lost, 1),
+        ],
+        &[
+            (exhausted, error, lost, 1),
+            (unknown, failed, unjudged, 1),
+            (impaired_row, error, impaired, 1),
+            (exhausted, error, lost, 1),
+        ],
+        &[
+            (exhausted, error, lost, 1),
+            (protected, other, available, 0),
+            (unconfirmed, error, lost, 0),
+            (exhausted, error, lost, 1),
+        ],
+        &[
+            (exhausted, error, lost, 1),
+            (replacing, error, lost, 0),
+            (unconfirmed, error, lost, 0),
+        ],
+        &[
+            (exhausted, error, lost, 1),
+            (held, error, lost, 0),
+            (unconfirmed, error, lost, 0),
+        ],
+        &[
+            (exhausted, error, lost, 1),
+            (retiring, error, lost, 0),
+            (unconfirmed, error, lost, 0),
+        ],
+        &[
+            (unconfirmed, error, lost, 0),
+            (unread, failed, None, 0),
+            (impaired_row, error, impaired, 0),
+        ],
+        &[
+            (exhausted, error, lost, 1),
+            (unread, other, None, 0),
+            (unconfirmed, error, lost, 0),
+        ],
+        &[
+            (exhausted, error, lost, 1),
+            (unread, failed, None, 1),
+            (unread, failed, None, 1),
+            (unconfirmed, failed, unjudged, 1),
+        ],
+        &[
+            (exhausted, error, lost, 1),
+            (protected, failed, unjudged, 1),
+            (protected, error, lost, 1),
+            (initial, error, lost, 1),
+            (exhausted, error, lost, 1),
+        ],
+    ];
+    let parked = owner_entry(1, |e| (e.serving, e.phase) = (None, Some(Phase::Parked))).1;
+    let recovering = owner_entry(1, |e| {
+        (e.serving, e.phase) = (Some(State::Recovering), Some(Phase::Recovering));
+    })
+    .1;
+    let serving = owner_entry(1, |_| {}).1;
+    let earlier = owner_entry(1, |e| {
+        e.tenure = Some((record().generation, ActivatedEpoch::new(0).unwrap()));
+    })
+    .1;
+    let (live, unknown_host) = (HostEvidence::Live, HostEvidence::Unknown);
+    let owned: [&[(Step, Seen)]; 5] = [
+        &[
+            ((exhausted, error, lost, 1), (11, live, false, &parked)),
+            (
+                (protected, error, lost, 1),
+                (11, unknown_host, false, &parked),
+            ),
+            ((exhausted, error, lost, 1), (11, live, false, &parked)),
+        ],
+        &[
+            ((exhausted, error, lost, 1), (11, live, false, &parked)),
+            ((unread, error, None, 1), (11, live, false, &parked)),
+            ((protected, error, lost, 1), (11, live, false, &parked)),
+            ((exhausted, error, lost, 1), (11, live, false, &parked)),
+        ],
+        &[
+            ((exhausted, error, lost, 1), (11, live, false, &parked)),
+            ((protected, error, lost, 1), (11, live, false, &recovering)),
+            ((exhausted, error, lost, 1), (11, live, false, &parked)),
+        ],
+        &[
+            ((exhausted, error, lost, 1), (11, live, false, &parked)),
+            (
+                (protected, failed, unjudged, 1),
+                (11, live, false, &serving),
+            ),
+            ((protected, error, lost, 0), (11, live, false, &serving)),
+            ((unconfirmed, error, lost, 0), (11, live, false, &serving)),
+            ((exhausted, error, lost, 1), (11, live, false, &parked)),
+        ],
+        &[
+            ((exhausted, error, lost, 1), (11, live, false, &parked)),
+            ((protected, error, lost, 1), (11, live, true, &serving)),
+            ((protected, error, lost, 1), (12, live, false, &serving)),
+            ((protected, error, lost, 1), (11, live, false, &earlier)),
+            ((unconfirmed, error, lost, 1), (11, live, false, &serving)),
+            ((initial, error, lost, 1), (11, live, false, &serving)),
+            ((protected, error, lost, 0), (11, live, false, &serving)),
+        ],
+    ];
+    let tally = Tally::default();
+    let bounds = wide();
+    let kept = records(1, v3(), Vec::new()).record.active;
+    let count = |memory: &mut Memory, step: &Step, active: VolumeId, seen: Option<Seen>| {
+        let &((state, blocker), (listed, errored), read, _) = step;
+        let fed = read.map(|health| {
+            let mut fed = records(1, v3(), Vec::new());
+            (fed.judgement.health, fed.record.active) = (health, active);
+            fed
+        });
+        let mut status = zone_status(vec![ShardStatus {
+            blocker,
+            ..row(1, state, None)
+        }]);
+        status.complete.volumes = listed;
+        let clock = Clock {
+            now_us: 1_000,
+            fresh_us: FRESH_US,
+            stuck_us: STUCK_US,
+        };
+        let view = seen.map(|(number, verdict, silent, entry)| {
+            let report = reported(number, vec![*entry]);
+            (host_view(number, verdict, Some(report)), silent)
+        });
+        let hosts = view.iter().map(|(view, silent)| (view, *silent));
+        let store = (Alarm::Clear, &tally);
+        let mut builder = Builder::new((Zone(1), &status), hosts, memory, &bounds, store, clock);
+        builder.errored(errored.then_some(active));
+        builder.shard(&status.shards[0], fed.as_ref(), false);
+        let part = builder.finish();
+        let own = blocker.filter(|own| *own != Blocker::ReplacementExhausted);
+        let beside = own.map(|own| part.blockers[own.position()]);
+        (
+            part.blockers[Blocker::ReplacementExhausted.position()],
+            beside,
+        )
+    };
+    for (history, steps) in histories.into_iter().enumerate() {
+        let mut memory = Memory::default();
+        for (step, fed) in steps.iter().enumerate() {
+            let (counted, beside) = count(&mut memory, fed, kept, None);
+            assert_eq!(counted, fed.3, "history {history} step {step}");
+            assert!(
+                beside.is_none_or(|own| own == 1),
+                "history {history} step {step}"
+            );
+        }
+    }
+    for (history, steps) in owned.into_iter().enumerate() {
+        let mut memory = Memory::default();
+        for (step, (fed, seen)) in steps.iter().enumerate() {
+            let (counted, beside) = count(&mut memory, fed, kept, Some(*seen));
+            assert_eq!(counted, fed.3, "owned history {history} step {step}");
+            assert!(
+                beside.is_none_or(|own| own == 1),
+                "owned history {history} step {step}"
+            );
+        }
+    }
+    let mut memory = Memory::default();
+    let other_volume = VolumeId::new("vol-0b").unwrap();
+    let first = count(&mut memory, &(exhausted, error, lost, 1), kept, None);
+    let second = count(
+        &mut memory,
+        &(unconfirmed, error, lost, 0),
+        other_volume,
+        None,
+    );
+    assert_eq!(
+        (first.0, second.0),
+        (1, 0),
+        "a loss of another active volume"
+    );
+}
+
 fn begun_over(raised: impl Fn(u64) -> bool, ticks: u64) -> Vec<ZonePart> {
     use crate::failover::report::status::Alarmed;
     let mut memory = Memory::default();
@@ -2910,13 +3135,26 @@ fn an_alarm_that_flaps_each_tick_begins_once_and_one_behind_thirty_clear_ticks_b
     assert_eq!(pages(&|_| false), 0);
 }
 
+fn unfenced_part(
+    hosts: &[HostView],
+    shards: &[(ShardStatus, Option<ShardRecords>)],
+    (page_zero, unlisted, unread): (&[(Shard, Target)], bool, bool),
+) -> ZonePart {
+    let fed: Vec<(&HostView, bool)> = hosts.iter().map(|view| (view, false)).collect();
+    let reads = PageReads {
+        unfenced: page_zero.iter().copied().collect(),
+        unlisted,
+        unread,
+    };
+    build_classed(&fed, shards, reads, &mut Memory::default(), &wide(), 5).0
+}
+
 fn unfenced_counts(
     hosts: &[HostView],
     shards: &[(ShardStatus, Option<ShardRecords>)],
     page_zero: &[(Shard, Target)],
 ) -> (u32, u32) {
-    let fed: Vec<(&HostView, bool)> = hosts.iter().map(|view| (view, false)).collect();
-    let (part, _) = build_classed(&fed, shards, page_zero, &mut Memory::default(), &wide(), 5);
+    let part = unfenced_part(hosts, shards, (page_zero, false, false));
     (
         part.owners_lost_unfenced,
         part.owners_lost_unfenced_replaced,
@@ -3067,6 +3305,63 @@ fn a_record_past_e_0_counts_unfenced_only_at_the_target_the_builder_took_for_its
     }
     for cold in COLD {
         assert_eq!(count(cold, &lost, &[(shard(1), read)]), 0, "{cold:?}");
+    }
+}
+
+#[test]
+fn a_lost_owner_past_e_0_with_no_page_read_reads_false_the_flag_of_the_read_its_actuation_lacked() {
+    let enrolling = ShardState::Enrolling {
+        need: Need::Fresh,
+        phase: EnrollPhase::Reserved,
+        host: host(13),
+    };
+    let read = (shard(1), Target::of(&at_attempt(1, 1).record));
+    type Lacked = (bool, bool);
+    let built = |state, verdict, attempts, page_zero: &[(Shard, Target)], lacked: Lacked| {
+        let shards = [(row(1, state, Some(0)), Some(at_attempt(1, attempts)))];
+        let reads = (page_zero, lacked.0, lacked.1);
+        let part = unfenced_part(&[host_view(11, verdict, None)], &shards, reads);
+        let flags = part.flags;
+        (part.owners_lost_unfenced, (flags.volumes, flags.store))
+    };
+    let lost = HostEvidence::Lost;
+    let whole = (true, true);
+    for (lacked, flags) in [
+        ((true, false), (false, true)),
+        ((false, true), (true, false)),
+        ((true, true), (false, false)),
+        ((false, false), whole),
+    ] {
+        assert_eq!(
+            built(enrolling, lost, 1, &[], lacked),
+            (0, flags),
+            "{lacked:?}"
+        );
+        for blocked in BLOCKED {
+            let held = built(blocked, lost, 1, &[], lacked);
+            assert_eq!(held, (0, flags), "{blocked:?}: {lacked:?}");
+        }
+    }
+    let neither = (true, true);
+    assert_eq!(
+        built(enrolling, lost, 1, &[read], neither),
+        (1, whole),
+        "a page read"
+    );
+    assert_eq!(built(enrolling, lost, 0, &[], neither), (1, whole), "E = 0");
+    for verdict in [
+        HostEvidence::Live,
+        HostEvidence::Unknown,
+        HostEvidence::Conflict,
+    ] {
+        assert_eq!(
+            built(enrolling, verdict, 1, &[], neither),
+            (0, whole),
+            "{verdict:?}"
+        );
+    }
+    for cold in COLD {
+        assert_eq!(built(cold, lost, 1, &[], neither), (0, whole), "{cold:?}");
     }
 }
 

@@ -645,7 +645,7 @@ pub(crate) fn assert_exited_children_wait() {
 
 /// The first call selects the fixture root; later calls reuse that path.
 #[cfg(test)]
-pub(super) fn tmpfs_or_temp_dir() -> PathBuf {
+pub(crate) fn tmpfs_or_temp_dir() -> PathBuf {
     static BASE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     BASE.get_or_init(|| tmpfs_or(Path::new("/dev/shm"), temp_base))
         .clone()
@@ -1257,8 +1257,34 @@ impl Drop for Fixture {
             let premise = inotify_premise(refused);
             let _ = writeln!(io::stderr(), "at the fixture's drop, {premise}");
         }
-        let _ = fs::remove_dir_all(&self.root);
+        let _ = remove_unmounted(&self.root);
     }
+}
+
+#[cfg(test)]
+pub(super) fn remove_unmounted(root: &Path) -> io::Result<()> {
+    use std::io::Write;
+    let free = fs::canonicalize(root).and_then(|at| {
+        let table = fs::read_to_string("/proc/thread-self/mountinfo")?;
+        let mut records = super::identity::records(&table).peekable();
+        if records.peek().is_none() {
+            return Err(io::Error::other("the mount table holds no record"));
+        }
+        for record in records {
+            let point = record
+                .and_then(|mount| super::identity::unescaped(mount.at))
+                .ok_or_else(|| io::Error::other("a record of the mount table does not parse"))?;
+            if point.starts_with(&at) {
+                let held = format!("{} is a mount point", point.display());
+                return Err(io::Error::other(held));
+            }
+        }
+        Ok(())
+    });
+    if let Err(reason) = &free {
+        let _ = writeln!(io::stderr(), "{}: not removed: {reason}", root.display());
+    }
+    free.and_then(|()| fs::remove_dir_all(root))
 }
 
 /// For a failed inotify allocation, `inotify_premise` reports `error`, its
@@ -1589,14 +1615,6 @@ pub(super) fn neighbor_entry(address: &str, mac: Option<&str>, state: &'static s
     entry.line()
 }
 
-/// The fixture ENI's address line as `ip -4 -o addr show dev ens6` prints it.
-#[cfg(test)]
-pub(super) const ENS6_ADDRESS: &str = "3: ens6    inet 10.0.1.5/24 metric 1003 brd 10.0.1.255 scope global dynamic ens6\\       valid_lft 3000sec preferred_lft 3000sec\n";
-
-/// The fixture ENI's link line as `ip -o link show dev ens6` prints it.
-#[cfg(test)]
-pub(super) const ENS6_LINK: &str = "3: ens6: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9001 qdisc mq state UP mode DEFAULT group default qlen 1000\\    link/ether 0a:11:22:33:44:55 brd ff:ff:ff:ff:ff:ff\n";
-
 /// The command lines of the route read a restore of the fixture's ENI runs
 /// between its addresses and its routes, in the order it runs them: the
 /// ENI's routes by its interface index and every IPv4 route of the host,
@@ -1774,10 +1792,6 @@ impl FakeKernel {
                 Some(fake_links::VERSION_LINE.to_owned()),
             ),
             (
-                "ip -4 -o addr show dev ens6".to_owned(),
-                Some(ENS6_ADDRESS.to_owned()),
-            ),
-            (
                 "ip -4 -o route show table all dev ens6".to_owned(),
                 Some("10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003\n".to_owned()),
             ),
@@ -1795,24 +1809,18 @@ impl FakeKernel {
                 Some(LOOPBACK6_LOCAL.to_owned()),
             ),
             (
-                "ip -4 -o link show dev ens6".to_owned(),
-                Some(ENS6_LINK.to_owned()),
+                fake_links::address_listing("ens6"),
+                Some(fake_links::addressed(
+                    &fake_links::ens6(),
+                    &[fake_links::ens6_address()],
+                )),
             ),
             (
-                "ip -4 -o link show dev ens7".to_owned(),
-                Some(ENS6_LINK.replace("3: ens6", "4: ens7")),
-            ),
-            (
-                "ip -6 -o link show dev ens6".to_owned(),
-                Some(ENS6_LINK.to_owned()),
-            ),
-            (
-                "ip -6 -o link show dev ens7".to_owned(),
-                Some(ENS6_LINK.replace("3: ens6", "4: ens7")),
-            ),
-            (
-                "ip -4 -o addr show dev ens7".to_owned(),
-                Some("4: ens7    inet 10.0.1.7/24 brd 10.0.1.255 scope global ens7\n".to_owned()),
+                fake_links::address_listing("ens7"),
+                Some(fake_links::addressed(
+                    &fake_links::Link::ether(4, "ens7", ENI_MAC),
+                    &[fake_links::Address::inet("10.0.1.7", 24, "ens7").broadcast("10.0.1.255")],
+                )),
             ),
             // The rules a host holds until one is added or deleted.
             (
@@ -2783,4 +2791,4 @@ pub(super) fn watched<T: Send>(body: impl FnOnce() -> T + Send, mut at: impl FnM
 
 #[cfg(test)]
 #[path = "fixture_base_tests.rs"]
-mod base_tests;
+pub(super) mod base_tests;

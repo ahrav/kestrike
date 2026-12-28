@@ -1,0 +1,762 @@
+//! Single- and multi-extent PUTs both wait when the requested extent exceeds the longest free run.
+//!
+//! The fragmented volume's longest free run is at most 41 units. The PUT keeps its request slot and fill record
+//! while its reply remains pending.
+
+use super::frame::{Kind, Status};
+use super::owner::OwnerConfig;
+use super::owner_tests::{OWNER, client_config, key};
+use super::parked_tests::drive;
+use super::put::{PutConfig, PutReport};
+use super::put_tests::{
+    Scene, error, escrow, fragmentable_storage, one_extent, pin_holes, request, run_wait_scene,
+    three_extents,
+};
+use super::put_waiter_bound_tests::settle;
+use super::upload::UploadOutcome;
+use crate::storage::{CacheVersion, IO_UNIT, WorkBudget};
+
+/// `UNITS` exceeds the fragmented volume's 41-unit upper bound on free-run length.
+const UNITS: u32 = 50;
+
+fn refusals(report: &PutReport) -> (u64, u64, u64, u64) {
+    (
+        report.reserve_refused,
+        report.reserve_refused_payload,
+        report.run_wait_refused,
+        report.failed_other,
+    )
+}
+
+fn held(scene: &Scene<'_, '_>) -> (u64, usize) {
+    let domain = scene.storage.domain_report().expect("a live storage");
+    (domain.free_units, domain.filling_slots)
+}
+
+fn answers(scene: &mut Scene<'_, '_>, peer: usize) -> Vec<(Kind, Option<Status>)> {
+    let replies = scene.replies(peer);
+    replies
+        .iter()
+        .map(|reply| (reply.kind, error(reply)))
+        .collect()
+}
+
+#[test]
+fn a_one_extent_prepare_with_no_free_run_waits_and_reaches_ready_once_a_run_forms() {
+    run_wait_scene(fragmentable_storage(), OWNER, |mut scene| {
+        let mut pins = pin_holes(scene.storage, 8);
+        settle(&mut scene);
+        let at = request(1, 1);
+        let serial = scene.begin(1, at, 10);
+        let (before, rest) = (scene.owner.put_report(), held(&scene));
+        let written = scene.owner.volume_report().writes_submitted;
+        let header = scene.frame(1, Kind::PutPrepare, at, 10, one_extent(serial, UNITS));
+        scene.inject(1, &header);
+        scene.polls(1);
+        assert_eq!(
+            answers(&mut scene, 1),
+            [],
+            "a PREPARE of one extent that finds no free run waits for one; the wrong form ends it \
+             StoragePressure in its own poll"
+        );
+        assert_eq!(
+            scene.storage.domain_report().unwrap().kept_run,
+            u64::from(UNITS),
+            "premise: the claim found no run of its {UNITS} units and raised the kept run to them"
+        );
+        let report = scene.owner.put_report();
+        assert_eq!(
+            (
+                report.run_waiters,
+                scene.owner.waiting_placements(),
+                scene.live()
+            ),
+            (1, 1, 1),
+            "the PUT is the one run waiter: {report:?}"
+        );
+        assert_eq!(report.run_waits, before.run_waits + 1, "{report:?}");
+        assert_eq!(refusals(&report), refusals(&before), "{report:?}");
+        assert_eq!(
+            (held(&scene), escrow(&scene)),
+            (rest, 0),
+            "a waiting claim holds no unit, no slot and no promise"
+        );
+        for poll in 1..=6 {
+            if poll == 3 {
+                let resent = scene.frame(1, Kind::PutPrepare, at, 10, one_extent(serial, UNITS));
+                scene.inject(1, &resent);
+            }
+            scene.polls(1);
+            assert_eq!(
+                answers(&mut scene, 1),
+                [],
+                "poll {poll}: the waiter gets no reply"
+            );
+            let report = scene.owner.put_report();
+            assert_eq!(
+                (report.run_waiters, report.run_waits),
+                (1, before.run_waits + 1 + poll),
+                "poll {poll}: one run wait a poll: {report:?}"
+            );
+            assert_eq!(
+                refusals(&report),
+                refusals(&before),
+                "poll {poll}: {report:?}"
+            );
+            assert_eq!(held(&scene), rest, "poll {poll}");
+            assert_eq!(
+                scene.owner.volume_report().writes_submitted,
+                written,
+                "poll {poll}: a waiting claim writes nothing, so a restart finds nothing of it"
+            );
+        }
+        pins.remove(0).cancel().unwrap();
+        scene.polls(4);
+        assert_eq!(
+            answers(&mut scene, 1),
+            [(Kind::PutReady, None)],
+            "the waiter claims the run two joined holes make; the wrong form never claims again"
+        );
+        let report = scene.owner.put_report();
+        assert_eq!(
+            (
+                report.run_waiters,
+                scene.owner.waiting_placements(),
+                scene.live()
+            ),
+            (0, 0, 1),
+            "the PUT that claimed left the count: {report:?}"
+        );
+        assert_eq!(refusals(&report), refusals(&before), "{report:?}");
+        assert_eq!(
+            held(&scene),
+            (rest.0 + 1 - u64::from(UNITS), rest.1),
+            "the fill holds its units in the pin's slot count: one pin returned, one fill claimed"
+        );
+        drop(pins);
+    });
+}
+
+#[test]
+fn of_two_fills_at_once_the_second_waits_for_a_second_run_and_with_two_runs_neither_waits() {
+    for runs in [1_usize, 2] {
+        run_wait_scene(fragmentable_storage(), OWNER, |mut scene| {
+            let mut pins = pin_holes(scene.storage, 8);
+            settle(&mut scene);
+            for run in 0..runs {
+                let pin = pins.remove(run);
+                pin.cancel()
+                    .expect("pins 0 and 2 return: holes 0 and 1 join, then holes 2 and 3");
+            }
+            let at = request(1, 1);
+            let serials =
+                [(0, 10), (1, 11)].map(|(peer, name)| (peer, name, scene.begin(peer, at, name)));
+            let before = scene.owner.put_report();
+            for (peer, name, serial) in serials {
+                let header =
+                    scene.frame(peer, Kind::PutPrepare, at, name, one_extent(serial, UNITS));
+                scene.inject(peer, &header);
+            }
+            scene.polls(4);
+            let mut seen: Vec<_> = (0..2).flat_map(|peer| answers(&mut scene, peer)).collect();
+            assert_eq!(
+                seen,
+                vec![(Kind::PutReady, None); runs],
+                "{runs} runs: each run serves one fill and no fill is refused"
+            );
+            let report = scene.owner.put_report();
+            let waiting = 2 - runs as u32;
+            assert_eq!(
+                (
+                    report.run_waiters,
+                    scene.owner.waiting_placements(),
+                    scene.live()
+                ),
+                (waiting, waiting, 2),
+                "{runs} runs: the fill without a run waits: {report:?}"
+            );
+            assert_eq!(
+                refusals(&report),
+                refusals(&before),
+                "{runs} runs: {report:?}"
+            );
+            if runs == 2 {
+                assert_eq!(
+                    report.run_waits, before.run_waits,
+                    "two runs: neither fill waited: {report:?}"
+                );
+            } else {
+                super::put::take_proven_run_waits();
+                scene.polls(3);
+                assert_eq!(
+                    super::put::take_proven_run_waits(),
+                    3,
+                    "one run: the first fill's claim left the run bound above the longest run and the \
+                     waiter's refused claim stored it, so each pass proves the wait from the bound; the \
+                     wrong form claims under the pool gate each pass"
+                );
+                pins.remove(1).cancel().unwrap();
+                scene.polls(4);
+                seen = (0..2).flat_map(|peer| answers(&mut scene, peer)).collect();
+                assert_eq!(
+                    seen,
+                    [(Kind::PutReady, None)],
+                    "one run: the second fill claims the second run"
+                );
+                let report = scene.owner.put_report();
+                assert_eq!(
+                    (report.run_waiters, scene.live()),
+                    (0, 2),
+                    "one run: {report:?}"
+                );
+                assert_eq!(refusals(&report), refusals(&before), "one run: {report:?}");
+            }
+            drop(pins);
+        });
+    }
+}
+
+#[test]
+fn an_invalidation_of_a_waiting_claim_s_key_wins_when_its_run_forms() {
+    run_wait_scene(fragmentable_storage(), OWNER, |mut scene| {
+        let mut pins = pin_holes(scene.storage, 8);
+        settle(&mut scene);
+        let at = request(1, 1);
+        let serial = scene.begin(1, at, 10);
+        let rest = held(&scene);
+        let header = scene.frame(1, Kind::PutPrepare, at, 10, one_extent(serial, UNITS));
+        scene.inject(1, &header);
+        scene.polls(2);
+        assert_eq!(
+            (answers(&mut scene, 1), scene.owner.put_report().run_waiters),
+            (vec![], 1),
+            "premise: the claim waits"
+        );
+        let invalidation = scene
+            .owner
+            .invalidate(&key(10), 4, &mut WorkBudget::new(1 << 12))
+            .expect("the invalidation is acknowledged while the claim waits");
+        assert_eq!(
+            (invalidation.removed, invalidation.revoked.is_some()),
+            (None, true),
+            "premise: the key has no object, and the invalidation revokes the waiter's attempt"
+        );
+        scene.polls(3);
+        assert_eq!(
+            (answers(&mut scene, 1), scene.owner.put_report().run_waiters),
+            (vec![], 1),
+            "with no run the revoked waiter waits on, to its deadline"
+        );
+        let before = scene.owner.put_report();
+        pins.remove(0).cancel().unwrap();
+        scene.polls(4);
+        assert_eq!(
+            answers(&mut scene, 1),
+            [(Kind::PutError, Some(Status::Contended))],
+            "the revoked waiter's claim is refused at its revalidation; the wrong form reaches READY"
+        );
+        let report = scene.owner.put_report();
+        assert_eq!(
+            (
+                report.run_waiters,
+                scene.owner.waiting_placements(),
+                scene.live()
+            ),
+            (0, 0, 0),
+            "the ended waiter left the count: {report:?}"
+        );
+        assert_eq!(
+            (report.reserve_refused, report.failed_other),
+            (before.reserve_refused + 1, before.failed_other + 1),
+            "the end is one reservation refusal: {report:?}"
+        );
+        assert!(!scene.visible(10), "the invalidated key has no object");
+        scene.polls(8);
+        assert_eq!(
+            held(&scene),
+            (rest.0 + 1, rest.1 - 1),
+            "the refused claim gave its extent and its slot back: one pin returned, nothing claimed"
+        );
+        drop(pins);
+    });
+}
+
+#[test]
+fn a_run_waiter_ends_at_the_client_s_resend_span_and_a_served_one_keeps_its_own_deadline() {
+    const SPAN_US: u64 = 63_000;
+    const OWN_MS: u32 = 2_000;
+    let config = OwnerConfig {
+        put: PutConfig {
+            run_wait_us: SPAN_US,
+            ..OWNER.put
+        },
+        ..OWNER
+    };
+    for (sequence, served) in [(false, false), (false, true), (true, false), (true, true)] {
+        run_wait_scene(fragmentable_storage(), config, |mut scene| {
+            let case = format!("sequence {sequence}, served {served}");
+            let mut pins = pin_holes(scene.storage, 8);
+            settle(&mut scene);
+            let at = request(1, 1);
+            let begin = scene.frame(1, Kind::PutBegin, at, 10, |header| {
+                header.remaining_ms = OWN_MS;
+            });
+            let serial = scene.one(1, &begin).allocation;
+            let header = if sequence {
+                scene.frame(1, Kind::PutPrepare, at, 10, three_extents(serial))
+            } else {
+                scene.frame(1, Kind::PutPrepare, at, 10, one_extent(serial, UNITS))
+            };
+            let began = scene.turn * 100;
+            scene.inject(1, &header);
+            scene.polls(1);
+            assert_eq!(
+                (answers(&mut scene, 1), scene.owner.put_report().run_waiters),
+                (vec![], 1),
+                "{case}: premise: the PREPARE waits"
+            );
+            if served {
+                scene.polls(20);
+                for pin in pins.drain(..3) {
+                    pin.cancel().unwrap();
+                }
+                scene.polls(10);
+                assert_eq!(
+                    (answers(&mut scene, 1), scene.owner.put_report().run_waiters),
+                    (vec![(Kind::PutReady, None)], 0),
+                    "{case}: premise: the waiter is served inside the span"
+                );
+            }
+            while (scene.turn + 10) * 100 < began + SPAN_US {
+                scene.polls(1);
+            }
+            assert_eq!(
+                (answers(&mut scene, 1), scene.live()),
+                (vec![], 1),
+                "{case}: the PUT stands ten polls ahead of the span's end, with no frame from its client"
+            );
+            scene.polls(12);
+            let report = scene.owner.put_report();
+            if served {
+                assert_eq!(
+                    (answers(&mut scene, 1), scene.live()),
+                    (vec![], 1),
+                    "{case}: a served PUT keeps the deadline of its BEGIN, {OWN_MS} ms; the wrong form ends it \
+                     at the span of its wait: {report:?}"
+                );
+            } else {
+                assert_eq!(
+                    answers(&mut scene, 1),
+                    [(Kind::PutError, Some(Status::StoragePressure))],
+                    "{case}: a waiter whose client sends nothing more ends at the span of that client's \
+                     resends; the wrong form holds its place to the deadline of its BEGIN, {OWN_MS} ms"
+                );
+                assert_eq!(
+                    (
+                        report.run_waiters,
+                        scene.owner.waiting_placements(),
+                        scene.live()
+                    ),
+                    (0, 0, 0),
+                    "{case}: the ended waiter left the count: {report:?}"
+                );
+            }
+            drop(pins);
+        });
+    }
+}
+
+#[test]
+fn a_client_whose_fill_finds_no_run_hears_storage_pressure_inside_its_resends() {
+    let upload = client_config(0).upload;
+    let config = OwnerConfig {
+        put: PutConfig {
+            run_wait_us: u64::from(upload.attempts) * upload.retry_us,
+            ..OWNER.put
+        },
+        ..OWNER
+    };
+    run_wait_scene(fragmentable_storage(), config, |mut scene| {
+        let pins = pin_holes(scene.storage, 8);
+        settle(&mut scene);
+        let id = scene.clients[0]
+            .put(key(10), CacheVersion(0), scene.turn * 100, 2_000_000)
+            .expect("the client admits its PUT");
+        let metadata_len = UNITS * IO_UNIT as u32 - 2048;
+        let (mut prepared, mut waited) = (false, false);
+        for _ in 0..1_000 {
+            prepared = prepared
+                || scene.clients[0]
+                    .prepare(id, metadata_len, 1, 60_000)
+                    .is_ok();
+            drive(&mut scene, 1);
+            waited |= scene.owner.put_report().run_waiters == 1;
+            if scene.clients[0].put_outcome(id).is_some() {
+                break;
+            }
+        }
+        assert!(waited, "premise: the client's fill waited for a run");
+        assert_eq!(
+            scene.clients[0].put_outcome(id),
+            Some(UploadOutcome::Failed(Status::StoragePressure)),
+            "a span of the client's resends times its retry time leaves the owner's answer one retry time \
+             to arrive; the wrong form waits out the client's whole ladder and the client ends Unknown"
+        );
+        assert_eq!(scene.owner.put_report().run_waiters, 0);
+        drop(pins);
+    });
+}
+
+#[test]
+fn a_prepare_that_arrives_beside_a_waiter_leaves_the_run_to_the_waiter() {
+    run_wait_scene(fragmentable_storage(), OWNER, |mut scene| {
+        let mut pins = pin_holes(scene.storage, 8);
+        settle(&mut scene);
+        let at = request(1, 1);
+        let waiting = scene.begin(1, at, 10);
+        let fresh = scene.begin(0, at, 11);
+        let header = scene.frame(1, Kind::PutPrepare, at, 10, one_extent(waiting, UNITS));
+        scene.inject(1, &header);
+        scene.polls(2);
+        assert_eq!(
+            (answers(&mut scene, 1), scene.owner.put_report().run_waiters),
+            (vec![], 1),
+            "premise: the first fill waits for a run"
+        );
+        pins.remove(0).cancel().unwrap();
+        let header = scene.frame(0, Kind::PutPrepare, at, 11, one_extent(fresh, UNITS));
+        scene.inject(0, &header);
+        scene.polls(4);
+        assert_eq!(
+            (answers(&mut scene, 1), answers(&mut scene, 0)),
+            (vec![(Kind::PutReady, None)], vec![]),
+            "one run stands for two fills: the fill that waited claims it, and the PREPARE that arrived in \
+             the turn of the run waits behind it; the wrong form claims at the PREPARE, ahead of the \
+             waiters' pass, and the waiter loses each run to the next fresh PREPARE"
+        );
+        let before = scene.owner.put_report();
+        assert_eq!(
+            (
+                before.run_waiters,
+                scene.owner.waiting_placements(),
+                scene.live()
+            ),
+            (1, 1, 2),
+            "the fresh fill is the one waiter: {before:?}"
+        );
+        pins.remove(1).cancel().unwrap();
+        scene.polls(4);
+        assert_eq!(
+            answers(&mut scene, 0),
+            [(Kind::PutReady, None)],
+            "the fill that waited behind claims the second run"
+        );
+        let report = scene.owner.put_report();
+        assert_eq!((report.run_waiters, scene.live()), (0, 2), "{report:?}");
+        assert_eq!(refusals(&report), refusals(&before), "{report:?}");
+        drop(pins);
+    });
+}
+
+#[test]
+fn a_waiting_claim_s_retry_at_a_busy_pool_gate_keeps_it_waiting() {
+    run_wait_scene(fragmentable_storage(), OWNER, |mut scene| {
+        let mut pins = pin_holes(scene.storage, 8);
+        settle(&mut scene);
+        let at = request(1, 1);
+        let serial = scene.begin(1, at, 10);
+        let header = scene.frame(1, Kind::PutPrepare, at, 10, one_extent(serial, UNITS));
+        scene.inject(1, &header);
+        scene.polls(2);
+        assert_eq!(
+            (answers(&mut scene, 1), scene.owner.put_report().run_waiters),
+            (vec![], 1),
+            "premise: the claim waits"
+        );
+        pins.remove(0).cancel().unwrap();
+        let before = scene.owner.put_report();
+        let storage = scene.storage;
+        crate::storage::owner_fixture::with_pool_held(storage, || scene.polls(1));
+        let report = scene.owner.put_report();
+        assert_eq!(
+            (report.run_waiters, report.place_waits, report.run_waits),
+            (1, before.place_waits + 1, before.run_waits),
+            "the returned pin raised the run bound, so the retry tries the gate, finds it busy and counts \
+             one place wait, as a waiting placement's does; the wrong form ends the PUT Contended: {report:?}"
+        );
+        assert_eq!(refusals(&report), refusals(&before), "{report:?}");
+        scene.polls(4);
+        assert_eq!(
+            answers(&mut scene, 1),
+            [(Kind::PutReady, None)],
+            "the free gate lets the next retry claim the run"
+        );
+        let report = scene.owner.put_report();
+        assert_eq!((report.run_waiters, scene.live()), (0, 1), "{report:?}");
+        assert_eq!(refusals(&report), refusals(&before), "{report:?}");
+        drop(pins);
+    });
+}
+
+#[test]
+fn a_waiting_claim_that_meets_the_clean_reserve_waits_on_and_its_span_s_end_counts_that_refusal() {
+    const SPAN_US: u64 = 4_000;
+    let config = OwnerConfig {
+        put: PutConfig {
+            run_wait_us: SPAN_US,
+            ..OWNER.put
+        },
+        ..OWNER
+    };
+    run_wait_scene(fragmentable_storage(), config, |mut scene| {
+        let mut pins = pin_holes(scene.storage, 3);
+        settle(&mut scene);
+        let at = request(1, 1);
+        let serial = scene.begin(1, at, 10);
+        let promising = scene.begin(0, at, 11);
+        let began = scene.turn * 100;
+        let header = scene.frame(1, Kind::PutPrepare, at, 10, one_extent(serial, UNITS));
+        scene.inject(1, &header);
+        scene.polls(1);
+        let header = scene.frame(0, Kind::PutPrepare, at, 11, three_extents(promising));
+        scene.inject(0, &header);
+        scene.polls(1);
+        let before = scene.owner.put_report();
+        let claimable = scene.storage.domain_report().unwrap().claimable_units;
+        assert!(
+            claimable + 1 < u64::from(UNITS),
+            "premise: beside the promise the {claimable} claimable units, and the pin's one, are fewer \
+             than the claim's {UNITS}"
+        );
+        assert_eq!(
+            (answers(&mut scene, 1), before.run_waiters),
+            (vec![], 2),
+            "the placement's refused pass stored the run bound, so the waiting claim's retry runs and meets \
+             the clean reserve beside the promise; it waits on for units, as a placement that holds its \
+             promise does; the wrong form ends it StoragePressure at that claim: {before:?}"
+        );
+        pins.remove(0).cancel().unwrap();
+        scene.polls(3);
+        let report = scene.owner.put_report();
+        assert_eq!(
+            (answers(&mut scene, 1), scene.live()),
+            (vec![], 2),
+            "two holes joined and the run bound rose, so the waiter claims again and waits on: {report:?}"
+        );
+        assert_eq!(refusals(&report), refusals(&before), "{report:?}");
+        while scene.turn * 100 < began + SPAN_US + 400 && scene.live() == 2 {
+            scene.polls(1);
+        }
+        assert_eq!(
+            answers(&mut scene, 1),
+            [(Kind::PutError, Some(Status::StoragePressure))],
+            "the waiter ends at the span of its wait"
+        );
+        let report = scene.owner.put_report();
+        assert_eq!(
+            (
+                report.reserve_refused_clean_reserve,
+                report.reserve_refused_payload,
+                report.reserve_refused
+            ),
+            (
+                before.reserve_refused_clean_reserve + 1,
+                before.reserve_refused_payload,
+                before.reserve_refused + 1
+            ),
+            "the end counts in the part of the waiter's last refusal, the clean reserve; the wrong form \
+             counts every span's end as a claim that found no run: {report:?}"
+        );
+        drop(pins);
+    });
+}
+
+/// Units of the later fill: one free hole of the fragmented volume holds them, so its claim takes a part of the run
+/// the first waiter needs.
+const LATER: u32 = 30;
+
+#[test]
+fn a_waiter_that_has_waited_half_its_span_keeps_a_later_waiter_from_the_parts_of_its_run() {
+    const SPAN_US: u64 = 4_000;
+    let config = OwnerConfig {
+        put: PutConfig {
+            run_wait_us: SPAN_US,
+            ..OWNER.put
+        },
+        ..OWNER
+    };
+    for held in [false, true] {
+        run_wait_scene(fragmentable_storage(), config, |mut scene| {
+            let mut pins = pin_holes(scene.storage, 8);
+            settle(&mut scene);
+            let at = request(1, 1);
+            let first = scene.begin(1, at, 10);
+            let later = scene.begin(0, at, 11);
+            let began = scene.turn * 100;
+            let header = scene.frame(1, Kind::PutPrepare, at, 10, one_extent(first, UNITS));
+            scene.inject(1, &header);
+            scene.polls(2);
+            assert_eq!(
+                (answers(&mut scene, 1), scene.owner.put_report().run_waiters),
+                (vec![], 1),
+                "premise: the first fill waits for a run of {UNITS} units"
+            );
+            while held && scene.turn * 100 < began + SPAN_US / 2 + 200 {
+                scene.polls(1);
+            }
+            let before = scene.owner.put_report();
+            let header = scene.frame(0, Kind::PutPrepare, at, 11, one_extent(later, LATER));
+            scene.inject(0, &header);
+            scene.polls(4);
+            let report = scene.owner.put_report();
+            if !held {
+                assert_eq!(
+                    (answers(&mut scene, 0), report.run_waiters),
+                    (vec![(Kind::PutReady, None)], 1),
+                    "in the first half of the first waiter's span a later fill of {LATER} units claims one \
+                     free hole from the pass behind its PREPARE: {report:?}"
+                );
+                drop(pins);
+                return;
+            }
+            assert_eq!(
+                (
+                    answers(&mut scene, 0),
+                    answers(&mut scene, 1),
+                    report.run_waiters,
+                    scene.live()
+                ),
+                (vec![], vec![], 2, 2),
+                "the first waiter has waited half its span, so the later fill claims nothing and waits \
+                 behind it, though a free hole holds its {LATER} units; the wrong form lets each later \
+                 waiter take the parts of the first waiter's run as they come free: {report:?}"
+            );
+            assert_eq!(refusals(&report), refusals(&before), "{report:?}");
+            pins.remove(0).cancel().unwrap();
+            scene.polls(4);
+            assert_eq!(
+                (answers(&mut scene, 1), answers(&mut scene, 0)),
+                (vec![(Kind::PutReady, None)], vec![(Kind::PutReady, None)]),
+                "two holes join into the first waiter's run and it claims it; the later fill is then the \
+                 first waiter of the pass and claims its hole"
+            );
+            let report = scene.owner.put_report();
+            assert_eq!((report.run_waiters, scene.live()), (0, 2), "{report:?}");
+            assert_eq!(refusals(&report), refusals(&before), "{report:?}");
+            drop(pins);
+        });
+    }
+}
+
+/// A scene whose first fill of `UNITS` units has waited past half of its span of 4 ms while a later fill of `LATER`
+/// units, whose PREPARE came behind that half, is held from the free hole that holds it. `body` gets the scene,
+/// the pins and the report at that point.
+fn behind_a_first_waiter_past_its_half(
+    body: impl FnOnce(
+        &mut Scene<'_, '_>,
+        &mut Vec<crate::storage::ExtentReservation<'_, crate::storage::test_platform::TestPlatform>>,
+    ),
+) {
+    const SPAN_US: u64 = 4_000;
+    let config = OwnerConfig {
+        put: PutConfig {
+            run_wait_us: SPAN_US,
+            ..OWNER.put
+        },
+        ..OWNER
+    };
+    run_wait_scene(fragmentable_storage(), config, |mut scene| {
+        let mut pins = pin_holes(scene.storage, 8);
+        settle(&mut scene);
+        let at = request(1, 1);
+        let first = scene.begin(1, at, 10);
+        let later = scene.begin(0, at, 11);
+        let began = scene.turn * 100;
+        let header = scene.frame(1, Kind::PutPrepare, at, 10, one_extent(first, UNITS));
+        scene.inject(1, &header);
+        scene.polls(2);
+        while scene.turn * 100 < began + SPAN_US / 2 + 200 {
+            scene.polls(1);
+        }
+        let header = scene.frame(0, Kind::PutPrepare, at, 11, one_extent(later, LATER));
+        scene.inject(0, &header);
+        scene.polls(2);
+        assert_eq!(
+            (
+                answers(&mut scene, 0),
+                answers(&mut scene, 1),
+                scene.owner.put_report().run_waiters
+            ),
+            (vec![], vec![], 2),
+            "premise: the first waiter is past its half and holds the later fill"
+        );
+        body(&mut scene, &mut pins);
+        drop(pins);
+    });
+}
+
+#[test]
+fn a_later_waiter_claims_its_hole_while_the_window_rests() {
+    behind_a_first_waiter_past_its_half(|scene, _| {
+        scene.owner.put_window_rests(true);
+        scene.polls(1);
+        assert_eq!(
+            (
+                answers(scene, 0),
+                answers(scene, 1),
+                scene.owner.put_report().run_waiters
+            ),
+            (vec![(Kind::PutReady, None)], vec![], 1),
+            "the window rests and makes no run, so the pass holds no one behind the first waiter: the later \
+             fill claims its free hole in the next pass and the first waits on; the wrong form holds the \
+             later fill through the rest"
+        );
+    });
+    behind_a_first_waiter_past_its_half(|scene, _| {
+        scene.owner.put_window_rests(true);
+        scene.owner.put_window_rests(false);
+        scene.polls(3);
+        assert_eq!(
+            (answers(scene, 0), scene.owner.put_report().run_waiters),
+            (vec![], 2),
+            "a window that rests no longer leaves the hold standing"
+        );
+    });
+}
+
+#[test]
+fn an_invalidation_of_the_first_waiter_s_key_ends_its_hold_in_the_next_pass() {
+    behind_a_first_waiter_past_its_half(|scene, _| {
+        let before = scene.owner.put_report();
+        let invalidation = scene
+            .owner
+            .invalidate(&key(10), 4, &mut WorkBudget::new(1 << 12))
+            .expect("the invalidation is acknowledged while the claim waits");
+        assert!(
+            invalidation.revoked.is_some(),
+            "premise: the invalidation revokes the first waiter's attempt"
+        );
+        scene.polls(1);
+        assert_eq!(
+            (answers(scene, 1), answers(scene, 0)),
+            (
+                vec![(Kind::PutError, Some(Status::Contended))],
+                vec![(Kind::PutReady, None)]
+            ),
+            "the pass ends the revoked first waiter ahead of its hold, and the later fill claims its hole in \
+             the same pass; the wrong form lets a waiter that can publish nothing hold the later fill until a \
+             run forms or its span ends"
+        );
+        let report = scene.owner.put_report();
+        assert_eq!(
+            (
+                report.run_waiters,
+                report.reserve_refused,
+                report.failed_other
+            ),
+            (0, before.reserve_refused + 1, before.failed_other + 1),
+            "the revoked waiter ends as one reservation refusal: {report:?}"
+        );
+        assert!(!scene.visible(10), "the invalidated key has no object");
+    });
+}
