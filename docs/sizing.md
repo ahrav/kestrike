@@ -87,14 +87,15 @@ filled for this page.
 
 Set `object_bytes` to the largest body that arrives and no higher. The owner
 keeps one free run, of the longest object that stood at its load or that a
-PUT found no run for, and makes it by evicting the residents of one
-window around its longest free run, or, where middle and large objects fill
-all but a thirty-second of the volume, by the policy's order. A volume that
-joins its writes, the kind `hdd`, makes the run by the policy's order once
-all but a thirty-second of it is full, whatever the sizes of its objects.
-On a simulated device, on a volume whose units bind, objects of one unit
-under an `object_bytes` of 253,888 held 90 percent of the units or more at
-every publication behind the fill.
+PUT found no run for. While more than a thirty-second of the volume is free,
+it makes the run by evicting the residents of one window, first beside its
+longest free run. While a thirty-second or less is free, it evicts by the
+policy's order where the objects hold an eighth of the largest object's units
+or more on the average, and at every size of object on a rotating disk, whose
+volume joins its writes; every other volume keeps the window there as well. On
+a simulated device, on a volume whose units bind, objects of one unit under an
+`object_bytes` of 253,888 held 90 percent of the units or more at every
+publication behind the fill.
 
 A put that finds no free run for its object waits for one, 60 ms at the
 most, and each of the owner's puts, 4 on `ebs` and `hdd`, may wait at once. A client's waiting
