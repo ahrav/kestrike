@@ -628,7 +628,11 @@ mod on_files {
              not end ok in one file or in both and each position that the volume's file does not hold",
             "A held read is no row, stands at no position and enters neither count.",
             "an object of reason, the word row-count, and the two counts, volume_rows and positions",
-            "it is never pooled with the figure of a pair whose volume's file holds every row",
+            "each row leaves out every position it counts and each figure is null",
+            "lines refuses a volume's file of another count ahead of the record, so a record that it \
+             writes states null there",
+            "the volume's header names the arm under reads_only, and the figures of the two are never \
+             pooled",
         ] {
             assert!(usage().contains(sentence), "the usage states: {sentence}");
         }

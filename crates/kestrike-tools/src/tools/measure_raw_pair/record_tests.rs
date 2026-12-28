@@ -8,15 +8,15 @@ use crate::tools::measure_raw_pair::allowance::Given;
 use crate::tools::measure_raw_pair::allowance::tests::given;
 use crate::tools::measure_raw_pair::derive::tests::derive;
 use crate::tools::measure_raw_pair::derive::tests::{
-    COUNTS, above_figures, doubled, doubled_of, failed, fill_medians, hit_part_lost, lasting,
-    lossy, lost, nearest, tenthed, waited,
+    COUNTS, OPEN_ROWS, above_figures, doubled, doubled_of, failed, fill_medians, held_back,
+    hit_part_lost, lasting, lossy, lost, nearest, tenthed, waited,
 };
 use crate::tools::measure_raw_pair::derive::{ROWS, Roomless};
 use crate::tools::measure_raw_pair::raw::tests::{
     COMMIT, PATCHES, UNASKED, armed, counted, drained, overdue, paged, part, read, read_for,
     samples, samples_at, silent, taped, unstated, with_part, workload, workload_at,
 };
-use crate::tools::measure_raw_pair::raw::{Counts, Part, Raw, Snapshot, Which};
+use crate::tools::measure_raw_pair::raw::{Counts, Part, Raw, Sample, Snapshot, Which};
 
 /// The record of the two files under the four values the cases pass and the fixture's reference: the
 /// fixture headers' commit and patch set.
@@ -1000,18 +1000,17 @@ fn a_list_of_latencies_that_finds_no_memory_ends_the_record() {
 fn against(text: &str) -> String {
     let turned = |line: &str| {
         let fields: Vec<&str> = line.split(',').collect();
-        let stamp = |at: usize| fields[at].trim_start_matches('[').parse::<u64>();
-        let (intended, end) = (stamp(0).expect("a stamp"), stamp(2).expect("a stamp"));
+        let intended = fields[0].trim_start_matches('[').parse::<u64>();
         let (least, rows) = match (fields[3], fields[4].parse::<usize>()) {
             ("\"hit\"", Ok(class)) => (100 + 2000 * class as u64, COUNTS[class]),
             _ => (5000, 789),
         };
-        let end = intended + 2 * least + 2 * (rows - 1) - (end - intended);
+        let end = intended.expect("a stamp") + 2 * least + 2 * (rows - 1) - lasting(line);
         let [intended, start, op, class] = [0, 1, 3, 4].map(|at| fields[at]);
         format!("{intended},{start},{end},{op},{class},\"ok\"]\n")
     };
     let rewritten = |(at, line): (usize, &str)| match line.ends_with(",\"ok\"]") {
-        true if (2..3002).contains(&at) => turned(line),
+        true if OPEN_ROWS.contains(&at) => turned(line),
         _ => format!("{line}\n"),
     };
     text.lines().enumerate().map(rewritten).collect()
@@ -1182,23 +1181,31 @@ fn a_file_of_a_run_that_wrote_nothing_pairs_each_read_at_its_tape_position() {
         )
     );
     let held = read(Which::Volume, &armed(Some((3, 1)), false)).unwrap();
-    assert_eq!(paired(&held, &wire), paired(&fixture().0, &wire));
+    let fill = [Some(15_569), Some(789), Some(0)];
+    assert_eq!(
+        paired(&held, &wire),
+        (
+            by_position(),
+            Value::Null,
+            rows([p50, p90, p99, large, fill])
+        )
+    );
 }
 
 /// The map from the volume's rows to their tape positions is checked: a volume's open part of another count
 /// of rows than the positions its run holds pairs no row. Each figure is `null`, each row leaves all of its
 /// positions out, and `unpaired` states the reason's word with the two counts that differ: for the default
-/// run's file with its last row gone, 2,999 rows at 3,000 positions, and for the file of a run that wrote
+/// run's file with its last row gone, 2,999 rows at 3,000 positions; for the file of a run that wrote
 /// nothing with its first read gone, 2,210 rows at 2,211 positions, whose rows would each stand one read
-/// early.
+/// early; and for the default run's file with a row more, 3,001 rows at 3,000 positions, which a check
+/// from below alone would pair.
 #[test]
 fn a_volume_s_open_part_of_another_count_of_rows_than_its_positions_pairs_no_row() {
     let (volume, wire) = fixture();
     let reads = read(Which::Volume, &armed(None, true)).unwrap();
-    let short = |raw: &Raw, kept: std::ops::Range<usize>| {
+    let resized = |raw: &Raw, rows: Vec<Sample>| {
         let open = raw.open();
-        let span = (open.begin_us(), open.end_us());
-        let open = part("open", 0, span, open.samples()[kept].to_vec());
+        let open = part("open", 0, (open.begin_us(), open.end_us()), rows);
         with_part(raw.clone(), 0, open)
     };
     let unpaired = |volume_rows: u64, positions: u64| {
@@ -1210,22 +1217,37 @@ fn a_volume_s_open_part_of_another_count_of_rows_than_its_positions_pairs_no_row
             [2211, 2211, 2211, 690, 789].map(|positions| [None, Some(0), Some(positions)]);
         (by_position(), Value::Object(stated), rows(left_out))
     };
-    assert_eq!(
-        paired(&short(&volume, 0..2999), &wire),
-        unpaired(2999, 3000)
-    );
-    assert_eq!(paired(&short(&reads, 1..2211), &wire), unpaired(2210, 2211));
+    let (every, read_alone) = (volume.open().samples(), reads.open().samples());
+    let short = resized(&volume, every[..2999].to_vec());
+    assert_eq!(paired(&short, &wire), unpaired(2999, 3000));
+    let early = resized(&reads, read_alone[1..].to_vec());
+    assert_eq!(paired(&early, &wire), unpaired(2210, 2211));
+    let long = resized(&volume, [every, &every[..1]].concat());
+    assert_eq!(paired(&long, &wire), unpaired(3001, 3000));
+}
+
+/// A paired sum is stated whole. With every open row of both fixture files started 2^63 microseconds behind
+/// the fixture's start, each latency is 2^63 longer and each sum stands 2^64 above the fixture pair's, past
+/// the greatest `u64`: the median of the hits' sums is 7,268 + 2^64. The member's text is read as written,
+/// since the cases' reader takes no number above 64 bits.
+#[test]
+fn a_paired_sum_that_passes_64_bits_is_stated_whole() {
+    let held = |which| read(which, &held_back(which, 1 << 63)).expect("the long waits are read");
+    let member = super::paired(&workload(), &held(Which::Volume), &held(Which::Wire));
+    let median = "\"hit-latency-p50\":{\"us\":18446744073709558884,\"paired\":2211,\"left_out\":0}";
+    assert!(member.unwrap().contains(median));
 }
 
 /// The sums of a row's paired positions take their room as they grow, by a reservation that can fail. The
 /// 2,211 sums of the hits' rows, of 16 bytes each, ask at the 2,049th for the room of 4,096: under an
 /// allocator that refuses a request of those 65,536 bytes the member is not written and the refusal names
 /// the 2,048 sums the list holds, where a growth that cannot fail would end the process, and under one that
-/// takes them the member stands.
+/// takes them the member stands. The record ends with the member's refusal: each list of a file's
+/// latencies, of 8 bytes a row, asks for 32,768 bytes at the most and is taken under that limit.
 #[test]
 fn the_paired_sums_that_find_no_memory_end_the_record() {
     let (volume, wire) = fixture();
-    let workload = workload();
+    let (workload, given) = (workload(), given());
     let stated = |limit: usize| limited(limit, || super::paired(&workload, &volume, &wire));
     assert_eq!(stated(65_535), Err(Roomless(2048)));
     let member = stated(65_536).expect("the sums find memory");
@@ -1234,4 +1256,8 @@ fn the_paired_sums_that_find_no_memory_end_the_record() {
         member.contains(hits),
         "the fixture pair's latencies run together, and the median sum is the two medians' sum"
     );
+    let record = limited(65_535, || {
+        super::text(&workload, &volume, &wire, &given, (COMMIT, PATCHES))
+    });
+    assert_eq!(record, Err(Roomless(2048)));
 }

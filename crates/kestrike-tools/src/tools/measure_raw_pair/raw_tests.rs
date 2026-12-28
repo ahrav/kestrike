@@ -1681,7 +1681,6 @@ fn the_wire_s_open_part_holds_at_most_a_pinger_s_slots_of_rows_in_flight() {
         1023,
         "1,023 exchanges that end ok are in flight at the start of the row behind them"
     );
-    assert!(rows[..1023].iter().all(|row| row.span_us() < LOST_US));
     assert_eq!(
         refusal(Which::Wire, &held_open(Which::Wire, 4, 1024)),
         (

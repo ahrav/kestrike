@@ -112,14 +112,15 @@
 //! the pairing's rule, so that two records are read as paired by one rule. The map from the volume's rows to
 //! their positions is checked and not assumed: where the volume's open part holds another count of rows than
 //! the positions its run holds, `unpaired` is an object of `reason`, the word `row-count`, `volume_rows`,
-//! the count of those rows, and `positions`, the count of those positions; no row is paired and each figure
-//! is `null`, since a pairing moved by one row would read as a figure. For every other pair `unpaired` is
-//! `null`. The reader refuses a volume's file of another count ahead of the record, so a record that the
-//! command writes states `null` there. A sum is taken whole, in 128 bits, and a row's sums stand in one
-//! list while the row is ranked, the three hit quantiles sharing theirs: 16 bytes for each paired position,
-//! by a reservation that can fail. The figure of a pair whose volume's run wrote nothing is a figure over
-//! reads alone, and the figure of a pair whose volume's file holds every row is another: the two are never
-//! pooled.
+//! the count of those rows, and `positions`, the count of those positions; no row is paired, each row
+//! leaves out every position it counts and each figure is `null`, since a pairing moved by one row would
+//! read as a figure. For every other pair `unpaired` is `null`. The reader refuses a volume's file of
+//! another count ahead of the record, so a record that the command writes states `null` there. A sum is
+//! taken whole, in 128 bits, and a row's sums stand in one list while the row is ranked, the three hit
+//! quantiles sharing theirs: 16 bytes for each paired position, by a reservation that can fail. The reads
+//! of a run that wrote nothing ran with no write beside them, so a pair of such a run states figures of
+//! another run than a pair whose volume's file holds every row, also in the hits' rows; the volume's header
+//! names the arm under `reads_only`, and the figures of the two are never pooled.
 //!
 //! The record's last member, `reference`, holds the `commit` and the `patches` of the run's reference: the
 //! commit and the digest of its patch set that both files met.
@@ -137,7 +138,7 @@ use crate::measure::tape::quoted;
 use crate::measure::workload::Workload;
 
 /// The value of `sorted` at the nearest rank of `q` as JSON, `null` where `sorted` is empty.
-fn point(sorted: &[u64], q: Quantile) -> String {
+fn point<T: Copy + ToString>(sorted: &[T], q: Quantile) -> String {
     ranked(sorted, q).map_or("null".to_owned(), |value| value.to_string())
 }
 
@@ -475,16 +476,18 @@ const ROW_COUNT: &str = "row-count";
 /// row's operation and class, so the positions and what a row of the kind counts are read from it. The
 /// volume's rows are walked beside the positions its run holds, each position, or each read where the run
 /// wrote nothing. That walk is the map from a row of the volume to its position, and it is taken only where
-/// the count of the volume's rows is the count of those positions.
+/// the count of the volume's rows is the count of those positions. The count is what this function checks
+/// of the map: that the two files were read against one schedule, so that a row and its position hold one
+/// operation and class, is the reader's rule and the caller's.
 ///
 /// # Errors
 ///
 /// [`Roomless`] where a row's sums find no memory.
 fn paired(workload: &Workload, volume: &Raw, wire: &Raw) -> Result<String, Roomless> {
     let positions = wire.open().samples();
-    let held = |position: &Sample| !(volume.reads_only() && position.above());
+    let in_run = |position: &Sample| !(volume.reads_only() && position.above());
     let rows = volume.open().samples();
-    let places = positions.iter().filter(|position| held(position)).count();
+    let places = positions.iter().filter(|position| in_run(position)).count();
     let mapped = rows.len() == places;
     let unpaired = if mapped {
         "null".to_owned()
@@ -496,7 +499,7 @@ fn paired(workload: &Workload, volume: &Raw, wire: &Raw) -> Result<String, Rooml
         )
     };
     // Where the map is not shown the volume gives no row, so every position is left out.
-    let rows = if mapped { rows } else { &[] };
+    let shown = if mapped { rows } else { &[] };
     let large = large(workload);
     let every = |_: &Sample| true;
     let [p50, p90, p99, large_p99, fill_p99, ..] = ROWS;
@@ -508,9 +511,9 @@ fn paired(workload: &Workload, volume: &Raw, wire: &Raw) -> Result<String, Rooml
     ];
     let mut members = Vec::new();
     for (named, above, counts) in counted {
-        let (mut sums, mut left_out, mut rows) = (Vec::new(), 0usize, rows.iter());
+        let (mut sums, mut left_out, mut next) = (Vec::new(), 0usize, shown.iter());
         for position in positions {
-            let row = if held(position) { rows.next() } else { None };
+            let row = if in_run(position) { next.next() } else { None };
             if position.above() != above || !counts(position) {
                 continue;
             }
@@ -524,10 +527,10 @@ fn paired(workload: &Workload, volume: &Raw, wire: &Raw) -> Result<String, Rooml
         }
         sums.sort_unstable();
         for &(name, q) in named {
-            let figure = ranked(&sums, q).map_or("null".to_owned(), |sum| sum.to_string());
             members.push(format!(
-                "{}:{{\"us\":{figure},\"paired\":{},\"left_out\":{left_out}}}",
+                "{}:{{\"us\":{},\"paired\":{},\"left_out\":{left_out}}}",
                 quoted(name),
+                point(&sums, q),
                 sums.len()
             ));
         }

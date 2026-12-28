@@ -32,7 +32,7 @@ fn fixture() -> (Raw, Raw) {
 }
 
 /// The lines of a fixture file, counted from 0, that hold the open part's 3,000 rows.
-const OPEN_ROWS: std::ops::Range<usize> = 2..3002;
+pub(crate) const OPEN_ROWS: std::ops::Range<usize> = 2..3002;
 
 /// One line of a fixture file with `us` added to each of its stamps: the three of a row, or the begin or the
 /// end of a part's opening or closing line.
@@ -1220,7 +1220,7 @@ fn the_derivation_ends_where_the_files_stand_out_of_their_places() {
 /// The fixture file of `which` and seed 3 with every open row started `wait_us` later than the fixture's and
 /// lasting as long from its start, and with the open part's close and every part behind it that much later.
 /// Each open row keeps its intended send, so each latency of the open part is `wait_us` longer.
-fn held_back(which: Which, wait_us: u64) -> String {
+pub(crate) fn held_back(which: Which, wait_us: u64) -> String {
     let rewritten = |(at, line): (usize, &str)| match at {
         row if OPEN_ROWS.contains(&row) => {
             let fields: Vec<&str> = line.trim_start_matches('[').splitn(4, ',').collect();
