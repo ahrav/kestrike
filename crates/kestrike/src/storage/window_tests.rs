@@ -8,6 +8,7 @@ use super::budget::WorkBudget;
 use super::config::StorageConfig;
 use super::evict::{Admit, Commit};
 use super::extent::HeldPhase;
+use super::lookup::LookupError;
 use super::lookup_tests::{key, lookup, publish};
 use super::maintain::MaintainReport;
 use super::maintain_tests::{
@@ -24,7 +25,7 @@ use super::tables::release_extent;
 use super::test_platform::TestPlatform;
 use super::window::{PASS, REST_PASSES, ROUND, Stepped};
 use super::{Maintained, VolumeWatermarks};
-use crate::index::{IndexConfig, ShardIndex};
+use crate::index::{IndexConfig, KeyHasher, ShardIndex};
 
 const UNITS: usize = 32;
 const SLOTS: usize = 40;
@@ -860,6 +861,133 @@ fn a_full_volume_of_four_sizes_keeps_a_run_for_each_of_four_open_fills() {
     assert_eq!(
         totals.placed, 0,
         "the policy's victims keep the runs, so no window opens"
+    );
+}
+
+const READ_KEYS: usize = 2 * FULL_KEYS;
+const READS: usize = 6 * FULL_KEYS;
+const POOL_UNITS: usize = 164_000;
+
+/// `hits` counts second-half GET hits. `sent` and `refused` count second-half reservation attempts and
+/// `PayloadFull` refusals by size class.
+struct Read {
+    hits: u32,
+    sent: [u32; 4],
+    refused: [u32; 4],
+}
+
+fn read_with_four_fills_open(
+    storage: &Storage<TestPlatform>,
+    class_and_len: impl Fn(usize) -> (usize, usize),
+) -> Read {
+    let least = storage.maintain_minimum();
+    let work = || WorkBudget::new(1 << 16);
+    let mut stream = SplitMix64::new(14);
+    let mut reader = storage.register().unwrap();
+    let mut open = Vec::new();
+    let mut read = Read {
+        hits: 0,
+        sent: [0; 4],
+        refused: [0; 4],
+    };
+    for at in 0..READS {
+        let id = stream.below(READ_KEYS as u64) as usize;
+        let later = u32::from(at >= READS / 2);
+        match lookup(&mut reader, &numbered(id), RETRIES) {
+            Ok(lease) => {
+                drop(lease);
+                read.hits += later;
+            }
+            Err(LookupError::Missing) if open.iter().any(|(open, _)| *open == id) => {}
+            Err(LookupError::Missing) => {
+                let (class, len) = class_and_len(id);
+                read.sent[class] += later;
+                match storage.reserve(Some(0), Some(len), &mut work()) {
+                    Ok(mut claim) => {
+                        claim.mark_written();
+                        open.push((id, claim));
+                    }
+                    Err(ReserveError::PayloadFull) => read.refused[class] += later,
+                    Err(other) => panic!("the fill of key {id} ended {other:?}"),
+                }
+            }
+            Err(other) => panic!("the GET of key {id} ended {other:?}"),
+        }
+        if open.len() == OPEN_FILLS as usize {
+            // The newest fill is the last entry, so an index below it names a fill of an earlier GET.
+            let ended = stream.below(u64::from(OPEN_FILLS) - 1) as usize;
+            let (id, claim) = open.swap_remove(ended);
+            let completed = claim
+                .complete(numbered(id), u64::MAX, &mut work())
+                .ok()
+                .unwrap();
+            completed.publish(TRIES, &mut work()).unwrap();
+        }
+        let maintained = storage.maintain(&mut WorkBudget::new(least));
+        assert!(matches!(maintained, Ok(Maintained::Open(_))));
+    }
+    read
+}
+
+#[test]
+fn a_full_volume_of_four_sizes_that_gets_read_keeps_a_run_for_each_of_four_open_fills() {
+    let mut storage = full_volume(FULL_UNITS, FULL_KEYS);
+    storage.install_hasher(KeyHasher::with_key_pair(14, 28));
+    let read = read_with_four_fills_open(&storage, |id| (id % 4, FOUR_SIZES[id % 4]));
+    let (full, totals) = (storage.domain_report().unwrap(), storage.maintain_totals());
+    assert!(
+        read.sent.iter().all(|sent| *sent >= 30_000) && totals.evicted >= 200_000,
+        "premise: the later half of the GETs fills 30,000 keys of each size or more over a full volume: \
+         {:?} sent, {} victims",
+        read.sent,
+        totals.evicted
+    );
+    assert_eq!(
+        read.refused, [0; 4],
+        "refused of each size among {:?} fills of the later half, {} hits, {} victims, {} of them the \
+         window's. The hits set the policy's bits, so its victims lie apart, and a mark on free units \
+         in whatever runs refuses the largest size: {full:?}",
+        read.sent, read.hits, totals.evicted, totals.placed
+    );
+    assert!(
+        full.free_units * 100 <= FULL_UNITS as u64,
+        "the residents hold 99 in 100 of the units: {full:?}"
+    );
+}
+
+#[test]
+fn a_full_pool_of_one_unit_objects_with_one_key_in_a_hundred_at_the_cap_refuses_no_small_fill_and_three_in_a_hundred_of_its_largest_at_the_most()
+ {
+    let mut storage = full_volume(POOL_UNITS, FULL_KEYS);
+    storage.install_hasher(KeyHasher::with_key_pair(14, 28));
+    let read = read_with_four_fills_open(&storage, |id| match id % 100 {
+        99 => (1, 253_888),
+        _ => (0, 1_024),
+    });
+    let (full, totals) = (storage.domain_report().unwrap(), storage.maintain_totals());
+    let (small, large) = (read.sent[0], read.sent[1]);
+    assert!(
+        small >= 100_000 && large >= 1_000 && totals.evicted >= 200_000,
+        "premise: the later half of the GETs fills {small} keys of one unit and {large} at the cap over a \
+         full volume, {} victims",
+        totals.evicted
+    );
+    assert_eq!(read.refused[0], 0, "one-unit fills refused: {full:?}");
+    assert!(
+        read.refused[1] * 100 <= 3 * large,
+        "{} of {large} fills at the cap were refused a run, {} of {} victims the window's. The members \
+         hold under an eighth of the largest charge, so the mark counts free units in whatever runs and \
+         the window makes each run of 63 units behind a refusal: {full:?}",
+        read.refused[1],
+        totals.placed,
+        totals.evicted
+    );
+    assert!(
+        full.free_units * 100 <= POOL_UNITS as u64 && read.hits as usize * 100 >= 49 * (READS / 2),
+        "the residents hold 99 in 100 of the units and {} of {} GETs hit, where the keys of the volume \
+         are half of the keys read: {full:?}",
+        read.hits,
+        READS / 2
     );
 }
 

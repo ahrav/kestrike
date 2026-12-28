@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-placeable-headroom-evicts-until-whole-charges-free-read-volume",
+  "kind": "contract-change",
+  "changed": "The invariant of the record placeable-headroom-evicts-until-whole-charges-free, with its transition and its tests. The clause on the full volume of four sizes takes a sentence on the same volume under GETs, and a sentence on a volume of one-unit objects with one key in a hundred at the cap follows it. No clause of the mark, of the kept run or of the window changes. The record's list takes two cases.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "placeable-headroom-evicts-until-whole-charges-free",
+    "reason": "The case of the full volume of four sizes fills new keys and reads none, so the policy's victims lie side by side. An owner at work answers GETs, each hit sets the policy's bit, and the victims then lie apart. Under 614,400 GETs over 204,800 keys, with four fills open and one maintenance call at the least budget behind each GET, the volume of 102,400 keys and 1,650,000 units refuses none of 161,498 fills in the later half of the GETs; with the mark on free units in whatever runs it refuses 7,337 of 40,716 fills of its largest size there. The volume of one-unit objects with one key in a hundred at the cap states what the storage does where the members hold under an eighth of the charge: it refuses 25 of 1,567 fills at the cap and none of 152,964 of one unit, 131 of 1,568 where the window never opens, and a mark on placeable units there leaves 1,887 of its 164,000 units free and answers under 49 in 100 of the GETs. Simulated storage on one aarch64 host, one seed and one hasher key pair."
+  }
+}
