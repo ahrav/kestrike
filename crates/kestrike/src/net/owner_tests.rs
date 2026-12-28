@@ -10457,3 +10457,94 @@ fn a_waiting_get_is_admitted_under_the_state_that_stands_at_its_release() {
         "the CANCEL"
     );
 }
+
+#[test]
+fn a_get_inside_the_trip_of_the_owner_s_resent_fragments_waits_and_completes() {
+    let object = payload(1_000, 34);
+    let storage = storage(8);
+    let buffers = arena(8);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8384, 34, [Faults::default(); 2]);
+    let (mut owner, control) = start(
+        &storage,
+        &buffers,
+        &receive,
+        &[(key(1), 10, &object)],
+        vec![owner_end],
+    );
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let mut turn = open(&mut client, &mut owner, &control, &nets, 0);
+    let first = [0; 2].map(|_| {
+        client
+            .get(key(1), 64, 1 << 20, turn * 100, 30_000_000)
+            .unwrap()
+    });
+    turn = drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        2_000,
+        |clients| first.iter().all(|id| clients[0].outcome(*id).is_some()),
+    );
+    for id in first {
+        assert_eq!(client.outcome(id), Some(Outcome::Complete), "premise");
+        assert!(client.retire(id));
+    }
+    nets[0]
+        .borrow_mut()
+        .set_tx_release(super::link::TxRelease::Withheld);
+    let resent = owner.serve_report().retries;
+    for _ in 0..30 {
+        round(&mut [
+            Act::new(Actor::Link(0), &mut || nets[0].borrow_mut().advance(turn)),
+            Act::new(Actor::Disk(0), &mut || control.tick(64)),
+            Act::new(Actor::Owner(0), &mut || owner.poll(turn * 100)),
+        ]);
+        turn += 1;
+    }
+    assert_eq!(owner.serve_report().retries, resent + 2, "premise");
+    assert_eq!(nets[0].borrow().nic_held(), 2, "premise");
+    assert_eq!(owner.census().active, 2, "premise");
+    let third = client
+        .get(key(1), 64, 1 << 20, turn * 100, 30_000_000)
+        .unwrap();
+    let idle = |_: &mut [&mut Client<'_, LinkEnd<'_>>]| false;
+    turn = drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        10,
+        idle,
+    );
+    assert_eq!(owner.serve_report().waited, 1, "premise: the GET waits");
+    assert_eq!(client.outcome(third), None, "premise: the hit is undecided");
+    nets[0].borrow_mut().release_tx();
+    let mut bytes = Vec::new();
+    drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        2_000,
+        |clients| {
+            collect(clients[0], third, &mut bytes);
+            clients[0].outcome(third).is_some()
+        },
+    );
+    collect(&mut client, third, &mut bytes);
+    assert_eq!(client.outcome(third), Some(Outcome::Complete));
+    assert_eq!(bytes, object);
+    let report = owner.serve_report();
+    assert_eq!(
+        (report.waited, report.woken, report.refused_pressure.peer),
+        (1, 1, 0)
+    );
+}
