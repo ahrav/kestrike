@@ -1,5 +1,6 @@
 use super::super::checkpoint::tests::tenure_of;
 use super::super::checkpoint::{Checkpoint, PossiblyNamed, StagedCheckpoint};
+use super::super::device::identify_fixture::{EBS, HDD_8061, HDD_CD02, NVME_CD01};
 use super::super::device::sim::SimControl;
 use super::super::device::{
     BlockWrite, BufferArena, CommandToken, DeviceAcceptance, Operation, PoolKind, Refusal,
@@ -7,7 +8,7 @@ use super::super::device::{
 use super::super::owner::Storage;
 use super::super::record::Crc32c;
 use super::super::test_platform::TestPlatform;
-use super::super::volume_fixture::{TestVolume, facts_for, step};
+use super::super::volume_fixture::{TestVolume, facts_modelled, step};
 use super::WriteSet;
 use super::bootstrap_tests::arena_maintaining;
 use super::placement_tests::default_prefix_layout;
@@ -27,6 +28,8 @@ type Row = (DeviceKind, (u16, u16));
 
 const ROTATING: Row = (DeviceKind::Hdd, (0x1d0f, 0xcd02));
 
+const ATTACHED: Row = (DeviceKind::Hdd, (0x1d0f, 0x8061));
+
 const HELD: Result<u32, Refusal> = Err(Refusal::TableFull { abandoned: 0 });
 
 const SENT: Result<u32, Refusal> = Ok(IO_UNIT as u32);
@@ -37,7 +40,13 @@ fn attach_row<'s, 'a>(
     (kind, pci): Row,
     authority: crate::storage::ServingAuthority,
 ) -> (TestVolume<'s, 'a>, SimControl) {
-    let facts = facts_for(CAPACITY, BUFFER);
+    let model = match (kind, pci) {
+        (DeviceKind::Ebs, _) => EBS.model,
+        (DeviceKind::Nvme, _) => NVME_CD01.model,
+        (DeviceKind::Hdd, (0x1d0f, 0x8061)) => HDD_8061.model,
+        (DeviceKind::Hdd, _) => HDD_CD02.model,
+    };
+    let facts = facts_modelled(model, CAPACITY, BUFFER);
     let (facts, _) =
         DeviceAcceptance::form_over(kind, String::new(), String::new(), pci, facts, true);
     attach_over(storage, arena, TICK, authority, device_reporting(7, facts))
@@ -245,11 +254,11 @@ fn a_volume_whose_platform_gives_no_sample_sends_the_write() {
 }
 
 #[test]
-fn the_order_holds_on_each_device_of_the_kind_hdd_and_on_no_other_kind() {
+fn the_order_holds_on_the_hdd_disk_of_the_instance_s_own_controller_and_on_no_other_device() {
     let rows = [
         ((DeviceKind::Ebs, (0x1d0f, 0x8061)), SENT, 0),
         ((DeviceKind::Nvme, (0x1d0f, 0xcd01)), SENT, 0),
-        ((DeviceKind::Hdd, (0x1d0f, 0x8061)), HELD, 1),
+        (ATTACHED, SENT, 0),
         (ROTATING, HELD, 1),
     ];
     for (row, outcome, kept) in rows {
@@ -262,6 +271,32 @@ fn the_order_holds_on_each_device_of_the_kind_hdd_and_on_no_other_kind() {
         let _standing = read_held(&storage, &mut volume, &control, 0);
         assert_eq!(attempt(&mut volume, &arena, set), outcome, "{row:?}");
         assert_eq!(volume.report().writes_kept_back, kept, "{row:?}");
+    }
+}
+
+#[test]
+fn an_hdd_volume_of_the_ebs_controller_holds_back_no_write_beside_a_standing_read_at_a_join_of_one_buffer_and_at_none()
+ {
+    for join in [0, BUFFER] {
+        let storage = storage_changed(READS, |config| config.write_join = join).expect("valid");
+        let arena = arena_with(4, 9);
+        let authority = crate::storage::ServingAuthority::fixture();
+        let (mut volume, control) = attach_row(&storage, &arena, ATTACHED, authority);
+        storage.platform.ticks(&[Some(SAMPLE)]);
+        let (_extent, set) = write_set(&storage, &mut volume, 1);
+        let _standing = read_held(&storage, &mut volume, &control, 0);
+        let accepted = control.accepted(Operation::Write);
+        assert_eq!(attempt(&mut volume, &arena, set), SENT, "join {join}");
+        volume.flush_writes();
+        assert_eq!(
+            (
+                volume.waiting_runs(),
+                control.accepted(Operation::Write) - accepted,
+                volume.report().writes_kept_back
+            ),
+            (0, 1, 0),
+            "join {join}: the write stands at the device beside the read"
+        );
     }
 }
 
