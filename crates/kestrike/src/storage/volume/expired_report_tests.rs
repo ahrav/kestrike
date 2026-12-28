@@ -159,12 +159,23 @@ fn history(condition: Condition, collected: bool) -> Result<Seen, String> {
         }
     };
 
+    let window = volume.serving_window();
+    assert!(
+        window.1.is_some_and(|end| end > submitted + deadline + 1),
+        "premise: the window outlasts the Report's deadline, {window:?}"
+    );
+
     // Step 4: the deadline pass, under an output with no room.
     time.set(submitted + deadline + 1);
     let mut full = Vec::with_capacity(1);
     control.tick(64);
     let _ = volume.poll_storage(0, &mut full);
     let expired = shown(&volume);
+    assert_eq!(
+        volume.serving_window(),
+        window,
+        "the deadline pass leaves the window of a Recovering tenure as it stood"
+    );
 
     // Step 5: the clock stays, and a poll with room applies what the table holds.
     registry.borrow_mut().budget = None;
@@ -242,12 +253,16 @@ fn an_uncollected_expired_report_is_cancelled_and_withdraws_nothing() {
     assert_eq!(
         seen,
         Ok(Seen {
-            expired: waiting(0),
+            expired: Shown {
+                logged: 5,
+                ..waiting(0)
+            },
             applied: Shown {
+                logged: 5,
                 stale: 1,
                 ..waiting(0)
             },
         }),
-        "a Report the table has not collected at its deadline is cancelled"
+        "a Report the table has not collected at its deadline is cancelled, and that turn submits the next one"
     );
 }

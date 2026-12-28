@@ -144,7 +144,7 @@ impl fmt::Display for Refusal {
             Self::Form { at, what } => {
                 write!(f, "the listing holds {what} at byte {at}")
             }
-            Self::Element => f.write_str("an element of the link listing is no object"),
+            Self::Element => f.write_str("an element of the listing's array is no object"),
             Self::Member(name) => write!(
                 f,
                 "a link of the listing lacks `{name}` or holds it in another type"
@@ -508,7 +508,8 @@ fn strings<'v>(members: &'v [(String, Value)], name: &str) -> Result<Option<Vec<
     strings.collect::<Result<_, _>>().map(Some)
 }
 
-/// One device of a link listing: the members the binder decides from.
+/// One device of a link listing or of an address listing: the members the
+/// binder decides from.
 #[derive(Debug)]
 pub(crate) struct Link<'v> {
     pub(crate) index: u32,
@@ -519,7 +520,8 @@ pub(crate) struct Link<'v> {
 }
 
 impl<'v> Link<'v> {
-    /// The device `object` describes, an element of a link listing.
+    /// The device `object` describes, an element of a link listing or of
+    /// an address listing.
     fn read(object: &'v Value) -> Result<Self, Refusal> {
         let Value::Object(members) = object else {
             return Err(Refusal::Element);

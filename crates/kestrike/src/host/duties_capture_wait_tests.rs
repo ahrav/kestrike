@@ -100,7 +100,7 @@ fn pass_with(keeps: Keeps) -> Waits {
                 let rose = capture.busy - before;
                 match at.filter(|at| unit == Some(*at)) {
                     Some(Unit::Write(_)) => kept.0 += 1,
-                    Some(Unit::Read(_)) => kept.1 += 1,
+                    Some(Unit::Read(..)) => kept.1 += 1,
                     _ => assert_eq!(rose, 0, "a turn that kept no command to stage counts none"),
                 }
                 assert!(rose <= 1, "a turn counts once");

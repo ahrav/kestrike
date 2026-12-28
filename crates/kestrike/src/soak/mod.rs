@@ -75,7 +75,8 @@ mod unserving_tests;
 mod writer_tests;
 
 pub use acceptance::{
-    Judged, Selected, Unjudged, device_acceptance, exit_status, helped, limits_as_errors, selected,
+    CORE_AT_ZERO, Judged, Selected, Unjudged, core_bounded, device_acceptance, exit_status, helped,
+    limits_as_errors, selected,
 };
 #[cfg(test)]
 pub(crate) use bound::complain_within;

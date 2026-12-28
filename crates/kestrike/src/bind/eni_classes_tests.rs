@@ -1191,3 +1191,93 @@ fn a_capture_whose_name_carries_another_mac_behind_its_pass_hands_out_no_state()
         }
     }
 }
+
+/// If `ens6` changes MAC during `ROUTES`, `net_state_listed` returns `EniClasses::default()` and an
+/// `Unverifiable` error: `"rules"` if rules are refused, `"name"` otherwise if `uevent_seqnum` changes, and
+/// `"class/net"` otherwise.
+#[test]
+fn a_name_whose_mac_changes_while_a_listing_runs_hands_out_no_state_and_no_class() {
+    let carried = Some([0x0a, 0x11, 0x22, 0x33, 0x44, 0x55]);
+    let rule = listed(&["32765: from 10.0.1.5 lookup 10001"]);
+    let rows: [(bool, Option<bool>, Result<(), &str>); 6] = [
+        (false, None, Ok(())),
+        (true, None, Err("rules")),
+        (false, Some(false), Err("class/net")),
+        (false, Some(true), Err("name")),
+        (true, Some(false), Err("rules")),
+        (true, Some(true), Err("rules")),
+    ];
+    let mut failed = Vec::new();
+    for (refused, change, expected) in rows {
+        let fixture = Fixture::new(512);
+        let kernel = FakeKernel::new(&fixture.host);
+        if refused {
+            set(&kernel, RULES, Some(format!("{HOST_RULES}{POLICY_RULE}")));
+        }
+        if let Some(counter_moves) = change {
+            let entry = fixture.host.sys.join("class/net/ens6/address");
+            let counter = fixture.host.sys.join("kernel/uevent_seqnum");
+            let act = Box::new(move || {
+                std::fs::write(&entry, "0a:11:22:33:44:99\n").unwrap();
+                if counter_moves {
+                    std::fs::write(&counter, "7066\n").unwrap();
+                }
+            });
+            kernel.during_run.replace(Some((ROUTES.into(), act)));
+        }
+        let (state, listings) = (fixture.host).net_state_listed(&kernel, None, "ens6", carried);
+        let ran = kernel.during_run.borrow().is_none();
+        let (answer, classes) = (state.map(drop), listings.classes());
+        let kept = match change {
+            None => !refused || classes.rules == rule,
+            Some(_) => classes == EniClasses::default(),
+        };
+        if !(ran && kept && answer == expected.map_err(EniError::Unverifiable)) {
+            failed.push(format!(
+                "refused {refused}, change {change:?}, ran {ran}: {answer:?} {classes:?}"
+            ));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+#[test]
+fn the_capture_and_the_classes_read_the_address_line_of_an_interface_named_inet() {
+    let fixture = Fixture::new(512);
+    let net = fixture.host.sys.join("class/net");
+    std::fs::rename(net.join("ens6"), net.join("inet")).unwrap();
+    let kernel = FakeKernel::new(&fixture.host);
+    let renamed = |text: &str| text.replace("ens6", "inet");
+    let lines: Vec<(String, Option<String>)> = (kernel.outputs.borrow().iter())
+        .map(|(command, output)| (renamed(command), output.as_deref().map(renamed)))
+        .collect();
+    let address = lines
+        .iter()
+        .find(|(command, _)| *command == renamed(DEVICE));
+    let named = fake_links::Link::ether(3, "inet", ENI_MAC);
+    let listing = fake_links::addressed(&named, &[fake_links::ens6_address().label("inet")]);
+    assert_eq!(
+        address.and_then(|(_, output)| output.as_deref()),
+        Some(listing.as_str()),
+        "premise: the address listing holds the name `inet` as its device's name, beside its \
+         address's family, and as that address's label"
+    );
+    kernel.outputs.borrow_mut().extend(lines);
+    let (state, listings) = (fixture.host).net_state_listed(&kernel, None, "inet", None);
+    let none = EniClass {
+        listed: Vec::new(),
+        whole: true,
+    };
+    assert_eq!(
+        (state.map(|state| state.addresses), listings.classes()),
+        (
+            Ok(vec!["10.0.1.5/24 brd 10.0.1.255 metric 1003".to_owned()]),
+            EniClasses {
+                defaults: none.clone(),
+                tables: none.clone(),
+                rules: none,
+            }
+        ),
+        "(the addresses the capture records, the classes of its listings)"
+    );
+}

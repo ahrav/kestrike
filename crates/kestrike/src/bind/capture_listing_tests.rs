@@ -72,18 +72,61 @@ fn the_words_altname_eth9_in_an_alias_give_the_eni_no_alternative_name() {
 /// The kernel takes an alternative name that holds a space, and `ip`
 /// prints the name a rule selects by as it stands in the rule's line,
 /// which the capture reads word by word. A rule that selects by the ENI's
-/// alternative name `up link` refuses the capture with `rules`. The
+/// alternative name `up link` refuses the capture with `rules`, and so does
+/// a rule that holds the name's later word alone, `iif link`: the capture
+/// holds a rule's line against each word of each alternative name. The
 /// control: beside a link with no such name the same rules name no name
 /// of the ENI, and the capture gives its state.
 #[test]
 fn a_rule_that_selects_by_an_alternative_name_with_a_space_refuses_the_capture() {
     let rules = "0:\tfrom all lookup local\n32765:\tfrom all iif up link lookup 100\n\
                  32766:\tfrom all lookup main\n32767:\tfrom all lookup default\n";
+    let later = rules.replace("iif up link", "iif link");
+    assert_ne!(later, rules);
+    for rules in [rules, later.as_str()] {
+        assert_eq!(captured_beside(&fake_links::ens6(), rules), Ok(()));
+        assert_eq!(
+            captured_beside(&fake_links::ens6().altname("up link"), rules),
+            Err(EniError::Unverifiable("rules")),
+            "{rules}"
+        );
+    }
+}
+
+/// An alternative name that holds a line feed lets a rule that selects by
+/// it print over two lines, since `ip` prints the name as it stands: for
+/// the name of a line feed and `7:` the rule's own line ends behind `iif`,
+/// and a second line reads `7: lookup 100`, led by an index as a rule's
+/// line is. No word of either line is a word of the name, so the rules
+/// would name no name of the ENI. The capture refuses with `text` where
+/// an alternative name of the address listing holds a line feed, and its
+/// three classes read as not whole. The control: beside a link with no
+/// such name the same rule listing names no name of the ENI, and the
+/// capture gives its state.
+#[test]
+fn an_alternative_name_with_a_line_feed_refuses_the_capture_with_text() {
+    let rules = "0:\tfrom all lookup local\n32765:\tfrom all iif \n7: lookup 100\n\
+                 32766:\tfrom all lookup main\n32767:\tfrom all lookup default\n";
     assert_eq!(captured_beside(&fake_links::ens6(), rules), Ok(()));
+    let link = fake_links::ens6().altname("\n7:");
     assert_eq!(
-        captured_beside(&fake_links::ens6().altname("up link"), rules),
-        Err(EniError::Unverifiable("rules"))
+        captured_beside(&link, rules),
+        Err(EniError::Unverifiable("text"))
     );
+    let fixture = Fixture::new(512);
+    let kernel = FakeKernel::new(&fixture.host);
+    fake_links::script_addresses(&kernel, &link, &[fake_links::ens6_address()]);
+    let listed = Some(rules.to_owned());
+    kernel.outputs.borrow_mut().insert(RULES.into(), listed);
+    let (state, kept) = fixture.host.net_state_listed(&kernel, None, "ens6", None);
+    assert_eq!(state.map(drop), Err(EniError::Unverifiable("text")));
+    let classes = kept.classes();
+    for class in [&classes.defaults, &classes.tables, &classes.rules] {
+        assert!(
+            !class.whole,
+            "beside a name with a line feed no class reads whole: {classes:?}"
+        );
+    }
 }
 
 /// An alias whose second line spells a rule that names the ENI is one
@@ -149,8 +192,8 @@ fn a_listing_without_addr_info_refuses_the_capture_and_an_empty_one_gives_no_add
 }
 
 /// From 6.4.0 on iproute2 prints the member `protocol` for an address that
-/// holds one. The address row has no word for it, as the printed reader
-/// had none for `proto`: the capture refuses with `addresses`. The
+/// holds one. The address row has no word for it: the capture refuses with
+/// `addresses`. The
 /// releases from the floor to 6.3.0 print the same address with no such
 /// member, as 6.1.0 does, and the capture
 /// records it.

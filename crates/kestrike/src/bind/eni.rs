@@ -17,7 +17,7 @@
 //! `noprefixroute`, each a local address of `scope global` labeled with the
 //! device's name outside 127.0.0.0/8, and main-table IPv4 routes with one
 //! next hop whose every listed word release replays as the same route (see
-//! `RouteWords::read`), each with a listed scope unless it is a unicast
+//! `RouteWords::captured`), each with a listed scope unless it is a unicast
 //! route through a gateway, and each gateway reached by an address or a
 //! route release replays first (see `Reach`), an
 //! IPv6 gateway only at an MTU of at least 1280 and on a host whose
@@ -63,7 +63,9 @@
 //! capture is therefore asked for its route listings first:
 //! a line of its output is read as a route only ahead of the first line an
 //! index leads, and a line behind that one that no index leads refuses
-//! with `"text"`. The listing by device prints no route's device and the
+//! with `"text"`. An alternative name of the device that holds a line feed
+//! refuses with `"text"` as well, since a rule that selects by it prints
+//! over two lines and an index can lead the second. The listing by device prints no route's device and the
 //! complete listing prints the device of each route that has one, so the
 //! first route that names its device ends the listing by device. `ip` looks the word `all` of `table all` up among the
 //! host's table names before it reads it as every table, and on a host
@@ -98,15 +100,16 @@
 //! refuses beside listings of every table, as a namespace does whose only
 //! IPv6 addresses hold no local-table entry and whose listings hold no
 //! other route that lists its table. The capture drops what the kernel derives: the `secondary` and `dynamic`
-//! flags, the `valid_lft` and `preferred_lft` lifetimes, which replay renews
+//! flags, the lifetimes of the members `valid_life_time` and
+//! `preferred_life_time`, which replay renews
 //! to forever, the `linkdown` and `dead` route flags, the local table's
 //! `proto kernel` entries of the device's local and broadcast addresses, and
 //! the kernel's own IPv6 entries: `fe80::/64` and the `local` entry of its
 //! one link-local address, and `multicast ff00::/8`, which a device whose
 //! link is up and ready with IPv6 enabled holds with or without an
-//! address. It refuses every other address
-//! word, including another scope, any label other than the device's name,
-//! `peer` and `deprecated`, any other route of the device in either family,
+//! address. It refuses every other member of an
+//! address, including another scope, any label other than the device's name,
+//! a peer's `address` and `deprecated`, any other route of the device in either family,
 //! an IPv4 rule naming the device by its name or an altname, or one of its
 //! IPv4 addresses, an IPv6 rule naming the device by its name or an altname,
 //! or its link-local address, and any IPv6 address beyond one link-local
@@ -120,8 +123,22 @@
 //! ahead of its first judgment of any listing, so each of its answers
 //! behind their feed waits for the three finishes, inside each program's
 //! bounds. A refusal ahead of the feed leaves the three programs to their
-//! drops, which kill a listing run of the system kernel and await its reap
-//! for up to the tool runner's cleanup bound. Its
+//! drops, each of which kills a listing run of the system kernel, for
+//! each of the two programs that list routes and rules the first run of
+//! a settled listing run, and awaits its reap for up to the tool runner's
+//! cleanup bound; no further run has started by then. Each of those two
+//! programs is a settled listing run (`Kernel::start_settled_listing`): the
+//! kernel flags no listing of routes or of rules whose table changed
+//! between two of its replies, so the capture runs each of the two again
+//! until two runs in a row agree and hold each line of the runs before
+//! them, six runs at the most that share the first run's deadline for
+//! their input, output and exit waits, and refuses with `"ip"` where
+//! none do, as it does for a route that leaves a table while the capture
+//! reads it. No one change of a table hides a route from both of those
+//! runs, and two listings that agree are no snapshot of a table
+//! (`HostRoutes` states what they can still leave
+//! out). The third program, the address listing, lists no route and no
+//! rule: it is a plain listing run (`Kernel::start_listing`), read once. Its
 //! refusals keep their order among themselves; a resolution of the ENI
 //! that counts the capture inside its deadline answers `"deadline"` ahead
 //! of the capture's refusal where a program runs past that deadline.
@@ -146,9 +163,12 @@
 //! holds, and its release then fails at its `network` step: a record with
 //! no route is spared the judgment of the tables alone, and not the read. A
 //! route another device gains between the read and a route's command is not
-//! seen, and neither is a route that stood through the read while the
-//! kernel's listing left it out, as a listing of several replies can while
-//! the route table changes; a route's command can still fail on such a
+//! seen, and neither is a route that stood through the read while every
+//! run of it left the route out, as each listing of several
+//! replies can while the route table changes under it, and as each can
+//! on a host that nothing changes where a reply ends among a route's
+//! cached exceptions; a route's command
+//! can still fail on such a
 //! route or write over it (`HostRoutes` lists what the read does not see).
 //! The kernel derives the returned device's other
 //! entries from those addresses and the host's IPv6 settings at release:
@@ -178,7 +198,6 @@
 //! the kernel's defaults for it. A nexthop group that spans devices keeps
 //! its other members and loses the one on this device.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read as _};
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -228,8 +247,10 @@ const IP_DEVICE: [&str; 5] = ["-json", "-details", "-N", "-batch", "-"];
 /// `neighbors`.
 const IP_NEIGHBORS: [&str; 5] = ["-4", "-json", "-N", "-batch", "-"];
 const IFF_UP: u32 = 1;
-/// Listings of one table [`settled_table`] takes before it refuses.
-const TABLE_LISTINGS: usize = 6;
+/// Listings of one table [`settled_table`] takes before it refuses, and
+/// runs of one program a settled listing run takes
+/// ([`Kernel::start_settled_listing`]).
+pub(super) const TABLE_LISTINGS: usize = 6;
 /// Passes over a device's sysfs entries and route tables [`Host::ena_function`] takes before it refuses.
 const NAME_PASSES: u32 = 8;
 
@@ -343,10 +364,26 @@ const READS: [Duration; 4] = [
 ];
 
 /// The `ip IP_SHOW`, `ip IP_SHOW6` and `ip IP_DEVICE` programs a network
-/// read feeds and
-/// finishes, each a listing run ([`Kernel::start_listing`]): a listing
-/// beside which `ip` wrote to its standard error fails its run, and the
-/// read refuses as it refuses a failed run.
+/// read feeds and finishes. The first two, which list routes and rules,
+/// are each a settled listing run
+/// ([`Kernel::start_settled_listing`]): a listing beside which `ip` wrote
+/// to its standard error fails its run, a listing of which no two runs in
+/// a row agree and hold each line of the runs before them fails it as
+/// well, and the read refuses as
+/// it refuses a failed run. The kernel flags no listing of routes or of
+/// rules whose table changed between two of its replies, so each of the
+/// two programs
+/// is run again until two runs in a row agree and hold each line of the
+/// runs before them: a route that leaves a table while its program runs
+/// is a line the later runs lack, and the read refuses with `"ip"` for
+/// it. The IPv6 listings are settled by
+/// that agreement alone: no count of the IPv6 tables' changes
+/// (`route_census`) is read around the runs, as one is around each
+/// listing of the address table, so two runs that each lost the same
+/// IPv6 route to a change of the tree between two replies agree and pass.
+/// The third program, the address listing, lists no route and no rule: it
+/// is a plain listing run ([`Kernel::start_listing`]), read once, and a
+/// listing beside which `ip` wrote to its standard error fails its run.
 pub(crate) struct IpShows<'k> {
     ip: Box<dyn Started + 'k>,
     ip6: Box<dyn Started + 'k>,
@@ -356,8 +393,8 @@ pub(crate) struct IpShows<'k> {
 impl<'k> IpShows<'k> {
     pub(crate) fn start(kernel: &'k dyn Kernel) -> io::Result<Self> {
         Ok(Self {
-            ip: kernel.start_listing("ip", &IP_SHOW, None)?,
-            ip6: kernel.start_listing("ip", &IP_SHOW6, None)?,
+            ip: kernel.start_settled_listing("ip", &IP_SHOW)?,
+            ip6: kernel.start_settled_listing("ip", &IP_SHOW6)?,
             device: kernel.start_listing("ip", &IP_DEVICE, None)?,
         })
     }
@@ -399,8 +436,8 @@ pub struct Eni {
 /// The kernel network state of the ENI's device, which release restores:
 /// its MTU, its administrative link state, its IPv4 addresses and its
 /// main-table IPv4 routes. The capture admits only the module's restoration
-/// domain. A bind compares two captures with `same_configuration`, which holds each prefix to its primary and otherwise
-/// ignores the order of addresses and routes. Release replays a record as it
+/// domain. A bind uses `same_configuration` to compare addresses in listed
+/// order and routes as a multiset. Release replays a record as it
 /// stands, whatever the admission rule a later binder applies: that holds for
 /// the captured addresses and routes, and not for a record that the mappings
 /// read refuses, which no release replays.
@@ -669,10 +706,12 @@ pub enum EniError {
     /// of another scope or in 127.0.0.0/8 (`"scope"`), a label other than the device's name,
     /// an alias such as `ens6:1` included (`"label"`), a peer's address
     /// (`"peer"`), `deprecated` (`"deprecated"`) or another member
-    /// (`"addresses"`), a route in another table, a local-table entry of
+    /// (`"addresses"`), on a link that is up, a listed address whose `broadcast`,
+    /// or the last address of whose prefix, is the local address of another
+    /// listed address (`"broadcast"`), a route in another table, a local-table entry of
     /// another address, a main-table route of type `local`, `broadcast` or
     /// `anycast`, a main-table route with a word outside the attributes
-    /// `RouteWords::read` admits, or with no scope word and no gateway, or
+    /// `RouteWords::captured` admits, or with no scope word and no gateway, or
     /// of type multicast with no scope word, or `default` through an IPv6
     /// gateway, or through a gateway no address or route that release
     /// replays first reaches, or through an IPv6 gateway on a device whose
@@ -687,7 +726,8 @@ pub enum EniError {
     /// local table's `local` entry of its one link-local address and the
     /// local table's `multicast ff00::/8` (`"routes"`), a line behind the first rule of
     /// either family that no index leads, as the words behind a newline of
-    /// the device name a rule selects by print
+    /// the device name a rule selects by print, or an alternative name of
+    /// the device that holds a line feed
     /// (`"text"`), IPv4 route listings in which no
     /// route without an `encap` block lists a `table`, as `ip` prints the
     /// one table a host names `all`, or such IPv6 route listings in a
@@ -808,23 +848,18 @@ pub(crate) fn next_hop(cidr: (Ipv4Addr, u8), ip: Ipv4Addr) -> Ipv4Addr {
 
 impl NetState {
     /// Whether `other` records the same configuration: the MTU, the link
-    /// state, the same addresses with the same primary for each prefix, and
-    /// the same routes. A prefix's primary is the first address listed with
-    /// that network and prefix length. The secondaries and the routes
-    /// compare as multisets.
+    /// state, the addresses in listed order, and the routes as a multiset.
+    ///
+    /// Release assigns the addresses in recorded order, and the kernel uses
+    /// that order: the first address of a network and prefix length is the
+    /// prefix's primary, and a route with no `src` takes its source from the
+    /// first primary its lookup admits. The comparison therefore checks
+    /// every address.
     pub(crate) fn same_configuration(&self, other: &Self) -> bool {
         fn sorted(items: &[String]) -> Vec<&str> {
             let mut items: Vec<&str> = items.iter().map(String::as_str).collect();
             items.sort_unstable();
             items
-        }
-        fn primaries(addresses: &[String]) -> BTreeMap<Option<(u32, u32)>, &str> {
-            let mut first = BTreeMap::new();
-            for address in addresses {
-                let prefix = address.split_whitespace().next().and_then(network);
-                first.entry(prefix).or_insert(address.as_str());
-            }
-            first
         }
         let Self {
             mtu,
@@ -832,13 +867,9 @@ impl NetState {
             addresses,
             routes,
         } = self;
-        let same = |items: &[String], others: &[String]| {
-            items == others || sorted(items) == sorted(others)
-        };
         (*mtu, *up) == (other.mtu, other.up)
-            && same(addresses, &other.addresses)
-            && primaries(addresses) == primaries(&other.addresses)
-            && same(routes, &other.routes)
+            && *addresses == other.addresses
+            && (*routes == other.routes || sorted(routes) == sorted(&other.routes))
     }
 
     /// Whether one of the device's addresses is `ip`.
@@ -1304,7 +1335,7 @@ impl Host {
     /// or malformed, the IPv6 address table is unreadable or malformed or no
     /// two of its listings under a still census agreed, the MTU is missing, zero,
     /// non-numeric or above `u32::MAX` (`"mtu"`), the `ip` read fails or
-    /// prints malformed output, an address has a `brd` without a valid IPv4
+    /// prints malformed output, an address has a `broadcast` that is no IPv4
     /// address (`"addresses"`), a route has more than one next hop, an
     /// address or route holds a word `ip -batch` cannot replay unchanged, two
     /// routes share one replace key, the device has a master or carries a device of its network namespace
@@ -1348,7 +1379,9 @@ impl Host {
     /// sends a uevent when a network device is renamed, and
     /// `sys/kernel/uevent_seqnum` counts every uevent sent on the host, so a
     /// state is returned only when the counter reads the same before and
-    /// after the read. `ip` runs once, so a read the counter moved across
+    /// after the read. The pass is made once, each of its two programs that
+    /// list routes and rules a settled listing run and its address listing a
+    /// plain one, so a read the counter moved across
     /// refuses and is not repeated.
     ///
     /// # Errors
@@ -1505,12 +1538,20 @@ impl Host {
         // that fails has reaped its tool or given it up inside its own
         // cleanup bound. A refusal above returns ahead of the feed and
         // leaves the three programs to their drops. Where the system kernel's
-        // `start_listing` started them, each drop kills its listing run
-        // and awaits its reap for up to the cleanup bound (`Drop for
-        // Running` in `tool.rs`).
-        // The finishes follow one another, so the three
-        // end within the latest program's deadline and one cleanup bound for
-        // each. The IPv6
+        // `start_settled_listing` and `start_listing` started them, each
+        // drop kills a listing run, for each of the two programs that list
+        // routes and rules the first run of its settled listing run, and
+        // awaits its reap for up to the cleanup
+        // bound (`Drop for Running` in `tool.rs`); no further run has
+        // started by then. The finish of each of those two runs its program
+        // again, one run behind
+        // the end of the one before, until two runs in a row agree and hold
+        // each line of the runs before them; the runs of one program share
+        // the first run's deadline for their input, output and exit waits.
+        // The address listing is a plain listing run, read once.
+        // The three finishes follow one another, so the three
+        // end within the latest program's deadline, one cleanup bound for
+        // each of the three and the start of a further run. The IPv6
         // run's failure is judged where its listing is read: behind the
         // judgment of the address listing, of a line behind the first IPv4
         // rule that no index leads and of each route line of the IPv4 listing,
@@ -1580,6 +1621,20 @@ impl Host {
             }
             rules.push(line);
         }
+        // The local table holds the `broadcast` entry of one address and the `local` entry of another at
+        // one destination in the order of their assignments, and a lookup returns the first. The address
+        // listing can reverse assignment order: the kernel lists a primary ahead of a secondary assigned
+        // before it. A release assigns the addresses as listed, so it can leave the other entry first. The
+        // kernel derives a `broadcast` entry only when the link is up.
+        let crossed = |(place, address): (usize, &Assigned)| {
+            address.broadcasts().any(|broadcast| {
+                (assigned.iter().enumerate())
+                    .any(|(other, listed)| other != place && listed.local == broadcast)
+            })
+        };
+        if flags & IFF_UP != 0 && assigned.iter().enumerate().any(crossed) {
+            return Err(EniError::Unverifiable("broadcast"));
+        }
         for line in route_lines.iter().copied() {
             // A line of whitespace holds nothing.
             if first_word(line, plain).is_none() {
@@ -1614,7 +1669,7 @@ impl Host {
                     complete = true;
                 } else if !multipath {
                     route =
-                        RouteWords::read(&listed, true).ok_or(EniError::Unverifiable("routes"))?;
+                        RouteWords::captured(&listed).ok_or(EniError::Unverifiable("routes"))?;
                 }
             }
             witnessed |= route.witnesses();
@@ -1739,7 +1794,7 @@ impl Host {
         }
         let mut unclaimed: Vec<&[&str]> = admitted.iter().map(|route| &route.words[..]).collect();
         for words in &named {
-            let copy = RouteWords::read(words, true).ok_or(EniError::Unverifiable("routes"))?;
+            let copy = RouteWords::captured(words).ok_or(EniError::Unverifiable("routes"))?;
             if derived_entry(&assigned, &copy.words) {
                 continue;
             }
@@ -2261,15 +2316,34 @@ fn derived_entry6(listed: &[&str], link_local: Option<Ipv6Addr>) -> bool {
     }
 }
 
+/// What a capture takes from `output`, the JSON of the address listing of
+/// `netdev`: the device's alternative names and its IPv4 addresses, as
+/// [`listing::addressed`] reads them. The capture and the classes of a
+/// refusal both read the listing here.
+///
+/// # Errors
+///
+/// `Unverifiable` with the word of an address outside its row; `"ip"` for
+/// a listing outside the closed form, of another device or with no
+/// `addr_info` array; and `"text"` for an alternative name that holds a
+/// line feed. `ip` prints the name a rule selects by as it stands in the
+/// rule's line, so a rule that selects by such a name prints over two
+/// lines, and where an index leads the second, as behind the name of a line
+/// feed and `7:`, both read as rules' lines and no word of either is a
+/// word of the name: the rules would name no name of the device.
 fn addressed(output: &str, netdev: &str) -> Result<listing::Addressed, EniError> {
     let read = || {
         let [devices] = listing::arrays(output)?;
         listing::addressed(&devices, netdev)
     };
-    read().map_err(|refusal| match refusal {
+    let device = read().map_err(|refusal| match refusal {
         listing::Refusal::Address(word) => EniError::Unverifiable(word),
         _ => EniError::Unverifiable("ip"),
-    })
+    })?;
+    if device.altnames.iter().any(|name| name.contains('\n')) {
+        return Err(EniError::Unverifiable("text"));
+    }
+    Ok(device)
 }
 
 /// The route types that name no device. `ip` lists a route of one by its
@@ -2343,17 +2417,22 @@ const HOST: u8 = 254;
 /// keeps listing one added at a larger MTU.
 const IPV6_MIN_MTU: u32 = 1280;
 
-/// The number of a scope listed under one of `ip`'s own names or as a
-/// number, and `None` for a name the host's `rt_scopes` gives.
-fn scope_number(scope: &str) -> Option<u8> {
+/// `named_scope` maps `ip`'s built-in scope names to numbers.
+fn named_scope(scope: &str) -> Option<u8> {
     match scope {
         "global" => Some(0),
         "site" => Some(200),
         "link" => Some(LINK),
         "host" => Some(HOST),
         "nowhere" => Some(255),
-        number => number.parse().ok(),
+        _ => None,
     }
+}
+
+/// The number of a scope listed under one of `ip`'s own names or as a
+/// number, and `None` for a name the host's `rt_scopes` gives.
+fn scope_number(scope: &str) -> Option<u8> {
+    named_scope(scope).or_else(|| scope.parse().ok())
 }
 
 /// The network and prefix length of `prefix`, a destination or an address
@@ -2368,9 +2447,16 @@ fn network(prefix: &str) -> Option<(u32, u32)> {
     Some((u32::from(address) & mask(length), length))
 }
 
-fn prefix_length(text: &str) -> Option<u8> {
-    let length = text.parse::<u8>().ok().filter(|length| *length <= 32)?;
-    (length.to_string() == text).then_some(length)
+/// The number `text` spells in canonical decimal: digits only, with a
+/// leading zero only for `0`. `ip` reads a prefix length and a route's
+/// numeric words in base 0: it reads `010` as 8 and refuses `08`. Release
+/// replays each word as recorded.
+fn canonical(text: &str) -> Option<u32> {
+    super::canonical_number(text.as_bytes())
+}
+
+fn prefix_length(text: &str) -> Option<u32> {
+    canonical(text).filter(|length| *length <= 32)
 }
 
 /// The bits of an address that a prefix of `length` bits holds, for a
@@ -2437,6 +2523,26 @@ impl<'r> RouteWords<'r> {
     /// annotation, which may run on over further words, so the read marks
     /// such a route ([`annotated`](Self::annotated)).
     fn read(listed: &[&'r str], strict: bool) -> Option<Self> {
+        Self::parse(listed, strict, false)
+    }
+
+    /// `captured` returns `None` where a `strict` read does, and for a
+    /// destination with a bit set below its prefix length, for a numeric
+    /// `scope`, a `metric`, a `realm`, a side of `realms` or a numeric
+    /// metric outside [`canonical`] decimal, for a `scope` of `nowhere` or
+    /// 255, for a `realm` above 65535, and for a `hoplimit` above
+    /// 255, an `mtu` above 65520 or an `advmss` above 65495.
+    fn captured(listed: &[&'r str]) -> Option<Self> {
+        Self::parse(listed, true, true)
+    }
+
+    /// With `exact`, strict parsing applies the capture-time replay
+    /// constraints of [`captured`](Self::captured).
+    fn parse(listed: &[&'r str], strict: bool, exact: bool) -> Option<Self> {
+        let number = |text: &str| match exact {
+            true => canonical(text),
+            false => text.parse::<u32>().ok(),
+        };
         let mut words = listed.iter();
         let kind = listed.first().copied().filter(|word| {
             matches!(*word, "multicast" | "local" | "broadcast" | "anycast")
@@ -2448,8 +2554,12 @@ impl<'r> RouteWords<'r> {
         let destination = *words.next()?;
         if strict && destination != "default" {
             let (address, prefix) = destination.split_once('/').unwrap_or((destination, "32"));
-            address.parse::<Ipv4Addr>().ok()?;
-            prefix_length(prefix)?;
+            let address = u32::from(address.parse::<Ipv4Addr>().ok()?);
+            let length = prefix_length(prefix)?;
+            // The kernel refuses a destination with a bit set below its prefix length.
+            if exact && address & !mask(length) != 0 {
+                return None;
+            }
         }
         // A strict read keeps the route's words, at most the listed ones, in one allocation.
         let mut kept = Vec::new();
@@ -2503,8 +2613,15 @@ impl<'r> RouteWords<'r> {
                 }
                 "scope" => {
                     let scope = *words.next()?;
-                    if strict && scope_number(scope).is_none() {
-                        return None;
+                    if strict {
+                        let listed = match exact {
+                            true => named_scope(scope)
+                                .map(u32::from)
+                                .or_else(|| canonical(scope)),
+                            false => scope_number(scope).map(u32::from),
+                        };
+                        let most = if exact { 254 } else { 255 };
+                        listed.filter(|scope| *scope <= most)?;
                     }
                     route.scope = Some(scope);
                 }
@@ -2547,7 +2664,7 @@ impl<'r> RouteWords<'r> {
                 }
                 "metric" => {
                     let metric = *words.next()?;
-                    if strict && metric.parse::<u32>().is_err() {
+                    if strict && number(metric).is_none() {
                         return None;
                     }
                     route.metric = Some(metric);
@@ -2556,14 +2673,15 @@ impl<'r> RouteWords<'r> {
                 "onlink" => route.onlink = true,
                 "realm" => {
                     let realm = *words.next()?;
-                    if strict && realm.parse::<u32>().is_err() {
+                    let single = |realm: u32| !exact || realm <= 65_535;
+                    if strict && !number(realm).is_some_and(single) {
                         return None;
                     }
                 }
                 "realms" => {
                     let realms = *words.next()?;
                     let sides = realms.split_once('/');
-                    let small = |side: &str| side.parse::<u32>().is_ok_and(|realm| realm <= 255);
+                    let small = |side: &str| number(side).is_some_and(|realm| realm <= 255);
                     if strict && !sides.is_some_and(|(from, to)| small(from) && small(to)) {
                         return None;
                     }
@@ -2574,7 +2692,14 @@ impl<'r> RouteWords<'r> {
                         words.next();
                     }
                     let value = *words.next()?;
-                    if strict && word != "congctl" && value.parse::<u32>().is_err() {
+                    let limit = match word {
+                        "hoplimit" => 255,
+                        "mtu" => 65_520,
+                        "advmss" => 65_495,
+                        _ => u32::MAX,
+                    };
+                    let stored = |value: u32| !exact || value <= limit;
+                    if strict && word != "congctl" && !number(value).is_some_and(stored) {
                         return None;
                     }
                 }
@@ -3050,13 +3175,16 @@ impl Reach {
         let Some(gateway) = route.gateway else {
             return true;
         };
-        if route.onlink {
-            return true;
-        }
         if route.inet6 {
-            return gateway
-                .parse::<Ipv6Addr>()
-                .is_ok_and(|gateway| gateway.is_unicast_link_local());
+            let local = |gateway: Ipv6Addr| gateway.is_unicast_link_local();
+            return route.onlink || gateway.parse().is_ok_and(local);
+        }
+        if route.onlink {
+            let held = |gateway: u32| {
+                self.locals.binary_search(&gateway).is_ok()
+                    || self.broadcasts.binary_search(&gateway).is_ok()
+            };
+            return (gateway.parse::<Ipv4Addr>()).is_ok_and(|gateway| !held(gateway.into()));
         }
         let scope = route.scope.map_or(Some(0), scope_number);
         let (Ok(gateway), Some(scope)) = (gateway.parse::<Ipv4Addr>(), scope) else {
@@ -3135,7 +3263,8 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 }
 
 /// What a release reads of the host's IPv4 routes between its replay of the
-/// recorded addresses and of the recorded routes, through one `ip IP_SHOW`
+/// recorded addresses and of the recorded routes, through a settled listing
+/// run of `ip IP_SHOW`
 /// fed [`HostRoutes::shows`], with the name the host's link listing gives
 /// the device at the ENI's interface index
 /// ([`listing::sole_name`](super::listing::sole_name)).
@@ -3187,7 +3316,8 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 /// listing the kernel flagged as interrupted, for a dump it reports as
 /// ended early and for a reply that reached it cut short
 /// ([`Running::listing`](super::tool::Running::listing)), and so does a
-/// listing whose bytes are no valid UTF-8: the replay that made the read
+/// listing whose bytes are no valid UTF-8, and a read of which no two runs
+/// in a row agree and hold each line of the runs before them: the replay that made the read
 /// fails at its `network` step ahead of every route command. The restore
 /// then looks the returned ENI up again, and replays from its first
 /// command, with a read of its own, where the ENI's name changed
@@ -3216,13 +3346,34 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   recorded route through a gateway that only the derived route reached
 ///   then fails at its command, with the record kept, and where no
 ///   recorded route needs it the derived route stays off the host.
-/// - A route that stood through the whole read and that its listing left
-///   out. The kernel answers a listing in several replies once the routes
+/// - A route that stood through the whole read and that every run of it
+///   left out. The kernel answers a listing in several
+///   replies once the routes
 ///   pass one reply's size, holds no lock between two replies and marks no
 ///   listing as interrupted; it resumes among the routes of one destination
 ///   by their count, so a route of that destination removed between two
-///   replies leaves a later one out of the listing. A recorded route under
-///   the key of a route left out that way is replaced, and the replace
+///   replies leaves a later one out of the listing. The read is therefore
+///   a settled listing run ([`Kernel::start_settled_listing`]), as each
+///   of the two programs of a capture that list routes and rules is: `ip`
+///   runs again until two runs in a row
+///   agree and hold each line of the runs before them. No one change of
+///   the table hides a route from both of those runs, and a route that
+///   any run of the read printed is not missing from the listing it hands
+///   out: the read fails instead. Two outputs that agree are still no
+///   snapshot of the table, and a route is left out where each run lost
+///   it. Two removals by a program that takes no route-step lock can do
+///   that. On a host with no rule of its own the main and the local table
+///   share one trie, and the count the kernel resumes by passes over the
+///   other table's routes of a destination without printing them: a local
+///   route of the destination removed between two replies of the first
+///   run, and a main route of it removed between two replies of the
+///   second, each make the kernel pass over the same later route, and the
+///   two outputs are equal. A route is also left out of every run on a
+///   host that nothing changes. An `ip -batch` listing is no strict one,
+///   so the kernel walks each route's cached exceptions inside it, and
+///   where a reply ends among them the kernel passes over each later
+///   route of that leaf, in each run alike. A recorded route under
+///   the key of a route left out in one of those ways is replaced, and the replace
 ///   writes over that route, or is refused where the recorded route stands
 ///   behind it.
 /// - A route of the device under a recorded key in other words than the
@@ -3239,13 +3390,24 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   and its
 ///   routes read as the ENI's own: a recorded route it lists in the
 ///   recorded words gets no command where another route holds the key.
-/// - A route the listing by device leaves out as a listing of several
-///   replies can: a recorded route that stands on the ENI then reads as
+/// - A route that the listing by device leaves out in each run. The kernel counts the
+///   routes of every device where it resumes, and the listing by device
+///   prints the device's alone, so a removal of another device's route
+///   of one destination between two replies leaves a
+///   route of the ENI under that destination out of that listing. A run's
+///   whole output is compared, the complete listing behind the listing by
+///   device with it, and the complete listing shows such a removal: two
+///   runs agree on a listing by device that lacks the route only where
+///   the table's changes leave their complete listings equal as well.
+///   Where they do, a recorded route that stands on the ENI reads as
 ///   absent, is appended beside another device's route of its key, and the
-///   kernel refuses the append, so that run fails at its `network` step.
+///   kernel refuses the append, so that run fails at its `network` step. A
+///   capture holds each route of the complete listing that names its
+///   device, apart from the entries the kernel derives, to the listing by
+///   device, and refuses with `"routes"` where that listing lacks one.
 /// - A name that moves inside the read. `ip` prints each route of the
 ///   complete listing under the name its process first resolved for the
-///   route's device, and the link listing, which a second process prints
+///   route's device, and the link listing, which another process prints
 ///   behind the routes,
 ///   gives each device's name as it then stands. A rename of the ENI
 ///   between the first of its routes that `ip` prints and the link listing

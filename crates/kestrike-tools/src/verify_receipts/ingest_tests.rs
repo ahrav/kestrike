@@ -355,3 +355,31 @@ fn an_unselected_barrier_artifact_is_a_bare_receipt_of_its_report_s_run_or_is_re
         r#"{"refused": "lane evidence 'evidence-barriers-77-2' holds 'linked', a symbolic link or special file"}"#
     );
 }
+
+/// A report of an unselected barrier lane's artifact whose read finds no room is the fault of
+/// that read, and no artifact left unread. The report holds an array of 16,384 numbers. Under
+/// the thread's limit the reader is refused the one reservation that takes the array past
+/// 4,096 values, room for one more value, and the read ends with the crash that names the
+/// file and that reservation. With the limit lifted the same report is read and the artifact
+/// takes its receipt. A read that takes every crash of the report as a report it cannot read
+/// answers the artifact as refused under the barrier lane's mark.
+#[test]
+fn a_report_whose_read_finds_no_room_is_the_fault_of_the_read_and_no_artifact_left_unread() {
+    use crate::heap::{limited, refusals};
+    use crate::verify_receipts::test_support::{ROOM, no_room, wide};
+
+    let report = format!(r#"{{"samples": {}}}"#, wide("0", "0"));
+    let (scratch, evidence) = planted("evidence-barriers-77-2", &[("report.json", &report)]);
+    let unselected = || read(&scratch.0, &evidence, UNSELECTED);
+    let fault = format!(
+        "Crash: unreadable {}: {}",
+        evidence.join("report.json").display(),
+        no_room(&report)
+    );
+    assert_eq!(refusals(|| limited(ROOM, unselected)), (Err(fault), 1));
+    let document = unselected().expect("with room the report is read");
+    assert!(
+        document.starts_with(r#"{"receipt": {"job": "barriers""#),
+        "{document}"
+    );
+}
