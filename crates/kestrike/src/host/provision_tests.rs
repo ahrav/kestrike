@@ -688,6 +688,27 @@ fn a_reset_removes_no_entry_that_is_the_key_file_or_the_configuration_under_anot
     fs::write(store.join("watermark"), b"a record").unwrap();
     assert_eq!(reset(&mut lock), Ok(1));
     assert_eq!(fs::read(&keys).unwrap(), b"a key file");
+    for (file, what) in [
+        (&config, "the configuration"),
+        (&keys, "the principal key file"),
+    ] {
+        fs::write(&record, b"a retained refusal").unwrap();
+        let before = rig.entries();
+        let at = file.display().to_string();
+        crate::bind::STAND_IN_READ.set(Some(Box::new(move |asked, opened| {
+            (asked == "fstat" && opened.to_string() == at).then_some(libc::ENOENT)
+        })));
+        let ended = reset(&mut lock);
+        crate::bind::STAND_IN_READ.set(None);
+        let absent = io::Error::from_raw_os_error(libc::ENOENT);
+        let unread = format!(
+            "{what} cannot be read, and nothing is removed: fstat of {} behind its open: {absent}",
+            file.display()
+        );
+        assert_eq!(ended, Err(unread), "{what}");
+        assert_eq!(rig.entries(), before, "{what}: nothing is removed");
+    }
+    assert_eq!(reset(&mut lock), Ok(1));
     // A key file that does not stand is not compared, and the reset goes on.
     fs::remove_file(&keys).unwrap();
     assert_eq!(provision.kept().map(|held| held.len()), Ok(1));
