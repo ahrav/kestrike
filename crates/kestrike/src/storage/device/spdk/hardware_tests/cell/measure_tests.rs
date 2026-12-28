@@ -415,6 +415,8 @@ fn no_source_of_the_executor_names_the_host_gate() {
             "fn gate() { let _ = super::HostGate::qualified(); }",
         ),
         source("owner.rs", "use crate::host::serve;"),
+        source("binding/journal.rs", "use crate::host::plan::SUFFIX;"),
+        source("shape.rs", "use crate::host::planned::SUFFIX;"),
         source(
             "record.rs",
             "// HostGate\nconst NOTE: &str = \"crate::host::HostGate\";",
@@ -423,7 +425,7 @@ fn no_source_of_the_executor_names_the_host_gate() {
         source("binding.rs", "use crate::host::plan::Plan;"),
         source("sim.rs", "use crate::host::{plan, serve};"),
     ];
-    let named = ["device.rs", "owner.rs", "sim.rs"];
+    let named = ["device.rs", "owner.rs", "shape.rs", "sim.rs"];
     assert_eq!(naming(&planted, "HostGate"), named);
 }
 
@@ -4819,6 +4821,7 @@ fn the_record_states_the_clock_the_compare_the_phases_and_the_journal() {
         compare: "edges",
         end: super::phases::End::Saturation,
         serving: None,
+        journal: super::journal::Word::Closed,
     };
     let short = super::phases_tests::short();
     let ended = cell_ended(run, Ok(&short), released(), judge, provenance(), edges);

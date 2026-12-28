@@ -2451,6 +2451,9 @@ pub(crate) use held_log::HeldLog;
 mod bounded;
 pub(crate) use bounded::{bounded_limits, draw_bounded, serving_member, window_ended};
 
+mod journal;
+pub(crate) use journal::Journal;
+
 pub(crate) fn planned_record() -> crate::failover::records::ShardRecord {
     use std::num::{NonZeroU16, NonZeroU32};
 

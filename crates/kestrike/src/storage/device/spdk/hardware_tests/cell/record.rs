@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 
 use super::clocked::Note;
 use super::inputs::{Base, Inputs};
+use super::journal::{Journaled, Opening, Reading, Word};
 use super::ops::{Drained, Written};
 use super::owner::{Cpus, Cut, FORM};
 use super::phases::{Busy, End, PHASES, Ran};
@@ -134,9 +135,8 @@ pub(crate) struct Attached {
     pub(crate) serving: Option<Value>,
     pub(crate) pool_bytes: Option<u64>,
     pub(crate) concurrency: Option<u32>,
+    pub(crate) journal: Word,
 }
-
-pub(crate) const JOURNAL: &str = "closed";
 
 impl Attached {
     #[cfg(test)]
@@ -152,6 +152,7 @@ impl Attached {
             serving: None,
             pool_bytes: None,
             concurrency: None,
+            journal: Word::Closed,
         }
     }
 
@@ -395,7 +396,13 @@ fn ended_with(
     record["pool_bytes"] = json!(attached.pool_bytes);
     let slots = ran.map(|ran| ran.concurrency).or(attached.concurrency);
     record["concurrency"] = json!(slots);
-    record["journal"] = json!(JOURNAL);
+    record["journal"] = json!(attached.journal.word());
+    if attached.journal == Word::Plan {
+        let read = ran.map(|ran| &ran.journal);
+        record["store"] = json!("memory");
+        record["journal_opening"] = json!(read.and_then(|read| read.opening).map(opening));
+        record["journal_phases"] = json!(read.map_or_else(Default::default, phased));
+    }
     if let Some(serving) = attached.serving {
         record["serving"] = serving;
     }
@@ -408,4 +415,25 @@ fn ended_with(
         measures,
         record,
     }
+}
+
+fn opening(opening: Opening) -> Value {
+    json!({
+        "region_blocks": opening.region,
+        "share_bytes": opening.share_bytes,
+        "share_interval_us": opening.share_interval,
+    })
+}
+
+/// The journal's counts of each phase: each reading less the reading before it in its tenure, whose first is the opening's.
+fn phased(read: &Journaled) -> serde_json::Map<String, Value> {
+    let mut last = Reading::default();
+    let mut phases = serde_json::Map::new();
+    for &(phase, reading) in &read.phases {
+        if phase != super::journal::OPENED {
+            phases.insert(phase.to_owned(), reading.since(&last));
+        }
+        last = reading;
+    }
+    phases
 }

@@ -1,0 +1,184 @@
+use super::inputs::Reader;
+use super::owner::Cut;
+use crate::failover::records::Layout;
+use crate::storage::CaptureConfig;
+use crate::storage::checkpoint::SuffixBounds;
+
+pub(crate) type Clock<'c> = &'c mut dyn FnMut() -> Option<u64>;
+pub(crate) type Admit<'c> = &'c mut dyn FnMut() -> Result<(), Cut>;
+pub(crate) type Planned = (Layout, SuffixBounds, CaptureConfig);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Ended {
+    Published {
+        members: usize,
+    },
+    /// The pass ended before its first unit write: the slot stays free.
+    Unwritten(String),
+    /// The pass ended unpublished after a staged unit write: the slot is quarantined.
+    Quarantined(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Cause {
+    Queue,
+    Certificate,
+    Capacity,
+    Region,
+    Room,
+}
+
+impl Cause {
+    pub(crate) fn ends(self) -> Option<&'static str> {
+        match self {
+            Self::Region => Some("journal-full: region"),
+            Self::Room => Some("journal-full: room"),
+            Self::Queue | Self::Certificate | Self::Capacity => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Refused {
+    By(Cause),
+    Closed,
+    Unread,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Refusals {
+    pub(crate) queue: u64,
+    pub(crate) certificate: u64,
+    pub(crate) capacity: u64,
+    pub(crate) full: u64,
+    pub(crate) closed: u64,
+    pub(crate) unread: u64,
+}
+
+impl Refusals {
+    pub(crate) fn count(&mut self, refused: Refused) {
+        let count = match refused {
+            Refused::By(Cause::Queue) => &mut self.queue,
+            Refused::By(Cause::Certificate) => &mut self.certificate,
+            Refused::By(Cause::Capacity) => &mut self.capacity,
+            Refused::By(Cause::Region | Cause::Room) => &mut self.full,
+            Refused::Closed => &mut self.closed,
+            Refused::Unread => &mut self.unread,
+        };
+        *count = count.saturating_add(1);
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Counts {
+    pub(crate) records: u64,
+    /// The bytes of the fills that the journal's tenure staged, the refused ones among them.
+    pub(crate) staged_bytes: u64,
+    /// The bytes of the fills that were acknowledged.
+    pub(crate) acked_bytes: u64,
+    pub(crate) passes: u64,
+    pub(crate) publications: u64,
+    pub(crate) quarantined: u64,
+    pub(crate) steps: u64,
+    /// The time of the store steps on the owner's thread, in nanoseconds of `CLOCK_MONOTONIC`.
+    pub(crate) step_ns: u64,
+    /// Whether a reading of the clock around a store step failed, which leaves `step_ns` unknown.
+    pub(crate) step_unread: bool,
+    pub(crate) refusals: Refusals,
+}
+
+pub(crate) const WORDS: &str = "plan or closed";
+pub(crate) const SCRIPTED: &str = "a journal that opens beside KESTRIKE_CELL_CLOCK=segment: under the scripted clock no block ages and the recovery share never refills";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Word {
+    Closed,
+    Plan,
+}
+
+impl Word {
+    pub(crate) const VARIABLE: &'static str = "JOURNAL";
+
+    pub(crate) fn named(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<Self, String> {
+        match Reader(var).set(Self::VARIABLE)?.as_deref() {
+            None | Some("closed") => Ok(Self::Closed),
+            Some("plan") => Ok(Self::Plan),
+            Some(word) => Err(Reader::refused(Self::VARIABLE, word, WORDS)),
+        }
+    }
+
+    pub(crate) fn beside(self, shipped: bool) -> Result<Self, String> {
+        match (self, shipped) {
+            (Self::Plan, false) => Err(Reader::refused(Self::VARIABLE, "plan", SCRIPTED)),
+            _ => Ok(self),
+        }
+    }
+
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Self::Closed => "closed",
+            Self::Plan => "open",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Reading {
+    pub(crate) blocks: Option<u64>,
+    pub(crate) counts: Counts,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Opening {
+    pub(crate) region: u64,
+    pub(crate) share_bytes: u64,
+    pub(crate) share_interval: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Journaled {
+    pub(crate) opening: Option<Opening>,
+    pub(crate) phases: Vec<(&'static str, Reading)>,
+}
+
+/// The name of the reading taken behind an opening, ahead of the tenure's first phase.
+pub(crate) const OPENED: &str = "open";
+
+impl Reading {
+    /// The counts of this reading less those of `last`, as the record's members of one phase.
+    pub(crate) fn since(&self, last: &Self) -> serde_json::Value {
+        let (now, then) = (self.counts, last.counts);
+        let blocks = self.blocks.zip(last.blocks.or(Some(0)));
+        let (refused, before) = (now.refusals, then.refusals);
+        serde_json::json!({
+            "blocks": blocks.map(|(now, then)| now.saturating_sub(then)),
+            "records": now.records.saturating_sub(then.records),
+            "fill_bytes_staged": now.staged_bytes.saturating_sub(then.staged_bytes),
+            "fill_bytes_acknowledged": now.acked_bytes.saturating_sub(then.acked_bytes),
+            "publications": now.publications.saturating_sub(then.publications),
+            "passes": now.passes.saturating_sub(then.passes),
+            "quarantined": now.quarantined.saturating_sub(then.quarantined),
+            "store_steps": now.steps.saturating_sub(then.steps),
+            "store_step_ns": (!now.step_unread).then(|| now.step_ns.saturating_sub(then.step_ns)),
+            "refusals": {
+                "queue": refused.queue.saturating_sub(before.queue),
+                "certificate": refused.certificate.saturating_sub(before.certificate),
+                "capacity": refused.capacity.saturating_sub(before.capacity),
+                "full": refused.full.saturating_sub(before.full),
+                "closed": refused.closed.saturating_sub(before.closed),
+                "unread": refused.unread.saturating_sub(before.unread),
+            },
+        })
+    }
+}
+
+/// The least restart span, in seconds, of a run with an open journal: twice the bytes of a checkpoint of `objects` objects over a recovery share of `bytes` bytes each `interval_us` microseconds. `None` for a share of no bytes.
+pub(crate) fn restart_floor_s(objects: u64, (bytes, interval_us): (u64, u64)) -> Option<u64> {
+    let units = objects.div_ceil(crate::failover::records::UNIT_ENTRIES);
+    let checkpoint = u128::from(units) * crate::storage::IO_UNIT as u128;
+    let share = u128::from(bytes) * 1_000_000;
+    let floor = (2 * checkpoint * u128::from(interval_us)).checked_div(share)?;
+    let whole =
+        floor + u128::from(!(2 * checkpoint * u128::from(interval_us)).is_multiple_of(share));
+    u64::try_from(whole.max(1)).ok()
+}

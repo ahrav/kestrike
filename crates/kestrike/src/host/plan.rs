@@ -236,13 +236,13 @@ const OBJECT_LIMIT: u64 = EXTENT_PAYLOAD - METADATA_CAP as u64;
 /// margins of the suffix bounds a tenure runs under ([`SUFFIX`]), twice a reservation's step and the margin ahead
 /// of its end, and the blocks a tenure keeps above its certified end. The duties open a tenure's suffix only
 /// where one step fits the region.
-const JOURNAL_MIN: u64 = 2 * (SUFFIX.step + SUFFIX.margin) + SUFFIX.limits.uncertified;
+pub(crate) const JOURNAL_MIN: u64 = 2 * (SUFFIX.step + SUFFIX.margin) + SUFFIX.limits.uncertified;
 /// The changes of one tenure that the delta region is sized for, for each key of the configuration. A tenure's
 /// suffix holds at most the region's blocks from its own start, whatever it publishes, and under [`SUFFIX`] a
 /// block is sealed at the poll behind its first record, so one client's changes behind the suffix's opening take
 /// a block each.
-const CHANGES_A_KEY: u64 = 4;
-const JOURNAL_MAX: u64 = 16_384;
+pub(crate) const CHANGES_A_KEY: u64 = 4;
+pub(crate) const JOURNAL_MAX: u64 = 16_384;
 /// The layout reserves capacity for `SPARE` objects beyond `keys_max`.
 const SPARE: u32 = 64;
 const ENGINE_WORDS: &str = "the engine budget is `engine_bytes`; the charge grows with the entry \
@@ -280,7 +280,7 @@ const ONE_LINK: usize = 14_336;
 const RECEIVE: (u32, u32) = (1024, 600);
 /// Checkpoint slots of the volume's layout, one above the format's least. A tenure publishes into a slot it has
 /// not named before, so the count bounds a tenure's publications.
-const SLOTS: u64 = 4;
+pub(crate) const SLOTS: u64 = 4;
 /// The capture policy's time ceiling, in nanoseconds of the turn clock.
 const CAPTURE_CEILING_NS: u64 = 60_000_000_000;
 /// The interval between the unit writes of a capture pass, in nanoseconds.
@@ -453,7 +453,7 @@ fn layout(keys: u64, largest: u64, spare: u32) -> Result<Layout, String> {
 /// bytes, so it stands at its type's bound. The side list covers a pass, so no pass is boosted, and the three
 /// values that size the boost's reserve bind nothing: the decision delay and the removal rate stand at the least
 /// the policy's constructor admits, and the fast interval at the paced one.
-fn capture(slots: usize) -> CaptureConfig {
+pub(crate) fn capture(slots: usize) -> CaptureConfig {
     CaptureConfig {
         n_max: slots,
         slot_bound: slots,
@@ -484,7 +484,7 @@ fn warm_windows(buffer_bytes: u32) -> usize {
 /// The recovery limits of a volume of `slots` slots and `payload` payload units, on `cpus`: room for the charges
 /// of the warm load's [`warm_windows`] of `buffer_bytes` each, and for its guard, which holds a bit for each slot and
 /// each payload unit in words of 64.
-fn recovery(
+pub(crate) fn recovery(
     cpus: CpuSet,
     slots: usize,
     payload: usize,

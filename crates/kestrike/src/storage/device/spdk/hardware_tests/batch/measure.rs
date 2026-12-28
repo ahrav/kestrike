@@ -261,6 +261,7 @@ pub(super) fn bound(var: Var<'_>, host: Host, given: &Given, kind: Kind<'_>) -> 
                     restart_wait_us: None,
                     busy: Vec::new(),
                     concurrency: batch.shape.concurrency,
+                    journal: Default::default(),
                     cut: ran.cut,
                 }
             };

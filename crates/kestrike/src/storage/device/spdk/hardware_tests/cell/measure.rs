@@ -24,6 +24,7 @@ use super::device::{
     Bound, Lent, bound, cell_arena, finish, held_dir, no_iommu_allowed, reported, state_of, unbound,
 };
 use super::inputs::{Base, Inputs, Reader, USAGE, Workload};
+use super::journal::Word;
 use super::ops::{Class, Compare, Pattern, Pool};
 use super::owner::{
     Cpus, ENGINE_BUDGET, Shape, cpus, dir_identity, recover_held_store, recover_store, startable,
@@ -2845,6 +2846,7 @@ pub(crate) struct Checked {
     pub(crate) compare: Compare,
     pub(crate) end: End,
     pub(crate) clock: Provider,
+    pub(crate) journal: Word,
     pub(crate) cpus: Cpus,
     pub(crate) step: Option<Step>,
     pub(crate) hugepages: Option<serde_json::Value>,
@@ -2970,6 +2972,11 @@ pub(crate) fn checked_over(
         #[cfg(test)]
         Arena::Stand => (Compare::Whole, End::Refill, Provider::Scripted),
     };
+    let journal = match arena {
+        Arena::Cell => Word::named(var)?.beside(clock == Provider::Segment)?,
+        #[cfg(test)]
+        Arena::Stand => Word::Closed,
+    };
     if inputs.class != "characterization" {
         if compare == Compare::Edges {
             let word = compare.word();
@@ -3038,6 +3045,21 @@ pub(crate) fn checked_over(
         #[cfg(test)]
         (None, Arena::Stand) => None,
     };
+    if journal == Word::Plan {
+        let record = plan.shape.record.take();
+        plan.shape.record = Some(Record::journaled(record, plan.shape.concurrency));
+        let refused = |rule: &str| Reader::refused(Word::VARIABLE, "plan", rule);
+        let (_, config, _) = plan.shape.plan(false).map_err(|error| refused(&error))?;
+        let share = config.volume().recovery.io;
+        let floor = super::journal::restart_floor_s(plan.population, (share.bytes, share.interval));
+        let floor = floor.ok_or_else(|| refused("a recovery share of some bytes"))?;
+        if end == End::Refill && plan.restart_span_s < floor {
+            return Err(refused(&format!(
+                "a workload whose durations.restart_span_s is {floor} or more: twice the checkpoint of {} objects over the plan's recovery share",
+                plan.population
+            )));
+        }
+    }
     super::shape::dry_checked(&plan.shape, binding::attach_budget(&workload.kind), arena)?;
     let tools = tools_of(&inputs)?;
     let targets = (inputs.targets.as_deref())
@@ -3073,6 +3095,7 @@ pub(crate) fn checked_over(
         compare,
         end,
         clock,
+        journal,
         cpus,
         step,
         hugepages,
@@ -3429,6 +3452,7 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
         compare,
         end,
         clock,
+        journal,
         cpus,
         mut step,
         hugepages,
@@ -3629,6 +3653,7 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
             serving: binding::serving_member(),
             pool_bytes,
             concurrency: Some(plan.shape.concurrency),
+            journal,
         },
     );
     let locked = sealing.is_some();

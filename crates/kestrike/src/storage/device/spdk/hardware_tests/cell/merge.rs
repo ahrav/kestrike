@@ -899,6 +899,12 @@ struct Record {
     unsynced: Option<String>,
     #[serde(default, deserialize_with = "served")]
     serving: Option<Keyed<Served>>,
+    #[serde(default, deserialize_with = "marked")]
+    store: Option<String>,
+    #[serde(default)]
+    journal_opening: Option<Map<String, Value>>,
+    #[serde(default)]
+    journal_phases: Option<Map<String, Value>>,
 }
 
 #[derive(Deserialize)]

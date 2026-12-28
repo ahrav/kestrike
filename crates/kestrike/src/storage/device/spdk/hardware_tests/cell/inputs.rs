@@ -402,13 +402,36 @@ that it stands: it prints a reading of trust=trusted and exits 0, on AArch64 wit
 Each open of RECORD states under label the label that the open stood under: shared where the tenure holds the
 shared reach's session alone, else committed or pending by the enrolled record's label, or unlabeled; a
 refused open states null.
-RECORD states under journal the word closed, since the measured owner acknowledges a fill with no suffix log
-open. A shipped owner writes a block of its journal for its fills, so no fill figure and no mixed figure of
-this command is a shipped owner's.
-KESTRIKE_CELL_CLOCK is the measure command's own: the composed measure and the measure of io2 attach the cases'
-clock and keep the harness's bounds where KESTRIKE_CELL_SHAPE is unset. The composed measure reads
-KESTRIKE_CELL_COMPARE and KESTRIKE_CELL_ENDS as this text states them. The measure of io2 reads neither: it
-compares whole, draws each body ahead of its fill and runs five phases.
+Optional: KESTRIKE_CELL_JOURNAL, the journal of each tenure: closed, which is also what an unset variable
+reads, or plan. Another word, an empty one included, is refused at the input check, and plan is refused beside
+KESTRIKE_CELL_CLOCK=scripted, since under the scripted clock no block ages and the recovery share never refills.
+Under closed the measured owner acknowledges a fill with no suffix log open. A shipped owner writes a block of
+its journal for its fills, so no fill figure and no mixed figure of a closed run is a shipped owner's.
+Under plan the volume's layout holds the plan's four checkpoint slots and its journal region, four blocks a key
+between 256 and 16384, and the volume's recovery I/O share is the plan's. Each cold tenure opens its journal
+behind its open and ahead of its first request: one capture pass over its membership, its checkpoint published
+to a store in memory, and the product's opening of the suffix under the plan's bounds. In the refill the
+opening stands inside the timed span. A fill is acknowledged once the journal admitted its record. Behind each
+settle the owner runs the product's store step, which certifies the written blocks and extends the reserved
+end. A fill that the journal refuses is counted by its cause, read from the log on the same turn: queue,
+certificate, capacity, or full where the journal's region or its room of record bytes is spent. In the load and
+the refill a refused fill is offered again at each later turn; in the other phases it is a refused row. A full
+journal ends the run with the cut journal-full and the word region or room. The load's blocks are written out
+ahead of the steady phase. The clean stop writes the journal's blocks, publishes a last checkpoint where a
+slot is free, and the restart loads the checkpoint that the store's record names, replays the blocks above its
+cut and opens its journal again.
+RECORD states under journal the word closed or open. Beside open it states store, the word memory, since a
+slower store lowers a journal's pace; under journal_opening the region's blocks and the recovery share's bytes
+and interval of the run's last opening; and under journal_phases, for each phase of a tenure that held a
+journal, the blocks written, the records, the publications, the passes, the quarantined slots, the store
+steps with their time on the owner's thread in nanoseconds, the refusals by cause, and the bytes of the fills that the tenure staged beside the bytes of those it
+acknowledged: a refused fill has written its bytes, so the drive's work is the first and a share of the raw
+drive is formed from the second.
+KESTRIKE_CELL_CLOCK and KESTRIKE_CELL_JOURNAL are the measure command's own: the composed measure and the
+measure of io2 attach the cases' clock, keep the journal closed and keep the harness's bounds where
+KESTRIKE_CELL_SHAPE is unset. The composed measure reads KESTRIKE_CELL_COMPARE and KESTRIKE_CELL_ENDS as this
+text states them. The measure of io2 reads neither: it compares whole, draws each body ahead of its fill and
+runs five phases.
 RECORD states under serving what the owner's serving authority did on a volume of shared reach, the kind ebs.
 The measure command's owner serves there under the soak's bounded tenancy: 2 registrants, 2 reservation commands,
 a deadline of 1000000 us for a Report and for a Register or an Acquire, a window of 10000000 us, a Report period

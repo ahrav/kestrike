@@ -41,7 +41,8 @@ composed measure: a workload file that ends with a composition member, against a
 kind in five phases, or in three, each with or without a phase of fills.
 The command runs the phases, the bind, the release and the judge of the cell's measure command over a full
 volume. It reads the variables of the cell's measure command as that command's usage text states them, less
-KESTRIKE_CELL_CLOCK, which it ignores: it attaches the cases' clock and keeps the harness's bounds where
+KESTRIKE_CELL_CLOCK and KESTRIKE_CELL_JOURNAL, which it ignores: it attaches the cases' clock, keeps the
+journal closed and keeps the harness's bounds where
 KESTRIKE_CELL_SHAPE is unset. It refuses a set KESTRIKE_CELL_STEP. The file's kind picks the binder: ebs binds
 an EBS volume as the cell's measure command does, and nvme and hdd bind a local NVMe disk, an st1 volume or a
 directly attached HDD through the entry binding::kinds, which reads KESTRIKE_CELL_VOLUME, KESTRIKE_CELL_SERIAL
