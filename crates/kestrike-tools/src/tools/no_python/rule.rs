@@ -2622,4 +2622,30 @@ mod tests {
             (Ok(vec![Finding::Starts(path.to_vec(), line)]), charge)
         );
     }
+
+    /// The list of a shell text's starting lines stands behind reservations that can fail, and
+    /// a shell text whose list the memory refuses has no findings: the entry ends with the
+    /// cause of a source that the rule does not hold, and no line of it passes. Below its first
+    /// line the file opens a block comment that never closes, so the two readings of a Rust
+    /// source cut no code of it, and each line below is one that the line scan takes. `forms`
+    /// asks for 32 slots of a line and then for as many more as its list holds, so the 65th
+    /// line asks for the list's growth to 128 slots, the one request above the limit of one
+    /// byte less. Under the same limit the file of 31 such lines gives its 32 findings, the
+    /// shell finding among them, whose 32 places are a smaller request. A reading that takes a
+    /// refused list for an empty one gives the shell finding alone for the 65 lines. One that
+    /// puts each line among the findings as it reads it, or that keeps the lines ahead of the
+    /// refused request, ends with the cause of a spent room, at the 64 places that the 33rd
+    /// finding asks for.
+    #[test]
+    fn a_refused_list_of_a_shell_text_s_lines_is_a_source_the_rule_does_not_hold() {
+        let path = b"tools/run.rs";
+        let text =
+            |lines: usize| [&b"#!/bin/sh\n/*\n"[..], &b"python3 tool\n".repeat(lines)].concat();
+        let read = |held: &[u8]| {
+            let found = || bounded(path, Some(held), &mut { u64::MAX });
+            limited(128 * size_of::<&[u8]>() - 1, found).map(|found| found.len())
+        };
+        assert_eq!(read(&text(31)), Ok(32));
+        assert_eq!(read(&text(65)), Err(Spent::Scratch));
+    }
 }
