@@ -3040,12 +3040,17 @@ fn wall_us() -> u64 {
 /// then holds a report that the report's reader accepts under the key derived from the state directory's
 /// host key, whose one entry is the builder's, under the phase and the label of the final status, and whose
 /// writer is the host of the store's host number. The report reads its detector 0 of 0, its producer
-/// gauge unavailable and its health bit healthy, as an agent with no sync does. Its stamp lies between the
-/// case's reading of the wall clock ahead of the supervision and its reading behind the report's read, its
+/// gauge unavailable and its health bit healthy, as an agent with no sync does. Its stamp is held from
+/// below by a reading of the wall clock on the shell's thread ahead of the first start, which stands behind
+/// the agent's construction and its first seal and ahead of any status, and from above by the script's
+/// reading behind the report's read. Each of the two is taken beside a reading of a clock that does not
+/// step, so a wall clock that stepped between them is told, and the stamp is then held to no bracket: the
+/// writer repeats its last stamp behind a step back. The report's
 /// instance is the one the host shows of itself, which is not the one the stage's configuration names, and
 /// its build is the running executable's. A shell that took nothing
 /// from its cell, an agent built under another key, and a turn that installed no seal each leave no such
-/// report; a turn that gave its agent no wall clock stamps its seals 0, an agent that sealed the
+/// report; a turn that gave its agent no wall clock stamps its seals 0, one that kept the wall clock of the
+/// agent's construction stamps them ahead of the first start, an agent that sealed the
 /// configuration's instance names another than the host shows, and an agent built with no build identity
 /// seals no digest. What the host shows of itself is the run's own host's: the agent's construction reads
 /// it with no fixture a case can set. On a host that shows an instance the case holds the sealed one to it;
@@ -3067,24 +3072,45 @@ fn an_early_end_s_entry_reads_in_the_report_file_as_the_report_s_reader_accepts_
             };
             let read = OnceLock::new();
             let acts = ["f=starting,f=final,b,x=6", "serve"];
-            let ahead_us = wall_us();
-            let (ended, said) = staged(&stage, &acts, &cell, &laid, |stage| {
+            let ahead = Cell::new(None);
+            let first_start = |starts: usize| {
+                if starts == 0 {
+                    ahead.set(Some((wall_us(), Instant::now())));
+                }
+            };
+            let staging = Staging {
+                ahead: &first_start,
+                cell: &cell,
+                exited: &exited,
+                laid: &laid,
+                policy: policy(),
+                said: &|_| (),
+            };
+            let (ended, said) = ran(&stage, &acts, &staging, |stage| {
                 let entered = |report: &HostReport| !report.entries.is_empty();
                 let report = until("a report that holds an entry", || {
                     sealed(stage).filter(entered)
                 });
-                read.set((report, wall_us())).unwrap();
+                read.set((report, wall_us(), Instant::now())).unwrap();
                 until("the second start", || stage.starts().get(1).cloned());
             });
             assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
             assert_eq!(said, "");
-            let (report, behind_us) = read.into_inner().expect("the report the script read");
+            let (report, behind_us, behind) =
+                read.into_inner().expect("the report the script read");
             let first = run_of(&stage.starts()[0]);
             assert_eq!(report.entries, [carried(&setup_fault(&stage, first))]);
             assert_eq!(report.writer.host, Host::new(HOST).unwrap());
+            let (ahead_us, ahead) = ahead.take().expect("the reading ahead of the first start");
             let stamp_us = report.sealed_at_us;
+            assert_ne!(stamp_us, 0);
+            // The wall clock moved between the two readings as far as the clock that does not step did,
+            // within the slew a disciplined clock is given, or it stepped.
+            let steady = i128::try_from(behind.duration_since(ahead).as_micros()).unwrap();
+            let walked = i128::from(behind_us) - i128::from(ahead_us);
+            let stepped = (walked - steady).abs() > 10_000;
             assert!(
-                (ahead_us..=behind_us).contains(&stamp_us),
+                stepped || (ahead_us..=behind_us).contains(&stamp_us),
                 "a stamp of {stamp_us} outside {ahead_us}..={behind_us}"
             );
             let tracked = Members::Known { used: 0, limit: 0 };
