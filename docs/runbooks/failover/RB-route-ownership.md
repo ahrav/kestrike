@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 34 |
+| Revision | 38 |
 | Status | DRAFT |
 | Outcome | The operator knows what the ownership alarm means and has opened the procedure its row of the decision table names, or has recorded an observation with no action. |
 | Applies to / excludes | Every alarm row whose `route` is `ownership` and whose `runbook` is this guide. The rows `retirement-requested`, `retirement-parked-fresh`, `fence-foreign`, `fence-overdue`, `shard-unserved`, `unknown-recovery-write`, `registrant-ended` and `quorum-unreachable` name their procedures directly ([RB-retirement](RB-retirement.md), the first four, the fence rows through its section [a fence stopped with no flip committed](RB-retirement.md#a-fence-stopped-with-no-flip-committed); [RB-shard-unserved](RB-shard-unserved.md), [RB-unknown-write](RB-unknown-write.md), [RB-attach-slots](RB-attach-slots.md), [RB-blocker](RB-blocker.md#a-lost-owner-whose-standby-cannot-gather-a-quorum)). |
@@ -78,8 +78,11 @@ The count takes a shard that the tick read in class `Fresh` or `Blocked`, under 
 two stretches (UNFENCED-LOST in `report/status/build.rs`):
 
 - **Ahead of the bump:** the shard record reads `attempts: 0`, which no session has activated. The shard's row in
-  `status.json` reads state `Initial` with no blocker, or `VolumeImpaired` or `LossUnconfirmed` where its volume
-  reads so. No row of this stretch reads `RetirementRequested`: the survey joins an owner's entry to a shard only
+  `status.json` reads state `Initial` with no blocker, or `VolumeImpaired` where its volume reads impaired, or
+  `LossUnconfirmed` in either of that state's two cases: its volume reads lost with the loss unconfirmed, or its
+  record states single reach and its owner's host report is stale or absent outside warm-up
+  (`ShardState::LossUnconfirmed`). No row of this stretch reads `RetirementRequested`: the survey joins an owner's
+  entry to a shard only
   at an activated tenure, which a record at `attempts: 0` has none of (`shard_records` of the loop's
   observation), so it gives that state behind the bump alone.
 - **Behind the bump:** the shard record reads `attempts:` above 0, at the generation, owner and attempt counter
@@ -227,7 +230,8 @@ that `fresh-refused` and `retirement-parked-fresh` read, as [RB-activation](RB-a
     a shard a candidate, or leave one unjudged or unconfirmed past the timeout.
 - **Expected invariant:** the reads change nothing. A candidate total that equals the count confirms no shard.
 - **Timeout:** three documents, or three tick periods (`tick_us`, default 10 s) behind the last document read
-  where no document with a later `tick` arrives.
+  where no new document arrives. A document is new where its `tick` or its `observed_at_us` differs from the
+  last one read: a restarted service counts its ticks from 1, so the new `tick` can be the lower one.
 - **Deviation:** a record that names another generation or owner than this step's earlier read of it did, or a
   page 0 that holds a session's fence of the record's generation at an epoch of at most twice its `attempts:`,
   ends the state for that shard, and shows no service: record it, and judge a new generation by its own reads.
@@ -271,7 +275,8 @@ that `fresh-refused` and `retirement-parked-fresh` read, as [RB-activation](RB-a
     unheld one while page 0 reads unfenced and the active volume reads available, and once that volume reads lost
     for the loss run it writes the receipt again as `cause: loss`, at the same attempt where it stood open and at
     the next attempt behind a created volume, which it retires first. The lost volume is then replaced as any lost
-    volume is, held beside another impaired volume ([RB-correlated-hold](RB-correlated-hold.md)), with no page
+    volume is, held beside another impaired volume and, where a release stood on the ended receipt, held by
+    the write that ends it whatever the other volumes read ([RB-correlated-hold](RB-correlated-hold.md)), with no page
     write.
   - The same cause with `run` at 2 or above: the generation that the earlier such replacement made lost its
     first owner ahead of its fence as well. The receipt starts with `held: true` and the loop creates nothing
@@ -287,7 +292,13 @@ that `fresh-refused` and `retirement-parked-fresh` read, as [RB-activation](RB-a
     holds nothing. [RB-correlated-hold](RB-correlated-hold.md) diagnoses the zone's volumes, and its step 4
     releases the receipt by its request, this `cause:` line and its `attempt:` line; the active volume of such a
     shard can read
-    available throughout.
+    available throughout. Where the exit is over, the hold was written either beside the loss of the shard's
+    active volume or while the exit ran, and the receipt does not say which. The
+    exit is over in three states: the shard record names another owner than the `cause:` line; page 0 holds a
+    session's fence of the record's generation, by step U2's split; or the loop holds no release for this cause
+    and the active volume reads lost. Step 4's Precondition there lists the three, and its Target proof states
+    the two proofs, the lost volume and, over a volume that reads available, the state that ended the exit, each
+    with the release by the receipt's own `cause:` and `attempt:` lines.
   - The same cause with `phase: open` and `attempt:` above `create_attempts_max` (default 3): the loop retired
     each volume it created under the receipt and sends no further create. Decode coverage page 0 as step U2
     does. A `fence:` whose quotient is the receipt's `generation:` with remainder 0 is this replacement's page
@@ -319,7 +330,8 @@ that `fresh-refused` and `retirement-parked-fresh` read, as [RB-activation](RB-a
   line the reader cannot place among the five cases: record the receipt's lines and escalate.
 - **Retry or reconcile:** read the receipt again on the next document.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the receipt's five lines with its `ver:` line. Add them to step U1's escalation.
+- **Evidence:** the receipt's five lines with its `ver:` line. Add them to the escalation that stands, step U1's
+  or step U2's own.
 
 ## The label `ended-registrant`
 

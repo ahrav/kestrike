@@ -1047,8 +1047,8 @@ impl<'a> PacketMempool<'a> {
     /// The bytes a payload pool of `count` descriptors keeps on the heap: its
     /// boxed ops state, the descriptor stack, the out flags and its padded
     /// descriptor memory; `None` for no descriptors or a total past the
-    /// address space.
-    #[cfg(test)]
+    /// address space. [`payload`](Self::payload) charges by it, and a caller
+    /// sums a pool's charge with it ahead of any allocation.
     pub(crate) fn payload_charge(count: u32) -> Option<usize> {
         let (_, _, _, backing) = Self::payload_shape(count).ok()?;
         Self::payload_retained(count, backing)
@@ -1226,7 +1226,7 @@ impl<'a> PacketMempool<'a> {
     ) -> Result<Self, MempoolError> {
         let (header, _) = object_overhead();
         let (element, stride, lines, backing) = Self::payload_shape(count)?;
-        let charge = Self::payload_retained(count, backing).ok_or(MempoolError::Count)?;
+        let charge = Self::payload_charge(count).ok_or(MempoolError::Count)?;
         let mut staged = *budget;
         staged.charge(charge).map_err(MempoolError::Budget)?;
         let descriptors = NonNull::from(Box::leak(Box::<[Line]>::new_uninit_slice(lines)));

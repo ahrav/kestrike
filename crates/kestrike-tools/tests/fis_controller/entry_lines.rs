@@ -16,11 +16,11 @@ fn quoted(path: &Path) -> Vec<u8> {
     Text::from_os(path.as_os_str()).repr().into_bytes()
 }
 
-/// The entry preserves the raw path byte `0xff` in three messages: the host reservation, the held
-/// custody markers, and the rejection. The list of held markers and the system error's quoted
-/// name write the byte as the escape `\udcff`.
+/// The entry writes the path byte `0xff` as the escape `\udcff` in three messages: the host
+/// reservation, the held custody markers, and the rejection. The list of held markers and the
+/// system error's quoted name write the byte as the same escape.
 #[test]
-fn a_path_byte_outside_utf_8_stands_as_that_byte_in_each_line_the_entry_writes() {
+fn a_path_byte_outside_utf_8_stands_as_its_escape_in_each_line_the_entry_writes() {
     let fixture = Fixture::new("entry-bytes");
     let environ = fixture.environ(&[]);
     let named = |name: &[u8]| {
@@ -36,6 +36,9 @@ fn a_path_byte_outside_utf_8_stands_as_that_byte_in_each_line_the_entry_writes()
         (code, out.escape_ascii().to_string(), err)
     };
     let escaped = |parts: &[&[u8]]| parts.concat().escape_ascii().to_string();
+    // The scratch directory's own path holds no byte the entry escapes, so a line holds it as it
+    // stands, ahead of the name as the line spells it.
+    let spelled_under = |name: &[u8]| [fixture.state.as_os_str().as_bytes(), b"/", name].concat();
     let custody = named(b"custody-\xff");
     let raw = custody.as_os_str().as_bytes();
     assert!(std::str::from_utf8(raw).is_err(), "the name is no UTF-8");
@@ -46,7 +49,7 @@ fn a_path_byte_outside_utf_8_stands_as_that_byte_in_each_line_the_entry_writes()
     holder.lock().expect("the lock is taken");
     let busy = escaped(&[
         b"another sweep or FIS controller holds this host through ",
-        lock.as_os_str().as_bytes(),
+        &spelled_under(b"custody-\\udcff/fis.lock"),
         b"\n",
     ]);
     assert_eq!(
@@ -64,7 +67,7 @@ fn a_path_byte_outside_utf_8_stands_as_that_byte_in_each_line_the_entry_writes()
         b"custody held on this host: [",
         marker.repr().as_bytes(),
         b"]; contain the groups and remove their markers under ",
-        raw,
+        &spelled_under(b"custody-\\udcff"),
         b" before any FIS profile runs here\n",
     ]);
     assert!(
@@ -82,16 +85,115 @@ fn a_path_byte_outside_utf_8_stands_as_that_byte_in_each_line_the_entry_writes()
     fs::write(&file, "").expect("the file is written");
     let rejected = escaped(&[
         b"rejected input: Rejected: the custody directory ",
-        file.as_os_str().as_bytes(),
+        &spelled_under(b"file-\\udcff"),
         b" is unusable: [Errno 20] Not a directory: ",
         &quoted(&file),
         b"\n",
     ]);
-    assert!(rejected.contains("\\xff is unusable"), "{rejected}");
     assert_eq!(
         run(&file),
         (2, rejected, Vec::new()),
         "the rejection's line"
+    );
+    assert_eq!(fixture.calls(), Vec::<String>::new());
+}
+
+/// A name that holds a carriage return and a line feed, U+2028 and the no-break space U+00A0.
+const FEEDS: &str = "a\r\nb\u{2028}c\u{a0}d";
+
+/// [`FEEDS`] as a line of the entry holds it: the carriage return, the line feed and U+2028, at
+/// each of which a reader of lines ends a line, as Python's `repr` escapes them, and U+00A0, which
+/// ends no line, as it stands.
+const FED: &str = "a\\r\\nb\\u2028c\u{a0}d";
+
+/// The rejection is one line whatever a name in its reason holds. The hardware manifest declares
+/// an empty profile under [`FEEDS`], and the manifest check's refusal names that profile as the
+/// manifest does. An entry that writes the line as it stands writes more than one line here. One
+/// that replaces a line feed alone leaves the carriage return and U+2028, and one that writes the
+/// line through `Text::repr` writes U+00A0 as `\xa0`.
+#[test]
+fn a_manifest_name_that_holds_a_line_feed_leaves_the_rejection_on_one_line() {
+    let fixture = Fixture::new("entry-fed-name");
+    let mut manifest = crate::fis_support::value(
+        &fs::read_to_string(&fixture.hardware_manifest).expect("the manifest reads"),
+    );
+    crate::fis_support::place(&mut manifest, &["profiles", FEEDS], Some("{}"));
+    let path = fixture.at("named.json");
+    fs::write(&path, kestrike_tools::json::line(&manifest)).expect("the manifest is written");
+    let mut args = table_args(&fixture, &Inputs::base());
+    spelled(
+        &mut args,
+        "--hardware-manifest",
+        path.clone().into_os_string(),
+    );
+    let entered = enter(&args, &fixture.environ(&[]));
+    let line = format!(
+        "rejected input: Rejected: the hardware manifest {} is unusable: malformed hardware \
+         manifest: profile {FED}\n",
+        path.display()
+    );
+    assert_eq!(
+        (entered.code, entered.out.as_str(), entered.err.as_str()),
+        (Some(2), line.as_str(), "")
+    );
+    assert_eq!(fixture.calls(), Vec::<String>::new());
+}
+
+/// A custody directory of `fixture` whose name holds [`FEEDS`], and its path as a line of the
+/// entry holds it.
+fn fed_custody(fixture: &Fixture) -> (PathBuf, String) {
+    let custody = fixture.at(&format!("custody-{FEEDS}"));
+    fs::create_dir(&custody).expect("the custody directory is made");
+    let shown = format!("{}/custody-{FED}", fixture.state.display());
+    (custody, shown)
+}
+
+/// The line of a host that another controller holds is one line whatever the `--custody` path
+/// holds. An entry that writes the path as it stands writes more than one line here.
+#[test]
+fn a_custody_path_that_holds_a_line_feed_leaves_the_reserved_host_s_line_whole() {
+    let fixture = Fixture::new("entry-fed-reserved");
+    let (custody, shown) = fed_custody(&fixture);
+    let holder = fs::File::create(custody.join("fis.lock")).expect("the lock opens");
+    holder.lock().expect("the lock is taken");
+    let mut args = table_args(&fixture, &Inputs::base());
+    spelled(&mut args, "--custody", custody.into_os_string());
+    let entered = enter(&args, &fixture.environ(&[]));
+    let line =
+        format!("another sweep or FIS controller holds this host through {shown}/fis.lock\n");
+    assert_eq!(
+        (entered.code, entered.out.as_str(), entered.err.as_str()),
+        (Some(4), line.as_str(), "")
+    );
+    assert_eq!(fixture.calls(), Vec::<String>::new());
+    drop(holder);
+}
+
+/// The line of held custody markers is one line whatever the `--custody` path holds. The list
+/// names each marker as Python's `repr` writes it, U+00A0 as `\xa0`, and the path behind `under`
+/// stands as [`FED`]. An entry that writes that path as it stands writes more than one line here.
+#[test]
+fn a_custody_path_that_holds_a_line_feed_leaves_the_held_markers_line_whole() {
+    let fixture = Fixture::new("entry-fed-held");
+    let (custody, shown) = fed_custody(&fixture);
+    fs::write(custody.join("a.json"), UNREADABLE).expect("the marker is planted");
+    let mut marker = Text::from_os(custody.join("a.json").as_os_str());
+    marker.push_str(" (unreadable)");
+    let listed = marker.repr();
+    assert!(
+        listed.contains("custody-a\\r\\nb\\u2028c\\xa0d/a.json"),
+        "the list writes each of the four as an escape: {listed}"
+    );
+    let mut args = table_args(&fixture, &Inputs::base());
+    spelled(&mut args, "--custody", custody.into_os_string());
+    let entered = enter(&args, &fixture.environ(&[]));
+    let line = format!(
+        "custody held on this host: [{listed}]; contain the groups and remove their markers under \
+         {shown} before any FIS profile runs here\n"
+    );
+    assert_eq!(
+        (entered.code, entered.out.as_str(), entered.err.as_str()),
+        (Some(4), line.as_str(), "")
     );
     assert_eq!(fixture.calls(), Vec::<String>::new());
 }

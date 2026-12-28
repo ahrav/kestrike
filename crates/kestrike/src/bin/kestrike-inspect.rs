@@ -16,7 +16,7 @@
 //! reads, as the `clock_probe` module states them. `bind-record` and `bind-starts` run `bind_words::record` and
 //! `bind_words::starts`. `format-set` and `format-compare` run `format_words::set` and `format_words::compare`.
 //! `plan` prints the start plan's figures for three sizing values, and exits 1 with the plan's refusal.
-//! The image scan runs for every other command line.
+//! The image scan is the default after the version check and first-argument command dispatch.
 //!
 //! The scan covers the whole image by default. Each candidate verifies under
 //! the chunk length its own header states, and its line prints that length:
@@ -1047,7 +1047,7 @@ mod plan_word {
     const PLAN: &str = "give plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>]
   each value is a decimal count with no sign and no leading zero, as an owner's configuration holds it under volume_bytes, keys_max, object_bytes and engine_bytes; without --engine-bytes the plan takes 268435456, the value of a configuration that omits the key
   builds the start plan of the values with no device, store or port, and prints a first line, sizing, with the values
-  every other key of an owner's configuration is held at the values of an owner of one client, so exit 0 judges these values alone
+  every other key of an owner's configuration is held at the values of an owner of one client, and the plan is of a volume of kind ebs, with no mapped device: an owner's start plans on the kind its mappings record, so exit 0 judges these values for kind ebs alone
   for a sizing the plan admits, four lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index, and budget_bytes, their limit, which is engine_bytes; budgets, with start_bytes, the most a start charges, headroom_bytes, the most a capture pass charges, and sum_bytes, the two with engine_bytes, which an owner's start holds its host's available memory to; rest, with objects, the most objects that rest while maintenance can evict, and placed_bytes, the bytes of each with its metadata, which is the largest object the storage places
   for a sizing the plan refuses, one line follows: the plan's refusal, which names the keys
   exit 0: the plan's figures are printed
@@ -2622,8 +2622,6 @@ mod clock_probe_tests {
     const MARKER: u64 = 0xD15C;
 
     /// A fresh segment with an equal marker, through the word's own report, in one thread and with no pause. The
-    /// case constructs the reader over two files it owns and then writes the segment with an `as_of` sampled behind
-    /// that construction, so the writer's update stands behind the reader's floor, and calls `reported` with a
     /// bound of zero and a clock that stands still. The bracket limit it gives the reader is an hour, wider than any
     /// pause of the host, so neither the bracket of the reader's construction nor that of its reading rests on how
     /// soon the case's thread runs again between two clock samples. On x86-64 the reading is trusted and twice the
@@ -2681,8 +2679,19 @@ mod clock_probe_tests {
                     .chain(settings.split(' ').map(OsString::from)),
             )
             .unwrap_or_else(|refusal| panic!("{refusal}"));
-            let (reader, inputs) = reader(&words).unwrap_or_else(|refusal| panic!("{refusal}"));
-            std::fs::write(&segment, fresh_segment(monotonic_ns())).unwrap();
+            let (reader, inputs, written) = (0..8)
+                .find_map(|_| {
+                    let written = monotonic_ns();
+                    let as_of = written + 50_000_000;
+                    std::fs::write(&segment, fresh_segment(as_of)).unwrap();
+                    let (reader, inputs) =
+                        reader(&words).unwrap_or_else(|refusal| panic!("{refusal}"));
+                    (monotonic_ns() < as_of).then_some((reader, inputs, written))
+                })
+                .expect("premise: a reader opens within 50 ms of the segment's write");
+            while monotonic_ns() < written + 80_000_000 {
+                std::hint::spin_loop();
+            }
             let mut out = Vec::new();
             let status = reported(
                 &words,

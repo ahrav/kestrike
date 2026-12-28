@@ -584,3 +584,180 @@ fn a_standby_past_the_stuck_bound_keeps_its_attach_request_where_the_start_windo
     config.attach_window_us = 3_600 * S;
     stopped_start(config, Limit::AttachStartsPerWindow);
 }
+
+#[test]
+fn a_standby_that_enrolls_on_its_own_slot_under_an_unread_listing_counts_from_the_first_omission() {
+    let (mut cell, standby) = protected(6);
+    super::reclaim::release_named(&mut cell, 1, standby);
+    cell.run_until(40, |cell| cell.volume(1).enrolled(standby).is_some());
+    cell.fixture.world.faults.volumes = true;
+    cell.tick();
+    cell.fixture.world.faults.volumes = false;
+    let refusals = [AttachFault::Refuse; 512];
+    cell.fixture.world.faults.attach.extend(refusals);
+    unlist(&mut cell, standby);
+    let record = cell.shard(1);
+    let bound = (cell.bounds.config().attach_stuck_us / (10 * S)) as usize;
+    let mut reserved = None;
+    for tick in 0..bound + 12 {
+        let (survey, _) = cell.tick();
+        if let [Step::Reserve { host, .. }] = survey.plan().steps[..] {
+            reserved.get_or_insert((tick, host));
+        }
+    }
+    let (at, host) = reserved.expect("a reservation behind the stuck bound");
+    assert_eq!(
+        at,
+        bound + 1,
+        "the ninety-first survey that reads the listing's omission"
+    );
+    assert!(host != standby && host != record.owner, "{host:?}");
+    assert_eq!(cell.shard(1).standby, Some(standby));
+}
+
+/// The fence of a fresh nomination ends the owner's attach. The provider then drops the named standby's attachment
+/// and refuses each request, and the standby restates its refusal with no age on each report. Behind the stuck
+/// bound the start reserves another host in the standby's stead. The loop restarts once behind that reservation,
+/// and one tick holds the successor's attach step back. The successor's attach is recorded, requested and
+/// enrolled, and the successor is designated, with no end of its attach on any tick. A fence that reads the
+/// refusal's shape alone ends the successor's attach on the tick behind its record.
+/// Each case specifies the owner's host evidence and the active volume's listing after the successor enrolls.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Behind {
+    Live,
+    Unknown,
+    Shown,
+}
+
+fn reserved_in_stead(restated: Option<u64>, behind: Behind) {
+    use super::takeover_fence::{FRESH_US, nominated_tick, nomination, verdict_of};
+    let (mut cell, standby) = protected(6);
+    let record = cell.shard(1);
+    let owner = record.owner;
+    for _ in 0..40 {
+        if cell.volume(1).ended(owner) {
+            break;
+        }
+        nominated_tick(&mut cell, standby, FRESH_US);
+    }
+    assert!(cell.volume(1).ended(owner), "premise: the fence ended");
+    let refusals = [AttachFault::Refuse; 512];
+    cell.fixture.world.faults.attach.extend(refusals);
+    unlist(&mut cell, standby);
+    let slot_host = |cell: &Cell| {
+        let census = super::actuate::census_of(cell.store()).unwrap();
+        census.slot(shard(1)).map(|slot| slot.host)
+    };
+    let bound = (cell.bounds.config().attach_stuck_us / (10 * S)) as usize;
+    let mut ticks = 0;
+    while slot_host(&cell) == Some(standby) {
+        nominated_tick(&mut cell, standby, None);
+        ticks += 1;
+        assert!(ticks < bound + 20, "premise: another host is reserved");
+    }
+    let successor = slot_host(&cell).expect("the census keeps the shard's slot");
+    assert!(successor != standby && successor != owner, "{successor:?}");
+    cell.fixture.world.faults.attach.clear();
+    cell.restart();
+    let attaches = |step: &Step| matches!(step, Step::Attach { host, .. } if *host == successor);
+    let ends =
+        |outcome: &Outcome| matches!(outcome.step, Step::End { host, .. } if host == successor);
+    let designates = |step: &Step| matches!(step, Step::Designate { .. });
+    let own = instance(successor.get());
+    let (mut withheld, mut intervals, mut unknown) = (false, 0, 0);
+    let (mut attach, mut ended, mut returned) = (None, None, true);
+    for _ in 0..240 {
+        if cell.shard(1).standby == Some(successor) || ended.is_some() {
+            break;
+        }
+        let enrolled = cell.volume(1).enrolled(successor).is_some();
+        if enrolled && attach.is_none() {
+            attach = cell.volume(1).live(successor);
+        }
+        let lagging = behind == Behind::Unknown && enrolled && intervals < 2;
+        let lost = behind == Behind::Shown && enrolled;
+        if (lagging && returned || lost) && !cell.silent.contains(&owner.get()) {
+            cell.silent.push(owner.get());
+            returned = false;
+        }
+        let quiet = cell.silent.contains(&owner.get());
+        if lagging && quiet {
+            cell.fixture.world.detach(record.active, own);
+        }
+        let named = instance(standby.get());
+        if lost && !cell.listed(1).iter().any(|id| id == named.as_str()) {
+            cell.fixture.world.attach(record.active, named);
+        }
+        let entry = nomination(&cell, restated);
+        let mut survey = cell.survey_of(|number| match number == standby.get() {
+            true => vec![entry],
+            false => Vec::new(),
+        });
+        let verdict = verdict_of(&survey, owner);
+        if !withheld && survey.plan().steps.iter().any(attaches) {
+            survey.edit().plan.steps.retain(|step| !attaches(step));
+            withheld = true;
+        }
+        if lost || behind == Behind::Unknown && intervals < 2 {
+            survey.edit().plan.steps.retain(|step| !designates(step));
+        }
+        let outcomes = cell.actuate(&survey);
+        cell.after_actuate();
+        if lost {
+            let advanced = |outcome: &Outcome| ends(outcome) && outcome.verdict == Verdict::Advance;
+            ended = outcomes.iter().any(advanced).then_some(verdict);
+            continue;
+        }
+        assert!(
+            !outcomes.iter().any(ends),
+            "{behind:?}, the owner's host {verdict:?}: {outcomes:?}"
+        );
+        cell.fixture
+            .world
+            .detach(record.active, instance(standby.get()));
+        returned |= !quiet && verdict == HostEvidence::Live;
+        unknown += usize::from(lagging && quiet && verdict == HostEvidence::Unknown);
+        if unknown == 2 {
+            (unknown, intervals) = (0, intervals + 1);
+            cell.silent.retain(|silent| *silent != owner.get());
+            if !cell.listed(1).iter().any(|id| id == own.as_str()) {
+                cell.fixture.world.attach(record.active, own);
+            }
+        } else if lagging && quiet {
+            cell.fixture.world.detach(record.active, own);
+        }
+    }
+    assert!(withheld, "premise: one tick held the attach step back");
+    if behind == Behind::Shown {
+        assert_eq!(
+            ended,
+            Some(HostEvidence::Unknown),
+            "behind an owner whose host reads unknown, the fence ends the successor's attach once the listing \
+             shows the standby"
+        );
+        return;
+    }
+    assert_eq!(
+        intervals,
+        if behind == Behind::Unknown { 2 } else { 0 },
+        "twice, two surveys read the owner's host unknown under a listing that omits the standby and the \
+         successor, with the successor's designation held back"
+    );
+    assert_eq!(cell.shard(1).standby, Some(successor));
+    assert!(cell.volume(1).enrolled(successor).is_some());
+    assert_eq!(
+        cell.volume(1).live(successor),
+        attach,
+        "the designation commits on the attach the successor enrolled on"
+    );
+}
+
+#[test]
+fn a_nomination_that_lost_its_standby_the_slot_ends_no_attach_of_the_host_reserved_in_its_stead() {
+    use super::takeover_fence::FRESH_US;
+    reserved_in_stead(None, Behind::Live);
+    reserved_in_stead(FRESH_US, Behind::Live);
+    reserved_in_stead(None, Behind::Unknown);
+    reserved_in_stead(FRESH_US, Behind::Unknown);
+    reserved_in_stead(None, Behind::Shown);
+}

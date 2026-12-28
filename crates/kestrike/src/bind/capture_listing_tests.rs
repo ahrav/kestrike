@@ -1,0 +1,242 @@
+//! What a capture reads of the ENI's address listing, the JSON of
+//! `ip -json -details -N addr show dev <name>`: the device's alternative
+//! names and its IPv4 addresses, in the binder's closed form.
+//!
+//! Each case describes the ENI's link and its addresses through
+//! `fake_links`, and runs the capture (`Host::net_state`) over the fake
+//! kernel.
+
+use super::eni::EniError;
+use super::fake_links::{self, Address, Link};
+use super::fixture::{FakeKernel, Fixture};
+
+/// The command line of the capture's IPv4 rule listing.
+const RULES: &str = "ip -4 -o rule show";
+
+/// The kernel's three rules and one that selects by the device `eth9`.
+const RULES_NAMING_ETH9: &str = "0:\tfrom all lookup local\n32765:\tfrom all iif eth9 lookup 100\n\
+                                 32766:\tfrom all lookup main\n32767:\tfrom all lookup default\n";
+
+/// An alias of the ENI's own link that holds a newline is one string of a
+/// member the capture does not read: the capture gives the ENI's state.
+#[test]
+fn an_alias_with_a_newline_leaves_the_capture_its_state() {
+    let fixture = Fixture::new(512);
+    let kernel = FakeKernel::new(&fixture.host);
+    let link = fake_links::ens6().alias("uplink\nof rack 4");
+    fake_links::script_addresses(&kernel, &link, &[fake_links::ens6_address()]);
+    let state = fixture
+        .host
+        .net_state(&kernel, "ens6")
+        .expect("the capture reads the alias as one string");
+    assert_eq!(state.addresses, ["10.0.1.5/24 brd 10.0.1.255 metric 1003"]);
+    assert_eq!(
+        state.routes,
+        ["10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003"]
+    );
+}
+
+/// Whether a capture of the fixture's ENI, whose link is `link`, gives its
+/// state on a host whose IPv4 rule listing prints `rules`.
+fn captured_beside(link: &Link, rules: &str) -> Result<(), EniError> {
+    let fixture = Fixture::new(512);
+    let kernel = FakeKernel::new(&fixture.host);
+    fake_links::script_addresses(&kernel, link, &[fake_links::ens6_address()]);
+    let rules = Some(rules.to_owned());
+    kernel.outputs.borrow_mut().insert(RULES.into(), rules);
+    fixture.host.net_state(&kernel, "ens6").map(drop)
+}
+
+/// The capture takes the ENI's alternative names from the member
+/// `altnames` alone. An alias that holds the words `altname eth9` names no
+/// alternative name: beside a rule that selects by a device `eth9` the
+/// capture gives its state, as with no alias. With `eth9` among the link's
+/// alternative names the rule names the ENI, and the capture refuses with
+/// `rules`.
+#[test]
+fn the_words_altname_eth9_in_an_alias_give_the_eni_no_alternative_name() {
+    let read = |link: Link| captured_beside(&link, RULES_NAMING_ETH9);
+    assert_eq!(
+        read(fake_links::ens6()),
+        Ok(()),
+        "premise: the rule names no name of a link without an alias"
+    );
+    assert_eq!(read(fake_links::ens6().alias("altname eth9")), Ok(()));
+    assert_eq!(
+        read(fake_links::ens6().altname("eth9")),
+        Err(EniError::Unverifiable("rules")),
+        "the control: `eth9` among the link's alternative names"
+    );
+}
+
+/// The kernel takes an alternative name that holds a space, and `ip`
+/// prints the name a rule selects by as it stands in the rule's line,
+/// which the capture reads word by word. A rule that selects by the ENI's
+/// alternative name `up link` refuses the capture with `rules`, and so does
+/// a rule that holds the name's later word alone, `iif link`: the capture
+/// holds a rule's line against each word of each alternative name. The
+/// control: beside a link with no such name the same rules name no name
+/// of the ENI, and the capture gives its state.
+#[test]
+fn a_rule_that_selects_by_an_alternative_name_with_a_space_refuses_the_capture() {
+    let rules = "0:\tfrom all lookup local\n32765:\tfrom all iif up link lookup 100\n\
+                 32766:\tfrom all lookup main\n32767:\tfrom all lookup default\n";
+    let later = rules.replace("iif up link", "iif link");
+    assert_ne!(later, rules);
+    for rules in [rules, later.as_str()] {
+        assert_eq!(captured_beside(&fake_links::ens6(), rules), Ok(()));
+        assert_eq!(
+            captured_beside(&fake_links::ens6().altname("up link"), rules),
+            Err(EniError::Unverifiable("rules")),
+            "{rules}"
+        );
+    }
+}
+
+/// An alternative name that holds a line feed lets a rule that selects by
+/// it print over two lines, since `ip` prints the name as it stands: for
+/// the name of a line feed and `7:` the rule's own line ends behind `iif`,
+/// and a second line reads `7: lookup 100`, led by an index as a rule's
+/// line is. No word of either line is a word of the name, so the rules
+/// would name no name of the ENI. The capture refuses with `text` where
+/// an alternative name of the address listing holds a line feed, and its
+/// three classes read as not whole. The control: beside a link with no
+/// such name the same rule listing names no name of the ENI, and the
+/// capture gives its state.
+#[test]
+fn an_alternative_name_with_a_line_feed_refuses_the_capture_with_text() {
+    let rules = "0:\tfrom all lookup local\n32765:\tfrom all iif \n7: lookup 100\n\
+                 32766:\tfrom all lookup main\n32767:\tfrom all lookup default\n";
+    assert_eq!(captured_beside(&fake_links::ens6(), rules), Ok(()));
+    let link = fake_links::ens6().altname("\n7:");
+    assert_eq!(
+        captured_beside(&link, rules),
+        Err(EniError::Unverifiable("text"))
+    );
+    let fixture = Fixture::new(512);
+    let kernel = FakeKernel::new(&fixture.host);
+    fake_links::script_addresses(&kernel, &link, &[fake_links::ens6_address()]);
+    let listed = Some(rules.to_owned());
+    kernel.outputs.borrow_mut().insert(RULES.into(), listed);
+    let (state, kept) = fixture.host.net_state_listed(&kernel, None, "ens6", None);
+    assert_eq!(state.map(drop), Err(EniError::Unverifiable("text")));
+    let classes = kept.classes();
+    for class in [&classes.defaults, &classes.tables, &classes.rules] {
+        assert!(
+            !class.whole,
+            "beside a name with a line feed no class reads whole: {classes:?}"
+        );
+    }
+}
+
+/// An alias whose second line spells a rule that names the ENI is one
+/// string of a member the capture does not read: the capture gives its
+/// state, and its classes list no rule.
+#[test]
+fn a_rule_spelled_behind_an_alias_s_newline_is_no_rule_of_the_host() {
+    let fixture = Fixture::new(512);
+    let kernel = FakeKernel::new(&fixture.host);
+    let link = fake_links::ens6().alias("x\n7: from all lookup ens6");
+    fake_links::script_addresses(&kernel, &link, &[fake_links::ens6_address()]);
+    let (state, kept) = fixture.host.net_state_listed(&kernel, None, "ens6", None);
+    assert_eq!(state.map(drop), Ok(()));
+    let rules = kept.classes().rules;
+    assert!(rules.whole && rules.listed.is_empty(), "{rules:?}");
+}
+
+/// The command lines of the capture's two IPv4 route listings.
+const OWN_ROUTES: &str = "ip -4 -o route show table all dev ens6";
+const EVERY_ROUTE: &str = "ip -4 -o route show table all";
+/// A local-table entry of another device, which shows the route listings
+/// to be of every table.
+const OTHER_LOCAL: &str =
+    "local 10.2.64.5 dev ens5 table local proto kernel scope host src 10.2.64.5\n";
+
+/// The addresses a capture records for `ens6` where its address listing
+/// prints `listing`, on a host on which the ENI holds no route.
+fn captured_addresses(listing: String) -> Result<Vec<String>, EniError> {
+    let fixture = Fixture::new(512);
+    let kernel = FakeKernel::new(&fixture.host);
+    let mut outputs = kernel.outputs.borrow_mut();
+    outputs.insert(fake_links::address_listing("ens6"), Some(listing));
+    outputs.insert(OWN_ROUTES.into(), Some(String::new()));
+    outputs.insert(EVERY_ROUTE.into(), Some(OTHER_LOCAL.into()));
+    drop(outputs);
+    (fixture.host.net_state(&kernel, "ens6")).map(|state| state.addresses)
+}
+
+/// The address listing of the fixture's ENI with `addresses`.
+fn listed(addresses: &[Address]) -> String {
+    fake_links::addressed(&fake_links::ens6(), addresses)
+}
+
+/// The member `addr_info` is required. In one `ip` process an address
+/// listing behind a link listing prints the device's link object with no
+/// `addr_info`: the capture refuses that text with `ip` and does not read
+/// it as a device with no address. A listing whose `addr_info` is empty is
+/// a device with no address, and the capture records none.
+#[test]
+fn a_listing_without_addr_info_refuses_the_capture_and_an_empty_one_gives_no_address() {
+    let behind_a_link_listing = fake_links::json(&[fake_links::ens6()]);
+    assert!(!behind_a_link_listing.contains("addr_info"));
+    assert_eq!(
+        captured_addresses(behind_a_link_listing),
+        Err(EniError::Unverifiable("ip"))
+    );
+    assert_eq!(captured_addresses(listed(&[])), Ok(Vec::new()));
+    assert_eq!(
+        captured_addresses(listed(&[fake_links::ens6_address()])),
+        Ok(vec!["10.0.1.5/24 brd 10.0.1.255 metric 1003".to_owned()]),
+        "the control: the same listings with the fixture's address"
+    );
+}
+
+/// From 6.4.0 on iproute2 prints the member `protocol` for an address that
+/// holds one. The address row has no word for it: the capture refuses with
+/// `addresses`. iproute2
+/// 6.1.0 prints the same address with no such member, and the capture
+/// records it.
+#[test]
+fn the_protocol_member_of_iproute2_6_4_0_refuses_and_the_address_of_6_1_0_is_recorded() {
+    let from_6_4_0 = fake_links::ens6_address().protocol("5");
+    assert!(listed(std::slice::from_ref(&from_6_4_0)).contains("\"protocol\":\"5\""));
+    assert_eq!(
+        captured_addresses(listed(&[from_6_4_0])),
+        Err(EniError::Unverifiable("addresses"))
+    );
+    let at_6_1_0 = listed(&[fake_links::ens6_address()]);
+    assert!(!at_6_1_0.contains("protocol"));
+    assert_eq!(
+        captured_addresses(at_6_1_0),
+        Ok(vec!["10.0.1.5/24 brd 10.0.1.255 metric 1003".to_owned()])
+    );
+}
+
+/// The address listing runs with no family word, so `addr_info` holds the
+/// device's IPv6 addresses beside the IPv4 ones. The capture reads IPv6
+/// addresses from the kernel's own table and passes an `inet6` object
+/// over, whatever members it holds: beside it the IPv4 address is
+/// recorded, and alone it leaves the device no address. An object of any
+/// other family, or of none, refuses with `addresses`.
+#[test]
+fn an_inet6_object_of_addr_info_is_passed_over_and_another_family_refuses() {
+    let link_local = Address::inet("fe80::811:22ff:fe33:4455", 64, "")
+        .family("inet6")
+        .scope("253")
+        .unlabeled()
+        .protocol("3")
+        .flag("deprecated");
+    assert_eq!(
+        captured_addresses(listed(&[fake_links::ens6_address(), link_local.clone()])),
+        Ok(vec!["10.0.1.5/24 brd 10.0.1.255 metric 1003".to_owned()])
+    );
+    assert_eq!(captured_addresses(listed(&[link_local])), Ok(Vec::new()));
+    for family in ["link", "mpls", "inet4", ""] {
+        let other = fake_links::ens6_address().family(family);
+        assert_eq!(
+            captured_addresses(listed(&[other])),
+            Err(EniError::Unverifiable("addresses")),
+            "{family:?}"
+        );
+    }
+}

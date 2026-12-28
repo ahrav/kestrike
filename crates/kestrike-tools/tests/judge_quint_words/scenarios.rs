@@ -784,7 +784,7 @@ pub(super) fn shards() -> Vec<Scenario> {
             "a_host_shard_started_outside_its_window_is_a_tool_failure",
             2,
             format!(
-                "Quint shard 0's runner started at 2026-12-05T11:24:07+00:00, outside the 360 \
+                "Quint shard 0's runner started at 2026-12-05T11:24:07+00:00, outside the 410 \
                  minutes behind the second its run's name {HOST_NAME} states and the 5-minute \
                  clock slack"
             ),

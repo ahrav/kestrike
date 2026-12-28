@@ -240,6 +240,7 @@ pub(super) const SPDK: SpdkConfig = spdk_for(&SHAPE);
 pub(super) const fn spdk_for(shape: &AttachShape) -> SpdkConfig {
     SpdkConfig {
         queue_depth: shape.table_depth as u32,
+        queue_pairs: 1,
         timeout_io_us: 30_000_000,
         timeout_admin_us: 30_000_000,
     }
@@ -685,7 +686,7 @@ pub(super) fn storage_indexed<P: Platform>(
 /// The run takes its device claim behind its store and ahead of its storage, its arena and its environment ([`claimed`]), and each attach connects under a share of that claim.
 ///
 /// Before `storage.register()`, `shape_admitted` checks the attach with `AttachShape::admit_granted`.
-/// The `nvme` kind expects a table depth of 24 and 131,072-byte buffers. The `ebs` and `hdd` kinds expect [`AttachShape::EBS`].
+/// The first attach shape uses a table depth of 24 and 131,072-byte buffers for `nvme`, or a table depth of 16 and 262,144-byte buffers for `ebs` and `hdd`.
 /// `arena_with` maps 2 MiB hugepages on NUMA node 0. Its pools take 6,316,032 bytes with a reservation pool of two 4 KiB buffers, which rounds up to four hugepages.
 /// The [`AttachShape::EBS`] pools occupy 6,316,032 bytes, which rounds up to four 2 MiB hugepages.
 ///
@@ -1784,9 +1785,11 @@ pub(super) fn shape_refusal(
         ShapeRefusal::HeaderFit { granted, chunk } => format!(
             "the driver's largest usable transfer of {granted} bytes selects a buffer below the record chunk of {chunk} bytes; "
         ),
-        ShapeRefusal::Kind(_) | ShapeRefusal::Departs { .. } | ShapeRefusal::Table(_) => {
-            String::new()
-        }
+        ShapeRefusal::Kind(_)
+        | ShapeRefusal::Departs { .. }
+        | ShapeRefusal::Table(_)
+        | ShapeRefusal::ReportBound { .. }
+        | ShapeRefusal::BelowToday { .. } => String::new(),
     };
     format!("attach shape: {words}{refusal:?} of {shape:?}; {SHAPE_ACT}")
 }

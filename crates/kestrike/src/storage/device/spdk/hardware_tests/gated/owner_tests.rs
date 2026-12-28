@@ -615,6 +615,18 @@ impl ServingClock for Counted {
     }
 }
 
+struct Leapt(BootClock, Rc<Cell<u64>>);
+
+impl ServingClock for Leapt {
+    fn now_us(&self) -> Option<u64> {
+        self.0.now_us().map(|boot| boot + self.1.get())
+    }
+
+    fn clear_suspend(&mut self) {
+        self.0.clear_suspend();
+    }
+}
+
 #[test]
 fn a_tenure_opens_the_serving_clock_of_its_run_once_and_reads_it() {
     let setup = owner_setup();
@@ -641,13 +653,15 @@ fn a_tenure_opens_the_serving_clock_of_its_run_once_and_reads_it() {
 
 /// Each turn of the fill blocks the owner's thread for one and a half report deadlines of the device double.
 #[test]
-fn a_fill_whose_turns_outlast_the_report_deadline_is_acknowledged_on_the_paced_clock_alone() {
+fn a_fill_whose_turns_outlast_the_report_deadline_is_acknowledged_inside_the_window_and_errs_past_it()
+ {
     use super::super::cell::channel::Replied;
     use super::ops::{Link, Plant};
     use super::ops_tests::{fill, replied, served};
     let floor = super::owner::DEADLINE_FLOOR_US;
     let stall = Duration::from_micros(floor + floor / 2);
-    let filled = |serving_clock: &dyn Fn() -> Box<dyn ServingClock>| {
+    let ahead = Rc::new(Cell::new(0_u64));
+    let filled = |serving_clock: &dyn Fn() -> Box<dyn ServingClock>, leap_us: u64| {
         let setup = owner_setup();
         let arena = shape().arena(TestPlatform::heap(4096));
         let (mut rig, _) = rig(&arena);
@@ -655,9 +669,11 @@ fn a_fill_whose_turns_outlast_the_report_deadline_is_acknowledged_on_the_paced_c
             limits: ReservationLimits::new(8, 2, floor, floor).unwrap(),
             ..Doubled::new()
         };
+        let leaping = Rc::clone(&ahead);
         let link: Link = Box::new(move |(request, ended), _| {
             if request.is_some() && ended.is_none() {
                 std::thread::sleep(stall);
+                leaping.set(leaping.get() + leap_us);
             }
         });
         let run = Run {
@@ -675,10 +691,14 @@ fn a_fill_whose_turns_outlast_the_report_deadline_is_acknowledged_on_the_paced_c
         let seen = seen.borrow().clone();
         (replied(&replies), seen, tenured)
     };
-    let (paced, seen, tenured) = filled(&Paced::open);
+    let (paced, seen, tenured) = filled(&Paced::open, 0);
     assert_eq!(paced, [Replied::Acked], "{seen:?} {tenured:?}");
-    let (boot, seen, tenured) = filled(&boot_clock);
-    assert_eq!(boot, [Replied::Error], "{seen:?} {tenured:?}");
+    let (boot, seen, tenured) = filled(&boot_clock, 0);
+    assert_eq!(boot, [Replied::Acked], "{seen:?} {tenured:?}");
+    let leapt =
+        || -> Box<dyn ServingClock> { Box::new(Leapt(BootClock::default(), Rc::clone(&ahead))) };
+    let (past, seen, tenured) = filled(&leapt, super::owner::WINDOW_US + 1);
+    assert_eq!(past, [Replied::Error], "{seen:?} {tenured:?}");
 }
 
 #[test]
@@ -1925,6 +1945,8 @@ fn device<'a, 'l>(
         cycle: 1,
         bytes: shape().bytes,
         depth: 8,
+        tick: shape().tick(),
+        bounded: shape().bounded(),
         budget: ENGINE_BUDGET,
         unstopped: false,
         io: None,
@@ -2005,6 +2027,11 @@ fn a_device_rig_over_another_owner_lock_or_another_volume_is_refused_binding_ahe
     assert!(
         refused.is_err_and(|why| why.starts_with("mappings ")),
         "no mappings behind the lock"
+    );
+    let single = direct().single(&rig, &local);
+    assert!(
+        single.is_err_and(|why| why.starts_with("mappings ")),
+        "the single-reach read of mappings that do not read is an error, where `Ok(None)` names a shared volume"
     );
 }
 
@@ -5096,6 +5123,11 @@ fn the_endpoint_at_a_concurrency_of_thirty_two_under_the_product_s_shape_holds_e
         "the session slots within the serve slots",
         (wider(config.caps.slots), wider(config.serve.slots)),
         (40, 40),
+    );
+    within(
+        "a reply for each of the peer's 32 PUTs, a PARKED answer for 2 parked GETs and 2 answers for 6 reading GETs within the reply ring",
+        (32 + 2 + 2, wider(config.serve.replies)),
+        (36, 40),
     );
     let response = arena.config().pool(PoolKind::ReadResponse).count;
     within(

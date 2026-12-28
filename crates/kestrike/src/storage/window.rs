@@ -121,6 +121,12 @@ impl Window {
         (self.spared, self.yielding) = (false, false);
     }
 
+    pub(super) fn leave(&mut self) {
+        if self.phase == Phase::Commit {
+            self.end();
+        }
+    }
+
     pub(super) fn refuse(&mut self, slots: usize) {
         self.victims = 0;
         self.chosen = 0;

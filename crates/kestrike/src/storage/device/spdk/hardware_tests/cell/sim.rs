@@ -16,7 +16,8 @@ use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::{TICK, config_for, facts_for};
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
 use crate::storage::{
-    BufferArena, EngineBudget, IO_UNIT, PoolKind, ReadEvent, ServingAuthority, Storage, Volume,
+    BufferArena, EngineBudget, IO_UNIT, PoolKind, ReadEvent, ServingAuthority, Storage, TickConfig,
+    Volume,
 };
 
 pub(crate) const SERIAL: &str = "vol0simulated";
@@ -35,6 +36,8 @@ pub(crate) struct Sim<'a> {
     pub(crate) bytes: u64,
     /// The command table's depth at each attach.
     pub(crate) depth: u16,
+    pub(crate) tick: TickConfig,
+    pub(crate) bounded: bool,
     /// The queue depth each driver grants where set; else the larger of the fixture's and `depth`.
     pub(crate) grant: Option<u32>,
     pub(crate) cap: Option<u64>,
@@ -91,6 +94,8 @@ impl<'a> Sim<'a> {
             control: None,
             bytes,
             depth: TABLE_DEPTH,
+            tick: TICK,
+            bounded: false,
             grant: None,
             cap: None,
             attempts: 1,
@@ -122,6 +127,8 @@ impl<'a> Sim<'a> {
     pub(crate) fn shaped(arena: &'a BufferArena<TestPlatform>, shape: &Shape) -> Self {
         Self {
             depth: shape.values().table_depth,
+            tick: shape.tick(),
+            bounded: shape.bounded(),
             ..Self::new(arena, shape.bytes)
         }
     }
@@ -228,7 +235,7 @@ impl<'a> CellRig<'a> for Sim<'a> {
     fn planner(&self) -> Planner {
         Planner {
             table_depth: self.depth,
-            tick: TICK,
+            tick: self.tick,
             budget: self.budget,
         }
     }
@@ -294,10 +301,18 @@ impl<'a> CellRig<'a> for Sim<'a> {
             tick,
             &mut EngineBudget::new(budget),
         );
-        attached.map_err(|(error, disk)| {
-            let stopped = self.stop_driver(disk);
-            Refused::new(variant(&error)).behind(stopped)
-        })
+        let bounded = self.bounded;
+        attached
+            .map_err(|(error, disk)| {
+                let stopped = self.stop_driver(disk);
+                Refused::new(variant(&error)).behind(stopped)
+            })
+            .map(|mut volume| {
+                if bounded {
+                    super::binding::bounded(&mut volume);
+                }
+                volume
+            })
     }
 
     fn device_dir(&self) -> Result<super::owner::AdmittedDevice<'_>, Refused> {
