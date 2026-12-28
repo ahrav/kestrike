@@ -286,6 +286,18 @@ No document gives the whole time an owner is dark across a restart:
 [Silence does not name a successor](agents/hosted-client.md#silence-does-not-name-a-successor)
 promises a client no time to service.
 
+Behind a planned end of an incarnation that ran 50 seconds or longer the
+supervisor starts the next one with no wait. Behind a planned end of a shorter
+run it waits 1 second, and behind every other end 1 second that doubles to 8
+over ends in a row
+(BACKOFF-FIRST in `crates/kestrike/src/host/supervise.rs`). So the
+supervisor's backoff is no part of that time for a roll that comes 50 seconds
+or more behind its incarnation's start. The 50 seconds are
+the least time a roll of a shard of single reach stands behind its tenure's
+open, so a planned end that comes sooner is held as one that can repeat at
+once: a roll that a shard with a standby starts inside 50 seconds, a
+requested restart and a transfer that soon wait the second.
+
 One part of that time follows from the plan. A warm start reads its
 checkpoint slot and the delta blocks behind it before it serves, in commands
 of the attach shape's length, 262,144 bytes on an EBS volume and a rotating

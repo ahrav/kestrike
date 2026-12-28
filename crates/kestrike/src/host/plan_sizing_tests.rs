@@ -606,6 +606,16 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "there it starts {} seconds or more behind the tenure's open",
         ROLL_LEAST_US / 1_000_000
     ));
+    let (wait_s, cap_s) = (
+        crate::host::supervise::BACKOFF_US / 1_000_000,
+        crate::host::supervise::BACKOFF_CAP_US / 1_000_000,
+    );
+    page.states(&format!(
+        "Behind a planned end of an incarnation that ran {} seconds or longer the supervisor starts the next one \
+         with no wait. Behind a planned end of a shorter run it waits {wait_s} second, and behind every other end \
+         {wait_s} second that doubles to {cap_s} over ends in a row",
+        ROLL_LEAST_US / 1_000_000
+    ));
 
     page.states(&format!("an entry of {ENTRY_LEN} bytes (`ENTRY_LEN`"));
     page.states(&format!("`B x C_page / {ENTRY_LEN}`"));
