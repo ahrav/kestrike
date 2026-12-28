@@ -1,12 +1,26 @@
 use super::inputs::Reader;
 use super::owner::Cut;
-use crate::failover::records::Layout;
+use crate::failover::records::{CoveragePage, Layout, ShardRecord};
 use crate::storage::CaptureConfig;
+use crate::storage::cache::coverage::Coverage;
 use crate::storage::checkpoint::SuffixBounds;
 
 pub(crate) type Clock<'c> = &'c mut dyn FnMut() -> Option<u64>;
 pub(crate) type Admit<'c> = &'c mut dyn FnMut() -> Result<(), Cut>;
 pub(crate) type Planned = (Layout, SuffixBounds, CaptureConfig);
+
+/// Each tenure passes the shard record and coverage pages, in page order, to the next tenure in the run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Stored {
+    pub(crate) record: ShardRecord,
+    pub(crate) pages: Vec<CoveragePage>,
+}
+
+impl Stored {
+    pub(crate) fn coverage(&self) -> Coverage {
+        Coverage::of_pages(self.record.pages, &self.pages)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Ended {
@@ -78,6 +92,7 @@ pub(crate) struct Counts {
     pub(crate) publications: u64,
     pub(crate) quarantined: u64,
     pub(crate) steps: u64,
+    pub(crate) page_commits: u64,
     pub(crate) step_ns: u64,
     pub(crate) step_unread: bool,
     pub(crate) refusals: Refusals,
@@ -153,6 +168,7 @@ impl Reading {
             "passes": now.passes.saturating_sub(then.passes),
             "quarantined": now.quarantined.saturating_sub(then.quarantined),
             "store_steps": now.steps.saturating_sub(then.steps),
+            "page_commits": now.page_commits.saturating_sub(then.page_commits),
             "store_step_ns": (!now.step_unread).then(|| now.step_ns.saturating_sub(then.step_ns)),
             "refusals": {
                 "queue": refused.queue.saturating_sub(before.queue),

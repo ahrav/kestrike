@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::binding::Journal;
+use super::journal::Stored;
 use super::ops::{Class, SHARDS};
 use super::shape::{Dry, Planner, Record, Values, planned};
 use super::state;
@@ -705,11 +706,11 @@ pub(crate) fn warm_reads_peak<D: crate::storage::Disk>(
 pub(crate) struct Storages {
     first: OnceCell<Storage<TestPlatform>>,
     fallback: OnceCell<Storage<TestPlatform>>,
-    pub(crate) journal: Option<ShardRecord>,
+    pub(crate) journal: Option<Stored>,
 }
 
 impl Storages {
-    pub(crate) fn behind(stored: Option<ShardRecord>) -> Self {
+    pub(crate) fn behind(stored: Option<Stored>) -> Self {
         Self {
             journal: stored,
             ..Self::default()
@@ -1355,13 +1356,13 @@ fn sourced_from(
     layout: Layout,
     file: &OwnerFile,
     authority: &ServingAuthority,
-    stored: Option<&ShardRecord>,
+    stored: Option<&Stored>,
 ) -> Result<WarmSource, &'static str> {
     if file.session >= authority.session().get() {
         return Err("Session");
     }
     let named = Some(file.captured.named);
-    let (cut, ancestry) = match stored {
+    let (cut, ancestry) = match stored.map(|stored| &stored.record) {
         Some(stored) if stored.checkpoint == named => (stored.cut, stored.ancestry),
         Some(_) => return Err("Journal"),
         None => (0, Ancestry::default()),
@@ -1374,7 +1375,12 @@ fn sourced_from(
         ancestry,
         ..super::binding::planned_record()
     };
-    WarmSource::new(&record, layout, authority.session(), &fenced(&[])).ok_or("Unnamed")
+    let session = authority.session();
+    let source = match stored.map(Stored::coverage) {
+        Some(covered) => WarmSource::new(&record, layout, session, &covered.into()),
+        None => WarmSource::new(&record, layout, session, &fenced(&[])),
+    };
+    source.ok_or("Unnamed")
 }
 
 fn standing<'a, R: CellRig<'a>>(

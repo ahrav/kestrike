@@ -2422,6 +2422,18 @@ impl Journal {
         match *self {}
     }
 
+    pub(crate) fn stored(&self) -> super::journal::Stored {
+        match *self {}
+    }
+
+    pub(crate) fn covered(
+        &mut self,
+        _key: &[u8; 32],
+        _version: u64,
+    ) -> Result<bool, super::owner::Cut> {
+        match *self {}
+    }
+
     pub(crate) fn laid(_keys: u64) -> Option<(u64, u64)> {
         None
     }
@@ -2460,7 +2472,7 @@ impl Journal {
         _volume: &mut crate::storage::warm_cycle::RigVolume<'_, 'a, R::Disk>,
         _laid: (
             crate::failover::records::Layout,
-            Option<&crate::failover::records::ShardRecord>,
+            Option<&super::journal::Stored>,
         ),
         _admit: super::journal::Admit<'_>,
     ) -> Result<Self, super::owner::Cut> {
