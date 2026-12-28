@@ -1673,6 +1673,7 @@ fn standby_takes_over_and_names_the_first_owner(world: &mut World) {
         host: c_host(),
         pair: c_pair(),
         attach,
+        limits: None,
     });
     writer.replace(&read, enrolled).unwrap();
     designate(&world.store, Some(c_host()));

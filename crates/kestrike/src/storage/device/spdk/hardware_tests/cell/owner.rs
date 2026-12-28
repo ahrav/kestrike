@@ -26,7 +26,7 @@ use crate::storage::volume_fixture::fenced;
 use crate::storage::warm_cycle::{Captured, Rig, RigVolume, warmed};
 use crate::storage::{
     BufferArena, CpuSet, EXTENT_PAYLOAD, EngineBudget, IO_UNIT, MetadataOutcome, PlacementConfig,
-    QuiesceProgress, ReadEvent, Readiness, ServingAuthority, Storage, StorageConfig,
+    Platform, QuiesceProgress, ReadEvent, Readiness, ServingAuthority, Storage, StorageConfig,
     ValidatedBufferConfig, WarmSource,
 };
 
@@ -1572,7 +1572,13 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
         })
     })();
     match attempt {
-        Ok(tenure) => (record, Some(tenure)),
+        Ok(tenure) => {
+            if let Err(unlocked) = rig.arena().platform().lock_program() {
+                let line = format_args!("cell: the program's pages stay unlocked: {unlocked}");
+                super::said::said(line);
+            }
+            (record, Some(tenure))
+        }
         Err(refused) => {
             record.stop = refused.stop;
             record.fallback = false;

@@ -31,6 +31,7 @@ use crate::failover::rollout::grade;
 use crate::failover::{
     assignment, detect, loss, planned, record, records, report, single_reach, standbys, takeover,
 };
+use crate::storage::AttachShape;
 
 /// One persisted or exchanged format that a build of the fleet reads from another build (FLEET-READ).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -84,6 +85,8 @@ pub enum Family {
     WaveGrade,
     /// The window ceiling of a single-reach owner and the generation wait of its successor (HOST-RULES).
     GenerationWait,
+    /// The run form of a suffix log, which bounds the blocks one write command of the log carries.
+    SuffixRun,
 }
 
 const CHECKPOINT_READS: (u32, u32) = (
@@ -105,7 +108,7 @@ const _: () = assert!(
 );
 
 impl Family {
-    pub const COUNT: usize = 24;
+    pub const COUNT: usize = 25;
 
     /// Every family, in declaration order.
     pub const ALL: [Self; Self::COUNT] = [
@@ -133,6 +136,7 @@ impl Family {
         Self::TakeoverFence,
         Self::WaveGrade,
         Self::GenerationWait,
+        Self::SuffixRun,
     ];
 
     /// Whether the family numbers a rule between the zone's loop and a host (LOOP-RULES).
@@ -170,6 +174,7 @@ impl Family {
             takeover_fence,
             wave_grade,
             generation_wait,
+            suffix_run,
         ] = report::status::positions::<{ Self::COUNT }>();
         match self {
             Self::ShardRecord => shard_record,
@@ -196,6 +201,7 @@ impl Family {
             Self::TakeoverFence => takeover_fence,
             Self::WaveGrade => wave_grade,
             Self::GenerationWait => generation_wait,
+            Self::SuffixRun => suffix_run,
         }
     }
 }
@@ -276,8 +282,8 @@ impl FormatSet {
     }
 
     /// This build's set, read from its codecs' version constants and, for the attachment era, from the era this build
-    /// writes and the floor its decoder accepts. The volume record's write range holds every version this build's
-    /// writers give a record: it runs to format 4, which a writer gives every record that names a shard.
+    /// writes and the floor its decoder accepts. `FormatSet::current()` advertises `VolumeRecord` read formats 2
+    /// through 5 and write formats 2 through 4.
     /// [`compatible`] reads these ranges and no stored record, so it refuses a build that reads volume formats 2 and
     /// 3 only while the other build of the comparison declares writes of format 4. A stored volume record keeps the
     /// shard it names under every later build, and a build that reads formats 2 and 3 refuses that record at its
@@ -301,10 +307,16 @@ impl FormatSet {
                     version(records::SHARD_CREATE_MAX.max(records::SHARD_SUCCESSOR_MAX)),
                 ),
             },
-            Family::VolumeRecord => Versions::both(
-                version(records::VOLUME_VERSION),
-                version(records::STAMP_VERSION),
-            ),
+            Family::VolumeRecord => Versions {
+                reads: (
+                    version(records::VOLUME_VERSION),
+                    version(records::LIMITS_VERSION),
+                ),
+                writes: (
+                    version(records::VOLUME_VERSION),
+                    version(records::STAMP_VERSION),
+                ),
+            },
             Family::CoveragePage => Versions::one(version(records::PAGE_VERSION)),
             Family::Census => Versions::one(version(standbys::CENSUS_VERSION)),
             Family::Receipt => Versions {
@@ -363,6 +375,10 @@ impl FormatSet {
             Family::GenerationWait => Versions {
                 reads: single_reach::WAIT_COVERS,
                 writes: (single_reach::WAIT_VERSION, single_reach::WAIT_VERSION),
+            },
+            Family::SuffixRun => Versions {
+                reads: AttachShape::RUN_FORMS_READ,
+                writes: (AttachShape::RUN_FORM_WRITTEN, AttachShape::RUN_FORM_WRITTEN),
             },
         }))
     }

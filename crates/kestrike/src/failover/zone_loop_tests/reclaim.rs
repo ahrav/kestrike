@@ -4728,6 +4728,7 @@ fn a_slot_host_whose_entry_key_a_recorded_pair_holds_takes_no_attach_and_is_ende
             host: host(9),
             attach: other,
             pair,
+            limits: None,
         });
     });
     let calls = cell.attach_calls().len();
@@ -6719,6 +6720,7 @@ fn a_lost_slot_host_whose_pair_key_refuses_its_end_keeps_its_attach_and_is_repla
             host: lost,
             attach,
             pair,
+            limits: None,
         });
     });
     cell.now_us += 10 * S;

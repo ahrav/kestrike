@@ -557,6 +557,7 @@ fn a_standby_that_enrolls_a_new_attach_and_pair_starts_a_new_bound() {
                 host: host(3),
                 pair: recorded,
                 attach,
+                limits: None,
             });
         });
         let after = held(&fixture);

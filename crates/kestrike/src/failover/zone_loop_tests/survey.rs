@@ -125,6 +125,7 @@ pub(super) fn records(
             host: host(standby),
             pair,
             attach: seq,
+            limits: None,
         });
         assert!(VolumeRecord::decode(&active.encode()).is_ok());
     }
@@ -141,6 +142,7 @@ fn enrolled(volume: &mut VolumeRecord, standby: Host) {
             key: attachment_key(attach).unwrap(),
         },
         attach,
+        limits: None,
     });
 }
 
@@ -4904,6 +4906,7 @@ fn pinned_ended(volume: &mut VolumeRecord, h: u64) {
         host: host(h),
         pair: c_pair(),
         attach: seq,
+        limits: None,
     });
     let entry = volume
         .events

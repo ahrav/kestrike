@@ -92,6 +92,7 @@ fn recorded(host_id: u64, tag: u8, attach: u32) -> RecordedPair {
             key: Key::decode((3 << 32) | 7).expect("premise: a key of epoch 3 and incarnation 7"),
         },
         attach,
+        limits: None,
     }
 }
 
@@ -851,6 +852,7 @@ fn a_volume_record_successor_obeys_each_rule_and_names_the_first() {
                                 .expect("premise: a key of epoch 3 and incarnation 8"),
                         },
                         attach: 4,
+                        limits: None,
                     },
                 ],
                 ..prior.clone()
@@ -880,6 +882,7 @@ fn a_volume_record_successor_obeys_each_rule_and_names_the_first() {
                                 .expect("premise: a key of epoch 3 and incarnation 8"),
                         },
                         attach: 4,
+                        limits: None,
                     },
                 ],
                 ..prior.clone()
@@ -1280,4 +1283,67 @@ fn a_changed_name_over_a_named_shard_record_is_of_an_activated_session_of_its_ge
         ),
     ];
     assert_eq!(disagreements(&odd, &table), Vec::<String>::new());
+}
+
+#[test]
+fn a_volume_record_successor_keeps_the_limits_of_each_pair_it_keeps() {
+    use core::num::NonZeroU64;
+
+    use super::records::StatedLimits;
+    use crate::storage::device::BlockWrite;
+    let stated = StatedLimits {
+        slots: NonZeroU64::new(64).expect("premise: a nonzero slot count"),
+        payload_units: NonZeroU64::new(4096).expect("premise: nonzero payload units"),
+        reserve_units: NonZeroU64::new(1).expect("premise: nonzero reserve units"),
+        chunk_len: NonZeroU32::new(65536).expect("premise: a nonzero chunk length"),
+        encoding: BlockWrite::Sealed,
+        largest_units: NonZeroU32::new(17).expect("premise: nonzero largest units"),
+        admitted: true,
+    };
+    let other = StatedLimits {
+        reserve_units: NonZeroU64::new(2).expect("premise: nonzero reserve units"),
+        ..stated
+    };
+    let with = |limits: Option<StatedLimits>, fence: u64| {
+        let mut next = volume();
+        next.pairs[0].limits = limits;
+        next.fence = fence;
+        next
+    };
+    let held = session(10);
+    let raised = session(12);
+    for (prior, what, next, expected) in [
+        (
+            Some(stated),
+            "the limits kept",
+            with(Some(stated), held),
+            Ok(()),
+        ),
+        (
+            Some(stated),
+            "one limit changed",
+            with(Some(other), held),
+            Err(SuccessorRule::Pairs),
+        ),
+        (
+            Some(stated),
+            "the limits dropped",
+            with(None, held),
+            Err(SuccessorRule::Pairs),
+        ),
+        (
+            None,
+            "limits added to a kept pair",
+            with(Some(stated), held),
+            Err(SuccessorRule::Pairs),
+        ),
+        (
+            Some(stated),
+            "one limit changed under a raised fence",
+            with(Some(other), raised),
+            Ok(()),
+        ),
+    ] {
+        assert_eq!(next.succeeds(&with(prior, held)), expected, "{what}");
+    }
 }

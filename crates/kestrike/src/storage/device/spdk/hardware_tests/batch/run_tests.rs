@@ -1964,7 +1964,11 @@ fn last_open(ran: &Ran) -> (Opened, &str, Option<&str>) {
 }
 
 /// On the simulated disk, poll `WARM_POLLS` completes the warm load of the checkpoint that the 24 fills of [`hit_row`] leave.
-const WARM_POLLS: usize = 13;
+const WARM_POLLS: usize = 12 + MARK_TICKS;
+
+/// The mark stage takes three passes over the 24 restored entries at 16 entries a tick, and each pass after the
+/// first starts in the tick that ends the pass before it.
+const MARK_TICKS: usize = 3 * 24_usize.div_ceil(16) - 2;
 
 fn hit_row() -> Batch {
     batch(Row::Hit, 7, (24, 64), 8)

@@ -153,7 +153,11 @@ Compound values can share a line. Collections print a count and item lines:
 - a volume record: `volume`, `state`, `source`, `lineage`, `modification`,
   `layout`, `next`, `forced`, `fence`, `shard`, `pairs` with one `pair`
   line for each recorded pair (its host, EXHID, key and the number of the
-  attach entry it pins) and `events` with one `event` line for each
+  attach entry it pins; a pair whose limits a format 5 record states
+  prints them behind that number, behind the word limits: slots,
+  payload_units, reserve_units, chunk_len in bytes, encoding, atomic or
+  sealed, largest_units and admitted, true or false) and `events` with
+  one `event` line for each
   attachment event (its number, kind, host, era and instance).
 - a coverage page: `fence`, `saturated` and `entries`, the count of entry
   bytes, with up to 32 bytes in hexadecimal on each `bytes` line.

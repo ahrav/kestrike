@@ -3847,6 +3847,7 @@ fn flip_tick_beside_enrolled(third: Host) -> (Cell, Lost) {
             host: third,
             attach: seq,
             pair,
+            limits: None,
         });
     });
     named(&mut cell);

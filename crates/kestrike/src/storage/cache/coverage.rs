@@ -93,6 +93,8 @@ pub const FENCE_CALL_US: u64 = 100_000;
 /// The time, in microseconds, within which [`fence_fits`] requires one fence pass to end.
 pub const FENCE_SPAN_US: u64 = 30_000_000;
 
+pub const FENCE_LIMIT_US: u64 = 600_000_000;
+
 /// [`Fencing::fenced`] passes `FENCE_WAIT_US` microseconds to [`Client::pause`] after a fence pass with a throttled
 /// write.
 pub const FENCE_WAIT_US: u64 = FENCE_CALL_US;
@@ -767,10 +769,8 @@ fn saturated(fence: u64) -> CoveragePage {
 /// a full slot's [`KeyHash`]. A key's probe sequence visits groups triangularly from its hash's group and ends at the
 /// first group holding an [`EMPTY`] byte; an entry lies in a group of its key's probe sequence at or before that
 /// group. A group's byte becomes [`EMPTY`] again only while the group holds another [`EMPTY`] byte, so later
-/// probes continue past every group that an insertion found full. Full and deleted slots occupy at most seven
-/// eighths of the table, plus one slot per [`MOVE_SHARE`] groups of the draining table during a move, so every
-/// probe reaches a group with an [`EMPTY`] byte. A saturation leaves its page's entries in their slots and counts
-/// them as deleted slots.
+/// probes continue past every group that an insertion found full. A saturation leaves its page's entries in their
+/// slots and counts them as deleted slots.
 ///
 /// When a nonempty coverage replaces its table, the old table becomes the draining table. Each entry lies in
 /// exactly one table: a lookup probes the new table, then the draining one; an insertion fills the new table; a
@@ -1676,6 +1676,7 @@ impl Coverage {
             .filter(|value| !value.saturated)
             .map(|value| value.entries.len() / ENTRY_LEN)
             .sum();
+        self.advance(usize::MAX);
         self.reserve(entries);
         self.advance(usize::MAX);
     }
@@ -2182,6 +2183,7 @@ impl Fencing {
         let mut fencing = Self::new(record, session, intervals).map_err(FenceRefused::Fencing)?;
         let mut calls = (rounds as u64).saturating_mul(fence_calls(record.pages));
         let started = client.pause(0);
+        let mut gained = started;
         let mut most = fencing.known.len();
         loop {
             let unfenced = (0..record.pages.get()).filter(|&page| fencing.known(page).is_none());
@@ -2190,9 +2192,16 @@ impl Fencing {
             if pass > calls {
                 break;
             }
+            let before = fencing.fenced;
             let passed = (fencing.fence_pages(client, &carried)).map_err(FenceRefused::Fence)?;
             if fencing.complete() {
                 return Ok(fencing);
+            }
+            if fencing.fenced > before
+                && let (Some(begun), Some(now)) = (started, client.pause(0))
+            {
+                gained = Some(now);
+                client.gained(begun, now);
             }
             let held = match started {
                 Some(_) => passed.throttled + passed.unread,
@@ -2208,8 +2217,11 @@ impl Fencing {
             if held * 2 >= passed.written + passed.unread {
                 most = passed.answered.max(1);
             }
-            let within = match (started, client.pause(FENCE_WAIT_US)) {
-                (Some(started), Some(now)) => now.saturating_sub(started) < FENCE_SPAN_US,
+            let within = match (started, gained, client.pause(FENCE_WAIT_US)) {
+                (Some(started), Some(gained), Some(now)) => {
+                    now.saturating_sub(gained) < FENCE_SPAN_US
+                        && now.saturating_sub(started) < FENCE_LIMIT_US
+                }
                 _ => false,
             };
             if !within {

@@ -335,7 +335,23 @@ fn a_harness_root_holds_checks_and_a_case_file_holds_none() {
 /// `mod.rs` and [`cataloged`]'s.
 #[test]
 fn a_check_outside_the_tests_takes_its_rule_from_the_macro() {
-    assert!(std::panic::catch_unwind(|| cataloged("a rule no catalog holds")).is_err());
+    let held = texts().next().expect("a cataloged text");
+    let (cut, last) = held.split_at(held.len() - 1);
+    let other = if last == "x" { "y" } else { "x" };
+    let swapped: &'static str = format!("{cut}{other}").leak();
+    let longer: &'static str = format!("{held} ").leak();
+    let near = ["a rule no catalog holds", cut, swapped, longer];
+    assert!(
+        !texts().any(|text| near.contains(&text)),
+        "premise: the catalog holds none of {near:?}"
+    );
+    for text in near {
+        assert!(
+            std::panic::catch_unwind(|| cataloged(text)).is_err(),
+            "{text:?} passed as {held:?}"
+        );
+    }
+    assert_eq!(cataloged(held).text(), held);
     let mut makers: Vec<(&str, &str)> = SOURCES
         .iter()
         .flat_map(|source| {

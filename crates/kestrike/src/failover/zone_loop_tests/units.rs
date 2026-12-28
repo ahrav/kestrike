@@ -383,6 +383,7 @@ fn close(cell: &mut Cell, standby: Host) {
             host: outside,
             attach: other,
             pair,
+            limits: None,
         });
     });
 }

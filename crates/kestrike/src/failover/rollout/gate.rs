@@ -5667,6 +5667,7 @@ pub(super) const fn own(family: Family, rollback: bool) -> (bool, bool) {
         | Family::Link
         | Family::Heartbeat
         | Family::Probe
+        | Family::SuffixRun
         | Family::GenerationWait => (false, false),
     }
 }
