@@ -1437,6 +1437,59 @@ fn the_zone_host_hold_stops_new_attaches_and_keeps_recorded_ones() {
 }
 
 #[test]
+fn a_served_shard_whose_standby_is_gone_names_no_eligible_host_under_the_zone_host_hold() {
+    let scene = |named: bool, unknown: usize| {
+        let mut scene = hold_scene(unknown);
+        if named {
+            let active = lineage(&[(host(16), c_pair())]);
+            scene.shards[0] = records(1, OWNER, Some(16), active);
+            scene.verdicts.insert(16, HostEvidence::Lost);
+            let c = c_host().get();
+            let slots = [(0, 16), (1, c), (2, c), (3, 12)];
+            scene.census = census_of(&slots.map(|(at, host)| (scene.shards[at].record, host)));
+        }
+        scene
+    };
+    let start = |plan: &Plan| match state_of(plan, 1) {
+        (
+            ShardState::Enrolling {
+                need: Need::Standby,
+                phase: EnrollPhase::Unreserved,
+                host,
+            },
+            blocker,
+        ) => (host.get(), blocker),
+        other => panic!("{other:?}"),
+    };
+    for named in [true, false] {
+        let free = scene(named, 0).plan();
+        assert!(!free.holds.zone_host && !free.holds.operator, "{named}");
+        let (chosen, blocker) = start(&free);
+        assert_eq!(blocker, None, "{named}");
+        assert!(reserves(&free).contains(&(1, chosen)), "{named}");
+
+        let held = scene(named, 5).plan();
+        assert!(held.holds.zone_host && !held.holds.operator, "{named}");
+        assert!(reserves(&held).is_empty(), "{named}");
+        assert_eq!(
+            start(&held),
+            (chosen, Some(Blocker::NoEligibleHost)),
+            "{named}"
+        );
+
+        let mut stopped = scene(named, 0);
+        stopped.listing.zone_hold = true;
+        let stopped = stopped.plan();
+        assert!(
+            stopped.holds.operator && !stopped.holds.zone_host,
+            "{named}"
+        );
+        assert!(reserves(&stopped).is_empty(), "{named}");
+        assert_eq!(start(&stopped), (chosen, None), "{named}");
+    }
+}
+
+#[test]
 fn at_most_sixteen_new_attach_starts_are_admitted_in_any_window() {
     let mut scene = Scene::standby_needs(20);
     scene.listing.host_roles_max = 64;
@@ -10400,10 +10453,11 @@ fn a_fresh_need_charged_on_a_live_attach_takes_no_start_credit() {
 /// FRESH-FIRST: a standby start the in-flight limit leaves out after a charge is judged by a hold that would stop it
 /// with a unit free. Host 12 holds a live attach of shard 2's volume, so no hold stops shard 2's fresh need and its
 /// charge takes the tick's one in-flight unit. Shard 1's candidate needs a new attach, which the operator hold and
-/// the zone host hold each withhold: shard 1's entry is released, the plan's steps are those of the same scene with
-/// a unit free, and shard 1 reads the blocker it has there, none, or `RestartHeld` once its owner's report matches a
-/// held restart. Control: with host 12 attached to shard 1's volume too, neither hold stops shard 1's start, the
-/// charged unit alone leaves it out, and shard 1 reads `CensusFull` ahead of `RestartHeld`.
+/// the zone host hold each withhold: shard 1's entry is released, the plan's steps are those of the same scene with a
+/// unit free, and shard 1 reads the blocker it has there: `NoEligibleHost` under the zone host hold and none under
+/// the operator hold, or `RestartHeld` under each once its owner's report matches a held restart. Control: with host
+/// 12 attached to shard 1's volume too, neither hold stops shard 1's start, the charged unit alone leaves it out, and
+/// shard 1 reads `CensusFull` ahead of `RestartHeld`.
 #[test]
 fn a_standby_start_a_hold_stops_at_the_in_flight_limit_reads_no_census_full() {
     let attach = |scene: &mut Scene, at: usize| {
@@ -10440,8 +10494,10 @@ fn a_standby_start_a_hold_stops_at_the_in_flight_limit_reads_no_census_full() {
             "operator {operator}: {:?}",
             plan.steps
         );
-        assert_eq!(state_of(&plan, 1).1, None, "operator {operator}");
+        let unplaced = (!operator).then_some(Blocker::NoEligibleHost);
+        assert_eq!(state_of(&plan, 1).1, unplaced, "operator {operator}");
         let free = scene.plan_under(&units(2));
+        assert_eq!(state_of(&free, 1).1, unplaced, "operator {operator}");
         assert_eq!(plan.steps, free.steps, "operator {operator}");
         scene.shards[0].held = true;
         let plan = scene.plan_under(&units(1));
