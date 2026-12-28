@@ -1579,6 +1579,64 @@ fn a_get_on_the_wire_slot_of_a_completed_request_drops_the_kept_final_ack() {
     client.check_timers();
 }
 
+#[test]
+fn an_empty_object_s_data_frame_binds_its_manifest_and_completes_the_request() {
+    let crc = Crc32c::detect();
+    let mut budget = EngineBudget::new(1 << 24);
+    let pool = pool8();
+    let releases = Releases::new(4, &mut budget).unwrap();
+    let mut client =
+        Fetcher::new(FETCH, RequestTable::new(4, 1, 4), &releases, &mut budget).unwrap();
+    let id = client
+        .fetch(SESSION, [7; 32], 1 << 10, 1 << 20, 0, 1_000_000)
+        .unwrap();
+    let get = last_sent(&mut client, 0);
+    let header = Header {
+        kind: Kind::Data,
+        allocation: 9,
+        total: 0,
+        metadata_len: 0,
+        body_len: 0,
+        index: 0,
+        count: 0,
+        offset: 0,
+        grant: 0,
+        remaining_ms: 0,
+        ..get
+    };
+    let bytes = datagram(crc, header, 3, 1, [&[], &[]]);
+    let header = parse(crc, &bytes, false).unwrap().header();
+    let free = pool.report().free;
+    client.data(SESSION, &header, lease_of(&pool, &bytes), 0);
+    assert_eq!(client.outcome(id), Some(Outcome::Complete));
+    assert!(client.take(id).is_none(), "an empty object has no fragment");
+    assert_eq!(pool.report().free, free, "the frame's box returned");
+    let acks = |client: &mut Fetcher<'_>, now: u64| {
+        client.tick(now);
+        let mut acks = Vec::new();
+        client.poll(now, 4, |ask| {
+            let ask = ask.header;
+            acks.push((ask.kind, ask.index, ask.count, ask.allocation, ask.total));
+            true
+        });
+        acks
+    };
+    assert_eq!(acks(&mut client, GAP_WAIT_US - 1), []);
+    assert_eq!(
+        acks(&mut client, GAP_WAIT_US),
+        [(Kind::Ack, 0, 0, 9, 0)],
+        "the final ACK names the empty manifest"
+    );
+    client.data(SESSION, &header, lease_of(&pool, &bytes), 2 * GAP_WAIT_US);
+    assert_eq!(
+        acks(&mut client, 2 * GAP_WAIT_US),
+        [(Kind::Ack, 0, 0, 9, 0)],
+        "a second copy of the frame draws the final ACK again"
+    );
+    assert!(client.close(id));
+    client.check_timers();
+}
+
 /// Only an application release grows the client's grant: received and duplicate fragments add nothing, each dropped lease adds one, and the lease stays readable after its request closed.
 #[test]
 fn grants_grow_only_on_release_and_leases_outlive_their_request() {

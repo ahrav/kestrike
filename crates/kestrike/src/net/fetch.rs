@@ -633,10 +633,11 @@ impl Fetch {
 
     /// Whether DATA `header`, naming `manifest`, lies in this request's window: the request is undecided, the index lies at or above the base, below the grant and the manifest's count, and the manifest matches the bound one, or none is bound yet.
     fn fits(&self, header: &Header, manifest: Manifest) -> bool {
+        let empty = manifest.count() == 0 && header.index == 0 && self.manifest.is_none();
         self.outcome.is_none()
             && header.index >= self.base
             && header.index < self.granted
-            && header.index < manifest.count()
+            && (header.index < manifest.count() || empty)
             && self.manifest.is_none_or(|bound| bound == manifest)
     }
 
@@ -1155,7 +1156,14 @@ impl<'p> FetchCore<'p> {
             fetch.get_due = false;
             fetch.attempts = 0;
         }
-        let held = if fetch.fits(header, manifest) {
+        let bound_empty = fetch.outcome.is_none()
+            && fetch
+                .manifest
+                .is_some_and(|bound| bound == manifest && bound.count() == 0);
+        let held = if bound_empty {
+            drop(lease);
+            Hold::Held
+        } else if fetch.fits(header, manifest) {
             let at = entries(id, window).start + fetch.entry_of(header.index, window);
             hold(&mut self.held[at], lease, manifest)
         } else {
@@ -1179,33 +1187,39 @@ impl<'p> FetchCore<'p> {
                 return;
             }
         }
-        fetch.filled += 1;
-        fetch.spent = false;
-        if header.index + 1 < fetch.seen_to {
-            self.report.reordered += 1;
-        }
-        fetch.seen_to = fetch.seen_to.max(header.index + 1);
-        fetch.burst = fetch.burst.max(fetch.seen_to - fetch.acked_base);
-        // A grant folded while the owner had credit goes out as soon as this fragment leaves the advertised grant within a burst of the highest received.
-        if fetch.grant_due(fetch.granted) {
-            fetch.ack_due = true;
-            self.marked.set(id.slot());
+        if !bound_empty {
+            fetch.filled += 1;
+            fetch.spent = false;
+            if header.index + 1 < fetch.seen_to {
+                self.report.reordered += 1;
+            }
+            fetch.seen_to = fetch.seen_to.max(header.index + 1);
+            fetch.burst = fetch.burst.max(fetch.seen_to - fetch.acked_base);
+            // A grant folded while the owner had credit goes out as soon as this fragment leaves the advertised grant within a burst of the highest received.
+            if fetch.grant_due(fetch.granted) {
+                fetch.ack_due = true;
+                self.marked.set(id.slot());
+            }
         }
         fetch.progress_us = now_us;
         // `filled - base` fragments are held at or above the base; when the base's own fragment is the only one, the base moves by one without a scan.
-        if fetch.manifest.is_some() && header.index == fetch.base && fetch.filled - fetch.base == 1
-        {
-            fetch.base += 1;
-            fetch.base_at = wrap(fetch.base_at + 1, window);
-            fetch.ack_due = true;
-            fetch.attempts = 0;
-            self.marked.set(id.slot());
-        } else {
-            advance(fetch, &self.held[entries(id, window)], &self.marked, id);
+        if !bound_empty {
+            if fetch.manifest.is_some()
+                && header.index == fetch.base
+                && fetch.filled - fetch.base == 1
+            {
+                fetch.base += 1;
+                fetch.base_at = wrap(fetch.base_at + 1, window);
+                fetch.ack_due = true;
+                fetch.attempts = 0;
+                self.marked.set(id.slot());
+            } else {
+                advance(fetch, &self.held[entries(id, window)], &self.marked, id);
+            }
         }
         let received = fetch
             .manifest
-            .filter(|bound| bound.count() > 0 && fetch.base == bound.count());
+            .filter(|bound| fetch.base == bound.count() && (bound.count() > 0 || bound_empty));
         let mut left = None;
         if let Some(manifest) = received {
             fetch.decide(Outcome::Complete, Decider::Owner, now_us);
