@@ -801,7 +801,9 @@ fn an_admission_that_cannot_list_its_directory_refuses_ahead_of_its_look_at_the_
 /// and the scripted failure is left unspent, since no entry's mount was compared. The causes are scripted
 /// at the two seams that stand in the held directory: the thread's next comparison of an entry's mount with
 /// its directory's fails with an input/output error, and every `statx` answer on the thread lacks its mount
-/// ID. An admission that opens an entry with no comparison of its mount with the directory's fails every row
+/// ID. Neither seam fails the entry's own read alone: the first stands in for the whole comparison, and the
+/// second fails the directory's read first. An admission that opens an entry with no comparison of its mount
+/// with the directory's fails every row
 /// with an entry: over another boot's id it admits at an aside name and removes the entry at the mark's
 /// name, and over the running boot's id it refuses by the bytes. So does one that takes an unread or unnamed
 /// mount for a stale entry or for none, and one that reopens the entry and then gives the same refusal.
