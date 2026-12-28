@@ -741,7 +741,7 @@ where
     launched(reserved(config, reserve)?, rig)
 }
 
-/// A start between its two halves: the configuration that passed its checks, with the one debit of its table's entries, the reservation of the process's one environment, and the room reserved for what grows with its entries. No table, no shell and no polling thread stands yet, and no native step was taken. Between [`reserved`] and [`launched`] a caller may only prepare storage of its own. The value is made by [`reserved`] alone, is not `Clone` and has no default, so one validation and one reservation stand behind the one start [`launched`] builds from it. Dropped, it gives the reservation back by the reservation's own drop, and the process's start is unspent.
+/// A start between its two halves: the configuration that passed its checks, with the one debit of its table's entries, the reservation of the process's one environment, and the room reserved for what grows with its entries and for what grows with its client's request slots. No table, no shell and no polling thread stands yet, and no native step was taken. Between [`reserved`] and [`launched`] a caller may only prepare storage of its own. The value is made by [`reserved`] alone, is not `Clone` and has no default, so one validation and one reservation stand behind the one start [`launched`] builds from it. Dropped, it gives the reservation back by the reservation's own drop, and the process's start is unspent.
 pub(super) struct HeldStart {
     valid: Valid,
     reservation: Reservation<'static>,

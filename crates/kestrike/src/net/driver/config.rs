@@ -112,7 +112,7 @@ pub fn routes_needed(slots: usize, endpoints: usize) -> usize {
     slots.saturating_add(endpoints)
 }
 
-/// The room of what a driver's build allocates for one endpoint's engine client and that grows with the client's request slots, reserved ahead of the build and holding no value: the room of the client's request table. Its three blocks are allocated here, once, each by a reservation of exactly the room its count asks, and the build fills the table into them where it built it before.
+/// The room of what a driver's build allocates for one endpoint's engine client and that grows with the client's request slots, reserved ahead of the build and holding no value: the room of the client's request table. Its three blocks are allocated here, once, each by a reservation of exactly the room its count asks, and the build fills the table into them where it forms that client's memory, ahead of the client's initialization.
 ///
 /// A caller that must not meet the allocator's refusal behind a step it cannot take back reserves this first, as it reserves [`TableMemory`]: the hosted start reserves it on its calling thread, ahead of its polling thread and of every native stage.
 pub struct PeerRoom {
