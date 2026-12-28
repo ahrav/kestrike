@@ -8,22 +8,21 @@ use serde_json::{Value, json};
 use super::super::cell::binding::{
     Host as CellHost, Manifest, OwnerLock, Recorded, Resolved, Unbound,
 };
-use super::super::cell::commands::{self as cell, Owner, Var, own_euid, pinned, ruled, told};
-use super::super::cell::exercise::{in_host_time, last_start};
-use super::super::cell::inputs::Reader;
-use super::super::cell::inputs::{Placed, placed};
-use super::super::cell::measure::{Ahead, Left, Reads, Steps, Unlocated, Untenured, clock_us};
+use super::super::cell::commands::{Owner, Var, once_each, own_euid, pinned, ruled, told};
+use super::super::cell::exercise::last_start;
+use super::super::cell::inputs::{Base, Placed, Reader, placed};
+use super::super::cell::measure::{Ahead, Left, Reads, Steps, Unlocated, Untenured};
 use super::super::cell::owner::{Cpus, Opened, Refused};
 use super::super::cell::rules::Opening;
 use super::super::cell::state;
 use super::super::cell::tools::{Printed, sha256_of};
-use super::super::cell::units::Systemd;
+use super::super::cell::units::{Systemd, Units};
 use super::commands::{self, Records, usage};
 use super::relay::Tap;
 use crate::bind::FreshRecords;
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{InstanceId, Peer};
-use crate::failover::evidence::Pair;
+use crate::failover::evidence::{Pair, Registrant, ReservationType};
 use crate::failover::identity::{Exhid, Incarnation, Key as ReservationKey};
 use crate::failover::poll::Holder;
 use crate::failover::reconcile::{
@@ -43,7 +42,9 @@ use crate::storage::device::sim::SimDisk;
 use crate::storage::device::spdk::connect::ConnectError;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::{Client, Key, Store, StoreError, WatermarkLog};
-use crate::storage::{BootClock, BufferArena, ServingClock, SpdkAttachError};
+use crate::storage::{
+    BootClock, BufferArena, ReservationLimits, ServingClock, SpdkAttachError, parse_extended_report,
+};
 
 pub(crate) const FORMER_INSTANCE: &str = "FORMER_INSTANCE";
 pub(crate) const FORMER_SESSION: &str = "FORMER_SESSION";
@@ -122,28 +123,21 @@ fn listed(text: &str) -> Option<Listed> {
 }
 
 impl Words {
+    const SHORT: [&str; 5] = [
+        FORMER_INSTANCE,
+        FORMER_SESSION,
+        DETACHED_US,
+        LISTINGS[0],
+        LISTINGS[1],
+    ];
+
     pub(crate) fn names() -> Vec<String> {
-        [
-            FORMER_INSTANCE,
-            FORMER_SESSION,
-            DETACHED_US,
-            LISTINGS[0],
-            LISTINGS[1],
-        ]
-        .map(Reader::name)
-        .to_vec()
+        Self::SHORT.map(Reader::name).to_vec()
     }
 
     pub(crate) fn passed(var: Var<'_>) -> Result<Vec<(String, String)>, String> {
         let reader = Reader(var);
-        let short = [
-            FORMER_INSTANCE,
-            FORMER_SESSION,
-            DETACHED_US,
-            LISTINGS[0],
-            LISTINGS[1],
-        ];
-        (short.iter())
+        (Self::SHORT.iter())
             .map(|short| Ok((Reader::name(short), reader.text(short)?)))
             .collect()
     }
@@ -733,6 +727,17 @@ fn rows(bytes: &[u8]) -> Option<Vec<Value>> {
     (0..count).map(row).collect()
 }
 
+fn exclusive(bytes: &[u8], limits: ReservationLimits) -> bool {
+    let row = Registrant {
+        cntlid: 0,
+        pair: pair(),
+        holder: false,
+    };
+    let mut parsed = vec![row; limits.registrants() as usize];
+    parse_extended_report(bytes, limits, 0, &mut parsed)
+        .is_ok_and(|report| report.rtype == ReservationType::ExclusiveAccess)
+}
+
 pub(crate) struct Stated<'s> {
     pub(crate) run: &'s str,
     pub(crate) cycle: u64,
@@ -943,6 +948,8 @@ impl Record {
         let mut held = Vec::with_capacity(reports.len());
         let keyed = |row: &Value| Some((row["host_id"].as_str()?.to_owned(), row["key"].as_u64()?));
         let host_id = |tenure: &Value| keyed(&tenure["pair"]);
+        let limits = super::owner::limits()
+            .map_err(|refused| format!("the reservation limits: {}", refused.code))?;
         for report in reports {
             let report = members(report, &["at_us", "bytes", "rows"], "a report")?;
             let bytes = report["bytes"]
@@ -962,8 +969,9 @@ impl Record {
                 return Err("a report's rows are not what its bytes hold".to_owned());
             }
             let listed = report["rows"].as_array().map_or(&[][..], Vec::as_slice);
-            let holding = (listed.iter().filter(|row| row["holder"] == true)).filter_map(keyed);
-            held.push((listed.len(), holding.collect()));
+            let holds = raw.as_deref().is_some_and(|raw| exclusive(raw, limits));
+            let holding = listed.iter().filter(|row| holds && row["holder"] == true);
+            held.push((listed.len(), holding.filter_map(keyed).collect()));
         }
         if reports.len() > REPORTS {
             return Err(format!("the record holds more than {REPORTS} reports"));
@@ -1201,6 +1209,11 @@ impl Record {
         {
             return Err("the Reports show another holder than the former owner first and the successor alone last".to_owned());
         }
+        if self.hosts.0 == self.hosts.1 {
+            return Err(
+                "the record names one pair as the former owner's and the successor's".to_owned(),
+            );
+        }
         Ok(())
     }
 }
@@ -1407,11 +1420,26 @@ pub(crate) fn recorded(dir: &Path, takes: bool, before: u64) -> i32 {
 }
 
 fn start_of(var: Var<'_>, takes: bool) -> i32 {
-    let var: Var<'_> = &cell::passed_once(var);
-    let read = taken(var, takes).and_then(|words| match words {
-        Some(_) => Words::passed(var),
-        None => Ok(Vec::new()),
-    });
+    commands::hosted(var, |var, caller, launch| {
+        let units = |base: &Base| Systemd::new(base.limit_s);
+        start_over(var, takes, caller, units, launch)
+    })
+}
+
+pub(super) fn start_over<U: Units>(
+    var: Var<'_>,
+    takes: bool,
+    caller: (u32, (u32, &CellHost)),
+    units: impl FnOnce(&Base) -> U,
+    launch: commands::Launch<'_, U>,
+) -> i32 {
+    let read = match takes {
+        true => {
+            let words: Var<'_> = &once_each(var, Words::names());
+            Words::read(words).and_then(|_| Words::passed(words))
+        }
+        false => Ok(Vec::new()),
+    };
     let passed = match read {
         Ok(passed) => passed,
         Err(why) => return usage(&why),
@@ -1420,23 +1448,15 @@ fn start_of(var: Var<'_>, takes: bool) -> i32 {
         true => OWNER_CASE,
         false => RESTART_CASE,
     };
-    let micros = |clock| crate::storage::os::clock_ticks(clock).map(|ticks| ticks / 1_000);
-    let clocks = (
-        clock_us(),
-        micros(libc::CLOCK_BOOTTIME),
-        micros(libc::CLOCK_REALTIME),
-    );
-    let host_time = in_host_time(Path::new("/proc")).unwrap_or(false);
-    let host = CellHost::system();
     commands::start_under(
         var,
-        (0, (own_euid(), &host)),
-        |base| Systemd::new(base.limit_s),
+        caller,
+        units,
         |exercise, held, manifest, units, binder, workload_sha256| {
             let binder = Succeeding {
                 inner: binder,
                 case,
-                passed: passed.clone(),
+                passed,
             };
             let before = match last_start(&pinned(held)) {
                 Ok(before) => before,
@@ -1444,16 +1464,7 @@ fn start_of(var: Var<'_>, takes: bool) -> i32 {
                     return usage(&format!("the start history: {:?}", error.kind()));
                 }
             };
-            let launched = cell::launched(
-                var,
-                held,
-                &binder,
-                (exercise, manifest, workload_sha256),
-                units,
-                (clocks, host_time),
-                (0, &host),
-            );
-            match launched {
+            match launch(exercise, held, manifest, units, &binder, workload_sha256) {
                 0 => recorded(&pinned(held), takes, before),
                 exit => exit,
             }

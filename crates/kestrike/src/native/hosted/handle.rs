@@ -86,6 +86,9 @@ struct Turns {
     /// The writes the polling side's looks at the port made: one for each look that read the port, ended its counts or found its recoveries or its link changed.
     #[cfg(test)]
     port_writes: u64,
+    /// The bytes the start's one budget held as used where the body told its starter, behind the last charge of the start.
+    #[cfg(test)]
+    charged: usize,
     /// What the polling side's body left behind its return, once it returned.
     #[cfg(test)]
     left_behind: Option<LeftBehind>,
@@ -215,6 +218,20 @@ impl Shell {
     pub(crate) fn visited_records(&self) -> u64 {
         let turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
         turns.visited_records
+    }
+
+    /// Notes the bytes the start's one budget holds as used, where the body tells its starter.
+    #[cfg(test)]
+    pub(crate) fn charged(&self, used: usize) {
+        let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.charged = used;
+    }
+
+    /// The bytes the start's one budget held as used where the body told its starter.
+    #[cfg(test)]
+    pub(crate) fn charged_bytes(&self) -> usize {
+        let turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.charged
     }
 
     /// Notes the data leases of the receive view as a polling turn left them.

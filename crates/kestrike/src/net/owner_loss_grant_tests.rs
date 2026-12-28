@@ -1844,6 +1844,9 @@ fn settled(trial: Trial<'_>) -> Result<Settled, String> {
                 readings: Rc::clone(&readings),
             }));
             let failed = scene.owner.report.failed;
+            if trial.gone_at == 0 {
+                scene.control.set_gone();
+            }
             let ended = scene.owner.sessions.report().exhausted_sessions;
             let mut transport = Scripted {
                 crc: scene.owner.crc,
@@ -1923,6 +1926,7 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
     let regained = [unencodable, on(Complete), other];
     let withdrawn = [Data, Complete, Error].map(on);
     let holed = [on(Complete), on(Complete), other, other];
+    let ahead = [Complete, Error, Error].map(on);
     let dense = [on(Error); SEND_ROUND + 1];
     let whole_round = (1..=SEND_ROUND as u64)
         .map(|request| (request, FIRST + request - 1))
@@ -2138,6 +2142,30 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
                 readings: 3,
                 other: Ok(OTHER + 2),
                 ..ended()
+            },
+        ),
+        (
+            "a COMPLETE and two ERRORs of a peer with two sequences left, the loss latched ahead of the round, \
+             a failed datagram and the retry's admission denied: the COMPLETE is withheld for the loss \
+             and takes no sequence, the call offers the two ERRORs under the last two and its failure is \
+             charged to the first of them, and the frames through that ERROR are settled, the COMPLETE ahead of \
+             it among them; a frame withheld for the loss alone ends no session, so the session stands at its \
+             spent cursor, and the second ERROR stays with the caller under the sequence its offer took",
+            Trial {
+                specs: &ahead,
+                script: &[Step::Fail],
+                send: LAST - 1,
+                gone_at: 0,
+                within: 1,
+                ..QUIET
+            },
+            Settled {
+                consumed: 2,
+                offered: vec![vec![(2, LAST - 1), (3, LAST)]],
+                failed: 1,
+                readings: 2,
+                next: Err(SessionReject::Exhausted),
+                ..UNTOUCHED
             },
         ),
         (
