@@ -323,7 +323,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// The caller passes a policy from [`CapturePolicy::new`] with no pass started and no changed bytes fed, built
     /// at a turn time of the owner's turn clock: the duties give the policy each turn's `now`, in microseconds,
     /// times 1,000. A pass's start, its pacing and its retry are each due on that sample, the reading of the turn's
-    /// start, and so can come one turn late (TURN-SAMPLE in `duties.rs`). `budget` is the capture's own headroom,
+    /// start, and so can come one turn late (TURN-SAMPLE in `duties.rs`). The windows of the journal's block rate
+    /// and the times measured of a pass, on which a publication ahead and a pass's press are decided, each span
+    /// two such samples: a pause in either turn moves the estimate by that pause, and no bound is judged on it.
+    /// `budget` is the capture's own headroom,
     /// held apart from the policy's side-list charge, which
     /// [`CapturePolicy::new`] took from the engine budget; the checks charge copies of it, so each pass reuses it.
     /// The tenure keeps the chunks of its last walk's copy and the unit buffers of its last stage between passes,
