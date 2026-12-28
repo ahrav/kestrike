@@ -52,6 +52,10 @@ pub(crate) struct Recoveries {
     pub(crate) left_up: u64,
 }
 
+// The look's record is two words, and the option of the look's pair is as long as the option of the record alone: the link's spare values serve the pair's absent form, so the link adds no byte to the report.
+const _: () = assert!(size_of::<Recoveries>() == 16);
+const _: () = assert!(size_of::<Option<(Recoveries, Link)>>() == size_of::<Option<Recoveries>>());
+
 /// What the polling thread's finished turns left.
 ///
 /// THE MEMBERS STAND AS DECLARED: the structure has the C representation, so its members stand in the order of their declarations: the members aligned to eight bytes first and, in the cases' build, the two narrower ones last, with no padding between two of them. The order fixes the offsets of the members a turn's report writes, `engine` and `refused_reports` in every pass and `peers` where the turn gives rows. Under the default representation the compiler may order a structure's members by their niches, and a member's niche can change with what the member holds, as the link's spare values serve the option of the look's pair for its absent form. Declared so, a member's niche moves no member. A new member aligned to eight bytes goes behind the last such member, and a narrower one goes last. The shell that holds this structure is aligned to 128 bytes, so eight bytes added here can add 128 to the shell.
@@ -87,6 +91,17 @@ struct Turns {
     #[cfg(test)]
     leases_held: u32,
 }
+
+// The report of the product build is its five members with no byte between two of them, so a member that joins the report is entered here. The sum holds no member's own size: the engine's counters grow the report as they grow.
+#[cfg(not(test))]
+const _: () = assert!(
+    size_of::<Turns>()
+        == size_of::<PortRead>()
+            + size_of::<Option<(Recoveries, Link)>>()
+            + size_of::<Vec<PeerRow>>()
+            + size_of::<Option<driver::Counters>>()
+            + size_of::<u64>()
+);
 
 /// What a case reads behind the return of the polling side's body, with the driver dropped and ahead of the pools' release: the data leases the receive view still counts, and the receive boxes the release board still counts as reserved, `None` where the board took no fresh fetch core to read them through.
 #[cfg(test)]
