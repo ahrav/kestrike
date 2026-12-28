@@ -849,7 +849,7 @@ fn a_move_releases_the_draining_slots_where_they_stand() {
     while coverage.control.len() < 2048 {
         next(&mut coverage);
     }
-    let at = coverage.old.slots.as_ptr();
+    let mut at = coverage.old.slots.as_ptr();
     let mut capacities = vec![coverage.old.slots.capacity()];
     assert!(
         coverage.old.control.len() == 1024 && capacities == [8192],
@@ -860,14 +860,18 @@ fn a_move_releases_the_draining_slots_where_they_stand() {
         if coverage.old.control.is_empty() {
             break;
         }
-        assert!(
-            coverage.old.slots.as_ptr() == at || cfg!(kestrike_asan),
+        if capacities.last() != Some(&coverage.old.slots.capacity()) {
+            capacities.push(coverage.old.slots.capacity());
+            if cfg!(kestrike_asan) {
+                at = coverage.old.slots.as_ptr();
+            }
+        }
+        assert_eq!(
+            coverage.old.slots.as_ptr(),
+            at,
             "the draining slots moved at {} of them",
             coverage.old.slots.len()
         );
-        if capacities.last() != Some(&coverage.old.slots.capacity()) {
-            capacities.push(coverage.old.slots.capacity());
-        }
     }
     assert!(
         capacities.len() == 2 && capacities[1] <= 4096,
