@@ -2,13 +2,19 @@
 //!
 //! A round attaches a volume, opens it and holds the write commands of its fills at the device. It then uses a
 //! served owner's stop procedure: it arms the volume with the bring-up's bound and calls `Volume::close_at`
-//! until the volume quiesces. The round reads the commands open at the stop, the terminals the close took
-//! inside the bound and the commands left open where the close asked the driver's stop.
+//! until the volume quiesces. The round reads the commands its table holds at the stop, the terminals the close
+//! took inside the bound and the commands the table holds where the close asked the driver's stop. The counts
+//! are the table's: the round reads nothing of what the controller holds, and its stop's time ends at the
+//! table's quiesce, ahead of the controller's disable.
 //!
 //! The device case runs `KESTRIKE_FENCE_TRIALS` rounds on one attachment, 12 where the variable is unset, each
 //! with `KESTRIKE_FENCE_DEPTH` writes open. Each round attaches directly after the round before detached, and
-//! the case prints each round's reading with the time its attach took. The case without a device runs the
+//! the case prints each round's reading with the time its attach took. The first round's attach stands ahead
+//! of every stop, so a run of N rounds times N - 1 attaches behind a stop. The case without a device runs the
 //! round's body over the simulated device.
+//!
+//! A round that panics unwinds with its controller enabled and its arena dropped. The case therefore runs on a
+//! host that holds nothing else, and that host boots anew behind a failed case.
 
 use std::time::{Duration, Instant};
 
@@ -210,8 +216,8 @@ pub(super) fn stopped_with_writes_open<D: Disk>(
 /// The stops of an owner's volume on the bound volume. Each round attaches under the soak store's next session,
 /// holds `KESTRIKE_FENCE_DEPTH` write commands at the device, stops as a served owner's stop does, disables
 /// the controller and detaches, and the next round attaches directly behind that detach. Each round prints
-/// one line: the commands open at the stop, the terminals taken inside the bound, the commands left open at the
-/// disable, the stop's time and the time its attach took. The case fails at the first attach that takes
+/// one line: the commands in the table at the stop, the terminals taken inside the bound, the commands in the
+/// table at the disable, the time to the table's quiesce and the time its attach took. The case fails at the first attach that takes
 /// [`PATIENCE`] or longer. A run needs a volume whose head is zeroed: over a volume that holds an earlier
 /// session the first round's bootstrap ends `StaleSession`.
 pub(super) fn stops() {
@@ -247,9 +253,13 @@ pub(super) fn stops() {
             stopped_with_writes_open(&storage, &arena, held, counts, now_us, || {}, patience);
         stop(&mut disk);
         teardown(registration, disk);
+        let behind = match round {
+            0 => "ahead of every stop",
+            _ => "behind a stop",
+        };
         eprintln!(
-            "observe: round {round}: open at the stop {}, terminals taken {}, open at the disable {}, the \
-             stop took {} us ({:?}), the attach took {} us",
+            "observe: round {round}: commands in the table at the stop {}, terminals taken {}, commands in \
+             the table at the disable {}, the table quiesced in {} us ({:?}), the attach {behind} took {} us",
             stopped.open,
             stopped.taken,
             stopped.left,

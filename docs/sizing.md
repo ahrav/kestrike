@@ -380,8 +380,16 @@ returns in time. A volume of 3,000 operations and 131,072,000 bytes a second
 ends 25 commands of 262,144 bytes in half that deadline, and its table is 25.
 A rate whose bound is under the table of an owner with no stated rate is
 refused at the plan, with both numbers. The bound holds for a volume that
-completes at its stated rates: an owner whose Report returns late serves
-nothing until its next Report certifies, and keeps its state.
+completes at its stated rates: a Report that returns late renews no serving
+window, so an owner whose Reports stay late serves to its window's end and
+nothing behind it until a Report certifies, and keeps its state.
+
+A rated plan keeps more of the volume free for its 32 puts: its low-unit mark
+is 6,050 units, 24,780,800 bytes, where the plan of no stated rate keeps 758
+units. A volume too small to hold an object of the largest size beside that
+mark therefore plans with no rate and is refused with one, by the sizing
+keys. With 1,024 keys and objects of 253,888 bytes that is a volume under
+42,323,968 bytes.
 
 With neither key the plan is the one this page states above: a table of 16
 commands, 8 gets and 4 puts. A volume's layout is the same under every rate
