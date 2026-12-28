@@ -9290,6 +9290,15 @@ pub(crate) fn install_metadata() -> OsString {
 /// that takes every answer of `pkg-config` ends where the script first asks for that directory,
 /// and writes no file.
 fn build_refusal(metadata: &OsStr, stub: Option<&Path>) -> String {
+    build_refusal_under(metadata, stub, &[])
+}
+
+/// [`build_refusal`] of a script that Cargo started with each of `variables` in its environment.
+fn build_refusal_under(
+    metadata: &OsStr,
+    stub: Option<&Path>,
+    variables: &[(&str, &OsStr)],
+) -> String {
     let inherited = std::env::var_os("PATH").unwrap();
     let led = stub.map(Path::to_path_buf).into_iter();
     let path = std::env::join_paths(led.chain(std::env::split_paths(&inherited))).unwrap();
@@ -9304,6 +9313,7 @@ fn build_refusal(metadata: &OsStr, stub: Option<&Path>) -> String {
         .env("HOST", target)
         .env("SPDK_PKG_CONFIG_PATH", metadata)
         .env("PATH", path)
+        .envs(variables.iter().copied())
         .env_remove("OUT_DIR")
         .env_remove("SPDK_SYS_BINDINGS_ONLY")
         .output()
@@ -9436,6 +9446,39 @@ fn an_install_whose_library_directory_or_include_root_is_relative_is_refused_by_
             && refusal.contains(&selected),
         "absolute: {refusal}"
     );
+}
+
+/// pkgconf leaves a flag out of an answer where the flag names a directory of `CPATH` or of
+/// `C_INCLUDE_PATH`, and a search path where it names one of `LIBRARY_PATH`. Under such a
+/// variable that names the install's own include root or library directory, a `pkg-config` that
+/// inherits the build's environment answers flags without the include root, which the include
+/// root rule refuses, or module search paths without the library directory, which the module
+/// link check refuses, and Cargo reruns the build for none of the three. The reader starts
+/// `pkg-config` without them: under each, the build of a stand-in install takes the answers it
+/// takes with none set and ends at the selection of an install record, which names the flags
+/// with their include root.
+#[test]
+fn a_search_path_variable_of_the_build_s_caller_changes_no_answer_of_the_install_s_metadata() {
+    let tree = Tree::new("answer-environment");
+    let prefix = tree.0.join("install");
+    let metadata = stand_in_metadata(&prefix);
+    let (include, lib) = (prefix.join("include"), prefix.join("lib"));
+    let selected = std::format!(
+        ". Flags: -I{} -mcpu=stub -Inative` (recorded for ",
+        include.display()
+    );
+    for (name, value) in [
+        ("CPATH", &include),
+        ("C_INCLUDE_PATH", &include),
+        ("LIBRARY_PATH", &lib),
+    ] {
+        let variables = [(name, value.as_os_str())];
+        let refusal = build_refusal_under(metadata.as_os_str(), None, &variables);
+        assert!(
+            refusal.contains("no install record names `Target: ") && refusal.contains(&selected),
+            "{name}: {refusal}"
+        );
+    }
 }
 
 /// `pkg-config` prints a variable's value as the metadata file holds it and writes a backslash

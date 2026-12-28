@@ -384,6 +384,57 @@ fn answer_prints_the_words_of_an_answer_one_a_line_and_one_refusal_line_for_ever
     );
 }
 
+/// The word starts `pkg-config` in an emptied environment: the tool's `PATH`, by which the
+/// program is found, and the two search path variables set to METADATA. pkgconf drops a flag
+/// that names a directory of `CPATH`, of `C_INCLUDE_PATH` or of `LIBRARY_PATH`, moves each path
+/// under `PKG_CONFIG_SYSROOT_DIR` and takes a variable's value from `PKG_CONFIG_<MODULE>_<NAME>`,
+/// so a variable of the word's caller would change an answer that the caller's build, which
+/// names none of them to Cargo, took otherwise. The stand-in writes the environment it was
+/// started with, as `/proc` holds it for the stand-in's own process: of those variables and of
+/// `HOME` it holds none, and it holds the three the word gives it.
+#[test]
+fn answer_starts_pkg_config_under_the_tool_s_path_and_the_two_search_paths_alone() {
+    let case = Case::new();
+    let started = case.0.join("started");
+    let stand_in = format!(
+        "#!/usr/bin/env bash\ntr '\\0' '\\n' < \"/proc/$$/environ\" > {}\necho /x\n",
+        crate::restart::shell_word(&started)
+    );
+    crate::restart::executable(&case.0.join("pkg-config"), &stand_in);
+    let path = crate::rust_lane::led_by(&case.0);
+    let mut command = Command::new(BINARY);
+    command
+        .arg(top())
+        .args(["native-install", "answer", "/metadata"])
+        .args(["--variable=prefix", "libdpdk"])
+        .env("PATH", &path)
+        .env("HOME", &case.0)
+        .env("CPATH", "/x/include")
+        .env("C_INCLUDE_PATH", "/x/include")
+        .env("LIBRARY_PATH", "/x/lib")
+        .env("PKG_CONFIG_SYSROOT_DIR", "/sysroot")
+        .env("PKG_CONFIG_LIBDPDK_PREFIX", "/elsewhere");
+    let output = bounded(command, LIMIT);
+    let (answer, said) = (text(output.stdout), text(output.stderr));
+    assert_eq!(
+        (output.status.code(), answer.as_str()),
+        (Some(0), "/x\n"),
+        "{said}"
+    );
+    let held = fs::read_to_string(&started).unwrap();
+    let mut held: Vec<&str> = held.lines().collect();
+    held.sort_unstable();
+    let given = format!("PATH={}", path.to_str().unwrap());
+    assert_eq!(
+        held,
+        [
+            given.as_str(),
+            "PKG_CONFIG_LIBDIR=/metadata",
+            "PKG_CONFIG_PATH=/metadata"
+        ]
+    );
+}
+
 /// `build` of the install script refuses an answer of the word `prefix` that holds a byte outside
 /// its own `LISTED`, so the script's list is the tool's.
 #[test]
