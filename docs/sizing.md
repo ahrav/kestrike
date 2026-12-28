@@ -1257,14 +1257,14 @@ device answers a read command in 1 ms and in 10 ms.
 | 56 | 892,858 | 89.3 | 182.1 | 19.8 | 341 | 0.09 | 0.93 |
 | 70 | 714,286 | 71.4 | 227.6 | 15.8 | 273 | 0.06 | 0.60 |
 | 100 | 500,000 | 50.0 | 325.2 | 11.1 | 191 | 0.03 | 0.29 |
-| 219 | 1,826,485 | 9.1 | 1,780.4 | 2.0 | 697 | 0.02 | 0.20 |
-| 300 | 1,333,334 | 6.7 | 2,438.9 | 1.5 | 509 | 0.01 | 0.10 |
-| 438 | 913,243 | 4.6 | 3,560.7 | 1.0 | 349 | 0.00 | 0.05 |
+| 219 | 1,826,485 | 9.1 | 1780.4 | 2.0 | 697 | 0.02 | 0.20 |
+| 300 | 1,333,334 | 6.7 | 2438.9 | 1.5 | 509 | 0.01 | 0.10 |
+| 438 | 913,243 | 4.6 | 3560.7 | 1.0 | 349 | 0.00 | 0.05 |
 
 The first five rows are the session store's and the last three the feature
 store's. Where the device answers in 1 ms the count by keys answers nothing
 for under 1 in 100 of the time on both workloads. Where it takes 10 ms a
-share under 1 in 100 takes 54 owners for the session store and 316 for the
+share under 1 in 100 takes 54 owners for the session store and 219 for the
 feature store. The read commands are the checkpoint slot's, and the
 restarts an hour are those at 1 ms.
 
