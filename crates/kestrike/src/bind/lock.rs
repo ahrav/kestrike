@@ -136,8 +136,9 @@
 //!   Each of the three, a release's replay, a rollback's replay and a
 //!   bind's capture and move, takes the lock last, behind its owner lock
 //!   and each device lock that its release or bind holds, and acquires no
-//!   lock under it. It alone of this module's locks waits, so its holder
-//!   waits for no lock and a waiter holds only locks that refuse at once:
+//!   lock under it. It waits, and the owner lock and the device locks
+//!   refuse at once, so its holder waits for no lock and a waiter holds
+//!   only locks that refuse at once:
 //!   it closes no cycle. A bind lets its hold go ahead of its own
 //!   rollback, whose replay takes the lock on another open file. Its
 //!   entry is held to one name ahead of the lock
@@ -147,8 +148,8 @@
 //!   the directory's entries are: where a mount makes the entry one file
 //!   with a lock the caller holds, the request ends at the wait's bound
 //!   with the `network` step failed, a replay's with its record kept, and
-//!   does not wait without end. It waits, where every other lock of
-//!   this module refuses at once: a refusal would come behind the driver
+//!   does not wait without end. It waits, where the owner lock and the
+//!   device locks refuse at once: a refusal would come behind the driver
 //!   restores, and would fail all releases but one where every owner of a
 //!   host is stopped at once. The wait ends at 180 seconds
 //!   ([`ROUTE_STEP_WAIT`]) with `TimedOut`, which fails the replay's
