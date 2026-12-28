@@ -114,6 +114,24 @@ pub(crate) fn hold_extent(
     }
 }
 
+/// The zone of `unit`: its bits from `shift` up, which [`zone_shift`] holds to sixteen for a unit of the payload.
+///
+/// A slot's zone names the start of the extent in its record's locator. A direct extent holds at most
+/// [`DIRECT_UNITS`](super::held::DIRECT_UNITS) units, so one that holds a unit of `start..end` starts in a zone
+/// from that of `start - (DIRECT_UNITS - 1)` through that of `end - 1`. The value is a filter and decides
+/// nothing: a reader takes the extent from the record. The start field of a sequence handle is a block index,
+/// and its zone keeps the low sixteen of the shifted bits.
+#[inline(always)]
+pub(crate) fn zone(unit: u64, shift: u32) -> u16 {
+    (unit >> shift) as u16
+}
+
+/// The least shift that leaves every unit below `payload_units` sixteen bits.
+#[inline(always)]
+pub(crate) fn zone_shift(payload_units: u64) -> u32 {
+    (u64::BITS - payload_units.saturating_sub(1).leading_zeros()).saturating_sub(u16::BITS)
+}
+
 /// Units of `block`'s held prefix, kept out of line so the direct-extent
 /// path of [`Tables::held_units`] stays small.
 #[cold]
@@ -374,6 +392,10 @@ pub(crate) struct TableImage {
     versions: Field<AtomicU64>,
     /// Membership steps remain shared across views because `Pool` also exposes them without the gate.
     steps: Field<AtomicU64>,
+    /// One zone per slot: the high bits of the start unit in the locator that the slot's record holds ([`zone`]),
+    /// written under the gate by the hold that stores the locator, so the kept run's window reads two bytes a
+    /// slot to find the records of its holders.
+    zones: Field<u16>,
     /// The headroom watermarks, `None` without maintenance; written once at
     /// initialization.
     watermarks: Field<Option<VolumeWatermarks>>,
@@ -440,6 +462,8 @@ pub struct TableInventory {
     pub versions: (usize, usize),
     /// Offset and count of the `O` 8-byte insert steps.
     pub steps: (usize, usize),
+    /// Offset and count of the `O` 2-byte zones.
+    pub zones: (usize, usize),
     /// Offset and count of the headroom watermark record.
     pub watermarks: (usize, usize),
     /// Offset and count of the sequence arena's list record.
@@ -493,6 +517,8 @@ pub(crate) struct Tables<'a> {
     versions: &'a [AtomicU64],
     /// Every view keeps atomic accesses shared with gate-free membership bookkeeping.
     steps: &'a [AtomicU64],
+    /// One zone per slot: [`zone`] of the start unit in the locator the slot's record holds.
+    pub zones: &'a mut [u16],
     /// The layout and mapping the sequence arena's tables are derived from
     /// when a hold reaches the arena.
     image: &'a TableImage,
@@ -757,6 +783,19 @@ impl Tables<'_> {
         (extents.payload_units(), extents.charge())
     }
 
+    /// The shift that [`zone`] takes under this volume's payload.
+    #[inline(always)]
+    pub(crate) fn zone_shift(&mut self) -> u32 {
+        zone_shift(self.extents().payload_units())
+    }
+
+    /// Writes the zone of `locator`, which the caller's hold just stored in `slot`'s record.
+    #[inline(always)]
+    pub(crate) fn set_zone(&mut self, slot: usize, locator: ExtentLocator) {
+        let shift = self.zone_shift();
+        self.zones[slot] = zone(locator.start_unit(), shift);
+    }
+
     /// Marks `slot`, whose state the caller just moved to `Retired`.
     #[inline(always)]
     pub(crate) fn mark_retired(&mut self, slot: usize) {
@@ -961,6 +1000,7 @@ impl TableImage {
         let generations = layout.field::<AtomicU64>(slot_count)?;
         let versions = layout.field::<AtomicU64>(slot_count)?;
         let steps = layout.field::<AtomicU64>(slot_count)?;
+        let zones = layout.field::<u16>(slot_count)?;
         let watermarks = layout.field::<Option<VolumeWatermarks>>(1)?;
         let block_lists = layout.field::<ArenaLists>(1)?;
         layout.align_to(LINE)?;
@@ -995,6 +1035,7 @@ impl TableImage {
             generations,
             versions,
             steps,
+            zones,
             watermarks,
             block_lists,
             block_words,
@@ -1038,6 +1079,7 @@ impl TableImage {
             generations: entry(self.generations),
             versions: entry(self.versions),
             steps: entry(self.steps),
+            zones: entry(self.zones),
             watermarks: entry(self.watermarks),
             block_lists: entry(self.block_lists),
             block_words: entry(self.block_words),
@@ -1149,6 +1191,7 @@ impl TableImage {
             self.generations.init(control, |_| AtomicU64::new(0));
             self.versions.init(control, |_| AtomicU64::new(0));
             self.steps.init(control, |_| AtomicU64::new(0));
+            self.zones.init(control, |_| 0);
             self.watermarks.init(control, |_| volume.maintenance);
             self.block_lists.init(control, |_| ArenaLists::EMPTY);
             self.block_words.init(control, |_| 0);
@@ -1497,6 +1540,7 @@ impl PoolAccess<'_> {
                 generations: image.generations.as_slice(control),
                 versions: image.versions.as_slice(control),
                 steps: image.steps.as_slice(control),
+                zones: &mut *image.zones.slice_ptr(control).as_ptr(),
                 image,
                 control,
             }

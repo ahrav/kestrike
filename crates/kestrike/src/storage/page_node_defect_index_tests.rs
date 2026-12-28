@@ -33,7 +33,7 @@ fn mask() -> NodeMask {
     NodeMask::from_nodes(&[HOME]).expect("premise: node zero fits a mask")
 }
 
-/// A storage configuration of 70,000 slots, whose control mapping is longer than one chunk of 4 KiB pages.
+/// A storage configuration of 69,000 slots, whose control mapping is longer than one chunk of 4 KiB pages.
 fn wide() -> ValidatedConfig {
     StorageConfig {
         page_size: PAGE,
@@ -45,7 +45,7 @@ fn wide() -> ValidatedConfig {
         reader_limit: 4,
         volume: VolumeConfig {
             nodes: mask(),
-            ..test_volume(8 * PAGE, 70_000)
+            ..test_volume(8 * PAGE, 69_000)
         },
     }
     .validate()

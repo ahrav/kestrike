@@ -36,7 +36,7 @@ use super::super::reserve::{RestoreRefusal, Restored};
 use super::super::slot::Record;
 use super::super::tables::SlotState;
 use super::super::word::{self, INCARNATION, LINKED, MARKER, POLICY};
-use super::Tables;
+use super::{Tables, zone};
 
 /// One lane's share of the slot tables for slots `[start, end)`.
 pub(crate) struct Lane<'t> {
@@ -44,6 +44,9 @@ pub(crate) struct Lane<'t> {
     end: usize,
     records: &'t [Record],
     tails: &'t mut [u16],
+    zones: &'t mut [u16],
+    /// The shift of the volume's zones, as `Tables::zone_shift` gives it.
+    zone_shift: u32,
     keys: &'t mut [[u8; 32]],
     deadlines: &'t mut [u64],
     lifetimes: &'t mut [u32],
@@ -104,12 +107,14 @@ impl<'t> Tables<'t> {
         len: usize,
         reserve: &'l [u64],
     ) -> impl Iterator<Item = Lane<'l>> + 'l {
+        let zone_shift = self.zone_shift();
         let slots = self.records.len();
         let mut step = live.insert_step.load(Ordering::Relaxed);
         let leaves = slots.div_ceil(64).max(1);
         let (mut tails, mut keys, mut deadlines) =
             (&mut *self.tails, &mut *self.keys, &mut *self.deadlines);
         let (mut lifetimes, mut next) = (&mut *self.lifetimes, &mut *self.policy_next);
+        let mut zones = &mut *self.zones;
         let mut free = &mut self.free_slots[..leaves];
         let (records, generations, versions, steps_of) =
             (self.records, self.generations, self.versions, self.steps);
@@ -139,6 +144,8 @@ impl<'t> Tables<'t> {
                 end,
                 records: &records[shared.clone()],
                 tails: cut(&mut tails, n),
+                zones: cut(&mut zones, n),
+                zone_shift,
                 keys: cut(&mut keys, n),
                 deadlines: cut(&mut deadlines, n),
                 lifetimes: cut(&mut lifetimes, n),
@@ -353,6 +360,7 @@ impl Lane<'_> {
         record.set_fingerprint(restored.fingerprint);
         record.set_expires_at_s(restored.expires_at_s);
         self.tails[local] = restored.tail;
+        self.zones[local] = zone(restored.locator.start_unit(), self.zone_shift);
         self.generations[local].store(restored.session, Ordering::Relaxed);
         self.versions[local].store(restored.version, Ordering::Relaxed);
         assert_eq!(

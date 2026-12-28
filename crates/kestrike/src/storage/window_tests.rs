@@ -20,9 +20,9 @@ use super::owner_fixture::{
 use super::publish_tests::{RETRIES, TRIES, index_config, storage_config};
 use super::reserve::ReserveError;
 use super::seeded::SplitMix64;
-use super::tables::release_extent;
+use super::tables::{release_extent, zone, zone_shift};
 use super::test_platform::TestPlatform;
-use super::window::{PASS, REST_PASSES, ROUND, Stepped};
+use super::window::{PASS, REST_PASSES, ROUND, Stepped, zones};
 use super::{Maintained, VolumeWatermarks};
 use crate::index::{IndexConfig, ShardIndex};
 
@@ -847,4 +847,112 @@ fn a_full_volume_of_four_sizes_keeps_a_run_for_each_of_four_open_fills() {
         totals.placed, 0,
         "the policy's victims keep the runs, so no window opens"
     );
+}
+
+/// A pass reads the zones in groups of 64 slots. The holders of this window stand in slots 132 to 137, in the
+/// third group, and the window names two of them as one in the first group names its own. A pass that counted a
+/// group's slots from the pass's cursor would sight the records of slots 4 to 9 in their place, hold units 132,
+/// 133, 136 and 137 to no slot and find no position.
+#[test]
+fn a_window_names_the_holders_of_slots_past_its_first_two_groups_of_zones() {
+    let storage = storage_arena(
+        160,
+        Some(watermarks(5, 1)),
+        KEPT as usize * IO_UNIT - 2048,
+        1,
+        0,
+        200,
+    );
+    for n in 1..=159u8 {
+        let id = publish(&storage, key(n), u64::MAX, &[n; 100]);
+        assert_eq!(id.slot_index(), usize::from(n) - 1);
+        assert_eq!(held_units(&storage, id), (u64::from(n) - 1, 1));
+    }
+    free(&storage, &[40, 100, 135, 136]);
+    assert_eq!(
+        runs(&storage),
+        (5, 2, 0),
+        "units 39, 99, 134 and 135 and the reserve's 159"
+    );
+    refuse_four(&storage);
+    assert_eq!(
+        evicted_by(&storage, 60),
+        2,
+        "the windows at units 132, 133 and 134 hold two residents each, and the lowest goes"
+    );
+    assert_eq!(missing(&storage, 1..=159), [40, 100, 133, 134, 135, 136]);
+    assert_eq!(runs(&storage), (7, 4, 0), "units 132 to 135 are one run");
+    assert_eq!(storage.maintain_totals().placed, 2);
+}
+
+/// ZONES, over drawn spans and extents on payloads from one unit to the locator's limit: a direct extent that
+/// lies in the payload and holds a unit of a span starts in a zone from the span's first through its last, the
+/// first is at most the last, and the shift is the least that leaves a unit of the payload sixteen bits. Each
+/// extent is held to that definition alone. A first zone taken from the span's own start fails where an extent
+/// begins below the span in an earlier zone, which the case counts.
+#[test]
+fn a_direct_extent_that_holds_a_unit_of_a_span_starts_in_one_of_the_span_s_zones() {
+    let direct = u64::from(super::held::DIRECT_UNITS);
+    let mut stream = SplitMix64::new(0x5A0E);
+    let payloads = [
+        1,
+        2,
+        62,
+        125,
+        65_535,
+        65_536,
+        65_537,
+        131_073,
+        1_650_000,
+        16_777_216,
+        (1 << 37) - 1,
+        1 << 37,
+    ];
+    for payload in payloads {
+        let shift = zone_shift(payload);
+        let last = payload - 1;
+        assert!(last >> shift <= u64::from(u16::MAX), "{payload}");
+        assert!(
+            shift == 0 || last >> (shift - 1) > u64::from(u16::MAX),
+            "{payload}"
+        );
+        let mut earlier = 0;
+        for _ in 0..4096 {
+            let len = 1 + stream.below((2 * direct).min(payload));
+            // Half of the spans start within eight units of a zone's first unit, where an extent that begins
+            // below the span begins in the zone before.
+            let start = match stream.below(2) {
+                0 => stream.below(payload - len + 1),
+                _ => {
+                    let edge = stream.below((last >> shift) + 1) << shift;
+                    (edge + stream.below(8)).min(payload - len)
+                }
+            };
+            let (low, high) = zones(start, len as u32, shift);
+            assert!(low <= high, "{payload}: the span at {start} of {len}");
+            let units = 1 + stream.below(direct.min(payload));
+            let least = start.saturating_sub(units - 1);
+            let most = (start + len - 1).min(payload - units);
+            let first = match stream.below(4) {
+                0 => least,
+                1 => most,
+                _ => least + stream.below(most - least + 1),
+            };
+            assert!(
+                first < start + len && first + units > start && first + units <= payload,
+                "the drawn extent holds a unit of the span inside the payload"
+            );
+            let zone = zone(first, shift);
+            assert!(
+                (low..=high).contains(&zone),
+                "{payload}: the extent at {first} of {units} units, in zone {zone}, holds a unit of the span \
+                 at {start} of {len}, whose zones are {low} to {high}"
+            );
+            earlier += usize::from(zone < super::tables::zone(start, shift));
+        }
+        assert!(
+            earlier > 0 || payload < 4,
+            "{payload}: no drawn extent began in a zone below its span's start"
+        );
+    }
 }

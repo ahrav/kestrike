@@ -5,12 +5,16 @@ use std::sync::atomic::Ordering;
 use super::evict::{Victim, room_beside};
 use super::held::{DIRECT_UNITS, Held};
 use super::owner::Pool;
-use super::tables::{SlotState, Tables};
+use super::slot::Record;
+use super::tables::{SlotState, Tables, zone};
 use super::word::{self, ABANDONED, RESERVED, STATE, VISITED, WRITE_MARKS};
 
 const SPAN: usize = 2 * DIRECT_UNITS as usize;
 
 pub(super) const PASS: usize = 4096;
+
+/// Zones a pass tests in one stride: 128 bytes, in which a span's zones seldom stand.
+const GROUP: usize = 64;
 
 pub(super) const ROUND: u32 = 4;
 
@@ -68,12 +72,23 @@ fn standing(current: u64, incarnation: u32) -> Standing {
     }
 }
 
+/// The first and the last zone in which a direct extent that holds a unit of `start..start + len` starts.
+pub(super) fn zones(start: u64, len: u32, shift: u32) -> (u16, u16) {
+    let first = start.saturating_sub(u64::from(DIRECT_UNITS) - 1);
+    let last = (start + u64::from(len)).saturating_sub(1);
+    (zone(first, shift), zone(last, shift))
+}
+
 #[derive(Debug)]
 pub(super) struct Window {
     phase: Phase,
     units: u32,
     start: u64,
     len: u32,
+    /// The shift of the volume's zones, read at each open.
+    shift: u32,
+    /// The first and the last zone in which a direct extent that holds a unit of the span starts.
+    zones: (u16, u16),
     cursor: usize,
     class: [u8; SPAN],
     holders: [Holder; SPAN],
@@ -96,6 +111,8 @@ impl Window {
             units: 0,
             start: 0,
             len: 0,
+            shift: 0,
+            zones: (0, 0),
             cursor: 0,
             class: [UNNAMED; SPAN],
             holders: [Holder {
@@ -131,6 +148,7 @@ impl Window {
 impl Window {
     fn span(&mut self, start: u64, len: u32) {
         (self.start, self.len) = (start, len);
+        self.zones = zones(start, len, self.shift);
         self.origin = (0, 0);
         self.class = [UNNAMED; SPAN];
         (self.count, self.cursor) = (0, 0);
@@ -149,6 +167,8 @@ impl Window {
         let payload = extents.payload_units();
         let wide = u64::from(units);
         (self.units, self.payload, self.tried) = (units, payload, 0);
+        self.shift = tables.zone_shift();
+        let extents = tables.extents();
         if units == 0 || units > DIRECT_UNITS || wide > payload || slots == 0 {
             self.rest(slots);
             return;
@@ -182,45 +202,62 @@ impl Window {
         self.span(start, self.units);
     }
 
-    fn pass(&mut self, live: &Pool, run: usize) {
+    /// Reads the zones of `run` slots from the cursor and sights the record of each slot whose zone the span
+    /// names. A slot of another zone holds no direct extent with a unit of the span, as [`zone`] states.
+    fn pass(&mut self, tables: &Tables<'_>, live: &Pool, run: usize) {
         let records = live.records();
         let end = self.start + u64::from(self.len);
-        let stretch = records.iter().enumerate().skip(self.cursor).take(run);
-        for (slot, record) in stretch {
-            let current = record.ident.load(Ordering::Relaxed);
-            let state = current & STATE;
-            if state == SlotState::Free.bits() || state == SlotState::Quarantined.bits() {
+        let (low, width) = (self.zones.0, self.zones.1 - self.zones.0);
+        let named = |zone: u16| zone.wrapping_sub(low) <= width;
+        let stretch = &tables.zones[self.cursor..self.cursor + run];
+        for (group, zones) in stretch.chunks(GROUP).enumerate() {
+            if !zones.iter().fold(false, |any, &zone| any | named(zone)) {
                 continue;
             }
-            let Some(Held::Direct(extent)) = Held::decode(record.locator()) else {
-                continue;
-            };
-            let first = extent.start_unit();
-            let low = first.max(self.start);
-            let high = (first + u64::from(extent.len_units())).min(end);
-            if low >= high {
-                continue;
-            }
-            let incarnation = word::incarnation(current);
-            let named = matches!(
-                standing(current, incarnation),
-                Standing::Evictable | Standing::InFlight
-            );
-            let class = if named && self.count < SPAN {
-                self.holders[self.count] = Holder {
-                    slot: slot as u32,
-                    incarnation,
-                };
-                self.count += 1;
-                (self.count - 1) as u8
-            } else {
-                FIXED
-            };
-            for unit in low..high {
-                self.class[(unit - self.start) as usize] = class;
+            let first = self.cursor + group * GROUP;
+            for (at, &zone) in zones.iter().enumerate() {
+                if named(zone) {
+                    self.sight(records, first + at, end);
+                }
             }
         }
         self.cursor += run;
+    }
+
+    fn sight(&mut self, records: &[Record], slot: usize, end: u64) {
+        let record = &records[slot];
+        let current = record.ident.load(Ordering::Relaxed);
+        let state = current & STATE;
+        if state == SlotState::Free.bits() || state == SlotState::Quarantined.bits() {
+            return;
+        }
+        let Some(Held::Direct(extent)) = Held::decode(record.locator()) else {
+            return;
+        };
+        let first = extent.start_unit();
+        let low = first.max(self.start);
+        let high = (first + u64::from(extent.len_units())).min(end);
+        if low >= high {
+            return;
+        }
+        let incarnation = word::incarnation(current);
+        let named = matches!(
+            standing(current, incarnation),
+            Standing::Evictable | Standing::InFlight
+        );
+        let class = if named && self.count < SPAN {
+            self.holders[self.count] = Holder {
+                slot: slot as u32,
+                incarnation,
+            };
+            self.count += 1;
+            (self.count - 1) as u8
+        } else {
+            FIXED
+        };
+        for unit in low..high {
+            self.class[(unit - self.start) as usize] = class;
+        }
     }
 }
 
@@ -376,7 +413,7 @@ impl Window {
                 Phase::Idle => self.open(tables, slots, units),
                 Phase::Pass => {
                     let run = (steps - scanned).min(slots - self.cursor);
-                    self.pass(live, run);
+                    self.pass(tables, live, run);
                     scanned += run;
                     if self.cursor < slots {
                         return (Stepped::Passing, scanned, None);

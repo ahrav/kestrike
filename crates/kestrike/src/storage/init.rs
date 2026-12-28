@@ -885,6 +885,8 @@ mod tests {
             place(8, 8, slots);
             place(8, 8, slots);
             place(8, 8, slots);
+            // Every slot's zone.
+            place(2, 2, slots);
             place(
                 size_of::<Option<VolumeWatermarks>>(),
                 align_of::<Option<VolumeWatermarks>>(),
@@ -1508,7 +1510,7 @@ mod tests {
         let page = native_page();
         let node = native_node();
         let mask = NodeMask::from_nodes(&[node]).unwrap();
-        let (_, validated, control) = wide(page, 70_000, mask);
+        let (_, validated, control) = wide(page, 69_000, mask);
         let pages = control / page;
         assert!(pages > RESIDENCY_CHUNK_PAGES && pages <= 2 * RESIDENCY_CHUNK_PAGES);
         let placement = PlacementConfig { control_home: node };
@@ -2231,7 +2233,7 @@ mod tests {
     /// full extent.
     #[test]
     fn population_and_verification_are_chunked_with_absolute_page_indices() {
-        let (_, validated, control) = wide(HEAP_PAGE, 70_000, NodeMask::from_nodes(&[0]).unwrap());
+        let (_, validated, control) = wide(HEAP_PAGE, 69_000, NodeMask::from_nodes(&[0]).unwrap());
         let pages = control / HEAP_PAGE;
         assert!(pages > RESIDENCY_CHUNK_PAGES && pages <= 2 * RESIDENCY_CHUNK_PAGES);
         let tail = control - RESIDENCY_CHUNK_PAGES * HEAP_PAGE;

@@ -964,7 +964,11 @@ pub(crate) fn set_state(storage: &Storage<TestPlatform>, slot: usize, state: Slo
 pub(crate) fn hold_extent_of(storage: &Storage<TestPlatform>, holder: usize, of: usize) {
     let live = storage.live_pool().expect("a live pool");
     let records = live.records();
-    records[holder].set_locator(records[of].locator());
+    let locator = records[of].locator();
+    records[holder].set_locator(locator);
+    let mut access = live.lock().expect("the pool gate is free");
+    access.tables().set_zone(holder, locator);
+    access.release();
     live.set_state(holder, SlotState::Filling);
 }
 

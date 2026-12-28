@@ -88,6 +88,8 @@ fn serial(tables: &mut Tables<'_>, live: &Pool, restored: &Restored) {
     record.set_fingerprint(restored.fingerprint);
     record.set_expires_at_s(restored.expires_at_s);
     tables.tails[slot] = restored.tail;
+    // These volumes hold fewer than 65,536 units, so a slot's zone is its extent's start unit.
+    tables.zones[slot] = restored.locator.start_unit() as u16;
     let naming = Naming {
         session: restored.session,
         version: restored.version,
@@ -221,6 +223,7 @@ fn snapshot(storage: &Storage<TestPlatform>) -> Vec<Vec<u64>> {
             .collect(),
         tables.free_slots.to_vec(),
         tables.tails.iter().map(|&tail| u64::from(tail)).collect(),
+        tables.zones.iter().map(|&zone| u64::from(zone)).collect(),
         tables
             .keys
             .iter()
@@ -307,7 +310,7 @@ fn rounds(
 /// Over 1, 3, 4 and 16 lanes and seeded binding sets of up to every slot, on 1,024 slots, where 3 lanes of 384 slots
 /// need the 64-slot alignment, and on 5,000 slots, whose free set has three levels, the lanes' tables equal the
 /// one-at-a-time install's in lane order: record words, locators, fingerprints, deadlines, policy links and domain,
-/// every free-set word of every level, tails, keys, portable pairs, generations, versions, insertion steps, the slot
+/// every free-set word of every level, tails, zones, keys, portable pairs, generations, versions, insertion steps, the slot
 /// ledger, both deadline bounds, the insertion clock and the membership count.
 #[test]
 fn a_range_split_install_equals_the_one_at_a_time_install_in_lane_order() {
