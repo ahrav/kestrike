@@ -1533,20 +1533,6 @@ fn a_restart_sent_inside_a_recovery_sweep_ends_each_get_of_the_sweep_and_tears_i
         (1..8).contains(&behind),
         "premise: among one to eight objects more, one count's exit ends between two reports of its host and another count's exit shows in a report: {behind} of 8"
     );
-    // Varying the object count exercises both report timings: a report shows the restart in flight, or the restart
-    // completes between two reports.
-    let behind = (1..=8u8).filter(|&more| {
-        let mut config = Config::wave_case(1, WaveCase::Apart);
-        config.shape.objects += more;
-        let run = restarted_in_sweep(&config);
-        assert_eq!((run.waited, run.cut), (0, true), "{more} objects more");
-        started_behind_the_restart(&run.report, more)
-    });
-    let behind = behind.count();
-    assert!(
-        (1..8).contains(&behind),
-        "premise: among one to eight objects more, one count's exit ends between two reports of its host and another count's exit shows in a report: {behind} of 8"
-    );
     let planted = [1, 2].map(|root| {
         let config = apart(root).hostile(Plant::HealthyAtBump, 0);
         let run = restarted_in_sweep(&config);
