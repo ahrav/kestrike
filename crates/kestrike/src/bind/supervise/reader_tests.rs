@@ -562,19 +562,14 @@ fn the_reader_gives_each_child_its_own_status_lines_and_its_end_in_the_record_s_
         "start volume=vol-0a incarnation=9 at_us=1400 pid=x started=4 command=/bin/owner run\n",
         "status volume=vol-0a incarnation=8 at_us=1410 phase=Serving\n",
     );
-    assert_eq!(
-        runs(format!("{third}{unread}").as_bytes()),
-        [running.clone()]
-    );
+    let alone = std::slice::from_ref(&running);
+    assert_eq!(runs(format!("{third}{unread}").as_bytes()), alone);
     let headless = concat!(
         "start volume=vol-0a incarnation=9 at_us=x pid=44 started=4 command=/bin/owner run\n",
         "status volume=vol-0a incarnation=8 at_us=1410 phase=Serving\n",
         "end volume=vol-0a incarnation=8 at_us=1420 exit=0 label=stopped\n",
     );
-    assert_eq!(
-        runs(format!("{third}{headless}").as_bytes()),
-        [running.clone()]
-    );
+    assert_eq!(runs(format!("{third}{headless}").as_bytes()), alone);
     let again = concat!(
         "start volume=vol-0a incarnation=8 at_us=1500 pid=47 started=none command=/bin/owner run\n",
         "status volume=vol-0a incarnation=8 at_us=1510 phase=Serving\n",
