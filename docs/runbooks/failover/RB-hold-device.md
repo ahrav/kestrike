@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 77 |
+| Revision | 78 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -802,6 +802,11 @@ would show the new volume's controller quiet and nothing of the controller the m
 entry `cell-unstopped` by hand inside that boot either, at its name or at a name `cell-unstopped.<pid>.aside`:
 the removal skips every check of the proof, and the next start then sets bus mastering for a function that
 can still write the memory of an ended process.
+
+A start on a host of the no-IOMMU list keeps its memory in files of a directory under the hugepage pool, and
+it is refused, with the pool's path in its line, where the group or other users can write the pool's directory
+while its sticky bit is clear, because another user could then rename the directory that holds a killed
+owner's pages: give the pool's directory mode 0700, or set its sticky bit, and start again.
 
 On this tree the owner binary is a lab build ([RB-activation](RB-activation.md)). Its start gives the proof no
 mark of the instance the entry's bind bound, since the mappings file's format holds none, so the proof refuses

@@ -9,6 +9,8 @@
 //! - ONE-NAME: [`named`] alone names the directory, from the device and inode numbers of the owner's state
 //!   directory.
 //! - UNDER-THE-OWNER-LOCK: The opener holds the owner lock.
+//! - POOL-KEPT: [`started`] takes a pool directory whose sticky bit is set or whose write right is its
+//!   owner's alone.
 //! - OWN-DIRECTORY: Creation is exclusive and sets mode 0700. For an existing entry, the opener uses
 //!   `O_NOFOLLOW` and requires a directory on the pool's file system owned by the calling thread's user,
 //!   with mode bits for the group and other users clear.
@@ -291,8 +293,23 @@ impl HeldStart {
     }
 }
 
+/// `kept_pool` returns `PermissionDenied` for a pool directory that its group or other users can write while
+/// its sticky bit is clear.
+fn kept_pool(above: &HeldDirectory, pool: &Path) -> io::Result<()> {
+    let mode = above.metadata()?.mode();
+    if mode & 0o022 != 0 && mode & 0o1000 == 0 {
+        return Err(refused(
+            pool,
+            "the pool's group or other users can write it and its sticky bit is clear, so another user can \
+             rename this owner's directory",
+        ));
+    }
+    Ok(())
+}
+
 fn started(pool: &Path, owner: &str) -> io::Result<HeldMemory> {
     let above = HeldDirectory::open(pool)?;
+    kept_pool(&above, pool)?;
     match make(&above, OsStr::new(owner)) {
         Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
         _ => {}
