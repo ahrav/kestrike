@@ -475,7 +475,12 @@ impl<P: Platform> Storage<P> {
         // SAFETY: the storage is live, `table` is one of its root image's
         // tables, and the gate hold just taken makes the place words' `&mut`
         // the only reference into them.
-        let FillHold { view, places, .. } = unsafe { self.fill_hold(table) };
+        let FillHold {
+            view,
+            places,
+            fingerprints,
+            ..
+        } = unsafe { self.fill_hold(table) };
         let rows = view.rows;
         // A departed record's place is refunded, and the right and credit
         // its published row retained are returned, before its release
@@ -490,12 +495,23 @@ impl<P: Platform> Storage<P> {
                 // SAFETY: as for the fill hold: the index mapping is live
                 // and the shard gate this hold took is the only path into
                 // its tables.
-                let hold = unsafe { image.hold(&index.mapping) };
+                let mut hold = unsafe { image.hold(&index.mapping) };
                 let owner = AllocationId::of_record_tag(row.allocation());
                 if place_claim::check(&hold, control, claimed, owner).is_none() {
                     return Err(());
                 }
                 place_claim::refund(&hold, control, &mut places[position]);
+                // The record's fingerprint names the chain the place was claimed on: its low bits are the
+                // base bucket, as the key's route cut them.
+                let home = fingerprints[position] as usize & (image.geometry.base - 1);
+                place_claim::recycle(
+                    image,
+                    &mut hold,
+                    control,
+                    home,
+                    claimed.bucket,
+                    place_claim::Bracket::Open,
+                );
             }
             if let Some(tag) = retained {
                 release_retained(self, AllocationId::of_record_tag(tag));

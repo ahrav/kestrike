@@ -24,10 +24,15 @@
 //! and clears the place word: a publication refused under its hold on
 //! intact tables refunds there, an invalidation that revokes the fill
 //! refunds under its own, and the service pass that releases a departed
-//! record refunds whatever place word remains. A refunded pair in an
-//! overflow bucket can leave that bucket linked and empty; it stays one of
-//! the chain's at most `D` links and stays available as a free pair for the
-//! chain's later inserts.
+//! record refunds whatever place word remains. A refund that frees the last
+//! held pair of an overflow bucket returns the bucket to the free stack
+//! ([`recycle`]), as a removal does: each hold that refunds passes the
+//! chain's base bucket, and the predecessor that a walk from it finds takes
+//! the bucket's link. So a claim holds an overflow bucket only until its
+//! refund, and the buckets a shard links follow its held pairs alone. The
+//! bucket stays linked and empty only where [`recycle`] says it changes
+//! nothing; it is then one of the chain's at most `D` links and a free pair
+//! for the chain's later inserts.
 
 use std::sync::atomic::Ordering;
 
@@ -36,9 +41,12 @@ use super::lease::{CreditError, reserve_shared_credits, return_shared};
 use super::os::Platform;
 use super::owner::Storage;
 use super::publish::{PublishError, Tables, counted, place, walk_to_free};
-use super::shards::{Hold, ShardControl};
+use super::shards::{Hold, ShardControl, ShardImage};
 use super::writable::FillReserveError;
-use crate::index::{BucketView, Busy, CONTROL_MASK, Identity, KeyRoute, PAIRS, would_exhaust};
+use crate::index::{
+    BucketView, Busy, CONTROL_MASK, Identity, KeyRoute, OverflowLink, PAIRS, held_pairs,
+    read_stable, would_exhaust,
+};
 use crate::storage::AllocationId;
 
 /// The place word's flag: the record holds claims.
@@ -218,17 +226,16 @@ pub(crate) fn check(
 /// Refunds the place the place word `word` names, under the shard gate
 /// the caller holds, and clears the word: the pending pair and the
 /// additional-key claim, each once. A word that names no claims changes
-/// nothing.
+/// nothing. Returns the place it freed, which the caller hands to [`recycle`]
+/// with the chain's base bucket.
 ///
 /// # Panics
 ///
 /// If the pair is not pending or no claim is counted, which only a
 /// malformed table or place word produces; the caller holds the gate, so
 /// the panic poisons it.
-pub(crate) fn refund(hold: &Hold<'_>, control: &ShardControl, word: &mut u64) {
-    let Some(claimed) = Claimed::of(*word) else {
-        return;
-    };
+pub(crate) fn refund(hold: &Hold<'_>, control: &ShardControl, word: &mut u64) -> Option<Claimed> {
+    let claimed = Claimed::of(*word)?;
     let Some(reserved) = control.reserved.load(Ordering::Relaxed).checked_sub(1) else {
         panic!("a fill's claim is not counted");
     };
@@ -239,4 +246,88 @@ pub(crate) fn refund(hold: &Hold<'_>, control: &ShardControl, word: &mut u64) {
     assert!(freed, "a fill's claimed pair is not pending");
     control.reserved.store(reserved, Ordering::Relaxed);
     *word = 0;
+    Some(claimed)
+}
+
+/// Whether the caller of [`recycle`] already stands between a bracket's odd store and its commit, or behind the
+/// fence of a terminal shard's bare stores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Bracket {
+    /// The caller's own bracket, or a terminal shard's fence, covers the link stores.
+    Held,
+    /// No bracket is open: [`recycle`] opens one for its link stores.
+    Open,
+}
+
+/// Returns overflow bucket `bucket` to the free stack when a refund left it without a held pair, under the
+/// shard gate the caller holds. `home` is the base bucket of the chain the refunded place was claimed on.
+///
+/// The walk from `home` reads at most `D + 1` link words and finds the bucket's predecessor. The predecessor
+/// takes the bucket's link, the bucket forgets its own and goes on the stack, as a removal recycles a bucket
+/// whose last held pair it cleared. The link stores are a chain change, which readers see only across a
+/// bracket: under [`Bracket::Held`] the caller's bracket or terminal fence covers them, and under
+/// [`Bracket::Open`] they run inside a bracket of their own.
+///
+/// Nothing changes, and the bucket stays linked and empty, where the bucket is a base bucket or still holds a
+/// pair, where the chain from `home` does not reach it once and end inside the depth bound, where the stack
+/// is full, and, under [`Bracket::Open`], where the shard is terminal, busy or one bracket from exhausting
+/// its sequence. A malformed chain is left to the chain walks, which refuse it. The walk's link reads and the
+/// bracket debit no budget.
+pub(crate) fn recycle(
+    shard: &ShardImage,
+    hold: &mut Hold<'_>,
+    control: &ShardControl,
+    home: usize,
+    bucket: usize,
+    bracket: Bracket,
+) {
+    let base = shard.geometry.base;
+    let Some(emptied) = bucket.checked_sub(base) else {
+        return;
+    };
+    let top = control.free_top.load(Ordering::Relaxed);
+    let holds_none =
+        (hold.buckets.get(bucket)).is_some_and(|record| held_pairs(record.control()) == 0);
+    if !holds_none || top >= hold.stack.len() {
+        return;
+    }
+    // The chain's buckets in link order, the base bucket first: the predecessor is the bucket whose link
+    // names the emptied one, and the chain must end within its depth bound and name the bucket once.
+    let (mut at, mut prev, mut ended) = (home, None, false);
+    for _ in 0..=hold.depth {
+        let Some(record) = hold.buckets.get(at) else {
+            return;
+        };
+        match OverflowLink::decode(record.next()) {
+            None => {
+                ended = true;
+                break;
+            }
+            Some(next) if next < shard.geometry.overflow => {
+                if next == emptied && prev.replace(at).is_some() {
+                    return;
+                }
+                at = base + next;
+            }
+            Some(_) => return,
+        }
+    }
+    let Some(prev) = prev.filter(|_| ended) else {
+        return;
+    };
+    let busy = match bracket {
+        Bracket::Held => None,
+        Bracket::Open => match read_stable(&control.sequence) {
+            Ok(stable) if !would_exhaust(stable) => Some(Busy::begin(&control.sequence, stable)),
+            _ => return,
+        },
+    };
+    let carried = hold.buckets[bucket].next();
+    hold.buckets[prev].link(OverflowLink::from_raw(carried));
+    hold.buckets[bucket].link(OverflowLink::NONE);
+    hold.stack[top] = emptied;
+    control.free_top.store(top + 1, Ordering::Relaxed);
+    if let Some(busy) = busy {
+        busy.commit();
+    }
 }

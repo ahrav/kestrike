@@ -24,7 +24,9 @@ use super::image::{FillCustody, NO_RECORD};
 use super::lease::{Credit, ExtentLease, Preowned};
 use super::os::Platform;
 use super::owner::Storage;
-use super::place_claim::{self, Claimed, FILL_CREDITS, return_credits, return_fill_credits};
+use super::place_claim::{
+    self, Bracket, Claimed, FILL_CREDITS, return_credits, return_fill_credits,
+};
 use super::probe::{self, Event, Primitive};
 use super::publish::{
     Mode, PublishError, Refusal, Retirement, Tables, attempts, commit, fail_closed, prepare, store,
@@ -489,6 +491,15 @@ fn install<'s, P: Platform>(
                 return Err(refuse(fail_closed(guard).into()));
             }
             place_claim::refund(&tables.hold, control, &mut fills.places[position]);
+            let home = route.bucket();
+            place_claim::recycle(
+                shard,
+                &mut tables.hold,
+                control,
+                home,
+                claimed.bucket,
+                Bracket::Open,
+            );
             return Err(refuse(released(guard, error.into())));
         }
     };
@@ -625,6 +636,19 @@ fn install<'s, P: Platform>(
             pool.capture_insert(&capture, id.slot_index());
             capture.joined(recorded);
             store(&tables.hold, &route, id, &placement);
+            if placement.incumbent.is_some() {
+                // The replacement stored over the incumbent's pair and cancelled the pending one, inside this
+                // commit's bracket.
+                let home = route.bucket();
+                place_claim::recycle(
+                    shard,
+                    &mut tables.hold,
+                    control,
+                    home,
+                    claimed.bucket,
+                    Bracket::Held,
+                );
+            }
             custody.advance(phase::STORED);
             cut(Cut::MidStores);
             let sequence = commit(control, busy, &placement);
@@ -666,6 +690,15 @@ fn install<'s, P: Platform>(
             cut(Cut::AfterEvenPreSettle);
             slot_word.fetch_sub(mode.rights() as u64 * word::REF, Ordering::Release);
             place_claim::refund(&tables.hold, control, &mut fills.places[position]);
+            let home = route.bucket();
+            place_claim::recycle(
+                shard,
+                &mut tables.hold,
+                control,
+                home,
+                claimed.bucket,
+                Bracket::Open,
+            );
             return_credits(storage, held);
             let error = refuse(error);
             let candidate = ManuallyDrop::into_inner(candidate);

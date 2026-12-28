@@ -1516,8 +1516,9 @@ fn a_full_index_replacement_refuses_early_and_no_pending_lane_outlives_publicati
 }
 
 /// A reservation that pops and links an overflow bucket and then ends
-/// leaves the bucket linked when service refunds its pair; the chain's next
-/// reservation takes that bucket's free pair without a second pop.
+/// returns the bucket to the free stack when service refunds its pair, the
+/// bucket's only held one; the chain's next reservation pops the bucket
+/// again and takes the same pair.
 #[test]
 fn a_refunded_pair_in_a_popped_bucket_is_the_chains_next_place() {
     let index = IndexConfig {
@@ -1534,7 +1535,7 @@ fn a_refunded_pair_in_a_popped_bucket_is_the_chains_next_place() {
     install_seam(&mut storage, one_chain);
     let buffers = arena_with(4, 17);
     let mut dev = Device::new(&storage, &buffers);
-    let keys: [Key; 16] = std::array::from_fn(|n| key(0x11 + n as u8));
+    let keys: [Key; 15] = std::array::from_fn(|n| key(0x11 + n as u8));
     let mut held = Vec::new();
     for (n, k) in keys[..14].iter().enumerate() {
         held.push(publish(&storage, &mut dev, k, &[n as u8; 20]).unwrap());
@@ -1552,11 +1553,17 @@ fn a_refunded_pair_in_a_popped_bucket_is_the_chains_next_place() {
     assert_eq!(pending_lanes(&storage), 0);
     assert_eq!(
         report(&storage, 0).free_overflow,
-        full - 1,
-        "the bucket stays linked"
+        full,
+        "the emptied bucket stays off the free stack"
     );
-    let fill = reserved(&storage, &keys[15], &[15; 20]).unwrap();
-    assert_eq!(report(&storage, 0).free_overflow, full - 1, "no second pop");
+    // Key `0x10` routes to the chain of the fifteen: `one_chain` cuts the base bucket from the high nibble of
+    // a key's first byte, which is 1 for `0x10` to `0x1f`. The series' next key, `0x20`, routes to another.
+    let fill = reserved(&storage, &key(0x10), &[15; 20]).unwrap();
+    assert_eq!(
+        report(&storage, 0).free_overflow,
+        full - 1,
+        "the next reservation popped no bucket"
+    );
     assert_eq!(pending_lanes(&storage), 1);
     drop(fill);
     drop(held);

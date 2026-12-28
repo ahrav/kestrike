@@ -461,7 +461,8 @@ impl Bucket {
     /// changes nothing and returns `false`, so a reservation frees its lane
     /// once. A cancel that leaves an overflow bucket with no held pair
     /// leaves it linked and empty; unlinking it needs the chain's
-    /// predecessor, which a caller's chain walk records.
+    /// predecessor, which the storage layer's refund finds by a walk from
+    /// the chain's base bucket.
     #[inline(always)]
     pub(crate) fn cancel_pair(&self, pair: usize) -> bool {
         let control = self.control.load(Ordering::Relaxed);

@@ -7,9 +7,9 @@
 //! the cleared pair was the last held one of an overflow bucket, the bucket
 //! is unlinked by the predecessor the same walk recorded and pushed to the
 //! shard's free stack; a bucket that still holds a pending pair stays
-//! linked. A cancel that frees an overflow bucket's last held pair leaves
-//! the bucket linked and empty, and publications into the chain fill its
-//! free pairs as they fill any linked bucket's. Every other pair, bucket
+//! linked. A refund that frees an overflow bucket's last held pair recycles
+//! the bucket the same way, behind a walk from the chain's base bucket that
+//! finds the predecessor (`place_claim::recycle`). Every other pair, bucket
 //! and chain keeps its contents and position. Removal restores the entry
 //! credit only: `V` falls by one and the object's payload, record and slot
 //! charges stay until the return path discharges them.
@@ -91,7 +91,7 @@ use super::fill::{self, FillSerial};
 use super::gate::GateGuard;
 use super::os::Platform;
 use super::owner::{Pool, Storage};
-use super::place_claim::{self, Claimed};
+use super::place_claim::{self, Bracket, Claimed};
 use super::probe::{self, Event};
 use super::publish::{
     Found, Place, Refusal, Retirement, Tables, fail_closed, find, fingerprint_matches, take_gate,
@@ -725,6 +725,7 @@ impl<P: Platform> Storage<P> {
         };
         Ok(Joint {
             association,
+            home: route.bucket(),
             cutoff: self.closed(),
         })
     }
@@ -776,6 +777,8 @@ struct Joint<'s> {
     /// place word, whose place the revocation refunds.
     /// The fourth field is the allocation the attempt reserved.
     association: Option<(&'s AtomicU64, FillSerial, &'s mut u64, AllocationId)>,
+    /// The base bucket of the key's chain, which the attempt's place was claimed on.
+    home: usize,
     /// The admission cutoff, read once inside the inhibition.
     cutoff: &'s AtomicBool,
 }
@@ -939,7 +942,7 @@ fn clear(
 ) -> Result<Cleared, Ending> {
     let Tables {
         shard,
-        hold,
+        mut hold,
         control,
     } = tables;
     let visible = control.visible.load(Ordering::Relaxed);
@@ -1080,7 +1083,17 @@ fn clear(
         let (state, serial, place, _) = joint.association?;
         // Revocation makes the attempt's publication refuse, so its place is
         // refunded here; its owner keeps the credit until its end.
-        place_claim::refund(&hold, control, place);
+        if let Some(claimed) = place_claim::refund(&hold, control, place) {
+            // Inside this commit's bracket, or behind a terminal shard's fence.
+            place_claim::recycle(
+                shard,
+                &mut hold,
+                control,
+                joint.home,
+                claimed.bucket,
+                Bracket::Held,
+            );
+        }
         fill::revoke(state);
         probe::event(Event::Revoked {
             serial: serial.get(),
