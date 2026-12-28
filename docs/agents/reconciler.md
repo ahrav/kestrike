@@ -737,9 +737,9 @@ sends that a tick admits ([Store reads](#store-reads)), so a tick's room
 already holds as many reads beyond its steady ones. A count by the time
 that a tick has left would need a forecast of the survey: the report reads
 stand ahead of the listings and the store reads. The service of this tree
-holds no source that reads a host's report
-([Configuration file](#configuration-file)), so this tree holds no time of
-a report read.
+holds no source that reads a host's report: its source answers
+`Unreachable` for every host ([Status output](#status-output)), so this
+tree holds no time of a report read.
 
 ### A tick that runs over
 
