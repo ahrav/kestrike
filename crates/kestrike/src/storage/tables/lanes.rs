@@ -179,11 +179,13 @@ impl<'t> Tables<'t> {
         let (mut installed, mut rows, mut earliest, mut clock) =
             (0, 0, u32::MAX, live.insert_step.load(Ordering::Relaxed));
         let mut longest = 0;
+        let mut sublists = Vec::new();
         for fold in folds {
             for &emptied in fold.emptied.0.iter().chain(&fold.emptied.1) {
                 free.emptied(emptied);
             }
             if fold.installed > 0 {
+                sublists.push((fold.head, fold.tail));
                 let head = self.domain.head;
                 self.policy_next[fold.tail as usize] = head;
                 if head == POLICY_NONE {
@@ -202,6 +204,19 @@ impl<'t> Tables<'t> {
         }
         self.state.ledger.free -= installed;
         self.state.ledger.resident += installed;
+        // A lane's sublist holds exactly the slots it installed, newest first, and the splice above left each
+        // sublist's own links as the lane wrote them. Each slot enters the start table here, under the holder's
+        // gate, since a lane writes nothing outside its own range.
+        for (head, tail) in sublists {
+            let mut slot = head;
+            loop {
+                self.start_link(slot as usize);
+                if slot == tail {
+                    break;
+                }
+                slot = self.policy_next[slot as usize];
+            }
+        }
         if let Some(writer) = turn.filter(|_| self.domain.head != self.domain.tail) {
             if self.places() != 0 {
                 self.link_by_place();

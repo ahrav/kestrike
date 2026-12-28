@@ -8,6 +8,7 @@ use super::budget::WorkBudget;
 use super::config::StorageConfig;
 use super::evict::{Admit, Commit};
 use super::extent::HeldPhase;
+use super::held::Held;
 use super::lookup_tests::{key, lookup, publish};
 use super::maintain::MaintainReport;
 use super::maintain_tests::{
@@ -20,9 +21,10 @@ use super::owner_fixture::{
 use super::publish_tests::{RETRIES, TRIES, index_config, storage_config};
 use super::reserve::ReserveError;
 use super::seeded::SplitMix64;
-use super::tables::release_extent;
+use super::tables::{START_REGION, SlotState, release_extent};
 use super::test_platform::TestPlatform;
-use super::window::{PASS, REST_PASSES, ROUND, Stepped};
+use super::window::{PASS, REST_PASSES, Stepped};
+use super::word::STATE;
 use super::{Maintained, VolumeWatermarks};
 use crate::index::{IndexConfig, ShardIndex};
 
@@ -190,21 +192,17 @@ fn a_round_of_four_spans_with_no_position_rests_for_twelve_passes_of_steps() {
         assert!(named.is_none(), "{named:?}");
         (stepped, scanned)
     };
-    let round = ROUND as usize * SLOTS / 10;
+    // Every slot the volume claimed stands in the chain of its one region, units 0 to 31. The first span's pass
+    // follows the 31 slots of the fill and drops the four free ones, and each later span follows the 27 residents.
+    let round = [31 + 3 * 27, 4 * 27];
     let rest = REST_PASSES as usize * SLOTS / 10;
-    assert_eq!((round, rest), (16, 48));
-    for cycle in 0..2 {
-        for n in 1..=round {
-            let stepped = match n == round {
-                true => Stepped::Resting,
-                false => Stepped::Passing,
-            };
-            assert_eq!(
-                step(),
-                (stepped, 10),
-                "cycle {cycle}, step {n} of the round"
-            );
-        }
+    assert_eq!(rest, 48);
+    for (cycle, links) in round.into_iter().enumerate() {
+        assert_eq!(
+            step(),
+            (Stepped::Resting, links),
+            "cycle {cycle}: one call passes over the round's four spans and starts the rest"
+        );
         for n in 1..=rest {
             assert_eq!(
                 step(),
@@ -396,16 +394,15 @@ fn a_new_object_is_given_up_behind_a_whole_round_that_found_no_position() {
         access.release();
         stepped
     };
-    let whole = (ROUND as usize + 1) * SLOTS / 10;
-    assert_eq!(whole, 20);
-    for n in 1..whole {
-        assert!(
-            matches!(step(), (Stepped::Passing, 10, None)),
-            "step {n}: the round's four spans hold the new object or a leased unit in every position"
-        );
-    }
-    let (stepped, scanned, named) = step();
-    assert_eq!((stepped, scanned), (Stepped::Named, 10));
+    let (stepped, _, named) = step();
+    assert_eq!(
+        (stepped, named.map(|(victim, _)| victim.id)),
+        (Stepped::Passing, None),
+        "the round's four spans hold the new object or a leased unit in every position, and one call passes over \
+         the four"
+    );
+    let (stepped, _, named) = step();
+    assert_eq!(stepped, Stepped::Named);
     assert_eq!(
         named.map(|(victim, units)| (victim.id, units)),
         Some((id, 2)),
@@ -565,76 +562,6 @@ fn a_window_names_its_victims_outward_from_the_free_run() {
     );
     assert_eq!(missing(&storage, 1..=31), [9, 10, 11, 12, 21, 26, 30]);
     assert_eq!(runs(&storage), (8, 4, 0), "units 8 to 11 are one run");
-}
-
-#[test]
-fn a_slot_reused_behind_the_pass_closes_the_positions_over_its_unit() {
-    let storage = storage_arena(
-        UNITS,
-        Some(watermarks(5, 1)),
-        KEPT as usize * IO_UNIT - 2048,
-        1,
-        0,
-        31,
-    );
-    for n in 1..=31u8 {
-        let id = publish(&storage, key(n), u64::MAX, &[n; 100]);
-        assert_eq!(held_units(&storage, id), (u64::from(n) - 1, 1));
-    }
-    free(&storage, &[11, 12]);
-    let mut reader = storage.register().unwrap();
-    let old = lookup(&mut reader, &key(9), RETRIES).unwrap().id();
-    drop(reader);
-    let live = storage.live_pool().unwrap();
-    let step = || {
-        let mut access = live.lock().unwrap();
-        let stepped = storage.maintain.window().step(
-            &mut access.tables(),
-            live,
-            KEPT as u32,
-            10,
-            (u64::MAX, &|_| false),
-        );
-        access.release();
-        stepped
-    };
-    for n in 1..=3 {
-        assert!(matches!(step(), (Stepped::Passing, 10, None)), "step {n}");
-    }
-    free(&storage, &[9]);
-    let new = publish(&storage, key(60), u64::MAX, &[60; 100]);
-    assert_eq!(
-        (new.slot(), held_units(&storage, new)),
-        (old.slot(), (8, 1)),
-        "every other slot is taken and unit 8 is the one run of one unit below the reserve's"
-    );
-    assert_ne!(new.incarnation(), old.incarnation());
-    let (stepped, scanned, named) = step();
-    assert_eq!((stepped, scanned), (Stepped::Named, 1));
-    assert_eq!(
-        named.map(|(victim, units)| (victim.id.slot().0, units)),
-        Some((9, 1)),
-        "the window at unit 8 holds a unit of an incarnation the pass did not read; of those at 9 and 10, each \
-         two residents, the lower, and its unit 9 lies beside the free run"
-    );
-    let victims = [(); 2].map(|()| {
-        let stepped = storage
-            .removal_step(&mut generous(), |_, _| Admit::Place(KEPT as u32))
-            .unwrap();
-        match stepped.commit {
-            Some(Commit::Evicted { victim, .. }) => victim.slot().0,
-            other => panic!("a victim of the window at unit 9 ended {other:?}"),
-        }
-    });
-    assert_eq!(victims, [9, 12], "the slots of keys 10 and 13");
-    free(&storage, &[]);
-    assert_eq!(missing(&storage, 1..=31), [9, 10, 11, 12, 13]);
-    assert_eq!(
-        missing(&storage, 60..=60),
-        [0u8; 0],
-        "the new holder of the slot stays"
-    );
-    assert_eq!(runs(&storage), (5, 4, 0), "units 9 to 12 are one run");
 }
 
 #[test]
@@ -847,4 +774,91 @@ fn a_full_volume_of_four_sizes_keeps_a_run_for_each_of_four_open_fills() {
         totals.placed, 0,
         "the policy's victims keep the runs, so no window opens"
     );
+}
+
+/// The region of the start table where `slot`'s direct extent starts: `None` for a slot that holds no extent, and
+/// `Some(None)` for one that holds a sequence.
+fn start_region(storage: &Storage<TestPlatform>, slot: usize) -> Option<Option<u64>> {
+    let record = &storage.live_pool().unwrap().records()[slot];
+    let state = record.ident.load(Ordering::Relaxed) & STATE;
+    if state == SlotState::Free.bits() || state == SlotState::Quarantined.bits() {
+        return None;
+    }
+    Some(match Held::decode(record.locator()) {
+        Some(Held::Direct(extent)) => Some(extent.start_unit() / START_REGION),
+        _ => None,
+    })
+}
+
+/// Holds every chain of the start table to a read of every record: a region's chain names each slot whose direct
+/// extent starts in the region once, and no other slot that holds an extent. Returns the slots compared.
+fn chains_match_the_records(storage: &Storage<TestPlatform>, behind: usize) -> usize {
+    let regions = (FULL_UNITS as u64).div_ceil(START_REGION) as usize;
+    let mut scanned = vec![Vec::new(); regions];
+    for slot in 0..FULL_SLOTS {
+        if let Some(Some(region)) = start_region(storage, slot) {
+            scanned[region as usize].push(slot);
+        }
+    }
+    let live = storage.live_pool().unwrap();
+    let mut access = live.lock().unwrap();
+    let mut tables = access.tables();
+    let mut compared = 0;
+    for (region, scanned) in scanned.iter().enumerate() {
+        let low = region as u64 * START_REGION;
+        let mut named = Vec::new();
+        tables.start_slots(low, low + 1, |slot| {
+            let held = start_region(storage, slot);
+            if let Some(found) = held {
+                assert_eq!(
+                    found,
+                    Some(region as u64),
+                    "slot {slot} in the chain of region {region} behind {behind} fills"
+                );
+                named.push(slot);
+            }
+            held.is_some()
+        });
+        named.sort_unstable();
+        assert_eq!(
+            &named, scanned,
+            "the chain of region {region} behind {behind} fills"
+        );
+        compared += named.len();
+    }
+    access.release();
+    compared
+}
+
+#[test]
+fn each_chain_of_the_start_table_names_the_slots_that_a_read_of_every_record_names() {
+    let storage = full_volume();
+    let least = storage.maintain_minimum();
+    let work = || WorkBudget::new(1 << 16);
+    let mut stream = SplitMix64::new(29);
+    let (mut open, mut compared) = (Vec::new(), 0);
+    for n in 0..150_000_usize {
+        if let Ok(mut claim) = storage.reserve(Some(0), Some(FOUR_SIZES[n % 4]), &mut work()) {
+            claim.mark_written();
+            open.push((n, claim));
+        }
+        if open.len() == OPEN_FILLS as usize {
+            let ended = stream.below(u64::from(OPEN_FILLS)) as usize;
+            let (n, claim) = open.swap_remove(ended);
+            let mut key = [0xA5; 32];
+            key[..8].copy_from_slice(&n.to_le_bytes());
+            let completed = claim.complete(key, u64::MAX, &mut work()).ok().unwrap();
+            completed.publish(TRIES, &mut work()).unwrap();
+        }
+        let maintained = storage.maintain(&mut WorkBudget::new(least));
+        assert!(matches!(maintained, Ok(Maintained::Open(_))));
+        if n % 10_000 == 9_999 {
+            compared += chains_match_the_records(&storage, n);
+        }
+    }
+    assert!(
+        storage.maintain_totals().evicted > 10_000,
+        "the volume turned over, so slots left their chains and entered others"
+    );
+    assert!(compared > 100_000, "the chains held {compared} slots");
 }

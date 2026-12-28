@@ -552,6 +552,7 @@ pub(super) fn install_filling(
         panic!("a free slot's word changed under the pool gate");
     }
     record.set_locator(locator);
+    tables.start_link(slot);
     // The record's tail, so every gate holder derives the payload the
     // ledger names from the slot's own tables until the return.
     tables.tails[slot] = (record_len % IO_UNIT as u64) as u16;

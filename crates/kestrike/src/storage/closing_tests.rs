@@ -742,7 +742,7 @@ fn held_volume_groups() -> usize {
 
 fn held_volume_storage(groups: usize) -> Storage<TestPlatform> {
     let config = super::config::StorageConfig {
-        engine_budget: 1 << 27,
+        engine_budget: 1 << 28,
         lease_limit: 64,
         ..super::publish_tests::storage_config(groups * super::pending::GROUP_SLOTS)
     };

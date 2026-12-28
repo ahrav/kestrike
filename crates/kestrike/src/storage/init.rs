@@ -896,6 +896,10 @@ mod tests {
             place(0, 64, 0);
             place(8, 8, self.roots * ROOT_WORDS);
             place(8, 8, self.roots * BIT_WORDS);
+            // The start table: one head for each 128 payload units, then two links a slot.
+            place(4, 4, (self.payload_bytes() / IO_UNIT).div_ceil(128));
+            place(4, 4, slots);
+            place(4, 4, slots);
             place(size_of::<Gate>(), align_of::<Gate>(), 1);
             end
         }
@@ -1508,7 +1512,7 @@ mod tests {
         let page = native_page();
         let node = native_node();
         let mask = NodeMask::from_nodes(&[node]).unwrap();
-        let (_, validated, control) = wide(page, 70_000, mask);
+        let (_, validated, control) = wide(page, 65_000, mask);
         let pages = control / page;
         assert!(pages > RESIDENCY_CHUNK_PAGES && pages <= 2 * RESIDENCY_CHUNK_PAGES);
         let placement = PlacementConfig { control_home: node };
@@ -2231,7 +2235,7 @@ mod tests {
     /// full extent.
     #[test]
     fn population_and_verification_are_chunked_with_absolute_page_indices() {
-        let (_, validated, control) = wide(HEAP_PAGE, 70_000, NodeMask::from_nodes(&[0]).unwrap());
+        let (_, validated, control) = wide(HEAP_PAGE, 65_000, NodeMask::from_nodes(&[0]).unwrap());
         let pages = control / HEAP_PAGE;
         assert!(pages > RESIDENCY_CHUNK_PAGES && pages <= 2 * RESIDENCY_CHUNK_PAGES);
         let tail = control - RESIDENCY_CHUNK_PAGES * HEAP_PAGE;

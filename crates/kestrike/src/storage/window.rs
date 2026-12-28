@@ -5,10 +5,16 @@ use std::sync::atomic::Ordering;
 use super::evict::{Victim, room_beside};
 use super::held::{DIRECT_UNITS, Held};
 use super::owner::Pool;
+use super::slot::Record;
 use super::tables::{SlotState, Tables};
 use super::word::{self, ABANDONED, RESERVED, STATE, VISITED, WRITE_MARKS};
 
 const SPAN: usize = 2 * DIRECT_UNITS as usize;
+
+/// The slots one pass takes from the start table. Each holds a unit of the span, so residents hold at most
+/// [`SPAN`] of them; the rest of the room is for records whose extents overlap, and a pass that finds more
+/// names no holder.
+const FOUND: usize = 2 * SPAN;
 
 pub(super) const PASS: usize = 4096;
 
@@ -74,7 +80,6 @@ pub(super) struct Window {
     units: u32,
     start: u64,
     len: u32,
-    cursor: usize,
     class: [u8; SPAN],
     holders: [Holder; SPAN],
     count: usize,
@@ -96,7 +101,6 @@ impl Window {
             units: 0,
             start: 0,
             len: 0,
-            cursor: 0,
             class: [UNNAMED; SPAN],
             holders: [Holder {
                 slot: 0,
@@ -133,7 +137,7 @@ impl Window {
         (self.start, self.len) = (start, len);
         self.origin = (0, 0);
         self.class = [UNNAMED; SPAN];
-        (self.count, self.cursor) = (0, 0);
+        self.count = 0;
         self.phase = Phase::Pass;
     }
 
@@ -182,45 +186,79 @@ impl Window {
         self.span(start, self.units);
     }
 
-    fn pass(&mut self, live: &Pool, run: usize) {
+    /// Classes the span's units by the slots that hold them, which the start table names: a direct extent that
+    /// touches the span starts at most `DIRECT_UNITS - 1` units below it. A `Free` or `Quarantined` slot holds no
+    /// extent and leaves the table. The slots are classed in index order, so two records that claim one unit
+    /// leave it to the higher slot. Returns the links the table followed.
+    fn pass(&mut self, tables: &mut Tables<'_>, live: &Pool) -> usize {
         let records = live.records();
-        let end = self.start + u64::from(self.len);
-        let stretch = records.iter().enumerate().skip(self.cursor).take(run);
-        for (slot, record) in stretch {
-            let current = record.ident.load(Ordering::Relaxed);
-            let state = current & STATE;
+        let (start, end) = (self.start, self.start + u64::from(self.len));
+        let reach = start.saturating_sub(u64::from(DIRECT_UNITS) - 1);
+        let (mut found, mut count) = ([0_u32; FOUND], 0);
+        let followed = tables.start_slots(reach, end, |slot| {
+            let record = &records[slot];
+            let state = record.ident.load(Ordering::Relaxed) & STATE;
             if state == SlotState::Free.bits() || state == SlotState::Quarantined.bits() {
-                continue;
+                return false;
             }
             let Some(Held::Direct(extent)) = Held::decode(record.locator()) else {
-                continue;
+                return true;
             };
             let first = extent.start_unit();
-            let low = first.max(self.start);
-            let high = (first + u64::from(extent.len_units())).min(end);
-            if low >= high {
-                continue;
+            if first < end && first + u64::from(extent.len_units()) > start {
+                if count < FOUND {
+                    found[count] = slot as u32;
+                }
+                count += 1;
             }
-            let incarnation = word::incarnation(current);
-            let named = matches!(
-                standing(current, incarnation),
-                Standing::Evictable | Standing::InFlight
-            );
-            let class = if named && self.count < SPAN {
-                self.holders[self.count] = Holder {
-                    slot: slot as u32,
-                    incarnation,
-                };
-                self.count += 1;
-                (self.count - 1) as u8
-            } else {
-                FIXED
-            };
-            for unit in low..high {
-                self.class[(unit - self.start) as usize] = class;
-            }
+            true
+        });
+        if count > FOUND {
+            self.class = [FIXED; SPAN];
+            return followed;
         }
-        self.cursor += run;
+        found[..count].sort_unstable();
+        for &slot in &found[..count] {
+            self.class_slot(records, slot as usize);
+        }
+        followed
+    }
+
+    fn class_slot(&mut self, records: &[Record], slot: usize) {
+        let end = self.start + u64::from(self.len);
+        let record = &records[slot];
+        let current = record.ident.load(Ordering::Relaxed);
+        let state = current & STATE;
+        if state == SlotState::Free.bits() || state == SlotState::Quarantined.bits() {
+            return;
+        }
+        let Some(Held::Direct(extent)) = Held::decode(record.locator()) else {
+            return;
+        };
+        let first = extent.start_unit();
+        let low = first.max(self.start);
+        let high = (first + u64::from(extent.len_units())).min(end);
+        if low >= high {
+            return;
+        }
+        let incarnation = word::incarnation(current);
+        let named = matches!(
+            standing(current, incarnation),
+            Standing::Evictable | Standing::InFlight
+        );
+        let class = if named && self.count < SPAN {
+            self.holders[self.count] = Holder {
+                slot: slot as u32,
+                incarnation,
+            };
+            self.count += 1;
+            (self.count - 1) as u8
+        } else {
+            FIXED
+        };
+        for unit in low..high {
+            self.class[(unit - self.start) as usize] = class;
+        }
     }
 }
 
@@ -371,16 +409,18 @@ impl Window {
             self.end();
         }
         let mut scanned = 0;
+        let mut passes = 0_u32;
         loop {
             match self.phase {
                 Phase::Idle => self.open(tables, slots, units),
                 Phase::Pass => {
-                    let run = (steps - scanned).min(slots - self.cursor);
-                    self.pass(live, run);
-                    scanned += run;
-                    if self.cursor < slots {
+                    // One call passes over the spans of one round at most, each a read of the start table's
+                    // chains for the span, so the call's reads stay bounded whatever the slots.
+                    if passes == ROUND {
                         return (Stepped::Passing, scanned, None);
                     }
+                    passes += 1;
+                    scanned += self.pass(tables, live);
                     self.decide(tables, live, held);
                 }
                 Phase::Commit => {
@@ -389,13 +429,14 @@ impl Window {
                     }
                 }
                 Phase::Wait => {
-                    if self.in_flight(live) || scanned == steps {
+                    if self.in_flight(live) || passes > 0 {
                         return (Stepped::Waiting, scanned, None);
                     }
                     self.end();
                 }
                 Phase::Rest => {
-                    self.rest = self.rest.saturating_sub((steps - scanned).max(1) as u64);
+                    let spent = steps.saturating_sub(scanned).max(1);
+                    self.rest = self.rest.saturating_sub(spent as u64);
                     if self.rest == 0 {
                         self.end();
                     }

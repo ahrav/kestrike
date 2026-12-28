@@ -84,6 +84,14 @@ pub(crate) const SEQUENCE_REFUSED: &str =
 pub(crate) const EXTENT_REFUSED: &str =
     "a slot's extent or its ledger phase does not match its record";
 
+/// Payload units of one region of the start table. A direct extent spans at most
+/// [`DIRECT_UNITS`](super::held::DIRECT_UNITS) units, so the extents that touch a span of units start in the
+/// regions from the one of the span's first unit less that reach to the one of its last unit.
+pub(crate) const START_REGION: u64 = 128;
+
+/// Marks a slot's `start_prev` link as the first of its region's chain; the low 31 bits hold the region.
+const START_FIRST: u32 = 1 << 31;
+
 /// Returns the extent `locator` names, whose `payload` bytes sit in `phase`,
 /// to the free set.
 #[inline(always)]
@@ -383,6 +391,14 @@ pub(crate) struct TableImage {
     block_words: Field<u64>,
     /// The sequence arena's free and live bits, 48 words per root.
     block_bits: Field<u64>,
+    /// The start table's heads, one per [`START_REGION`] payload units: the slot that last claimed a direct
+    /// extent starting in the region, as its index plus one, or zero for a region with no chain. Gate-held.
+    start_heads: Field<u32>,
+    /// One link per slot to the slot that entered its region's chain before it, as an index plus one, or zero.
+    start_next: Field<u32>,
+    /// One link per slot to the slot that entered its chain behind it, as an index plus one; `START_FIRST` with
+    /// the region for the chain's first slot; zero for a slot in no chain.
+    start_prev: Field<u32>,
 }
 
 /// Offset and element count of every table, for inventory checks.
@@ -493,6 +509,10 @@ pub(crate) struct Tables<'a> {
     versions: &'a [AtomicU64],
     /// Every view keeps atomic accesses shared with gate-free membership bookkeeping.
     steps: &'a [AtomicU64],
+    /// The start table's region heads, slot links toward the older and toward the newer slot of a chain.
+    start_heads: &'a mut [u32],
+    start_next: &'a mut [u32],
+    start_prev: &'a mut [u32],
     /// The layout and mapping the sequence arena's tables are derived from
     /// when a hold reaches the arena.
     image: &'a TableImage,
@@ -500,6 +520,84 @@ pub(crate) struct Tables<'a> {
 }
 
 impl Tables<'_> {
+    /// Takes `slot` out of its region's chain of the start table. A slot in no chain stays as it is.
+    pub(crate) fn start_unlink(&mut self, slot: usize) {
+        let prev = self.start_prev[slot];
+        if prev == 0 {
+            return;
+        }
+        let next = self.start_next[slot];
+        if prev & START_FIRST != 0 {
+            self.start_heads[(prev & !START_FIRST) as usize] = next;
+        } else {
+            self.start_next[prev as usize - 1] = next;
+        }
+        if next != 0 {
+            self.start_prev[next as usize - 1] = prev;
+        }
+        (self.start_prev[slot], self.start_next[slot]) = (0, 0);
+    }
+
+    /// Puts `slot` first in the chain of the region where its record's direct extent starts, out of the chain it
+    /// stood in. The claim and the restored install call it behind the store of the locator, so every slot that
+    /// holds a direct extent stands in the chain of that extent's region; a slot whose locator names a sequence
+    /// or a start past the payload enters no chain.
+    pub(crate) fn start_link(&mut self, slot: usize) {
+        self.start_unlink(slot);
+        let Some(Held::Direct(extent)) = Held::decode(self.records[slot].locator()) else {
+            return;
+        };
+        let region = extent.start_unit() / START_REGION;
+        if region >= self.start_heads.len() as u64 {
+            return;
+        }
+        let own = slot as u32 + 1;
+        let first = self.start_heads[region as usize];
+        if first != 0 {
+            self.start_prev[first as usize - 1] = own;
+        }
+        self.start_next[slot] = first;
+        self.start_prev[slot] = START_FIRST | region as u32;
+        self.start_heads[region as usize] = own;
+    }
+
+    /// Calls `visit` with each slot in the chains of the regions that hold the units `[low, high)`, and returns
+    /// the links it followed. A slot for which `visit` returns `false` leaves its chain: the caller returns it
+    /// for a slot that holds no extent, and that slot's next claim links it again.
+    ///
+    /// # Panics
+    ///
+    /// When one chain holds more links than the volume has slots, which only a corrupt table produces; the panic
+    /// poisons the gate the caller holds.
+    pub(crate) fn start_slots(
+        &mut self,
+        low: u64,
+        high: u64,
+        mut visit: impl FnMut(usize) -> bool,
+    ) -> usize {
+        let regions = self.start_heads.len() as u64;
+        let (first, last) = (low / START_REGION, high.saturating_sub(1) / START_REGION);
+        let mut followed = 0;
+        for region in first..regions.min(last + 1) {
+            let mut at = self.start_heads[region as usize];
+            let mut links = 0;
+            while at != 0 {
+                let slot = at as usize - 1;
+                at = self.start_next[slot];
+                links += 1;
+                assert!(
+                    links <= self.start_next.len(),
+                    "a chain of the start table holds more links than the volume has slots"
+                );
+                if !visit(slot) {
+                    self.start_unlink(slot);
+                }
+            }
+            followed += links;
+        }
+        followed
+    }
+
     /// Stores `slot`'s record generation, cache version, full key and portable pair.
     /// `Lane::install` and `Tables::fold_lanes` write the same facts for a range-split restore; a fact added here is added
     /// there, and the lane equivalence test compares both. The caller binds naming before publishing slot rights, whose release orders read validation after these stores.
@@ -969,6 +1067,11 @@ impl TableImage {
             layout.field::<u64>(roots.checked_mul(ROOT_WORDS).ok_or(ControlLayoutOverflow)?)?;
         let block_bits =
             layout.field::<u64>(roots.checked_mul(BIT_WORDS).ok_or(ControlLayoutOverflow)?)?;
+        let regions = config.geometry().payload_units().div_ceil(START_REGION);
+        let regions = usize::try_from(regions).map_err(|_| ControlLayoutOverflow)?;
+        let start_heads = layout.field::<u32>(regions)?;
+        let start_next = layout.field::<u32>(slot_count)?;
+        let start_prev = layout.field::<u32>(slot_count)?;
         Ok(Self {
             gate: layout.field::<Gate>(1)?,
             state,
@@ -999,6 +1102,9 @@ impl TableImage {
             block_lists,
             block_words,
             block_bits,
+            start_heads,
+            start_next,
+            start_prev,
         })
     }
 
@@ -1153,6 +1259,9 @@ impl TableImage {
             self.block_lists.init(control, |_| ArenaLists::EMPTY);
             self.block_words.init(control, |_| 0);
             self.block_bits.init(control, |_| 0);
+            self.start_heads.init(control, |_| 0);
+            self.start_next.init(control, |_| 0);
+            self.start_prev.init(control, |_| 0);
             // SAFETY: the three fields were initialized just above and are
             // disjoint from each other and from every other field of the one
             // mapping; no other reference into them is live.
@@ -1497,6 +1606,9 @@ impl PoolAccess<'_> {
                 generations: image.generations.as_slice(control),
                 versions: image.versions.as_slice(control),
                 steps: image.steps.as_slice(control),
+                start_heads: &mut *image.start_heads.slice_ptr(control).as_ptr(),
+                start_next: &mut *image.start_next.slice_ptr(control).as_ptr(),
+                start_prev: &mut *image.start_prev.slice_ptr(control).as_ptr(),
                 image,
                 control,
             }
