@@ -51,6 +51,8 @@ pub(super) fn cases() -> Vec<Case> {
     }
     let compare = "    /\\ rec.label = \"committed\" /\\ Carries(own.dev)\n";
     let kept_label = ("label |-> \"none\", id |-> 0, ver |-> rec.ver + 1]", "label |-> rec.label, id |-> rec.id, ver |-> rec.ver + 1]");
+    let whole_label = ("    /\\ rec' = [gen |-> dec[k].gen + 1, label |-> \"none\", id |-> 0, ver |-> rec.ver + 1]",
+                       "    /\\ rec' = [gen |-> dec[k].gen + 1, label |-> rec.label, id |-> rec.id, ver |-> rec.ver + 1]");
     let no_version = ("    /\\ dec[k].on\n    /\\ dec[k].ver = rec.ver\n", "    /\\ dec[k].on\n");
     let mutations: [(&str, &str, &str, (&str, &str)); 9] = [
         ("open-skips-label-compare", "SupersededNeverServed", "Serve",
@@ -60,7 +62,7 @@ pub(super) fn cases() -> Vec<Case> {
         ("open-refuses-late-root", "LabelRootNeverRefused", "RefuseOther",
          ("Carries(d) == Valid(d) = {rec.id} \\/ Outranks(d)\n", "Carries(d) == Valid(d) = {rec.id}\n")),
         ("successor-keeps-label", "ReplacementIsNewGeneration", "Serve", kept_label),
-        ("kept-label-serves-old-state", "ServedWhereWritten", "Serve", kept_label),
+        ("kept-label-serves-old-state", "ServedWhereWritten", "Serve", whole_label),
         ("successor-without-version", "RecordNotBelowEnrolled", "Succeed", no_version),
         ("stale-successor-enrolls-twice", "EnrollsOneDevice", "Commit", no_version),
         ("attach-keeps-old-tenure", "LowerRootsNeverServed", "Serve",

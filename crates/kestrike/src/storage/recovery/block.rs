@@ -457,6 +457,7 @@ pub(crate) enum Plant {
     SkipsIdentity,
     /// A matching magic suffices for [`open`] and `delta::decode` to admit a block.
     MagicAlone,
+    AnyGeneration,
 }
 
 #[cfg(test)]

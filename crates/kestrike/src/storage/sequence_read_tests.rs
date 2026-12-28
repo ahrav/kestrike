@@ -35,13 +35,16 @@ use super::record::{
 };
 use super::sequence_tests::{Object, built_for};
 use super::test_platform::TestPlatform;
+use super::volume::Unread;
 use super::volume::{Grant, MAX_READ_AHEAD, ReadEvent, ReadOp, ReadStatus, VerifiedReadInfo};
 use super::volume_fixture::{
     BUFFER, Device, SESSION, arena, arena_sized, arena_with, attach_shaped, attach_with, place,
     settle, step,
 };
 use super::word;
-use super::{AllocationId, ExtentReservation, Resident, WorkBudget, restart_sessions};
+use super::{
+    AllocationId, ExtentReservation, IDENTITY_UNREAD, Resident, WorkBudget, restart_sessions,
+};
 
 const KEY: [u8; 32] = [0x3c; 32];
 /// The payload of an object's last extent, metadata included.
@@ -121,7 +124,7 @@ const CHANGES: [(&str, Change); 4] = [
     (
         "session",
         (
-            |identity| identity.session ^= 1,
+            |identity| identity.session += 2,
             |m| matches!(m, HeaderMismatch::Session { .. }),
         ),
     ),
@@ -1039,32 +1042,80 @@ fn a_refused_crossing_retries_with_the_locator_it_read() {
 fn a_wrong_later_context_ends_the_read_with_none_of_its_bytes() {
     for read_ahead in [0, 3] {
         for index in [1, 2] {
-            for (_, (change, expected)) in CHANGES {
-                let storage = storage(read_ahead);
-                let buffers = arena();
-                let mut device = Device::new(&storage, &buffers);
-                let plant = Plant::Identity(index, change);
-                let p = published(&storage, &device.control, 3, 0, Some(plant));
-                let before = rights(&storage, &p.object);
-                let op = device.volume.read(p.lease.duplicate(), u64::MAX).unwrap();
-                for _ in 0..read_ahead {
-                    let _ = device.volume.grant_read(op);
-                }
-                let seen = read_through(&mut device, op, 0, (u64::MAX, 0));
-                let ReadStatus::HeaderMismatch(mismatch) = seen.status else {
-                    panic!("{read_ahead} {index}: {:?}", seen.status);
-                };
-                assert!(expected(mismatch), "{mismatch:?}");
-                let start = index as usize * EXTENT_PAYLOAD as usize;
-                assert!(seen.bytes == p.payload[..start], "only the extents before");
-                assert!(seen.info.is_some(), "the first extent's information");
-                settle(&mut device.volume, &device.control);
-                assert_eq!(rights(&storage, &p.object), before);
-                assert_eq!(device.volume.report().lookup_false_positives, 0);
-                drop((p.resident, p.lease));
-            }
+            assert_eq!(
+                exposed_at_a_later_extent(read_ahead, index, None),
+                [""; 0],
+                "{read_ahead} ahead, extent {index}: the read exposed bytes of an extent that changes this of the identity"
+            );
         }
     }
+}
+
+#[test]
+fn negative_control_a_read_that_leaves_one_identity_field_of_a_later_extent_unread_exposes_it() {
+    let plants: [(&str, Unread); 4] = [
+        ("key", (1, |expected, found| expected.key = found.key)),
+        (
+            "allocation",
+            (1, |expected, found| expected.allocation = found.allocation),
+        ),
+        (
+            "session",
+            (1, |expected, found| expected.session = found.session),
+        ),
+        (
+            "cache version",
+            (1, |expected, found| expected.version = found.version),
+        ),
+    ];
+    for (field, plant) in plants {
+        assert_eq!(exposed_at_a_later_extent(0, 1, Some(plant)), [field]);
+    }
+}
+
+fn exposed_at_a_later_extent(
+    read_ahead: u8,
+    index: u32,
+    unread: Option<Unread>,
+) -> Vec<&'static str> {
+    let mut exposed = Vec::new();
+    for (field, (change, expected)) in CHANGES {
+        let storage = storage(read_ahead);
+        let buffers = arena();
+        let _ = super::next_session();
+        let mut device = Device::new(&storage, &buffers);
+        assert!(
+            device.volume.session() & 0xFFFF_FFFF >= 4,
+            "premise: the reader's epoch admits each changed session"
+        );
+        let plant = Plant::Identity(index, change);
+        let p = published(&storage, &device.control, 3, 0, Some(plant));
+        let before = rights(&storage, &p.object);
+        let op = device.volume.read(p.lease.duplicate(), u64::MAX).unwrap();
+        for _ in 0..read_ahead {
+            let _ = device.volume.grant_read(op);
+        }
+        IDENTITY_UNREAD.set(unread);
+        let seen = read_through(&mut device, op, 0, (u64::MAX, 0));
+        IDENTITY_UNREAD.set(None);
+        let start = index as usize * EXTENT_PAYLOAD as usize;
+        if seen.bytes.len() > start {
+            exposed.push(field);
+        }
+        if unread.is_none() {
+            let ReadStatus::HeaderMismatch(mismatch) = seen.status else {
+                panic!("{read_ahead} {index} {field}: {:?}", seen.status);
+            };
+            assert!(expected(mismatch), "{field}: {mismatch:?}");
+            assert!(seen.bytes == p.payload[..start], "only the extents before");
+            assert!(seen.info.is_some(), "the first extent's information");
+        }
+        settle(&mut device.volume, &device.control);
+        assert_eq!(rights(&storage, &p.object), before);
+        assert_eq!(device.volume.report().lookup_false_positives, 0);
+        drop((p.resident, p.lease));
+    }
+    exposed
 }
 
 /// Publishes a three-extent object under [`KEY`] through a fill, `plant`

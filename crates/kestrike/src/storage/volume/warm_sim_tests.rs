@@ -1887,20 +1887,25 @@ fn warm_takeover_on_the_same_volume_after_host_loss_retains_s_under_delayed_pred
             load(volume, control);
             assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
             assert_eq!(submitted(control, Operation::Write).len(), 0);
-            assert_eq!(
-                volume.recovery_report().warm.omitted,
-                1,
-                "the invalidated entry is omitted"
-            );
-            assert!(units(storage).0 > writer.0, "its units are free");
+            let omitted = volume.recovery_report().warm.omitted;
+            let free = units(storage).0;
             live(storage, volume);
             let served = hits(storage, volume, control, &entries);
-            assert_eq!(
-                served.len(),
-                entries.len() - 1,
-                "every other entry of S serves"
+            let others = entries.iter().map(|entry| entry.key);
+            let lost: Vec<_> = others
+                .filter(|key| *key != invalidated && !served.contains(key))
+                .collect();
+            assert!(
+                lost.is_empty(),
+                "the standby lost {} other entries of S",
+                lost.len()
             );
-            assert!(!served.contains(&invalidated));
+            assert!(
+                !served.contains(&invalidated),
+                "the standby serves the entry whose INVALIDATE the predecessor acknowledged"
+            );
+            assert_eq!(omitted, 1, "the invalidated entry is omitted");
+            assert!(free > writer.0, "its units are free");
             assert_eq!(
                 store.borrow()[..self::prefix() as usize * IO_UNIT],
                 prefix[..],
