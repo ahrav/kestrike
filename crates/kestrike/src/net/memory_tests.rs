@@ -680,6 +680,7 @@ fn lease_holds_no_padding() {
         + size_of::<&PacketPool<'_>>()
         + size_of::<usize>()
         + size_of::<PacketUse>()
+        + size_of::<usize>()
         + size_of::<usize>();
     assert_eq!(size_of::<PacketLease<'_>>(), fields);
 }
