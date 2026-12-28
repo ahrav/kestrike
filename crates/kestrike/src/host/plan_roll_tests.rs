@@ -27,7 +27,7 @@ use crate::host::recover::Role;
 use crate::host::{Exit, Rerun};
 use crate::net::owner_tests::OWNER;
 use crate::net::{Outcome as Fetched, SessionState, UploadOutcome};
-use crate::storage::{AttachError, StartRefusal};
+use crate::storage::{AttachError, CpuSet, NodeMask, StartRefusal};
 
 const KEYS: u64 = 1_000;
 const SLOW_DEVICE_ROUNDS: u64 = 72_000;
@@ -273,11 +273,10 @@ fn a_tenure_publishes_while_fills_go_on_and_its_roll_starts_no_capture_pass() {
         if by_margin == (false, false) {
             assert_eq!(
                 second.under_the_bound_at_the_open,
-                Some(MARGIN + 2 * 6),
-                "the blocks the first tenure's cut lies under its bound: the margin, and twice the 6 that a \
-                 pass of the lab's pool lets in, 39 rounds at the pace of the fastest sample, which the \
-                 blocks of a quarter view period set where a whole period's block each 8 to 9 rounds gives \
-                 5; the second tenure opens more than the margin under its bound, so it publishes at its \
+                Some(MARGIN + 2 * 5),
+                "the blocks the first tenure's cut lies under its bound: the margin, and twice the 5 that a \
+                 pass of the lab's pool lets in, 39 rounds at a block each 8 to 9 rounds; the second tenure \
+                 opens more than the margin under its bound, so it publishes at its \
                  open and once more ahead of its bound"
             );
         }
@@ -673,6 +672,29 @@ fn the_plan_s_owner_on_a_disk_of_one_host_goes_past_its_journals_end_with_no_rol
 }
 
 #[test]
+fn a_seated_plan_s_next_start_places_its_storage_and_its_arena_on_the_seat_s_node() {
+    use crate::host::duties::Composes;
+    use crate::host::plan::Next;
+    let plan = planned(&configured()).expect("the lab configuration plans");
+    let recovery = CpuSet::from_cpus(&[5, 9]).expect("two CPUs inside the set's width");
+    let placed = |plan: &Plan| {
+        let mut next = Next::of(plan, super::hosted(plan, &Rc::default()));
+        let start = next.next_start();
+        let volume = start.storage.volume;
+        let nodes = |mask: NodeMask| mask.nodes().collect::<Vec<usize>>();
+        (
+            nodes(volume.nodes),
+            start.placement.control_home,
+            nodes(start.buffers.nodes),
+            volume.recovery.cpus == recovery,
+        )
+    };
+    assert_eq!(placed(&plan), (vec![0], 0, vec![0], false));
+    let seated = plan.seated(recovery, Some(1)).expect("node 1");
+    assert_eq!(placed(&seated), (vec![1], 1, vec![1], true));
+}
+
+#[test]
 fn the_plan_s_next_start_states_the_owner_s_bytes_the_duties_stated_last_and_its_reach_s_reservation()
  {
     use crate::host::duties::Composes;
@@ -695,8 +717,12 @@ fn the_plan_s_next_start_states_the_owner_s_bytes_the_duties_stated_last_and_its
     assert_eq!(next.next_start().reservation, None);
 }
 
+/// Eight REMOVEs of 73 bytes a round share the blocks of the flush's wait, 16 a block. The tenure rolls at its
+/// journal's last blocks, behind more than four times the 4,087,460 bytes of parts that the room of 1,027 blocks
+/// holds: a log that held its parts to that room above each settled cut rolls behind its fourth slot, inside four
+/// rooms.
 #[test]
-fn a_tenure_whose_records_fill_their_bytes_behind_its_last_slot_rolls_and_no_sooner() {
+fn a_tenure_whose_blocks_hold_sixteen_records_each_rolls_at_its_journal_s_end_and_no_sooner() {
     const ROOM: u64 = 4_087_460 / 73;
     roll_tests::reset();
     let config = Config {
@@ -722,13 +748,14 @@ fn a_tenure_whose_records_fill_their_bytes_behind_its_last_slot_rolls_and_no_soo
     let fresh = (Role::Fresh, &volume);
     let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (1, true), script);
     assert_eq!(exit, Exit::Rerun(Rerun::Planned));
+    let region = crate::failover::records::delta_blocks(&plan.layout());
     assert!(
-        (3 * ROOM..=4 * ROOM).contains(&taken),
-        "{taken} REMOVEs of 73 bytes: four checkpoint slots give four rooms of {ROOM} at the most"
+        (4 * ROOM + 1..=17 * region).contains(&taken),
+        "{taken} REMOVEs of 73 bytes in {region} blocks, past four rooms of {ROOM}"
     );
 }
 
-const MARGIN: u64 = 32;
+const MARGIN: u64 = crate::host::plan::SUFFIX.margin;
 
 fn a_warm_tenure_under_its_bound(under: u64, lead: Vec<ExitKind>, margin: (Vec<ExitKind>, u64)) {
     for (by_margin, (kinds, above)) in [(false, (lead, 0)), (true, margin)] {
@@ -807,24 +834,27 @@ fn a_warm_tenure_under_its_bound(under: u64, lead: Vec<ExitKind>, margin: (Vec<E
 }
 
 #[test]
-fn a_warm_tenure_32_blocks_under_its_bound_runs_one_pass_beside_its_fills_and_rolls_with_none() {
+fn a_warm_tenure_the_margin_under_its_bound_runs_one_pass_beside_its_fills_and_rolls_with_none() {
     let (ahead, own) = (
         ExitKind::Roll { publish: false },
         ExitKind::Roll { publish: true },
     );
-    a_warm_tenure_under_its_bound(32, vec![ahead], (vec![own], 4_067));
+    let (plan, _, _) = standby_named();
+    let above = super::delta_blocks(&plan.layout()) - MARGIN;
+    a_warm_tenure_under_its_bound(MARGIN, vec![ahead], (vec![own], above));
 }
 
 #[test]
-fn a_warm_tenure_64_blocks_under_its_bound_publishes_beside_its_fills_and_rolls_with_no_pass() {
+fn a_warm_tenure_twice_the_margin_under_its_bound_publishes_beside_its_fills_and_rolls_with_no_pass()
+ {
     let ahead = ExitKind::Roll { publish: false };
-    a_warm_tenure_under_its_bound(64, vec![ahead], (vec![ahead], 64));
+    a_warm_tenure_under_its_bound(2 * MARGIN, vec![ahead], (vec![ahead], 2 * MARGIN));
 }
 
 #[test]
-fn a_warm_tenure_96_blocks_under_its_bound_publishes_beside_its_fills_and_rolls_with_no_pass() {
+fn a_warm_tenure_three_margins_under_its_bound_publishes_beside_its_fills_and_rolls_with_no_pass() {
     let ahead = ExitKind::Roll { publish: false };
-    a_warm_tenure_under_its_bound(96, vec![ahead], (vec![ahead], 96));
+    a_warm_tenure_under_its_bound(3 * MARGIN, vec![ahead], (vec![ahead], 3 * MARGIN));
 }
 
 fn a_warm_tenure_whose_units_are_paced(unit_ms: u64, warm_tenures: u64) -> (Left, u64) {
@@ -859,10 +889,13 @@ fn a_warm_tenure_whose_units_are_paced(unit_ms: u64, warm_tenures: u64) -> (Left
 
 const UNITS: u64 = KEYS.div_ceil(41) + 1;
 
+/// At one block per millisecond, a paced pass admits three margins of blocks.
+const PACED_UNIT_MS: u64 = 3 * MARGIN / UNITS;
+
 #[test]
 fn a_cold_tenure_whose_opening_pass_wrote_one_unit_leads_its_bound_by_its_units_at_their_pace_and_refuses_no_put()
  {
-    const UNIT_MS: u64 = 4;
+    const UNIT_MS: u64 = PACED_UNIT_MS;
     let (mut plan, bytes, volume) = standby_named();
     let reach = super::delta_blocks(&plan.layout()) / 2;
     let unit_ns = UNIT_MS * 1_000_000;
@@ -906,7 +939,7 @@ fn a_cold_tenure_whose_opening_pass_wrote_one_unit_leads_its_bound_by_its_units_
 #[test]
 fn a_warm_tenure_that_has_measured_no_pass_publishes_twice_its_pass_ahead_of_its_bound_and_refuses_no_put()
  {
-    const UNIT_MS: u64 = 4;
+    const UNIT_MS: u64 = PACED_UNIT_MS;
     let (left, reach) = a_warm_tenure_whose_units_are_paced(UNIT_MS, 1);
     assert_eq!(
         left.under_the_bound_at_the_open,
@@ -1142,10 +1175,10 @@ fn ten_tenures_at_300_puts_a_second_publish_99_puts_in_100_and_open_the_same_blo
 }
 
 #[test]
-fn a_pace_that_returns_behind_a_rest_250_blocks_under_the_bound_is_read_in_a_quarter_view_period_and_no_put_is_refused()
+fn a_pace_that_returns_behind_a_rest_under_the_bound_is_read_in_a_quarter_view_period_and_no_put_is_refused()
  {
-    const UNIT_MS: u64 = 4;
-    const UNDER: u64 = 250;
+    const UNIT_MS: u64 = PACED_UNIT_MS;
+    const UNDER: u64 = MARGIN + 3 * UNITS * UNIT_MS / 2;
     for view_us in [50_000, 500_000] {
         let (mut plan, bytes, volume) = standby_named();
         let unit_ns = UNIT_MS * 1_000_000;
@@ -1188,4 +1221,58 @@ fn a_pace_that_returns_behind_a_rest_250_blocks_under_the_bound_is_read_in_a_qua
              a quarter view period at the least"
         );
     }
+}
+
+const CEILING_US: u64 = 60_000_000;
+
+#[test]
+fn a_tenure_of_one_change_a_second_outlives_five_ceilings_on_the_checkpoint_of_its_open() {
+    let (plan, bytes, volume) = standby_named();
+    assert_eq!(delta_blocks(&plan.layout()), 4_099);
+    roll_tests::reset();
+    let (mut named, mut checkpoints) = (volume.shard().checkpoint, 0_u32);
+    let (mut upload, mut sent, mut rounds) = (None, 0_u64, 0_u64);
+    let mut opened_us = None::<u64>;
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        if rounds.is_multiple_of(100) {
+            let now = volume.shard().checkpoint;
+            if now != named {
+                (named, checkpoints) = (now, checkpoints + 1);
+            }
+        }
+        if round.now >= 5 * CEILING_US + 1_000_000 {
+            round.stop.store(true, Ordering::Relaxed);
+            return;
+        }
+        if !matches!(round.storage.with_suffix(|log| log.is_open()), Ok(true)) {
+            return;
+        }
+        let opened = *opened_us.get_or_insert(round.now);
+        let client = &mut round.clients[0];
+        let due = upload.is_some() || round.now >= opened + sent * 1_000_000;
+        if !due || client.state() != SessionState::Active {
+            return;
+        }
+        let named = (key(sent % 16), sent / 16);
+        let object = object(sent % 16, sent / 16);
+        if let Some(outcome) = put(client, &mut upload, named, &object, round.now).0 {
+            assert_eq!(outcome, UploadOutcome::Published, "change {sent}");
+            sent += 1;
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure_under(&plan, bytes, fresh, (1, Some(LAB)), script);
+    assert_eq!(
+        exit,
+        Exit::Stopped,
+        "the tenure serves past its fifth ceiling: {checkpoints} checkpoints behind {sent} changes"
+    );
+    assert_eq!(
+        (checkpoints, roll_tests::starts()),
+        (1, 0),
+        "the checkpoint of the open and no roll: {sent} changes stand in 1,024 blocks or fewer, a quarter of \
+         the region's 4,099"
+    );
+    assert!(sent >= 295, "{sent} changes in five ceilings");
 }

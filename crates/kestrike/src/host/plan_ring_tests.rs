@@ -404,7 +404,9 @@ fn restarted(end: End) -> Restarted {
                 round.stop.store(true, Ordering::Relaxed);
                 return;
             }
-            let log = round.storage.with_suffix(|log| (log.cut(), log.head()));
+            let log = round
+                .storage
+                .with_suffix(|log| (crate::storage::sealed_cut(), log.head()));
             if let Ok((sealed, head)) = log
                 && sealed > record.cut
                 && let Some((&n, &version)) = versions.iter().find(|(n, _)| !removed.contains(*n))
