@@ -51,6 +51,9 @@ use super::fetch::{FetchReport, OutcomeCounts};
 
 mod asking;
 mod config;
+mod gets;
+#[cfg(test)]
+mod gets_tests;
 pub(in crate::net) mod hub;
 mod invalidates;
 mod occupied;
@@ -77,6 +80,7 @@ pub use config::{
     DriverConfig, DriverError, DriverMemory, KEY_NUMBER_BASE, KeyFunction, PeerMemory, Slot,
     boxes_fit, key_number, routes_needed, slots_stand,
 };
+use gets::Gets;
 use hub::{Hub, Port};
 use invalidates::Invalidates;
 use occupied::{Occupied, Walk};
@@ -152,6 +156,8 @@ pub struct Driver<'m, D> {
     operations: Records<Operation>,
     /// The entries of `operations` that hold an operation: an entry is a member from the submit that takes it to the take or the step that releases it. A turn's passes over every operation walk it.
     occupied: Occupied,
+    /// `gets` holds the entry of each get an engine holds, from the offer that admits the get to the step that retires its request.
+    gets: Gets,
     /// The entries whose operations wait for the engine to admit them, in submit order. A turn's last pass over it keeps exactly those, so it never holds an entry twice and never grows past the table.
     waiting: VecDeque<u32>,
     /// The entries whose invalidates an engine call sent and that have no terminal yet, by key and interval: an invalidate joins in the offer that sends it and leaves at its ending, by its INVALIDATED, its deadline, a cancel, the next activation the driver sees at its own endpoint or the poll of that endpoint that withholds its session. A waiting invalidate of a key and interval is sent only once `Router::moved_from` reads the route as moved from the endpoint of each one held here; the limit of one for each endpoint of a slot rests on that read.
@@ -213,12 +219,14 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             return Err(DriverError::Routes);
         }
         let entries = config.entries as usize;
+        let request_slots = memory.endpoint.request_slots();
         // ONE RECEIVE A TURN: the hub receives the least batch of the clients, so each client's own poll takes everything filed for it.
         let batch = (config.clients.iter().map(|client| client.batch).min()).unwrap_or(0);
         let mut staged = *budget;
-        // The table, the set of its occupied entries, each entry's place in the waiting queue, the index of sent pending invalidates, the hub with its one receive batch, and what the driver holds of each endpoint: its client, its row of the router and its stops of a turn's offers.
+        // The driver charges the caller's budget for the table, `occupied` bitset, `gets`, one waiting-queue slot per table entry, sent-pending-invalidate index, hub, and single receive batch. The charge also covers each endpoint's client, router row, and stops for one turn's offers.
         let table = Records::<Operation>::metadata_bytes(config.entries)
             .saturating_add(Occupied::bytes(config.entries))
+            .saturating_add(Gets::bytes(endpoints, request_slots))
             .saturating_add(entries.saturating_mul(size_of::<u32>()))
             .saturating_add(Invalidates::bytes(config.entries))
             .saturating_add(Hub::<D>::bytes(batch))
@@ -277,6 +285,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             key_function: config.key_function,
             operations: Records::new(config.entries),
             occupied: Occupied::new(config.entries),
+            gets: Gets::new(endpoints, request_slots),
             waiting: VecDeque::with_capacity(entries),
             invalidates: Invalidates::new(config.entries),
             stops: Stops::new(endpoints),
@@ -369,16 +378,15 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             clients,
             router,
             operations,
-            occupied,
+            gets,
             ..
         } = self;
         for at in 0..clients.len() {
             let began = clients[at].state();
             let mut entries = Entries {
                 operations,
-                occupied,
+                gets,
                 endpoint: at,
-                last: None,
             };
             let report = clients[at].poll_into(now_us, &mut entries);
             failed = report.failed.or(failed);
@@ -458,7 +466,8 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                 opened |= (self.router).signal(&mut self.clients, endpoint, shown, now_us);
                 continue;
             }
-            let (dropped, shown) = operation.advance(&mut self.clients[endpoint], turn);
+            let (dropped, shown) =
+                operation.advance(&mut self.clients[endpoint], turn, &mut self.gets);
             self.late_results += u64::from(dropped);
             if let Some(admitted_us) = operation.unheard(turn) {
                 self.router.waits(endpoint, admitted_us);
@@ -570,6 +579,9 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                                 match operation.offer(client, self.limits, turn, counted) {
                                     Offered::Admitted => {
                                         joined(&mut self.invalidates, at, operation);
+                                        if let Some(request) = operation.get() {
+                                            self.gets.file(endpoint, request, at);
+                                        }
                                         break false;
                                     }
                                     Offered::Waits(room) => {
@@ -629,7 +641,8 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                 };
                 let endpoint = operation.endpoint();
                 let turn = self.router.turn(endpoint, now_us);
-                if let Some(shown) = operation.settle(&mut self.clients[endpoint], turn) {
+                let settled = operation.settle(&mut self.clients[endpoint], turn, &mut self.gets);
+                if let Some(shown) = settled {
                     opened |= (self.router).signal(&mut self.clients, endpoint, shown, now_us);
                 }
             }
@@ -689,6 +702,11 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             let generation = self.operations.generation_of(at)?;
             self.operations.get(at, generation)
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn gets_filed(&self) -> usize {
+        self.gets.len()
     }
 
     /// Shows the session policy a lost session of endpoint 0 at `now_us`, as a get ended by its session does, so a case replaces a session through the policy's own opening.
@@ -856,9 +874,8 @@ fn summed(a: FetchReport, b: FetchReport) -> FetchReport {
 
 struct Entries<'a> {
     operations: &'a mut Records<Operation>,
-    occupied: &'a Occupied,
+    gets: &'a Gets,
     endpoint: usize,
-    last: Option<u32>,
 }
 
 impl Destinations for Entries<'_> {
@@ -869,23 +886,8 @@ impl Destinations for Entries<'_> {
         offset: u64,
         len: usize,
     ) -> Option<&mut [u8]> {
-        let endpoint = self.endpoint;
-        let held = |operations: &mut Records<Operation>, at: u32| {
-            operations
-                .slot_mut(at)
-                .is_some_and(|(_, operation)| operation.gets(endpoint, request))
-        };
-        let at = match self.last.filter(|&at| held(self.operations, at)) {
-            Some(at) => at,
-            None => {
-                let mut walk = Walk::default();
-                let at = std::iter::from_fn(|| self.occupied.next(&mut walk))
-                    .find(|&at| held(self.operations, at))?;
-                self.last = Some(at);
-                at
-            }
-        };
+        let at = self.gets.entry(self.endpoint, request)?;
         let (_, operation) = self.operations.slot_mut(at)?;
-        operation.destination(endpoint, request, offset, len)
+        operation.destination(self.endpoint, request, offset, len)
     }
 }

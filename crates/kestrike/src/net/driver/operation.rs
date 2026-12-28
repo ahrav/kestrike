@@ -19,6 +19,7 @@ use crate::net::serve::Manifest;
 use crate::net::upload::{SupplyRefused, UploadOutcome};
 use crate::storage::CacheVersion;
 
+use super::gets::Gets;
 use super::policy::Signal;
 use super::stops::Room;
 #[cfg(test)]
@@ -427,9 +428,11 @@ impl Operation {
     }
 
     #[inline]
-    pub(super) fn gets(&self, endpoint: usize, request: RequestId) -> bool {
-        self.endpoint as usize == endpoint
-            && matches!(self.engine, Engine::Get { id, .. } if id == request)
+    pub(super) fn get(&self) -> Option<RequestId> {
+        match self.engine {
+            Engine::Get { id, .. } => Some(id),
+            Engine::Idle | Engine::Put { .. } | Engine::Invalidate { .. } => None,
+        }
     }
 
     #[inline]
@@ -634,6 +637,7 @@ impl Operation {
         &mut self,
         client: &mut Client<'m, D>,
         turn: Turn,
+        gets: &mut Gets,
     ) -> (bool, Option<Signal>) {
         let now_us = turn.now_us;
         let mut dropped = false;
@@ -674,7 +678,7 @@ impl Operation {
         }
         // The engine's ending is read behind the terminal too, which the deadline may have written first.
         let shown = self.shown(client, turn);
-        self.retire(client);
+        self.retire(client, gets);
         (dropped, shown)
     }
 
@@ -894,10 +898,17 @@ impl Operation {
     }
 
     /// Retires the engine's request of an ended operation as soon as the engine lets it go: a GET once its CANCEL, if any, left, and an upload once `abandon` accepted an `Unknown` outcome and the device returned its source slots.
-    fn retire<'m, D: Datagrams<'m>>(&mut self, client: &mut Client<'m, D>) {
+    fn retire<'m, D: Datagrams<'m>>(&mut self, client: &mut Client<'m, D>, gets: &mut Gets) {
         let retired = match self.engine {
             Engine::Idle | Engine::Invalidate { .. } => true,
-            Engine::Get { id, .. } => client.retire(id),
+            Engine::Get { id, .. } => {
+                let retired = client.retire(id);
+                // Successful retirement clears the get's entry in `gets` before `retire` returns.
+                if retired {
+                    gets.clear(self.endpoint as usize, id);
+                }
+                retired
+            }
             Engine::Put { id, .. } => {
                 // `abandon` accepts an `Unknown` upload and no other, so the driver never sends that put again.
                 client.abandon(id);
@@ -914,6 +925,7 @@ impl Operation {
         &mut self,
         client: &mut Client<'m, D>,
         turn: Turn,
+        gets: &mut Gets,
     ) -> Option<Signal> {
         let decided = match self.engine {
             Engine::Get { id, .. } => client.terminal(id).is_some(),
@@ -928,7 +940,7 @@ impl Operation {
         {
             self.end(ending, turn.now_us);
             shown = self.shown(client, turn);
-            self.retire(client);
+            self.retire(client, gets);
         }
         shown
     }

@@ -989,7 +989,7 @@ impl<'m> Scene<'_, 'm> {
         self.counted(|driver| driver.cancel(id))
     }
 
-    /// Rounds until the table holds no operation, then requires what a drained driver leaves: no live engine request, no reserved receive box and no lease of the receive view, of its data buffers or of its control reserve; and that no call of the driver that the scene counted allocated.
+    /// A successful drain requires an empty operation table within 2,000 rounds, zero active or draining requests, zero filed gets, and the return of all receive reservations and leases. Counted driver calls must total zero allocations across the scene.
     fn drain(&mut self) {
         for _ in 0..2_000 {
             if self.driver.counters().entries_in_use == 0 {
@@ -1002,10 +1002,11 @@ impl<'m> Scene<'_, 'm> {
             (
                 self.driver.counters().entries_in_use,
                 census.active + census.draining,
+                self.driver.gets_filed(),
                 self.driver.client().reserved(),
                 self.receive.report().data + self.receive.report().control,
             ),
-            (0, 0, 0, 0),
+            (0, 0, 0, 0, 0),
             "after the drain the table is empty and every lease returned"
         );
         assert_eq!(self.allocated, 0, "no driver call allocated");

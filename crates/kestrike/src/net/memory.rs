@@ -223,6 +223,10 @@ impl<T> ValidEndpointConfig<T> {
         self.charge
     }
 
+    pub fn request_slots(&self) -> u32 {
+        self.config.request_slots
+    }
+
     /// Allocates a request table of the validated slots, peers and peer share after charging [`charge`](Self::charge) bytes to a copy of `budget`, then writes the copy back.
     ///
     /// The table comes from the validated configuration alone, so the call may be repeated. Each call charges, and nothing is returned to `budget` when the table drops: an [`EngineBudget`] has no refund, so a caller that builds again holds budget for each build.
