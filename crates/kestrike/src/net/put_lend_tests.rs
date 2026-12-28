@@ -312,6 +312,13 @@ fn two_uploads_to_one_key_each_follow_their_own_ready() {
         published += results(&scene.replies(OTHER));
         assert_eq!(published, 1);
         assert_eq!(leased(&scene), 0);
+        let template = scene.template_id(OTHER);
+        scene.clients[OTHER].cancel(template);
+        scene.read_round(OTHER);
+        assert!(
+            scene.clients[OTHER].retire(template),
+            "the refreshed template leaves its wire slot to the fetch"
+        );
         assert_eq!(scene.fetch(NAME), second);
     });
 }
