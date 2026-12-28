@@ -1405,6 +1405,9 @@ impl Config {
         }
     }
 
+    /// Each host receives [`LIMITED_SHARE_BYTES`] per share interval.
+    /// H3 takes over s0 and s1 and boots s3, so each of its three owners receives a third of that share.
+    /// Storage's attach refuses a part below an owner's largest recovery bulk charge plus the reserve (`AttachError::RecoveryLimits`).
     pub(crate) fn limited(root: u64) -> Self {
         let mut config = Self::host_loss(root);
         config.shape.share_bytes = LIMITED_SHARE_BYTES;
