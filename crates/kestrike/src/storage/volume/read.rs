@@ -83,6 +83,8 @@ pub enum ReadRefusal {
     /// The lease is over another storage's object.
     ForeignLease,
     HolderRights,
+    /// `admit` returned `false` for the object's byte bound.
+    Declined,
     /// The volume closed, it has not passed its attach gate, its serving authority refused the read, or the storage left its live phase.
     Closed,
     /// The volume is lost: the device is gone, a tick, a `close` or a submit's driver call unwound, or the refusal of this read's first command lost it.

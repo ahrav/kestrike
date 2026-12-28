@@ -1,5 +1,4 @@
 use std::cell::{Cell, RefCell};
-use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
 use super::cell::binding::{Records, attach};
@@ -251,7 +250,7 @@ impl<'a, R: Budgeted<'a>> CellRig<'a> for Composed<'_, R> {
         self.rig.driver()
     }
 
-    fn device_dir(&self) -> Result<&Path, Refused> {
+    fn device_dir(&self) -> Result<super::cell::owner::AdmittedDevice<'_>, Refused> {
         self.rig.device_dir()
     }
 
