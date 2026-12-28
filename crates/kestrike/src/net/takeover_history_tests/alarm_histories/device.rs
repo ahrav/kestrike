@@ -1,7 +1,8 @@
 //! Histories of one duties-run tenure over its device, judged by the alarm catalog: a device that answers, under
 //! a tenure that serves nothing and then under INVALIDATEs; a process that stands still past the number of
-//! `owner-report-stale`; and a device that stalls in each of two forms, one that ends no command and one that
-//! fails each Report with a status that neither aborts nor deposes.
+//! `owner-report-stale`, behind a tenure that recorded no cause and behind one that recorded a cause; and a
+//! device that stalls in each of two forms, one that ends no command and one that fails each Report with a
+//! status that neither aborts nor deposes.
 //!
 //! C takes the shard over and serves it under the production serving duties with a link, as the parent module's
 //! sixth history does. The tenure's serving window is 10 s, the largest a configuration of the tree holds, its
@@ -520,4 +521,51 @@ fn a_process_that_stood_still_past_the_number_pages_once_and_spends_its_tenure_s
     let age = last.report_age_us;
     assert!(age.is_some_and(|age| age > number), "{age:?}");
     assert_eq!(listed(&driver.fired(&shipped)), [STALE]);
+}
+
+/// A tenure that recorded a cause ahead of the stop names that cause on the late page. Its device stalls for one
+/// serving window, in each form, so the last stalled status carries the stall's refusal, and then answers, so a
+/// status reads no refusal and a young Report; the stall ends far below the row's number and fires nothing. The
+/// process then stands still past the number. The first status behind the stop fires the row and carries the
+/// refusal the stall recorded, where a tenure with no recorded cause reads the read gate's own `Admission`. The
+/// next status reads no refusal. Rejects a report that names the gate's own refusal whatever the tenure
+/// recorded, and a tenure that drops its recorded cause once a Report shows it holding.
+#[test]
+fn the_late_page_behind_a_stop_names_the_cause_its_tenure_recorded_ahead_of_the_stop() {
+    let shipped = catalog();
+    let number = number();
+    for stall in [Stall::Silent, Stall::Failing] {
+        let (driver, (stalled, answered, stopped, sealed_stopped, resumed)) = tenure(4, |tenure| {
+            tenure.statuses(2);
+            tenure.set_stall(Some(stall));
+            let stalled = tenure.statuses(WINDOW_US / STATUS_US);
+            tenure.set_stall(None);
+            let answered = (tenure.statuses(4).into_iter()).find(|entry| entry.refusal.is_none());
+            let answered = answered.expect("a status with no refusal");
+            let stopped = tenure.resumed_behind(number + STATUS_US);
+            let sealed_stopped = tenure.driver.sealed.len();
+            (stalled, answered, stopped, sealed_stopped, tenure.status())
+        });
+        let read = (stopped.serving, stopped.tenure, stopped.refusal);
+        let late = (Some(State::Serving), answered.tenure, Some(stall.refusal()));
+        assert_eq!(read, late, "{stall:?}: the first status behind the stop");
+        let age = stopped.report_age_us;
+        assert!(age.is_some_and(|age| age > number), "{stall:?}: {age:?}");
+        assert_eq!(fired_over(&shipped, &driver, sealed_stopped - 1), QUIET);
+        assert_eq!(fired_over(&shipped, &driver, sealed_stopped), [STALE]);
+        assert_eq!(listed(&driver.fired(&shipped)), [STALE], "{stall:?}");
+        let recorded = stalled.last().expect("a status of the stall");
+        let read = (recorded.refusal, recorded.report_age_us);
+        let closed = (Some(stall.refusal()), Some(WINDOW_US));
+        assert_eq!(read, closed, "{stall:?}: the stall's last status");
+        for entry in [answered, resumed] {
+            let served = (entry.serving, entry.refusal);
+            assert_eq!(served, (Some(State::Serving), None), "{stall:?}");
+            let age = entry.report_age_us;
+            assert!(
+                age.is_some_and(|age| age <= ANSWERED_US),
+                "{stall:?}: {age:?}"
+            );
+        }
+    }
 }
