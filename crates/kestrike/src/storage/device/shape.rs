@@ -577,6 +577,14 @@ impl AttachShape {
         }
     }
 
+    /// An owner of `kind` requests this many body-check threads.
+    pub(crate) const fn body_checkers(kind: DeviceKind) -> usize {
+        match kind {
+            DeviceKind::Nvme => 1,
+            DeviceKind::Ebs | DeviceKind::Hdd => 0,
+        }
+    }
+
     pub(crate) const fn queue_entries(kind: DeviceKind) -> Option<u32> {
         match kind {
             DeviceKind::Nvme => Some(1024),
