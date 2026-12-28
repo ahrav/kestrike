@@ -982,7 +982,7 @@ fn closing() -> Object {
 /// none of `summary`, `executed`, `witness_counts`, `missing_witnesses` and `closed`. A lane that
 /// takes the unread stream as an empty one records `closed` as null and fails nothing here.
 #[test]
-fn a_transcript_the_lane_cannot_read_fails_the_case_and_its_entry_holds_no_member_read_from_one() {
+fn a_transcript_the_lane_cannot_read_fails_the_case_and_its_entry_holds_none_of_the_five_members() {
     for (stream, printed, other) in [("stdout", "out", "err"), ("stderr", "err", "out")] {
         let ran = went(&format!("unread-{stream}"), closing(), &[], |bench| {
             let run = format!("{}/artifacts/ci-7-1-hardware-host-pair-owner", bench.root());
