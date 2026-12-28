@@ -2748,12 +2748,14 @@ fn a_campaign_whose_value_finds_no_room_is_refused_and_the_earlier_receipt_stays
     assert_eq!(names(&scratch.0), ["campaign.json", "receipt.json"]);
 }
 
-/// The decode of a target's cell key that finds no room ends `report` as the read of the campaign
-/// does: exit 2, the refusal line with an empty sentence, and the earlier receipt as it stood. The
-/// campaign's policy pin stands above the last version whose ids leave the target out, so its id
-/// takes the key's term and the decode stands ahead of every receipt. The file's own read and parse
-/// fit under the limit, so the refusal is the decode's. With room the padded key names the same
-/// term, so the id stands, and the cited receipt holds no such cell.
+/// The decode of a target's cell key that finds no room ends `report` as a failed reservation of
+/// the campaign's JSON parse does: exit 2, the refusal line with an empty sentence, and the earlier
+/// receipt as it stood. The campaign's policy pin stands above the last version whose ids leave the
+/// target out, so its id takes the key's term and the decode stands ahead of every receipt. The
+/// preflight reads and parses this fixture's campaign file under the same limit, which rules out
+/// the parse of the file, the other failure that prints this line; it rules out no later fault.
+/// With room the padded key names the same term, so the id stands, and the cited receipt holds no
+/// such cell.
 #[test]
 fn a_target_whose_cell_key_finds_no_room_is_refused_and_the_earlier_receipt_stays() {
     let mut twin = Twin::new(&valued(regressing));
@@ -2791,20 +2793,28 @@ fn a_target_whose_cell_key_finds_no_room_is_refused_and_the_earlier_receipt_stay
     let Ok(data) = read else {
         panic!("the read and the parse of the padded campaign fit under the limit");
     };
-    assert_eq!(
-        limited_run(),
-        (2, Vec::new(), "measurement-frame: refused: \n".to_owned())
+    let (exit, out, err) = limited_run();
+    assert!(
+        exit == 2 && out.is_empty() && err == "measurement-frame: refused: \n",
+        "under the limit: exit {exit}, {} bytes of standard output, {} of standard error",
+        out.len(),
+        err.len()
     );
-    assert_eq!(
-        std::fs::read(twin.receipt()).expect("the receipt reads"),
-        b"earlier\n"
+    let kept = std::fs::read(twin.receipt()).expect("the receipt reads");
+    assert!(
+        kept == b"earlier\n",
+        "the earlier receipt changed and holds {} bytes",
+        kept.len()
     );
     let entries = ["campaign.json", "receipt.json", "records"];
     assert_eq!(names(&twin.scratch.0), entries);
     let whole = ran_by(&args, &mut twin.tree.sources(), &mut standing);
-    assert_eq!(
-        (whole.exit, whole.out.as_str(), whole.err.as_str()),
-        (1, "", "")
+    assert!(
+        whole.exit == 1 && whole.out.is_empty() && whole.err.is_empty(),
+        "with room: exit {}, {} bytes of standard output, {} of standard error",
+        whole.exit,
+        whole.out.len(),
+        whole.err.len()
     );
     assert_eq!(names(&twin.scratch.0), entries);
     let receipt = twin.read_receipt();

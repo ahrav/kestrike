@@ -1744,11 +1744,13 @@ fn a_campaign_under_the_first_versions_is_retained_and_not_rejudged() {
 /// `inconclusive` with the one reason that names the id the changed field derives.
 /// That rejects a derivation that takes the target only while the campaign's policy is the records'.
 ///
-/// The decode of the target's key stands ahead of the `retained` return: with room a key padded past
-/// the limit names the same term and gives the plain campaign's receipt, and under the limit the
-/// report returns the marked refusal. That rejects a decode behind the return for another policy, and
-/// a failed reservation read as a key with no term, which reads `inconclusive` with a reason on the
-/// id.
+/// The decode of the target's key stands ahead of the `retained` return. Under the limit the plain
+/// campaign reads `retained`, so the limit alone refuses nothing of this report, and the campaign
+/// whose key is padded past the limit returns the marked refusal. With room the padded key names
+/// the same term: under the one campaign digest that the support supplies to every call, its
+/// receipt equals the plain one. That rejects a refusal raised only behind the return for another
+/// policy, and a failed reservation read as a key with no term, which reads `inconclusive` with a
+/// reason on the id.
 #[test]
 fn a_retained_campaign_keeps_the_target_in_the_id_of_its_own_policy_version() {
     let twice = |policy: &mut Value| {
@@ -1801,16 +1803,34 @@ fn a_retained_campaign_keeps_the_target_in_the_id_of_its_own_policy_version() {
     );
     let mut padded = value.clone();
     object(at_mut(&mut padded, "target")).insert("cell", word(&padded_key(&TARGET)));
-    let plain = reported(&value);
-    assert_eq!(at(&plain, "verdict"), &word("retained"));
-    assert_eq!(reported(&padded), plain);
-    let seams = Seams::default()
-        .holding(&own)
-        .binding(|_, _, _| panic!("a campaign under an earlier policy reaches no hit gate"));
-    let unfit = limited(UNFIT_LIMIT, || {
-        campaign.report_value(&later, &log, &padded, manifest(), seams)
+    let seams = || {
+        Seams::default()
+            .holding(&own)
+            .binding(|_, _, _| panic!("a campaign under an earlier policy reaches no hit gate"))
+    };
+    let (fitting, unfit, roomy) = (seams(), seams(), seams());
+    let plain = limited(UNFIT_LIMIT, || {
+        campaign.report_value(&later, &log, &value, manifest(), fitting)
     });
-    assert_eq!(unfit, Err(Refusal::unfit()));
+    let Ok(plain) = plain else {
+        panic!("the plain campaign is reported under the limit");
+    };
+    assert_eq!(at(&plain, "verdict"), &word("retained"));
+    let unfit = limited(UNFIT_LIMIT, || {
+        campaign.report_value(&later, &log, &padded, manifest(), unfit)
+    });
+    match unfit {
+        Err(refusal) => assert!(
+            refusal == Refusal::unfit(),
+            "the refusal is the marked fault with no sentence"
+        ),
+        Ok(_) => panic!("a receipt where the decode of the target's key finds no room"),
+    }
+    let roomy = campaign.report_value(&later, &log, &padded, manifest(), roomy);
+    assert!(
+        roomy.as_ref() == Ok(&plain),
+        "with room the padded key gives the plain campaign's retained receipt"
+    );
 }
 
 /// A campaign reads `retained` only where the policy record at its commit states the version its pin

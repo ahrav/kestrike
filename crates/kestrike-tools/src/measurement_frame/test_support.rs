@@ -46,10 +46,11 @@ pub(crate) fn items(value: &Value) -> &[Value] {
 
 /// `padded_key` returns the cell key `key` with its last value, `n_max`, replaced by an array of
 /// 1,000,000 zeros written with no space, and its first ten values in the layout of [`json::line`].
-/// The padded key names the campaign and the term that `key` names. Its text holds about 2 MB, and
-/// on a 64-bit host its decoded array asks for one reservation of more than 16 MiB, the thread limit
-/// [`UNFIT_LIMIT`](crate::hit_gate::test_support::UNFIT_LIMIT), under which the read and the parse
-/// of a file that holds the key as a text still fit.
+/// The padded key names the campaign and the term that `key` names. The appended array holds
+/// 2,000,001 bytes of text, and on a 64-bit host its decode asks for one reservation of more than
+/// 16 MiB, the thread limit [`UNFIT_LIMIT`](crate::hit_gate::test_support::UNFIT_LIMIT). The helper
+/// bounds neither the first ten values nor a file that holds the key: each case that reads such a
+/// file shows for its own fixture that the read and the parse fit under that limit.
 ///
 /// # Panics
 ///

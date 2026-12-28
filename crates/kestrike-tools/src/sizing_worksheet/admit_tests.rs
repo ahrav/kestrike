@@ -756,48 +756,53 @@ fn a_read_that_faults_names_the_input_and_faults_again_in_the_same_context() {
 
 /// The decode of a measured value's cell key that finds no room is the marked refusal of `admit`,
 /// with no sentence and so no name of the input, where an empty map in its place would give a
-/// missing value. The recorded value names a key padded past the limit, over a copy of its cell in
-/// the receipt; with room it is admitted with the recorded value and conditions.
+/// missing value. The recorded value is admitted under the limit, so the limit alone refuses
+/// nothing of this admission. With its cell copied in the receipt under a key padded past the
+/// limit, the value is admitted with room, with the recorded value and conditions, and refused
+/// under the limit.
 #[test]
 fn a_cell_key_that_finds_no_room_is_refused_with_no_sentence_and_no_missing_value() {
     let measured = row("measured");
-    let mut documents = Documents::of(measured);
-    let padded = padded_key(detection_key());
-    let Value::Object(receipt) = &mut documents.receipt else {
+    let plain = Documents::of(measured);
+    let mut padded = Documents::of(measured);
+    let key = padded_key(detection_key());
+    let Value::Object(receipt) = &mut padded.receipt else {
         panic!("the recorded receipt is an object");
     };
     let Some(Value::Object(cells)) = receipt.get_mut("cells") else {
         panic!("the recorded receipt holds its cells");
     };
     let cell = member(cells, detection_key()).clone();
-    cells.insert(padded.as_str(), cell);
+    cells.insert(key.as_str(), cell);
     let path = json::parse(r#"["values", "detection", 0, "cell"]"#).expect("a path");
-    documents.put(array(&path), Value::String(Text::from(padded)));
+    padded.put(array(&path), Value::String(Text::from(key)));
     let files = Files::new();
-    let values = files.localized(&documents.values);
-    let mut context = Context::new(
-        &documents.frame,
-        object(&documents.inputs),
-        &values,
-        Ok(object(&documents.receipt)),
-        None,
-    );
     let name = Text::from("detection");
-    let entry = object(&documents.inputs)
-        .get("detection")
-        .expect("the worksheet holds detection");
-    let whole =
-        admit(&name, entry, &documents.scenario, &mut context).map(|(value, conditions)| {
-            let scrubbed = conditions.iter().map(|sentence| files.scrubbed(sentence));
-            (value, scrubbed.collect())
-        });
+    let admitted = |documents: &Documents, limit: usize| {
+        let values = files.localized(&documents.values);
+        let mut context = Context::new(
+            &documents.frame,
+            object(&documents.inputs),
+            &values,
+            Ok(object(&documents.receipt)),
+            None,
+        );
+        let entry = object(&documents.inputs)
+            .get("detection")
+            .expect("the worksheet holds detection");
+        limited(limit, || {
+            admit(&name, entry, &documents.scenario, &mut context)
+        })
+    };
     assert!(
-        outcomes(vec![whole]) == expected(measured),
+        outcomes(vec![admitted(&plain, UNFIT_LIMIT)]) == expected(measured),
+        "the recorded value is admitted under the limit"
+    );
+    assert!(
+        outcomes(vec![admitted(&padded, usize::MAX)]) == expected(measured),
         "with room the padded key admits the recorded value and conditions"
     );
-    match limited(UNFIT_LIMIT, || {
-        admit(&name, entry, &documents.scenario, &mut context)
-    }) {
+    match admitted(&padded, UNFIT_LIMIT) {
         Err(refusal) => assert!(
             refusal == Refusal::unfit(),
             "the refusal is the marked fault with no sentence"

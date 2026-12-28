@@ -707,9 +707,11 @@ fn a_cell_key_with_a_lone_surrogate_is_no_cell_identity_where_the_script_cites_i
 
 /// The decode of a cited cell's key that finds no room is the marked refusal, which ends the
 /// report, and no citation problem, with which the report would go on to a receipt. The cited
-/// receipt holds the recorded entry under a key padded past the limit, and its own read and parse
-/// fit under the limit, so the refusal is the decode's. With room the padded key gives the
-/// recorded citation under that key and the digest of the new bytes.
+/// receipt holds the recorded entry under a key padded past the limit. The preflight reads and
+/// parses this fixture's receipt under the same limit, which rules out the receipt's read and its
+/// parse, the other failures that `cited` returns as its error here; it rules out no later fault.
+/// With room the padded key gives the recorded citation under that key and the digest of the new
+/// bytes.
 #[test]
 fn a_cited_cell_key_that_finds_no_room_is_a_refusal_and_no_citation_problem() {
     let row = named("cited", CITED);
@@ -731,7 +733,7 @@ fn a_cited_cell_key_that_finds_no_room_is_a_refusal_and_no_citation_problem() {
     let sha256 = crate::python::hexdigest(&bytes);
     let scratch = Scratch::new("verdict-unfit");
     let path = scratch.0.join("cited.json");
-    fs::write(&path, &bytes).expect("the receipt is written");
+    crate::hit_gate::test_support::file(&path, &bytes);
     let mut reference = Object::new();
     reference.insert(
         "path",
