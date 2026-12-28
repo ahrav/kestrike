@@ -41,13 +41,6 @@ const OFF: Given<bool> = Given {
     given: false,
 };
 
-/// The posture of a host with a guest IOMMU and VFIO in IOMMU mode, for which the registration's rule admits the
-/// virtual address mode under either policy.
-const IOMMU: DmaObserved = DmaObserved {
-    guest_iommu: Some(true),
-    vfio_no_iommu: Some(false),
-};
-
 /// The scripted controller's Get Features reads back this host identifier.
 fn own() -> Pair {
     Pair {
@@ -4746,6 +4739,7 @@ fn the_mode_prints_its_inputs_in_force_on_standard_error_ahead_of_a_claim_that_r
                 given: true,
             };
             let line = "kestrike-soak: inputs in force: mode acceptance; KESTRIKE_ALLOW_NO_IOMMU=on (given)\n";
+            let reads = std::cell::Cell::new(0);
             let mode = |state: std::path::PathBuf| {
                 crate::exact_child::on_standard_error(file.as_fd(), || {
                     on_standard_output(&report, || {
@@ -4759,14 +4753,18 @@ fn the_mode_prints_its_inputs_in_force_on_standard_error_ahead_of_a_claim_that_r
                             |lock, provenance, device, out| {
                                 assert_eq!(std::fs::read_to_string(&log).unwrap(), line);
                                 let host = setup.host();
+                                // No policy admits an address mode for an IOMMU class that cannot be read, so a
+                                // mode that held its policy to the posture ahead of its claim would end on the
+                                // posture's line.
+                                let observed = || {
+                                    reads.set(reads.get() + 1);
+                                    DmaObserved {
+                                        guest_iommu: None,
+                                        vfio_no_iommu: Some(false),
+                                    }
+                                };
                                 super::acceptance::opened(
-                                    host,
-                                    lock,
-                                    provenance,
-                                    device,
-                                    on.value,
-                                    || IOMMU,
-                                    out,
+                                    host, lock, provenance, device, on.value, observed, out,
                                 )
                             },
                         )
@@ -4787,6 +4785,11 @@ fn the_mode_prints_its_inputs_in_force_on_standard_error_ahead_of_a_claim_that_r
                 Some(Ok(Judged::Refused)),
                 "the mode ends at its claim"
             );
+            assert_eq!(
+                reads.get(),
+                0,
+                "a mode that ends at its claim reads no posture"
+            );
             assert_eq!(std::fs::read_to_string(&log).unwrap(), line);
             let printed = std::fs::read_to_string(dir.join("out")).unwrap();
             assert!(
@@ -4803,8 +4806,9 @@ fn the_mode_prints_its_inputs_in_force_on_standard_error_ahead_of_a_claim_that_r
 /// the host shows no guest IOMMU and VFIO in no-IOMMU mode under the policy that allows no host without an IOMMU;
 /// in the second the IOMMU class cannot be read under the policy that allows one. The registration's rule admits
 /// neither address mode for either row, so the mode ends with the line of that posture, which names the row's
-/// policy and both readings as the row set them, behind one read. No record is printed, the scripted driver took
-/// no call, and the device lock is free behind the end.
+/// policy and both readings as the row set them, behind one read. The read finds the device lock held, so it
+/// stands behind the mode's claim. No record is printed, the scripted driver took no call, and the device lock
+/// is free behind the end.
 ///
 /// The case holds the process's one environment start across the mode, so no initialization can be entered
 /// and no device probed: a mode that went on to its environment would end with that stage's refusal. The mode's
@@ -4853,6 +4857,10 @@ fn the_mode_ends_ahead_of_its_arena_where_its_policy_admits_no_address_mode_for_
                 let reads = std::cell::Cell::new(0);
                 let observed = || {
                     reads.set(reads.get() + 1);
+                    assert!(
+                        DeviceLock::acquire(&locks, BDF).is_err(),
+                        "{line}: the mode reads the posture under its device claim"
+                    );
                     shown
                 };
                 let mut out = Watched::default();

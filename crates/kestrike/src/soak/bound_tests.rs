@@ -5355,6 +5355,10 @@ fn the_shipped_steps_attach_twice_under_shares_of_the_run_s_claim_and_the_device
 /// no device probed: a run that went on to its environment would end with that stage's refusal. The run's storage
 /// and arena have no stand-in, so the case holds the end ahead of the storage by the returned line: on a host
 /// with no hugepages a run that built its storage ahead of the check ends with its arena's line.
+///
+/// In the third row the run's admission refuses a zero run, over a posture that no policy admits. The run ends on
+/// the admission's line with no read of the posture: a run that held its policy to the posture ahead of its
+/// admission would end on the posture's line, behind one read.
 #[test]
 fn the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mode_for_the_host_s_posture()
  {
@@ -5375,36 +5379,50 @@ fn the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mo
                 nvme,
             } = super::bound::recorded(&host, &setup.lock).unwrap();
             let recorded = RecordedHost { instance, boot };
+            let unreadable = DmaObserved {
+                guest_iommu: None,
+                vfio_no_iommu: Some(false),
+            };
             let rows = [
                 (
-                    false,
+                    BoundConfig {
+                        allow_no_iommu: false,
+                        ..QUICK_BOUND
+                    },
                     DmaObserved {
                         guest_iommu: Some(false),
                         vfio_no_iommu: Some(true),
                     },
                     "DMA policy: DmaPolicy { allow_no_iommu: false } admits no address mode for \
                      DmaObserved { guest_iommu: Some(false), vfio_no_iommu: Some(true) }",
+                    1,
                 ),
                 (
-                    true,
-                    DmaObserved {
-                        guest_iommu: None,
-                        vfio_no_iommu: Some(false),
+                    BoundConfig {
+                        allow_no_iommu: true,
+                        ..QUICK_BOUND
                     },
+                    unreadable,
                     "DMA policy: DmaPolicy { allow_no_iommu: true } admits no address mode for \
                      DmaObserved { guest_iommu: None, vfio_no_iommu: Some(false) }",
+                    1,
+                ),
+                (
+                    BoundConfig {
+                        run: Duration::ZERO,
+                        ..QUICK_BOUND
+                    },
+                    unreadable,
+                    "run: zero seconds",
+                    0,
                 ),
             ];
-            for (allow_no_iommu, shown, line) in rows {
+            for (bound, shown, line, read) in rows {
                 let prepared = store_prepared(&host, &mut setup.lock, nvme.clone()).unwrap();
                 assert!(
                     prepared.3.is_some(),
                     "premise: the open of a single-reach store took the run's claim"
                 );
-                let bound = BoundConfig {
-                    allow_no_iommu,
-                    ..QUICK_BOUND
-                };
                 let reads = Cell::new(0);
                 let observed = || {
                     reads.set(reads.get() + 1);
@@ -5425,9 +5443,9 @@ fn the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mo
                 assert_eq!(
                     ended,
                     Err(line.to_owned()),
-                    "the run ends with the posture's line"
+                    "the run ends with the row's line"
                 );
-                assert_eq!(reads.get(), 1, "{line}: the run reads the posture once");
+                assert_eq!(reads.get(), read, "{line}: the run's reads of the posture");
                 assert_eq!(
                     String::from_utf8_lossy(&receipt),
                     "",
