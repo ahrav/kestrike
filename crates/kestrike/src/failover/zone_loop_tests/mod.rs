@@ -56,5 +56,6 @@ mod unserved;
 mod unserved_end;
 mod unserved_page;
 mod walk;
+mod walk_unopened;
 mod wide_record;
 pub(crate) mod world;

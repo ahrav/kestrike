@@ -59,6 +59,7 @@ mod sweep;
 mod unhealthy;
 mod unknown_build;
 mod wait;
+mod walk_successor;
 mod ways_on;
 mod wide;
 
