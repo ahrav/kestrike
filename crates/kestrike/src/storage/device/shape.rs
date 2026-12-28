@@ -41,7 +41,12 @@ use super::identify::{AttachFacts, ReadShare};
 use super::reservation::ReservationLimits;
 use super::table::{TableError, check_geometry};
 use crate::bind::DeviceKind;
+use crate::failover::records::UNIT_ENTRIES;
 use crate::net::BUFFERS_PER_READ;
+
+/// The most slots one walk turn of a capture pass visits, whatever the device kind.
+pub(crate) const WALK_SLOTS_MOST: u32 = 10 * UNIT_ENTRIES as u32;
+const _: () = assert!(WALK_SLOTS_MOST == 410);
 
 /// The bounds [`Volume::attach`](crate::storage::Volume::attach) takes from its storage, its arena and its table
 /// depth.
@@ -587,6 +592,45 @@ impl AttachShape {
         }
     }
 
+    pub(crate) const fn suffix_flush_ns(kind: DeviceKind) -> u64 {
+        match kind {
+            DeviceKind::Nvme => 250_000,
+            DeviceKind::Ebs | DeviceKind::Hdd => 1,
+        }
+    }
+
+    /// The slots one walk turn of a capture pass visits on a device of `kind`: the entries of ten checkpoint units
+    /// on an instance NVMe drive and of one unit on a volume and on a rotating disk.
+    pub(crate) const fn walk_slots(kind: DeviceKind) -> u32 {
+        match kind {
+            DeviceKind::Nvme => WALK_SLOTS_MOST,
+            DeviceKind::Ebs | DeviceKind::Hdd => UNIT_ENTRIES as u32,
+        }
+    }
+
+    /// The most blocks of a tenure's suffix log that one write command carries on a device of `kind`.
+    pub(crate) const fn suffix_run(kind: DeviceKind) -> u64 {
+        match kind {
+            DeviceKind::Hdd => 64,
+            DeviceKind::Nvme | DeviceKind::Ebs => 1,
+        }
+    }
+
+    /// The suffix-log writer emits run form 0.
+    pub(crate) const RUN_FORM_WRITTEN: u32 = 0;
+
+    /// The replay reads run forms 0 to 1.
+    pub(crate) const RUN_FORMS_READ: (u32, u32) = (0, 1);
+
+    pub(crate) const SHARED_PASS: (u64, u64) = Self::pass_share(DeviceKind::Ebs);
+
+    pub(crate) const fn pass_share(kind: DeviceKind) -> (u64, u64) {
+        match kind {
+            DeviceKind::Nvme => (200_000_000, 400_000_000),
+            DeviceKind::Ebs | DeviceKind::Hdd => (64 << 20, 64 << 20),
+        }
+    }
+
     pub(crate) const fn expected(kind: DeviceKind, chunk: u32) -> Self {
         match (kind, Self::select(Self::expected_grant(kind), chunk)) {
             (DeviceKind::Hdd, Ok(_)) => Self::HDD,
@@ -891,6 +935,19 @@ mod tests {
     use crate::bind::{DeviceKind, identities};
 
     const CHUNK: u32 = 8192;
+
+    #[test]
+    fn a_pass_takes_200_and_400_mb_a_second_on_nvme_and_64_mib_on_ebs_and_hdd() {
+        let rows = [
+            (DeviceKind::Nvme, (200_000_000, 400_000_000)),
+            (DeviceKind::Ebs, (67_108_864, 67_108_864)),
+            (DeviceKind::Hdd, (67_108_864, 67_108_864)),
+        ];
+        for (kind, share) in rows {
+            assert_eq!(AttachShape::pass_share(kind), share, "{kind}");
+        }
+        assert_eq!(AttachShape::SHARED_PASS, (67_108_864, 67_108_864));
+    }
 
     #[test]
     fn the_row_of_nvme_asks_two_queue_pairs_of_1024_entries_and_every_other_row_one_of_the_layer_s()

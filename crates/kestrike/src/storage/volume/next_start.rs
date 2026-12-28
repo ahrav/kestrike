@@ -361,6 +361,9 @@ pub enum StartRefusal {
     Stopped,
     /// The driver's or the clock's code unwound inside a check.
     Unwound,
+    /// The reader of the configuration file that the host's next start loads refused the file, or holds no judgment
+    /// of it.
+    File,
 }
 
 impl StartRefusal {
@@ -382,6 +385,7 @@ impl StartRefusal {
             Self::Unreserved { .. } | Self::Reserved { .. } => "ready",
             Self::SequenceArena => "capture",
             Self::Load(_) | Self::Clock { .. } => "load",
+            Self::File => "configuration",
         }
     }
 }

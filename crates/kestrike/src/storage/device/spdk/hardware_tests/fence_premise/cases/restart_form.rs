@@ -1,7 +1,8 @@
 //! The restart's form on the bound volume: an earlier incarnation's writes outstanding at a proven controller
 //! disable, then its successor's same-host restart through the host's fencer, whose self Preempt-and-Abort is the
 //! trial's fence, and the scans through the driver the fencer released. The case's check, under its owner lock
-//! and ahead of its environment's start, is the admission of the recorded pair and then the enrollment of the
+//! and ahead of its environment's start, is the admission of the recorded pair, by the owner lock's restart
+//! admission and by the state directory's signed assignment, and then the enrollment of the
 //! admitted record in the successor's fixture (`enrolled` of the hardware tests' root): a pair that fixture
 //! cannot enroll ends the case there, ahead of the earlier incarnation's first write, and every successor runs
 //! over that one enrollment.
