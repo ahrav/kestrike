@@ -2869,14 +2869,16 @@ fn a_planned_rerun_is_written_behind_a_serving_tenure_s_planned_withdrawal_alone
 }
 
 /// The exercise's kill reaches the child that the record names and no other process, and its note names
-/// that child. While the first child serves, the script lays five records in a second state directory,
+/// that child. While the first child serves, the script lays six records in a second state directory,
 /// each the first child's `start` line with one thing changed: a start tick one greater, another word in
-/// the command line, no start tick, an `end` line behind it, and a `start` line behind it whose process
-/// ID does not read. A kill over each is refused by its own
+/// the command line, no start tick, an `end` line behind it, a `start` line behind it whose process
+/// ID does not read, and behind it the `start` line and the `end` line of a newer child under another
+/// process ID. A kill over each is refused by its own
 /// cause, writes no kill file, and leaves the child running, which a descriptor of the child shows: a kill
 /// that signalled the recorded process ID, with no comparison of the tick and the command line, would end
-/// the child under the first two, and a kill that fell back to the child ahead of a start it cannot read
-/// would end it under the last, where the record's newest child is another process. The kill over the
+/// the child under the first two, a kill that fell back to the child ahead of a start it cannot read
+/// would end it under the fifth, where the record's newest child is another process, and a kill that
+/// took the newest child with no end, in the place of the newest child, would end it under the last. The kill over the
 /// supervisor's own state directory then ends the first
 /// child: the shell reads that end as signal 9 and starts the second child, which runs to the stop, so
 /// the signal reached neither the supervising process, which is the case's own, nor the next child. The
@@ -2910,12 +2912,21 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
                 );
                 let pid = format!(" pid={} ", began.pid);
                 let unread = format!("{line}\n{}", line.replace(&pid, " pid=x "));
+                let (named, next) = (began.incarnation, began.incarnation + 1);
+                let newer = line.replace(&pid, " pid=1 ").replace(
+                    &format!(" incarnation={named} "),
+                    &format!(" incarnation={next} "),
+                );
+                let newer = format!(
+                    "{line}\n{newer}\nend volume=vol-0a incarnation={next} at_us=2 exit=0 label=stopped"
+                );
                 let changed = [
                     (line.replace(&tick, &format!(" started={later} ")), "unheld"),
                     (line.replace(" stub ", " stud "), "unheld"),
                     (line.replace(&tick, " started=none "), "unnamed"),
                     (end, "no child"),
                     (unread, "no child"),
+                    (newer, "no child"),
                 ];
                 for (record, cause) in changed {
                     assert_ne!(record, line, "{cause}");

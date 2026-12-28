@@ -490,7 +490,11 @@ fn an_end_under_a_word_the_table_does_not_hold_is_the_newest_end_with_its_word_k
 /// which names the child ahead of it, is read for none; a `start` line whose time does not read, with
 /// one of the three fields every line carries, ends the child ahead of it the same way: the `status` and
 /// the `end` behind it, which name that child, leave it as it was, where a reader that passed such a line
-/// over would give the child a serving time and an end. A `start` line with no command field, and one
+/// over would give the child a serving time and an end. Two starts of one volume and incarnation are two
+/// children: the `status` and the `end` behind the second are the second's, and the first, which has no
+/// end, stays as it was, where a reader that gave a line to the first child with no end that it names
+/// would end the first.
+/// A `start` line with no command field, and one
 /// that its line feed does not end, are no child either.
 #[test]
 fn the_reader_gives_each_child_its_own_status_lines_and_its_end_in_the_record_s_order() {
@@ -567,7 +571,28 @@ fn the_reader_gives_each_child_its_own_status_lines_and_its_end_in_the_record_s_
         "status volume=vol-0a incarnation=8 at_us=1410 phase=Serving\n",
         "end volume=vol-0a incarnation=8 at_us=1420 exit=0 label=stopped\n",
     );
-    assert_eq!(runs(format!("{third}{headless}").as_bytes()), [running]);
+    assert_eq!(
+        runs(format!("{third}{headless}").as_bytes()),
+        [running.clone()]
+    );
+    let again = concat!(
+        "start volume=vol-0a incarnation=8 at_us=1500 pid=47 started=none command=/bin/owner run\n",
+        "status volume=vol-0a incarnation=8 at_us=1510 phase=Serving\n",
+        "end volume=vol-0a incarnation=8 at_us=1520 exit=0 label=stopped\n",
+    );
+    let second = run(
+        start(8, 1500, 47),
+        None,
+        "/bin/owner run",
+        Phase::Serving,
+        (1510, 1510),
+        Some(1510),
+        Some(end(8, 1520, Waited::Exit(0), Some(Ended::Stopped))),
+    );
+    assert_eq!(
+        runs(format!("{third}{again}").as_bytes()),
+        [running, second]
+    );
     let short = "start volume=vol-0a incarnation=8 at_us=1300 pid=43 started=4\n";
     assert_eq!(runs(short.as_bytes()), []);
     assert_eq!(runs(third.lines().next().unwrap().as_bytes()), []);
