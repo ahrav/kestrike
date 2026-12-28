@@ -74,6 +74,14 @@ pub(crate) const BEHIND_ROUNDS: u64 = 300;
 /// A host of [`Scenario::HandoffWave`] sets its agent's staleness bound to this many rounds.
 pub(crate) const STALE_ROUNDS: u64 = 3;
 
+fn progress() -> u64 {
+    static ROUNDS: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| {
+        let set = std::env::var("WALK_PROGRESS").ok();
+        set.map_or(600, |rounds| rounds.parse().expect("a count of rounds"))
+    });
+    *ROUNDS
+}
+
 /// The gate's bounds at simulation scale: `hosts` hosts and one handoff in flight per zone, an observation window
 /// of four report periods, a progress bound of 600 rounds, a hold alarm after 400 rounds, a retry backoff of 40 rounds
 /// and a spacing of zero.
@@ -83,7 +91,7 @@ pub(crate) fn bounds(hosts: u8) -> Bounds {
         u32::from(hosts),
         1,
         rounds(4 * super::hosts::REPORT_ROUNDS),
-        rounds(600),
+        rounds(progress()),
         rounds(400),
         rounds(40),
         0,
@@ -398,6 +406,22 @@ pub(super) struct Walk {
     pub(super) acts: Vec<(u64, Act)>,
     pub(super) shown: Vec<String>,
     pub(super) last: String,
+    pub(super) served: std::collections::BTreeMap<usize, bool>,
+    pub(super) gaps: Vec<(u32, u64, Option<u64>)>,
+    pub(super) doubles: Vec<(u64, u32, Vec<u64>)>,
+    pub(super) moves: Vec<(u64, u32, u64)>,
+    pub(super) counts: Vec<(u32, u32, u64)>,
+    pub(super) beside: Vec<(u64, u64, Vec<u64>, Vec<u32>)>,
+    pub(super) seen: usize,
+    pub(super) start: u64,
+    pub(super) behind: Vec<u64>,
+    pub(super) rel: Vec<(u64, Act)>,
+    pub(super) gone: Option<(usize, u64)>,
+    pub(super) losses: usize,
+    pub(super) died: Option<u64>,
+    pub(super) first: Vec<(u64, String)>,
+    pub(super) opened: bool,
+    pub(super) classes: Vec<(u32, String)>,
 }
 
 impl Walk {
@@ -412,6 +436,22 @@ impl Walk {
             acts: Vec::new(),
             shown: Vec::new(),
             last: String::new(),
+            served: std::collections::BTreeMap::new(),
+            gaps: Vec::new(),
+            doubles: Vec::new(),
+            moves: Vec::new(),
+            counts: Vec::new(),
+            beside: Vec::new(),
+            seen: 0,
+            start: 0,
+            behind: Vec::new(),
+            rel: Vec::new(),
+            gone: None,
+            losses: 0,
+            died: None,
+            first: Vec::new(),
+            opened: false,
+            classes: Vec::new(),
         }
     }
 }
@@ -796,6 +836,19 @@ impl<'c> Fleet<'c> {
             .zone_loop
             .as_mut()
             .expect("an open loop");
+        if r == 0
+            && controller.opened
+            && let Some(walk) = self.waves.walk.as_mut()
+        {
+            let round = self.round.saturating_sub(self.host_start);
+            if !walk.rel.is_empty() {
+                walk.acts = (walk.rel.iter())
+                    .map(|&(at, act)| (round + at, act))
+                    .collect();
+            }
+            walk.opened = true;
+            walk.shown.push(format!("{round:>5}  a loop starts"));
+        }
         let mut named = Predecessor::Read;
         if r == 0
             && controller.opened
@@ -815,10 +868,29 @@ impl<'c> Fleet<'c> {
 
     pub(super) fn lose_loop(&mut self) {
         let round = self.round.saturating_sub(self.host_start);
-        let due = self.host_start > 0 && self.waves.lost.contains(&round);
-        if due && self.reconcilers[0].status == super::reconcile::Status::Running {
+        if self.host_start == 0 || self.reconcilers[0].status != super::reconcile::Status::Running {
+            return;
+        }
+        let due = match self.waves.walk.as_mut() {
+            None => self.waves.lost.contains(&round),
+            Some(walk) => {
+                let due = (self.waves.lost.get(walk.losses)).is_some_and(|&lost| lost <= round);
+                walk.losses += usize::from(due);
+                if due {
+                    walk.shown.push(format!("{round:>5}  the loop is lost"));
+                }
+                due
+            }
+        };
+        if due {
             self.drop_loop(0);
         }
+    }
+
+    pub(super) fn walk_withholds(&self, member: usize) -> bool {
+        let round = self.round.saturating_sub(self.host_start);
+        let gone = (self.waves.walk.as_ref()).and_then(|walk| walk.gone);
+        self.host_start > 0 && gone.is_some_and(|(of, from)| of == member && round >= from)
     }
 
     pub(super) fn walked(&mut self, r: usize) -> bool {
@@ -897,6 +969,105 @@ impl<'c> Fleet<'c> {
         lost
     }
 
+    pub(super) fn walk_round(&mut self, live: &Live<'_>) {
+        if self.host_start == 0 || self.waves.walk.is_none() {
+            return;
+        }
+        let round = self.round - self.host_start;
+        let fired = self
+            .faults
+            .fired
+            .first()
+            .copied()
+            .flatten()
+            .map(|(at, _)| at);
+        let withheld = (self.waves.walk.as_ref().and_then(|walk| walk.gone))
+            .filter(|&(member, from)| {
+                round >= from && self.reruns.values().any(|&(of, ..)| of == member)
+            })
+            .map(|_| round);
+        let mut losses = Vec::new();
+        if let Some(walk) = self.waves.walk.as_mut()
+            && walk.died.is_none()
+            && let Some(died) = fired.or(withheld)
+        {
+            walk.died = Some(died);
+            walk.shown
+                .push(format!("{died:>5}  the host's fault fires"));
+            losses = walk.behind.iter().map(|behind| died + behind).collect();
+        }
+        self.waves.lost.extend(losses);
+        self.waves.lost.sort_unstable();
+        let zone = self.reconcilers[0].zone;
+        let slots = |at: usize| {
+            let deposed = (self.deposed.iter().enumerate())
+                .filter(move |(_, (of, _))| *of == at)
+                .map(|(index, _)| self.cells.len() + index);
+            std::iter::once(at).chain(deposed)
+        };
+        let mut read = Vec::new();
+        for at in self.zone_cells(zone) {
+            let record = self.record_now(at);
+            let running = |slot: &usize| self.stepping(*slot);
+            let tenures: Vec<&super::Serving<'_>> = slots(at)
+                .filter(running)
+                .filter_map(|slot| live.get(slot).and_then(Option::as_ref))
+                .collect();
+            let served = (tenures.iter()).any(|held| super::serves(&self.cells[at], held, &record));
+            let owners: Vec<u64> = (tenures.iter())
+                .filter(|held| {
+                    held.duty_exit.is_none()
+                        && held.owner.authority_report().state
+                            == crate::failover::serving::State::Serving
+                        && held.owner.readiness() == crate::storage::Readiness::Live
+                })
+                .map(|held| held.host.get())
+                .collect();
+            let shard = self.cells[at].placement.shard.get();
+            read.push((at, shard, served, owners, record.owner.get()));
+        }
+        let down: Vec<u64> = (self.hosts.iter().zip(&self.topology.members))
+            .filter(|(host, member)| member.zone == zone && host.up != super::hosts::Up::Running)
+            .map(|(_, member)| member.host.get())
+            .collect();
+        let admitted: Vec<(u64, u64)> = (self.waves.log.borrow().admitted.iter())
+            .filter(|(_, of, ..)| *of == zone.0)
+            .map(|&(at, _, host, _)| (at, host))
+            .collect();
+        let walk = self.waves.walk.as_mut().expect("a walk");
+        for (at, shard, served, owners, owner) in &read {
+            let before = walk.served.insert(*at, *served);
+            match (before, *served) {
+                (Some(true), false) => walk.gaps.push((*shard, round, None)),
+                (Some(false), true) => {
+                    let open = walk.gaps.iter_mut().rev().find(|gap| gap.0 == *shard);
+                    if let Some(gap) = open {
+                        gap.2 = Some(round);
+                    }
+                }
+                _ => {}
+            }
+            if owners.len() > 1 {
+                walk.doubles.push((round, *shard, owners.clone()));
+            }
+            let last = walk.moves.iter().rev().find(|row| row.1 == *shard);
+            if last.is_none_or(|row| row.2 != *owner) {
+                walk.moves.push((round, *shard, *owner));
+            }
+        }
+        let unserved: Vec<u32> = (read.iter())
+            .filter(|(_, _, served, ..)| !served)
+            .map(|&(_, shard, ..)| shard)
+            .collect();
+        for &(at, host) in admitted.iter().skip(walk.seen) {
+            if !down.is_empty() || !unserved.is_empty() {
+                walk.beside.push((at, host, down.clone(), unserved.clone()));
+            }
+        }
+        walk.seen = admitted.len();
+        walk.start = self.host_start;
+    }
+
     pub(super) fn show_walk(
         &mut self,
         r: usize,
@@ -907,6 +1078,11 @@ impl<'c> Fleet<'c> {
         }
         let round = self.round - self.host_start;
         let status = survey.status();
+        let opens =
+            (self.waves.records.get(&self.reconcilers[r].zone.0)).map_or(0, |record| record.opens);
+        let counted: Vec<(u32, u64)> = (status.shards.iter())
+            .filter_map(|row| Some((row.shard.get(), row.unserved?.counted_us / ROUND_US)))
+            .collect();
         let gate = status
             .gate
             .as_ref()
@@ -926,12 +1102,27 @@ impl<'c> Fleet<'c> {
                     )),
                 )
             });
+        let classes = (self.waves.walk.as_ref()).map_or(Vec::new(), |walk| walk.classes.clone());
+        let class = |shard: u32| {
+            let held = classes.iter().find(|(of, _)| *of == shard);
+            held.map_or("Served", |(_, class)| class.as_str())
+                .to_owned()
+        };
         let rows: Vec<String> = (status.shards.iter())
             .filter(|row| {
                 row.state != crate::failover::zone_loop::status::ShardState::Protected
                     || row.blocker.is_some()
+                    || class(row.shard.get()) != "Served"
             })
-            .map(|row| format!("s{} {:?} {:?}", row.shard.get(), row.state, row.blocker))
+            .map(|row| {
+                format!(
+                    "s{} {:?} {:?} {}",
+                    row.shard.get(),
+                    row.state,
+                    row.blocker,
+                    class(row.shard.get())
+                )
+            })
             .collect();
         let decided = (self.reconcilers[r].zone_loop.as_ref())
             .and_then(|zone_loop| zone_loop.deployed())
@@ -951,6 +1142,27 @@ impl<'c> Fleet<'c> {
             rows.join(", ")
         );
         let walk = self.waves.walk.as_mut().expect("a walk");
+        for (shard, rounds) in counted {
+            let held = walk
+                .counts
+                .iter_mut()
+                .find(|row| (row.0, row.1) == (opens, shard));
+            match held {
+                Some(row) => row.2 = row.2.max(rounds),
+                None => walk.counts.push((opens, shard, rounds)),
+            }
+        }
+        if walk.opened && !status.holds.warm_up {
+            walk.opened = false;
+            let counts: Vec<String> = (status.shards.iter())
+                .filter_map(|row| Some((row.shard.get(), row.unserved?.counted_us / ROUND_US)))
+                .map(|(shard, rounds)| format!("s{shard} unserved {rounds}"))
+                .collect();
+            walk.first.push((
+                round,
+                format!("{} | {}", rows.join(", "), counts.join(", ")),
+            ));
+        }
         if line != walk.last || !decided.is_empty() {
             walk.shown.push(format!("{round:>5}  {line}{decided}"));
         }

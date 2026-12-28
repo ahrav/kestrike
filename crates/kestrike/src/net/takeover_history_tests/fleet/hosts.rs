@@ -4316,6 +4316,9 @@ impl<'c> Fleet<'c> {
         if let Some(grace) = self.grace_us.or_else(super::ended::grace) {
             agent.set_restart_grace(grace);
         }
+        if crate::failover::zone_loop::config::in_seconds() {
+            agent.set_stale(3 * ROUND_US);
+        }
         if matches!(self.config.scenario, Scenario::HandoffWave { .. }) {
             agent.set_stale(super::waves::STALE_ROUNDS * ROUND_US);
         }
@@ -5972,7 +5975,9 @@ impl<'c> Fleet<'c> {
     /// rerun stays queued until the host resumes; a run that ends with the host still paused leaves it unrun.
     fn rerun_due(&self) -> Option<usize> {
         let mut queued = self.reruns.iter();
-        queued.find_map(|(&at, &(member, ..))| (self.hosts[member].up != Up::Paused).then_some(at))
+        queued.find_map(|(&at, &(member, ..))| {
+            (self.hosts[member].up != Up::Paused && !self.walk_withholds(member)).then_some(at)
+        })
     }
 
     /// Tracks the settle phase of a run whose reconcilers run. The phase starts at the first round with every

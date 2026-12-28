@@ -53,6 +53,12 @@ use super::{FIRST_HOST_ID, Fleet, Plant};
 
 /// The rounds between two ticks of a reconciler's loop.
 pub(crate) const TICK_ROUNDS: u64 = 2;
+pub(crate) fn tick_rounds() -> u64 {
+    match crate::failover::zone_loop::config::in_seconds() {
+        true => 10,
+        false => TICK_ROUNDS,
+    }
+}
 /// The rounds a crashed reconciler stays down before its next incarnation starts.
 pub(crate) const RESTART_ROUNDS: u64 = 6;
 /// Each run tests whether every shard settles within `REPAIR_SETTLE_ROUNDS` rounds of the settle phase's start.
@@ -1315,7 +1321,7 @@ pub(crate) fn zone_config(zone: Zone, shards: usize, cap: usize) -> ZoneConfig {
         Controller::Absent,
     );
     let rounds = |n: u64| n * ROUND_US;
-    config.tick_us = rounds(TICK_ROUNDS);
+    config.tick_us = rounds(tick_rounds());
     config.fresh_periods = 2;
     config.silent_periods = SILENT_PERIODS;
     config.stopped_dwell_us = rounds(20);
@@ -1334,6 +1340,21 @@ pub(crate) fn zone_config(zone: Zone, shards: usize, cap: usize) -> ZoneConfig {
     config.create_backoff_us = rounds(10);
     config.create_backoff_max_us = rounds(80);
     config.attach_window_us = rounds(100);
+    if crate::failover::zone_loop::config::in_seconds() {
+        config.fresh_periods = 3;
+        config.silent_periods = 6;
+        config.stopped_dwell_us = rounds(300);
+        config.impaired_dwell_us = rounds(180);
+        config.attach_settle_us = rounds(30);
+        config.attach_stuck_us = rounds(900);
+        config.detach_settle_us = rounds(300);
+        config.enroll_stuck_us = rounds(300);
+        config.create_settle_us = rounds(300);
+        config.standby_target_us = rounds(600);
+        config.create_backoff_us = rounds(60);
+        config.create_backoff_max_us = rounds(600);
+        config.attach_window_us = rounds(600);
+    }
     config.population_cap = cap;
     config
 }
@@ -1830,7 +1851,7 @@ impl Fleet<'_> {
             return;
         }
         let round = self.round;
-        if !round.is_multiple_of(TICK_ROUNDS) {
+        if !round.is_multiple_of(tick_rounds()) {
             return;
         }
         self.lose_loop();
@@ -2036,7 +2057,7 @@ impl Fleet<'_> {
             let opened = self.open_loop(r);
             self.reconcilers[r].zone_loop = Some(opened);
             self.control_open(r);
-            self.sealers.open(r, TICK_ROUNDS * ROUND_US);
+            self.sealers.open(r, tick_rounds() * ROUND_US);
         }
         let now = loop_now(self.round);
         let zone = self.reconcilers[r].zone;
@@ -2053,6 +2074,14 @@ impl Fleet<'_> {
         let served = std::mem::take(&mut self.reconcilers[r].effects.borrow_mut().stale_served);
         self.recon.stale_reads += u32::from(served);
         (self.sealers).seal(r, &tick.part, now, &mut self.alarms);
+        if r == 0
+            && let Some(walk) = self.waves.walk.as_mut()
+        {
+            let row = |row: &crate::failover::report::status::ExceptionRow| {
+                (row.shard.get(), format!("{:?}", row.class))
+            };
+            walk.classes = tick.part.rows.iter().map(row).collect();
+        }
         self.note_halt(zone, &tick.part);
         self.count_past_target(&tick.part);
         // A tick after which the store client reads withdrawn ends the service's run with exit 3 (WATERMARK in the
@@ -2089,7 +2118,7 @@ impl Fleet<'_> {
         let stalls = self.stall_armed(r);
         effects.borrow_mut().stall = stalls;
         let stopped = stalls.is_some_and(|only| self.stall_planned(&survey, only));
-        let later = now + u64::from(stopped) * TICK_ROUNDS * ROUND_US;
+        let later = now + u64::from(stopped) * tick_rounds() * ROUND_US;
         let clock = || Stopped {
             entry: Some(now),
             later,

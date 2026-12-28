@@ -36,7 +36,7 @@ use crate::failover::records::{Host, Reach, VolumeId};
 use crate::failover::report::{Health, Phase, held_tenure};
 use crate::failover::retire::Target;
 use crate::failover::zone_loop::ZoneLoop;
-use crate::failover::zone_loop::config::OWNER_REPORT_US;
+use crate::failover::zone_loop::config::{OWNER_REPORT_US, scaled};
 use crate::failover::zone_loop::evidence::{HostEvidence, instance_healthy};
 use crate::failover::zone_loop::observe::{HostView, Observation, Reports, ShardRecords};
 use crate::failover::zone_loop::plan::{refuses, suspects_itself, takes_over};
@@ -476,6 +476,6 @@ pub(super) fn owner_serves(records: &ShardRecords) -> bool {
             && entry.phase == Some(Phase::Serving)
             && tenure.is_some()
             && entry.tenure == tenure
-            && (entry.report_age_us).is_some_and(|age| age <= OWNER_REPORT_US)
+            && (entry.report_age_us).is_some_and(|age| age <= scaled(OWNER_REPORT_US))
     })
 }

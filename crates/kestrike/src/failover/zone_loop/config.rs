@@ -84,6 +84,19 @@ pub const STANDBY_TARGET_US: u64 = 600_000_000;
 pub const STANDBY_WAIT_US: u64 = 63_000_000;
 /// `OWNER_REPORT_US` matches the host agent's default restart grace (`RESTART_GRACE_US`, 60 s).
 pub const OWNER_REPORT_US: u64 = 60_000_000;
+#[cfg(test)]
+pub(crate) fn in_seconds() -> bool {
+    static ON: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var_os("WALK_SECONDS").is_some());
+    *ON
+}
+
+pub(super) fn scaled(us: u64) -> u64 {
+    #[cfg(test)]
+    let us = us / if in_seconds() { 10_000 } else { 1 };
+    us
+}
+
 /// Default: volume replacements in flight in the zone, 1.
 pub const REPLACEMENTS_INFLIGHT_MAX: u32 = 1;
 /// Default: create attempts of one replacement, 3.
@@ -732,7 +745,7 @@ impl ZoneBounds {
     }
 
     pub fn standby_silent_us(&self) -> u64 {
-        STANDBY_WAIT_US.saturating_add(self.fresh_us)
+        scaled(STANDBY_WAIT_US).saturating_add(self.fresh_us)
     }
 
     pub fn nomination_due_us(&self) -> u64 {
@@ -747,7 +760,7 @@ impl ZoneBounds {
 
     pub fn unserved_us(&self) -> u64 {
         let silences = self.silent_us.saturating_mul(2);
-        STANDBY_WAIT_US
+        scaled(STANDBY_WAIT_US)
             .saturating_add(self.fence_us)
             .saturating_add(silences)
     }

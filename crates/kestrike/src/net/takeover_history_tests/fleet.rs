@@ -225,6 +225,8 @@ mod unlisted_standby_tests;
 #[cfg(test)]
 mod volume_tests;
 #[cfg(test)]
+mod walk_host_tests;
+#[cfg(test)]
 mod walk_tests;
 #[cfg(test)]
 mod wave_tests;
@@ -5182,7 +5184,7 @@ impl<'c> Fleet<'c> {
         // that is down is a candidate of the first tick round at or after the round its restart is due in, where
         // `Fleet::reconcile_round` restarts it before it steps, and of no round before that one.
         let round = self.round;
-        let tick = round.is_multiple_of(reconcile::TICK_ROUNDS);
+        let tick = round.is_multiple_of(reconcile::tick_rounds());
         let running = |r: &usize| match self.reconcilers[*r].status {
             reconcile::Status::Running => true,
             reconcile::Status::Down { until } => tick && until <= round,
@@ -5314,6 +5316,7 @@ impl<'c> Fleet<'c> {
         if !self.deposed.is_empty() {
             self.withdraw(live);
         }
+        self.walk_round(live);
         self.round += 1;
         self.note_rises(live);
         let recovered = match self.hosts.is_empty() {
