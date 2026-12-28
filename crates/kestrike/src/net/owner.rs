@@ -2388,8 +2388,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// turn goes on and receives nothing.
     ///
     /// A turn ends behind a recovery only where the turn before it did not end so. The second such turn in a row
-    /// goes on through every stage at its `now_us`, so a request it admits or resends counts its wait from before
-    /// that recovery's pause. Of any two turns in a row at least one therefore runs the stages: a device that is
+    /// goes on through every stage at its `now_us`, so a request it admits, a frame it sends for the first time
+    /// or one it resends counts its wait from before that recovery's pause. Of any two turns in a row at least
+    /// one therefore runs the stages: a device that is
     /// recovered at every reclaim does not keep the owner from its storage tick, its observations of the
     /// authority, its receive and sends, or the close of a closed owner's volume.
     pub fn poll(&mut self, now_us: u64) {
@@ -4065,6 +4066,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     /// Looks `key` up afresh and starts the read of the object it finds for request `id` of `peer`, the lookup's right handed straight to the read, or parks the request as a follower of the key's fill when the lookup proves the key missing and the follower caps admit it, or ends the request with the refusal's status. The lookup starts from the route in `prepared`, the context the frame's window took for it, when that context is for `key`, the authenticated key, and validates and reserves as an unrouted lookup does either way.
+    /// With shaped egress, [`ServeCore::admit_bytes`] admits a read only if the shaper can send `unsent` plus the object's byte bound by the request's deadline.
     fn start_read(
         &mut self,
         id: RequestId,
@@ -4091,6 +4093,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let holder = Holder::new(peer.0);
         let mut work = WorkBudget::new(self.config.lookup_work);
         let (retries, registration) = (self.config.lookup_retries, &mut self.registration);
+        let (serve, requests) = (&mut self.serve, &mut self.requests);
+        let admit = |payload| serve.admit_bytes(requests, id, payload, now_us);
         // With joins off a miss ends at the lookup, as a GET's lookup alone answers it.
         let started = if self.parked.enabled() {
             self.volume.read_or_join_prepared(
@@ -4100,6 +4104,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 retries,
                 &mut work,
                 deadline_us,
+                admit,
             )
         } else {
             self.volume
@@ -4110,6 +4115,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     retries,
                     &mut work,
                     deadline_us,
+                    admit,
                 )
                 .map(KeyRead::Started)
         };
@@ -5217,6 +5223,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     pub(crate) fn unit_share_holds(&mut self, units: u32) -> bool {
         self.volume.unit_share_holds(units)
+    }
+
+    pub(crate) fn price_units(&mut self, price: Option<(u64, u64)>) {
+        self.volume.price_units(price);
     }
 
     pub(crate) fn unit_share_span(&self, units: u64, journal: (u64, u64)) -> u64 {
@@ -6605,6 +6615,7 @@ pub(super) fn refusal_status(refusal: ReadRefusal) -> (Status, bool) {
         ReadRefusal::Lost => Status::OwnerUnavailable,
         ReadRefusal::ForeignLease => return (Status::OwnerUnavailable, true),
         ReadRefusal::HolderRights => Status::ObjectPressure,
+        ReadRefusal::Declined => Status::RequestPressure,
     };
     (status, false)
 }

@@ -66,15 +66,15 @@ struct Frame {
 }
 
 #[derive(Default)]
-struct Wire {
-    exceeded: Cell<Option<u64>>,
+pub(super) struct Wire {
+    pub(super) exceeded: Cell<Option<u64>>,
     turn: Cell<u64>,
     frames: RefCell<Vec<Frame>>,
 }
 
-struct Counted<'a> {
-    mux: Mux<'a>,
-    wire: Rc<Wire>,
+pub(super) struct Counted<'a> {
+    pub(super) mux: Mux<'a>,
+    pub(super) wire: Rc<Wire>,
 }
 
 impl<'a> Datagrams<'a> for Counted<'a> {

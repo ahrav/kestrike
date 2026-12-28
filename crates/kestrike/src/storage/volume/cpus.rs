@@ -1,6 +1,8 @@
-//! Applying a [`CpuSet`] replaces a thread's affinity mask with the intersection of the set, available CPUs, and its cpuset's permitted CPUs. The kernel returns `EINVAL` if that intersection is empty and migrates the thread if its current CPU falls outside the resulting mask. A newly created thread inherits its creator's affinity mask.
+//! Applying a [`CpuSet`] replaces a thread's affinity mask with the intersection of the set, available CPUs, and its cpuset's permitted CPUs. The kernel returns `EINVAL` if that intersection is empty and migrates the thread if its current CPU falls outside the resulting mask. A newly created thread inherits its creator's affinity mask and memory policy.
 
 use std::fmt;
+
+use crate::bind::{Word, raw};
 
 pub const MAX_CPUS: usize = libc::CPU_SETSIZE as usize;
 
@@ -79,6 +81,19 @@ impl CpuSet {
     pub fn apply_current(&self) -> std::io::Result<()> {
         // SAFETY: `pthread_self` names the calling thread, which stays live for the call.
         unsafe { self.apply(libc::pthread_self()) }
+    }
+
+    pub fn seat_current(&self) -> std::io::Result<Option<std::io::Error>> {
+        self.apply_current()?;
+        // SAFETY: with `MPOL_LOCAL`, `set_mempolicy` accepts a null mask and a bit count of 0 and reads no
+        // memory.
+        let answer = unsafe {
+            raw(
+                libc::SYS_set_mempolicy,
+                [Word::from(libc::MPOL_LOCAL), 0, 0, 0, 0, 0],
+            )
+        };
+        Ok((answer != 0).then(std::io::Error::last_os_error))
     }
 
     /// `apply` replaces `thread`'s affinity mask with the intersection of this set, available CPUs, and the thread's cpuset-permitted CPUs.

@@ -10774,10 +10774,7 @@ fn fill_coverage_checked_twice() {
                 );
                 return;
             }
-            assert_eq!(
-                (outcome, scene.visible(7)),
-                (Some(Status::Covered), false)
-            );
+            assert_eq!((outcome, scene.visible(7)), (Some(Status::Covered), false));
             let serial = ready_named(&mut scene, request(0, 2), 8, &object);
             assert_eq!(
                 finish_named(&mut scene, request(0, 2), serial, 8, &object),
@@ -11063,10 +11060,7 @@ fn version_zero_and_named_version_fills_meet_coverage() {
             .unwrap()
             .hold((key(8), versions(5, 9)));
         let outcome = finish_named(&mut scene, request(1, 1), serial, 8, &object);
-        assert_eq!(
-            (outcome, scene.visible(8)),
-            (Some(Status::Covered), false)
-        );
+        assert_eq!((outcome, scene.visible(8)), (Some(Status::Covered), false));
     });
     for acknowledged in [true, false] {
         scene(&PRINCIPALS, |mut scene| {
