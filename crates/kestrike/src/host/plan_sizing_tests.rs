@@ -364,6 +364,13 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(EXTENT_PAYLOAD - 64),
         grouped(super::super::ALLOWANCE_SHARE * (full + 1))
     ));
+    let wide = planned(&configured(1024 * GIB, 1024, EXTENT_PAYLOAD - 64, ENGINE_BYTES).unwrap());
+    let marks = wide.storage.volume().maintenance.expect("watermarks");
+    page.states(&format!(
+        "At that value the mark is {} units, of which {} are the allowance",
+        grouped(marks.low_units),
+        grouped(marks.retired_units)
+    ));
 
     let example = sized(64 * GIB, most_keys(64 * GIB, 20_000), 20_000);
     page.states(&format!(
@@ -442,9 +449,13 @@ fn the_sizing_page_states_the_plan_s_figures() {
         crate::storage::AttachShape::SHARED_PASS.0 >> 20
     ));
     page.states(&format!(
-        "Above {} entries its paced writes alone pass the roll cap of {} seconds: above this a requested \
-         exit does not end inside its cap",
+        "Above {} entries its paced writes alone pass the roll cap of {} seconds.",
         grouped(super::super::ROLL_PASS_ENTRIES),
+        super::super::ROLL_US / 1_000_000
+    ));
+    page.states(&format!(
+        "A requested exit takes the time of the passes it meets, and its cap of {} seconds counts from the \
+         request's receipt",
         super::super::ROLL_US / 1_000_000
     ));
     let ceiling_ns = super::super::CAPTURE_CEILING_NS;
@@ -1184,6 +1195,19 @@ fn the_sizing_page_states_the_plan_s_figures() {
          certified end on a device of every kind. It reserves {step} blocks at a step and asks its store steps \
          {ahead} blocks ahead of each bound",
         grouped(threshold)
+    ));
+    let span = crate::storage::checkpoint::SuffixBounds::least_region() - 1;
+    page.states(&format!(
+        "A PUT is granted, and its client sends its bytes, while the journal has room ahead of its reserved end \
+         for a record of the widest body, {span} blocks, for each PUT that holds a grant and for itself, and one \
+         block more. The last {span} blocks ahead of each end of a tenure's journal therefore record removals \
+         alone. A PUT that finds that room short waits for it up to {} ms and then ends failed with none of its \
+         bytes sent; where one step of the store can record the room, the wait makes that step due. A step of \
+         {} blocks holds {} grants at once and a step of {step} blocks {}",
+        put.run_wait_us / 1_000,
+        small.step,
+        (small.step - 1) / span,
+        (step - 1) / span
     ));
     page.states(&format!(
         "A plan with a smaller region, a sizing of fewer than 256 keys, keeps {}, {} and {}",
