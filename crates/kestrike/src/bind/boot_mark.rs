@@ -28,7 +28,8 @@
 //!   renamed its entry to, a name of the removing process (REMOVES-ITS-FILE), where that removal neither
 //!   unlinked nor returned it, and a start is admitted only where no mark of the running boot stands at
 //!   either kind of name. So ahead of its look at the mark's name the admission lists the state directory for
-//!   such names of every process and judges each entry there as it judges the mark: it refuses the start
+//!   such names of every process, in any ASCII case, and judges each entry there as it judges the mark: it
+//!   refuses the start
 //!   unless the entry is stale, by a refusal that names the entry, and it leaves a stale one where it stands,
 //!   since it writes at no name of another process. A stale entry gives no refusal of its own; one at this
 //!   process's own name still refuses this process's removals (REMOVES-ITS-FILE). Each entry is judged only
@@ -214,9 +215,12 @@ fn aside() -> OsString {
 }
 
 /// Whether `name` has the form of a name that a removal renames the mark's entry to: the form of [`aside`]
-/// with a `u32` above 0 in the id's place, spelled as a process writes its own. The name alone is read: no
-/// process is asked for, since the process that left an entry may have ended.
+/// with a `u32` above 0 in the id's place, spelled as a process writes its own. The form is read in any
+/// ASCII case: a name is an aside name where it reads `cell-unstopped.<pid>.aside` in any ASCII case, as a
+/// directory that folds case resolves it, and a name that differs from that by more than ASCII case is none.
+/// The name alone is read: no process is asked for, since the process that left an entry may have ended.
 fn set_aside(name: &[u8]) -> bool {
+    let name = name.to_ascii_lowercase();
     let id = (name.strip_prefix(BOOT_MARK_NAME.as_bytes()))
         .and_then(|rest| rest.strip_prefix(b"."))
         .and_then(|rest| rest.strip_suffix(b".aside"));
