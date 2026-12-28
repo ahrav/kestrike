@@ -1729,7 +1729,8 @@ fn ticket_citing(
 /// entry holds the kind `hardware` and the verdict `inconclusive`. A campaign built for each key
 /// over regressing blocks then cites that key in the whole receipt. The rows exercise the frame's
 /// `comparison.row_classes` for the field it lists under each class and for a field and a stage it
-/// does not list, and the warm-only fields under the cold class. A refused target is null: the
+/// does not list, and the warm-only fields under the cold class and under a warm class. A refused
+/// target is null: the
 /// ticket is undecided and names the key as no cell identity. A resolved target names the cell
 /// the campaign cited, and the ticket reads the regression of the blocks.
 ///
@@ -1737,6 +1738,11 @@ fn ticket_citing(
 /// ticket reads the sentence of the campaign's comparison and not the identity's, so the class's
 /// test stands behind that comparison. Under records whose policy states version 6, a fresh
 /// campaign resolves the same key in the original receipt, so the test belongs to a later pin.
+///
+/// One more citation holds the side of the receipt's writer. A report under those records of
+/// version 6 writes a `cold_refill` cell of the class `warm-takeover`, and a campaign pinned at 7
+/// that cites that receipt's key reads a null target and the identity sentence, so the test reads
+/// a receipt whatever policy it was written under.
 #[test]
 fn a_target_resolves_under_a_class_the_frame_measures_its_field_with_alone() {
     let (records, log) = scored(None, &[&warm_idle()]);
@@ -1750,6 +1756,8 @@ fn a_target_resolves_under_a_class_the_frame_measures_its_field_with_alone() {
         ("detection", "warm-takeover", true),
         ("retained_hit_recovery", "volume-loss-control", false),
         ("held_capacity", "volume-loss-control", false),
+        ("retained_hit_recovery", "warm-takeover", true),
+        ("held_capacity", "same-host-restart", true),
     ];
     for (field, class, _) in rows {
         let placed = [("class", word(class)), ("stratum", word("recovery"))];
@@ -1802,11 +1810,8 @@ fn a_target_resolves_under_a_class_the_frame_measures_its_field_with_alone() {
     assert_eq!(found, expected);
     for (row, cell, unnamed, mut campaign) in refused {
         let arm = format!("{row}, in a receipt of another campaign");
-        let own = string(
-            identity_values(&Text::from(cell.as_str()))
-                .get("campaign")
-                .expect("a cell key holds every identity value"),
-        );
+        // The key is a JSON list whose first value is its campaign.
+        let own = string(&items(&literal(&cell))[0]);
         let mismatch = format!("the target cell names campaign {own}, not the receipt's {other}");
         let mut copy = held.clone();
         object(&mut copy).insert("campaign", word(&other));
@@ -1833,6 +1838,35 @@ fn a_target_resolves_under_a_class_the_frame_measures_its_field_with_alone() {
             "{arm}"
         );
     }
+    let arm = "cold_refill under warm-takeover, in a receipt written under version 6";
+    let mut writer = Comparison::new(&six);
+    let placed = [
+        ("class", word("warm-takeover")),
+        ("stratum", word("recovery")),
+    ];
+    writer.cell("cold_refill", "hardware", "h1", None, &placed);
+    let written = report(&mut writer, &six, &six_log);
+    assert_eq!(
+        at(at(&written, "policy"), "version"),
+        &whole(6),
+        "{arm}: the receipt's own pin"
+    );
+    let mut written_keys = members(at(&written, "cells"))
+        .iter()
+        .map(|(key, _)| key.to_string());
+    let (Some(cell), None) = (written_keys.next(), written_keys.next()) else {
+        panic!("{arm}: the receipt holds one cell");
+    };
+    let unnamed = format!("the target cell {cell} is no cell identity");
+    let mut campaign = citing(&records, &cell);
+    assert_eq!(version(&campaign), whole(7), "{arm}: the campaign's pin");
+    let (target, verdict, reasons) =
+        ticket_citing(&mut campaign, &written, &cell, (&records, &log), arm);
+    assert_eq!(
+        (target, verdict.as_str(), reasons.contains(&unnamed)),
+        (None, "INCONCLUSIVE", true),
+        "{arm}"
+    );
 }
 
 fn cited_target(cls: &str, field: &str, stratum: &str) -> Value {
