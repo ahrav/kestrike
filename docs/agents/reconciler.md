@@ -799,7 +799,7 @@ than two tick periods at the default `tick_us`. A step acts only within
 `tick_us` of its survey's time (`Discard::Overrun` in
 `crates/kestrike/src/failover/zone_loop/actuate.rs`), so a loop whose survey
 takes that long plans each repair and makes none: at 7 ms a read that holds
-from 476 shards on, and no lost shard of such a zone comes back by itself.
+from 477 shards on, and no lost shard of such a zone comes back by itself.
 The figure assumes one
 read at a time and a read that takes 7 ms. This tree holds no measurement
 of a deployed store. A zone's own journal gives its mean read time on the
