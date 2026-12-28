@@ -43,8 +43,8 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "CSupply",
       "anchors": [
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn supply(", "digest": "67fcfa29c9f230d49d8bfe1de22bbbff96812b87f4d6d0dab9223f59f4c946da"},
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn fill(", "digest": "e41b76640f267d817c9bc6fbe872eacfc5afc995ef59b18db53f98c44c6dbdd9"},
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn supply(", "digest": "5245001cc373971ef28ea1edc0ff2bada0037cb23ab7e8afb7f68838a99ac0ca"},
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn fill(", "digest": "50540f283acb2c35b86cef22e1f4dfcfc7fb9461df64792547c2eb7a8c2a9ce3"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn takes_data(&self) -> bool", "digest": "6ca7055f03d1a6a1bcbf77342841cf33c7f774ae372fca505fbec1713a325ff3"}
       ],
       "note": "`supply` admits a fragment only to an upload that `takes_data` (undecided, not cancelled, in `Ready`), the model's guard, and `fill` copies it into a free source slot, the model's `c.src[i] = \"held\"`. The code admits any index from the receipt base below the fragment count that the upload holds no slot for, and applies the grant when DATA is staged (`next_data`), where the model supplies only within the grant. The supply rule the code holds keeps the last free source slot for the upload's lowest fragment at or above its receipt base that it holds no slot for and refuses another with `SupplyRefused::Prefix`; in the model each fragment has its own slot, so no slot is ever the last, and it supplies any fragment within the grant in any order, which over-approximates that order. Aligning the supply abstraction with that rule refreshes this row."
@@ -151,7 +151,7 @@
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "OPrepare",
       "anchors": [
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn prepare<'s, 'a, C, P: Platform, D: Disk>(", "digest": "fddc77618b38dd85e8f6e10087bb36c2d11b596d8ceba36bfc4944b25543f523"},
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn prime<'s, 'a, C, P: Platform, D: Disk>(", "digest": "5b6a52d37912a03864314bf4d572e054f4234459aace626a2c5fa2ecdcb32d50"}
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn prime<'s, 'a, C, P: Platform, D: Disk>(", "digest": "fdbd8004159febbc46bc297c0a63367a46b8820e1a1c3fa385a7ff254f00d856"}
       ],
       "note": "`prepare` reserves the record's storage and sets the grant to the fragment count or the window, whichever is smaller, the model's `Grant(0)`; `prime` stages the fill and answers PUT READY. A PUT whose claim of one extent finds no free run or free units short of the clean reserve, a PUT of one extent whose PREPARE arrives while another PUT waits for a run below the waiter cap, and a PUT whose placement finds no free run stay in the model's `authority` stage: `claim` or `place` completes the reservation on a progress turn, and `prime` answers then."
     },
@@ -160,7 +160,7 @@
       "anchors": [
         {"path": "crates/kestrike/src/net/put.rs", "quote": "pub(super) fn claim_place<C, P: Platform>(", "digest": "a615ec4c8565b21cc70f7d91fa92bb6e3286f81ede611677d1d29540a56b3e20"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "pub(super) fn settle_place<C, P: Platform>(", "digest": "e4876a519e11b58c4662224162de29d1effb83671e3c8e471ef5675ec4e5a1c4"},
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "pub(super) fn resent<C, P: Platform>(", "digest": "3f561c58bc639a4babc76189c0f78e0bcf89b80e894aaa5baa3db54aded940d8"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "pub(super) fn resent<C, P: Platform>(", "digest": "db33ad66ce11b7d5872e4634af32a5df8abce8c69f1381bfe786b80833361d5b"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn acknowledge<C, P: Platform>(", "digest": "1bf99d33092663558c69cc39e5c769e467fdebd5099dc2e592025ca072f392a8"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn takes(&self, epoch: u64, header: &Header) -> bool", "digest": "59220696467f881fd278cc75560ee95621f3b914ad47ea64da07efe4bb22d74c"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "pub(super) fn flush_acks<C, P: Platform>(", "digest": "7fe7fd9071731cf1d4fd064de589dbc1315e991f5ecd6c88b4ecd5e485ea25fb"}
@@ -170,7 +170,7 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "OSubmit",
       "anchors": [
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn consume<'s, 'a, C, P: Platform, D: Disk>(", "digest": "0e7f841b6dfdc6582f2ed3d6e1380f2d673b7c358b63e787a1611fd2e9b267a8"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn consume<'s, 'a, C, P: Platform, D: Disk>(", "digest": "3fbb98cb5181ce8d979fd198c3bbb93a76ead5fac4b2623b6104616a48934d87"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn receive_piece<D: Disk>(", "digest": "64cc43d7652eaca70a178044f8e33101dc9feeca8b6b7adff8439fdaf3a2742d"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn flush<'s, 'a, P: Platform, D: Disk>(", "digest": "93b685b2df642b03a8ce718d21052f56acd9ee314cfc5cc016e69a683c5e5c77"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn submit_segment<'s, 'a, P: Platform, D: Disk>(", "digest": "7db7eec66ce8fd526abc8a3621ae298bf394d1e55d6a233f1fb6c8066865417c"},

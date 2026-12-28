@@ -297,6 +297,42 @@ impl<'a> PacketPool<'a> {
         lease: &mut PacketLease<'_>,
         range: std::ops::Range<usize>,
     ) -> Result<NicHold<'a>, HoldError> {
+        let span = self.padded(lease, range);
+        let source = self.pool.source(&lease.buffer, span);
+        source.expect("the lease's buffer is this view's").hold()
+    }
+
+    /// `hold_edged` zeroes the padding as [`hold`](Self::hold) does, then takes a device reference to `lease`'s `range` with write access to the `front` bytes before the range and to the padding after it.
+    ///
+    /// # Safety
+    ///
+    /// While the returned hold lives, a reference into `lease`'s bytes obtained before a call that uses or passes on the hold stays unused from that call onward.
+    ///
+    /// # Errors
+    ///
+    /// Returns `HoldError::Front` if `front` exceeds the range's offset in its buffer, and `HoldError::Cap` if the reference count is full.
+    ///
+    /// # Panics
+    ///
+    /// `hold_edged` panics as [`hold`](Self::hold) does.
+    pub unsafe fn hold_edged(
+        &self,
+        lease: &mut PacketLease<'_>,
+        range: std::ops::Range<usize>,
+        front: u32,
+    ) -> Result<NicHold<'a>, HoldError> {
+        let span = self.padded(lease, range);
+        let source = self.pool.source(&lease.buffer, span);
+        let source = source.expect("the lease's buffer is this view's");
+        // SAFETY: The caller keeps this function's contract, which is `SourceRange::hold_edged`'s for the lease's bytes.
+        unsafe { source.hold_edged(front) }
+    }
+
+    fn padded(
+        &self,
+        lease: &mut PacketLease<'_>,
+        range: std::ops::Range<usize>,
+    ) -> std::ops::Range<usize> {
         assert!(
             lease.belongs_to(self) && range.start <= range.end && range.end <= lease.len,
             "a held range lies inside the bytes this view's lease holds"
@@ -311,8 +347,7 @@ impl<'a> PacketPool<'a> {
         {
             lease.buffer.bytes_mut()[end..unit].fill(0);
         }
-        let source = self.pool.source(&lease.buffer, start..end);
-        source.expect("the lease's buffer is this view's").hold()
+        start..end
     }
 
     /// The data-lease count below which data admission and conversion succeed:

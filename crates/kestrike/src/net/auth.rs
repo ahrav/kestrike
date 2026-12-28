@@ -927,7 +927,7 @@ impl KeyRing {
         Some(header_tag_of(self.keyed.get(usize::from(peer.0))?, input))
     }
 
-    /// The caller supplies a sealed header in `encoded`. For PUT DATA, `peer`'s key authenticates that header for `endpoint` and `direction`; the tag sits between `encoded` and `body`.
+    /// The caller supplies a sealed header in `encoded`. For PUT DATA, `peer`'s key authenticates that header for `endpoint` and `direction`; the tag and the zero bytes of the frame's pad sit between `encoded` and `body`.
     #[cfg(test)]
     pub(crate) fn datagram(
         &self,
@@ -945,6 +945,7 @@ impl KeyRing {
             };
             let tag = self.header_tag(peer, &input).expect("a peer of the ring");
             datagram.extend_from_slice(&tag);
+            datagram.resize(super::frame::put_body_at(encoded), 0);
         }
         datagram.extend_from_slice(body);
         datagram

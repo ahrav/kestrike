@@ -101,7 +101,7 @@ fn a_changed_body_under_a_true_header_ends_its_upload_and_no_more() {
         assert_eq!(writes(&scene), before, "no command for the changed body");
         assert_eq!(scene.live(), 0, "the upload ended");
         assert!(!scene.visible(5), "nothing is published");
-        let again = request(2, 1);
+        let again = request(0, 1);
         let serial = super::put_tests::ready_upload_from(&mut scene, 1, again, 5, &object);
         for index in 0..3 {
             let (header, body) = scene.fragment(again, serial, &object, index);

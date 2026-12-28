@@ -169,7 +169,7 @@ fn two_fills_that_end_in_one_poll_take_a_look_for_offers_between_their_publishes
             payload(12_000, 4203),
             payload(12_000, 4204),
         );
-        let (late, _) = ready(&mut scene, PEER, request(2, 1), 7, &third);
+        let (late, _) = ready(&mut scene, PEER, request(0, 1), 7, &third);
         let (one, count) = ready(&mut scene, PEER, request(1, 1), 5, &first);
         let (two, _) = ready(&mut scene, OTHER, request(1, 1), 6, &second);
         upload_held(&mut scene, one, &first, count);
@@ -177,7 +177,7 @@ fn two_fills_that_end_in_one_poll_take_a_look_for_offers_between_their_publishes
         assert_eq!(writes_out(&scene), 2, "one write of each fill stays out");
         scene.replies(PEER);
         scene.replies(OTHER);
-        let get = scene.get(OTHER, request(2, 1), 9);
+        let get = scene.get(OTHER, request(0, 1), 9);
         scene.inject(OTHER, &get);
         let (header, body) = piece(&mut scene, late, &third, 0);
         scene.inject_edited(PEER, &header, &body, |_| {});

@@ -179,6 +179,11 @@ impl Raw {
         out[160..164].copy_from_slice(&crc.to_be_bytes());
         if self.kind == Kind::PutData as u8 {
             out.extend_from_slice(&[0; super::datagram::HEADER_TAG_LEN]);
+            // The fragment at payload offset zero of an upload of two fragments or more carries its pad: the high 16 bits of its offset field, where they are below 8,192.
+            let (short, start) = (self.offset >> 48, self.offset << 16);
+            if start == 0 && self.count >= 2 && short < 8192 {
+                out.resize(out.len() + short as usize, 0);
+            }
         }
         out.extend_from_slice(&self.payload);
         out

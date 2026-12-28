@@ -69,14 +69,14 @@ use super::datagram::{
 use super::frame::{
     AUTHENTICATED_LEN, DATA_DIGEST_LEN, Direction, Frame, Header, KIND_AT, Kind, MAX_SLOT_CAP,
     MAX_WINDOW, MacInput, Status, encode, encode_with_body_crc, parse, principal_and_key_epoch,
-    raw_sequence, seal,
+    put_body_at, raw_sequence, seal,
 };
 use super::geometry::{FragmentGeometry, GeometryError, GeometryInputs, read_backed};
 use super::namespace::{Operation, Route};
 use super::packet::{PacketLease, PacketPool};
 use super::parked::{Entry, FollowConfig, Parked, ParkedReport, joined_status};
 use super::permit::PutPermits;
-use super::put::{BODY_AT, Claim, Departed, Place, Put, PutConfig, PutCore, PutLimits, next_set};
+use super::put::{Claim, Departed, Place, Put, PutConfig, PutCore, PutLimits, next_set};
 use super::requests::{RequestId, RequestTable};
 use super::serve::{
     Asker, ChunkInput, GetOutcome, Manifest, Out, READ_ANSWER_US, ReadEnd, ServeConfig, ServeCore,
@@ -3796,7 +3796,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 endpoint,
                 &hold,
                 0..HEADER_LEN,
-                BODY_AT..len as usize,
+                put_body_at(hold.bytes())..len as usize,
             );
             let Some(job) = job else {
                 continue;
