@@ -624,7 +624,8 @@ pub(crate) fn counted(pattern: &super::super::cell::pattern::Pattern) -> Pattern
 /// `crash` counts, and the concurrency that the workload's admitted bytes state. The exercise's shape keeps its own
 /// concurrency, and the sizing reads the width beside it. The tenure places the arena of that shape's pool plan
 /// ([`arena`]), whose receive-write buffers follow no width, so [`fills_held`] refuses here, on the plan, a width
-/// that the tenure's own check would refuse behind its bind.
+/// that the tenure's own check would refuse behind its bind. For a start that was given a takeover's form it sizes
+/// the shape that [`takeover::shortened`] returns, and refuses one that the named extents fill.
 pub(crate) fn carried(
     exercise: &Exercise,
     workload_sha256: &str,
@@ -917,6 +918,11 @@ pub(super) fn earlier(
 /// the start's armed record ahead of the tenure and exits 2 where that record is not confirmed, so no accepted
 /// open of a start with an instant stands without its armed record. `armed` is what the owner's words arm of
 /// the writes record, as [`admitted`] read it.
+///
+/// A start that was given a takeover's form runs over the shape that [`takeover::shortened`] returns. Ahead of every
+/// record of its own, `served` exits 2 for a form that is not the cycle's ([`takeover::same`]). The owner's entry
+/// lodges the form's record under the owner lock and ahead of the tenure record, and an owner whose record is not
+/// confirmed there exits 1 with no tenure.
 pub(crate) fn served(
     exercise: &Exercise,
     (ordinal, loaded, shape): (u64, (&str, &str), &Shape),
@@ -942,12 +948,10 @@ pub(crate) fn served(
         Ok(watch) => watch,
         Err(why) => return usage(&why),
     };
-    if let Err(why) = Armed::lodged(&base.state, base, ordinal, crash) {
+    if let Err(why) = takeover::same(base, ordinal, crash.takeover) {
         return usage(&why);
     }
-    let formed = takeover::same(base, ordinal, crash.takeover)
-        .and_then(|()| takeover::lodged(base, ordinal, crash.takeover));
-    if let Err(why) = formed {
+    if let Err(why) = Armed::lodged(&base.state, base, ordinal, crash) {
         return usage(&why);
     }
     if let Err(why) = clock::entered(clock, &base.state, base, ordinal) {
@@ -957,7 +961,8 @@ pub(crate) fn served(
     let _clocked = clocking(clock == Provider::Segment);
     let watching = instants::watching(watch);
     let mut road = Owned::default();
-    let exit = commands::owner_held(&exercise.base, ordinal, |lock| {
+    let form = || takeover::lodged(base, ordinal, crash.takeover);
+    let exit = commands::owner_held(&exercise.base, ordinal, Some(&form), |lock| {
         let clean = tenure(
             exercise,
             (ordinal, lock),
@@ -1790,7 +1795,8 @@ pub(crate) fn start_kinded<U: super::super::cell::units::Units>(
 /// `ahead_of_launch` returns [`carried`]'s errors: an exercise the composition does not take, the workload's
 /// admission, a digest that changed behind its first read, the sizing's refusals, among them the pattern with the
 /// stream's refills, a pool plan that does not validate and a PUT width the tenure's arena cannot hold. Behind
-/// them it returns [`instants::same_stream`]'s, as that function states them, among them a start that stands
+/// them it returns [`takeover::next`]'s, among them a form that is not the cycle's, and then
+/// [`instants::same_stream`]'s, as that function states them, among them a start that stands
 /// behind an earlier start of its cycle that was armed with another stream.
 pub(super) fn ahead_of_launch(
     exercise: &Exercise,

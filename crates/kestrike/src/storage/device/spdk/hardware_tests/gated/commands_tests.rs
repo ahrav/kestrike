@@ -4769,7 +4769,7 @@ fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure
         "instants::Watch::of(&base.state, base, of, crash.instant, instants::parked())",
         "Armed::lodged(&base.state, base, ordinal, crash)",
         "let watching = instants::watching(watch);",
-        "commands::owner_held(&exercise.base, ordinal, |lock| {\n        let clean = tenure(",
+        "commands::owner_held(&exercise.base, ordinal, Some(&form), |lock| {\n        let clean = tenure(",
         "            (armed, clock, &mut road),\n        );\n        commands::Parted {\n            clean,\n            cause: road.0,\n        }\n",
         "    });\n    drop(watching);\n    exit",
     ];

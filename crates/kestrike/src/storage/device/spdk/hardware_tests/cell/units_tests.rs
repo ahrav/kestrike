@@ -2414,6 +2414,50 @@ fn stop_refuses_a_gated_record_above_the_last_start_ahead_of_that_start_s_clean_
         );
         std::fs::remove_file(own).unwrap();
     }
+    // The record of a takeover's form stands ahead of its start's tenure record and shows no entered tenure.
+    std::fs::write(dir.join(record_name("takeover", 2)), empty).unwrap();
+    assert_eq!(
+        read(),
+        (Ok(()), Ok(0), Ok(0)),
+        "the form's record above the start 1"
+    );
+}
+
+/// An owner writes a ready record, and a gated owner's recording disk each of its four, behind the start's accepted
+/// open. One that stands with no open record of its start, at the last start or below it, is what a lost open left:
+/// stop refuses it by name, where the history reads otherwise as one that never opened. Beside its open record it
+/// changes no answer. A loop over the ready records alone answers 0 for each of the other four. The endings record
+/// is held to no open record.
+#[test]
+fn stop_refuses_a_record_written_behind_an_open_that_its_start_does_not_hold() {
+    for kind in ["ready", "pending", "fence", "overwrite", "readback"] {
+        for ordinal in [1, 2] {
+            let scratch = Scratch::new();
+            let (dir, base) = (scratch.path(), base(scratch.path()));
+            for start in [1, 2] {
+                let line = start_record(&base, start, "boot", (5, None, None), true);
+                publish(&scratch.anchored(), "start", start, &line);
+                publish(
+                    &scratch.anchored(),
+                    "tenure",
+                    start,
+                    &tenure_record(&base, start),
+                );
+            }
+            let stop = || stop_exit(dir, &base, false);
+            assert_eq!(stop(), Ok(0), "no start opened");
+            publish(&scratch.anchored(), "endings", ordinal, "");
+            assert_eq!(stop(), Ok(0), "an endings record");
+            publish(&scratch.anchored(), kind, ordinal, "");
+            let why = format!("cell-{kind}.{ordinal} stands with no open record of its start");
+            assert_eq!(stop(), Err(why));
+            let open = open_record(&base, ordinal, &record(Opened::Warm));
+            publish(&scratch.anchored(), "open", ordinal, &open);
+            let beside = stop();
+            std::fs::remove_file(dir.join(record_name(kind, ordinal))).unwrap();
+            assert_eq!((beside, stop()), (Ok(1), Ok(1)), "{kind} beside its open");
+        }
+    }
 }
 
 #[test]

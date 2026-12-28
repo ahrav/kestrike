@@ -316,7 +316,10 @@ Required variables:
                              directory it opened there, and states the identifier as the member launch
                              of its open record and its ready record. start's wait refuses a ready or
                              an open record of another launch or of none; fill, check and stop read the
-                             records of any launch.
+                             records of any launch. The owner's entry holds the owner lock through its
+                             tenure record, and takes the one step that its command gave it ahead of that
+                             record: a gated owner leaves the record of its takeover's form there, and no
+                             other owner gives a step.
   KESTRIKE_CELL_LIMIT_S      seconds of CLOCK_MONOTONIC each wait of a command may take, 1 to 604800. start
                              and the owner refuse a limit whose eighth is below twice its rig's patience, one
                              for a checkpoint's last write and one for the close:
@@ -632,7 +635,7 @@ whoever wrote it. A record that stop reads and
 refuses ends stop with 1 behind the unit's end and the release, a refused release included: stop reads the
 names of the start, open, end,
 tenure, took, ready, endings, pending, fence, overwrite and readback records, each tenure record, the open
-record of each ready record, and the last start's
+record of each ready, pending, fence, overwrite and readback record, and the last start's
 start, open and end records. Over a state directory of another
 identity stop ends its units of the cycle and releases nothing: it exits 1 where it ended a unit now, a unit's
 end failed or it left a unit running, and 2 where it ended none and no custody mark holds it at 1.
@@ -1587,7 +1590,8 @@ pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Re
 /// earlier start that a start record, a tenure record or a record that only an owner writes behind its tenure
 /// record names: the open, ready, took and end records, a gated owner's endings record and the pending, fence,
 /// overwrite and readback records of its recording disk. Such a record with no tenure record of its start is
-/// what stands of a tenure whose own record is gone, so the search refuses it and passes no start it names.
+/// what stands of a tenure whose own record is gone, so the search refuses it and passes no start it names, also
+/// where that record leaves its name behind the listing.
 ///
 /// # Errors
 ///
@@ -1597,48 +1601,53 @@ pub(crate) fn preceding(
     ordinal: u64,
     base: &Base,
 ) -> Result<Option<(u64, Option<i64>)>, String> {
-    let listed = |kind| {
-        ordinals(dir, kind).map_err(|error| format!("the {kind} records: {:?}", error.kind()))
-    };
-    let mut before = listed("open")?;
+    preceding_in(dir, &named_below(dir, ordinal)?, base)
+}
+
+/// The starts that a directory's records name, each with the first kind of an owner's record that the listing found
+/// for it, or none where its start record alone names it.
+type Named = std::collections::BTreeMap<u64, Option<&'static str>>;
+
+pub(super) fn named_below(dir: &Path, ordinal: u64) -> Result<Named, String> {
+    let mut named = Named::new();
     for kind in [
         "start",
-        "tenure",
-        "end",
+        "open",
         "ready",
         "took",
+        "end",
         "endings",
         "pending",
         "fence",
         "overwrite",
         "readback",
+        "tenure",
     ] {
-        before.extend(listed(kind)?);
+        let listed = ordinals(dir, kind);
+        let listed = listed.map_err(|error| format!("the {kind} records: {:?}", error.kind()))?;
+        for start in listed.into_iter().filter(|&start| start < ordinal) {
+            let owned = named.entry(start).or_default();
+            *owned = owned.or((kind != "start").then_some(kind));
+        }
     }
-    before.retain(|&before| before < ordinal);
-    before.sort_unstable_by(|a, b| b.cmp(a));
-    before.dedup();
-    for before in before {
+    Ok(named)
+}
+
+/// `preceding_in` is [`preceding`]'s search through the starts `named`.
+pub(super) fn preceding_in(
+    dir: &Path,
+    named: &Named,
+    base: &Base,
+) -> Result<Option<(u64, Option<i64>)>, String> {
+    for (&before, &owned) in named.iter().rev() {
         started(dir, before, base)?;
         let tenured = entered(dir, before, base)?;
-        let owned = [
-            "open",
-            "ready",
-            "took",
-            "end",
-            "endings",
-            "pending",
-            "fence",
-            "overwrite",
-            "readback",
-        ];
-        let owned = owned.into_iter().find(|kind| {
-            let record = std::fs::symlink_metadata(dir.join(record_name(kind, before)));
-            !matches!(record, Err(error) if error.kind() == std::io::ErrorKind::NotFound)
-        });
         if let (false, Some(kind)) = (tenured, owned) {
             let name = record_name(kind, before);
-            return Err(format!("{name} stands with no tenure record of its start"));
+            return Err(match kind {
+                "tenure" => format!("{name} was listed and its read found no record"),
+                _ => format!("{name} stands with no tenure record of its start"),
+            });
         }
         let (ended, claimed) = ending(dir, before, base)?
             .map_or((None, false), |(status, claimed)| (Some(status), claimed));

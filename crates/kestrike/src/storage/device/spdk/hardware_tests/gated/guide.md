@@ -306,7 +306,8 @@ ledger row.
 
 ## The takeover's word
 
-`KESTRIKE_CELL_TAKEOVER` arms the exercise in which a former keeps writes of known bytes out up to its end and a
+`KESTRIKE_CELL_TAKEOVER` arms the exercise in which a former keeps writes of known bytes in flight up to its end
+and a
 successor preempts its registration. It names the form of the takeover. The exercise of the section "The takeover's cases" is another one: there the
 provider detaches the former's volume ahead of the successor's start.
 
@@ -318,20 +319,34 @@ provider detaches the former's volume ahead of the successor's start.
 | `refused` | as `foreign`, but the former then writes once more to each named extent |
 
 A tenure runs alike under the three words. No command here runs the second host's part of `foreign` and
-`refused`, or the former's last write of `refused`.
+`refused`, or the former's last write of `refused`. The second host's commands `successor_start`,
+`successor_restart` and their two owner cases exit 2 for each of the three words.
 
-The gated `start` and the owner read the word, and `start` hands it to its owner's unit only where it is set.
-Another word exits 2 with the variable, the value and the three words. The gated `start` and owner of a kind that
+The gated `start` and the owner act on the word, and `start` hands it to its owner's unit only where it is set.
+Another word exits 2 with the variable, the value and the three words, there and at `fill`, `reuse`, `kill` and
+`check`, ahead of every act of the command. Those four hold the word to no start: they act alike for the three.
+The gated `start` and owner of a kind that
 one host alone reaches exit 2 for each of the three: no owner of such a disk takes a registration that a
 successor could preempt.
 
-Every start of a cycle takes one form. The owner's command leaves `cell-takeover.<start>` with the form ahead
-of its tenure record, and a start that was given no form leaves none. A `start` behind an accepted open of
-another form, or of none, exits 2 ahead of its launch, and an owner exits 2 ahead of its first custody step. An
-entry at that name shows no entered tenure, so no reader of owner records counts it.
+Every start of a cycle takes one form. The owner that enters a start leaves `cell-takeover.<start>` with the
+form, under the owner lock and ahead of its tenure record. A start that was given no form leaves none, and its
+owner refuses one that stands. The record names its start by the SHA-256 of that start's record. A `start` behind
+a start that entered a tenure under another form, or under none, exits 2 ahead of its launch, whatever became of
+that start's open, and an owner exits 2 ahead of its first custody step. A change of form takes a wipe. An entry
+at that name shows no entered tenure, so no reader of owner records counts it. Three limits:
+
+- `start` reads the history that stands ahead of its launch. Where another start enters between that read and the
+  launch, the owner's own read refuses, and the start has bound the device and launched a unit by then.
+- The rule compares the records of one state directory.
+- An absent form record reads as no form. The rule refuses that start where another start's record, or a record of
+  the recording disk (`cell-pending`, `cell-fence`, `cell-overwrite`, `cell-readback`), contradicts it. Where no
+  such record stands, a lost form record goes unseen.
 
 An armed tenure runs over a shape that ends 16 KiB below `KESTRIKE_CELL_BYTES`. The four units of 4 KiB at the
-end of those bytes are the named extents: no object, delta or checkpoint of the cache can lie there.
+end of those bytes are the named extents: no object, delta or checkpoint of an armed cycle's cache can lie there.
+The owner's driver keeps its cap at `KESTRIKE_CELL_BYTES`. What the four units hold ahead of the exercise's first
+write is unknown, since a wipe clears no byte of the device.
 
 ### The recording disk and `pending`
 
