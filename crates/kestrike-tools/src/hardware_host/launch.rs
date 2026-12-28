@@ -80,8 +80,9 @@ impl fmt::Display for MappingsRefusal {
 pub(crate) enum MappingsRead {
     /// The facts of the file's bytes, as [`mappings_facts`] states them.
     Facts(Object),
-    /// No entry stands at the path: the lookup that follows links found none, and neither did the
-    /// lookup of the path's own last name. An unlink of the file leaves this.
+    /// No entry stands at the path as `paths::pure_bytes` spells it: the lookup that follows links
+    /// found none, and neither did the lookup of that spelling's own last name. An unlink of the
+    /// file leaves this.
     Absent,
     /// Every other read that gives no facts: an empty path, a lookup that fails with another
     /// error, a link whose target is gone, an entry that is no regular file, and an open, a
@@ -273,10 +274,12 @@ pub fn mappings_facts(path: &OsStr) -> Option<Object> {
 /// `mappings_read` is the hardware lane's one reader of the mappings file, and [`mappings_facts`]
 /// states the facts it returns.
 ///
+/// Both lookups and the open take the path as `paths::pure_bytes` spells it, with its empty and
+/// `.` components dropped and each `..` kept; the facts record the caller's spelling.
 /// The metadata lookup follows symbolic links. Only regular-file targets proceed to `regular_bytes`.
 /// `mappings_read` returns [`MappingsRead::Absent`] where that lookup finds no entry and the
-/// lookup of the path's own last name, which follows no link there, finds none either, so a link
-/// whose target is gone is an entry at the path. It returns [`MappingsRead::Failed`] for an
+/// lookup of that spelling's own last name, which follows no link there, finds none either, so a
+/// link whose target is gone is an entry at the path. It returns [`MappingsRead::Failed`] for an
 /// empty path, for a lookup that fails otherwise and for a path that names no regular file.
 /// Another process's write lease causes the open to fail, and
 /// `mappings_read` returns [`MappingsRead::Failed`] for an open that fails.

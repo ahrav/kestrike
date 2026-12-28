@@ -606,11 +606,16 @@ fn a_path_that_is_no_regular_file_gives_none() {
 /// The reader tells a path with no entry from each other read that gives no facts. A name the
 /// directory does not hold, a name under a directory that does not stand and the record's own
 /// path once the record is unlinked read as absent. A directory, a FIFO, a path through a regular
-/// file, a name longer than the system takes and a link whose target is gone read
-/// as failed: an entry stands at the path, or its lookup failed for another cause than a missing
-/// entry. The record and a link to it give facts. A reader that takes every failed lookup for a
-/// missing entry reads the path through a file and the long name as absent, and one that asks the
-/// lookup that follows links alone reads the link whose target is gone as absent.
+/// file, a name of `PATH_MAX` bytes, which the system takes on no file system, a link to itself
+/// and a link whose target is gone read as failed: an entry stands at the path, or its lookup
+/// failed for another cause than a missing entry. So does `/proc/self/mem`, which the lookup finds
+/// as a regular file and whose read fails. The record and a link to it give facts. A reader that
+/// takes every failed lookup for a missing entry reads the path through a file, the long name and
+/// the link to itself as absent, one that asks the lookup that follows links alone reads the link
+/// whose target is gone as absent, and one that answers absent where a found file gives no bytes
+/// reads `/proc/self/mem` so. The FIFO is read in a thread of its own, which a writer's open
+/// releases at the helper's bound, so a reader that waits on the FIFO fails the case and does not
+/// hold it.
 #[test]
 fn the_reader_tells_a_path_with_no_entry_from_a_read_that_fails() {
     let scratch = Scratch::new("launch-absent");
@@ -620,6 +625,7 @@ fn the_reader_tells_a_path_with_no_entry_from_a_read_that_fails() {
     fs::write(&record, b"format=4\n").expect("written");
     symlink(&record, at("link")).expect("linked");
     symlink(at("gone"), at("dangling")).expect("linked");
+    symlink(at("self"), at("self")).expect("linked");
     fifo(&at("fifo"));
     for facts in ["m", "link"] {
         assert!(
@@ -630,11 +636,19 @@ fn the_reader_tells_a_path_with_no_entry_from_a_read_that_fails() {
     for absent in ["absent", "absent/m"] {
         assert_eq!(read(&at(absent)), Ok(MappingsRead::Absent), "{absent}");
     }
-    let long = "n".repeat(300);
+    let long = "n".repeat(libc::PATH_MAX as usize);
     // The empty name is the scratch directory itself.
-    for failed in ["", "fifo", "m/m", "dangling", long.as_str()] {
+    for failed in ["", "m/m", "dangling", "self", long.as_str()] {
         assert_eq!(read(&at(failed)), Ok(MappingsRead::Failed), "{failed:?}");
     }
+    let (probe, blocked) = (at("fifo"), at("fifo"));
+    let probe = move || format!("{:?}", mappings_read(probe.as_os_str()));
+    let read_fifo = released("the FIFO's read", probe, || partner(&blocked));
+    assert_eq!(read_fifo, "Ok(Failed)", "fifo");
+    let memory = Path::new("/proc/self/mem");
+    let found = fs::metadata(memory).is_ok_and(|found| found.is_file());
+    assert!(found, "the lookup finds a regular file at {memory:?}");
+    assert_eq!(read(memory), Ok(MappingsRead::Failed), "{memory:?}");
     fs::remove_file(&record).expect("unlinked");
     assert_eq!(
         read(&record),
