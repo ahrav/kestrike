@@ -36,6 +36,7 @@ use super::super::identify::{
 };
 #[cfg(any(test, feature = "measure"))]
 use super::super::pool::Buffer;
+use super::super::profile::PersistenceProfile;
 use super::super::reservation::{ReservationCommand, ReservationLimits, check_report_identity};
 use super::super::shape::AttachShape;
 use super::super::status::{Classification, ControllerEvent, DeviceStatus};
@@ -47,8 +48,9 @@ use super::checks::{
 };
 use super::connect::{Inspected, Within};
 use super::holder::{Holder, Sole};
-use super::limits::{Limits, LimitsError, NamespaceFacts, completion_cap};
+use super::limits::{Limits, LimitsError, NamespaceFacts, Slice, completion_cap};
 use super::native::{Native, Spdk};
+use super::place::place;
 use super::staging::{self, Slots, Staging};
 use super::statistics::{
     LOG_PAGE, PAGE_LEN, Shared, StatisticsFailure, StatisticsHandle, StatisticsReceipt, parse,
@@ -147,6 +149,8 @@ pub struct SpdkConfig {
     pub timeout_io_us: u64,
     /// Threshold for a slow admin command, in microseconds; positive.
     pub timeout_admin_us: u64,
+    /// The part of the namespace the driver serves; `None` is the whole namespace.
+    pub slice: Option<Slice>,
 }
 
 impl SpdkConfig {
@@ -388,6 +392,8 @@ pub struct SpdkDisk<'l, N: Native = Spdk, H: Holder = Sole> {
     picks_to_removal_read: u32,
     slots: Option<Slots>,
     limits: Limits,
+    /// Every read and write lands inside this part of the namespace, and `geometry` answers its length.
+    slice: Slice,
     reservation_limits: Option<ReservationLimits>,
     /// Host ID and key of the own Report record.
     own: Option<Pair>,
@@ -1485,11 +1491,19 @@ impl Checked<'_> {
 struct Configured {
     ns: NonNull<sys::spdk_nvme_ns>,
     limits: Limits,
+    slice: Slice,
     pairs: Box<[NonNull<sys::spdk_nvme_qpair>]>,
     pci: NonNull<sys::spdk_pci_device>,
     slots: Slots,
     facts: AttachFacts,
     acceptance: DeviceAcceptance,
+}
+
+fn off_grain(facts: &AttachFacts, base: u64) -> Option<u64> {
+    match PersistenceProfile::derive(facts) {
+        Ok(profile) => profile.off_grain(base),
+        Err(_) => Some(0),
+    }
 }
 
 impl<'l, N: Native> SpdkDisk<'l, N> {
@@ -1602,6 +1616,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             picks_to_removal_read: PICKS_BEFORE_REMOVAL_READ,
             slots: Some(configured.slots),
             limits: configured.limits,
+            slice: configured.slice,
             reservation_limits: reservation_limits.filter(|_| reserves(kind, expected.pci)),
             own,
             state: State::Running,
@@ -1793,6 +1808,12 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         if acceptance.unsupplied() {
             return Err(SpdkAttachError::Unsupplied(Box::new(acceptance)));
         }
+        let slice = match config.slice {
+            Some(slice) => slice
+                .on(limits.capacity, |base| off_grain(&attach_facts, base))
+                .map_err(SpdkAttachError::Limits)?,
+            None => Slice::whole(limits.capacity),
+        };
         let (ns, mut qopts) = match exhid {
             Some(exhid) => {
                 // SAFETY: the caller's contract; with no qpair or timeout callback registered, `admin_done`, which writes only
@@ -1865,6 +1886,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         Ok(Configured {
             ns,
             limits,
+            slice,
             pairs: pairs.into_boxed_slice(),
             pci,
             slots,
@@ -2016,6 +2038,7 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
             picks_to_removal_read: PICKS_BEFORE_REMOVAL_READ,
             slots: Some(Slots::over(limits.depth, pairs, limits.commands)),
             limits,
+            slice: Slice::whole(limits.capacity),
             reservation_limits: None,
             own: Some(Pair {
                 exhid: Exhid::new([1; 16]).unwrap(),
@@ -2100,6 +2123,14 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
     #[cfg(test)]
     pub(crate) fn widen_capacity(&mut self, bytes: u64) {
         self.limits.capacity += bytes;
+        self.slice.length += bytes;
+    }
+
+    /// `serve` applies the same slice checks as attach.
+    #[cfg(test)]
+    pub(crate) fn serve(&mut self, slice: Slice) -> Result<(), LimitsError> {
+        self.slice = slice.on(self.limits.capacity, |base| off_grain(&self.facts, base))?;
+        Ok(())
     }
 
     #[cfg(test)]
@@ -2725,13 +2756,19 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
             return Err(refusal(RefusalReason::NotVerified, None));
         }
         let limits = self.limits;
-        if memory.byte_len() != device.byte_len()
-            || device.byte_len() > limits.transfer
-            || device.end() > limits.capacity
-            || device.byte_len() & (limits.sector_size - 1) != 0
-        {
+        let placed = place(
+            self.slice.base,
+            self.slice.length,
+            device.start(),
+            device.end(),
+        );
+        let Some(at) = placed.filter(|_| {
+            memory.byte_len() == device.byte_len()
+                && device.byte_len() <= limits.transfer
+                && device.byte_len() & (limits.sector_size - 1) == 0
+        }) else {
             return Err(refusal(RefusalReason::InvalidRange, None));
-        }
+        };
         if !canary {
             let Some(registered) = self.registered.filter(|_| self.ready.get()) else {
                 return Err(refusal(RefusalReason::NotVerified, None));
@@ -2741,7 +2778,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
             }
         }
         // SAFETY: The caller keeps `memory` exclusive to the device until the terminal or a proven stop. The checks above validate the transfer limits and, when `canary` is false, containment within the registered range.
-        unsafe { self.issue(write, token, device, memory) }
+        unsafe { self.issue(write, token, device, memory, at) }
     }
 
     #[cold]
@@ -2764,6 +2801,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         token: CommandToken,
         device: DeviceRange,
         memory: DmaRange,
+        at: u64,
     ) -> Result<(), SubmitRefusal> {
         let limits = self.limits;
         let taken = match write {
@@ -2773,7 +2811,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         let index = taken.ok_or(refusal(RefusalReason::QueueFull, None))?;
         let placed = self.staging().placed(index);
         let (lba, count) = (
-            device.start() >> limits.sector_shift,
+            at >> limits.sector_shift,
             device.byte_len() >> limits.sector_shift,
         );
         let payload = memory.addr().as_ptr().cast::<c_void>();
@@ -2939,7 +2977,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
 unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
     fn geometry(&self) -> DeviceGeometry {
         DeviceGeometry {
-            capacity: self.limits.capacity,
+            capacity: self.slice.length,
             max_transfer: self.limits.transfer,
             block_size: self.limits.sector_size,
             queue_depth: self.limits.depth,

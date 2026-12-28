@@ -469,4 +469,15 @@ impl PersistenceProfile {
     pub fn atomicity_mode(&self) -> bool {
         self.atomicity_mode
     }
+
+    pub(crate) fn off_grain(&self, base: u64) -> Option<u64> {
+        let sector = u64::from(self.sector_size);
+        let periods = [self.standard, self.vendor].into_iter().flatten();
+        let periods = periods.map(|boundary| boundary.period.saturating_mul(sector));
+        let stripe = (self.limits.boundary != 0).then(|| u64::from(self.limits.boundary) * sector);
+        std::iter::once(self.bytes.unit)
+            .chain(periods)
+            .chain(stripe)
+            .find(|grain| !base.is_multiple_of(*grain))
+    }
 }

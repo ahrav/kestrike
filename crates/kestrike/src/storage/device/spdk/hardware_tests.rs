@@ -149,6 +149,7 @@ const CONFIG: SpdkConfig = SpdkConfig {
     queue_pairs: 1,
     timeout_io_us: 30_000_000,
     timeout_admin_us: 30_000_000,
+    slice: None,
 };
 #[cfg(test)]
 const RAW: usize = 512 << 10;

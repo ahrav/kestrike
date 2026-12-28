@@ -3424,6 +3424,7 @@ fn host_id_confirmed_before_reservation_command() {
             queue_pairs: 1,
             timeout_io_us: 1_000_000,
             timeout_admin_us: case.timeout_us,
+            slice: None,
         };
         let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
         let seen = || super::disk_tests::calls();

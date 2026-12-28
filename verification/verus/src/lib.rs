@@ -15,6 +15,9 @@ pub mod custody;
 #[path = "../../../crates/kestrike/src/storage/device/spdk/certify.rs"]
 pub mod certify;
 
+#[path = "../../../crates/kestrike/src/storage/device/spdk/place.rs"]
+pub mod place;
+
 #[path = "../../../crates/kestrike/src/storage/geometry.rs"]
 pub mod geometry;
 

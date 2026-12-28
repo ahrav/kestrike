@@ -537,6 +537,7 @@ fn an_ebs_attach_reads_the_namespace_again_behind_the_last_poll_of_a_two_poll_wa
     };
     let config = SpdkConfig {
         timeout_admin_us: 3_600_000_000,
+        slice: None,
         ..CONFIG
     };
     let arms: [Arm; 8] = [

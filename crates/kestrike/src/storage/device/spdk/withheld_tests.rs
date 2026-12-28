@@ -2229,6 +2229,7 @@ fn a_withheld_attach_whose_rollback_proves_no_disable_returns_with_its_lease_add
     let inventory = rig.setup.lock.mappings().unwrap();
     let brief = super::disk::SpdkConfig {
         timeout_admin_us: 1,
+        slice: None,
         ..CONFIG
     };
     let refused = Pending::<Scripted>::attach(

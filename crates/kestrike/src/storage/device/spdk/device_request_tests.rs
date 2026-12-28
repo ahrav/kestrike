@@ -604,6 +604,7 @@ fn a_kept_controller_refuses_another_address(
         &mut registration,
         super::disk::SpdkConfig {
             timeout_admin_us: 1,
+            slice: None,
             ..CONFIG
         },
         own(),
