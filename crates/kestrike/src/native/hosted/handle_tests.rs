@@ -955,6 +955,7 @@ fn each_of_the_four_behind_the_port_s_seven_is_absent_until_the_write_that_carri
     let both = (failed, (Some(2), Some(1)));
     assert_eq!(four(), both, "a look's write of the two alone");
     assert_eq!(seven(), written, "which leaves the seven as the read wrote");
+    assert_eq!(handle.counters().link, Link::Lost, "and carries its link");
     shell.refused(1);
     assert_eq!(four(), both, "a refused report behind both writes");
     let zero = driver::Counters {
