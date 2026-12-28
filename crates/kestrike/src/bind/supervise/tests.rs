@@ -58,7 +58,8 @@ use crate::failover::poll::Holder;
 use crate::failover::records::{Host, VolumeId};
 use crate::failover::report::tests::bare;
 use crate::failover::report::{
-    Ended, HostReport, Members, Phase, Reader, RecordedRole, ReportKey, VolumeEntry, Withdrawal,
+    Ended, Health, HostReport, Members, Phase, Reader, RecordedRole, ReportKey, VolumeEntry,
+    Withdrawal,
 };
 use crate::failover::serving;
 use crate::host::Exit;
@@ -2972,9 +2973,10 @@ fn carried(status: &Status) -> VolumeEntry {
 /// builder made for its run, and exits as a fault; the next child serves and writes no status. The file
 /// then holds a report that the report's reader accepts under the key derived from the state directory's
 /// host key, whose one entry is the builder's, under the phase and the label of the final status, and whose
-/// writer is the host of the store's host number. The report reads its detector 0 of 0 and its producer
-/// gauge unavailable, as an agent with no sync does. A shell that took nothing from its cell, an agent
-/// built under another key, and a turn that installed no seal each leave no such report.
+/// writer is the host of the store's host number. The report reads its detector 0 of 0, its producer
+/// gauge unavailable and its health bit healthy, as an agent with no sync does. A shell that took nothing
+/// from its cell, an agent built under another key, and a turn that installed no seal each leave no such
+/// report.
 #[test]
 fn an_early_end_s_entry_reads_in_the_report_file_as_the_report_s_reader_accepts_it() {
     exact_child::run(
@@ -3006,9 +3008,10 @@ fn an_early_end_s_entry_reads_in_the_report_file_as_the_report_s_reader_accepts_
             assert_eq!(report.entries, [carried(&setup_fault(&stage, first))]);
             assert_eq!(report.writer.host, Host::new(HOST).unwrap());
             let tracked = Members::Known { used: 0, limit: 0 };
+            let host = report.host;
             assert_eq!(
-                (report.host.detector.peers, report.host.producer_missing),
-                (tracked, Members::Unavailable)
+                (host.detector.peers, host.producer_missing, host.health),
+                (tracked, Members::Unavailable, Some(Health::Healthy))
             );
             let told = [
                 "start 1",
