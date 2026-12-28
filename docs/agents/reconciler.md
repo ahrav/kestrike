@@ -216,7 +216,14 @@ configuration, and no command ends by that signal.
   `directory file <path>: admitted: version 7 -> 8; zone_hold false -> true; 131 of at most 4096 hosts listed`,
   with the phrases `check` prints for the same change. A tick whose file
   fails a check or is refused by succession prints the lines above and no
-  `admitted` line.
+  `admitted` line. On the tick whose status first reads a non-null
+  `cap_below`, or one of other values, the run names the census cap behind
+  that line. Under a configuration with no `population_cap` it reads
+  ``tick 8: the directory lists 5 shards and the census cap stays 4, the shard count of the directory this run loaded at its start: the configuration holds no `population_cap`, and the next start takes the directory's count``,
+  and under one that holds the member
+  ``tick 1: the directory lists 4 shards, above the configuration's `population_cap` of 3: the census adds no shard once it lists 3``.
+  The tick whose status reads `cap_below` null again prints
+  `tick 9: the directory's shard count is at or below the census cap again`.
 - `verdict` validates the same files, reads the volumes of the configured
   zone once through a volume listing it builds as the service builds its
   own, and prints on standard output whether the volume read was complete
@@ -1518,9 +1525,14 @@ checkpoint the owner publishes as well, and writes only where it finds blocks
 to certify or room to reserve. A handoff or a publication that comes due makes
 one step due too. Each checkpoint the owner
 publishes is one write more, beside those of the step behind it. So an owner's writes follow its changes, about
-one for each change while they come further apart than a view period, and
-stay at or below one a view period while the journal grows by fewer than 32
-blocks in it, and come to about one for each 32 blocks under a faster load,
+one for each change while they come further apart than a view period. Under
+a steady load one step is due each view period, and one more comes sooner
+each time the head comes within 32 blocks of the reserved end, which a step
+sets 64 blocks past the head (`SUFFIX` in `crates/kestrike/src/host/plan.rs`):
+once for each 32 blocks the journal grows. So the writes stay at or below
+one a view period and one for each 32 blocks of growth, which is 1.25 a view
+period where the journal grows by 8 blocks in it,
+and come to about one for each 32 blocks under a faster load,
 beside the writes of its checkpoints, its purges, its rolls and its starts.
 A purge that no page the owner committed
 already fences costs a write of its own: the owner acknowledges an invalidate
@@ -1778,7 +1790,7 @@ that [Deployment](#deployment) states for an upgrade and for a way back.
 | `status_key` | The absolute path of the status key file, which holds no control character, such as a line feed. A line on the status key file prints this path. |
 | `zone`, `name` | The zone's number and its EC2 availability-zone name, such as `us-east-1a`. The service holds `name` to its form alone: 1 to 63 lowercase letters, digits and hyphens that extend `region` in the shape of a zone name. No check reads whether the account holds a zone of that name, or whether it is the zone of the directory file's instances. Under the name of another zone the zone listings return that zone's volumes and instances, and under a name the account lacks they return none; both read as complete listings. What a person then sees: `init`'s line of the times and the first line of each run print the configured name as `name=<name>`, between the zone's number and the `writer`; the ticks print `complete=instances,volumes,store` as under the zone's own name; and each `status.json` reads `part.volumes.available` 0 and `part.volumes.unknown` at the count of the shards the tick read, one for each shard's active volume. A volume that fails in the zone the file was written for stays under `unknown` and never reaches `part.volumes.lost`, the signal of the page `volume-lost`, and no row of the alarm catalog reads `part.volumes.unknown`. So read the printed name against the zone in which the directory file's instances run, at `init` and at each start. |
 | `directory` | The absolute path of the fleet directory file, which holds no control character, such as a line feed. `run` and `check` print this path in their lines. |
-| `report_period_us` | The host report producers' sealing period. A file with a period of 3000000, three seconds, or less is refused with `zone configuration refused: ReportPeriod`. A period that an earlier build admitted can be refused so: change it here before the new executable starts, by the repair that [RB-control-plane step 3](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service) gives for this refusal. |
+| `report_period_us` | The host report producers' sealing period. A file with a period of 3000000, three seconds, or less is refused with `zone configuration refused: ReportPeriod`. The check stands ahead of the check of `Tick`, so such a file reads this line also where it states no `tick_us`, whose default of 10 s is above the period. A period that an earlier build admitted can be refused so: change it here before the new executable starts, by the repair that [RB-control-plane step 3](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service) gives for this refusal. |
 | `owner` | The owners' serving bounds: `registrant_max`, `retry_max`, `window`, `report_deadline`, `report_period`, `clock_error`. `window` is above the larger of `report_period` and `report_deadline`, plus `report_deadline` plus `clock_error`: a file with `report_period` 100000, `report_deadline` 1000000, `clock_error` 0 and `window` 1500000 is refused with `zone configuration refused: Bounds(WindowTooShort { window: 1500000, needed_above: 2000000 })`. A `window` that an earlier build admitted can be refused where `report_deadline` is above `report_period`: raise it here and at the owners before the new executable starts. A longer `window` also lengthens the time in which a displaced owner on a path with no device fence can answer. |
 
 A whole file follows, this guide's one example of it, with the paths of
@@ -1904,7 +1916,12 @@ its start: a change to either takes effect at the next start. A directory
 change the loop admits applies at the next tick, a shard it adds included,
 while an absent `population_cap` keeps the shard count of the directory read
 at the start until the next start; the census admits no more members than
-that cap, and the status's `cap_below` reports a shard count above it.
+that cap, and the status's `cap_below` reports a shard count above it. The
+row `census-cap-below-shards` then fires at the admitting tick, under a
+configuration that holds no `population_cap` as under one that sets it
+below the new count, and the run's line of that tick names the cap and,
+under no `population_cap`, the start that takes the directory's count
+([RB-census step 3](../runbooks/failover/RB-census.md#step-3-raise-the-cap)).
 
 A field whose name ends in `_us` is a time in microseconds:
 `"tick_us": 10000000` is 10 s. The four times of `owner` (`window`,
