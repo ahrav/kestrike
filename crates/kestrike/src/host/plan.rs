@@ -153,11 +153,12 @@
 
 use std::fmt;
 use std::net::Ipv4Addr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::time::Duration;
 
 use super::config::Config;
-use super::duties::{Composes, Periods};
+use super::duties::{Composes, Filed, Periods};
 use super::incarnation::Serving;
 use super::lane::Plane;
 use crate::bind::{NvmeBinding, identity_reach};
@@ -1176,6 +1177,74 @@ pub struct Hosted {
     reading: Box<dyn FnMut() -> StartReading>,
     serving_clock: Box<dyn ServingClock>,
     budget: EngineBudget,
+    file: Option<Asking>,
+}
+
+/// An `Ok(())` result means the configuration at `path` admits a plan for `recovery` and `mapped`.
+///
+/// # Errors
+///
+/// `judged` formats load errors with `Debug` and planning errors with `Display`.
+pub fn judged(path: &Path, recovery: CpuSet, mapped: Option<&NvmeBinding>) -> Result<(), String> {
+    let config = Config::load(path).map_err(|refused| format!("{refused:?}"))?;
+    (Plan::of(&config, recovery, mapped).map(drop)).map_err(|refused| refused.to_string())
+}
+
+pub struct Reader {
+    asks: Receiver<()>,
+    told: SyncSender<Result<(), String>>,
+}
+
+impl Reader {
+    pub fn run(self, mut judge: impl FnMut() -> Result<(), String>) {
+        while self.asks.recv().is_ok() && self.told.send(judge()).is_ok() {}
+    }
+
+    #[cfg(test)]
+    pub(crate) fn answer(&self, judge: impl FnOnce() -> Result<(), String>) -> bool {
+        self.asks.try_recv().is_ok() && self.told.try_send(judge()).is_ok()
+    }
+}
+
+struct Asking {
+    asks: SyncSender<()>,
+    told: Receiver<Result<(), String>>,
+    outstanding: bool,
+    taken: bool,
+    last: Option<Result<(), String>>,
+}
+
+impl Asking {
+    const ENDED: &str = "the reader of the configuration ended";
+    const UNREAD: &str = "the configuration was not read ahead of this restart";
+
+    fn filed(&mut self, again: bool) -> Filed {
+        let arrived = match self.told.try_recv() {
+            Ok(judged) => Some(judged),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err(Self::ENDED.to_owned())),
+        };
+        if let Some(judged) = arrived {
+            (self.outstanding, self.taken, self.last) = (false, true, Some(judged));
+        }
+        if again && !self.taken {
+            if !self.outstanding {
+                match self.asks.try_send(()) {
+                    Ok(()) | Err(TrySendError::Full(())) => self.outstanding = true,
+                    Err(TrySendError::Disconnected(())) => {
+                        return Filed::Refused(Self::ENDED.to_owned());
+                    }
+                }
+            }
+            return Filed::Awaited;
+        }
+        self.taken = false;
+        match &self.last {
+            Some(Ok(())) => Filed::Admitted,
+            Some(Err(words)) => Filed::Refused(words.clone()),
+            None => Filed::Refused(Self::UNREAD.to_owned()),
+        }
+    }
 }
 
 impl Hosted {
@@ -1197,7 +1266,21 @@ impl Hosted {
             }),
             serving_clock,
             budget,
+            file: None,
         }
+    }
+
+    pub fn rereading(mut self) -> (Self, Reader) {
+        let (asks, asked) = mpsc::sync_channel(1);
+        let (told, tells) = mpsc::sync_channel(1);
+        self.file = Some(Asking {
+            asks,
+            told: tells,
+            outstanding: false,
+            taken: false,
+            last: None,
+        });
+        (self, Reader { asks: asked, told })
     }
 }
 
@@ -1262,6 +1345,10 @@ impl Composes for Next {
 
     fn owner_charged(&mut self, bytes: Option<usize>) {
         self.owner_bytes = bytes.unwrap_or(usize::MAX);
+    }
+
+    fn filed(&mut self, again: bool) -> Filed {
+        (self.hosted.file.as_mut()).map_or(Filed::Admitted, |file| file.filed(again))
     }
 }
 

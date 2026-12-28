@@ -1,11 +1,15 @@
 //! These tests exercise roll exits when the plan starts an owner on a shard whose record names a standby.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
 use super::{
-    ALLOWANCE, LAB, Plan, REFUSED, Round, Volume, configured, get, journal_at_rest, media,
-    nvme_facts, planned, planned_on, put, single_reach_served, six_keys, tenure,
+    ALLOWANCE, JUDGE, LAB, Plan, READS, READS_FROM, REFUSED, Round, Volume, WORDS, configured,
+    cpus, get, journal_at_rest, media, nvme_facts, planned, planned_on, put, single_reach_served,
+    six_keys, tenure,
 };
 use crate::bind::DeviceKind;
 use crate::failover::fresh::tests as fresh_tests;
@@ -15,8 +19,10 @@ use crate::failover::records::{Reach, VolumeRecord};
 use crate::failover::single_reach::tests::{created, first_generation, single};
 use crate::failover::takeover::tests::{d_host, designate};
 use crate::host::config::Config;
+use crate::host::config::tests::{Scratch, VALID, edited};
 use crate::host::duties::roll_tests;
 use crate::host::fencer_tests::shared_table;
+use crate::host::plan::judged;
 use crate::host::recover::Role;
 use crate::host::{Exit, Rerun};
 use crate::net::owner_tests::OWNER;
@@ -278,6 +284,151 @@ fn a_next_start_whose_budget_is_short_holds_the_plan_s_roll_and_the_duties_name_
     assert_eq!(refused.stage(), "attach");
 }
 
+const OBJECT_REFUSED: &str = "the values of object_bytes are refused: the largest object of 253889 bytes passes \
+                              its limit of 253888 bytes";
+
+/// The text of a file that the plan takes: [`VALID`] with the largest object the plan admits, the values of
+/// `configured`.
+fn planned_file() -> String {
+    edited(VALID, "object_bytes", Some("253888"))
+}
+
+/// Makes the fixture's reader judge the file at `path` as a start does.
+fn judging(path: PathBuf) {
+    JUDGE.set(Some(Box::new(move |_| judged(&path, cpus(), None))));
+}
+
+#[test]
+fn a_file_that_the_next_start_refuses_holds_the_plan_s_roll_in_the_start_s_words_until_it_loads() {
+    let scratch = Scratch::new("next-start");
+    let refused = edited(VALID, "object_bytes", Some("253889"));
+    let path = scratch.file("owner.conf", refused.as_bytes(), 0o600);
+    assert!(
+        Config::load(&path).is_ok(),
+        "premise: the loader takes the file, and the plan refuses it"
+    );
+    judging(path.clone());
+    let (plan, bytes, volume) = no_standby_named();
+    let until = Cut::At(LEAST_US + 5_000_000);
+    let left = stream(&plan, bytes, (Role::Fresh, &volume), (0, 1), until);
+    assert_eq!(left.exit, Exit::Stopped);
+    assert_eq!(
+        (left.started.len(), left.first_start_us),
+        (0, None),
+        "no roll starts over a file the next start refuses"
+    );
+    let refusal = REFUSED.get().expect("the duties hold the start's refusal");
+    assert_eq!(
+        (refusal, refusal.stage()),
+        (StartRefusal::File, "configuration")
+    );
+    let words = WORDS.take().expect("the duties hold the file's words");
+    assert!(words.starts_with(OBJECT_REFUSED), "{words}");
+    let (_, reads) = READS.get();
+    assert!(reads >= 3, "a held roll has the file read again: {reads}");
+
+    let unkeyed = edited(VALID, "keys_max", None);
+    let unkeyed = scratch.file("unkeyed.conf", unkeyed.as_bytes(), 0o600);
+    let loader = Config::load(&unkeyed).expect_err("the loader refuses a file with no keys_max");
+    assert_eq!(judged(&unkeyed, cpus(), None), Err(format!("{loader:?}")));
+
+    let valid = scratch.file("owner.conf.next", planned_file().as_bytes(), 0o600);
+    assert_eq!(
+        judged(&valid, cpus(), None),
+        Ok(()),
+        "premise: the plan takes the file"
+    );
+    let corrected = Rc::new(Cell::new(None::<u64>));
+    let at = Rc::clone(&corrected);
+    JUDGE.set(Some(Box::new(move |now| {
+        if now >= LEAST_US + 3_000_000 && at.get().is_none() {
+            std::fs::rename(&valid, &path).expect("the corrected file takes the name");
+            at.set(Some(now));
+        }
+        judged(&path, cpus(), None)
+    })));
+    let (plan, bytes, volume) = no_standby_named();
+    let left = stream(&plan, bytes, (Role::Fresh, &volume), (0, 1), Cut::Never);
+    assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
+    let corrected = corrected.get().expect("the file was corrected");
+    let started = left.first_start_us.expect("the roll started");
+    assert!(
+        (corrected..corrected + 1_000_000).contains(&started),
+        "the roll starts behind the read that took the corrected file: {started} against {corrected}"
+    );
+}
+
+#[test]
+fn a_valid_file_other_than_the_running_one_lets_the_plan_s_roll_go_on_behind_one_read() {
+    let scratch = Scratch::new("next-start");
+    let other = edited(VALID, "object_bytes", Some("131072"));
+    let path = scratch.file("owner.conf", other.as_bytes(), 0o600);
+    assert_eq!(
+        judged(&path, cpus(), None),
+        Ok(()),
+        "premise: the plan takes the file"
+    );
+    let loaded = Config::load(&path).expect("the file loads");
+    let (plan, bytes, volume) = no_standby_named();
+    assert_ne!(
+        loaded.object_bytes,
+        configured().object_bytes,
+        "premise: the file is another than the running plan's"
+    );
+    judging(path);
+    let left = stream(&plan, bytes, (Role::Fresh, &volume), (0, 1), Cut::Never);
+    assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
+    let started = left.first_start_us.expect("the roll started");
+    assert!(
+        (LEAST_US..LEAST_US + 2_000_000).contains(&started),
+        "the roll starts a least period behind the open, and within two seconds of it: {started}"
+    );
+    let (read_at, reads) = READS.get();
+    assert_eq!(
+        reads, 1,
+        "one read ahead of the roll, whose judgment stands at the withdrawal"
+    );
+    assert!((LEAST_US..=started).contains(&read_at), "{read_at}");
+}
+
+#[test]
+fn a_roll_waits_for_the_reader_s_judgment_and_a_reader_that_ended_holds_it() {
+    let scratch = Scratch::new("next-start");
+    let path = scratch.file("owner.conf", planned_file().as_bytes(), 0o600);
+    assert_eq!(
+        judged(&path, cpus(), None),
+        Ok(()),
+        "premise: the plan takes the file"
+    );
+    judging(path);
+    let answers_from = LEAST_US + 3_000_000;
+    READS_FROM.set(answers_from);
+    let (plan, bytes, volume) = no_standby_named();
+    let left = stream(&plan, bytes, (Role::Fresh, &volume), (0, 1), Cut::Never);
+    assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
+    let started = left.first_start_us.expect("the roll started");
+    assert!(
+        (answers_from..answers_from + 500_000).contains(&started),
+        "the roll starts behind the reader's first answer and within half a second of it: {started}"
+    );
+    assert_eq!(READS.get().1, 1);
+    assert!(
+        left.last_published_version.len() > 900,
+        "premise: the tenure took its journal of changes while it waited"
+    );
+
+    READS_FROM.set(u64::MAX);
+    let (plan, bytes, volume) = no_standby_named();
+    let until = Cut::At(LEAST_US + 5_000_000);
+    let left = stream(&plan, bytes, (Role::Fresh, &volume), (0, 1), until);
+    assert_eq!(left.exit, Exit::Stopped);
+    assert_eq!((left.started.len(), left.first_start_us), (0, None));
+    assert_eq!(REFUSED.get(), Some(StartRefusal::File));
+    assert_eq!(
+        WORDS.take().as_deref(),
+        Some("the reader of the configuration ended")
+    );
+}
 #[test]
 fn the_plan_s_owner_on_a_disk_of_one_host_rolls_at_its_journals_end_and_takes_changes_behind_it() {
     let config = Config {

@@ -576,6 +576,10 @@ pub struct Duties<'l, S, L, P: Platform> {
     rolling: Option<Box<roll::Roll>>,
     composing: Option<Box<dyn roll::Composes>>,
     start_refused: Option<crate::storage::StartRefusal>,
+    /// The words of the last refusal of the next start's configuration file, beside `StartRefusal::File`.
+    start_words: Option<String>,
+    /// A judgment of the next start's configuration file admitted the start that is being asked for.
+    filed: bool,
     shaped: bool,
     /// The open settled with the log closed; the next committed Publish runs the open again.
     open_again: bool,
@@ -694,6 +698,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             rolling: None,
             composing: None,
             start_refused: None,
+            start_words: None,
+            filed: false,
             shaped: gate.shaped(),
             open_again: false,
             spent: false,
@@ -2122,7 +2128,7 @@ pub(super) mod read_fault_tests;
 mod reclaim_tests;
 #[path = "duties_roll.rs"]
 mod roll;
-pub use roll::Composes;
+pub use roll::{Composes, Filed};
 #[cfg(test)]
 #[path = "duties_roll_tests.rs"]
 pub(crate) mod roll_tests;

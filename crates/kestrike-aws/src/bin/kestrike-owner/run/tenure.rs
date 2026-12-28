@@ -83,6 +83,7 @@ use std::convert::Infallible;
 use std::fs::File;
 use std::io;
 use std::num::NonZeroU32;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -145,6 +146,8 @@ pub(crate) struct Parts<'p, 'l, S: Store, L: WatermarkLog> {
     pub(crate) gate: &'p HostGate,
     pub(crate) standby: StandbyGate,
     pub(crate) config: &'p Config,
+    /// The reader rereads the configuration from `path`.
+    pub(crate) path: &'p Path,
     pub(crate) plan: &'p Plan,
     pub(crate) owner: OwnerConfig,
     pub(crate) keys: Keys<'p>,
@@ -375,6 +378,7 @@ where
         gate,
         standby,
         config,
+        path,
         plan,
         owner,
         keys,
@@ -445,12 +449,29 @@ where
     let mut attached = || false;
     let (mut opens, mut record, mut sink) = (out, err, err);
     let time = Source::host();
-    let hosted = Hosted::read_at_once(
+    let (hosted, reader) = Hosted::read_at_once(
         lab_clock(),
         LinuxPlatform,
         Box::new(BootClock::default()),
         *dataplane.budget,
-    );
+    )
+    .rereading();
+    let file = path.to_path_buf();
+    let reads = std::thread::Builder::new().spawn(move || {
+        let placed = cpus.apply_current();
+        reader.run(|| match &placed {
+            Ok(()) => plan::judged(&file, cpus, None),
+            Err(error) => Err(format!(
+                "the reader of the configuration is not placed on the recovery CPUs: {error}"
+            )),
+        });
+    });
+    if let Err(error) = reads {
+        said(
+            err,
+            format_args!("the reader of the configuration did not start: {error}"),
+        );
+    }
     let composition = Composition {
         announce: Announce {
             link: &link,
@@ -569,12 +590,14 @@ where
                 if stage != held {
                     held = stage;
                     if let Some(refusal) = refused {
+                        let words = duties.start_words().map(|words| format!(": {words}"));
                         said(
                             err,
                             format_args!(
                                 "a planned restart is held: the next start is refused at its stage \
-                                 {}: {refusal:?}",
-                                refusal.stage()
+                                 {}: {refusal:?}{}",
+                                refusal.stage(),
+                                words.as_deref().unwrap_or("")
                             ),
                         );
                     }

@@ -1396,12 +1396,25 @@ module `host::duties`). So its roll at the bound runs this check over a record t
 one that names none, and over a record that names none the roll starts 50 s or more behind the tenure's open
 (`roll_starts`, module `host::duties`). The lab owner program hands its duties that composition over the lab
 clock, whose every reading is the same trusted interval, so its clock verdict turns only where the host's
-tick sample fails. The program's supervisor starts the next incarnation 1 s behind a planned end
-(`POLICY`, module `bind::supervise`), and that start loads the configuration file anew. The composition
-holds the plan its process loaded and reads no file: a configuration file that changed behind that load is
-judged by the next start alone, behind the exit, and how a deployment hands a changed configuration to a
-running owner is `TBD - BLOCKS EXECUTION`. Outside the plan's owner, nothing but the crate's cases
-implements `Composes`.
+tick sample fails. Over a record that names no standby the program also has the configuration file that the
+next start loads read again ahead of the restart, and judged as that start judges it: the loader, then the
+plan (`judged`, module `host::plan`). A thread on the recovery CPUs reads the file (`Reader::run`). The duties
+ask for the judgment on the owner's thread with no wait (`Composes::filed`, module `host::duties`) and ask
+again every 100 ms until it arrives, and the judgment that let a restart begin stands at that restart's
+withdrawal. A file that the loader or the plan refuses holds the restart at the stage `configuration`, and
+the program's line for that stage holds the start's own words for the file. The roll asks again one view
+period later, behind a new read. A file that loads and plans lets the restart go on, also where it differs
+from the file the process loaded, since the next start takes it. The judgment covers the file alone. The
+executable at the unit's path is not judged: the next start runs what stands there. The key file, the
+admission of the file's places, the endpoint's caps and a file written between the read and the start are
+that start's as well. A start that refuses one of them ends with status 2, its supervisor ends with it, and
+the unit does not start again: with no standby named the shard then stays down until a person corrects the
+file and starts the unit. So write that file only with the restart that takes it. Over a record that names a
+standby the file is not read ahead of the exit. The program's supervisor starts the next incarnation by its
+rule for a planned end (`POLICY`, module `bind::supervise`), and that start loads the configuration file
+anew. Every stage but `configuration` is asked of the plan the process loaded, and how a deployment hands a
+changed configuration to a running owner is `TBD - BLOCKS EXECUTION`. Outside the plan's owner, nothing but
+the crate's cases implements `Composes`.
 
 The check judges by the serving build's rules. Its verdict equals the next start's own where both run one
 build; across a build change, a rule that differs between the two builds is judged by the serving one.
@@ -1544,9 +1557,11 @@ the stage unread, the acts are these, in this order:
   with the owner's entry (`entries.roll_due`, `entries.roll_active`, `entries.tenure` and
   `entries.checkpoint`) and the shard's row, and say that the bound roll is held on the next start's
   composition, with the probe's four lines and its exit status.
-- How a corrected line reaches the running owner process is `TBD - BLOCKS EXECUTION`: the composition of
-  the plan's owner holds the plan its process loaded and reads no configuration file, so a corrected line
-  is read by that owner's next start and by no check ahead of the exit.
+- A refusal of the plan's owner at the stage `configuration` ends by itself once the file at the owner's
+  configuration path loads and plans: each ask reads the file again. For every other stage, how a corrected
+  line reaches the running owner process is `TBD - BLOCKS EXECUTION`: the composition of the plan's owner
+  holds the plan its process loaded, so a corrected line is read by that owner's next start and by no check
+  ahead of the exit.
 
 Behind the abandon of a retry that halted `resumed-twice` while the probe read the clock failing, or with no
 cause shown, the release stands and the wave does
@@ -1579,6 +1594,7 @@ Where the stage is read, it says which line to put back:
 | `ready` | The shard record states shared reach, and the next driver reports no reservation limits or other limits than the next start's reserving fencer takes. That fencer's ready step refuses such a driver ahead of its first reservation command (`Fencer::ready`, module `host::fencer`), and the check asks the same predicate (`ReservationLimits::reported_by`). The refusal names the driver's limits and the fencer's. Or the shard record states `Instance` or `Attached` reach, and the next driver reports reservation limits: the single-reach restart takes a driver whose statement is single reach alone and refuses this one at its statement (`SingleReachCheck::Statement`, module `failover::single_reach`). The refusal names the driver's limits. | For a record of shared reach: put the reservation limits of the next driver and of the next start's inputs to one value. For a record of single reach: put the next start's device back to the one the record's reach names, whose driver reports no reservation limits. |
 | `capture` | The next start's storage carries a sequence arena (`block_roots` above 0). An incarnation over such a storage ends ahead of its `Starting` status with the fault `capture SequenceArena`, with or without a capture policy (`unserved`, module `host::incarnation`), and the check asks the same rule (`CaptureRefusal::of_arena`, module `host::duties`). | Put `block_roots` back to 0, as [RB-activation](RB-activation.md) step 3 holds every host. |
 | `register` | The next composition's reader limit is 0, and the owner's start registers one reader behind its attach. | Put the reader limit back to at least 1. |
+| `configuration` | The record names no standby, and the plan's owner holds no judgment that admits the configuration file its next start loads. Either the loader or the plan refused the file, and the owner program's line holds that start's words for it. Or the reader gave no judgment, and the line says so: its thread ended, or was not placed on the recovery CPUs. | For a refused file: correct the file at the owner's configuration path. The next ask, one view period later, reads it again, and the roll starts by itself once the file loads and plans. For a reader that gave no judgment: no line of the configuration repairs it, and the tenure serves at its bound until a standby is named or its process ends; escalate to `{escalation_owner}` with the owner's line. |
 
 The `record` stage counts members. A next composition whose largest record holds at least the units of the
 serving storage's passes with no count, since the serving caps admitted every member. Below that, the owner walks
@@ -1617,7 +1633,11 @@ driver's own attach to the device
 with the queue depth the device grants it, over a record of single reach that driver's statement of its
 connected pair and the reach it maps (the check asks only that it reports no reservation limits; a driver
 that states neither reach or maps another is refused behind the withdrawal, `SingleReachCheck::Statement`
-and `Mapped`), the owner's other start checks and its configuration, the
+and `Mapped`), the owner's other start checks and its configuration (for the owner program's start: the
+host's available memory against the plan's budgets and the entry in the host's table of owner budgets, both
+of which the exit gives up, the owner lock, the mark of the boot, the mappings held to the host's instance
+and boot, and the assignment's admission; each is asked behind the exit, where a refusal leaves the shard
+with no owner until a start passes), the
 incarnation's other rules on its serving inputs (the suffix bounds, a request intake with no composition, and
 the capture policy's side list, budget and index; `unserved`, module `host::incarnation`), the serving
 periods against the bounds, the fence and the acquisition, and the warm load of the stored bytes. The clock

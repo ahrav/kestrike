@@ -107,9 +107,23 @@ use crate::storage::{CaptureError, Counted, Disk, MemberCount, NextStart, Platfo
 
 /// `next_start` returns the composition the host's next start attaches under, as it stands at the call. Each
 /// implementation supplies `NextStart::reading` for the host's next start.
+///
+/// `filed` returns the judgment of the configuration file that the host's next start loads. The duties call it
+/// when `record.standby` is `None`. With `again` set, the composition starts a fresh read at or after the call
+/// and returns [`Filed::Awaited`] while the judgment is pending. With `again` clear, it returns its last judgment.
 pub trait Composes {
     fn next_start(&mut self) -> NextStart<'_>;
     fn owner_charged(&mut self, _bytes: Option<usize>) {}
+    fn filed(&mut self, _again: bool) -> Filed {
+        Filed::Admitted
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Filed {
+    Admitted,
+    Awaited,
+    Refused(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -289,6 +303,11 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         self.start_refused
     }
 
+    pub fn start_words(&self) -> Option<&str> {
+        let filed = self.start_refused == Some(StartRefusal::File);
+        self.start_words.as_deref().filter(|_| filed)
+    }
+
     #[cfg(test)]
     pub(crate) fn shaped(&self) -> bool {
         self.shaped
@@ -322,6 +341,22 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             };
         };
         let mut begun = false;
+        if record.is_some_and(|record| record.standby.is_none()) {
+            let again = !withdrawing && !self.filed;
+            let refused = match crate::storage::contain(|| next.filed(again)) {
+                Ok(Filed::Admitted) => None,
+                Ok(Filed::Awaited) => return Admission::Awaited,
+                Ok(Filed::Refused(words)) => Some((StartRefusal::File, Some(words))),
+                Err(_) => Some((StartRefusal::Unwound, None)),
+            };
+            self.filed = refused.is_none();
+            if let Some((refusal, words)) = refused {
+                (self.start_refused, self.start_words) = (Some(refusal), words);
+                *count = None;
+                return Admission::Refused;
+            }
+            self.start_words = None;
+        }
         loop {
             let counted = match count
                 .as_mut()
@@ -360,14 +395,17 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             };
             self.start_refused = admitted.err();
             return match admitted {
-                Ok(()) => Admission::Admitted,
+                Ok(()) => {
+                    self.filed = false;
+                    Admission::Admitted
+                }
                 Err(StartRefusal::Clock { waits: true, .. }) => Admission::Awaited,
                 Err(StartRefusal::Uncounted { next_units }) if !withdrawing && !begun => {
                     (*count, begun) = (Some(MemberCount::over(next_units)), true);
                     continue;
                 }
                 Err(_) => {
-                    *count = None;
+                    (*count, self.filed) = (None, false);
                     Admission::Refused
                 }
             };

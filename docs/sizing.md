@@ -316,18 +316,37 @@ on a shard of shared reach until the zone loop names one, as behind every
 takeover. The owner that the start plan builds composes its own next start:
 the same plan again, over one reading of its host's clock and the budget
 its own start was handed (`Plan::serving`). Ahead of the roll, and again at
-the withdrawal, its duties ask what that start checks and can check with
-no device command: the plan's storage, index and arena, the attach under
+the withdrawal, its duties ask the plan's part of what that start checks:
+the plan's storage, index and arena, the attach under
 the start's budget with the owner's and the capture policy's bytes charged
 and the warm load of the record's checkpoint and suffixes beside them, the
-record's coverage pages, and the clock's reading. A start that is refused
-holds the roll, which asks again one view period later: at the last
+record's coverage pages, and the clock's reading. The start asks the rest
+behind the exit: the host's available memory and its table of owner
+budgets, the owner lock, the mark of the boot, the mappings and the
+assignment. Where the record names no standby, the lab owner program also
+has its configuration file read again ahead of the roll and judged as a
+start judges it: the loader, then the plan (`judged` in
+`crates/kestrike/src/host/plan.rs`). A thread on the recovery CPUs reads
+the file. The owner's thread asks it and takes its answer with no wait,
+and the answer that let a roll start stands at that roll's withdrawal. A
+file that loads and plans lets the roll go on, also where it differs from
+the file the process loaded, since the next start takes it. The judgment
+covers the file alone. The executable at the unit's path is not judged:
+the next start runs what stands there. The key file, the admission of the
+file's places and the endpoint's caps are the start's as well, and so is a
+file written between the read and the start. A start that refuses one of
+those ends the supervisor and its unit with status 2, and with no standby
+named the shard then stays down until a person corrects the file and
+starts the unit. A start that is refused ahead of the exit
+holds the roll, which asks again one view period later, and a refused file
+holds it under the stage `configuration` with the start's words for the
+file: at the last
 block each PUT ends failed, and each removal that needs a record is
 refused, until the start is admitted, a standby is named or the process
 stops.
 A roll ends the owner's process with the status of a planned end. The lab
 build's supervisor, the one process of the owner's unit, reads that end and
-starts the next incarnation 1 second behind it (`POLICY`, module
+starts the next incarnation by its rule for a planned end (`POLICY`, module
 `bind::supervise`), so the unit restarts nothing for a roll and its start
 limit, which is off, counts none.
 The next incarnation holds the delta blocks again
@@ -359,10 +378,24 @@ recovery share below admits in 0.98 s. No device was read for this page. The
 agent gives a restart 60 seconds.
 
 So an owner that rolls under a steady load restarts about every 5 minutes,
-or sooner.
+or sooner where its changes fill the delta blocks first: about every 50
+seconds where no standby is named and each tenure fills its blocks.
 No document gives the whole time an owner is dark across a restart:
 [Silence does not name a successor](agents/hosted-client.md#silence-does-not-name-a-successor)
 promises a client no time to service.
+
+One figure stands for a roll with no standby named, on a simulated device
+and a store that both answer inside one round of 100 microseconds, for a
+sizing of 1,024 keys with 1,000 objects of 1 KiB cached. The roll took
+4.2 ms from its start to the process's planned end, and the tenure answered
+its last hit 0.4 ms ahead of that end. The next start answered its first
+hit 11.5 ms behind its begin and acknowledged its first PUT at 11.8 ms. So
+no GET was answered for 11.9 ms where the supervisor starts the next
+incarnation at once behind the planned end, and a wait of the supervisor's
+adds its whole time to that. Three runs gave the same lines. The figure
+holds none of a device's answer times, and none of the process's own start:
+the dataplane, the device's attach and the fence over a store with a round
+trip.
 
 One part of that time follows from the plan. A warm start reads its
 checkpoint slot and the delta blocks behind it before it serves, in commands

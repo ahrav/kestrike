@@ -16,8 +16,8 @@ use std::thread::Scope;
 use std::time::{Duration, Instant};
 
 use super::{
-    BUDGET, COVERAGE_SHARE, Hosted, INTERVALS, Plan, Refused, SUFFIX, TICK, coverage_ceiling,
-    recovery_cpus,
+    BUDGET, COVERAGE_SHARE, Hosted, INTERVALS, Plan, Reader, Refused, SUFFIX, TICK,
+    coverage_ceiling, recovery_cpus,
 };
 use crate::bind::{DeviceKind, NvmeBinding};
 use crate::failover::attachments::InstanceId;
@@ -1703,15 +1703,37 @@ fn serving_clock(time: &Rc<Cell<u64>>) -> Box<dyn crate::storage::ServingClock> 
     })
 }
 
+type Judge = Box<dyn FnMut(u64) -> Result<(), String>>;
+
 pub(in crate::host) fn hosted(plan: &Plan, time: &Rc<Cell<u64>>) -> Hosted {
     let platform = TestPlatform::heap(4096);
     platform.ticks(&[Some(1)]);
-    Hosted::read_at_once(
+    let hosted = Hosted::read_at_once(
         ScriptedClock::trusted(),
         platform,
         serving_clock(time),
         EngineBudget::new(ALLOWANCE.get().unwrap_or(plan.allowance())),
-    )
+    );
+    if JUDGE.with_borrow(Option::is_none) {
+        return hosted;
+    }
+    let (hosted, reader) = hosted.rereading();
+    READER.set((READS_FROM.get() != u64::MAX).then_some(reader));
+    hosted
+}
+
+/// From the time `READS_FROM` on, answers the composition's outstanding ask with `JUDGE`'s judgment at `now` and
+/// counts the answer in `READS` beside its time.
+fn answered(now: u64) {
+    if now < READS_FROM.get() {
+        return;
+    }
+    READER.with_borrow(|reader| {
+        let judged = || JUDGE.with_borrow_mut(|judge| (judge.as_mut().expect("a judge"))(now));
+        if (reader.as_ref()).is_some_and(|reader| reader.answer(judged)) {
+            READS.set((now, READS.get().1 + 1));
+        }
+    });
 }
 
 struct Acquired<'a, 'r, 'c, D: Disk> {
@@ -1727,6 +1749,11 @@ thread_local! {
     static ALLOWANCE: Cell<Option<usize>> = const { Cell::new(None) };
     static REFUSED: Cell<Option<crate::storage::StartRefusal>> = const { Cell::new(None) };
     static WINDOW: Cell<Option<u32>> = const { Cell::new(None) };
+    static JUDGE: RefCell<Option<Judge>> = const { RefCell::new(None) };
+    static READER: RefCell<Option<Reader>> = const { RefCell::new(None) };
+    static READS: Cell<(u64, u32)> = const { Cell::new((0, 0)) };
+    static READS_FROM: Cell<u64> = const { Cell::new(0) };
+    static WORDS: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 fn served<D: Disk, S: Store, L: WatermarkLog>(
@@ -1955,8 +1982,10 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
                 |owner, now| {
                     let duties = duties.as_mut()?;
                     if store_us == 0 {
+                        answered(now);
                         let exit = duties.turn(owner, now);
                         REFUSED.set(duties.start_refused());
+                        WORDS.set(duties.start_words().map(str::to_owned));
                         if held.is_some_and(|held| !held.load(Ordering::Acquire)) {
                             landed(duties.lane());
                         }
