@@ -1431,7 +1431,7 @@ impl ServeCore {
         requests.serve(id).map(|serve| (serve.peer, serve.epoch))
     }
 
-    /// [`chunk`](Self::chunk) that also caches the body digest `digest` computes for each fragment the chunk holds whole within the `fragments` indices starting at the fragment containing the chunk's first byte. `digest` reads the fragment's bytes right after their verification, and staging the fragment carries the cached digest in its [`Out`]. The sender computes the digests of fragments beyond the row or declined by `digest`.
+    /// [`chunk`](Self::chunk) with cached body digests. The `fragments` range starts at the fragment containing the chunk's first byte. For each fragment in that range that the chunk contains in full, `chunk_with_digests` calls `digest` with the fragment's bytes right after their verification and caches the body digest `digest` returns. The staged fragment's [`Out`] carries the cached digest. The sender computes digests for fragments beyond the range and for fragments `digest` declines.
     #[inline]
     pub fn chunk_with_digests<C: Chunk, F>(
         &mut self,
