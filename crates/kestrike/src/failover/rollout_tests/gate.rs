@@ -398,7 +398,7 @@ fn the_format_table_reads_from_the_codecs_and_admits_itself() {
     );
     assert_eq!(compatible(&current, &current, false), Ok(()));
     let volume = current.versions(Family::VolumeRecord);
-    assert_eq!((volume.reads, volume.writes), ((2, 4), (2, 4)));
+    assert_eq!((volume.reads, volume.writes), ((2, 5), (2, 4)));
     let shard = current.versions(Family::ShardRecord);
     assert_eq!((shard.reads, shard.writes), ((2, 7), (2, 7)));
     assert_eq!(
@@ -438,7 +438,7 @@ fn the_format_table_reads_from_the_codecs_and_admits_itself() {
     assert_eq!(one(Family::Probe), (probe, probe));
     let request = u32::from(crate::failover::planned::SCHEMA);
     assert_eq!(one(Family::Request), (request, request));
-    let ahead = with_volume(current, (2, 5), (5, 5));
+    let ahead = with_volume(current, (2, 6), (6, 6));
     assert_eq!(
         compatible(&current, &ahead, false),
         Err(FormatRefusal::PresentReads(Family::VolumeRecord))
@@ -521,6 +521,36 @@ fn a_reader_of_volume_format_4_is_admitted_beside_the_build_before_it_and_beside
     let reader = with_volume(current, (2, 4), (2, 3));
     let before = with_volume(current, (2, 3), (2, 3));
     let writer = with_volume(current, (2, 4), (2, 4));
+    let unread = Family::VolumeRecord;
+    for (what, present, target, expected) in [
+        ("the reader as the target", before, reader, Ok(())),
+        ("the reader rolled back", reader, before, Ok(())),
+        ("the writer as the target", reader, writer, Ok(())),
+        ("the writer rolled back", writer, reader, Ok(())),
+        (
+            "the writer over the build before the reader",
+            before,
+            writer,
+            Err(FormatRefusal::PresentReads(unread)),
+        ),
+        (
+            "the writer rolled back past the reader",
+            writer,
+            before,
+            Err(FormatRefusal::TargetReads(unread)),
+        ),
+    ] {
+        assert_eq!(compatible(&present, &target, false), expected, "{what}");
+    }
+}
+
+#[test]
+fn a_reader_of_volume_format_5_is_admitted_beside_the_build_before_it_and_beside_a_writer() {
+    let current = FormatSet::current();
+    let reader = with_volume(current, (2, 5), (2, 4));
+    assert_eq!(current, reader, "this build reads format 5 and writes to 4");
+    let before = with_volume(current, (2, 4), (2, 4));
+    let writer = with_volume(current, (2, 5), (2, 5));
     let unread = Family::VolumeRecord;
     for (what, present, target, expected) in [
         ("the reader as the target", before, reader, Ok(())),
@@ -1080,20 +1110,16 @@ fn a_wave_onto_a_build_one_link_version_ahead_and_its_rollback_verify_where_the_
  {
     let current = FormatSet::current();
     let link = current.versions(Family::Link).writes.0;
-    let (report, _) = current.versions(Family::Report).reads;
+    let report = current.versions(Family::Report);
     let ahead = |low: u32| Versions {
         reads: (low, low + 1),
         writes: (low + 1, low + 1),
     };
-    let sealing = with_row(
-        with_row(current, Family::Link, ahead(link)),
-        Family::Report,
-        ahead(report),
-    );
+    let sealing = with_row(current, Family::Link, ahead(link));
     let apart = with_row(current, Family::Link, Versions::one(link + 1));
     let earlier = Versions {
-        reads: (report, report + 1),
-        writes: (report, report),
+        reads: report.reads,
+        writes: (report.writes.0 - 1, report.writes.0 - 1),
     };
     let readers = with_row(
         with_row(current, Family::Link, Versions::one(link - 1)),
@@ -1642,7 +1668,7 @@ fn a_build_of_today_that_reports_behind_the_start_of_this_build_halts_the_wave_w
 fn each_row_of_the_format_table_holds_its_codec_s_version() {
     use crate::failover::{detect, planned, records, report};
     let one = |version: u32| (version, version);
-    let expected: [(Family, (u32, u32)); Family::COUNT - 1] = [
+    let expected: [(Family, (u32, u32)); Family::COUNT - 5] = [
         (
             Family::ShardRecord,
             (
@@ -1707,6 +1733,7 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
         (Family::Probe, one(detect::probe::VERSION.into())),
     ];
     let current = FormatSet::current();
+    let wide = |(low, high): (u16, u16)| (low.into(), high.into());
     for (at, (family, range)) in expected.into_iter().enumerate() {
         assert_eq!(Family::ALL[at], family);
         let versions = current.versions(family);
@@ -1714,18 +1741,10 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
             Family::RecoveryBlock => (range.0, crate::storage::RECOVERY_SEALED_VERSION.into()),
             Family::Receipt => (range.0, crate::failover::loss::RECEIPT_CAUSE_VERSION.into()),
             Family::CheckpointUnit => (0, crate::storage::CHECKPOINT_KEYED_VERSION),
-            Family::Watermark => {
-                let (low, high) = crate::storage::store::WATERMARK_READS;
-                (low.into(), high.into())
-            }
-            Family::Link => {
-                let (low, high) = crate::host::link::READS;
-                (low.into(), high.into())
-            }
-            Family::Report => {
-                let (low, high) = report::READS;
-                (low.into(), high.into())
-            }
+            Family::Watermark => wide(crate::storage::store::WATERMARK_READS),
+            Family::Link => wide(crate::host::link::READS),
+            Family::Report => wide(report::READS),
+            Family::VolumeRecord => (range.0, records::LIMITS_VERSION.into()),
             _ => range,
         };
         let range = match family {
@@ -1743,7 +1762,8 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
 #[test]
 fn a_build_one_version_ahead_in_any_one_family_is_incompatible_in_both_directions() {
     let current = FormatSet::current();
-    let versioned = (Family::ALL.into_iter()).filter(|family| *family != Family::AttachmentEra);
+    let open = |family: &Family| *family == Family::AttachmentEra || family.loop_rule();
+    let versioned = (Family::ALL.into_iter()).filter(|family| !open(family));
     for family in versioned {
         let mut rows = Family::ALL.map(|at| current.versions(at));
         let row = &mut rows[family.position()];
@@ -1941,7 +1961,7 @@ fn an_owner_s_bump_of_a_stored_format_4_shard_writes_format_4_inside_the_declare
 fn a_target_whose_attachment_era_floor_lies_above_a_present_build_s_era_is_incompatible() {
     use crate::failover::records::{ERA, MIN_ERA};
     let current = FormatSet::current();
-    assert_eq!(Family::ALL[Family::COUNT - 1], Family::AttachmentEra);
+    assert_eq!(Family::ALL[Family::COUNT - 5], Family::AttachmentEra);
     let era = current.versions(Family::AttachmentEra);
     assert_eq!((era.reads, era.writes), ((MIN_ERA, u32::MAX), (ERA, ERA)));
     let with_era = |floor: u32, era: u32| {
@@ -4239,6 +4259,17 @@ fn a_fleet_of_the_base_beside_the_receipt_reader_first_build_reads_every_receipt
         writes: (1, 1),
     };
     assert_eq!(current.versions(Family::Receipt), own);
+    use crate::failover::loss::write_max;
+    let highest = [
+        ([1, 1, 1], 1),
+        ([2, 1, 1], 2),
+        ([1, 3, 1], 3),
+        ([1, 1, 4], 4),
+        ([2, 3, 4], 4),
+    ];
+    for (ceilings, written) in highest {
+        assert_eq!(write_max(ceilings), written, "{ceilings:?}");
+    }
 }
 
 #[test]
@@ -4261,4 +4292,47 @@ fn a_restart_that_completes_while_its_shard_s_fence_is_capped_is_verified_and_ha
     let cleared = tick(&mut gate, &mut world, Vec::new());
     assert_ne!(cleared.state, State::Halted, "{:?}", cleared.reason);
     assert_eq!(gate.halt(), None);
+}
+
+/// UNSENT across a handover: a restart that its gate admitted with no copy attempted halts at the progress bound.
+/// On the live gate an accepted `Resume` starts the row's bound anew. A gate that takes the row with its
+/// predecessor's record admitted no row of its own, so its `Resume` leaves the bound and the next tick halts
+/// again. A record that keeps the mark gives the successor's `Resume` a second bound for a copy it cannot
+/// account for.
+#[test]
+fn a_resume_renews_the_bound_of_an_unsent_restart_on_its_own_gate_and_not_on_a_successor_s() {
+    for handed in [false, true] {
+        let mut world = solo();
+        let mut gate = gate();
+        let first = gate.tick(&world.observation(), vec![start(A, release(1, NEW))]);
+        assert_eq!(admitted_pairs(&first), [(1, 1)]);
+        let halted = (State::Halted, Some(Reason::ProgressUnverified));
+        let mut read = (first.state, first.reason);
+        for _ in 0..6 {
+            if read == halted {
+                break;
+            }
+            world.later(10_000);
+            let outcome = gate.tick(&world.observation(), Vec::new());
+            read = (outcome.state, outcome.reason);
+        }
+        assert_eq!(read, halted, "handed {handed}");
+        if handed {
+            let mut heir = Gate::new(bounds());
+            let record = gate.handover();
+            heir.rebuild(gate.logged(), [], record, world.now_us)
+                .unwrap();
+            gate = heir;
+        }
+        world.later(1);
+        let resumed = gate.tick(&world.observation(), vec![resumption()]);
+        assert_eq!(resumed.decisions, [Decision::Accepted], "handed {handed}");
+        world.later(1);
+        gate.tick(&world.observation(), vec![renewal(A, release(1, NEW), 1)]);
+        world.later(20);
+        let next = gate.tick(&world.observation(), Vec::new());
+        let read = (next.state, next.reason);
+        let again = gate.halt() == Some(Reason::ProgressUnverified);
+        assert_eq!(again, handed, "handed {handed}: {read:?}");
+    }
 }

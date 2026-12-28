@@ -251,6 +251,7 @@ fn a_saturation_with_hits_and_no_error_row_holds() {
         hits: 4,
         errors: 0,
         first_error: None,
+        ..Saturation::default()
     };
     hold("run", &counted);
 }
@@ -263,6 +264,7 @@ fn an_error_get_row_of_the_saturation_fails_the_assertion() {
         hits: 4,
         errors: 1,
         first_error: Some(9),
+        ..Saturation::default()
     };
     hold("run", &counted);
 }
@@ -275,6 +277,7 @@ fn a_saturation_with_no_hit_fails_the_assertion() {
         hits: 0,
         errors: 0,
         first_error: None,
+        ..Saturation::default()
     };
     hold("run", &counted);
 }
@@ -313,8 +316,7 @@ fn the_measure_command_sets_the_cell_s_names_and_removes_every_inherited_one() {
     ];
     assert_eq!(envs, wanted);
     let arguments: Vec<_> = command.get_args().collect();
-    let case = "storage::device::spdk::hardware_tests::cell::measure::measure";
-    assert_eq!(arguments, ["--ignored", "--exact", case, "--nocapture"]);
+    assert_eq!(arguments, ["measure"]);
 }
 
 #[test]
@@ -1167,9 +1169,7 @@ fn a_verified_run_hands_the_measure_the_caller_s_cell_and_holds_the_lock_until_t
     let record = format!("commit {COMMIT}\nsource base-commit\n");
     assert_eq!(text(state.join(RECORD)), record);
     assert_eq!(text(state.join("input")), format!("{}\n", gate.display()));
-    let case = "storage::device::spdk::hardware_tests::cell::measure::measure";
-    let arguments = format!("--ignored\n--exact\n{case}\n--nocapture\n");
-    assert_eq!(text(state.join("arguments")), arguments);
+    assert_eq!(text(state.join("arguments")), "measure\n");
     let shown = |path: PathBuf| path.to_str().expect("UTF-8").to_owned();
     let wanted = [
         ("ADMITTED_SERIAL", "vol0123456789abcdef0".to_owned()),
@@ -1238,6 +1238,42 @@ fn a_run_with_a_saturation_error_row_fails_verify_by_an_assertion() {
     let cell = Cell::new("refused-row");
     cell.plan(0, Some(&CLEAN.replace("8192,\"hit\"", "8192,\"error\"")));
     let _ = cell.run();
+}
+
+#[test]
+fn a_run_with_a_mismatched_get_in_the_steady_phase_the_saturation_or_the_restart_fails_verify_by_an_assertion_with_the_count_and_the_first_line()
+ {
+    let cell = Cell::new("refused-bytes");
+    let steady = "{\"phase\":\"steady\",\"begin_us\":3}\n";
+    let hit = "[5,5,6,\"get\",1,8192,\"hit\"]\n";
+    let restart = "{\"phase\":\"restart\",\"begin_us\":8}\n";
+    let in_steady = (steady, "[3,3,4,\"get\",2,8192,\"mismatched\"]\n");
+    let in_saturation = (hit, "[6,6,7,\"get\",2,8192,\"mismatched\"]\n");
+    let in_restart = (restart, "[8,8,9,\"get\",2,8192,\"mismatched\"]\n");
+    for (rows, count, line) in [
+        (&[in_steady][..], 1, 5),
+        (&[in_saturation], 1, 8),
+        (&[in_restart], 1, 10),
+        (&[in_steady, in_restart], 2, 5),
+    ] {
+        let mut samples = CLEAN.to_owned();
+        for (behind, row) in rows {
+            assert_eq!(CLEAN.matches(behind).count(), 1, "{behind}");
+            samples = samples.replace(behind, &format!("{behind}{row}"));
+        }
+        cell.plan(0, Some(&samples));
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cell.run()));
+        let refusal = ended.expect_err("verify fails by an assertion");
+        let said = refusal.downcast_ref::<String>().expect("a message");
+        let (run, what) = said
+            .split_once(": ")
+            .expect("the run's name and the refusal");
+        assert!(run.starts_with("the measure run check-"), "{said}");
+        let wanted = format!(
+            "{count} get rows read mismatched, the first at line {line} of its samples file"
+        );
+        assert_eq!(what, wanted);
+    }
 }
 
 #[test]

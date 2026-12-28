@@ -116,6 +116,17 @@ fn a_wave_toward_a_target_that_seals_the_higher_schema_the_reconciler_reads_runs
         };
         assert!(!restarts(&plain).is_empty(), "root {root}");
         assert_eq!(restarts(&report), restarts(&plain), "root {root}");
+        for &(zone, host, ..) in &log.restarted {
+            let held = log.schemas.contains(&(zone, host, READ));
+            assert!(
+                held,
+                "root {root}: host {host} of zone {zone}: {:?}",
+                log.schemas
+            );
+        }
+        let plainly = &plain.waves.schemas;
+        let sealed = crate::failover::report::SCHEMA;
+        assert!(plainly.iter().all(|row| row.2 == sealed), "{plainly:?}");
         for zone in ZONES {
             assert_eq!(schema_refusals(&report, zone), 0, "root {root}");
             assert_eq!(

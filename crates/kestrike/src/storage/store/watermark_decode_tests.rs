@@ -152,20 +152,24 @@ fn an_adopted_checkpoint_at_generation_zero_under_a_resealed_digest_is_refused_w
 }
 
 #[test]
-fn an_adopted_checkpoint_in_a_page_s_slot_or_above_its_mark_s_generation_is_refused_with_field() {
+fn an_adopted_checkpoint_above_its_mark_s_generation_decodes_and_one_in_a_page_s_slot_is_refused_with_field()
+ {
     const CHECKPOINT_FLAG: usize = 1 + 4 + 2 + 8 + 8 + 4;
     let (_, file) = valid();
     let shard = entry(&file, 0);
     assert_eq!(shard[GENERATION..], 5u32.to_be_bytes(), "adopted at 5");
-    let at = |generation: u32| {
+    let at = |generation: u32| -> Result<Option<u64>, CodecError> {
         let mut adopted = shard.clone();
         adopted[GENERATION..].copy_from_slice(&generation.to_be_bytes());
-        Watermark::decode(&with_slot(file.clone(), 0, &adopted)).map(drop)
+        let decoded = Watermark::decode(&with_slot(file.clone(), 0, &adopted))?;
+        let held = decoded.marks[&Entry::Shard(Shard::new(1).unwrap())].adopted;
+        Ok(held.map(|(generation, _)| generation.get()))
     };
-    assert_eq!(at(5), Ok(()), "control: adopted at the mark's generation");
-    assert_eq!(at(1), Ok(()), "control: adopted at an earlier generation");
-    assert_eq!(at(6), Err(CodecError::Field), "one generation later");
-    assert_eq!(at(u32::MAX), Err(CodecError::Field), "the last generation");
+    assert_eq!(at(5), Ok(Some(5)), "adopted at the mark's generation");
+    assert_eq!(at(1), Ok(Some(1)), "adopted at an earlier generation");
+    assert_eq!(at(6), Ok(Some(6)), "one generation above the mark's");
+    let last = u32::MAX;
+    assert_eq!(at(last), Ok(Some(last.into())), "the last generation");
     let page = entry(&file, 2);
     assert_eq!((page[0], page[CHECKPOINT_FLAG]), (1, 0), "a page's slot");
     let mut adopting = page.clone();
@@ -200,7 +204,7 @@ fn a_record_of_a_later_generation_than_its_shard_s_mark_adopts_no_checkpoint() {
     let observed = watermark.observe(Key::Shard(shard), (Version::FIRST, (5, 0)));
     assert_eq!(observed, Ok(true));
     let mut seen = Vec::new();
-    for generation in [6, 5] {
+    for generation in [6, 5, 6] {
         watermark.adopt_checkpoint(&record(generation));
         let adopted = watermark.marks[&Entry::Shard(shard)].adopted;
         let loaded = Watermark::decode(&watermark.encode().unwrap());
@@ -209,9 +213,9 @@ fn a_record_of_a_later_generation_than_its_shard_s_mark_adopts_no_checkpoint() {
     let at_the_mark = Some((ShardGeneration::new(5).unwrap(), named));
     assert_eq!(
         seen,
-        [(None, true), (at_the_mark, true)],
+        [(None, true), (at_the_mark, true), (at_the_mark, true)],
         "(the adopted checkpoint, the encoding decodes to the watermark): a record one generation above the \
-         mark, then one at the mark's generation"
+         mark, then one at the mark's generation, then one above the mark again, which leaves the adoption"
     );
 }
 
@@ -312,12 +316,22 @@ fn a_table_of_each_slot_count_and_fill_that_a_record_a_raise_or_a_converting_rel
         }
         watermark
     };
-    for count in [MIN_SLOTS, MIN_SLOTS + 1, MIN_SLOTS + 2, 2 * MIN_SLOTS] {
-        let all_free = [header(count), free(0, count)].concat();
+    let all_free = |count: usize| [header(count), free(0, count)].concat();
+    assert_eq!(
+        Watermark::default().encode().unwrap(),
+        all_free(MIN_SLOTS),
+        "a record of no mark writes the least table"
+    );
+    assert_eq!(
+        Watermark::decode(&all_free(MIN_SLOTS)),
+        Ok(Watermark::default()),
+        "the table a record of no mark writes, which a converting reload keeps at its source's count"
+    );
+    for count in [MIN_SLOTS + 1, MIN_SLOTS + 2, 2 * MIN_SLOTS] {
         assert_eq!(
-            Watermark::decode(&all_free),
-            Ok(Watermark::default()),
-            "{count} free slots, the table a reload converts from a source that holds no mark"
+            Watermark::decode(&all_free(count)),
+            Err(CodecError::Length),
+            "{count} free slots and no mark: more slots than a record of no mark writes"
         );
     }
     let below = [header(MIN_SLOTS - 1), free(0, MIN_SLOTS - 1)].concat();

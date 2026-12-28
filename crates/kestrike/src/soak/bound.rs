@@ -240,6 +240,7 @@ pub(super) const SPDK: SpdkConfig = spdk_for(&SHAPE);
 pub(super) const fn spdk_for(shape: &AttachShape) -> SpdkConfig {
     SpdkConfig {
         queue_depth: shape.table_depth as u32,
+        queue_pairs: 1,
         timeout_io_us: 30_000_000,
         timeout_admin_us: 30_000_000,
     }
@@ -506,6 +507,22 @@ pub(crate) fn current_cpu() -> Option<u32> {
     cpu_in(Host::regular("/proc/thread-self/stat".as_ref()).ok()?)
 }
 
+pub(super) fn core_below(limit: u32) -> Result<u32, String> {
+    let running = current_cpu().ok_or("the current CPU")?;
+    if running < limit {
+        return Ok(running);
+    }
+    let allowed = CpuSet::current().map_err(|error| format!("environment core: {error}"))?;
+    let mut cpus = allowed.cpus().filter_map(|cpu| u32::try_from(cpu).ok());
+    cpus.find(|&cpu| cpu < limit).ok_or_else(|| {
+        format!(
+            "environment core: this thread runs on CPU {running} and may use no CPU below {limit}, the native \
+             environment's limit on a core's number; allow the run a CPU below {limit} and one CPU more, and run \
+             again"
+        )
+    })
+}
+
 pub(super) fn cpu_in(stat: impl std::io::Read) -> Option<u32> {
     let bytes = Host::bytes_within(stat, STAT_BYTES).ok()??;
     let close = bytes.iter().rposition(|&byte| byte == b')')?;
@@ -735,9 +752,9 @@ pub(super) fn storage_indexed<P: Platform>(
 /// The run takes its device claim behind its store and ahead of its storage, its arena and its environment ([`claimed`]), and each attach connects under a share of that claim.
 ///
 /// Before `storage.register()`, `shape_admitted` checks the attach with `AttachShape::admit_granted`.
-/// The `nvme` kind expects a table depth of 24 and 131,072-byte buffers. The `ebs` and `hdd` kinds expect [`AttachShape::EBS`].
-/// The run calls `admit` once `receipted` succeeds, and `storage` calls it again for each build; behind the first attach `attach_and_drive` holds the run to `admit_reads` under the shape that attach's grant selects, which requires `config.capacity > config.pressure + shape.read_ops + 1`, and a ledger it refuses ends on that controller.
-/// `arena_with` maps 2 MiB hugepages on NUMA node 0. With a reservation pool of two 4 KiB buffers, its pools take 23,093,248 bytes under `AttachShape::EBS`, which rounds up to twelve hugepages, and 3,170,304 bytes under the shape a grant of 131,072 bytes selects, which rounds up to two.
+/// The first attach shape uses a table depth of 24 and 131,072-byte buffers for `nvme`, or a table depth of 16 and 262,144-byte buffers for `ebs` and `hdd`.
+/// `arena_with` maps 2 MiB hugepages on NUMA node 0. Its pools take 6,316,032 bytes with a reservation pool of two 4 KiB buffers, which rounds up to four hugepages.
+/// The [`AttachShape::EBS`] pools occupy 6,316,032 bytes, which rounds up to four 2 MiB hugepages.
 ///
 /// ```compile_fail,E0308
 /// use kestrike::soak::{SMOKE, SMOKE_BOUND, soak_bound};
@@ -820,7 +837,7 @@ fn bound_run<W: Write>(
         }
     };
     let allowed = [pci_address(&nvme.bdf).ok_or("the volume's PCI address")?];
-    let core = current_cpu().ok_or("the current CPU")?;
+    let core = core_below(spdk_sys::RTE_MAX_LCORE)?;
     admit(&config, bound)?;
     // `Environment::initialize` pins this thread to `core`. `recovery` reads the affinity mask before
     // initialization so every storage build uses the original CPU set.
@@ -1270,7 +1287,7 @@ fn failure_lines(failure: &SoakFailure, act: &str) -> String {
 
 pub(super) fn replaced_line(replaced: &SoakFailure) -> String {
     format!(
-        "kestrike-soak: replaced: {replaced:?}: {replaced}. The close then met the failure this run ends with, whose act comes ahead of a rerun"
+        "kestrike-soak: replaced: {replaced:?}: {replaced}. The run ends with the failure below, whose act is the one to follow"
     )
 }
 
@@ -1592,7 +1609,7 @@ const BIND_FIRST: &str = "give KESTRIKE_MAPPINGS the mappings path of the state 
 ///
 /// `instance and boot` when the host shows no instance and boot as the binder stamps them
 /// (`Host::shown_instance_and_boot`): an ID's file cannot be read, a mount covers its lookup, or the thread's mount
-/// table cannot be read or checked. Otherwise the instance or boot differs from the recorded value, or the
+/// table cannot be read or fails its check. Otherwise the instance or boot differs from the recorded value, or the
 /// mappings lack an NVMe binding.
 /// For a record from another boot, the error's second line names the release of `state_dir`.
 fn current(host: &Host, state_dir: &Path, recorded: Mappings) -> Result<Recorded, String> {
@@ -1838,9 +1855,11 @@ pub(super) fn shape_refusal(
         ShapeRefusal::HeaderFit { granted, chunk } => format!(
             "the driver's largest usable transfer of {granted} bytes selects a buffer below the record chunk of {chunk} bytes; "
         ),
-        ShapeRefusal::Kind(_) | ShapeRefusal::Departs { .. } | ShapeRefusal::Table(_) => {
-            String::new()
-        }
+        ShapeRefusal::Kind(_)
+        | ShapeRefusal::Departs { .. }
+        | ShapeRefusal::Table(_)
+        | ShapeRefusal::ReportBound { .. }
+        | ShapeRefusal::BelowToday { .. } => String::new(),
     };
     format!("attach shape: {words}{refusal:?} of {shape:?}; {SHAPE_ACT}")
 }

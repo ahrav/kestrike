@@ -48,11 +48,18 @@ struct Logged {
     /// Reads of the selected kind find no record.
     absent: Rc<Cell<Option<Undecodable>>>,
     shard_reads: Rc<RefCell<Vec<(u64, bool)>>>,
+    /// `pairs` records the zero-based view index of each `read_all` call with keys `[Key::Volume(_), Key::Shard(_)]`.
+    pairs: Rc<RefCell<Vec<usize>>>,
     /// The shard-record write requests the store received, refused ones included.
     shard_writes: Rc<Cell<usize>>,
     before_shard_write: Rc<RefCell<Option<Step>>>,
+    /// The next `read_all` call with keys `[Key::Volume(_), Key::Shard(_)]` answers the shard record, runs this step
+    /// once and then answers the volume record.
+    between_answers: Rc<RefCell<Option<Between>>>,
     events: Events,
 }
+
+type Between = Box<dyn FnOnce()>;
 
 /// A step the store runs once, before it forwards the shard-record write request of this number.
 type Step = (usize, Box<dyn FnOnce()>);
@@ -94,6 +101,20 @@ impl Store for Logged {
             }),
             item => item,
         })
+    }
+
+    fn read_all(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, Unavailable>> {
+        if matches!(keys, [Key::Volume(_), Key::Shard(_)]) {
+            let before = self.shard_reads.borrow().len();
+            self.pairs.borrow_mut().push(before);
+            let step = self.between_answers.borrow_mut().take();
+            if let Some(step) = step {
+                let shard = self.read(&keys[1]);
+                step();
+                return vec![self.read(&keys[0]), shard];
+            }
+        }
+        keys.iter().map(|key| self.read(key)).collect()
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
@@ -184,8 +205,10 @@ fn view_duties_under<'w>(
         undecodable: Rc::default(),
         absent: Rc::default(),
         shard_reads: Rc::default(),
+        pairs: Rc::default(),
         shard_writes: Rc::default(),
         before_shard_write: Rc::default(),
+        between_answers: Rc::default(),
         events,
     };
     let lane = Lane::inline(
@@ -405,9 +428,69 @@ fn a_takeover_ends_a_running_open_at_its_next_write_and_the_next_view_deposes() 
         );
         let views_before = taken.get().expect("the takeover ran inside the Open");
         assert_eq!(
-            reads.borrow().len(),
-            views_before + 1,
-            "the first view after the takeover ended the tenure"
+            (reads.borrow().len(), logged.pairs.borrow().last()),
+            (views_before + 2, Some(&views_before)),
+            "the first view after the takeover ended the tenure: B's enrollment moved the volume record, so that \
+             view read the shard record in its pair and once more"
+        );
+    });
+}
+
+#[test]
+fn a_flip_and_a_retirement_between_a_pair_s_shard_first_answers_end_the_tenure_deposed_with_no_retirement_request()
+ {
+    use super::tests::rewrite;
+    use crate::failover::records::VolumeState;
+    staged_over(warm_volume_certified(0), |mut stage| {
+        designate(&stage.store, Some(b_host()));
+        let (mut duties, logged) = view_duties(&stage, None);
+        let store = stage.store.clone();
+        let reads = Rc::clone(&logged.shard_reads);
+        let flipped = Rc::new(Cell::new(None::<usize>));
+        let (at_flip, viewed) = (Rc::clone(&flipped), Rc::clone(&reads));
+        let flip_then_retire = move || {
+            enroll_b(&store);
+            let mut b = store_client(&store);
+            let read = b.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+            b.take_over(&read, Target::of(read.value()), b_host())
+                .expect("B's takeover write");
+            rewrite::<VolumeRecord>(&store, Key::Volume(volume_id()), |held| VolumeRecord {
+                state: VolumeState::Retired,
+                ..held
+            });
+            at_flip.set(Some(viewed.borrow().len()));
+        };
+        let mut step = Some(flip_then_retire);
+        let mut ended = None;
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                let paired = logged.pairs.borrow().len();
+                if duties.open == Open::Opened
+                    && paired >= 2
+                    && let Some(step) = step.take()
+                {
+                    *logged.between_answers.borrow_mut() = Some(Box::new(step));
+                }
+                let exit = duties.turn(owner, now);
+                if exit.is_some() {
+                    ended = Some(owner.authority_report());
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Deposed, "no retirement request");
+        let ended = ended.expect("the duty returned the exit");
+        assert_eq!(
+            (ended.state, ended.withdrawal, ended.flip),
+            (State::Withdrawn, Some(Cause::Flipped), None)
+        );
+        assert_eq!(shard_now(&stage.store).owner, b_host());
+        let before = flipped.get().expect("a pair answered shard record first");
+        assert_eq!(
+            (reads.borrow().len(), logged.pairs.borrow().last()),
+            (before + 1, Some(&(before - 1))),
+            "the pair's shard read ahead of the flip, and one read behind the retired volume record"
         );
     });
 }
@@ -455,7 +538,7 @@ fn a_takeover_ends_a_step_by_need_at_its_write_and_the_next_view_deposes() {
                 let stepped = early && duties.stepping && duties.step_at != at;
                 sooner += u32::from(stepped && !before);
                 met |= stepped && !before && taken.get().is_some();
-                if sooner >= 2
+                if sooner >= 1
                     && let Some(takeover) = takeover.take()
                 {
                     *logged.before_shard_write.borrow_mut() = Some((writes.get() + 1, takeover));
@@ -488,9 +571,10 @@ fn a_takeover_ends_a_step_by_need_at_its_write_and_the_next_view_deposes() {
             "the one write the step issued after the takeover"
         );
         assert_eq!(
-            reads.borrow().len(),
-            views_before + 1,
-            "the first view after the takeover ended the tenure"
+            (reads.borrow().len(), logged.pairs.borrow().last()),
+            (views_before + 2, Some(&views_before)),
+            "the first view after the takeover ended the tenure: B's enrollment moved the volume record, so that \
+             view read the shard record in its pair and once more"
         );
     });
 }
@@ -722,6 +806,32 @@ fn a_withdrawal_with_nobody_holding_keeps_viewing_each_period() {
             },
         );
         assert_eq!(served.exit, Exit::Stopped, "five more views raised no exit");
+    });
+}
+
+#[test]
+fn the_first_view_and_a_view_behind_a_failed_read_send_two_calls_and_every_other_view_one() {
+    staged(|mut stage| {
+        let (mut duties, store) = view_duties(&stage, None);
+        let (fail, reads) = (Rc::clone(&store.fail), Rc::clone(&store.shard_reads));
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                let views = reads.borrow().len();
+                fail.set(views == 3);
+                if views >= 7 {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| duties.turn(owner, now),
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let answered: Vec<bool> = reads.borrow().iter().map(|&(_, ok)| ok).collect();
+        assert_eq!(answered, [true, true, true, false, true, true, true]);
+        assert_eq!(
+            *store.pairs.borrow(),
+            [1, 2, 3, 5, 6],
+            "views 0 and 4 send each read in a call of its own"
+        );
     });
 }
 

@@ -210,8 +210,6 @@ use crate::storage::{
     SpdkAttachError, WarmSource, parse_extended_report,
 };
 
-/// Rounds of `Fencing::fence_all` a fresh activation, a restart or a takeover runs before it refuses an unresolved
-/// page.
 pub const FENCE_ROUNDS: usize = 4;
 
 /// The device half of the sequence. Each method issues its step's commands. An `Ok` return follows every command's
@@ -607,7 +605,7 @@ impl Restarted {
         let record = read.value();
         let fencing = Fencing::fenced(client, record, &session, intervals, FENCE_ROUNDS)?;
         let coverage = fencing
-            .coverage()
+            .shared()
             .expect("a complete fencing of a tenure not withdrawn holds its coverage");
         let warm = WarmSource::new(record, volume.layout, &session, coverage);
         let late = recorded.len().saturating_sub(volume.pairs.len());
@@ -1207,8 +1205,10 @@ fn addressable(named: &NamedCheckpoint, layout: &Layout) -> bool {
 /// command and the bump. Both judge the step-1 shard record, and a volume record keeps its layout, so no later
 /// volume read repeats them. The lineage arm repeats them on the record its shard read behind Report #2 returns,
 /// which its completion fences and reads the warm source from (LAST-READ-JUDGED); the sequence drops the record
-/// that its shard read ahead of the preempt returns and checks that read's tenure and active volume alone.
-fn completable(shard: &ShardRecord, layout: &Layout) -> Result<(), Check> {
+/// that its shard read ahead of the preempt returns and checks that read's tenure and active volume alone. The
+/// host's park behind a restart that ended refused `Check::Named` or the page cap's `Check::Coverage` judges each
+/// of its reads of the restart role by this function, and ends once one passes it (`host::incarnation`'s ONE-EXIT).
+pub(crate) fn completable(shard: &ShardRecord, layout: &Layout) -> Result<(), Check> {
     shard.within_limit().map_err(Check::PastLimit)?;
     #[cfg(test)]
     if tests::planted(tests::Plant::NoPreflight) {

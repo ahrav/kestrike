@@ -42,7 +42,7 @@ use super::commands::{
 use super::hold;
 use super::instant;
 use super::instants::Given;
-use super::owner::{Attacher, Direct, Inside, Restarting, Tenured};
+use super::owner::{Admitting, Attacher, Direct, Inside, Restarting, Stored, Tenured};
 use super::relay::Relayed;
 use crate::bind::FreshRecords;
 use crate::failover::evidence::{Pair, RESERVATION_CONFLICT, Registrant};
@@ -650,13 +650,24 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Deposed<'a, W> {
         self.inner.gated(rig)
     }
 
+    fn fresh(
+        &mut self,
+        rig: &mut R,
+        local: &FreshRecords<'_>,
+        admitted: Admitting,
+        storage: &Stored,
+    ) -> Result<(R::Disk, Attacher), Refused> {
+        self.inner.fresh(rig, local, admitted, storage)
+    }
+
     fn restart(
         &mut self,
         rig: &mut R,
         local: &FreshRecords<'_>,
         held: Restarting<'_>,
+        storage: &Stored,
     ) -> Result<(R::Disk, Attacher), Refused> {
-        self.inner.restart(rig, local, held)
+        self.inner.restart(rig, local, held, storage)
     }
 
     fn binds(&self, rig: &R, local: &FreshRecords<'_>) -> Result<(), String> {
@@ -1121,7 +1132,7 @@ fn optional<'v>(of: &'v Members, name: &str) -> Option<&'v Value> {
     of.get(name).filter(|value| !value.is_null())
 }
 
-fn unhex(text: &str) -> Option<Vec<u8>> {
+pub(super) fn unhex(text: &str) -> Option<Vec<u8>> {
     let digit = |byte: u8| match byte {
         b'0'..=b'9' => Some(byte - b'0'),
         b'a'..=b'f' => Some(byte - b'a' + 10),
@@ -1292,14 +1303,21 @@ fn written_of(top: &Members) -> Result<Option<Written<'_>>, String> {
     let write = members(stated, &WRITE)?;
     at_of(write, "ended")?;
     optional(write, "why").map_or(Ok(""), |_| text(write, "why"))?;
+    let (outcome, status) = (text(write, "outcome")?, status_of(write, "status")?);
+    if !matches!(
+        (outcome, status),
+        ("ended", _) | ("refused" | "outstanding", None)
+    ) {
+        return Err("the write states an outcome or a status outside its form".to_owned());
+    }
     Ok(Some(Written {
         byte: number(write, "byte")?,
         len: number(write, "len")?,
         line: text(write, "line")?,
         sha256: text(write, "sha256")?,
         at: at_of(write, "at")?.ok_or("the write states no instant")?,
-        outcome: text(write, "outcome")?,
-        status: status_of(write, "status")?,
+        outcome,
+        status,
     }))
 }
 
@@ -1845,9 +1863,17 @@ pub(crate) fn ahead(
     let lock = OwnerLock::acquire(&base.state);
     let lock = lock.map_err(|error| super::authority::unlocked(error.kind()))?;
     let size = measure::device(base, binder, &lock)?.size;
-    last_block(byte, size)?;
-    stood(&lock.0)?;
+    admitted_ahead(byte, size, &lock.0)?;
     Ok(last)
+}
+
+pub(crate) fn admitted_ahead(
+    byte: u64,
+    size: u64,
+    lock: &crate::bind::OwnerLock,
+) -> Result<(), String> {
+    last_block(byte, size)?;
+    stood(lock).map(drop)
 }
 
 pub(crate) fn last_block(byte: u64, size: u64) -> Result<(), String> {
@@ -1894,10 +1920,7 @@ pub(crate) fn behind(exit: i32, base: &Base, before: u64, out: &mut impl Write) 
         {
             printed(&verdict, out)
         }
-        Ok(_) => {
-            told(format_args!("{name} names another run, cycle or ordinal"));
-            1
-        }
+        Ok(_) => unread("the record names another run, cycle or ordinal".to_owned()),
         Err(why) => unread(why),
     }
 }

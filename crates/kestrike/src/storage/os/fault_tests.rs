@@ -1,14 +1,22 @@
 //! Tests observe syscall order through LinuxPlatform and its node-list reader.
-//! Finite scripts bound calls; each case declares a ten-second deadline.
+//! Finite scripts bound calls; each of the frozen cases declares a ten-second deadline.
+//!
+//! The case of a refused dump advice reads the kernel's listing of the process's areas behind the mapping
+//! function's release, so it runs in a fresh process, where no other case's thread can map the released range
+//! ahead of the read. That process's deadline is the case's one bound in time.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::ptr::NonNull;
 use std::time::{Duration, Instant};
 
+use super::super::area_listing::areas_over;
 use super::*;
+use crate::exact_child;
 
 const DEADLINE: Duration = Duration::from_secs(10);
+/// Bounds the fresh process of the refused dump advice's case from its spawn.
+const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 const FD: i32 = 43;
 const REQUIRED: [&str; 21] = [
     "open-denied",
@@ -40,6 +48,9 @@ enum Call {
     Read(i32, usize),
     Close(i32),
     Advice(usize, usize, i32),
+    /// An advice over a mapping that the scripted call makes itself, whose base no script knows ahead of the
+    /// call: its length and its advice, expected of an [`Call::Advice`] at any base.
+    AdviceOfAFreshMapping(usize, i32),
     Access(Vec<u8>, i32),
 }
 #[derive(Clone)]
@@ -88,6 +99,14 @@ fn next(call: impl FnOnce() -> Call, buffer: Option<&mut [u8]>) -> Option<isize>
             .pending
             .pop_front()
             .expect("syscall script exhausted");
+        // A fresh mapping's advice is expected at the base the call observed, so one comparison holds every
+        // call to its expectation.
+        let expected = match (expected, &call) {
+            (Call::AdviceOfAFreshMapping(len, advice), Call::Advice(base, ..)) => {
+                Call::Advice(*base, len, advice)
+            }
+            (expected, _) => expected,
+        };
         assert_eq!(call, expected, "ordered syscall/argument oracle");
         if let Some(buffer) = buffer {
             let address = buffer.as_ptr() as usize;
@@ -512,6 +531,82 @@ fn thp_normal_denied_has_ordered_advice() {
 #[test]
 fn thp_normal_other_missing_has_ordered_advice() {
     thp("thp-normal-other-missing");
+}
+
+/// A dump advice that the kernel refuses ends the mapping call with the advice's code, and the call releases the
+/// mapping it made: the kernel's listing holds no inaccessible area that overlaps the range the script saw
+/// advised, and the mapping was inaccessible. An area there with read or write access is a later mapping of
+/// another mapper of the process, such as a sanitizer's runtime, which can map on this thread between the
+/// release and the read, and it is not counted; a later inaccessible mapping of such a mapper would be. The
+/// script answers the one advice of a mapping call with `EAGAIN`, the code `madvise` returns where the kernel
+/// cannot change an area's flags, and that of a second call with `EINVAL`, which the page-size advices forgive
+/// on a kernel without transparent huge pages and the dump advice does not: the script's answer to the
+/// question those advices ask of the control path stays unconsumed.
+#[test]
+fn a_refused_dump_advice_ends_the_mapping_call_with_its_code_and_leaves_no_area() {
+    exact_child::run(
+        "storage::os::fault_tests::a_refused_dump_advice_ends_the_mapping_call_with_its_code_and_leaves_no_area",
+        CHILD_DEADLINE,
+        || {
+            let len = 2 * LinuxPlatform.page_size().unwrap();
+            for refusal in [libc::EAGAIN, libc::EINVAL] {
+                let _installed = install(vec![
+                    (
+                        Call::AdviceOfAFreshMapping(len, libc::MADV_DONTDUMP),
+                        Answer::Value(-1, refusal),
+                    ),
+                    (
+                        Call::Access(THP_CONTROL_PATH.to_bytes_with_nul().to_vec(), libc::F_OK),
+                        Answer::Value(-1, libc::ENOENT),
+                    ),
+                ]);
+                let mapped = LinuxPlatform.map_inaccessible(len);
+                let base =
+                    SCRIPT.with(
+                        |slot| match slot.borrow().as_ref().unwrap().reached.as_slice() {
+                            [Call::Advice(base, ..)] => *base,
+                            reached => {
+                                panic!("the dump advice alone reaches the script: {reached:?}")
+                            }
+                        },
+                    );
+                assert_eq!(mapped, Err(OsCode(refusal)), "the advice's code");
+                let left: Vec<_> = areas_over(base, len)
+                    .into_iter()
+                    .filter(|area| !area.has("rd") && !area.has("wr"))
+                    .collect();
+                assert!(
+                    left.is_empty(),
+                    "the refused mapping stays mapped: {left:?}"
+                );
+            }
+        },
+    );
+}
+
+/// A hugepage mapping call whose length is zero or no whole multiple of the hugepage size is refused with
+/// `EINVAL` and maps nothing. The kernel would round such a mapping up to whole hugepages, while the dump advice
+/// and the release of a refused mapping name the length given, so over part of a hugepage it refuses both and
+/// the rounded mapping stays with no base returned. Each script holds a refusal of that advice with another
+/// code, and no call reaches it: a call that maps first returns the pool's `ENOMEM` where no hugepage is free
+/// and the script's code where one is.
+#[test]
+fn a_hugepage_length_of_no_whole_hugepages_is_refused_and_maps_nothing() {
+    let page = LinuxPlatform.page_size().unwrap();
+    for size in [HugepageSize::TwoMiB, HugepageSize::OneGiB] {
+        for len in [0, page, size.bytes() - page, size.bytes() + page] {
+            let _installed = install(vec![(
+                Call::AdviceOfAFreshMapping(len, libc::MADV_DONTDUMP),
+                Answer::Value(-1, libc::EAGAIN),
+            )]);
+            assert_eq!(
+                LinuxPlatform.map_hugepages(len, size),
+                Err(OsCode(libc::EINVAL)),
+                "{len} bytes of {size:?} hugepages"
+            );
+            census(&[], &[], 1);
+        }
+    }
 }
 
 #[test]

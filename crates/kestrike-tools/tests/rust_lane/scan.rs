@@ -24,6 +24,10 @@ pub(crate) struct Scan {
     pub evidence: PathBuf,
     pub exe: PathBuf,
     ci: (&'static str, &'static str, &'static str),
+    /// A scratch directory that holds the include root that the stand-in `pkg-config` prints:
+    /// the name of the scan's own directory holds spaces, and the lane reads an install's
+    /// include root as one word of `pkg-config`'s answer.
+    _pins: crate::scratch_support::Own,
 }
 
 enum Inspection<'a> {
@@ -68,7 +72,8 @@ impl Scan {
         let root = parent.join("root");
         let evidence = parent.join("evidence");
         copy_with_cpu(&lane, &root, cpuinfo, &[]);
-        native_pins(lane.dir(), &lane.bin());
+        let pins = crate::scratch_support::Own::new();
+        native_pins(&pins.0, &lane.bin());
         uname(&lane.bin(), machine);
         symlink(top().join("verification"), root.join("verification")).unwrap();
         symlink(lane.bin(), root.join("scan-bin")).unwrap();
@@ -148,6 +153,7 @@ impl Scan {
             evidence,
             exe,
             ci,
+            _pins: pins,
         }
     }
 

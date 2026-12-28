@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use super::SMOKE;
 use super::bound::{
-    Recorded, SPDK, current_cpu, inspection_arena, owner_lock, recorded, release, started_within,
+    Recorded, SPDK, core_below, inspection_arena, owner_lock, recorded, release, started_within,
     startup_notice, torn_down,
 };
 use super::inputs::{Given, InForce};
@@ -140,6 +140,34 @@ pub fn limits_as_errors() -> std::io::Result<()> {
         _ => Ok(()),
     }
 }
+
+/// `Ok(true)` means `setrlimit` set both `RLIMIT_CORE` limits to 1 byte. `Ok(false)` means the kernel refused
+/// the call under a hard limit of zero, so both limits stay zero.
+///
+/// # Errors
+///
+/// `core_bounded` returns the original `setrlimit` error if `getrlimit` fails or reports a nonzero hard limit.
+pub fn core_bounded() -> std::io::Result<bool> {
+    let bound = libc::rlimit {
+        rlim_cur: 1,
+        rlim_max: 1,
+    };
+    // SAFETY: `setrlimit` reads `bound`, which lives on this stack through the call.
+    if unsafe { libc::setrlimit(libc::RLIMIT_CORE, &raw const bound) } == 0 {
+        return Ok(true);
+    }
+    let refused = std::io::Error::last_os_error();
+    let mut held = bound;
+    // SAFETY: `getrlimit` writes `held`, which lives on this stack through the call.
+    match unsafe { libc::getrlimit(libc::RLIMIT_CORE, &raw mut held) } {
+        0 if held.rlim_max == 0 => Ok(false),
+        _ => Err(refused),
+    }
+}
+
+/// A zero `RLIMIT_CORE` suppresses file-based core dumps. If the host's core pattern specifies a pipe, the
+/// kernel sends the core dump to the collector (core(5)).
+pub const CORE_AT_ZERO: &str = "the hard limit of 0 bytes stays, since this process may not raise it: where the core pattern pipes to a collector, the kernel still hands it this process's memory";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Selected<T> {
@@ -291,7 +319,7 @@ pub(super) fn opened(
         Err(ended) => return ended,
     };
     let allowed = [pci_address(&device.entry().bdf).ok_or("the volume's PCI address")?];
-    let core = current_cpu().ok_or("the current CPU")?;
+    let core = core_below(spdk_sys::RTE_MAX_LCORE)?;
     let limits = limits()?;
     let arena = inspection_arena(LinuxPlatform, limits)?;
     let config = EnvConfig {

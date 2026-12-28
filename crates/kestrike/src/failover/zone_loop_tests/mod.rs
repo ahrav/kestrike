@@ -37,6 +37,7 @@ mod slot_host;
 mod spend;
 mod spend_clock;
 mod stalled_call;
+mod succession;
 mod successor;
 mod survey;
 mod takeover_detach;

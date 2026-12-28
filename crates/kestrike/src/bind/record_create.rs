@@ -84,10 +84,7 @@ impl Mappings {
     pub(crate) fn create_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let (parent, name) = HeldDirectory::split(path)?;
         check_record_name(name)?;
-        let directory = HeldDirectory::open(parent)?;
-        let file = Self::published_in(&directory, name, bytes, true, None, left_standing)?;
-        let installed = directory.links(name, &file);
-        Self::settled(directory, installed)
+        Self::create_bytes_in(HeldDirectory::open(parent)?, name, bytes)
     }
 
     /// Writes the entry `name` of `directory` with `bytes` only where the name links nothing, as
@@ -101,13 +98,14 @@ impl Mappings {
         )
     )]
     pub(crate) fn create_bytes_in(
-        directory: &HeldDirectory,
+        directory: impl std::borrow::Borrow<HeldDirectory>,
         name: &OsStr,
         bytes: &[u8],
     ) -> io::Result<()> {
-        let file = Self::published_in(directory, name, bytes, true, None, left_standing)?;
-        let installed = directory.links(name, &file);
-        Self::confirmed(installed, Self::sync_in(directory))
+        let held = directory.borrow();
+        let file = Self::published_in(held, name, bytes, true, None, left_standing)?;
+        let installed = held.links(name, &file);
+        Self::settled(directory, installed)
     }
 
     pub(crate) fn create_kept_in(

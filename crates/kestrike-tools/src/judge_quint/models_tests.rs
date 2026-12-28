@@ -196,16 +196,27 @@ fn a_quint_that_lists_as_no_directory_gives_no_entry() {
     written(&absent.top, &[("elsewhere/a.qnt", "a\n")]);
     symlink("elsewhere", &quint).expect("the link is made");
     assert_eq!(absent.models(), ["quint/a.qnt"]);
-    if real_uid() != 0 {
-        let directory = absent.top.join("elsewhere");
-        let mode = |mode| {
-            fs::set_permissions(&directory, Permissions::from_mode(mode)).expect("the mode is set");
-        };
-        mode(0);
-        let models = absent.models();
-        mode(0o700);
-        assert_eq!(models, none);
+}
+
+#[test]
+fn a_quint_that_can_be_searched_and_not_listed_ends_the_listing_with_its_error() {
+    if real_uid() == 0 {
+        println!("the mode of the directory does not bind this process");
+        return;
     }
+    let built = built(&[("quint/a.qnt", "a\n")], &[]);
+    let quint = built.top.join(MODELS);
+    let mode = |mode| {
+        fs::set_permissions(&quint, Permissions::from_mode(mode)).expect("the mode is set");
+    };
+    mode(0o311);
+    let model = fs::read(quint.join("a.qnt"));
+    let listed = model_files(&built.top, &built.environ);
+    mode(0o700);
+    assert_eq!(model.expect("the model reads by its name"), b"a\n");
+    let refused = listed.expect_err("the listing is refused");
+    assert_eq!(worded(&refused), errno(libc::EACCES));
+    assert_eq!(built.models(), ["quint/a.qnt"]);
 }
 
 /// The tracked files sort by their paths' components, so `a/b` stands ahead of `a-b/c` and `a.b`.

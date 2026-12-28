@@ -638,7 +638,7 @@ pub(super) fn abandoned(cell: &Cell, replacement: VolumeId, observed: &Receipt) 
     let mut other = peer(cell);
     let retired = other.retire_spare(shard(1), &request).unwrap();
     let gate = StandbyGate::qualified();
-    let moved = other.abandon(&gate, shard(1), observed, &retired, 0);
+    let moved = other.abandon(&gate, shard(1), observed, &retired, 0, false);
     moved.unwrap().value().clone()
 }
 

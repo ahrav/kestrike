@@ -442,7 +442,13 @@ fn claim(
                 .expect("the take's preflight covered the give-back");
             restore_slot(tables, window, slot);
             return Err(match refusal {
-                ExtentRefusal::NoFit { .. } => ReserveError::PayloadFull,
+                ExtentRefusal::NoFit { .. } => {
+                    // On `NoFit`, the pool has enough claimable units for the request, but the extent search found
+                    // no suitable run.
+                    live.telemetry().keep_run(tables, u64::from(units));
+                    tables.bound_runs();
+                    ReserveError::PayloadFull
+                }
                 ExtentRefusal::BudgetExhausted => {
                     // An unfunded search spends the remainder, as an unfunded
                     // take does.
@@ -546,6 +552,9 @@ pub(super) fn install_filling(
         panic!("a free slot's word changed under the pool gate");
     }
     record.set_locator(locator);
+    if let Some(Held::Direct(extent)) = Held::decode(locator) {
+        live.place.link(slot, extent.start_unit());
+    }
     // The record's tail, so every gate holder derives the payload the
     // ledger names from the slot's own tables until the return.
     tables.tails[slot] = (record_len % IO_UNIT as u64) as u16;
@@ -717,6 +726,9 @@ pub(crate) fn return_extent(
     // slot's parked bit.
     if previous & (word::ABANDONED | word::RETIRED) == word::ABANDONED {
         unmark_parked_slot(pool.parked_slots(), slot);
+    }
+    if let Held::Direct(locator) = tables.held(slot) {
+        pool.place.unlink(slot, locator.start_unit());
     }
     // The record's locator, fixed since the claim, names what the allocator
     // and, for a sequence, the arena take back; an extent whose units are not all held is corrupt, and the

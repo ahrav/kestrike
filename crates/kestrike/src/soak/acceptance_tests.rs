@@ -22,7 +22,7 @@ use crate::native::watchdog_tests::{Scripted as Clocked, reserved_for};
 use crate::native::{Environment, Reserved, Watchdog, registration_tests};
 use crate::sim::fork::threads;
 use crate::storage::device::connect::{
-    HELD, Inspected, TEARDOWN, Within, parking_watchdog, stop, teardown_watchdog,
+    HELD, Inspected, Within, parking_watchdog, stop, teardown_watchdog,
 };
 use crate::storage::device::{
     Call, Live, Scripted, calls, isolated, on_detach, pause, recorded_attach, scripted_attached,
@@ -4690,6 +4690,20 @@ fn the_step_s_claim_ends_the_step_refused_ahead_of_its_environment_where_another
             assert!(
                 DeviceLock::acquire(&locks, BDF).is_ok(),
                 "the refusal released the device lock"
+            );
+            let unprinted = claimed(setup.host(), provenance, device, &mut Closed).err();
+            assert!(
+                matches!(unprinted, Some(Err(Unjudged::Undelivered(_)))),
+                "a refusal whose print fails ends the step undelivered: {unprinted:?}"
+            );
+            assert_eq!(
+                unprinted.map(|ended| exit_status(ended).0),
+                Some(3),
+                "the exit status of an undelivered record"
+            );
+            assert!(
+                DeviceLock::acquire(&locks, BDF).is_ok(),
+                "the refusal whose print failed released the device lock"
             );
             stamp(nvme.pci.1);
             let mut out = Watched::default();

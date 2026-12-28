@@ -1,6 +1,3 @@
-//! The SPDK NVMe driver behind [`Disk`]: one I/O qpair on the EBS controller
-//! the mappings file records as bound to `vfio-pci`.
-
 use std::collections::BTreeSet;
 use std::ffi::{CString, c_void};
 use std::marker::PhantomData;
@@ -34,12 +31,13 @@ use super::super::geometry::{DeviceGeometry, DeviceRange};
 #[cfg(test)]
 use super::super::identify::IDENTIFY_LEN;
 use super::super::identify::{
-    AttachFacts, AttachedIdentity, BlockWrite, IdentifyRaw, IdentifySnapshot, ReadShare,
-    TransferLimits,
+    AttachFacts, AttachedIdentity, BlockWrite, IdentifyRaw, IdentifySnapshot, QueueGrant,
+    ReadShare, TransferLimits,
 };
 #[cfg(any(test, feature = "measure"))]
 use super::super::pool::Buffer;
 use super::super::reservation::{ReservationCommand, ReservationLimits, check_report_identity};
+use super::super::shape::AttachShape;
 use super::super::status::{Classification, ControllerEvent, DeviceStatus};
 use super::admin::AdminRequest;
 use super::certify::{self, disable_proven};
@@ -143,6 +141,7 @@ fn address_held(lock: &OwnerLock) -> bool {
 pub struct SpdkConfig {
     /// Commands the driver may hold accepted; the effective depth may be lower.
     pub queue_depth: u32,
+    pub queue_pairs: u32,
     /// Report-only threshold for a slow I/O command, in microseconds; positive.
     pub timeout_io_us: u64,
     /// Threshold for a slow admin command, in microseconds; positive.
@@ -152,7 +151,10 @@ pub struct SpdkConfig {
 impl SpdkConfig {
     /// Whether every field is positive.
     pub fn is_valid(&self) -> bool {
-        self.queue_depth > 0 && self.timeout_io_us > 0 && self.timeout_admin_us > 0
+        self.queue_depth > 0
+            && self.queue_pairs > 0
+            && self.timeout_io_us > 0
+            && self.timeout_admin_us > 0
     }
 }
 
@@ -182,7 +184,7 @@ pub enum SpdkAttachError {
     Mappings,
     /// The mappings file was written on another instance or during another boot, or the host shows no instance and
     /// boot to hold it to: an ID's file cannot be read, a mount covers its lookup, or the thread's mount table
-    /// cannot be read or checked.
+    /// cannot be read or fails its check.
     Stale,
     /// An earlier attach in this process connected to the recorded address.
     AlreadyAttached,
@@ -376,7 +378,9 @@ pub struct SpdkDisk<'l, N: Native = Spdk> {
     authority: Option<crate::failover::record::LocalRecord>,
     ctrlr: NonNull<sys::spdk_nvme_ctrlr>,
     ns: NonNull<sys::spdk_nvme_ns>,
-    qpair: NonNull<sys::spdk_nvme_qpair>,
+    pairs: Box<[NonNull<sys::spdk_nvme_qpair>]>,
+    turn: usize,
+    held: Vec<HeldRead>,
     /// The controller's PCI device, which SPDK keeps allocated until the controller detaches.
     pci: NonNull<sys::spdk_pci_device>,
     /// The picks with room in their sink that remain before the next removal-flag read.
@@ -501,6 +505,15 @@ impl Drop for Custody<'_> {
 
 fn refusal(reason: RefusalReason, code: Option<i32>) -> SubmitRefusal {
     SubmitRefusal { reason, code }
+}
+
+#[derive(Clone, Copy)]
+struct HeldRead {
+    index: u32,
+    pair: usize,
+    lba: u64,
+    count: u32,
+    payload: *mut c_void,
 }
 
 /// Whether `memory` lies in the arena backing at `base` with `extent` bytes:
@@ -833,9 +846,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// `connect_locked` holds the file to the running host by the instance and boot the binder stamps
     /// (`Host::shown_instance_and_boot`). Ahead of the device lock it takes and of the connect, it returns `Stale`
     /// where the file names another instance or boot and where the host shows no such pair: an ID's file cannot be
-    /// read, a mount covers its lookup, or the thread's mount table cannot be read or checked. With `Checked::Read`
-    /// the comparison with the caller's earlier read stands ahead of that: a file whose instance, boot or device
-    /// entry differs from it returns `SpdkAttachError::Authority(AdmissionError::Binding)`.
+    /// read, a mount covers its lookup, or the thread's mount table cannot be read or fails its check. With
+    /// `Checked::Read` the comparison with the caller's earlier read stands ahead of that: a file whose instance,
+    /// boot or device entry differs from it returns `SpdkAttachError::Authority(AdmissionError::Binding)`.
     ///
     /// Behind those checks of the file, [`connect_entry`](Self::connect_entry) refuses the entry's recorded identity,
     /// its recorded namespace ID and its recorded geometry, in that order, ahead of the kernel-binding check, the
@@ -992,12 +1005,15 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         // SAFETY: `trid` and `opts` are valid, sized structures. `registration` borrows the process's one
         // environment, which stays on the thread that initialized it, so every connect runs on that thread. The held
         // device lock and the address just inserted into the attached set keep every other cooperating attach of
-        // this address, in this process or another, from connecting to it while this driver lives. Setting one byte of
+        // this address, in this process or another, from connecting to it while this driver lives. Setting fields of
         // the options `connect_options` filled keeps `opts` a valid, fully sized structure for the connect.
         // When `N::one_controller()` returns `true`, `SOLE` reserves this address before the native connect and holds
         // it until `release`.
         let ctrlr = unsafe {
             N::connect_options(&mut opts, sent.map(Exhid::bytes));
+            if let Some(entries) = AttachShape::queue_entries(binding.kind) {
+                opts.io_queue_size = entries;
+            }
             // `disable_read_changed_ns_list_log_page` at 1 makes SPDK's handler of a Namespace Attribute Changed notice
             // skip its Get Log Page of the Changed Namespace List, whose late completion the pinned release copies into
             // a list it freed; the handler still reads the active list and the namespaces again. The option holds for
@@ -1005,6 +1021,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             // and the NVMe base specification (2.0c, section 5.2) has the controller report an uncleared notice at most
             // once, until the driver's own read of the list behind a statistics page clears it (`read_changed_list`).
             opts.disable_read_changed_ns_list_log_page = 1;
+            opts.transport_retry_count = 0;
             super::connect::admit_within(
                 deadline,
                 "the attach outlived its deadline ahead of its connect",
@@ -1233,6 +1250,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             return Err(SpdkAttachError::Geometry);
         }
         let limits = facts.limits(queue_depth).map_err(SpdkAttachError::Limits)?;
+        let limits = limits.over(queue_depth, self.pairs.len() as u32);
         let kept = self.facts.identify.transfer();
         if limits != self.limits
             || (facts.max_transfer, facts.boundary) != (kept.namespace_max, kept.boundary)
@@ -1466,7 +1484,7 @@ impl Checked<'_> {
 struct Configured {
     ns: NonNull<sys::spdk_nvme_ns>,
     limits: Limits,
-    qpair: NonNull<sys::spdk_nvme_qpair>,
+    pairs: Box<[NonNull<sys::spdk_nvme_qpair>]>,
     pci: NonNull<sys::spdk_pci_device>,
     slots: Slots,
     facts: AttachFacts,
@@ -1576,7 +1594,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             authority: None,
             ctrlr,
             ns: configured.ns,
-            qpair: configured.qpair,
+            pairs: configured.pairs,
+            turn: 0,
+            held: Vec::with_capacity(configured.limits.depth as usize),
             pci: configured.pci,
             picks_to_removal_read: PICKS_BEFORE_REMOVAL_READ,
             slots: Some(configured.slots),
@@ -1760,7 +1780,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             block_write: BlockWrite::Atomic,
             read_share: ReadShare::Kept,
         };
-        let (attach_facts, acceptance) = DeviceAcceptance::form_over(
+        let (mut attach_facts, acceptance) = DeviceAcceptance::form_over(
             kind,
             expected.address.clone(),
             expected.model.clone(),
@@ -1802,16 +1822,30 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         // A submit writes its queue entry; the next completion poll rings the
         // submission doorbell once for all entries written since the last ring.
         qopts.__bindgen_anon_1.delay_cmd_submit = true;
-        super::connect::admit_within(
-            deadline,
-            "the attach outlived its deadline ahead of its queue pair",
-        );
-        // SAFETY: the controller is connected and `qopts` holds its defaults with the sizes above.
-        let qpair = unsafe { N::alloc_io_qpair(ctrlr.as_ptr(), &qopts) };
-        let Some(qpair) = NonNull::new(qpair) else {
+        let mut pairs = Vec::new();
+        while (pairs.len() as u64) < u64::from(config.queue_pairs) {
+            super::connect::admit_within(
+                deadline,
+                "the attach outlived its deadline ahead of its queue pair",
+            );
+            // SAFETY: the controller is connected and `qopts` holds its defaults with the sizes above.
+            let pair = unsafe { N::alloc_io_qpair(ctrlr.as_ptr(), &qopts) };
+            let Some(pair) = NonNull::new(pair) else {
+                break;
+            };
+            pairs.push(pair);
+        }
+        if pairs.is_empty() {
             return Err(SpdkAttachError::Qpair(Box::new(acceptance)));
-        };
-        let slots = Slots::new(limits.depth);
+        }
+        let taken = pairs.len() as u32;
+        let limits = limits.over(config.queue_depth, taken);
+        attach_facts.identify.grant(QueueGrant {
+            entries: limits.io_queue_size,
+            commands: limits.commands,
+            pairs: taken,
+        });
+        let slots = Slots::over(limits.depth, taken, limits.commands);
         super::connect::admit_within(
             deadline,
             "the attach outlived its deadline ahead of its timeout registration",
@@ -1829,7 +1863,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         Ok(Configured {
             ns,
             limits,
-            qpair,
+            pairs: pairs.into_boxed_slice(),
             pci,
             slots,
             facts: attach_facts,
@@ -1862,7 +1896,7 @@ impl SpdkDisk<'_> {
         unsafe {
             sys::spdk_nvme_qpair_add_cmd_error_injection(
                 self.ctrlr.as_ptr(),
-                self.qpair.as_ptr(),
+                self.pairs[0].as_ptr(),
                 opc,
                 do_not_submit,
                 timeout_us,
@@ -1884,7 +1918,7 @@ impl SpdkDisk<'_> {
         unsafe {
             sys::spdk_nvme_qpair_remove_cmd_error_injection(
                 self.ctrlr.as_ptr(),
-                self.qpair.as_ptr(),
+                self.pairs[0].as_ptr(),
                 opc,
             );
         }
@@ -1896,7 +1930,11 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
     /// The constructor returns a running driver backed by the scripted fixture. The fixture treats the driver's
     /// `SCRIPTED_*` controller, namespace, qpair and PCI device pointers as opaque handles.
     pub(crate) fn scripted(address: &str, limits: Limits) -> Self {
-        Self::scripted_with(address, limits, None, Readiness::verified())
+        Self::scripted_with(address, (limits, 1), None, Readiness::verified())
+    }
+
+    pub(crate) fn scripted_pairs(address: &str, limits: Limits, pairs: u32) -> Self {
+        Self::scripted_with(address, (limits, pairs), None, Readiness::verified())
     }
 
     /// A scripted driver holding a lease from `registration`.
@@ -1907,7 +1945,7 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
     ) -> Self {
         Self::scripted_with(
             address,
-            limits,
+            (limits, 1),
             Some(registration.device_attached()),
             registration.readiness(),
         )
@@ -1915,7 +1953,7 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
 
     fn scripted_with(
         address: &str,
-        limits: Limits,
+        (limits, pairs): (Limits, u32),
         lease: Option<DeviceLease>,
         ready: Readiness,
     ) -> Self {
@@ -1923,6 +1961,9 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
             attached().insert(address.to_owned()),
             "{address} is already attached"
         );
+        let slots = Slots::over(limits.depth, pairs, limits.commands);
+        let contexts = [0, limits.depth - 1].map(|index| slots.context(index).addr());
+        super::disk_tests::scripted_sector(contexts, limits.sector_size);
         let facts = AttachFacts {
             identity: AttachedIdentity {
                 serial: "vol0".to_owned(),
@@ -1958,10 +1999,15 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
             authority: None,
             ctrlr: NonNull::new(std::ptr::without_provenance_mut(SCRIPTED_CTRLR)).unwrap(),
             ns: NonNull::new(std::ptr::without_provenance_mut(SCRIPTED_NS)).unwrap(),
-            qpair: NonNull::new(std::ptr::without_provenance_mut(SCRIPTED_QPAIR)).unwrap(),
+            pairs: (0..pairs as usize)
+                .map(|pair| std::ptr::without_provenance_mut(SCRIPTED_QPAIR + pair))
+                .map(|handle| NonNull::new(handle).unwrap())
+                .collect(),
+            turn: 0,
+            held: Vec::with_capacity(limits.depth as usize),
             pci: NonNull::new(std::ptr::without_provenance_mut(SCRIPTED_DEVICE)).unwrap(),
             picks_to_removal_read: PICKS_BEFORE_REMOVAL_READ,
-            slots: Some(Slots::new(limits.depth)),
+            slots: Some(slots),
             limits,
             reservation_limits: None,
             own: Some(Pair {
@@ -2030,7 +2076,7 @@ impl<N: Native> SpdkDisk<'_, N> {
             staging::timed_out(
                 arg.expect("slots live until detach"),
                 self.ctrlr.as_ptr(),
-                self.qpair.as_ptr(),
+                self.pairs[0].as_ptr(),
                 cid,
             );
         }
@@ -2717,20 +2763,33 @@ impl<N: Native> SpdkDisk<'_, N> {
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
         let limits = self.limits;
-        let index = self
-            .staging()
-            .accept(token.raw())
-            .ok_or(refusal(RefusalReason::QueueFull, None))?;
+        let taken = match write {
+            true => self.staging().accept(token.raw()),
+            false => (self.staging()).accept_read(token.raw(), (device.start(), device.end())),
+        };
+        let index = taken.ok_or(refusal(RefusalReason::QueueFull, None))?;
+        let placed = self.staging().placed(index);
         let (lba, count) = (
             device.start() >> limits.sector_shift,
             device.byte_len() >> limits.sector_shift,
         );
+        let payload = memory.addr().as_ptr().cast::<c_void>();
+        if !write && self.facts.kind == DeviceKind::Nvme {
+            (self.staging()).keep_read(index, (device.start(), device.end()));
+            self.held.push(HeldRead {
+                index,
+                pair: placed,
+                lba,
+                count,
+                payload,
+            });
+            return Ok(());
+        }
         let Some(slots) = &self.slots else {
             unreachable!("slots live until the driver detaches")
         };
         let arg = slots.context(index);
-        let payload = memory.addr().as_ptr().cast::<c_void>();
-        let (ns, qpair) = (self.ns.as_ptr(), self.qpair.as_ptr());
+        let (ns, qpair) = (self.ns.as_ptr(), self.pairs[placed].as_ptr());
         // SAFETY: the caller keeps `memory` exclusive to the device until the terminal or a proven stop; the context and staging outlive the command.
         let rc = self.outside_poll(|| unsafe {
             if write {
@@ -2740,8 +2799,15 @@ impl<N: Native> SpdkDisk<'_, N> {
             }
         });
         if rc == 0 {
+            if !write {
+                (self.staging()).keep_read(index, (device.start(), device.end()));
+            }
             return Ok(());
         }
+        Err(self.refused_native(index, rc))
+    }
+
+    fn refused_native(&mut self, index: u32, rc: i32) -> SubmitRefusal {
         self.staging().refuse(index);
         let (reason, gone) = refusal_for(rc);
         if gone {
@@ -2752,7 +2818,35 @@ impl<N: Native> SpdkDisk<'_, N> {
         } else {
             RefusalReason::DeviceGone
         };
-        Err(refusal(reason, Some(-rc)))
+        refusal(reason, Some(-rc))
+    }
+
+    fn submit_held(&mut self) {
+        while let Some(read) = self.held.pop() {
+            if self.state == State::Running && !self.ready.get() {
+                self.state = State::Gone(Some(libc::ESTALE));
+                self.loss.latch();
+            }
+            if self.state != State::Running {
+                self.held.clear();
+                return;
+            }
+            let rc = self.native_read(read);
+            if rc != 0 {
+                self.failed(ControllerEvent::Reset, Some(-rc));
+            }
+        }
+    }
+
+    fn native_read(&mut self, read: HeldRead) -> i32 {
+        let Some(slots) = &self.slots else {
+            unreachable!("slots live until the driver detaches")
+        };
+        let arg = slots.context(read.index);
+        let (ns, qpair) = (self.ns.as_ptr(), self.pairs[read.pair].as_ptr());
+        let (payload, lba, count) = (read.payload, read.lba, read.count);
+        let done: sys::spdk_nvme_cmd_cb = Some(staging::complete);
+        self.outside_poll(|| unsafe { N::read(ns, qpair, payload, lba, count, done, arg) })
     }
 
     /// Delivers certified staged terminals, at most the sink's remaining room.
@@ -2825,18 +2919,20 @@ impl<N: Native> SpdkDisk<'_, N> {
 }
 
 /// The body of the driver's two picks, [`Disk::pick_completions`] and [`Disk::pick_arrived`], which differ in
-/// their one native completion poll of the I/O qpair alone.
+/// their native completion poll of an I/O qpair alone.
 ///
-/// The pick delivers certified terminals, then, on a running driver with commands awaiting terminals and room
-/// left in the sink, makes the poll `$poll` of [`Native`] once with a limit no larger than that room or the
-/// depth; a healthy poll certifies every staged terminal and the pick delivers again. Each delivery requires a
-/// certified terminal (`certified() > 0`). `$none` is the pick's result where it makes no poll, and `$answer` its
-/// result behind one, an expression over the poll's own result, bound to `$rc`.
+/// The pick submits the reads the driver holds and delivers certified terminals. Where commands then await
+/// terminals, it goes once through the queue pairs, from the pair whose turn it is: for each pair with a command
+/// out, on a running driver with room left in the sink, it makes the poll `$poll` of [`Native`] once with a limit
+/// no larger than that room or the depth; a healthy poll certifies every staged terminal and the pick delivers
+/// again. Each delivery requires a certified terminal (`certified() > 0`). `$none` is the pick's result where it
+/// makes no poll, and `$answer` its result behind each poll, an expression over the result ahead of that poll,
+/// bound to `$taken`, and the poll's own result, bound to `$rc`.
 ///
 /// The body is a macro and no function generic over the poll: the ordinary pick then compiles to the
 /// instructions it had before the second pick existed.
 macro_rules! pick_through {
-    ($disk:ident, $sink:ident, $poll:ident, $none:expr, |$rc:ident| $answer:expr) => {{
+    ($disk:ident, $sink:ident, $poll:ident, $none:expr, |$taken:ident, $rc:ident| $answer:expr) => {{
         $disk.drained = false;
         if $sink.remaining() == 0 {
             return $none;
@@ -2846,16 +2942,36 @@ macro_rules! pick_through {
         } else {
             $disk.picks_to_removal_read -= 1;
         }
+        $disk.submit_held();
         if $disk.staging().certified() > 0 {
             $disk.deliver($sink);
         }
-        let waiting = $disk.staging().accepted() > $disk.staging().staged();
-        if $sink.remaining() > 0 && $disk.state == State::Running && waiting {
+        if $disk.staging().accepted() == $disk.staging().staged() {
+            return $none;
+        }
+        let pairs = $disk.pairs.len();
+        let first = $disk.turn;
+        $disk.turn = if first + 1 == pairs { 0 } else { first + 1 };
+        let (mut polled, mut dry) = (false, true);
+        let mut $taken = $none;
+        for step in 0..pairs {
+            let pair = if first + step < pairs {
+                first + step
+            } else {
+                first + step - pairs
+            };
+            if $disk.staging().out(pair) == 0 {
+                continue;
+            }
+            if $sink.remaining() == 0 || $disk.state != State::Running {
+                dry = false;
+                break;
+            }
             let limit = u32::try_from($sink.remaining())
                 .unwrap_or(u32::MAX)
                 .min($disk.limits.depth);
             // SAFETY: the qpair is live and polled only on this thread; the callbacks either poll runs, `complete` and `timed_out` of `staging`, reach only the staging cell, and neither frees a queue pair, which the reaping poll requires.
-            let $rc = unsafe { N::$poll($disk.qpair.as_ptr(), limit) };
+            let $rc = unsafe { N::$poll($disk.pairs[pair].as_ptr(), limit) };
             // SAFETY: reads the controller's failure flag, which only a successful poll consults.
             let failed = $rc >= 0 && unsafe { N::is_failed($disk.ctrlr.as_ptr()) };
             $disk.latch_staged_event();
@@ -2870,14 +2986,13 @@ macro_rules! pick_through {
             }
             // SPDK's PCIe poll reaps at most `min(limit, completion_cap(entries))` entries, so a poll that reaches that budget leaves queue exhaustion unconfirmed.
             let budget = limit.min(completion_cap($disk.limits.io_queue_size));
-            $disk.drained = healthy
-                && $disk.state == State::Running
-                && u32::try_from($rc).is_ok_and(|reaped| reaped < budget)
-                && $disk.staging().certified() == 0;
-            $answer
-        } else {
-            $none
+            dry &= healthy && u32::try_from($rc).is_ok_and(|reaped| reaped < budget);
+            polled = true;
+            $taken = $answer;
         }
+        $disk.drained =
+            polled && dry && $disk.state == State::Running && $disk.staging().certified() == 0;
+        $taken
     }};
 }
 
@@ -3000,6 +3115,7 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
             .staging()
             .accept(token.raw())
             .ok_or(refusal(RefusalReason::QueueFull, None))?;
+        let placed = self.staging().placed(index);
         let arg = self
             .slots
             .as_ref()
@@ -3007,7 +3123,7 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
             .context(index);
         let (ns, qpair, payload) = (
             self.ns.as_ptr(),
-            self.qpair.as_ptr(),
+            self.pairs[placed].as_ptr(),
             memory.addr().as_ptr().cast::<c_void>(),
         );
         // SAFETY: the caller holds exclusive registered DMA memory and its token until terminal or proven stop. Stable staging contexts outlive all callbacks.
@@ -3064,17 +3180,7 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
         if rc == 0 {
             return Ok(());
         }
-        self.staging().refuse(index);
-        let (reason, gone) = refusal_for(rc);
-        if gone {
-            self.failed(ControllerEvent::Reset, Some(-rc));
-        }
-        let reason = if self.state == State::Running {
-            reason
-        } else {
-            RefusalReason::DeviceGone
-        };
-        Err(refusal(reason, Some(-rc)))
+        Err(self.refused_native(index, rc))
     }
 
     unsafe fn submit_read(
@@ -3106,18 +3212,19 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
         reason = "the shared body takes the unit as this pick's answer"
     )]
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
-        pick_through!(self, sink, process_completions, (), |rc| ())
+        pick_through!(self, sink, process_completions, (), |taken, rc| ())
     }
 
     /// The driver's pick (`pick_through`) over `spdk_nvme_qpair_reap_completions`, which reaps and rings
     /// nothing: an entry a submit wrote since the last `pick_completions` stays unrung, and so does one the
-    /// library writes inside the poll for a completion it retries (I13). Certification, the failure flag, a
-    /// staged controller event and `drained` are the ordinary pick's. The count is the poll's own, so a poll of
-    /// retries alone counts them and delivers nothing; a pick that made no poll, or whose poll returned an error,
-    /// counts 0.
+    /// library writes inside the poll for a completion it retries (I13). On a device of kind `nvme` it sends the
+    /// reads the driver held to their pair, as the ordinary pick does, and rings none of them. Certification, the
+    /// failure flag, a staged controller event and `drained` are the ordinary pick's. The count is the sum of its
+    /// polls' own, so polls of retries alone count them and deliver nothing; a pick that made no poll counts 0,
+    /// and a poll that returned an error adds 0.
     fn pick_arrived(&mut self, sink: &mut CompletionSink<'_>) -> usize {
-        pick_through!(self, sink, reap_completions, 0, |rc| usize::try_from(rc)
-            .unwrap_or(0))
+        pick_through!(self, sink, reap_completions, 0, |taken, rc| taken
+            + usize::try_from(rc).unwrap_or(0))
     }
 
     fn drained(&self) -> bool {
@@ -3167,8 +3274,9 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
             return QuiesceStatus::Pending;
         }
         // SAFETY: the controller is disabled, so it no longer reads the queues or the arena; freeing aborts every record, which the discard below supersedes.
-        unsafe { N::free_io_qpair(self.qpair.as_ptr()) };
+        (self.pairs.iter()).for_each(|pair| _ = unsafe { N::free_io_qpair(pair.as_ptr()) });
         self.staging().discard();
+        self.held.clear();
         self.state = State::Stopped;
         self.abandon_statistics();
         self.statistics.stop();

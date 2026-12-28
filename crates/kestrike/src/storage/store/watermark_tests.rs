@@ -440,16 +440,20 @@ fn a_raise_that_replaces_the_log_file_whole_leaves_a_second_name_its_file_and_by
 #[test]
 fn a_log_s_sweep_removes_its_own_whole_staging_file_and_leaves_another_log_s() {
     use std::os::fd::AsFd;
+    use std::os::unix::fs::PermissionsExt;
 
     let directory = crate::scratch::own_dir(&temp_base(), "watermark-swept", 0o700);
     let whole = Watermark::default().encode().unwrap();
     for name in ["mark.tmp", "watermark.tmp"] {
-        std::fs::write(directory.join(name), &whole).unwrap();
+        let stage = directory.join(name);
+        std::fs::write(&stage, &whole).unwrap();
+        std::fs::set_permissions(&stage, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
     let held = std::fs::File::open(&directory).unwrap();
     let mut log = FileLog::new(directory.join("mark")).unwrap();
     let kept: Vec<String> = log
         .swept(held.as_fd())
+        .1
         .iter()
         .map(ToString::to_string)
         .collect();
@@ -514,6 +518,7 @@ fn a_log_s_sweep_keeps_a_staged_watermark_with_marks_unless_the_log_beside_it_lo
         let log = FileLog::new(log_path.clone()).unwrap();
         let kept: Vec<String> = log
             .swept(held.as_fd())
+            .1
             .iter()
             .map(ToString::to_string)
             .collect();
@@ -536,6 +541,41 @@ fn a_log_s_sweep_keeps_a_staged_watermark_with_marks_unless_the_log_beside_it_lo
                 assert_eq!(left.as_deref(), Some(staged), "{case:?}");
             }
         }
+    }
+}
+
+#[test]
+fn a_log_s_sweep_keeps_a_marked_stage_of_mode_0666_and_removes_one_of_mode_0600() {
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    let marks = marked(Key::Page(Shard::new(1).unwrap(), 0), 3)
+        .encode()
+        .unwrap();
+    let put = |path: &std::path::Path| {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, &marks))
+            .unwrap();
+    };
+    for (mode, stands) in [(0o600, false), (0o666, true)] {
+        let directory = crate::scratch::own_dir(&temp_base(), "watermark-stage-mode", 0o700);
+        let (log_path, staging) = (directory.join("watermark"), directory.join("watermark.tmp"));
+        put(&log_path);
+        put(&staging);
+        std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(mode)).unwrap();
+        let held = std::fs::File::open(&directory).unwrap();
+        let kept = FileLog::new(log_path).unwrap().swept(held.as_fd()).1.len();
+        let left = staging.exists();
+        std::fs::remove_dir_all(&directory).unwrap();
+        assert_eq!(
+            (kept, left),
+            (usize::from(stands), stands),
+            "(the entries the sweep kept; the stage stands), for a stage of mode {mode:o}"
+        );
     }
 }
 
@@ -595,6 +635,7 @@ fn a_log_s_sweep_writes_back_and_syncs_the_live_log_ahead_of_a_marked_stage_s_un
         SYNCED.take();
         let kept: Vec<String> = log
             .swept(held.as_fd())
+            .1
             .iter()
             .map(ToString::to_string)
             .collect();
@@ -680,7 +721,7 @@ fn a_log_s_sweep_writes_back_every_byte_it_read_of_the_live_log() {
     })));
     let held = std::fs::File::open(&directory).unwrap();
     let log = FileLog::new(log_path.clone()).unwrap();
-    let kept = log.swept(held.as_fd()).len();
+    let kept = log.swept(held.as_fd()).1.len();
     let changed = DECODED.take().is_none();
     let left = (std::fs::read(&log_path).unwrap() == marks, staging.exists());
     std::fs::remove_dir_all(&directory).unwrap();
@@ -734,6 +775,7 @@ fn a_log_s_sweep_keeps_a_marked_stage_whose_log_loses_its_name_behind_the_pin_of
         let log = FileLog::new(log_path.clone()).unwrap();
         let kept: Vec<String> = log
             .swept(held.as_fd())
+            .1
             .iter()
             .map(ToString::to_string)
             .collect();
@@ -823,6 +865,7 @@ fn a_log_s_sweep_writes_nothing_where_the_log_s_name_changes_behind_the_first_pi
         }));
         let kept: Vec<String> = log
             .swept(held.as_fd())
+            .1
             .iter()
             .map(ToString::to_string)
             .collect();
@@ -907,6 +950,7 @@ fn a_log_s_sweep_of_another_directory_reads_and_writes_back_the_log_of_the_direc
     SYNCED.take();
     let kept: Vec<String> = log
         .swept(held.as_fd())
+        .1
         .iter()
         .map(ToString::to_string)
         .collect();
@@ -965,6 +1009,7 @@ fn a_log_s_sweep_keeps_a_marked_stage_beside_a_log_with_a_second_hard_link_and_w
         }));
         let kept: Vec<String> = log
             .swept(held.as_fd())
+            .1
             .iter()
             .map(ToString::to_string)
             .collect();
@@ -1025,6 +1070,7 @@ fn a_log_s_sweep_keeps_a_marked_stage_whose_layout_an_in_place_raise_left() {
         put(staged);
         let kept: Vec<String> = log
             .swept(held.as_fd())
+            .1
             .iter()
             .map(ToString::to_string)
             .collect();
@@ -1153,6 +1199,7 @@ fn a_fifo_at_the_log_s_name_takes_no_data_open_from_the_sweep_the_load_or_the_re
     let swept = crate::bind::fixture::data_opened(&log_path, || {
         kept = log
             .swept(held.as_fd())
+            .1
             .iter()
             .map(ToString::to_string)
             .collect();
@@ -1226,6 +1273,7 @@ fn a_zero_slot_watermark_neither_proves_a_live_log_nor_reads_as_a_staged_empty_o
         let log = FileLog::new(log_path).unwrap();
         let kept: Vec<String> = log
             .swept(held.as_fd())
+            .1
             .iter()
             .map(ToString::to_string)
             .collect();
@@ -1286,6 +1334,7 @@ fn a_log_s_sweep_keeps_a_staged_watermark_with_marks_beside_a_log_that_decodes_a
         let loaded = log.load().map(drop).map_err(|error| error.kind());
         let kept: Vec<String> = log
             .swept(held.as_fd())
+            .1
             .iter()
             .map(ToString::to_string)
             .collect();

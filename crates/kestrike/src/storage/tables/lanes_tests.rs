@@ -494,3 +494,61 @@ fn a_fold_turns_the_list_to_the_tail_its_writer_session_draws() {
         );
     }
 }
+
+#[test]
+fn a_fold_raises_the_kept_run_to_the_longest_extent_its_lanes_installed() {
+    let storage = storage(SLOTS);
+    let live = storage.live_pool().unwrap();
+    let mut restored = bindings(&mut SplitMix64::new(5), 6, SLOTS);
+    let folds = [(&[2_u32, 5, 3][..], 5), (&[4, 1][..], 5), (&[7][..], 7)];
+    assert_eq!(live.telemetry().kept_run(), 0, "new tables keep no run");
+    for (units, kept) in folds {
+        let round: Vec<Restored> = restored.drain(..units.len()).collect();
+        let sized: Vec<Restored> = (round.iter().zip(units))
+            .map(|(binding, &units)| Restored {
+                locator: ExtentLocator::new(binding.id.slot_index() as u64, units).unwrap(),
+                ..*binding
+            })
+            .collect();
+        let mut access = live.lock().unwrap();
+        parallel(&mut access.tables(), live, &sized, 4, (Plant::None, None));
+        access.release();
+        assert_eq!(
+            live.telemetry().kept_run(),
+            kept,
+            "a fold of extents of {units:?} units"
+        );
+    }
+}
+
+#[test]
+fn a_fold_behind_a_build_of_the_lists_by_place_starts_the_build_again() {
+    use super::super::super::place::PlaceLists;
+    let mut restored = bindings(&mut SplitMix64::new(11), 300, SLOTS);
+    restored.sort_by_key(|binding| binding.id.slot_index());
+    let storage = storage(SLOTS);
+    let live = storage.live_pool().unwrap();
+    let mut access = live.lock().unwrap();
+    let mut tables = access.tables();
+    assert_eq!(live.place.build(live.records(), SLOTS), Some(SLOTS));
+    assert!(
+        live.place.built() && live.place.listed().is_empty(),
+        "premise: the lists stand built over tables that hold no binding"
+    );
+    let capture = live.capture_lock().unwrap();
+    let reserve = [restored.len() as u64];
+    let mut lane = (tables.lanes(live, &capture, SLOTS, &reserve).next()).expect("one lane");
+    for binding in &restored {
+        lane.install(binding, WRITER).unwrap();
+    }
+    let fold = lane.done();
+    tables.fold_lanes(live, &capture, [fold], Some(WRITER));
+    drop(capture);
+    assert_eq!(live.place.cursor(), 0, "the fold starts the build again");
+    assert_eq!(live.place.build(live.records(), SLOTS), Some(SLOTS));
+    let listed = live.place.listed();
+    assert_eq!(listed, PlaceLists::scanned(live.records(), SLOTS));
+    let slots: usize = listed.iter().map(|(_, slots)| slots.len()).sum();
+    assert_eq!(slots, 300, "the next build lists every installed binding");
+    access.release();
+}

@@ -28,7 +28,7 @@ const REFUSED_MOUNT: &str = "this host refuses a mount in a user and mount names
 type Answer = Result<Option<(u64, String)>, (io::ErrorKind, String)>;
 type Rows = fn(&Path) -> Result<Vec<String>, i32>;
 
-fn other_mount(dir: &Path, name: &str) -> Result<String, i32> {
+pub(super) fn other_mount(dir: &Path, name: &str) -> Result<String, i32> {
     let id = |path: &Path| {
         let mut pin = OpenOptions::new();
         let held = pin.read(true).custom_flags(libc::O_PATH).open(path).ok()?;
@@ -175,7 +175,7 @@ fn files_at_record_names(root: &Path) -> Result<Vec<String>, i32> {
     Ok(rows)
 }
 
-fn run_over(dir: &Path) -> Result<&'static str, String> {
+pub(super) fn run_over(dir: &Path) -> Result<&'static str, String> {
     let volume = VolumeId::new("vol-0a").unwrap();
     let held = HeldDir::open(dir).map_err(|error| error.to_string())?;
     open_in(held, owner(), &volume, Reach::Shared).map(|_| "opened")
@@ -1056,7 +1056,7 @@ fn stage_swept_through_a_second_view_of_the_directory(root: &Path) -> Result<Vec
     crate::storage::store::DECODED.set(Some(Box::new(move || {
         lands.set(mount_code(&source, &target, c"", libc::MS_BIND));
     })));
-    let kept = log.swept(swept.0.as_fd());
+    let kept = log.swept(swept.0.as_fd()).1;
     let ran = crate::storage::store::DECODED.take().is_none();
     landed.get()?;
     let covered = |dir: &Path| {
@@ -1158,7 +1158,7 @@ fn later_looks_at_a_covered_watermark(root: &Path) -> Result<Vec<String>, i32> {
         |dir: &Path, resolved: bool, recorded: &[(std::ffi::OsString, (u64, u64))]| -> Look {
             let held = HeldDir::open(dir).map_err(|_| NO_STORE)?;
             let names = held.names().map_err(|_| NO_STORE)?;
-            let file = |name: &String| {
+            let file = |name: &std::ffi::OsString| {
                 let entry = fs::symlink_metadata(held.at(name)).map_err(|_| NO_STORE)?;
                 Ok((entry.dev(), entry.ino()))
             };
@@ -1279,8 +1279,15 @@ fn a_file_mounted_at_the_watermark_s_name_is_refused_ahead_of_every_write() {
             let [swept, unmarked] =
                 ["swept", "unmarked"].map(|dir| fs::canonicalize(root.join(dir)).unwrap());
             let before = kept.each_ref().map(|path| fs::read(path).ok());
+            for path in &kept {
+                let file = OpenOptions::new().write(true).open(path).unwrap();
+                file.set_modified(staged_at()).unwrap();
+            }
             let seen = rows_of(&root, file_at_the_watermark_s_name);
             let after = kept.each_ref().map(|path| fs::read(path).ok());
+            let written = kept
+                .each_ref()
+                .map(|path| fs::metadata(path).and_then(|file| file.modified()).ok());
             let next = run_over(&root.join("other"));
             fs::remove_dir_all(&root).unwrap();
             let Some(seen) = seen else {
@@ -1320,6 +1327,12 @@ fn a_file_mounted_at_the_watermark_s_name_is_refused_ahead_of_every_write() {
             assert!(
                 before == after && before.iter().all(Option::is_some),
                 "the mounted log and the two staged watermarks keep their bytes"
+            );
+            assert_eq!(
+                written,
+                [Some(staged_at()); 3],
+                "the mounted log and the two staged watermarks keep the modification time set ahead of \
+                 the opens, which a write of equal bytes moves"
             );
             assert_eq!(
                 next,

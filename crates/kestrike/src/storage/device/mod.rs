@@ -39,7 +39,6 @@
 //! - Hugepage backing proves the CPU mapping and host population only.
 //!   A driver that registers the arena with a device owns the device address translation, mapping and reach for it.
 //! - An [`IdentifySnapshot`] owns the Identify bytes a driver captured at attach and decodes them only through [`IdentifyFacts::decode`]; [`completion_is_durable`] admits the `completion-without-volatile-cache` profile only for whole, decodable evidence that matches the attached device and reports no volatile write cache, and [`PersistenceProfile::derive`] builds that profile from the [`AttachFacts`] the driver returned.
-//! - [`SpdkDisk`] is the production [`Disk`]: the SPDK NVMe poll-mode driver with one I/O qpair on the EBS controller bound to `vfio-pci`; its `spdk` module states the driver's invariants.
 
 mod acceptance;
 #[cfg(test)]
@@ -160,6 +159,7 @@ pub(crate) use acceptance::assume_supplies;
 pub(crate) use acceptance::attaches_kind;
 pub(crate) use acceptance::hdd_on_ebs;
 pub(crate) use acceptance::mechanism;
+pub(crate) use acceptance::one_queue;
 pub(crate) use acceptance::serves_kind;
 pub(crate) use acceptance::soaks_kind;
 pub use acceptance::{
@@ -188,8 +188,8 @@ pub use geometry::{
 };
 pub use identify::{
     AttachFacts, AttachedIdentity, BlockWrite, IDENTIFY_LEN, IdentifyFacts, IdentifyMalformed,
-    IdentifyRaw, IdentifyRecord, IdentifySnapshot, NamespaceAtomics, NvmeVersion, ReadShare,
-    TransferLimits, VolatileWriteCache,
+    IdentifyRaw, IdentifyRecord, IdentifySnapshot, NamespaceAtomics, NvmeVersion, QueueGrant,
+    ReadShare, TransferLimits, VolatileWriteCache,
 };
 pub(crate) use packet::{MEMPOOL_FLAGS, object_overhead};
 pub use packet::{PRIVATE, PacketLayout};
@@ -217,11 +217,16 @@ pub use reservation::{
     parse_extended_report, report_exhid,
 };
 pub(crate) use shape::ShapeHeld;
-pub use shape::{AttachShape, ShapeMember, ShapeRefusal};
+pub(crate) use shape::WALK_SLOTS_MOST;
+pub use shape::{
+    AttachShape, DriverGrant, HostGrant, PUTS_MAX, ReportShare, ShapeMember, ShapeRefusal, Shaped,
+};
 #[cfg(any(test, kestrike_lab))]
 pub use spdk::BoundClaim;
 #[cfg(test)]
 pub use spdk::CanaryError;
+#[cfg(any(test, kestrike_lab))]
+pub(crate) use spdk::QuietCertificate;
 pub use spdk::connect;
 #[cfg(all(feature = "measure", not(test)))]
 #[doc(hidden)]
@@ -232,7 +237,7 @@ pub(crate) use spdk::withheld;
 pub(crate) use spdk::{
     Call, Live, Scripted, bind_driver, calls, cell_cpus_of, grant_transfer, granted_transfer,
     isolated, on_detach, pause, recorded_attach, recorded_serving_attach, scripted_attached,
-    scripted_connect_host_id, scripted_device_commanded, scripted_qpair_requests,
+    scripted_connect_host_id, scripted_device_commanded, scripted_park, scripted_qpair_requests,
     scripted_registers, scripted_reserving, scripted_silent, scripted_silent_over, scripted_table,
     withdraw_with,
 };
@@ -242,6 +247,8 @@ pub use spdk::{
     StatisticsFailure, StatisticsHandle, StatisticsReceipt,
 };
 pub(crate) use spdk::{MAX_COMMAND, Native, Spdk};
+#[cfg(any(test, kestrike_lab))]
+pub use spdk::{MarkAhead, marked_ahead, quiet_boot};
 pub(crate) use spdk::{Unattached, attaches_binding, recorded_identity, unattached};
 pub use status::{Classification, ControllerEvent, DeviceStatus};
 pub use table::{

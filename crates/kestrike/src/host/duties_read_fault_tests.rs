@@ -340,7 +340,7 @@ fn duties_of<'w>(
     )
     .capturing(policy_every(plan.period_us), EngineBudget::unlimited())
     .unwrap();
-    duties.period_only = plan.periodic;
+    (duties.period_only, duties.margin_only) = (plan.periodic, true);
     duties.linked(Linked {
         link,
         run: crate::host::link::tests::run(42),
@@ -1118,11 +1118,19 @@ fn cold(held: &Held) -> Tally {
 const NONE: [(&str, usize); 0] = [];
 
 fn held_rows(end: &ShortEnd) -> Vec<(&'static str, usize)> {
-    let report = end.warm.as_ref();
-    let damaged = report.is_some_and(|report| report.warm.first_damage.is_some());
-    let rows = ["load-refused", "retention-damage"];
-    let fired = rows[..1 + usize::from(damaged)].iter();
-    fired.map(|id| (*id, 1)).collect()
+    let warm = end.warm.as_ref().map(|report| report.warm);
+    let (damaged, units, blocks) = warm.map_or((false, 0, 0), |warm| {
+        let damaged = warm.first_damage.is_some();
+        (damaged, warm.disputed_units, warm.disputed_blocks)
+    });
+    let rows = [
+        ("load-refused", true),
+        ("retention-damage", damaged),
+        ("unit-disputed", units != 0),
+        ("block-disputed", blocks != 0),
+    ];
+    let fired = rows.iter().filter(|(_, fired)| *fired);
+    fired.map(|(id, _)| (*id, 1)).collect()
 }
 
 const SEEDS: [u64; 3] = [1, 2, 3];
@@ -1416,6 +1424,13 @@ fn one_lying_read_of_a_block_or_of_a_unit_holds_the_start_and_the_next_start_ope
                 disputed,
                 "{what}"
             );
+            let row = match class_of(unit) {
+                Class::Unit => "unit-disputed",
+                _ => "block-disputed",
+            };
+            let fired = firing(&incs[0].end().entries);
+            let rows = fired.iter().filter(|(id, _)| id.ends_with("-disputed"));
+            assert_eq!(rows.collect::<Vec<_>>(), [&(row, 1)], "{what}");
             assert_eq!((warm.unread_units, warm.suffix_missed), disputed, "{what}");
             base.located(&incs[0], unit, true, &what);
             assert!(
@@ -1620,8 +1635,159 @@ fn the_fault_sweeps_judge_an_entry_at_nine_tenths_of_its_largest_coverage_page()
     assert_eq!(firing(&[entry]), [("coverage-page-near-cap", 1)]);
 }
 
+struct Beside {
+    ahead: (bool, Got),
+    later: Vec<(u8, Got, usize)>,
+    failed: u64,
+    entry: VolumeEntry,
+    exit: Exit,
+}
+
+fn beside_failing_reads(world: &World, first: u8, later: &[u8]) -> Beside {
+    let every_read = Defect {
+        unit: 0,
+        span: u64::MAX,
+        reads: true,
+        writes: false,
+        times: u64::MAX,
+    };
+    let tap = Rc::new(RefCell::new(Tap::default()));
+    let link: &'static Link = Box::leak(Box::default());
+    let volume = (world.volume.0.clone(), world.volume.1.clone());
+    let identity = Identity::owner();
+    let opened = tapped(&tap, || {
+        inline(|| {
+            staged_unsettled_as(identity, (volume, world.registry.clone()), link, |staged| {
+                let Ok(mut stage) = staged else {
+                    panic!("the owner's start reached no live stage");
+                };
+                let mut duties = duties_of(&stage, VERIFY, identity, link);
+                let storage = stage.storage;
+                let entries = RefCell::new(Vec::new());
+                let (mut asked, mut sent): (Asked, usize) = (None, 0);
+                let (mut began, mut ahead, mut answers) = (false, None, Vec::new());
+                let mut sealed = None;
+                let (ending, _) = stage.serve_until(
+                    |rounds, _, stop| {
+                        if let Some((n, id, bytes)) = asked.as_mut()
+                            && let Some(outcome) = rounds.fetched(*id, bytes)
+                        {
+                            let reads = tap.borrow().spans.len() - sent;
+                            match ahead {
+                                None => ahead = Some((began, got(outcome, bytes))),
+                                Some(_) => answers.push((*n, got(outcome, bytes), reads)),
+                            }
+                            asked = None;
+                        }
+                        let payload = |span: &(u64, u64)| class_of(span.0) == Class::Payload;
+                        let read = tap.borrow().spans[sent..].iter().any(payload);
+                        if asked.is_some() && !began && read {
+                            tap.borrow_mut().defect = Some(every_read);
+                            began = true;
+                        }
+                        let next = match ahead {
+                            None => Some(first),
+                            Some(_) => later.get(answers.len()).copied(),
+                        };
+                        let active = rounds.client.borrow().state() == SessionState::Active;
+                        match next {
+                            Some(n) if active && asked.is_none() => {
+                                sent = tap.borrow().spans.len();
+                                asked = Some((n, rounds.get(n), Vec::new()));
+                            }
+                            Some(_) => {}
+                            None => {
+                                let behind = *sealed.get_or_insert(entries.borrow().len());
+                                if entries.borrow().len() > behind {
+                                    stop.store(true, Ordering::Release);
+                                }
+                            }
+                        }
+                    },
+                    |owner, now| {
+                        let exit = duties.turn(owner, now);
+                        tick_fills(storage, now);
+                        if let Some(status) = link.status.take() {
+                            entries.borrow_mut().extend(status.entry);
+                        }
+                        exit
+                    },
+                );
+                let behind = sealed.expect("the owner answered each GET");
+                let entry = entries.borrow()[behind];
+                (
+                    ahead.expect("the first GET's answer"),
+                    answers,
+                    entry,
+                    ending.exit,
+                )
+            })
+        })
+    });
+    let (ahead, later, entry, exit) = opened;
+    let tap = tap.borrow();
+    assert!(!tap.overflow, "the capture held every command");
+    Beside {
+        ahead,
+        later,
+        failed: tap.failed[0],
+        entry,
+        exit,
+    }
+}
+
+#[test]
+fn a_live_owner_beside_reads_that_all_fail_answers_the_hit_read_ahead_and_a_miss_of_its_index_and_stays_serving()
+ {
+    let world = World::seeded(1);
+    let (first, second, absent) = (1, 2, 5);
+    let held = |n: u8| world.held.get(&n).cloned();
+    assert!(
+        held(first).is_some() && held(second).is_some() && held(absent).is_none(),
+        "premise: the ledger holds objects 1 and 2 and no object 5"
+    );
+    let beside = beside_failing_reads(&world, first, &[first, second, absent]);
+    assert_eq!(
+        beside.ahead,
+        (true, Ok(held(first))),
+        "every read fails once the device has taken the payload read of the first GET, which is unanswered \
+         then; its answer carries the ledger's bytes"
+    );
+    let refused = || {
+        Err(format!(
+            "{:?}",
+            Fetched::Failed(crate::net::Status::DeviceError)
+        ))
+    };
+    assert_eq!(
+        beside.later,
+        [
+            (first, refused(), 1),
+            (second, refused(), 1),
+            (absent, Ok(None), 0)
+        ],
+        "each later GET with the reads the device took for it: a GET of a held object takes one read and ends \
+         as a device error with no byte handed out, the object read ahead included, and a GET of an object \
+         the index lacks is answered missing with no read"
+    );
+    assert_eq!(
+        beside.failed, 2,
+        "the device failed one read for each later GET of a held object"
+    );
+    assert_eq!(
+        (beside.entry.serving, beside.entry.readiness, beside.exit),
+        (
+            Some(crate::failover::serving::State::Serving),
+            Some(crate::storage::Readiness::Live),
+            Exit::Stopped
+        ),
+        "the first entry sealed behind the last answer reads serving and live, and the case's stop ends the \
+         tenure"
+    );
+}
+
 #[path = "duties_read_span_tests.rs"]
-mod span;
+pub(super) mod span;
 
 #[path = "duties_unreadable_tail_tests.rs"]
 mod unreadable_tail;

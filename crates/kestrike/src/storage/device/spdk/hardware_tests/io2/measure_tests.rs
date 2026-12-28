@@ -144,6 +144,28 @@ pub(super) fn quoted(path: &Path) -> String {
     format!("'{}'", path.to_str().unwrap().replace('\'', r"'\''"))
 }
 
+/// Copying `/bin/sh` gives the runner an executable it owns for [`Tools::pinned`]'s ownership check.
+pub(super) fn shell_in(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let shell = dir.join("sh");
+    std::fs::copy("/bin/sh", &shell).unwrap();
+    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+    shell
+}
+
+/// `shell_pinned` returns `Ok` with a pinned scratch-directory copy of `/bin/sh` on success and panics on failure.
+///
+/// # Panics
+///
+/// `shell_pinned` panics if [`shell_in`] cannot copy `/bin/sh` or set the copy's mode, or if [`Tools::pinned`]
+/// refuses the copy.
+pub(super) fn shell_pinned() -> Result<Tools, String> {
+    let dir = Dir::new();
+    let pinned = Tools::pinned(&shell_in(dir.path()));
+    Ok(pinned
+        .unwrap_or_else(|refused| panic!("premise: the case's own shell is pinned: {refused:?}")))
+}
+
 /// The stand-in at `inputs.top` appends one line of arguments per run to `words`, the supplied targets file to `seen`, and the supplied samples digest to `judged`. Each run appends the digest at the capture samples path to `stood`, or `absent` if the path is missing. If the supplied digest matches the capture samples digest at setup or at judgment, the stand-in prints `capture` and exits with `status`. Otherwise, the stand-in prints the `none` arm's lines.
 pub(super) fn stand_in(inputs: &Inputs, capture: &[&str], status: i32) {
     let state = &inputs.state;
@@ -260,7 +282,7 @@ impl Run {
             capture,
             sealing,
             copies: (stored, std::cell::OnceCell::new()),
-            tools: Tools::pinned(Path::new("/bin/sh")).map_err(|_| "unpinned".to_owned()),
+            tools: shell_pinned(),
             spanned,
         }
     }
@@ -935,6 +957,30 @@ fn the_five_phases_run_unchanged_behind_the_capture_tenure_on_one_device() {
 
 /// A whole capture samples file is published and its text freed ahead of the capture samples' judge run, which a run reaches behind the arm "none"'s verdict, and the tenure stands behind that as it stood; a samples file with a phase open is not published and keeps its text.
 #[test]
+fn the_record_states_the_count_that_the_five_phases_held_in_flight() {
+    let run = Run::new(None);
+    let mut wide = plan();
+    assert_eq!((wide.shape.concurrency, run.none.concurrency), (2, 2));
+    wide.shape.concurrency = 3;
+    let arena = wide.shape.arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &wide.shape);
+    let (dir, now, tape) = (Dir::new(), Cell::new(FIRST_US), Tape::parse(TAPE).unwrap());
+    let ran = five_phases(&mut sim, dir.path(), &wide, &tape, || {
+        now.set(now.get() + STEP_US);
+        Some(now.get())
+    });
+    assert!(ran.cut.is_none() && ran.samples.whole(), "{:?}", ran.cut);
+    assert_eq!(ran.concurrency, 3);
+    let inputs = inputs(run.state.path(), false);
+    stand_in(&inputs, &CAPTURE_LINES, 0);
+    let stated =
+        |ran: Result<&Ran, String>| run.ended(&inputs, ran, false).record["concurrency"].clone();
+    assert_eq!(stated(Ok(&ran)), json!(3));
+    assert_eq!(stated(Ok(&run.none)), json!(2));
+    assert_eq!(stated(Err("no tenure".to_owned())), Value::Null);
+}
+
+#[test]
 fn a_whole_capture_samples_file_is_published_and_its_text_freed() {
     let (state, device) = (Dir::new(), Dir::new());
     let lock = OwnerLock::acquire(state.path()).unwrap();
@@ -1579,7 +1625,7 @@ fn an_input_that_is_the_claim_mark_s_entry_by_device_and_inode_is_refused_inside
     let mark = format!("{IDENTITY}.tmp");
     let mappings = crate::bind::MAPPINGS_NAME;
     let staged = format!("{mappings}.tmp");
-    let added = ["cell-unstopped", OWNER, SCOPE, HANDOFF];
+    let added = ["cell-unstopped", OWNER, SCOPE, HANDOFF, "cell-discard"];
     let added_staging = added.map(|name| format!("{name}.tmp"));
     let first = [IDENTITY, mark.as_str(), mappings, staged.as_str()];
     let rows = (first.into_iter().chain(added)).chain(added_staging.iter().map(String::as_str));
@@ -1599,7 +1645,7 @@ fn an_input_that_is_the_claim_mark_s_entry_by_device_and_inode_is_refused_inside
         std::fs::remove_file(&entry).unwrap();
         refusals += 1;
     }
-    assert_eq!(refusals, 12, "each name and its staging name");
+    assert_eq!(refusals, 14, "each name and its staging name");
 
     let names = |all: &[Entry]| -> Vec<PathBuf> {
         all.iter()
@@ -2084,9 +2130,8 @@ fn an_input_that_is_a_hard_link_of_a_record_of_the_store_is_refused_ahead_of_the
     assert_eq!((named.get(), read.get()), (None, 1), "other numbers");
 }
 
-/// When an entry at a reserved name or its `.tmp` form shares the input's device and inode, `aliased_input` returns `None` for `cell-measures`, `cell-tape`, `bind.lock`, `cell-discard`, and their `.tmp` forms. For the remaining reserved names and their `.tmp` forms, it returns the input's variable name.
 #[test]
-fn the_names_compared_by_device_and_inode_are_the_cell_s_reserved_names_but_four() {
+fn the_names_compared_by_device_and_inode_are_the_cell_s_reserved_names_but_three() {
     use super::super::cell::binding::HANDOFF;
     use super::super::cell::record::{IDENTITY, RECORD, SAMPLES};
     use super::super::cell::state::{OWNER, SCOPE};
@@ -2121,7 +2166,7 @@ fn the_names_compared_by_device_and_inode_are_the_cell_s_reserved_names_but_four
     };
     let items = listed.split(',').map(str::trim);
     let reserved: Vec<&str> = items.filter(|item| !item.is_empty()).map(named).collect();
-    let left_out = [MEASURES, TOOL_TAPE, "bind.lock", "cell-discard"];
+    let left_out = [MEASURES, TOOL_TAPE, "bind.lock"];
     for name in [RECORD, "mappings"].into_iter().chain(left_out) {
         assert!(reserved.contains(&name), "{name}: {reserved:?}");
     }
@@ -3685,7 +3730,7 @@ fn an_unsynced_admission_with_no_identity_record_of_the_run_ends_with_exit_1_and
     assert!(custody.is_some(), "premise: the lock is taken again");
     let publishing = publishing_as(custody.as_ref(), retired, &line, &claim);
     assert!(publishing.is_none(), "no lock to publish under");
-    let tools = Tools::pinned(Path::new("/bin/sh")).map_err(|_| "unpinned".to_owned());
+    let tools = shell_pinned();
     let end = End {
         inputs: &inputs,
         kind: "made",
@@ -3798,7 +3843,7 @@ fn a_failed_identity_read_at_the_admission_keeps_the_run_from_publishing_and_rel
     );
     let publishing = publishing_as(custody.as_ref(), retired, &line, &claim);
     let locked = publishing.is_some();
-    let tools = Tools::pinned(Path::new("/bin/sh")).map_err(|_| "unpinned".to_owned());
+    let tools = shell_pinned();
     let end = End {
         inputs: &inputs,
         kind: "made",
@@ -5069,7 +5114,7 @@ fn a_run_whose_pin_of_its_output_names_was_not_read_is_cut_ahead_of_the_bind() {
     let held = (&binder as &dyn Steps, &guard);
     let released = unwound(&device, standing, held, u64::MAX);
     assert_eq!(binder.asked.get(), 0, "no release is asked");
-    let tools = Tools::pinned(Path::new("/bin/sh")).map_err(|_| "unpinned".to_owned());
+    let tools = shell_pinned();
     let end = End {
         inputs: &inputs,
         kind: "made",

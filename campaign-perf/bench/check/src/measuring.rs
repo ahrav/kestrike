@@ -19,7 +19,7 @@ use crate::{system, tree};
 /// one of its lines to standard output returns an error.
 pub(crate) const UNKNOWN: u8 = 128;
 
-const MEASURE: &str = "storage::device::spdk::hardware_tests::cell::measure::measure";
+pub(crate) const MEASURE: &str = "measure";
 
 pub(crate) const PASSED: [&str; 4] = [
     "CAMPAIGN_PERF_DEVICE",
@@ -264,6 +264,12 @@ pub(crate) fn judged(name: &str, state: &Path, status: ExitStatus) -> Result<Sat
 
 pub(crate) fn hold(run: &str, counted: &Saturation) {
     assert!(
+        counted.mismatched == 0,
+        "the measure run {run}: {} get rows read mismatched, the first at line {} of its samples file",
+        counted.mismatched,
+        counted.first_mismatched.unwrap_or_default()
+    );
+    assert!(
         counted.errors == 0,
         "the measure run {run}: {} of the saturation's {} get rows read error, the first at line {} of its \
          samples file",
@@ -480,9 +486,7 @@ pub(crate) fn measure_command(
     input: Stdio,
 ) -> Command {
     let mut command = Command::new(measure);
-    command
-        .args(["--ignored", "--exact", MEASURE, "--nocapture"])
-        .stdin(input);
+    command.arg(MEASURE).stdin(input);
     for name in inherited {
         if name
             .to_str()

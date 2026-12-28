@@ -202,6 +202,7 @@ mod verification {
                 recovery_io: Gauge::Unavailable,
                 instance: None,
                 entries_refused: None,
+                other_version_frames: None,
             },
             entries: Vec::new(),
         }

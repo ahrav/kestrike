@@ -23,10 +23,11 @@ use super::super::super::units::{Live, Stopped, Units, system_tool, unit_name};
 use super::super::{Binder, Host, spawn_quiet};
 use super::gated::{
     ByRecord, Lined, Mained, Noted, OTHER_CAUSE, OWNER_CASE, PROCESS, Process, UNREAD_STATUS,
-    by_kill, exit_of, kind_stated, main_of, prepare_by, recording, started, started_at,
-    wait_status,
+    Unkilled, by_kill, counted, exit_of, kind_stated, main_of, prepare_by, recording, started,
+    started_at, wait_status,
 };
 use super::{KIND, Local, SERIAL, VOLUME};
+use crate::failover::records::Reach;
 
 const BOOT: &str = "01234567-89ab-cdef-0123-456789abcdef";
 const OTHER_BOOT: &str = "fedcba98-7654-3210-fedc-ba9876543210";
@@ -374,6 +375,59 @@ fn the_process_s_line_stands_ahead_of_what_kill_prints() {
     assert_eq!(out.1, b"\nPROCESS {}\n\nKILL {}\n\nRELEASE {}\n");
 }
 
+#[test]
+fn the_process_s_line_is_written_at_the_flush_of_a_kill_that_prints_no_line() {
+    let noted = RefCell::new(Noted::default());
+    noted.borrow_mut().lines.extend(b"\nPROCESS {}\n");
+    let mut out = Lined(&noted, Vec::new());
+    out.write_all(b"").and_then(|()| out.flush()).unwrap();
+    assert_eq!(out.1, b"\nPROCESS {}\n");
+    out.flush().unwrap();
+    assert_eq!(out.1, b"\nPROCESS {}\n", "the line is written once");
+}
+
+#[test]
+fn a_refused_unit_beside_one_that_took_the_signal_leaves_the_kill_its_own_exit() {
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let (owner, mut other) = (Sleeper::started(), Sleeper::started());
+    assert_eq!(owner.process(&base, 3).lodged(&base.state), Ok(()));
+    let noted = RefCell::new(Noted::default());
+    let recorded = (unit_name(&base, 3), Some(owner.0.id()));
+    assert_eq!(killed(&base, (&recorded.0, recorded.1), &noted), Ok(()));
+    let unrecorded = (unit_name(&base, 4), Some(other.0.id()));
+    let refused = killed(&base, (&unrecorded.0, unrecorded.1), &noted);
+    let refused = refused.expect_err("a unit with no process record");
+    assert!(refused.contains("is missing"), "{refused}");
+    assert!(other.runs(), "the unit with no record took no signal");
+    let noted = noted.into_inner();
+    let text = String::from_utf8(noted.lines.clone()).expect("the line");
+    let lines = text.matches("\nPROCESS ").count();
+    assert!(lines == 1 && text.contains(&recorded.0), "{text}");
+    assert_eq!(exit_of(&noted, 1), 1, "a signal went out");
+}
+
+#[test]
+fn a_wait_status_of_another_cause_than_the_kill_s_signal_counts_no_kill() {
+    let line = r#"{"pid":41}"#.to_owned();
+    for status in [6, 134, 0] {
+        let ended = counted(41, Some(status), line.clone());
+        let other = matches!(&ended, Err(Unkilled::Other(stated, _)) if *stated == line);
+        assert!(other, "{status}: {ended:?}");
+        let mut noted = Noted::default();
+        assert!(noted.took(ended).is_err(), "{status}: no kill is counted");
+        assert_eq!(noted.lines, b"\nPROCESS {\"pid\":41}\n", "{status}");
+        assert!(noted.other && noted.signalled, "{status}");
+        assert_eq!(exit_of(&noted, 0), OTHER_CAUSE, "{status}");
+    }
+    for status in [9, 137] {
+        let killed = counted(41, Some(status), line.clone());
+        assert_eq!(killed, Ok(line.clone()), "{status}");
+    }
+    let unread = counted(41, None, line.clone());
+    assert!(matches!(unread, Err(Unkilled::Collected(stated, _)) if stated == line));
+}
+
 fn var(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> + use<> {
     let named: HashMap<String, String> = (pairs.iter())
         .map(|(short, value)| (Reader::name(short), (*value).to_owned()))
@@ -488,10 +542,18 @@ fn each_entry_runs_under_the_kind_s_label_and_the_shared_commands() {
         "fn gated_kill() {\n    gated::run(\"kill\", gated::kill_command);\n}",
         "fn gated_reuse() {\n    gated::run(\"reuse\", gated::reuse_command);\n}",
         "fn gated_check() {\n    gated::run(\"check\", gated::check_command);\n}",
+        "fn gated_loop() {\n    gated::run(\"loop\", gated::loop_command);\n}",
+        "fn gated_blank() {\n    gated::run(\"blank\", gated::blank_command);\n}",
+        "fn gated_return() {\n    gated::run(\"return\", gated::return_command);\n}",
     ] {
         assert_eq!(entries.matches(entry).count(), 1, "{entry}");
     }
-    assert_eq!(entries.matches("gated::run(").count(), 7);
+    assert_eq!(entries.matches("gated::run(").count(), 10);
+    assert_eq!(
+        super::super::PARKS,
+        OWNER_CASE,
+        "the owner whose parked entry the loop reads"
+    );
     for command in ["fill", "reuse", "check"] {
         let body = format!(
             "pub(super) fn {command}_command(var: Var<'_>) -> i32 {{\n    held_first(var, crash::{command}_command)\n}}"
@@ -520,11 +582,11 @@ fn each_entry_runs_under_the_kind_s_label_and_the_shared_commands() {
     assert_eq!(source.matches("libc::kill").count(), 0);
     let (_, prepare) = source.split_once("\npub(super) fn prepare_by(").unwrap();
     let (prepare, _) = prepare.split_once("\n}\n").unwrap();
-    let first = "    let stated = match kind_stated(var).and_then(|()| Stated::read(var, host)) {";
+    let first = "    let var: Var<'_> = &once(var, Reader::name(KIND));\n    let stated = match kind_stated(var).and_then(|()| Stated::read(var, host)) {";
     assert_eq!(prepare.matches(first).count(), 1, "{prepare}");
     let (_, start) = source.split_once("\npub(super) fn started(").unwrap();
     let (start, _) = start.split_once("\n}\n").unwrap();
-    let first = ") -> Result<Box<dyn Owner>, String> {\n    kind_stated(var)?;\n";
+    let first = ") -> Result<Box<dyn Owner>, String> {\n    let var: Var<'_> = &once(var, Reader::name(KIND));\n    kind_stated(var)?;\n";
     assert_eq!(start.matches(first).count(), 1, "{start}");
     let command =
         "pub(super) fn start_command(var: Var<'_>) -> i32 {\n    start_with(var, &started)\n}";
@@ -540,11 +602,13 @@ fn prepare_lays_no_record_for_a_directly_attached_rotating_disk() {
     let cache = (VOLUME, "vol-0a1b2c3d4e5f60718");
     let serial = (SERIAL, "AWS1F2E3D4C5B6A7980");
     let direct = var(&[cache, serial, (KIND, "hdd")]);
-    let unlaid = |_: Var<'_>| -> i32 { panic!("a record is laid for a directly attached disk") };
+    let unlaid =
+        |_: Var<'_>, _: Reach| -> i32 { panic!("a record is laid for a directly attached disk") };
     assert_eq!(prepare_by(&direct, &host, unlaid), 2);
     let st1 = (VOLUME, "vol-0123456789abcdef0");
     for unstated in [&[cache, serial][..], &[st1][..]] {
-        let unlaid = |_: Var<'_>| -> i32 { panic!("a record is laid with no stated kind") };
+        let unlaid =
+            |_: Var<'_>, _: Reach| -> i32 { panic!("a record is laid with no stated kind") };
         assert_eq!(prepare_by(&var(unstated), &host, unlaid), 2, "{unstated:?}");
         let refused = kind_stated(&var(unstated)).unwrap_err();
         assert!(
@@ -552,14 +616,14 @@ fn prepare_lays_no_record_for_a_directly_attached_rotating_disk() {
             "{refused}"
         );
     }
-    let rows: [(&[(&str, &str)], &str); 2] = [
-        (&[cache, serial, (KIND, "nvme")], cache.1),
-        (&[st1, (KIND, "hdd")], st1.1),
-    ];
-    for (pairs, volume) in rows {
-        let laid = |stated: Var<'_>| {
+    let nvme: (&[(&str, &str)], _, _) =
+        (&[cache, serial, (KIND, "nvme")], cache.1, Reach::Instance);
+    let hdd: (&[(&str, &str)], _, _) = (&[st1, (KIND, "hdd")], st1.1, Reach::Attached);
+    for (pairs, volume, reach) in [nvme, hdd] {
+        let laid = |stated: Var<'_>, signed: Reach| {
             let named = stated(&Reader::name(VOLUME));
             assert_eq!(named, Some(OsString::from(volume)), "{pairs:?}");
+            assert_eq!(signed, reach, "{pairs:?}");
             7
         };
         assert_eq!(prepare_by(&var(pairs), &host, laid), 7, "{pairs:?}");
@@ -642,9 +706,46 @@ fn a_wait_status_collected_ahead_of_the_read_counts_no_kill_and_exits_with_its_o
             0,
             OTHER_CAUSE,
         ),
+        (
+            Noted {
+                unsignalled: true,
+                signalled: true,
+                ..Noted::default()
+            },
+            1,
+            1,
+        ),
+        (
+            Noted {
+                unsignalled: true,
+                signalled: true,
+                collected: true,
+                ..Noted::default()
+            },
+            0,
+            UNREAD_STATUS,
+        ),
     ];
     for (noted, exit, read) in exits {
         assert_eq!(exit_of(&noted, exit), read);
+    }
+    let line = r#"{"pid":41}"#.to_owned();
+    for (sent, read) in [
+        (Unkilled::Unended("outlived its limit".to_owned()), 1),
+        (
+            Unkilled::Collected(line, "no status".to_owned()),
+            UNREAD_STATUS,
+        ),
+    ] {
+        let mut noted = Noted::default();
+        let refused = noted.took(Err(Unkilled::Unsignalled("no record".to_owned())));
+        assert_eq!(refused, Err("no record".to_owned()));
+        assert!(noted.took(Err(sent)).is_err());
+        assert!(
+            noted.unsignalled && noted.signalled,
+            "a unit that was refused, then one whose signal went out"
+        );
+        assert_eq!(exit_of(&noted, 1), read);
     }
 }
 
@@ -666,6 +767,11 @@ fn a_start_builds_its_owner_for_a_stated_kind_alone() {
     let given = |words: &[(&str, &str)]| Given::read(&var(words)).expect("a crash's word");
     let owner = started(&var(&stated), binder(), Some("nvme"), given(&stated));
     assert_eq!(owner.map(|owner| owner.case()), Ok(OWNER_CASE));
+    let mut state = stated;
+    state[3] = ("INSTANT", "segment-write");
+    let refused = started(&var(&state), binder(), Some("nvme"), Given::default());
+    let refused = refused.map(|owner| owner.case()).unwrap_err();
+    assert!(refused.contains("the network-disk kind alone"), "{refused}");
     let unstated = [NVME[0], NVME[1], crash, ("RUN", "run-1"), ("CYCLE", "7")];
     let refused = started(&var(&unstated), binder(), Some("nvme"), given(&unstated));
     let Err(refused) = refused else {
@@ -675,4 +781,34 @@ fn a_start_builds_its_owner_for_a_stated_kind_alone() {
         refused.starts_with("KESTRIKE_CELL_KIND: nvme or hdd"),
         "{refused}"
     );
+}
+
+/// `started` and `prepare_by` each use the same `KESTRIKE_CELL_KIND` reading to check its presence and bind
+/// the device kind.
+#[test]
+fn a_start_and_a_prepare_take_one_reading_of_the_kind_s_word() {
+    let scratch = Scratch::new();
+    let binder = Binder::new(Host::system(), scratch.path().to_owned());
+    let crash = ("INSTANT", "payload-write-outstanding");
+    let given = var(&[NVME[0], NVME[1], crash, ("RUN", "run-1"), ("CYCLE", "7")]);
+    let (kind, asked) = (Reader::name(KIND), std::cell::Cell::new(0_u32));
+    let changing = |name: &str| match name == kind {
+        true => {
+            asked.set(asked.get() + 1);
+            (asked.get() == 1).then(|| OsString::from("hdd"))
+        }
+        false => given(name),
+    };
+    let crash = Given::read(&given).expect("a crash's word");
+    let owner = started(&changing, binder, Some("nvme"), crash);
+    assert_eq!(
+        owner.map(|owner| owner.case()),
+        Err("kind nvme: KESTRIKE_CELL_KIND states hdd".to_owned()),
+        "the start holds the workload's kind to the word it read"
+    );
+    assert_eq!(asked.get(), 1, "the start's lookups of the kind's word");
+    asked.set(0);
+    let unlaid = |_: Var<'_>, _: Reach| -> i32 { panic!("a record is laid for kind nvme") };
+    assert_eq!(prepare_by(&changing, &Host::system(), unlaid), 2);
+    assert_eq!(asked.get(), 1, "the prepare's lookups of the kind's word");
 }

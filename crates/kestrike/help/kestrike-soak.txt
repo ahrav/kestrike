@@ -107,8 +107,8 @@ The five timing inputs are 64-bit counts of microseconds of `BootClock`
 (`CLOCK_BOOTTIME`), whose readings are nondecreasing and include suspended
 time. A missing input ends the program with exit status 2 and a line that
 names it, and an input that does not parse or is out of bounds ends it with
-a line that names the input and its bound. Starting values, under which no
-run on a device has measured a soak pass, from the gated owner case
+a line that names the input and its bound. Starting values, under which six
+soaks of 60 seconds passed on one `io2` volume, from the gated owner case
 (`limits` and its `Bounds::new` in
 `storage/device/spdk/hardware_tests/gated/owner.rs`): `N_REG` 2, `N_RESV` 2,
 `T_REPORT` and `T_PA` 1,000,000, `N_RETRY` 1, a window of 10,000,000, a
@@ -170,14 +170,24 @@ Two checks refuse a tmpfs or ramfs state directory: the path check, ahead of
 the owner lock, and the held directory's check, ahead of the mappings read
 and the soak store's open. The mappings check passes a recorded kind the
 driver attaches on a device that several hosts can reach (kind `ebs`) and,
-of the devices that one host reaches, an instance's NVMe disk alone (kind
-`nvme` at `1d0f:cd01`). It refuses kind `hdd` by its reach, in words that
-say the reach or the kind is not ruled supported. On an instance's NVMe
-disk the attach reads `host.key`, `assignment` and `authority` in the
-state directory, as on every kind; no shipped program writes `authority`
-for this kind, and a run without it ends
-`kestrike-soak: attach: SpdkAttachError::Authority error=Record` ahead
-of the connect and of the bump, so it consumes no attempt. Each run that
+of the devices that one host reaches, two: an instance's NVMe disk (kind
+`nvme` at `1d0f:cd01`) and an `st1` volume (kind `hdd` at `1d0f:8061`).
+The check reads the recorded kind and PCI pair and not the provider's
+volume type, which the operator reads ahead of the bind: a volume of
+another type that was bound as kind `hdd` on that pair passes it too.
+It refuses kind `hdd` on a directly attached disk (`1d0f:cd02`) by its
+reach, in words that say the kind is not ruled supported there. On an
+instance's NVMe disk and on an `st1` volume the attach reads `host.key`,
+`assignment` and `authority` in the state directory, as on every kind. For
+kind `hdd` on `1d0f:8061`, as for kind `ebs`, the signed assignment must
+state that the volume is kept at its instance's end
+(`delete_on_termination` false): one that states true or nothing is
+refused `DeleteOnTermination` ahead of the read of `authority`, and the
+attach reads that field alone and not the provider's setting. No
+shipped program writes `authority` for these two kinds, and a run whose
+other checks pass and whose `authority` is absent ends
+`kestrike-soak: attach: SpdkAttachError::Authority error=Record`
+ahead of the connect and of the bump, so it consumes no attempt. Each run that
 bumps the shard record in the state
 directory's `soak-store` consumes one attempt, even when it fails later; a
 refusal ahead of the bump consumes none. The bump follows the run's last
@@ -255,6 +265,26 @@ the adopted format ID on standard error and in the receipt's lifecycle
 line. Where two state directories were ever used on one volume, run the
 right one first under this build and move the other aside: the first to
 run keeps the volume.
+
+The soak store of an `st1` volume and of an instance's NVMe disk keeps
+that label in its shard record. An `st1` volume can be detached and
+attached to another host, and its soak store stays in the first host's
+state directory. Where a valid root of the first host's store stands on
+the volume, a run on the second host under a store of its own that
+passes its attach bumps that store, reads the volume's root slots and
+fails `Metadata { outcome: OtherDevice }`, whatever its session count,
+with no byte written to the volume and no label written to its store: a
+valid root stands under a store that holds no label, or carries another
+format ID than the store's label. An attach refusal and a refusal of the
+root validation keep their own outcomes. The failure's remedy line asks
+to keep the receipt and the volume as they stand and to start no run
+until someone has read them; the store that opens the volume is the
+first host's. A run under a second store is no probe of a volume: a
+volume on which no root has landed, as one whose first format another
+host's store has recorded and not yet written, is formatted by the
+first store that runs over it with no label of its own and passes its
+first-format checks, and the other store's next run then fails
+`OtherDevice` with no byte written.
 
 The mappings file is a regular file that root or the running user owns and
 no other user can write. The run refuses any other file at exit status 2,
@@ -447,17 +477,18 @@ Four members and the witnesses, each with what it says:
                     Serving at a poll ahead of the close.
 
 A pass asks for no witness but `served`, which every pass holds, since a
-run that never served fails `NeverServing`. Each of the other four says
+run that never served fails, as `NeverServing` where no other failure is
+the run's. Each of the other four says
 what the run happened to reach, and false beside a pass is no fault.
 
 The receipt grows by one cut line a window and is neither capped nor
-rotated. In a test build over the simulated device, nine runs of 10
-seconds wrote 22.2 to 22.5 kB a second (552 to 558 lines a run, of 280 to
-525 bytes with the line feed): 80 to 81 MB an hour and 1.9 GB a day at
-that rate. A line grows with the digits of its window number and of the
-identities it lists. No run on a device has measured the rate there. Give
-the receipt's file system room for the run's windows times a line's
-length, beside the
+rotated. In a test build over the simulated device, three runs of 10
+seconds wrote 21.8 to 21.9 kB a second (764 to 767 lines a run, of 280 to
+308 bytes with the line feed): 79 MB an hour and 1.9 GB a day at that rate.
+A line grows with the digits of its window number and of the identities it
+lists. On one `io2` volume six runs of 60 seconds wrote 51 to 53 kB a second:
+184 to 189 MB an hour. Give the receipt's
+file system room for the run's windows times a line's length, beside the
 receipt that stands. A run that
 concludes replaces the receipt at its path, and a run is refused while a
 partial receipt stands beside it. Keep a receipt
@@ -518,22 +549,27 @@ cannot tell such a read from a real stall. `Stalled` keeps its act either
 way: keep the volume, start no run and escalate. The patience ends
 the wait for a read that does not come, and the
 read-back submits no read behind it. A withdrawal of the run's authority
-that the close learns of, up to the end of the volume's close, fails a run
-that served `Withdrawn` where it recorded no other failure, or one whose
-act is a rerun. Beside a failed
+that the close learns of, up to the end of the volume's close, fails the
+run `Withdrawn`, whether it served or not, where it recorded no other
+failure, one whose act is a rerun, one that a volume that never served
+explains, or the bootstrap's refusal of the volume's roots as
+`FormatMismatch` or `StaleSession`. Beside a failed
 receipt line the withdrawal joins that failure, and the run's act then
 keeps the volume. A run has served once its authority reads Serving at a
 poll ahead of its close; a run that first serves inside its close has
 admitted no fill and no read, and it fails.
 
-The first failure a run records is the run's, with one rule for its close.
+The first failure a run records is the run's, with two rules for its close.
 Where the recorded failure's act is a rerun (`Interrupted`,
 `Inconclusive`, or a failed receipt line with no withdrawal beside it) and
 the close then meets a failure whose act names a step or keeps the volume,
 the later failure is the run's: wrong bytes of a read that was still out,
 a read still out at its deadline, a withdrawal, a refusal at the volume's
 gate, a record window that reads closed at the close's start, or lease
-credits the ledger does not hold. The lifecycle line then
+credits the ledger does not hold. Where the recorded failure is `Metadata`
+with `FormatMismatch` or `StaleSession`, whose act names a step, and the
+close then records a withdrawal, the withdrawal is the run's, and its act
+keeps the volume. The lifecycle line then
 names the later failure under `failure` and the earlier one under
 `replaced`, and one line `kestrike-soak: replaced:` on standard error
 names the earlier one with its cause, ahead of the three lines of the
@@ -620,8 +656,9 @@ attach can still refuse. A verdict of `accepted` states that the record's
 four mechanisms judged the device and accepted each supply. It does not
 state that a build serves the device: on `nvme`, and on an `st1` volume
 of kind `hdd`, the record can read `accepted`. The soak run opens such a
-mapping of kind `nvme` and refuses one of kind `hdd` by its reach, and no
-other shipped program serves either kind.
+mapping of either kind, and no other shipped program serves either kind.
+On a directly attached disk of kind `hdd` (`1d0f:cd02`) the record reads
+`refused`, and the soak run refuses the mapping by its reach.
 
 Exit status, each with what stands behind it:
 
@@ -671,7 +708,7 @@ Exit status, each with what stands behind it:
      refused environment name, a
      refused state directory, one on tmpfs or ramfs among them, a refused
      owner lock, a mappings file of another owner or one that another user
-     can write, and a mapping whose reach or kind is not ruled supported
+     can write, and a mapping whose kind is not ruled supported on its reach
      come ahead of the receipt's
      open: the run makes no receipt, and a receipt that stands keeps its
      bytes. A receipt the run cannot open or create receives no byte.
@@ -708,7 +745,10 @@ A stop that stays unproven keeps the process parked with its mappings and
 outstanding commands held, so the run returns no exit status. A proven stop
 can end the same way: the unregistration, the detach and the environment's
 finish run under one deadline of 30 seconds, and a teardown that passes it
-parks the process, which then returns no exit status either. Where the
+parks the process, which then returns no exit status either. Behind that
+deadline's disarm the environment's finish waits up to two seconds more
+for the native libraries' queued log lines to reach standard error, a time
+the deadline does not count. Where the
 volume's stop stays unproven or the quiesced volume keeps its driver, the
 run prints, ahead of the park's notice, the failure it recorded with its
 cause, or that it recorded none, and then the park's own act. The driver's
@@ -718,7 +758,10 @@ a teardown that outlasts its watchdog. A run that ended on an error names
 that error in the failure's place. The notice is two lines, `kestrike:
 <reason>; custody stays held until the host is contained` and `kestrike:
 SIGKILL, another fatal signal or a unit's stop timeout ends this custody,
-and none of them proves the device contained`. A parked process ignores
+and none of them proves the device contained`; the notice is attempted
+again 60 seconds behind the return of each attempt. Where the host refuses
+the thread's timed wait, the thread keeps its custody and makes no later
+attempt until its park returns. A parked process ignores
 SIGINT, SIGHUP and SIGQUIT, so the terminal's interrupt, hangup and quit do
 not end it, and it takes SIGTERM without closing. While the process is
 parked, send it no signal and start no release, bind, zeroing or run on

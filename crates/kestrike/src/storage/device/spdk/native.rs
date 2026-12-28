@@ -241,7 +241,7 @@ pub unsafe trait Native {
     /// The caller meets the named SPDK function's requirements.
     unsafe fn process_completions(qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> i32;
 
-    /// `spdk_nvme_qpair_reap_completions`, which the crate's eighth native patch adds: the completion poll of
+    /// `spdk_nvme_qpair_reap_completions`, which the crate's tenth native patch adds: the completion poll of
     /// [`process_completions`](Self::process_completions) with no ring of the submission doorbell. Each entry
     /// written since the last ring stays unrung, one that the poll itself writes for a retry among them, until
     /// the next `process_completions`.

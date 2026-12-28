@@ -47,7 +47,7 @@
 //! The figures are ranked in lists of 8 bytes for each read's span and 8 for its lag, which can hold up to
 //! twice their rows while they grow.
 
-use super::derive::ranked;
+use super::derive::{Roomless, kept, ranked};
 use super::raw::Part;
 use crate::measure::bounds::{P50, P99};
 
@@ -125,10 +125,20 @@ fn figure(value: Option<u64>) -> String {
 /// then says that those lines were not read and that a page command may have stood unanswered beside the
 /// part's rows.
 ///
+/// # Errors
+///
+/// [`Roomless`] where a size's list of spans or of lags, which holds a figure for each of its reads and
+/// takes its room as it grows by a reservation that can fail, finds no memory for a row's.
+///
 /// # Panics
 ///
 /// If a row holds a class `bodies` has no entry for, which no file accepted against the workload does.
-pub fn notes(bodies: &[u64], open: &Part, held: bool, unread: bool) -> Vec<String> {
+pub fn notes(
+    bodies: &[u64],
+    open: &Part,
+    held: bool,
+    unread: bool,
+) -> Result<Vec<String>, Roomless> {
     let mut sizes: Vec<Size> = Vec::new();
     // Each class's place among the distinct body sizes, which stand in the order of each size's first class.
     let mut places = Vec::with_capacity(bodies.len());
@@ -154,9 +164,9 @@ pub fn notes(bodies: &[u64], open: &Part, held: bool, unread: bool) -> Vec<Strin
             continue;
         }
         let size = &mut sizes[places[usize::from(sample.class())]];
-        size.lags.push(sample.latency_us() - sample.span_us());
+        kept(&mut size.lags, sample.latency_us() - sample.span_us())?;
         match sample.ok() {
-            true => size.spans[place].push(sample.span_us()),
+            true => kept(&mut size.spans[place], sample.span_us())?,
             false => size.ended += 1,
         }
     }
@@ -213,7 +223,7 @@ pub fn notes(bodies: &[u64], open: &Part, held: bool, unread: bool) -> Vec<Strin
             size.ended
         ));
     }
-    notes
+    Ok(notes)
 }
 
 #[cfg(test)]

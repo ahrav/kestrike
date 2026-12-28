@@ -334,19 +334,23 @@ fn the_start_and_the_owner_route_one_observed_value_and_hand_the_unit_one_reader
     }
 }
 
+pub(super) fn unnamed_sink() -> std::fs::File {
+    let dir = crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "gated-sink", 0o700);
+    let opened = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(dir.join("standard-error"));
+    std::fs::remove_dir_all(&dir).unwrap();
+    opened.unwrap()
+}
+
 /// `heard` runs `body` and returns it with what the process wrote to its standard error meanwhile. Its caller
 /// is a child that writes the cell's lines to its own descriptors.
 pub(super) fn heard<T>(body: impl FnOnce() -> T) -> (Option<T>, String) {
     use std::io::{Read, Seek};
     use std::os::fd::AsFd;
-    let path = std::env::temp_dir().join(format!("kestrike-instant-{}", std::process::id()));
-    let opened = std::fs::File::options()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(&path);
-    let mut sink = opened.unwrap();
-    std::fs::remove_file(&path).unwrap();
+    let mut sink = unnamed_sink();
     let ran = crate::exact_child::on_standard_error(sink.as_fd(), body);
     let mut written = String::new();
     sink.rewind().unwrap();
@@ -794,14 +798,11 @@ fn the_start_s_own_command_runs_through_to_a_recorded_tenure_that_returns_its_la
     let command = &source[source.find("\npub(crate) fn start_with(").unwrap()..];
     let command = &command[..command.find("\n}\n").unwrap()];
     assert_eq!(command.matches("start_kinded(").count(), 1, "{command}");
-    let own = &source[source.find("\nfn start_command(").unwrap()..];
-    let own = &own[..own.find("\n}\n").unwrap()];
-    let once = "    let var: Var<'_> = &commands::passed_once(var);\n";
-    let wrapped = own
-        .find(once)
-        .expect("the start's one reading of its variables");
-    assert!(wrapped < own.find("start_with(").unwrap(), "{own}");
-    assert_eq!(own.matches("passed_once(").count(), 1, "{own}");
+    assert_eq!(command.matches("    hosted(var, |").count(), 1, "{command}");
+    let hosted = &source[source.find("\npub(super) fn hosted(").unwrap()..];
+    let hosted = &hosted[..hosted.find("\n}\n").unwrap()];
+    let launch = "    hosted_over(var, start, &commands::launched)";
+    assert_eq!(hosted.matches(launch).count(), 1, "{hosted}");
     for kind in ["worded(", "ebs", "Kind"] {
         assert!(!command.contains(kind), "{kind}: {command}");
     }
@@ -1124,6 +1125,7 @@ fn the_gated_owner_refuses_its_instant_ahead_of_every_custody_step() {
         "storage::device::spdk::hardware_tests::gated::instant_tests::the_gated_owner_refuses_its_instant_ahead_of_every_custody_step",
         std::time::Duration::from_secs(120),
         || {
+            custody::refuse_hugepages();
             let mut cycle = Cycle::new();
             let caller = (own_euid(), (0, &host));
             cycle.started(1);
@@ -1157,6 +1159,11 @@ fn the_gated_owner_refuses_its_instant_ahead_of_every_custody_step() {
                 (exit, steps.as_slice()),
                 (1, &["admitted", "bound", "release"].map(String::from)[..])
             );
+            assert_eq!(
+                custody::opened(&cycle.state, 1)["reason_code"],
+                custody::refused_at_the_arena(),
+                "the arena is refused by the case's own refusal of its hugepages"
+            );
             assert!(
                 !cycle.state.join(WRITES).exists(),
                 "a tenure refused at the arena begins no record"
@@ -1181,6 +1188,7 @@ fn the_gated_owner_of_a_later_tenure_exits_2_ahead_of_every_custody_step_beside_
         "storage::device::spdk::hardware_tests::gated::instant_tests::the_gated_owner_of_a_later_tenure_exits_2_ahead_of_every_custody_step_beside_no_report_of_its_start",
         std::time::Duration::from_secs(120),
         || {
+            custody::refuse_hugepages();
             let mut cycle = Cycle::new();
             let caller = (own_euid(), (0, &host));
             worded_as(&mut cycle, None, Some("segment-write"));
@@ -1221,6 +1229,11 @@ fn the_gated_owner_of_a_later_tenure_exits_2_ahead_of_every_custody_step_beside_
                 (exit, steps.as_slice()),
                 (1, &["admitted", "bound", "release"].map(String::from)[..]),
                 "behind the report of its own start"
+            );
+            assert_eq!(
+                custody::opened(&dir, 2)["reason_code"],
+                custody::refused_at_the_arena(),
+                "the tenure ends at the arena the case refuses"
             );
         },
     );
@@ -1278,6 +1291,17 @@ fn a_point_arms_the_cycle_s_first_tenure_behind_a_publication_and_stands_beside_
         both.starts_with("KESTRIKE_CELL_POINT: it admits no word beside a state"),
         "{both}"
     );
+    for (arm, word) in [(Some("control"), "segment-write"), (None, "streaming")] {
+        let worded = pointing("suffix-landed", Some(word));
+        let var = |name: &str| match name {
+            "KESTRIKE_CELL_ARM" => arm.map(OsString::from),
+            name => worded(name),
+        };
+        let refused = arms(&var, dir, own).unwrap_err();
+        let beside =
+            "KESTRIKE_CELL_POINT: it admits no word beside a word of KESTRIKE_CELL_INSTANT";
+        assert!(refused.starts_with(beside), "{arm:?} and {word}: {refused}");
+    }
     for word in ["root-slot-write", "root-slot-landed", "activation-write"] {
         let refused = arms(&pointing(word, None), dir, own).unwrap_err();
         assert!(
@@ -1297,6 +1321,16 @@ fn a_point_arms_the_cycle_s_first_tenure_behind_a_publication_and_stands_beside_
     assert_eq!(own, [&word], "the unit is handed the point alone");
     drop(Writes::begin(dir, &header("made-run-1", 4, held)).unwrap());
     assert_eq!(arms(&point, dir, own_cycle()), Ok(Armed::Later(held, 1)));
+    let other = arms(&pointing("header-write", None), dir, own_cycle()).unwrap_err();
+    assert!(
+        other.starts_with("KESTRIKE_CELL_POINT: cell-writes states the instant suffix-landed")
+            && other.ends_with(WORDS),
+        "{other}"
+    );
+    assert!(
+        WORDS.contains("\n  KESTRIKE_CELL_POINT "),
+        "the text names the point"
+    );
     let later = Worded(
         Cased(binder(), given),
         Armed::Later(held, 1),

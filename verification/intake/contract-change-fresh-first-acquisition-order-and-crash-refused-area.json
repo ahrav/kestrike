@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fresh-first-acquisition-order-and-crash-refused-area",
+  "kind": "contract-change",
+  "changed": "The look's clause in the invariant of fresh-first-acquisition-order-and-crash in verification/obligations.json, with the function first of crates/kestrike/src/storage/recovery/look.rs. The clause stated no end for a device whose attach facts derive no metadata area, and the look passed such a device with no read, so the acquisition wrote the activation unit and the volume's attach then refused the same facts. The look now ends the acquisition there with no read and no medium write, as Check::Activation with Fault::Held and Unwritten::Area. A driver that states no attach facts takes no look, as before.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fresh-first-acquisition-order-and-crash",
+    "reason": "The record states the end over a refused area in its look clause; the fencer's rows hold it beside the card's with no medium command and the medium compared, and the storage case a_look_over_facts_whose_area_the_attach_refuses_ends_unwritten_with_no_read holds the look's verdict to the attach's refusal of the same facts."
+  }
+}

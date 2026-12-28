@@ -31,7 +31,7 @@ use crate::storage::store_tests::{client as store_client, shard};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::{object_key, storage as test_storage};
 use crate::storage::{
-    CacheVersion, CpuSet, FillPublishError, LoadedEnds, Storage, WorkBudget, WritableFill,
+    CacheVersion, CpuSet, Disk, FillPublishError, LoadedEnds, Storage, WorkBudget, WritableFill,
 };
 
 const VIEW_US: u64 = TEST_VIEW_US;
@@ -235,8 +235,8 @@ impl Gets {
 
 pub(crate) type Filling<'w> = Option<(WritableFill<'w, 'w, TestPlatform>, usize)>;
 
-pub(super) fn fill_step<'w>(
-    owner: &mut TestOwner<'w>,
+pub(crate) fn fill_step<'w, D: Disk>(
+    owner: &mut TestOwner<'w, D>,
     storage: &'w Storage<TestPlatform>,
     filling: &mut Filling<'w>,
     n: u8,
@@ -246,8 +246,8 @@ pub(super) fn fill_step<'w>(
 
 /// One turn of a local FILL of object `n` with `payload`, four metadata bytes and the body after them, as
 /// [`fill_step`] runs it.
-pub(super) fn fill_bytes_until<'w>(
-    owner: &mut TestOwner<'w>,
+pub(super) fn fill_bytes_until<'w, D: Disk>(
+    owner: &mut TestOwner<'w, D>,
     storage: &'w Storage<TestPlatform>,
     filling: &mut Filling<'w>,
     (n, payload): (u8, &[u8]),
@@ -302,7 +302,7 @@ fn the_tenure_open_confirms_certifies_and_reserves_before_a_fill_publishes() {
         let mut commits = Vec::new();
         let mut filling: Filling<'_> = None;
         let (mut closed, opened) = (None, Cell::new(None));
-        let mut session = 0;
+        let (mut session, mut ends) = (0, None);
         let (served, _) = stage.serve_until(
             |_, _, stop| {
                 if opened.get().is_some() {
@@ -312,6 +312,7 @@ fn the_tenure_open_confirms_certifies_and_reserves_before_a_fill_publishes() {
             |owner, now| {
                 let exit = duties.turn(owner, now);
                 session = owner.tenure().get();
+                ends = owner.certified();
                 let inline = duties.lane.inline_mut();
                 if viewed.is_none() && duties.open == Open::Viewing && inline.held() == 1 {
                     viewed = Some(calls.borrow().clone());
@@ -344,7 +345,7 @@ fn the_tenure_open_confirms_certifies_and_reserves_before_a_fill_publishes() {
             "READ-ORDER: the View reads the volume record first"
         );
         assert_eq!(
-            duties.ends.as_ref().map(LoadedEnds::as_slice),
+            ends.as_ref().map(LoadedEnds::as_slice),
             Some(&[(recorded.session, recorded.end)][..]),
             "the warm load read the predecessor's one block whole"
         );

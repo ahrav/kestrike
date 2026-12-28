@@ -103,7 +103,7 @@ use std::fmt::Write;
 
 use super::allowance::{self, Given, Mix, risen};
 use super::derive::{
-    by_class, large, latencies, lost_slots, per_second, placed, ranked, rate, tenths,
+    Roomless, by_class, large, latencies, lost_slots, per_second, placed, ranked, rate, tenths,
 };
 use super::raw::{Counts, Page, Pages, Part, Raw, Sample, Which, saturation_us};
 use crate::measure::bounds::{P50, P90, P99, Quantile};
@@ -130,8 +130,17 @@ fn outcomes(part: &Part, above: bool, counts: impl Fn(&Sample) -> bool, which: W
 /// The counts by outcome and the median, p90 and p99 of each class's rows of the operation `above` selects, as
 /// a JSON array in the classes' order. The rows are read once for the classes' counting rows and once for the
 /// rows of each class that count for no measure.
-fn classes(part: &Part, above: bool, which: Which, workload: &Workload) -> String {
-    let sorted = by_class(part, above, workload.object_bytes().len());
+///
+/// # Errors
+///
+/// [`Roomless`] where a class's latencies find no memory.
+fn classes(
+    part: &Part,
+    above: bool,
+    which: Which,
+    workload: &Workload,
+) -> Result<String, Roomless> {
+    let sorted = by_class(part, above, workload.object_bytes().len())?;
     let mut failed = vec![0usize; sorted.len()];
     let uncounted = |sample: &&Sample| sample.above() == above && !sample.ok();
     for sample in part.samples().iter().filter(uncounted) {
@@ -146,14 +155,23 @@ fn classes(part: &Part, above: bool, which: Which, workload: &Workload) -> Strin
         let [p50, p90, p99] = [P50, P90, P99].map(|q| point(sorted, q));
         format!("{{{counts},\"p50_us\":{p50},\"p90_us\":{p90},\"p99_us\":{p99}}}")
     });
-    format!("[{}]", members.collect::<Vec<String>>().join(","))
+    Ok(format!("[{}]", members.collect::<Vec<String>>().join(",")))
 }
 
 /// One operation's figures in `part` of a file of `which`. The latencies of the operation's rows are dropped
 /// ahead of those of the large object and of the classes, so one such list stands at a time.
-fn figures(part: &Part, above: bool, which: Which, workload: &Workload) -> String {
+///
+/// # Errors
+///
+/// [`Roomless`] where a list of the operation's latencies finds no memory.
+fn figures(
+    part: &Part,
+    above: bool,
+    which: Which,
+    workload: &Workload,
+) -> Result<String, Roomless> {
     let mut text = {
-        let sorted = latencies(part, above, |_| true);
+        let sorted = latencies(part, above, |_| true)?;
         format!(
             "{{{},\"p50_us\":{},\"p90_us\":{},\"p99_us\":{}",
             outcomes(part, above, |_| true, which),
@@ -164,7 +182,7 @@ fn figures(part: &Part, above: bool, which: Which, workload: &Workload) -> Strin
     };
     let written = match (part.depth(), above) {
         (0, false) => {
-            let sorted = latencies(part, above, large(workload));
+            let sorted = latencies(part, above, large(workload))?;
             write!(
                 text,
                 ",\"bytes_per_s\":null,\"large\":{{{},\"p50_us\":{},\"p99_us\":{}}}",
@@ -182,11 +200,11 @@ fn figures(part: &Part, above: bool, which: Which, workload: &Workload) -> Strin
     };
     written.expect("a string takes every write");
     if part.depth() == 0 {
-        let classes = classes(part, above, which, workload);
+        let classes = classes(part, above, which, workload)?;
         write!(text, ",\"classes\":{classes}").expect("a string takes every write");
     }
     text.push('}');
-    text
+    Ok(text)
 }
 
 /// The share of the slot time of the wire's rate `part` that its lost exchanges held, of the two figures
@@ -329,7 +347,11 @@ fn pages(pages: Option<&Pages>) -> String {
 }
 
 /// One file's member of the record.
-fn file(raw: &Raw, workload: &Workload, given: &Given) -> String {
+///
+/// # Errors
+///
+/// [`Roomless`] where a list of a part's latencies finds no memory.
+fn file(raw: &Raw, workload: &Workload, given: &Given) -> Result<String, Roomless> {
     let which = raw.which();
     let mut parts = Vec::new();
     for (at, part) in raw.parts().iter().enumerate() {
@@ -340,13 +362,14 @@ fn file(raw: &Raw, workload: &Workload, given: &Given) -> String {
             1 | 2 => &[false],
             _ => &[true],
         };
-        let ops: Vec<String> = held
+        let ops: Result<Vec<String>, Roomless> = held
             .iter()
             .map(|&above| {
                 let op = quoted(which.ops()[usize::from(above)]);
-                format!("{op}:{}", figures(part, above, which, workload))
+                Ok(format!("{op}:{}", figures(part, above, which, workload)?))
             })
             .collect();
+        let ops = ops?;
         let name = quoted(part.name());
         let mut text = format!("{{\"part\":{name},\"depth\":{}", part.depth());
         write!(
@@ -382,11 +405,11 @@ fn file(raw: &Raw, workload: &Workload, given: &Given) -> String {
         true => ",\"page_lines\":\"stateless\"",
         false => "",
     };
-    format!(
+    Ok(format!(
         "{{\"header\":{}{form},\"parts\":[{}]}}",
         raw.header(),
         parts.join(",")
-    )
+    ))
 }
 
 /// What an order passed for the kind's value rules, as given, and the terms of each direction that the tool
@@ -415,6 +438,11 @@ fn allowance(workload: &Workload, given: &Given) -> String {
 /// from what an order passed as `given` and the last the run's `reference`, its commit and the digest of
 /// its patch set in that order. The two files are a pair the reader accepted against `workload`.
 ///
+/// # Errors
+///
+/// [`Roomless`] where a list of a part's latencies finds no memory: each takes its room as it grows, by a
+/// reservation that can fail.
+///
 /// # Panics
 ///
 /// If the files stand out of their places, as [`placed`] states, or hold a class the workload has no size for,
@@ -425,19 +453,19 @@ pub fn text(
     wire: &Raw,
     given: &Given,
     reference: (&str, &str),
-) -> String {
+) -> Result<String, Roomless> {
     placed(volume, wire);
     let (commit, patches) = reference;
-    format!(
+    Ok(format!(
         "{{\"kind\":{},\"volume\":{},\"wire\":{},\"allowance\":{},\
          \"reference\":{{\"commit\":{},\"patches\":{}}}}}\n",
         quoted(workload.kind()),
-        file(volume, workload, given),
-        file(wire, workload, given),
+        file(volume, workload, given)?,
+        file(wire, workload, given)?,
         allowance(workload, given),
         quoted(commit),
         quoted(patches)
-    )
+    ))
 }
 
 #[cfg(test)]

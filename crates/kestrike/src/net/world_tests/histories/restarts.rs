@@ -61,7 +61,7 @@ fn relaunch_owner(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
         return fail(
             world,
             Obligation::Restart,
-            "a relaunch replaced the shared media",
+            rule!("a relaunch replaced the shared media"),
         );
     }
     mark(world, "owner relaunched over the shared media")
@@ -76,12 +76,12 @@ fn upload_unsettled(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         Some(UploadOutcome::Published) => fail(
             world,
             Obligation::History,
-            "a cut upload settled as published",
+            rule!("a cut upload settled as published"),
         ),
         Some(_) => fail(
             world,
             Obligation::History,
-            "a closed owner settled an upload from its receipt",
+            rule!("a closed owner settled an upload from its receipt"),
         ),
     }
 }
@@ -114,7 +114,7 @@ fn judge_recovered(world: &mut Mixed<'_, '_, '_>, outcome: Option<Outcome>, byte
         return mark(world, "the recovered lookup passed its restart check");
     }
     match verdict.violated() {
-        Some((_, rule)) => fail(world, Obligation::Restart, rule),
+        Some((_, rule)) => fail(world, Obligation::Restart, cataloged(rule)),
         None => {
             world.first.record(Failure::Unsuccessful(
                 "the recovered lookup reached no restart verdict",
@@ -523,7 +523,7 @@ mod tests {
             first,
             Some(super::super::super::Failure::Violation(
                 Obligation::Resources,
-                crate::net::observe::FREE_RUNS
+                rule!(crate::net::observe::FREE_RUNS)
             ))
         );
         let emitted = steps.0.iter().find(|(_, failed)| *failed);
@@ -601,7 +601,7 @@ mod tests {
             first,
             Some(super::super::super::Failure::Violation(
                 Obligation::Contain,
-                crate::net::observe::UNACCOUNTED
+                rule!(crate::net::observe::UNACCOUNTED)
             ))
         );
         let emitted = steps.0.iter().find(|(_, failed)| *failed);

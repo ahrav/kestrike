@@ -171,7 +171,7 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
                 return Err(Verdict::Violation(Violation {
                     obligation: Obligation::Restart,
                     op: entry.op,
-                    rule: NEVER_SERVED,
+                    rule: rule!(NEVER_SERVED),
                 }));
             }
         }

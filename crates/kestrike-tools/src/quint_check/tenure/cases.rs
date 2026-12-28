@@ -196,6 +196,7 @@ pub(super) fn family_cases() -> Result<Vec<Case>, Refusal> {
     let at = at.ok_or_else(|| Refusal(format!("tenure: the reclaim cases hold no case {last}")))?;
     cases.splice(at + 1..at + 1, ready_cases()?);
     cases.extend(resume_cases(&*RESUME_RUNS, &RESUME_CONTROLS)?);
+    cases.extend(mark_cases()?);
     Ok(cases)
 }
 

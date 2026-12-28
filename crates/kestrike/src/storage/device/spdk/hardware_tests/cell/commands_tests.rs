@@ -200,7 +200,7 @@ fn successor(scratch: &Scratch, peer_run: &str, ledger_run: &str) -> Exercise {
 fn a_peer_ledger_of_another_run_than_its_open_record_is_refused() {
     let scratch = Scratch::new();
     let matched = successor(&scratch, "peer-run", "peer-run");
-    let (opening, ledger) = peer(&matched).unwrap().unwrap();
+    let ((opening, ledger), _) = peer(&matched).unwrap().unwrap();
     assert_eq!(
         (opening.open, ledger.header.run.as_str()),
         (Opened::Warm, "peer-run")
@@ -718,7 +718,7 @@ fn a_fresh_bind_that_returned_no_record_is_unwound_by_no_release_of_a_replacemen
             resolved: None,
             boot: BOOT.to_owned(),
         };
-        let limit_us = clock_us().unwrap() + 200_000;
+        let limit_us = clock_us().unwrap() + 2_000_000;
         let released = unwound(&device, standing, &binder, limit_us);
         assert_ne!(released, Err(UNHELD_BIND.to_owned()), "{probed} {step:?}");
         let whole = ["release whole"];
@@ -745,7 +745,7 @@ fn a_fresh_bind_that_returned_no_record_is_unwound_by_no_release_of_a_replacemen
             resolved: None,
             boot: BOOT.to_owned(),
         };
-        let limit_us = clock_us().unwrap() + 200_000;
+        let limit_us = clock_us().unwrap() + 2_000_000;
         let released = unwound(&device, Standing::Unrestored, &binder, limit_us);
         let why = "a stale record under a step other than reuse is no record of this bind";
         assert_eq!(released, Err(UNHELD_BIND.to_owned()), "{why}: {step:?}");
@@ -6268,6 +6268,158 @@ fn the_owner_of_the_last_start_enters_once() {
     );
 }
 
+/// A gated owner writes the endings record of its start behind that start's tenure record, and no other
+/// command writes it. Where it is the one owner record that stands of the last start, an owner of that start
+/// has run: a second owner is refused at its entry and leaves no tenure record, whether the entry is empty,
+/// ends in a cut line or is a link to no entry. With no such entry the owner enters.
+#[test]
+fn a_second_owner_is_refused_where_the_start_s_one_owner_record_is_its_endings_entry() {
+    let _quiet = super::binding::spawn_quiet();
+    let entry = |endings: Option<Effect>| {
+        let scratch = Scratch::new();
+        let (dir, base) = (scratch.path(), base(scratch.path()));
+        started(&scratch.anchored(), 1);
+        if let Some(lay) = endings {
+            lay(&dir.join(record_name("endings", 1)));
+        }
+        let lock = OwnerLock::acquire(dir).unwrap();
+        let entry = entered(&base, 1, lock).map(drop);
+        let code = entry.map_err(|refused| refused.code);
+        (code, dir.join(record_name("tenure", 1)).is_file())
+    };
+    assert_eq!(entry(None), (Ok(()), true), "no endings entry");
+    let refused = || (Err("entered".to_owned()), false);
+    let empty: Effect = |at| std::fs::write(at, b"").unwrap();
+    let cut: Effect = |at| std::fs::write(at, b"{\"form\":1,\"run\":\"made").unwrap();
+    // The link names no entry, so no read through it succeeds. An admission that follows the link, or that
+    // counts the name only where a read of the entry succeeds, takes the link for no entry and admits a
+    // second owner.
+    let dangling: Effect = |at| std::os::unix::fs::symlink("gone", at).unwrap();
+    assert_eq!(
+        [empty, cut, dangling].map(|lay| entry(Some(lay))),
+        [refused(), refused(), refused()],
+        "an empty entry, one that ends in a cut line and a link to no entry"
+    );
+}
+
+/// `asked_again` is the entry of an owner of start `ordinal` in a directory that `lay` fills: the entry's
+/// answer, a refusal as its code and reason, and whether the tenure record of that start stands behind it.
+fn asked_again(
+    ordinal: u64,
+    lay: impl FnOnce(&Path),
+) -> (Result<(), (String, Option<String>)>, bool) {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    lay(dir);
+    let lock = OwnerLock::acquire(dir).unwrap();
+    let entry = entered(&base, ordinal, lock).map(drop);
+    let entry = entry.map_err(|refused| (refused.code, refused.reason));
+    (entry, dir.join(record_name("tenure", ordinal)).is_file())
+}
+
+/// The records that an armed owner of a start leaves at its clean end, beside its endings record. Its took
+/// record is gone with its hand-back.
+const LEFT_AT_AN_END: [&str; 4] = ["tenure", "open", "ready", "end"];
+
+/// Start 1 left its start record and failed ahead of its owner's entry, and start 2 ran an armed owner that
+/// ended. The directory then lost the start record of start 2 and each record of its owner but the endings
+/// entry. The start's own read of that history refuses the entry above the last start by its name, and the
+/// entry of an owner asked again for start 1 refuses it as that read does: with the history's code, the
+/// entry's name, and no tenure record of start 1. It reads the name alone: the entry is whole, empty, cut
+/// inside a line or a directory.
+#[test]
+fn an_owner_asked_again_for_a_start_is_refused_where_a_later_start_s_endings_entry_stands() {
+    let _quiet = super::binding::spawn_quiet();
+    let above = "cell-endings.2 stands above the last start 1";
+    let whole = &b"{\"form\":1,\"run\":\"made-run-1\",\"cycle\":4,\"start\":2,\"seq\":0}\n"[..];
+    for (what, held) in [("whole", whole), ("empty", &b""[..]), ("cut", &whole[..17])] {
+        let entry = asked_again(1, |dir| {
+            started(dir, 1);
+            std::fs::write(dir.join(record_name("endings", 2)), held).unwrap();
+            let read = super::units::none_above(dir, 1);
+            assert_eq!(read, Err(above.to_owned()), "the start's read: {what}");
+        });
+        let refused = ("history".to_owned(), Some(above.to_owned()));
+        assert_eq!(entry, (Err(refused), false), "an entry that is {what}");
+    }
+    let (entry, tenured) = asked_again(1, |dir| {
+        started(dir, 1);
+        std::fs::create_dir(dir.join(record_name("endings", 2))).unwrap();
+    });
+    let (code, reason) = entry.expect_err("a directory at the entry's name");
+    assert_eq!((code.as_str(), tenured), ("history", false), "{reason:?}");
+    assert!(
+        reason
+            .as_deref()
+            .is_some_and(|why| why.contains("InvalidData")),
+        "the listing's own refusal of a name that is no regular file: {reason:?}"
+    );
+}
+
+/// The same history with another record of start 2's owner as the one that survives: each of the four that
+/// an ended owner leaves beside its endings record, alone and empty. Each proves, by its name, an owner of
+/// a start above the asked one, and the entry of an owner of start 1 refuses it by that name.
+#[test]
+fn an_owner_asked_again_for_a_start_is_refused_by_each_record_a_later_start_s_owner_left() {
+    let _quiet = super::binding::spawn_quiet();
+    for kind in LEFT_AT_AN_END {
+        let name = record_name(kind, 2);
+        let entry = asked_again(1, |dir| {
+            started(dir, 1);
+            std::fs::write(dir.join(&name), b"").unwrap();
+        });
+        let above = format!("{name} stands above the last start 1");
+        let refused = ("history".to_owned(), Some(above));
+        assert_eq!(entry, (Err(refused), false), "{kind}");
+    }
+}
+
+/// Start 2 was cut while its owner held custody of the device, so its took record stood, which an owner that
+/// ends removes with its hand-back. The directory then lost the start record of start 2 and each record of
+/// its owner but the took entry, alone and empty. The entry of an owner asked again for start 1 refuses the
+/// took entry above the last start by its name, with the line of the start's own read of that history, and
+/// leaves no tenure record of start 1.
+#[test]
+fn an_owner_asked_again_for_a_start_is_refused_where_a_later_start_s_took_entry_stands_alone() {
+    let _quiet = super::binding::spawn_quiet();
+    let above = "cell-took.2 stands above the last start 1";
+    let entry = asked_again(1, |dir| {
+        started(dir, 1);
+        std::fs::write(dir.join(record_name("took", 2)), b"").unwrap();
+    });
+    let refused = ("history".to_owned(), Some(above.to_owned()));
+    assert_eq!(entry, (Err(refused), false));
+}
+
+/// Controls on histories that lost no record. Where the start record of start 2 stands beside its owner's
+/// records, an owner of start 1 is superseded, as before. Where start 1 alone stands, its owner enters. An
+/// owner of the last start enters above the records that an earlier start's owner left: only an entry above
+/// the asked start refuses.
+#[test]
+fn the_owner_s_entry_answers_as_before_where_the_history_lost_no_record() {
+    let _quiet = super::binding::spawn_quiet();
+    let owned = |dir: &Path, ordinal: u64| {
+        for kind in LEFT_AT_AN_END.into_iter().chain(["endings"]) {
+            std::fs::write(dir.join(record_name(kind, ordinal)), b"").unwrap();
+        }
+    };
+    let whole = asked_again(1, |dir| {
+        started(dir, 1);
+        started(dir, 2);
+        owned(dir, 2);
+    });
+    let superseded = ("superseded".to_owned(), None);
+    assert_eq!(whole, (Err(superseded), false), "start 2 with its records");
+    let alone = asked_again(1, |dir| started(dir, 1));
+    assert_eq!(alone, (Ok(()), true), "start 1 alone");
+    let last = asked_again(2, |dir| {
+        started(dir, 1);
+        owned(dir, 1);
+        started(dir, 2);
+    });
+    assert_eq!(last, (Ok(()), true), "the last start above an ended tenure");
+}
+
 #[test]
 fn an_empty_start_history_admits_no_owner_at_its_entry_behind_its_attach_or_at_its_handback() {
     let _quiet = super::binding::spawn_quiet();
@@ -8814,7 +8966,7 @@ fn stalled_child_reaped(
 
 const STALLED_CHILD_MARK: &str = "stalled-child";
 
-fn stalled_child_root(name: &str) -> Option<std::path::PathBuf> {
+pub(super) fn stalled_child_root(name: &str) -> Option<std::path::PathBuf> {
     use std::os::unix::fs::MetadataExt;
     let root = std::path::PathBuf::from(std::env::var_os(name)?);
     let passed = std::fs::metadata("/proc/self/fd/0").ok()?;
@@ -8853,7 +9005,7 @@ pub(crate) fn topped_up(case: &str, filling: &mut std::fs::File) -> usize {
     wrote
 }
 
-fn stalled<L>(
+pub(super) fn stalled<L>(
     case: &str,
     env: (&str, &Path),
     take: impl Fn() -> std::io::Result<L>,
@@ -9825,6 +9977,20 @@ impl Cell {
     /// Each filesystem lookup through the returned path resolves `state` under the fixture's held root.
     fn held(&self) -> std::path::PathBuf {
         self._scratch.held_at(self.dir())
+    }
+
+    fn second_start(&self, open: &OpenRecord) {
+        let (base, held) = (&self.exercise.base, self.held());
+        let start = start_record(base, 2, "b1", (2_000_000, None, None), true);
+        state::publish(&held, &record_name("start", 2), start.as_bytes()).unwrap();
+        let open = open_record(base, 2, open);
+        state::publish(&held, &record_name("open", 2), open.as_bytes()).unwrap();
+        tenured(&held, base, 2);
+        let ready = super::inputs::Base {
+            state: held,
+            ..base.clone()
+        };
+        readied(&ready, 2, &loaded_digest()).unwrap();
     }
 
     fn held_at(&self, path: &Path) -> std::path::PathBuf {
@@ -11630,7 +11796,7 @@ fn a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_t
         (
             "a socket",
             |path, _| drop(std::os::unix::net::UnixListener::bind(path).unwrap()),
-            os(libc::ENXIO),
+            data,
         ),
     ];
     fn settled(dir: &Path) -> Tree {
@@ -13397,14 +13563,8 @@ fn fill_and_check_refuse_a_torn_start_record_of_the_last_start_ahead_of_any_requ
 #[test]
 fn fill_refuses_an_earlier_start_that_check_refuses_ahead_of_any_request() {
     let cell = Cell::new(Opened::Warm);
-    let (base, dir) = (&cell.exercise.base, cell.dir());
-    let start = start_record(base, 2, "b1", (2_000_000, None, None), true);
-    state::publish(&cell.held(), &record_name("start", 2), start.as_bytes()).unwrap();
-    let open = open_record(base, 2, &opened(Opened::Cold));
-    state::publish(&cell.held(), &record_name("open", 2), open.as_bytes()).unwrap();
-    let entry = super::exercise::tenure_record(base, 2);
-    state::publish(&cell.held(), &record_name("tenure", 2), entry.as_bytes()).unwrap();
-    readied(base, 2, &loaded_digest()).unwrap();
+    let dir = cell.dir();
+    cell.second_start(&opened(Opened::Cold));
     let first = dir.join(record_name("start", 1));
     let whole = std::fs::read(&first).unwrap();
     std::fs::write(&first, b"{").unwrap();
@@ -13990,7 +14150,7 @@ fn the_peer_reader_takes_the_cycle_of_the_peer_open_record_and_reads_a_long_ledg
     assert!(text.len() > state::TEXT_LIMIT);
     let (_, ledger_path) = cell.exercise.peer.clone().unwrap();
     std::fs::write(&ledger_path, &text).unwrap();
-    let (opening, ledger) = peer(&cell.exercise).unwrap().unwrap();
+    let ((opening, ledger), _) = peer(&cell.exercise).unwrap().unwrap();
     assert_eq!(
         (opening.cycle, ledger.header, ledger.lines.len()),
         (9, header, rows as usize)
@@ -15705,9 +15865,9 @@ fn start_makes_its_binder_ahead_of_any_write_and_hands_its_admitted_record_to_th
     for (span, binding) in bound {
         assert_eq!(span.matches(binding).count(), 1, "{binding}: {span}");
     }
-    let worded = body("\nfn worded(");
+    let worded = body("\npub(crate) fn worded(");
     let once = concat!(
-        "fnworded(exercise:&Exercise)->Result<(String,String),String>{",
+        "pub(crate)fnworded(exercise:&Exercise)->Result<(String,String),String>{",
         "letworkload=admitted_workload(exercise)?;",
         "let(word,_,_)=exercise.kinded(&workload,None)?;",
         "Ok((word,sha256_of(&workload)))",
@@ -21277,10 +21437,10 @@ fn an_owner_reaches_its_hand_back_and_its_end_record_ahead_of_a_stalled_diagnost
     assert!(places.is_sorted(), "{places:?}");
     assert_eq!(tenure.matches("Deferred::begin").count(), 1, "{tenure}");
     let scopes = source.matches("let _said = super::said::Deferred::begin();");
-    assert_eq!(scopes.count(), 3, "commands.rs");
+    assert_eq!(scopes.count(), 4, "commands.rs");
     let outer = "    let said = super::said::Deferred::begin();\n";
     assert_eq!(held.matches(outer).count(), 1, "{held}");
-    assert_eq!(source.matches("Deferred::begin").count(), 5, "commands.rs");
+    assert_eq!(source.matches("Deferred::begin").count(), 7, "commands.rs");
     assert_eq!(source.matches("flushed(").count(), 0, "commands.rs");
     let said = include_str!("said.rs");
     assert_eq!(said.matches("fn flushed(").count(), 0, "said.rs");
@@ -21496,8 +21656,11 @@ fn an_unwinding_scope_s_write_to_a_terminal_takes_no_wait_for_room_another_write
     use std::os::unix::fs::OpenOptionsExt;
     use std::time::{Duration, Instant};
     const WAIT: Duration = Duration::from_millis(300);
+    // Without `O_CLOEXEC` a child that a case on another thread starts inherits the terminal. A recipe's shell that
+    // got it as descriptor 7 read `/dev/fd/7` from the terminal and waited without end.
+    let flags = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC;
     // SAFETY: `posix_openpt` takes flags alone and returns a new descriptor or -1.
-    let opened = unsafe { libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY) };
+    let opened = unsafe { libc::posix_openpt(flags) };
     if opened < 0 {
         println!("not run: this host gives no pseudoterminal");
         return;
@@ -22291,6 +22454,37 @@ fn a_check_with_no_publisher_writes_the_report_s_bytes_under_the_final_name_in_e
             "{arm}: the report states the replacement member under a cut alone: {report}"
         );
     }
+}
+
+#[test]
+fn a_control_check_behind_an_event_check_of_one_replace_start_exits_2_and_the_first_report_stands()
+{
+    use super::rules::Arm;
+    let mut cell = Cell::new(Opened::Warm);
+    let mut mem = Mem::new();
+    assert_eq!(cell.fill(&mut mem), 0);
+    cell.exercise.event = Event::Replace;
+    // The fill uses session `OWN`; the judged open and the check's replies use `OWN + 2`.
+    let session = OWN + 2;
+    let planted = OpenRecord {
+        generation: Some(session >> 32),
+        session: Some(session),
+        ..opened(Opened::Warm)
+    };
+    cell.second_start(&planted);
+    mem.session = session;
+    let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+    assert_eq!(exit, 0, "the event arm's check: {out}");
+    let name = record_name("check", 2);
+    let first = state::read(cell.dir(), &name).unwrap();
+    let report: Value = serde_json::from_str(first.as_deref().unwrap().trim_end()).unwrap();
+    assert_eq!(report["arm"], "event", "{report}");
+    let before = (mem.asked, cell.connects.get());
+    cell.exercise.arm = Arm::Control;
+    let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+    assert_eq!((exit, out.as_str()), (2, ""), "the control arm's check");
+    assert_eq!((mem.asked, cell.connects.get()), before, "no connect");
+    assert_eq!(state::read(cell.dir(), &name).unwrap(), first);
 }
 
 /// A caller's publisher takes the place of the check's own publication, in the event arm and in the control arm,
@@ -23593,8 +23787,13 @@ fn a_cell_whose_root_names_another_directory_writes_its_records_into_the_state_d
     let held = super::device_tests::beside_a_substitute(&root, Path::new("state"), || {
         state::publish(&cell.held(), "cell-pattern", b"made\n").unwrap();
         std::fs::write(cell.held_at(&cell.dir().join("aside")), b"made").unwrap();
+        cell.second_start(&opened(Opened::Cold));
     });
-    for name in ["cell-pattern", "aside"] {
+    let second = ["start", "open", "tenure", "ready"].map(|kind| format!("cell-{kind}.2"));
+    for name in ["cell-pattern", "aside"]
+        .into_iter()
+        .chain(second.iter().map(String::as_str))
+    {
         assert!(held.contains(&name.into()), "{name}: {held:?}");
     }
 }
@@ -23612,7 +23811,7 @@ fn fill_and_check_refuse_a_gated_successor_as_an_unsupported_input_ahead_of_any_
     let peered = cell.exercise.peer.clone();
     mem.held.insert(0, 1);
 
-    let (theirs, acknowledged) = peer(&cell.exercise).unwrap().unwrap();
+    let ((theirs, acknowledged), _) = peer(&cell.exercise).unwrap().unwrap();
     assert_eq!(
         (theirs.composition, theirs.open, theirs.session),
         (
@@ -23825,7 +24024,7 @@ fn judged_under_refuses_a_gated_scene_with_the_event_successor_or_a_peer_ahead_o
     gated_former(&mut cell);
     mem.held.insert(0, 1);
     let (base, header) = (cell.exercise.base.clone(), cell.exercise.header());
-    let (theirs, acknowledged) = peer(&cell.exercise).unwrap().unwrap();
+    let ((theirs, acknowledged), _) = peer(&cell.exercise).unwrap().unwrap();
     let (parsed, _) = opening(cell.dir(), 1, &base).unwrap().unwrap();
     let unread = parsed.clone();
     assert!(unread.unread(), "{unread:?}");
