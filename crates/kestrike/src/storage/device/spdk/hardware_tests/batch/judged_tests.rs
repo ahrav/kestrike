@@ -367,7 +367,7 @@ fn a_record_with_no_count_of_its_own_row_reads_judged_lines() {
     }
 }
 
-/// The `BATCH` line is held to the record's seed and concurrency, as it is to the count of the record's own row: a line that states another seed or another concurrency than the record holds, that states none, or that states one that is no unsigned whole number reads `judged:lines`, for each row, and so does a record that holds no number for its seed or for its concurrency beside the line of a whole run. The line of the record's own seed and concurrency reads ok.
+/// The `BATCH` line is held to the record's seed and concurrency, as it is to the count of the record's own row: a line that states another seed or another concurrency than the record holds, that states none, or that states one that is no unsigned whole number reads `judged:lines`, for each row, and so does a record that holds no number for its seed or for its concurrency beside the line of a whole run. The line of the record's own seed and concurrency reads ok. A record and its line that state one concurrency are read by the range the measure admits of a workload file, 1 to 1024: both at 1 and both at 1024 read ok, and both at 0 and both at 1025 read `judged:lines`, since no whole run left such a record.
 #[test]
 fn a_batch_line_of_another_seed_or_concurrency_than_the_record_s_own_reads_judged_lines() {
     let ok = (0, Value::from(true), Value::from("Open"));
@@ -414,6 +414,13 @@ fn a_batch_line_of_another_seed_or_concurrency_than_the_record_s_own_reads_judge
             let mut other = whole.clone();
             other[member] = 5.into();
             assert_eq!(judged_of(&other), lines, "{row:?}: {member} 5");
+        }
+        for (both, read) in [(0, &lines), (1, &ok), (1_024, &ok), (1_025, &lines)] {
+            let stated = format!("\"concurrency\": {both}}}");
+            let mut record = whole.clone();
+            record["concurrency"] = both.into();
+            record["batch"] = line.replacen("\"concurrency\": 8}", &stated, 1).into();
+            assert_eq!(&judged_of(&record), read, "{row:?}: both state {both}");
         }
     }
 }

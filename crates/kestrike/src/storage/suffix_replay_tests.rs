@@ -1246,10 +1246,13 @@ fn a_suffix_trace_of_another_model_text_step_count_or_recipe_is_refused() {
     };
     let stopped = replay(&stops_at_a_driven_action, tomb.json, Driver::Faithful);
     assert_eq!(stopped.unwrap_err(), "state 3: stop action");
-    let rows: [(&str, Edit); 19] = [
+    let rows: [(&str, Edit); 20] = [
         ("fixture steps", shortened),
         ("fixture #set", |trace| {
             *var(trace, 0, "ev") = serde_json::json!({ "#set": "init" });
+        }),
+        ("fixture #tup", |trace| {
+            *var(trace, 0, "ev") = serde_json::json!({ "#tup": "init" });
         }),
         ("fixture #set", |trace| {
             let blocks = var(trace, 2, "pending")["#set"].as_array_mut().unwrap();

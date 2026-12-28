@@ -52,7 +52,7 @@ pub(super) fn bytes(key: KeyId, label: Label, body: u64) -> Vec<u8> {
 
 pub(super) fn rule(verdict: &Verdict) -> Option<(Obligation, &'static str)> {
     match verdict {
-        Verdict::Violation(violation) => Some((violation.obligation, violation.rule)),
+        Verdict::Violation(violation) => Some((violation.obligation, violation.rule.text())),
         _ => None,
     }
 }

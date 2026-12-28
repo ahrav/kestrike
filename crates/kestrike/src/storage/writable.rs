@@ -392,8 +392,29 @@ impl<'s, P: Platform> FillAttempt<'s, P> {
         tries: usize,
         budget: &mut WorkBudget,
     ) -> Result<WritableFill<'s, 'a, P>, FillReserveError> {
+        // A kept attempt dropped here departs its record.
+        self.reserve_or_keep(admitted, metadata_len, body_len, tries, budget)
+            .map_err(|(error, _)| error)
+    }
+
+    /// An owner that waits for a free run uses `reserve_or_keep` to retain the attempt across retries.
+    ///
+    /// # Errors
+    ///
+    /// If a single-extent `claim` returns `PayloadFull`, `CleanReserve`, `RetiredPressure`, or `Contended`, `reserve_or_keep` returns `(refusal, Some(attempt))`. The attempt retains only its occupied record, so the owner can retry the claim or drop the attempt to release the record. Every other failure consumes the attempt and returns `(error, None)`.
+    #[inline(always)]
+    pub fn reserve_or_keep<'a>(
+        self,
+        admitted: Admitted,
+        metadata_len: Option<usize>,
+        body_len: Option<usize>,
+        tries: usize,
+        budget: &mut WorkBudget,
+    ) -> Result<WritableFill<'s, 'a, P>, (FillReserveError, Option<Self>)> {
         if admitted.extents() > 1 {
-            return self.reserve_sequence(admitted, metadata_len, body_len, tries, budget);
+            return self
+                .reserve_sequence(admitted, metadata_len, body_len, tries, budget)
+                .map_err(|error| (error, None));
         }
         let storage = self.storage();
         let fingerprint = self.fingerprint();
@@ -410,9 +431,18 @@ impl<'s, P: Platform> FillAttempt<'s, P> {
         // Held without a destructor, like the record, so no unwinding path drops it by address; a refusal disposes of it explicitly, and a panic in the revalidation leaves the extent charged and the record occupied.
         let reservation = match claimed {
             Ok(reservation) => ManuallyDrop::new(reservation),
+            Err(
+                refusal @ (FillReserveError::PayloadFull
+                | FillReserveError::CleanReserve
+                | FillReserveError::RetiredPressure
+                | FillReserveError::Contended),
+            ) => {
+                let kept = Self::from_record(storage, record);
+                return Err((refusal, Some(kept)));
+            }
             Err(error) => {
                 record.depart();
-                return Err(error);
+                return Err((error, None));
             }
         };
         revalidated(
@@ -423,6 +453,7 @@ impl<'s, P: Platform> FillAttempt<'s, P> {
             tries,
             budget,
         )
+        .map_err(|error| (error, None))
     }
 
     /// [`reserve_storage`](Self::reserve_storage) for an object of several
@@ -1169,7 +1200,12 @@ fn submit_segment<'s, 'a, P: Platform, D: Disk>(
     if end >= layout.record_len() {
         buffer.bytes_mut()[(layout.record_len() - start) as usize..(end - start) as usize].fill(0);
     }
-    if let Err((buffer, refusal)) = volume.write_at(set, buffer, (start / unit) as u32) {
+    let submitted = if layout.payload_len() == 0 {
+        volume.write_empty_record(set, buffer)
+    } else {
+        volume.write_at(set, buffer, (start / unit) as u32)
+    };
+    if let Err((buffer, refusal)) = submitted {
         return Err((buffer, ReceiveError::of_submit(refusal, volume.is_lost())));
     }
     reservation.mark_written();

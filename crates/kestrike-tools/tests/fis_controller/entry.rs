@@ -584,6 +584,33 @@ fn a_verdict_an_unrun_or_the_matrix_line_that_standard_output_refuses_is_rejecte
     assert!(whole.out.ends_with("; 5 unrun\n"), "{whole:?}");
     assert!(!whole.out.contains("rejected input"), "{whole:?}");
     assert_eq!(fixture.calls(), Vec::<String>::new());
+
+    // A standard output that takes each write and fails each flush. No line is flushed behind its
+    // write, so the campaign passes the unrun line of `fis-write-latency`, runs `fis-pause` behind
+    // it and ends at the run's last flush: standard error holds the receipt's line of each of the
+    // two profiles in the order they ran, then the failed stream's line. A campaign that flushes
+    // behind each line ends at that unrun line, with the first receipt's line alone.
+    fresh_lock(&fixture);
+    let receipt = |profile: &str| {
+        let name = format!("fis-{profile}-e1-{profile}.json");
+        format!(
+            "receipt: {}\n",
+            fixture.at("artifacts").join(name).display()
+        )
+    };
+    assert_eq!(
+        into_broken(&args, &environ, false),
+        (
+            120,
+            format!(
+                "{}{}fis-controller: standard output: Broken pipe (os error 32)\n",
+                receipt("fis-read-latency"),
+                receipt("fis-pause")
+            )
+        ),
+        "a flush that fails ends the campaign at its last flush alone"
+    );
+    assert_eq!(fixture.calls(), Vec::<String>::new());
 }
 
 #[test]

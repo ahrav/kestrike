@@ -92,6 +92,9 @@ mod envelope;
 #[path = "incarnation_early_end_tests.rs"]
 mod early_end;
 
+#[path = "incarnation_uncompletable_tests.rs"]
+mod uncompletable;
+
 #[path = "incarnation_target_tests.rs"]
 mod target;
 #[path = "incarnation_unheld_park_tests.rs"]
@@ -1422,7 +1425,7 @@ fn refused_serving() -> [(&'static str, (Serving, Stored), Serving); 11] {
     let plain: Stored = || storage(1);
     let captured = |change: fn(&mut CaptureConfig, &mut EngineBudget)| {
         let mut serving = capturing();
-        let (config, headroom) = serving
+        let (config, headroom, _) = serving
             .capture
             .as_mut()
             .expect("the capture builder's inputs");
@@ -3103,7 +3106,7 @@ fn builder(mask: [bool; 4]) -> Serving {
         Box::new(Fixed(composition)) as Box<dyn crate::host::duties::Composes>
     });
     Serving {
-        capture: mask[0].then(|| (capture, EngineBudget::unlimited())),
+        capture: mask[0].then(|| (capture, EngineBudget::unlimited(), 1)),
         roll: mask[1].then_some((cap, 0)),
         requests: mask[2].then(|| (RequestKey::derive(&[0x42; 32]), cap)),
         status_us: mask[3].then_some(STATUS_US),
@@ -3212,7 +3215,7 @@ fn the_capture_policy_s_side_list_is_charged_to_the_engine_budget() {
 fn a_refused_capture_policy_leaves_the_engine_budget_at_its_old_figure() {
     use crate::storage::warm_sim::sequence_storage;
     const HELD: usize = 4096;
-    let (config, headroom) = capturing().capture.expect("the capture builder's inputs");
+    let (config, headroom, _) = capturing().capture.expect("the capture builder's inputs");
     let under_floor = CaptureConfig {
         q_cap: config.q_cap - 1,
         ..config
@@ -3222,11 +3225,11 @@ fn a_refused_capture_policy_leaves_the_engine_budget_at_its_old_figure() {
         ("SequenceArena", sequence_storage(), (config, headroom)),
         ("Budget", storage(1), (config, EngineBudget::new(0))),
     ];
-    for (cause, volume, capture) in cases {
+    for (cause, volume, (config, headroom)) in cases {
         let mut engine = EngineBudget::new(1 << 26);
         engine.charge(HELD).expect("the budget holds the charge");
         let serving = Serving {
-            capture: Some(capture),
+            capture: Some((config, headroom, 1)),
             ..linked()
         };
         let refused = build_on(volume, serving, (&mut engine, 0), |_| ());
@@ -3259,13 +3262,13 @@ fn a_refused_capture_policy_leaves_the_engine_budget_at_its_old_figure() {
 #[test]
 fn the_capture_policy_s_time_ceiling_starts_at_the_reading_the_duties_were_built_at() {
     let (built_us, ceiling_us) = (5_000_u64, 3_000_u64);
-    let (config, headroom) = capturing().capture.expect("the capture builder's inputs");
+    let (config, headroom, _) = capturing().capture.expect("the capture builder's inputs");
     let config = CaptureConfig {
         time_ceiling_ns: ceiling_us * 1_000,
         ..config
     };
     let serving = Serving {
-        capture: Some((config, headroom)),
+        capture: Some((config, headroom, 1)),
         ..linked()
     };
     let due = build_at(
@@ -4298,12 +4301,12 @@ fn control_a_planted_second_print_of_the_open_line_fails_the_one_line_rule() {
 fn whole_engine() -> Serving {
     let capture = capturing().capture;
     Serving {
-        capture: capture.map(|(config, headroom)| {
+        capture: capture.map(|(config, headroom, run_units)| {
             let config = CaptureConfig {
                 extent_words: 8_335_202,
                 ..config
             };
-            (config, headroom)
+            (config, headroom, run_units)
         }),
         ..linked()
     }

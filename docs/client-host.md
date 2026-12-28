@@ -12,6 +12,7 @@ page gives what a host needs to run the unit.
 Type=notify
 User=root
 LimitMEMLOCK=infinity
+LimitCORE=1
 TimeoutStopSec=180
 ExecStart=/usr/local/bin/kestrike-client serve --state /var/lib/kestrike/client/state --mappings /var/lib/kestrike/client/mappings --peer 10.0.2.7:7000 --shard 7 --principal 3089 --endpoint 14745601 --key-file /var/lib/kestrike/client/principal.key --slots 2 --idle-sleep-us 0 --pool packet-receive:1024x16384 --pool packet-header:508x4096 --pool read-response:1x16384 --page 2M --node 0 --reserve 600 --descriptors 256 --batch 8 --port 9000 --hugepage-dir /dev/hugepages --engine-bytes 67108864 --recovery-ms 30000 --teardown-ms 60000 --no-iommu refused
 ```
@@ -21,6 +22,24 @@ ExecStart=/usr/local/bin/kestrike-client serve --state /var/lib/kestrike/client/
 `--peer`, `--shard`, `--node` and `--port` above are examples, and so are
 the identity values `--principal`, `--endpoint`, `--key-file` and `--slots`:
 each host states its own.
+
+The unit sets `LimitCORE=1`: `serve` holds the principal's key of
+`--key-file`, and a dump of the process holds that key. The value is 1 byte
+since zero bounds a core file alone: where the host's core pattern pipes to
+a collector, the kernel starts the collector under a limit of zero and
+aborts the dump ahead of that start under 1 byte
+([the reconciler guide](agents/reconciler.md#deployment) gives the rule and
+the host it was read on). A start sets the same limit for itself ahead of
+its read of the key file, so a `serve` started by hand, or by a unit that
+lacks the line, holds it too. Where the hard limit is zero and the start
+may not raise it, as a start without `CAP_SYS_RESOURCE` may not, the limit
+stays zero, under which the kernel writes no core file and still starts a
+collector that the core pattern pipes to. The start then writes one line
+on standard error,
+`kestrike-client: the core limit: the hard limit of 0 bytes stays, since this process may not raise it: where the core pattern pipes to a collector, the kernel still hands it this process's memory`,
+and goes on. `/proc/<pid>/limits` shows the limit that a running client
+holds. A dump that a host holds of this process
+stays on that host and is sent to nobody.
 
 `--peer` and `--endpoint` name one owner process: its address, its base port
 and its endpoint identifier. A shard that moves to its standby, behind a
@@ -76,6 +95,12 @@ The `--pool` and `--page` words above back the arena with nine pages of
 bytes and one response buffer of 16,384 bytes are 18,874,368 bytes, nine
 times 2,097,152. A case of the crate reads the `ExecStart` line of this page
 and holds its pools and their nine pages.
+
+The program's window is 16 fragments, for its session and for each get, and
+its gets may hold 16 receive buffers for each of the `--slots` at once: 32
+here, 524,288 bytes of the nine pages. They come from the receive buffers
+that `--reserve` leaves, 424 of the 1,024, so these pools take 26 slots at
+the most, and a start with more is refused at its driver's stage.
 
 A pool's buffer length is a power of two of at least 4,096 bytes that divides
 the page size. A start refuses any other length ahead of its first stage.
@@ -150,12 +175,18 @@ device host took 0.26 to 0.27 s; that reading sizes nothing.
 
 Behind its signal guard a SIGINT or a SIGHUP stops a client as the service
 manager's SIGTERM does, each where the client was not started with that
-signal ignored. Ahead of the guard each keeps the action the client was
+signal ignored, until the client must keep its custody, as the end of this
+paragraph says. Ahead of the guard each keeps the action the client was
 started with. A client prints nothing at the signal: its next line is its
 `END` line, behind the release, and a stop ahead of ready first waits out
 the bring-up. SIGQUIT, the terminal's quit key, keeps its default action
-while no park stands: it ends the client where it stands, with the device
-in use and no `end` record.
+until then as well: it ends the client where it stands, with the device
+in use and no `end` record. A client that must keep its custody sets SIGINT,
+SIGHUP and SIGQUIT ignored ahead of its park: a client asked to contain, by
+its port behind a stop the device does not prove or by a watchdog whose
+deadline passed, sets them ahead of its write of the native log, which the
+next paragraph names, and a client that holds behind its release with its
+network function in reach sets them ahead of its attempt at its `end` record.
 
 A client parks, in place of exiting, where its custody of the device may not
 end. The parked process is that custody and does not exit by itself. The
@@ -170,13 +201,26 @@ and behind a listener that failed: the service manager runs no stop job for
 that stop, so no stop timeout ends a park inside it. A stop or a restart of
 the unit ends a park while serving, and one inside the client's own stop, the
 same way. None of these
-contains the device. As it parks, the client makes at most one attempt at a
+contains the device. A client asked to contain first writes the native log
+of its environment's initialization, the drivers' probe report, on the error
+stream, as a best effort of at most two seconds: the journal can hold that
+log whole, in part or not at all, one line of it can stand behind the park's
+lines or inside them, and the park follows in each case. As it parks, the client makes at most one attempt at a
 line that ends `custody stays held until the host is contained`, so a
-journal without that line shows nothing. The same attempt writes a second
+journal without that line shows nothing, and a client that a quit did not
+end need not have parked yet. The same attempt writes a second
 line:
 `kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained`.
 A parked client ignores SIGINT, SIGHUP and SIGQUIT, so the terminal's interrupt, hangup and
 quit end no park, and neither does SIGTERM, which its guard holds.
+
+A start that its registration or its port's attach refuses has its network
+function shown stopped ahead of everything its release gives back. Where
+that stop is not shown, the start parks with its arena mapped and its
+registration standing where one was made, and its `end` record names
+`PortStop` as held where the record was published: the reading of the two
+records below then refuses a later start in that state directory until the
+record is removed.
 
 A client's stop is unresolved where it parked, where its process is gone
 with neither an `END` line of its run nor a refusal ahead of its first stage
@@ -280,9 +324,9 @@ ran.
 | `END ... ok=false`, behind `the start ended otherwise than at 0: <fact>` | Read the fact. Where the lines name a release that held, the stop is unresolved (see "The stop timeout"). Run `check` once the process has exited. |
 | `check: ok: the end record names run=<id> word=<word> ok=<bool> ...` | `check` judged the record that stands, with the host's count in the third count's place, and exits 0 for either answer once `RESULT` went out. Hold `run` against the `READY` or `END` line of the start you ran. With another `run`, or with no such line to hold it against, the answer says nothing of your start: read the lines that start printed. `ok=false (<fact>)` is the record's own verdict, which the start's exit status keeps. The answer is about pages and does not show the device contained. |
 | `check:record: no end record stands, and the ready record names run=<id>` | No `end` record stands for that run, and the records do not say why. Read the unit's journal. The stop is unresolved unless the journal holds that run's `END` line with no held stage. |
-| `check:record: no end record and no ready record stand` | No record stands, and that does not say why: a start that is refused behind its removal of the records, as one refused for its mappings is, has removed an earlier start's. A whole `end` record that names a held stage, an `end` entry whose read failed and a mark of the boot that refuses the start under its locks are the exceptions: each refuses the start ahead of the removal, and the records stand. Read the lines of the start you ran. Where its process is gone with neither an `END` line nor a refusal, its stop is unresolved. |
+| `check:record: no end record and no ready record stand` | No record stands, and that does not say why: a start that is refused behind its removal of the records, as one refused for its mappings is, has removed an earlier start's. A whole `end` record that names a held stage, an `end` entry whose read failed, a mark of the boot that refuses the start under its locks and a listing of the mappings' directory that fails in the same read are the exceptions: each refuses the start ahead of the removal, and the records stand. Read the lines of the start you ran. Where its process is gone with neither an `END` line nor a refusal, its stop is unresolved. |
 | `check:record: the end record ...`, `check:record: no end record stands, and the ready record is ...` | The entry is no record the program wrote, or it could not be read, and the line names the rule it fails or the read's error. Leave the entry for whoever reads the fault, and read the journal of the start you ran. A start is refused over an `end` entry it could not read and leaves it; it goes on to its removal over one that is no record the program wrote. |
-| `check:running ...` | Another process holds the state directory's lock, and the line does not say which: a start that has not exited holds it, a parked one among them, and so does another `check` at that moment. Run one `check` at a time. Stop no unit to free the lock (see "The stop timeout"). |
+| `check:running ...` | Another process holds the state directory's lock, and the line does not say which: a start that has not exited holds it, a parked one among them, and so does another `check` at that moment. Where the state directory is also the directory `kestrike-bind` wrote, a bind or a release of that directory holds the same lock while it runs, and so does any other program that locks the directory. Run one `check` at a time. Stop no unit to free the lock (see "The stop timeout"). |
 | `check:state: --state: <path> <check>` | Correct what the line names: the entry's owner, its mode, its file system or the path itself. |
 | `the state directory <state> and the mappings' directory <directory> are one directory on two mounts ...` | `--state` and the directory of `--mappings` reach one directory through two mounts, as a bind mount of the directory gives. The start took no lock and removed no record. Give both words paths that reach the directory through one mount: `findmnt -T <path>` prints the mount each path leads through. |
 | `... <path> came to lead to another directory between this step's walk of the path and its lock ...`, from a start or behind `check:state: --state:` | The directory was renamed, or a link on its path changed its target, while the step ran. The step locked the directory it had checked, found another at the path, removed and read none of its records and gave the lock back. The line names both directories by device and inode. Where a mount came to stand on the path and shows the same directory, the line names the inode once with both mount IDs, and `findmnt -T <path>` prints the mount the path leads through now. Before the step runs again, read which directory the path leads to (`stat -L <path>` prints its device and inode) and hold it against the directory this client's records stand in: a step that runs again works in the directory the path names then. |
@@ -297,8 +341,9 @@ ran.
 | `the state directory: the end record could not be read: <error>: this start removes nothing ...` | The start was refused under its locks, at status 1, and removed no record: its read of the `end` entry failed for another cause than the entry's absence, as it does over an entry that is a symbolic link, so the start could not tell whether that record names a held stage. The line holds the read's error. Leave both records where they are for whoever reads the fault. A start begins in that directory once the record reads or is gone; where it reads and names a held stage, the row above holds. `check` answers `check:record: the end record could not be read: ...` over the same entry. |
 | `the start failed: the mappings: <file>: the file was written on another instance ...` | The file records another instance than this host. Check that `--mappings` names the file this host's bind wrote. |
 | `the start failed: the mappings: <file>: the boot identity the record names differs from the one this host reads now ...` | The boot identity in the file is another text than the one this host reads now, as a reboot behind the bind leaves it. The start compares the two texts and does not tell which boot came first. The line clears no release and no bind. Read the Entry conditions of `docs/runbooks/failover/RB-bind-volume.md`: they say when this host may take either, and they count a start refused for its mappings among the boot's hosted client starts. |
-| `the mappings' directory: cell-unstopped ...; reboot the host before the next start` | The mark of the boot refused the start under its locks: an earlier start over this mappings' directory kept memory its network device may still reach in this boot, or the mark holds no boot's ID, or the host's boot ID is malformed or does not read while a mark stands. The start removed no record, read no count and called no stage. Start no hosted client on the host, over this directory or another, and run no bind and no release, as "The stop timeout" has it for an unresolved stop: the program itself refuses only the starts that name this mappings' directory. Do not remove the file to pass it: no word of the program lifts the mark. Step 3's Deviation of the bind runbook has the reads of a parked client and the escalation for the host's containment. A start in the next boot removes a mark that holds this boot's ID; a mark that holds no boot's ID stays until it is removed behind the reboot. |
-| `the mark of the boot was not lifted from the mappings' directory: ...; reboot the host before the next start`, and `the start failed: ... cell-unstopped ...` | The first: the start released, and its mark could not be lifted, so the start ended at 1. Its `end` record holds no word of the mark, so `stop` and `check` answer from that record as they do behind a lifted mark. The mark can stand at its name, where it refuses the next start over that directory, or at the name `cell-unstopped.<pid>.aside`. The second: the start's polling thread was refused at the mark and the start took nothing: it could not lay its mark, or its own read of the mark refused as the row above has it. Read what the line names in the mappings' directory. A lay that failed behind its link removes the mark it linked; where that removal failed too, the mark can stand, and it then refuses the next start over that directory. Hold the first as the row above has it. |
+| `the mappings' directory: cell-unstopped ...; reboot the host before the next start` | The mark of the boot refused the start under its locks: an earlier start over this mappings' directory kept memory its network device may still reach in this boot, or the mark holds no boot's ID, or the host's boot ID is malformed or does not read while a mark stands. The start removed no record, read no count and called no stage. Start no hosted client on the host, over this directory or another, and run no bind and no release, as "The stop timeout" has it for an unresolved stop: the program itself refuses only the starts that name this mappings' directory. Do not remove the file to pass it: no word of the program lifts the mark. Step 3's Deviation of the bind runbook has the reads of a parked client and the escalation for the host's containment. A start in the next boot removes a mark that holds this boot's ID at the name `cell-unstopped`. One that the line names at `cell-unstopped.<pid>.aside` is stale in the next boot: it gives no refusal of its own there, and no start removes it; while it stands, a start whose process ID is that `<pid>` can take no entry aside, so its removal of another boot's mark and its lift are refused. A mark that holds no boot's ID refuses every start, at either name, until it is removed behind the reboot. |
+| `the mark of the boot was not lifted from the mappings' directory: ...; reboot the host before the next start`, and `the start failed: ... cell-unstopped ...` | The first: the start released, and its mark could not be lifted, so the start ended at 1. Its `end` record holds no word of the mark, so `stop` and `check` answer from that record as they do behind a lifted mark. The mark can stand at its name or at the name `cell-unstopped.<pid>.aside`, and at either it refuses the next start over that directory in this boot. The second: the start's polling thread was refused at the mark and the start took nothing: it could not lay its mark, its own read of the mark refused as the row above has it, or it could not list the mappings' directory, the fault that the row of `the mappings' directory: cell-unstopped: listing: <error>` below has, here behind the removal of the earlier run's records and the first count. Read what the line names in the mappings' directory. A lay that failed behind its link removes the mark it linked; where that removal failed too, the mark can stand, and it then refuses the next start over that directory. Hold the first as the row above has it. |
+| `the mappings' directory: cell-unstopped: listing: <error>` | The start was refused under its locks, at status 1, and removed no record, read no count and called no stage: it could not list its mappings' directory, which it does to find a mark that a removal set aside. The line holds the listing's error and names no reboot: the listing was not made, so it shows neither a mark nor that none stands. A directory whose mode keeps its read from the unit's user is refused at the lock, by another line, so this one is a fault behind the lock, as a limit on the process's open files is. The next start does not meet the line again once the fault has passed. |
 | Lines of `stop` | `stop` attempts the words behind `--` ahead of every line it writes, so its refusal does not show that no stop was sent. Two calls attempt no stop. Words the program refuses end at 2 with the usage. `--version` or `-V` ahead of `--` prints the build's revision and formats and ends at that answer's status: 0 where the text went out and the build recorded its revision, 1 otherwise. Read the unit's state, and send no second stop while the first one's outcome is unresolved. |
 | `kestrike: ... custody stays held until the host is contained` | The client parked and keeps custody. Neither reason that line can give, a network function that may still reach memory or a stop that stayed unproven or passed its deadline, shows that the device failed to prove its stop. See "The stop timeout". |
 

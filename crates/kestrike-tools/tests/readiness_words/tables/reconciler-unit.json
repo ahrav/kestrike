@@ -264,7 +264,7 @@
   {
    "case": "the_reconciler_unit_bounds_a_core_at_one_byte_and_a_dump_stays_on_its_host",
    "document": "crates/kestrike-reconciler/kestrike-reconciler.service",
-   "region": [],
+   "region": [{"after": "\n[Service]\n"}, {"before": "\n[Install]\n"}],
    "in": ["\nLimitCORE=1\n"],
    "out": ["\nEnvironment=", "\nEnvironmentFile=", "\nPassEnvironment="]
   },
@@ -293,15 +293,74 @@
     "Under zero `systemd-coredump` of systemd 252 keeps no core file and records the run's environment, command line and mappings in the journal.",
     "the unit file names no `Environment=` and no `EnvironmentFile=`, the service's sources read one variable, `INVOCATION_ID`",
     "left no entry of the collector in 9 deaths of 9, and the journal's line of its end read `code=killed`; under `LimitCORE=0` each of 9 left an entry with no core file, and the line read `code=dumped`.",
+    "The program sets the same limit for itself in `main`, behind its disposition of `SIGXFSZ` and ahead of its read of the command line, so `init`, `verdict`, `check`, `install` and `marks` run by hand hold it whatever limit their shell holds, and so does a `run` under a unit whose limit a drop-in raised.",
+    "`ulimit -c 1` of Bash 5.2 sets 1,024 bytes, and 512 in its POSIX mode, where `prlimit --core=1:1` sets 1 byte (one run each on that host).",
+    "Where the hard limit is zero and the process may not raise it, as under a drop-in's `LimitCORE=0`, the limit stays zero, under which the kernel writes no core file and still starts a collector.",
+    "A `run` then writes one line on standard error ahead of its read of the configuration, `kestrike-reconciler: core limit: the hard limit of 0 bytes stays, since this process may not raise it: where the core pattern pipes to a collector, the kernel still hands it this process's memory`, and goes on, and each other command goes on with no line of it.",
+    "A dump for a diagnosis therefore takes a privileged change of the running process's limit (prlimit(2)), which no run here made",
     "A dump that a host holds of this service stays on that host and is sent to nobody."
+   ],
+   "out": ["an operator raises the limit by a drop-in of the unit"]
+  },
+  {
+   "case": "the_reconciler_unit_bounds_a_core_at_one_byte_and_a_dump_stays_on_its_host",
+   "document": "docs/agents/reconciler.md",
+   "region": [{"section": "## Exit codes"}],
+   "in": ["the core limit failed to set, the signal handlers failed to install"]
+  },
+  {
+   "case": "the_reconciler_unit_bounds_a_core_at_one_byte_and_a_dump_stays_on_its_host",
+   "document": "crates/kestrike-reconciler/src/main.rs",
+   "region": [{"after": "fn main() -> ExitCode {\n"}, {"before": "std::env::args_os()"}],
+   "in": ["let bounded = match kestrike::soak::core_bounded() {\n        Ok(bounded) => bounded,\n        Err(error) => {\n            cli::report(format_args!(\"core limit: {error}\"));\n            return ExitCode::from(cli::EXIT_OPEN);"],
+   "order": ["kestrike::soak::limits_as_errors()", "kestrike::soak::core_bounded()"]
+  },
+  {
+   "case": "the_reconciler_unit_bounds_a_core_at_one_byte_and_a_dump_stays_on_its_host",
+   "document": "crates/kestrike-reconciler/src/main.rs",
+   "region": [{"after": "std::env::args_os()"}, {"before": "type Load = "}],
+   "in": ["if !bounded && matches!(command, Command::Run { .. }) {\n        cli::report(format_args!(\"core limit: {}\", kestrike::soak::CORE_AT_ZERO));"]
+  },
+  {
+   "case": "the_reconciler_unit_bounds_a_core_at_one_byte_and_a_dump_stays_on_its_host",
+   "document": "crates/kestrike/src/soak/acceptance.rs",
+   "region": [{"after": "pub fn core_bounded() -> std::io::Result<bool> {"}],
+   "in": ["rlim_cur: 1,\n        rlim_max: 1,", "libc::setrlimit(libc::RLIMIT_CORE, &raw const bound)", "0 if held.rlim_max == 0 => Ok(false),", "pub const CORE_AT_ZERO: &str = \"the hard limit of 0 bytes stays, since this process may not raise it: where the core pattern pipes to a collector, the kernel still hands it this process's memory\";"]
+  },
+  {
+   "case": "the_client_s_unit_and_its_start_bound_a_core_at_one_byte",
+   "document": "docs/client-host.md",
+   "region": [],
+   "in": ["\n[Service]\nType=notify\nUser=root\nLimitMEMLOCK=infinity\nLimitCORE=1\nTimeoutStopSec=180\nExecStart=/usr/local/bin/kestrike-client serve "],
+   "count": {"\nLimitCORE=": 1}
+  },
+  {
+   "case": "the_client_s_unit_and_its_start_bound_a_core_at_one_byte",
+   "document": "docs/client-host.md",
+   "region": [{"section": "## The unit"}],
+   "in": [
+    "The unit sets `LimitCORE=1`: `serve` holds the principal's key of `--key-file`, and a dump of the process holds that key.",
+    "where the host's core pattern pipes to a collector, the kernel starts the collector under a limit of zero and aborts the dump ahead of that start under 1 byte",
+    "A start sets the same limit for itself ahead of its read of the key file, so a `serve` started by hand, or by a unit that lacks the line, holds it too.",
+    "Where the hard limit is zero and the start may not raise it, as a start without `CAP_SYS_RESOURCE` may not, the limit stays zero, under which the kernel writes no core file and still starts a collector that the core pattern pipes to.",
+    "The start then writes one line on standard error, `kestrike-client: the core limit: the hard limit of 0 bytes stays, since this process may not raise it: where the core pattern pipes to a collector, the kernel still hands it this process's memory`, and goes on.",
+    "A dump that a host holds of this process stays on that host and is sent to nobody."
    ]
+  },
+  {
+   "case": "the_client_s_unit_and_its_start_bound_a_core_at_one_byte",
+   "document": "crates/kestrike/src/native/hosted.rs",
+   "region": [{"after": "Step::Start(kind, words) => {"}, {"before": "Streams::standard()"}],
+   "in": ["match crate::soak::core_bounded() {\n                Ok(true) => {}\n", "Ok(false) => complained(vec![format!(\n                    \"the core limit: {}\",\n                    crate::soak::CORE_AT_ZERO\n                )]),\n                Err(error) => return refused(format_args!(\"the core limit: {error}\")),"],
+   "out": ["complain("],
+   "order": ["crate::soak::limits_as_errors()", "stoppable()", "crate::soak::core_bounded()"]
   },
   {
    "case": "the_reconciler_unit_bounds_a_core_at_one_byte_and_a_dump_stays_on_its_host",
    "document": "docs/runbooks/failover/RB-control-plane.md",
    "region": [{"step": "3", "field": "Action"}, {"after": "Any other exit status, or a death by a signal"}],
    "in": [
-    "Where the journal's `Main process exited` line of that run reads `code=dumped`, the kernel made a core dump of the run, as it does where a drop-in changed the unit's core limit of 1 byte (`LimitCORE=1`) or the installed unit file sets none",
+    "Where the journal's `Main process exited` line of that run reads `code=dumped`, the kernel made a core dump of the run, as it does where a drop-in set the unit's core limit of 1 byte (`LimitCORE=1`) to zero, which the program keeps, where a privileged act raised the running process's limit, or where a build that sets no limit of its own ran under a unit file that sets none",
     "a dump holds the directory's keys, the key that seals the status and the role's credentials, so leave what the host kept of it on `{reconciler_host}`, send it to nobody and name it to `{escalation_owner}`."
    ]
   },
@@ -374,6 +433,40 @@
     "Escalate to `{escalation_owner}` with the readings and the time of the journal's last line of the unit; a restart of the unit gives the next run a new stream, and this branch gives none. Leave the unit running."
    ],
    "out": ["where the journal holds no status line of the later tick, escalate to `{escalation_owner}` with the readings."]
+  },
+  {
+   "case": "a_running_unit_with_no_status_line_of_its_invocation_takes_no_read_of_status_json",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"step": "1", "field": "Action"}],
+   "in": [
+    "Where that proof prints no status line, make no read of `status.json` or of any other name in `{state_dir}`, in this step, in a later one or for the Verification row, whatever the program's line in the journal reads."
+   ]
+  },
+  {
+   "case": "a_running_unit_with_no_status_line_of_its_invocation_takes_no_read_of_status_json",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"step": "3", "field": "Action"}, {"after": "A running unit that prints no line (step 1)"}, {"before": "Read two ages at one moment"}],
+   "in": [
+    "This branch reads `status.json` by step 1's rule, on what the journal proves of the file.",
+    "Where the journal of the running invocation holds a status line, the run has published, and each publish puts a file that the run created under the name: `observed_at_us` and `tick` below are then that run's own, also where the journal fell silent behind the line.",
+    "Where that journal holds no status line, as ahead of a long first tick's publish and under a stream that refused from the unit's start, which read alike, nothing proves whose file stands under the name: make neither read of `status.json`, read the age of the journal's last line alone",
+    "A status line then is the proof, and step 1's Action reads the unit from there.",
+    "No line then, behind two replies that read `active` under one `InvocationID`: record the cause as unknown, leave the unit running and escalate to `{escalation_owner}` with both replies, what both matches printed, that age, `tick_us` and the interval."
+   ]
+  },
+  {
+   "case": "a_running_unit_with_no_status_line_of_its_invocation_takes_no_read_of_status_json",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"step": "3", "field": "Evidence"}],
+   "in": ["where the invocation's journal holds no status line, what both matches printed in the place of the document's readings."]
+  },
+  {
+   "case": "a_running_unit_with_no_status_line_of_its_invocation_takes_no_read_of_status_json",
+   "document": "docs/runbooks/failover/README.md",
+   "region": [{"section": "### Reading the reconciler status"}],
+   "in": [
+    "Where the match prints no line, the journal holds no proof that the run has published, and the name can hold what stood there before the run: an earlier run's document, or a file that no run published."
+   ]
   }
  ]
 }

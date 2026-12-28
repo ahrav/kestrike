@@ -276,6 +276,10 @@ pub(super) struct Script {
     /// The `io_queue_size`, `io_queue_requests` and `delay_cmd_submit` options of the last qpair allocation.
     pub(super) allocated: Option<(u32, u32, bool)>,
     pub(super) connected_host_id: Option<[u8; 8]>,
+    pub(super) connected_queue_size: Option<u32>,
+    pub(super) largest_queue: Option<u32>,
+    pub(super) granted_pairs: Option<u32>,
+    pub(super) live_pairs: Vec<usize>,
     /// The controller address the last successful connect answered.
     pub(super) connected_ctrlr: Option<usize>,
     /// The notices the admin poll in progress has served; each adds 1 to that poll's unscripted result.
@@ -692,6 +696,7 @@ unsafe impl Native for Scripted {
         opts.extended_host_id = [0xa5; 16];
         super::native::set_host_id(opts, exhid);
         opts.disable_read_changed_ns_list_log_page = 0;
+        opts.io_queue_size = DEFAULT_QUEUE_ENTRIES;
     }
 
     /// Records the options' extended host identifier and the transport address, and connects whenever the script
@@ -711,6 +716,7 @@ unsafe impl Native for Scripted {
             script.connected = Some((opts.extended_host_id, address));
             script.connected_list_option = Some(opts.disable_read_changed_ns_list_log_page);
             script.connected_host_id = Some(opts.host_id);
+            script.connected_queue_size = Some(opts.io_queue_size);
             script.uncleared = false;
         });
         if let Some(connecting) = SCRIPT.with_borrow_mut(|script| script.connecting.take()) {
@@ -903,7 +909,11 @@ unsafe impl Native for Scripted {
                 script.looked_up.map(|(_, ctrlr)| ctrlr),
                 "`namespace_facts` takes the controller of the last successful namespace lookup"
             );
-            let facts = script.facts.expect("scripted namespace facts");
+            let mut facts = script.facts.expect("scripted namespace facts");
+            if let Some(largest) = script.largest_queue {
+                let asked = script.connected_queue_size.expect("a recorded connect");
+                facts.max_queue_size = asked.min(largest);
+            }
             script.attached_sector = Some(usize::try_from(facts.sector_size).unwrap());
             (facts, script.default_requests)
         });
@@ -922,12 +932,19 @@ unsafe impl Native for Scripted {
         let delayed = unsafe { opts.__bindgen_anon_1.delay_cmd_submit };
         SCRIPT.with_borrow_mut(|script| {
             script.allocated = Some((opts.io_queue_size, opts.io_queue_requests, delayed));
-        });
-        if SCRIPT.with_borrow(|script| script.no_qpair) {
-            std::ptr::null_mut()
-        } else {
-            NonNull::dangling().as_ptr()
-        }
+            let held = script.live_pairs.len();
+            let granted = script
+                .granted_pairs
+                .is_none_or(|granted| held < granted as usize);
+            if script.no_qpair || !granted {
+                return std::ptr::null_mut();
+            }
+            let first = NonNull::<sys::spdk_nvme_qpair>::dangling().as_ptr().addr();
+            let lowest = (first..).find(|handle| !script.live_pairs.contains(handle));
+            let handle = lowest.expect("a free handle");
+            script.live_pairs.push(handle);
+            std::ptr::without_provenance_mut(handle)
+        })
     }
 
     unsafe fn register_timeout(
@@ -1027,6 +1044,7 @@ unsafe impl Native for Scripted {
             run_io(submission, status);
         }
         let budget = limit.min(qpair_cap());
+        let polled = qpair.addr();
         let (scripted, ready, children, room): (Option<i32>, Vec<usize>, u32, u32) = SCRIPT
             .with_borrow_mut(|script| {
                 let (rc, runs) = script
@@ -1039,6 +1057,9 @@ unsafe impl Native for Scripted {
                     0 => limit,
                     _ => budget - children,
                 };
+                let mine: Vec<usize> = (script.queued.iter().copied())
+                    .filter(|&submission| script.submits[submission].qpair == polled)
+                    .collect();
                 let count = if runs {
                     let finished = script.finished.pop_front().unwrap_or(usize::MAX);
                     let reaped = if script.fanout {
@@ -1046,11 +1067,15 @@ unsafe impl Native for Scripted {
                     } else {
                         room as usize
                     };
-                    script.queued.len().min(reaped).min(finished)
+                    mine.len().min(reaped).min(finished)
                 } else {
                     0
                 };
-                (rc, script.queued.drain(..count).collect(), children, room)
+                let ready = mine[..count].to_vec();
+                script
+                    .queued
+                    .retain(|submission| !ready.contains(submission));
+                (rc, ready, children, room)
             });
         let reaped = ready.len().min(room as usize);
         for (position, &submission) in ready.iter().enumerate() {
@@ -1187,8 +1212,14 @@ unsafe impl Native for Scripted {
     /// Completes every queued command with an abort status, however many there are.
     unsafe fn free_io_qpair(qpair: *mut sys::spdk_nvme_qpair) -> i32 {
         record(Call::Free, qpair.addr());
-        let aborted: Vec<usize> =
-            SCRIPT.with_borrow_mut(|script| script.queued.drain(..).collect());
+        let freed = qpair.addr();
+        let aborted: Vec<usize> = SCRIPT.with_borrow_mut(|script| {
+            script.live_pairs.retain(|&held| held != freed);
+            let (aborted, kept): (VecDeque<usize>, VecDeque<usize>) = (script.queued.drain(..))
+                .partition(|&submission| script.submits[submission].qpair == freed);
+            script.queued = kept;
+            Vec::from(aborted)
+        });
         for submission in aborted {
             run_io(submission, Some(ABORTED_BY_REQUEST));
         }
@@ -1442,6 +1473,8 @@ fn a_service_call_that_polls_an_outstanding_statistics_command_allocates_nothing
     );
     assert_eq!(least, (0, 0), "allocations and bytes of one polling call");
 }
+
+pub(super) const DEFAULT_QUEUE_ENTRIES: u32 = 256;
 
 /// A 1 GiB namespace of 512-byte sectors with a 128 KiB transfer limit.
 pub(super) fn facts() -> NamespaceFacts {

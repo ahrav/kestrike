@@ -627,7 +627,14 @@ fn replayed_by_the_takeover(lost: bool) {
             tick(&mut dev.volume, &dev.control);
             dev.volume.take_unit_for(&mut stage)
         });
-        assert_eq!(done, Some(UnitDone::Read { slot, unit }));
+        assert_eq!(
+            done,
+            Some(UnitDone::Read {
+                slot,
+                unit,
+                count: 1
+            })
+        );
     }
     let predecessor = Suffix {
         session,
@@ -1040,6 +1047,20 @@ impl RemovalDraw {
         self.before.iter().chain(&self.after).copied()
     }
 
+    /// Step 1 publishes objects in the returned order.
+    fn published(&self, removal: Removal) -> Vec<u8> {
+        let entry = [self.entry];
+        let mut order: Vec<u8> = (self.before.iter().chain(&entry))
+            .chain(&self.after)
+            .copied()
+            .collect();
+        if removal == Removal::EvictedRefilled && self.after.is_empty() && order.len() > 1 {
+            let last = order.len() - 1;
+            order.swap(last - 1, last);
+        }
+        order
+    }
+
     /// What the lookups of the bystanders' keys give where every bystander serves its own published bytes.
     fn bystanders_served(&self) -> Vec<Looked> {
         self.bystanders()
@@ -1161,7 +1182,7 @@ fn damaged_removal(removal: Removal, at_rest: AtRest, draw: &RemovalDraw) -> Rem
     // so the suffix drains before the pass is published.
     let (entry, body) = (key(draw.entry), draw.body(draw.entry));
     let mut id = None;
-    for n in (draw.before.iter().chain([&draw.entry])).chain(&draw.after) {
+    for n in &draw.published(removal) {
         let lease = publish(&storage, &mut dev, &key(*n), &draw.body(*n))
             .expect("premise (step 1): the bystanders and the entry publish");
         id = id.or((*n == draw.entry).then(|| lease.id()));
@@ -2008,6 +2029,86 @@ fn an_open_block_wakes_the_tick_once_its_flush_interval_passes_and_no_earlier_ca
     assert_eq!(delta_units(&dev.control), [DELTA, DELTA + 1]);
 }
 
+fn open_flushing(storage: &Storage<TestPlatform>) {
+    let limits = SuffixLimits {
+        flush_ns: 10,
+        ..SUFFIX_LIMITS
+    };
+    let own = Suffix {
+        session: predecessor_session().get(),
+        start: 0,
+        certified: 0,
+        end: 16,
+    };
+    let mut log = SuffixLog::default();
+    assert!(log.open((Crc32c::detect(), shard()), (limits, &layout()), own, 0));
+    storage.with_suffix(|current| *current = log).unwrap();
+}
+
+#[test]
+fn the_open_block_gathers_the_records_behind_two_waiting_blocks_and_the_queue_drains() {
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    open_flushing(&storage);
+    let mut now = 1;
+    storage.platform.ticks(&[Some(now)]);
+    let ends = || {
+        storage
+            .with_suffix(|log| (log.head(), log.durable()))
+            .unwrap()
+    };
+    let remove = |now| assert!(matches!(storage.probe_append(now), Some(Ok(_))));
+    while ends().0 < 2 {
+        remove(now);
+    }
+    let tries = || super::super::checkpoint::DELTA_TRIES.with(std::cell::Cell::get);
+    let mut standing = Vec::new();
+    for round in 0..6 {
+        remove(now);
+        now += 20;
+        storage.platform.ticks(&[Some(now)]);
+        tick(&mut dev.volume, &dev.control);
+        let (head, durable) = ends();
+        standing.push(head - durable);
+        if round == 0 {
+            let before = tries();
+            dev.volume.stage_delta();
+            assert_eq!(
+                tries(),
+                before,
+                "the open block's flush time passed and block 0's write is outstanding"
+            );
+        }
+    }
+    assert_eq!(standing, [2, 1, 1, 1, 1, 1]);
+    assert_eq!(ends(), (6, 5), "block 2 took the REMOVEs of three polls");
+}
+
+#[test]
+fn an_open_block_behind_a_failed_block_write_is_sealed_once_the_resent_block_persists() {
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    open_flushing(&storage);
+    storage.platform.ticks(&[Some(1)]);
+    let head = || storage.with_suffix(|log| log.head()).unwrap();
+    assert!(matches!(storage.probe_append(1), Some(Ok(_))));
+    storage.platform.ticks(&[Some(21)]);
+    fail_first_write(&mut dev, 0);
+    assert!(matches!(storage.probe_append(21), Some(Ok(_))));
+    storage.platform.ticks(&[Some(41)]);
+    tick(&mut dev.volume, &dev.control);
+    assert_eq!(
+        (head(), delta_units(&dev.control)),
+        (1, vec![DELTA, DELTA]),
+        "the poll resent block 0 and left the open block open"
+    );
+    settle(&storage, &mut dev.volume, &dev.control);
+    assert_eq!(delta_units(&dev.control), [DELTA, DELTA, DELTA + 1]);
+    assert_eq!(head(), 2);
+}
+
 /// The close's drain ends every mapping without recording a removal, so a successor's replay of the suffix keeps
 /// the drained entries: the suffix tail and the log's head stand where they stood, no delta block follows the
 /// drain, and the media's suffix still holds the entry's INSERT and no REMOVE.
@@ -2212,6 +2313,9 @@ fn an_eviction_and_an_expiry_record_their_removes_and_hold_their_slots_until_dur
 const ENTRY: u8 = 1;
 /// The object a lease keeps resident through the closed-return history.
 const BYSTANDER: u8 = 2;
+/// The closed-return history publishes `NEWEST` after `ENTRY` and evicts `ENTRY`. The successor of the
+/// late-landing history publishes `NEWEST` after its refill and evicts the refill.
+const NEWEST: u8 = 6;
 /// The object of the open arm's refill, of the closed arm's refused fill and of the control's planted record.
 const OTHER: u8 = 3;
 
@@ -2363,6 +2467,7 @@ fn closed_return(arm: ReturnArm) -> ClosedReturn {
     let lease = publish(&storage, &mut dev, &key(ENTRY), &[ENTRY; 40]).unwrap();
     let id = lease.id();
     drop(lease);
+    drop(publish(&storage, &mut dev, &key(NEWEST), &[NEWEST; 40]).unwrap());
     settle(&storage, &mut dev.volume, &dev.control);
     serve(&storage);
     let lsn = log(&storage).1;
@@ -2374,8 +2479,8 @@ fn closed_return(arm: ReturnArm) -> ClosedReturn {
             })
             .collect()
     };
-    let inserted =
-        inserts(0..cut) == [Some(key(BYSTANDER))] && inserts(cut..lsn) == [Some(key(ENTRY))];
+    let inserted = inserts(0..cut) == [Some(key(BYSTANDER))]
+        && inserts(cut..lsn) == [ENTRY, NEWEST].map(|n| Some(key(n)));
     let locator = storage.live_pool().unwrap().records()[id.slot_index()].locator();
     let written = extent(&storage, &dev.control, locator);
     let (start, end) = (
@@ -2931,11 +3036,14 @@ fn late_landing(lands: bool) -> LateLanding {
             });
             let late_key = key(LATE);
             let refilled = fill_beside(storage, volume, control, &late_key, (&late_key, &REFILL));
+            let newest = key(NEWEST);
+            let newer = fill_beside(storage, volume, control, &newest, (&newest, &REFILL));
             drop(aside);
             assert_eq!(
-                refilled,
-                (Some(LookupError::Missing), Ok(())),
-                "premise: the late key misses, and the successor's refill of it is acknowledged"
+                (refilled, newer.1),
+                ((Some(LookupError::Missing), Ok(())), Ok(())),
+                "premise: the late key misses, and the successor's refill of it and its fill behind that \
+                 refill are acknowledged"
             );
             let mut reader = storage.register().unwrap();
             let refill =
@@ -2967,10 +3075,10 @@ fn late_landing(lands: bool) -> LateLanding {
             let durable = storage.with_suffix(|log| log.durable()).unwrap();
             let landed = range_records(&media.borrow(), successor, start..durable);
             assert!(
-                matches!(&landed[..], [Record::Insert(entry), Record::Remove { identity, .. }]
-                    if entry.key == late_key && *identity == identity_of(entry)),
-                "premise: the successor's suffix holds, on the media, the INSERT of its refill and the REMOVE \
-                 that names that refill alone: {landed:?}"
+                matches!(&landed[..], [Record::Insert(entry), Record::Insert(newer), Record::Remove { identity, .. }]
+                    if entry.key == late_key && newer.key == newest && *identity == identity_of(entry)),
+                "premise: the successor's suffix holds, on the media, the INSERT of its refill, the INSERT of \
+                 its fill behind that refill and the REMOVE that names that refill alone: {landed:?}"
             );
 
             // Step 6.
