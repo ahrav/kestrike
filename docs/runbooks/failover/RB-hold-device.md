@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 82 |
+| Revision | 84 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -804,8 +804,18 @@ without one (`DataplaneError::NoEni`). So for every owner the reboot stays the o
 running boot, and the proof lifts no owner's mark until a proof of the network function stands beside it.
 
 The mark names a boot and no device. While a mark holds the running boot's id, release no device of that
-state directory and bind none: neither act of the binder reads the mark, and a proof behind a new bind
-would show the new volume's controller quiet and nothing of the controller the mark was laid for. Remove no
+state directory and bind none: a proof behind a new bind would show the new record's controller quiet and
+nothing of a function the mark was laid for. Behind a release, a bind of another volume would give the
+proof that volume's controller, and a bind of the volume alone would give it a record that names no
+network function. `kestrike-bind` holds the rule. A bind, with `--earlier-boot` or without, and a release,
+with `--detached` or without, read the mark under the state directory's owner lock, ahead of the record and
+of every device, and refuse with exit status 1 and the line
+`kestrike-bind: Marked: cell-unstopped holds this boot's id: a process may have taken this state directory's device in this boot, and no stop of it was proven; reboot the host before the next start`,
+with no driver file, no network state and no record written. An entry at a name
+`cell-unstopped.<pid>.aside` that holds this boot's id refuses the same way, and so does an entry that does
+not read as the mark of another boot. The mark of another boot bars neither command. The way on is the
+reboot and, behind it, the bind with `--earlier-boot`
+([RB-bind-volume](RB-bind-volume.md#the-bind-at-boot)). Remove no
 entry `cell-unstopped` by hand inside that boot either, at its name or at a name `cell-unstopped.<pid>.aside`:
 the removal skips every check of the proof, and the next start then sets bus mastering for a function that
 can still write the memory of an ended process.
@@ -815,11 +825,13 @@ it is refused, with the pool's path in its line, where the group or other users 
 while its sticky bit is clear, because another user could then rename the directory that holds a killed
 owner's pages: give the pool's directory mode 0700, or set its sticky bit, and start again.
 
-On this tree the owner binary is a lab build ([RB-activation](RB-activation.md)). Its start gives the proof no
-mark of the instance the entry's bind bound, since a bind writes mappings format 4, which holds none, so the
+On this tree the owner binary is a lab build ([RB-activation](RB-activation.md)). Its proof takes the mark of
+the instance that the entry's bind bound from the mappings record that it holds to the boot: a bind writes
+mappings format 5, which states that mark for each device. Over a record of format 4, which states none, the
 proof refuses
-ahead of every device access, with `the mapped device entry carries no mark of the instance its bind bound`,
-and every start under a mark of the running boot ends with status 10 until the host boots again.
+ahead of every device access, with `the mapped device entry carries no mark of the instance its bind bound`.
+Over a record of either format every start under a mark of the running boot ends with status 10 until the
+host boots again, by the refusal of a recorded network function above.
 
 A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) is given no standby, so
 nothing serves it until a start passes.
