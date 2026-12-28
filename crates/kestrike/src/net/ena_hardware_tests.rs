@@ -1059,6 +1059,7 @@ pub(super) const SPDK: crate::storage::SpdkConfig = crate::storage::SpdkConfig {
     queue_pairs: 1,
     timeout_io_us: 30_000_000,
     timeout_admin_us: 30_000_000,
+    slice: None,
 };
 
 /// The owner's reservation limits on its volume.

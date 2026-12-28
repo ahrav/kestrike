@@ -189,6 +189,7 @@ fn an_attach_whose_rollback_leaves_its_stop_unproven_parks_in_the_hold_with_its_
                 let attach = |registration: &mut ArenaRegistration<'_>| -> Attached {
                     let brief = SpdkConfig {
                         timeout_admin_us: 1,
+                        slice: None,
                         ..CONFIG
                     };
                     let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();

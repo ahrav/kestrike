@@ -31,6 +31,7 @@ pub(super) const CONFIG: SpdkConfig = SpdkConfig {
     queue_pairs: 1,
     timeout_io_us: 1_000_000,
     timeout_admin_us: 1_000_000,
+    slice: None,
 };
 
 fn binding(bdf: &str) -> NvmeBinding {
