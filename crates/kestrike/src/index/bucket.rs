@@ -148,7 +148,8 @@ impl PairForm {
         low | (low.wrapping_mul(SPREAD) & !stored)
     }
 
-    /// The pair word that names `slot` under `tag`, a tag of this form.
+    /// The pair word that names `slot` under `tag`, a tag of this form. `slot`
+    /// is below `2^(19 + e)`, as every slot of a volume of this form is.
     #[inline(always)]
     const fn pack(self, tag: u16, slot: u32) -> u32 {
         let shift = SLOT_BITS + self.0;

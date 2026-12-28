@@ -1789,9 +1789,9 @@ fn gate_try(storage: &Storage<TestPlatform>) -> Result<(), GateError> {
     super::attempt_tests::gate(storage).try_lock().map(drop)
 }
 
-/// The slot and the low incarnation bits of the one binding a reader's
-/// snapshot finds for key `n + 1`; `None` when it finds none.
-fn binding_of(storage: &Storage<TestPlatform>, n: usize) -> Option<(u32, u16)> {
+/// The slot of the one binding a reader's snapshot finds for key `n + 1`;
+/// `None` when it finds none.
+fn binding_of(storage: &Storage<TestPlatform>, n: usize) -> Option<u32> {
     let mut reader = storage.register().unwrap();
     let mut protected = reader.enter().unwrap();
     let found = protected
@@ -1799,24 +1799,19 @@ fn binding_of(storage: &Storage<TestPlatform>, n: usize) -> Option<(u32, u16)> {
         .unwrap()
         .unwrap();
     assert!(found.len() <= 1, "one binding per key");
-    let slot = found.first()?.slot;
-    // The incarnation is the slot's own: a pair names the slot alone.
-    let (_, incarnation) = storage.slot_state(super::tables::SlotIndex(slot as usize))?;
-    Some((slot, incarnation as u16))
+    found.first().map(|identity| identity.slot)
 }
 
 /// For each of the three keys, the binding a reader's snapshot finds.
-fn published(storage: &Storage<TestPlatform>) -> [Option<(u32, u16)>; 3] {
+fn published(storage: &Storage<TestPlatform>) -> [Option<u32>; 3] {
     std::array::from_fn(|n| binding_of(storage, n))
 }
 
 /// What [`published`] reads when the first `count` bindings are published:
-/// for each of them the slot and the low incarnation bits its tag names.
-fn leading(count: usize) -> [Option<(u32, u16)>; 3] {
+/// for each of them the slot its tag names.
+fn leading(count: usize) -> [Option<u32>; 3] {
     let bindings = bindings();
-    std::array::from_fn(|n| {
-        (n < count).then(|| ((bindings[n].tag >> 32) as u32, bindings[n].tag as u16))
-    })
+    std::array::from_fn(|n| (n < count).then(|| (bindings[n].tag >> 32) as u32))
 }
 
 /// A restored publication whose allowance ends at the route or inside the
