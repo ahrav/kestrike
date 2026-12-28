@@ -85,9 +85,12 @@ fn a_drained_reply_queue_hands_a_listing_back_to_the_fixture_s_table() {
     assert_eq!(*kernel.solicits.borrow(), ["10.0.1.9 dev ens6"]);
 }
 
-/// One read is two `ip` processes: the first is fed the proxy listing of
+/// One read is two listings, each fed to a start of `ip` of its own: the
+/// first is fed the proxy listing of
 /// every device, as a settled listing run, and the second the ordinary
-/// listing of the ENI's, as a plain one. Each prints one JSON array on a
+/// listing of the ENI's, as a plain one. The fake kernel answers a settled
+/// listing run in one process, so the read is two processes here; the
+/// tool runner starts `ip` two to six times for the proxy listing. Each prints one JSON array on a
 /// line of its own, and the hop's MAC is
 /// the `lladdr` member of its entry. The listings are those a build of
 /// iproute2 6.1.0 and one of 6.10.0 printed. A read that fed both

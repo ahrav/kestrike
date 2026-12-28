@@ -39,7 +39,7 @@
 //! neighbor read are
 //! therefore settled listing runs ([`Kernel::start_settled_listing`]),
 //! which run the program again until two runs in a row agree and hold each
-//! line of the runs before them. The cases at the end of this file put
+//! line of the runs before them. Cases of this file put
 //! such a listing run through a [`TORN`]
 //! stand-in, which the tool runner starts itself, once for each run: it
 //! prints the fake host's listing without one route on the runs the case
@@ -49,9 +49,12 @@
 //!
 //! A capture also holds the listings of its IPv6 program to the route
 //! census: it counts a run only where the census, read ahead of the first
-//! run and behind each run, stood still across it. The last case scripts
+//! run and behind each run, stood still across it. The case
+//! `a_bind_whose_ipv6_capture_runs_across_a_moved_route_census_counts_no_such_run`
+//! scripts
 //! that census read by read, as a file of the fixture's `proc` that hands
-//! each read the next of the case's texts.
+//! each read the next of the case's texts, and the case of a host without
+//! IPv6 takes the census away.
 //!
 //! The proxy listing of a bind's neighbor read is one JSON array on one
 //! line, and the kernel flags no listing of proxy entries either. The
@@ -1940,7 +1943,8 @@ fn a_bind_whose_capture_s_first_run_is_torn_beside_a_moving_lifetime_is_judged_b
 /// How many reads of a still census stand ready behind the reads a case
 /// scripts around the IPv6 program of one capture. A bind that passed that
 /// capture reads the census again at its second capture and takes of
-/// these, so the case then shows a bind and no census that ran out.
+/// these, so the case then shows what the bind came to and no census
+/// that ran out.
 const STILL_BEHIND: usize = 8;
 
 /// Binds the fixture's ENI on a host with IPv6 whose complete IPv6 listing
@@ -1985,9 +1989,10 @@ fn bound_under_a_census(
 /// A capture counts a run of its IPv6 program toward the agreement only
 /// under a still route census, read ahead of the first run and behind each
 /// run. The kernel begins a listing of the IPv6 routes again at the root
-/// once the tree changed between two of its replies and passes over the
-/// routes it had counted, so a route that stood throughout is lost where
-/// another left meanwhile, and two runs can each lose it and agree. Every
+/// once the tree changed between two of its replies and passes over as
+/// many of the tree's nodes that hold routes as it had finished, so a
+/// route that stood throughout is lost where
+/// a node ahead of it left meanwhile, and two runs can each lose it and agree. Every
 /// such loss has a deletion ahead of it, which the census counts. A route
 /// that the complete IPv6 listing names under the ENI stands on the host
 /// from the start, and each row scripts the census read by read: only its
@@ -2010,7 +2015,8 @@ fn bound_under_a_census(
 /// run does not count, and its lines still bind the answer: the runs that
 /// agree lack a line it printed, so the read fails behind six runs and the
 /// bind is refused with `"ip"`. A read that dropped the lines of a run the
-/// census moved across would take the second and the third run and bind.
+/// census moved across would take the second and the third run and pass
+/// that capture.
 ///
 /// In the fourth row every run prints the listings whole and the census
 /// moves across the second run alone. The first and the third run stand
@@ -2117,7 +2123,8 @@ const LEFT: &str = "[{\"dst\":\"10.0.1.77\",\"dev\":\"ens6\",\"proxy\":null}]";
 /// entry alone. The read runs `ip` again, no two runs in a row agree and
 /// hold the line the first run printed, and the bind is refused with
 /// `"neighbors"` behind six runs, before any driver write and with no
-/// record: a proxy table that changes during a read refuses the bind. A
+/// record: proxy runs of one read that print different listings refuse
+/// the bind. A
 /// bind that read the proxy listing once would find no proxy entry of the
 /// hop, take the hop's MAC from its reachable entry and succeed.
 ///

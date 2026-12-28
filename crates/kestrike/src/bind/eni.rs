@@ -139,14 +139,19 @@
 //! (`HostRoutes` states what they can still leave
 //! out). On a host with IPv6 the capture also holds the runs of its IPv6
 //! program to the census of the IPv6 route tables (`route_census`), which
-//! it reads ahead of the first run and behind each run: the kernel begins
+//! it reads ahead of the first run and behind each run, on the calling
+//! thread and under no bound of the runs': the kernel begins
 //! a listing of those tables again at the root once the tree changed
-//! between two of its replies and passes over the routes it had counted,
+//! between two of its replies and passes over as many of the tree's nodes
+//! that hold routes as it had finished,
 //! so two runs can each lose a route that stood throughout and agree, and
 //! each such loss has a deletion ahead of it, which the census counts. A
 //! run the census moved across does not count toward the agreement, its
 //! lines still bind the answer, and it costs one further run of the six;
-//! a census that cannot be read refuses with `"ip"`. The third program,
+//! a reading of the census that fails around those runs refuses with
+//! `"ip"`, behind the resolution's `"ipv6_route"` and the capture's
+//! `"addresses"`, which a host whose census cannot be read at all meets
+//! first. The third program,
 //! the address listing, lists no route and no
 //! rule: it is a plain listing run (`Kernel::start_listing`), read once. Its
 //! refusals keep their order among themselves; a resolution of the ENI
@@ -249,13 +254,17 @@ const IP_DEVICE: [&str; 5] = ["-json", "-details", "-N", "-batch", "-"];
 /// in the closed form of [`listing`]. `-4` holds each listing to the IPv4
 /// entries, and under `-N` the tool prints an entry's protocol as its
 /// number and reads no names file of the host. A neighbor read starts
-/// the program once for each of its two listings, with that listing's
-/// one command, so each array has to itself the 1 MiB a tool's run may
+/// the program for each of its two listings with that listing's one
+/// command, the proxy listing in two to six runs where it succeeds and
+/// the ordinary listing in one, so each array of each run has to itself
+/// the 1 MiB a tool's run may
 /// print: the proxy listing with the proxy entries of other devices among
 /// them, and the ordinary listing with the entries of addresses no peer
-/// routes through. A reachable entry with its hardware address takes 69
+/// routes through. A reachable entry with its hardware address and no
+/// flag or protocol member takes 69
 /// to 77 bytes by the length of its address, so a table of about 13,600
-/// to 15,000 such entries fits the ordinary listing and a larger one
+/// to 15,000 such entries fits the ordinary listing, fewer where entries
+/// hold more members, and a larger one
 /// refuses each bind with `neighbors`.
 const IP_NEIGHBORS: [&str; 5] = ["-4", "-json", "-N", "-batch", "-"];
 const IFF_UP: u32 = 1;
@@ -404,9 +413,11 @@ const READS: [Duration; 4] = [
 /// one around each listing of the address table: two runs that each lost
 /// the same IPv6 route to a change of the tree between two replies
 /// agree, and each stands across a deletion the census counts. The lines
-/// of a run that does not count still bind the answer, and a census that
-/// cannot be read fails the run. The census counts no rule and no IPv4
-/// route: the IPv4 listings and the rule listings of both families are
+/// of a run that does not count still bind the answer, and a reading of
+/// the census that fails fails the run. The census counts no rule and no IPv4
+/// route, so it shows no lost rule; it still decides whether a run of the
+/// IPv6 program counts, with that program's rule listing. The IPv4
+/// program's listings are
 /// settled by the agreement alone.
 /// The third program, the address listing, lists no route and no rule: it
 /// is a plain listing run ([`Kernel::start_listing`]), read once, and a
@@ -1586,9 +1597,12 @@ impl Host {
         // the kernel while the others do. Each is finished here,
         // inside the bounds of its run, ahead of the first judgment of
         // any listing: a refusal below returns with no program left to
-        // its drop, and a finish
+        // its drop but one, and a finish
         // that fails has reaped its tool or given it up inside its own
-        // cleanup bound. A refusal above returns ahead of the feed and
+        // cleanup bound. The one is the first run of the IPv6 program
+        // where the census's reading at its feed failed: that run is fed,
+        // and its finish returns the reading's error and leaves the run to
+        // its drop, inside the finish. A refusal above returns ahead of the feed and
         // leaves the three programs to their drops. Where the system kernel's
         // `start_settled_listing` and `start_listing` started them, each
         // drop kills a listing run, for each of the two programs that list
@@ -1601,12 +1615,14 @@ impl Host {
         // each line of the runs before them; the runs of one program share
         // the first run's deadline for their input, output and exit waits.
         // The IPv6 program's settled run also takes the route census at
-        // its feed, where it is fed a command, and behind each of its
+        // its feed, where its input is not empty, and behind each of its
         // runs, and counts a run only under a still one (`shown_census`).
         // The address listing is a plain listing run, read once.
         // The three finishes follow one another, so the three
         // end within the latest program's deadline, one cleanup bound for
-        // each of the three and the start of a further run. The IPv6
+        // each of the three, the start of a further run and the readings
+        // of the census, which run on this thread under no bound of the
+        // runs'. The IPv6
         // run's failure is judged where its listing is read: behind the
         // judgment of the address listing, of a line behind the first IPv4
         // rule that no index leads and of each route line of the IPv4 listing,

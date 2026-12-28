@@ -1680,7 +1680,8 @@ impl Kernel for Relayed<'_> {
 /// A capture finishes each program it fed ahead of its first judgment of
 /// any listing, so a capture that refuses returns with no program
 /// left to its drop, which signals the tool and reaps it in a wait with no
-/// bound. Each row runs the capture over three live tools and counts, in the
+/// bound, but the fed first run of its IPv6 program where the route
+/// census's reading at that run's feed failed, which no row scripts. Each row runs the capture over three live tools and counts, in the
 /// runner's record of its waits and signals, the exits a wait that does
 /// not block returned, which a finished run makes, and the signals and
 /// blocking waits, which the drop of an unfinished runner makes. The rows:
@@ -3271,7 +3272,8 @@ impl TableReads {
         left
     }
 
-    /// Ends the reads and asserts the code under test took each of them and none past the last.
+    /// Ends the reads and asserts the code under test took each of them. A read past the last finds the file that
+    /// stands behind them and is not counted, so this shows no upper bound of the reads.
     fn all_taken(self) {
         assert_eq!(self.left(), 0, "reads the code left untaken");
     }
@@ -3398,7 +3400,7 @@ fn a_second_link_local_address_a_listing_lost_to_a_deletion_still_refuses_the_ca
     const ADDRESSES: Result<(), EniError> = Err(EniError::Unverifiable("addresses"));
     // A capture in a namespace that holds an IPv6 address takes its IPv6 routes from `ip`, whose listings
     // it holds to the census: one that passes the address table reads the census ahead of the IPv6
-    // program's answer and behind it, and no further.
+    // program's answer and behind it.
     let cases: [Listings<'_, Result<(), EniError>>; 6] = [
         (&[&lost, &whole, &whole], &[(0, 0), (0, 0), (0, 0)], IPV6),
         (
@@ -3454,7 +3456,7 @@ fn a_second_link_local_address_a_listing_lost_to_a_deletion_still_refuses_the_ca
 /// and behind it. Across a deletion the census counts, which leaves the count of routes as it was, the answer
 /// does not count and the fake has no second one: the capture refuses with `ip`. So it does where the census
 /// cannot be read around the answer, here as a file of one line that holds no seven counts. Under a still census
-/// the same answer passes, and the capture takes those two reads and no third. A capture that gave its IPv6
+/// the same answer passes, and the capture takes those two reads. A capture that gave its IPv6
 /// program no census would pass the first two rows. The compare is the fake kernel's here; the case of
 /// `interrupted_listing_tests.rs` that scripts the census holds the tool runner's own compare to all seven counts.
 #[test]

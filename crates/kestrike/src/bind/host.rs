@@ -34,9 +34,11 @@ type Listing = Vec<(OsString, Option<String>)>;
 /// A reading of the kernel's own counts of the tables a listing walks,
 /// which a settled listing run takes around its runs
 /// ([`Kernel::start_settled_listing`]). Two readings that are equal show
-/// no change of those tables that the kernel counts between them, and a
+/// equal counts at the two readings and no more: changes between them can
+/// cancel, and the kernel keeps its counts apart from the tables. A
 /// reading that cannot be taken returns its error, which fails the run
-/// that asked for it. A capture gives the census of its network
+/// that asked for it. A reading runs on the calling thread under no bound
+/// of the run's, so it has to return promptly. A capture gives the census of its network
 /// namespace's IPv6 route tables (`route_census` in `eni.rs`): five of
 /// the kernel's seven counts, each in its place.
 pub type Census<'c> = dyn Fn() -> io::Result<[u32; 7]> + 'c;
@@ -200,8 +202,9 @@ pub trait Kernel {
     }
 
     /// Starts `program` as [`start_listing`](Self::start_listing) does, for
-    /// a settled listing run: a listing run that applies the rule of
-    /// `settled_table` in `eni.rs` to a tool's output. Its
+    /// a settled listing run: a listing run read again until two of its
+    /// runs agree, as `settled_table` in `eni.rs` reads a table again
+    /// until two of its listings do. Its
     /// [`finish`](Fed::finish) runs the program again on the same input,
     /// each run started behind the end of the one before, until two runs
     /// in a row agree and hold each line that a run before them printed,
@@ -217,10 +220,11 @@ pub trait Kernel {
     ///
     /// The kernel answers a listing of routes or of rules in several
     /// replies once it passes one reply's size, holds no lock between two
-    /// replies and resumes by a count of the entries it has passed: among
-    /// the routes of one destination in an IPv4 listing, over the rules in
-    /// a rule listing, and over the whole tree in an IPv6 listing once that
-    /// tree changed. An entry removed between two replies therefore keeps a
+    /// replies and resumes by a count of what it has passed: of the routes
+    /// of one destination in an IPv4 listing, of the rules in
+    /// a rule listing, and, in an IPv6 listing once its tree changed, of
+    /// the tree's nodes that hold routes, a node holding every route of one
+    /// prefix. An entry removed between two replies therefore keeps a
     /// later one, which stood throughout, out of the listing. The kernel
     /// flags no such listing as interrupted, so `ip` prints nothing on its
     /// standard error and a plain listing run reads the listing as whole. A
@@ -260,17 +264,26 @@ pub trait Kernel {
     /// no census every run counts. A capture holds its IPv6 program to the
     /// census of the IPv6 route tables: the kernel begins a listing of
     /// those tables again at the root once the tree changed between two
-    /// replies and passes over the routes it had counted, so a route that
-    /// stood throughout is lost only where another left meanwhile, which
-    /// that census counts. The kernel keeps its counts apart from the
+    /// replies and passes over as many of the tree's nodes that hold routes
+    /// as it had finished, so a route that
+    /// stood throughout is lost only where a node ahead of it left the
+    /// tree meanwhile, which takes a route's deletion, and the kernel's
+    /// route delete raises a count of that census that never falls. Two
+    /// equal readings show equal counts and no more: other changes between
+    /// them can cancel, as the siblings a replaced multipath route takes
+    /// with it, which lower the count of routes with no deletion counted,
+    /// and a route added behind them. The kernel also keeps its counts apart from the
     /// trees a listing walks, so a run under a still census can still
     /// have lost a route. The census counts the routes of the IPv6 tables
-    /// and no rule: the rule listings of both families and each IPv4
-    /// listing are settled by the agreement alone.
+    /// and no rule, so it shows no lost rule; it still decides whether a
+    /// run of the IPv6 program counts, with that program's rule listing.
+    /// The IPv4 program's listings are settled by the agreement alone.
     ///
     /// The runs share the first run's deadline for their input, output and
     /// exit waits; a further run's start and the cleanup bound of a run
-    /// that is stopped lie outside it. A run that fails,
+    /// that is stopped lie outside it, and so does each reading of a
+    /// census, which runs on the calling thread under no bound of the tool
+    /// runner's. A run that fails,
     /// by the rules a plain listing run fails by, ends the read with its
     /// error, and no further run is started. Where no two runs in a row
     /// agree and hold each line of the runs before them, the read fails:
@@ -500,7 +513,7 @@ pub trait Fed {
     /// settled listing run ([`Kernel::start_settled_listing`]). A settled
     /// listing run starts each further run inside this call, so it also
     /// returns the lookup or spawn error of such a run, behind a start that
-    /// succeeded. The system kernel answers a read that settled on no
+    /// succeeded, and the error of a reading of its census that fails. The system kernel answers a read that settled on no
     /// listing as `InvalidData`; another implementation names its own kind.
     fn finish(self: Box<Self>) -> io::Result<String>;
 }
@@ -638,7 +651,9 @@ impl Fed for SettledListing<'_> {
     /// of the run, which the feed or the run before it left. Each further
     /// run is a listing run given the first run's deadline for its input,
     /// output and exit waits, so every run has ended, reaped or given up
-    /// inside its cleanup bound, when this returns.
+    /// inside its cleanup bound, when this returns. The readings of the
+    /// census run between the runs on the calling thread, outside that
+    /// deadline.
     ///
     /// # Errors
     ///

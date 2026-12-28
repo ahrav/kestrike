@@ -264,14 +264,18 @@ also reads the kernel's counts of the IPv6 route tables,
 `/proc/net/rt6_stats`, ahead of the first run of its IPv6 program and
 behind each run, and takes a run of that program only where the counts
 stood still across it: a run they moved across is made again, inside
-the six, and a capture that cannot read the counts refuses with `ip` as
-well. Of the file's seven counts it compares five: the third and the
+the six, and a reading of the counts that fails around those runs
+refuses with `ip` as well; a host whose counts cannot be read at all is
+refused ahead of them, with `ipv6_route` or `addresses`. Of the file's
+seven counts the capture compares five: the third and the
 sixth move with traffic while no table changes and are left out. A
 bind reads the proxy neighbor entries of the host the same way,
 as runs of `ip` that must print the same listing twice in a row, and
-the other neighbor entries of the ENI in one run: a proxy entry that is
-added or removed between two runs of that read refuses the bind with
-`neighbors`. A release reads the host's links as the JSON
+the other neighbor entries of the ENI in one run behind them: a read
+whose proxy runs print different listings, as they do for a proxy
+entry that one run lists and another lacks, refuses the bind with
+`neighbors`, and a proxy entry added behind the last of those runs is
+not seen by that read. A release reads the host's links as the JSON
 `ip -json -details link show` prints, ahead of its first command and
 again in its route read, behind the route listings, in
 a closed form: one array of objects, each device's `ifindex` an
