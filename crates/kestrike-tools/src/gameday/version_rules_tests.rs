@@ -177,6 +177,13 @@ const CONTROL_SAID: &[(&str, &[(&str, &str)])] = &[
         )],
     ),
     (
+        "a standby on the stopped host",
+        &[(
+            "others-keep-owner",
+            "('disproven', ['s5 names standby h1 at 200, the stopped host, not h4'], False)",
+        )],
+    ),
+    (
         "generation",
         &[(
             "no-generation-change",

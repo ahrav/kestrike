@@ -6,7 +6,10 @@ standby takes, what a client reaches and what a zone cannot do. Each figure
 is the start plan's (`crates/kestrike/src/host/plan.rs`) or a constant that
 the text names, but for the three shares of
 [Invalidated keys](#invalidated-keys), which are counts of evenly spread
-keys, and its two projections, whose rates are assumed. The case
+keys, and its two projections, whose rates are assumed, the two workloads
+of [How many owners a rate of changes takes](#how-many-owners-a-rate-of-changes-takes),
+which are assumed as well, the runs on a simulated device that the text
+names, and the provider's quota for one table. The case
 `host::plan::sizing::tests::the_sizing_page_states_the_plan_s_figures` of the
 test target `failover_unit` reads this page. It fails for a figure of three
 digits or more that the case does not state, and for a sentence that the
@@ -140,7 +143,7 @@ writes of the evicted objects come on top.
   allowance counts it in the recovery's input bytes and in the slot's
   decode. A drive of 5,624,999,997,440 bytes, the whole units of 5,625 GB,
   plans at 1,024 keys with a guard of 171,660,992 bytes and an engine
-  charge of 196,402,464 bytes. Under the absent `engine_bytes` a volume of
+  charge of 196,402,448 bytes. Under the absent `engine_bytes` a volume of
   7,690,390,585,344 bytes plans at 1,024 keys, and one of 4,096 bytes more
   is refused at the engine budget. On that drive the absent key admits
   458,688 keys of 1,024 bytes, and the start's allowance there passes
@@ -176,7 +179,8 @@ from the layout's entries, `keys_max` and 64 more:
   and of the replay of a full delta region in four suffixes, 136 bytes an
   entry for the warm attach, the recovery's input bytes twice, the capture
   policy's side list, the arena's backing, the pool's lists of slots by
-  place, and a thirty-second of that sum. The lists take 8 bytes an entry
+  place, a fifth of 1,073,741,824 bytes for the shard's coverage, and a
+  thirty-second of that sum. The lists take 8 bytes an entry
   and 4 bytes for each 256 payload units, and the volume's attach allocates
   them. The recovery's input bytes hold the warm load's guard, so this
   budget follows the volume's units as well.
@@ -184,12 +188,26 @@ from the layout's entries, `keys_max` and 64 more:
   pass's charges: 88 bytes an entry for its copy of the cut, 4,105 bytes for
   each unit of the checkpoint slot, and a thirty-second of that sum.
 
+A full delta region in four suffixes is 736,371,941 bytes of a warm start's
+charges, and the coverage's share 214,748,364. An earlier build charged a
+start the records of 1,027 blocks a suffix and no coverage, and its
+allowance stood at 1,073,741,824 bytes for every sizing the absent
+`engine_bytes` admits.
+On a volume of 64 GiB with objects of 1,024 bytes the allowance is
+1,073,741,824 bytes at 4,096 keys and at 99,000, 1,408,914,241 at 1,000,000
+and 1,713,256,909 at 1,817,612, the most keys the absent `engine_bytes`
+admits there.
+An owner of 99,000 keys or fewer asks what it asked under the earlier
+charge.
+28 owners of 1,000,000 keys ask 9,384,827,676 bytes more for their starts
+than under that charge, and 219 such owners 73,402,759,323.
+
 The line `budgets` of the command prints both with their sum, and an owner's
 start ends with status 1 on a host whose available memory is below that sum.
 At 20,000,000 keys of 1,024 bytes on 128 GiB the engine charge is
-3,109,428,512 bytes. Under an `engine_bytes` of 4,294,967,296 the start's
-allowance is about 7,863 MB, the capture's headroom 3,880,034,268 bytes
-and the sum about 16,038 MB.
+3,109,428,496 bytes. Under an `engine_bytes` of 4,294,967,296 the start's
+allowance is about 8,488 MB, the capture's headroom 3,880,034,268 bytes
+and the sum about 16,663 MB.
 
 The layout follows `keys_max` and no budget, so a start under a changed
 `engine_bytes` opens warm over a volume that the same `keys_max` laid out.
@@ -197,13 +215,37 @@ On a simulated device, owners of 8,000,000 and of 20,000,000 keys started
 cold, loaded a checkpoint of every key, wrote a checkpoint of their own and
 started warm from it. No device has run an owner above the first table's
 keys. The plan's times stand as they were: the delta region's blocks, the
-pace of a capture pass's unit writes, the roll cap and the capture ceiling
-are constants, so a pass over more entries takes longer in proportion. A
-pass writes one unit of 41 entries each 100 microseconds. Above 4,100,000
-entries its paced writes alone pass the roll cap of 10 seconds: above this
-a requested exit does not end inside its cap, so its fills stop for the cap
-and the tenure resumes. Above 24,600,000 entries the paced writes alone pass
-the capture ceiling of 60 seconds, and passes run back to back.
+roll cap and the capture ceiling are constants, and the pace of a capture
+pass's unit writes is a constant of the device kind, so a pass over more
+entries takes longer in proportion. A unit's write and its read-back take
+8,192 bytes of the recovery share, and the share sets the interval between
+unit writes. A pass on an EBS volume and on a rotating disk writes one unit
+of 41 entries each 122,071 nanoseconds, under a share of 64 MiB a second.
+Above 3,358,679 entries its paced writes alone pass the roll cap of 10
+seconds: above this a requested exit does not end inside its cap, so its
+fills stop for the cap and the tenure resumes. Above 20,152,197 entries the
+paced writes alone pass the capture ceiling of 60 seconds, and passes run
+back to back where each lets in more than a quarter of the region's blocks,
+above 68 blocks a second; an owner of fewer changes starts a pass once for
+each quarter of the region ([How a tenure ends](#how-a-tenure-ends)). On an NVMe device a unit comes each 40,960 nanoseconds, and
+each 20,480 while the journal presses, so the two counts are 10,009,740 and
+60,058,563.
+
+On an EBS volume and on a rotating disk the same pace bounds the fills
+beside a pass. A tenure of 8,000,000 keys holds at most the 16,387 blocks of
+its delta region above its last settled cut
+([How a tenure ends](#how-a-tenure-ends)), past that room each PUT ends
+failed until the tenure rolls or a pass's publication settles, and a roll
+starts only while no pass runs (`Duties::roll_starts` in
+`crates/kestrike/src/host/duties_roll.rs`). So the fills past the room fail
+until a pass that is open at the room's end settles. A pass spans as many
+blocks of the room as the log writes in its time, and it spans half the
+room, 8,193 blocks, from that count over the pass's time: 343 blocks a
+second at 8,000,000 keys, whose pass takes 23.8 s, which is 343 fills a
+second where each fill takes a block of its own. From that rate on, every
+pass that starts in the second half of the room is still open at the room's
+end. The figure is arithmetic over the plan's values, and no run on a drive or on a simulated device stands behind
+it.
 
 Every host that owns or stands by for a volume states the same
 `engine_bytes`: a standby whose file omits the key refuses a sizing past
@@ -211,6 +253,23 @@ the default at its plan, ahead of the volume. A build from before the key
 refuses a file that states it, so the line is added behind the build and
 taken out ahead of an earlier one, and a volume of more keys than
 268,435,456 bytes admit has no plan under an earlier build.
+
+State an `engine_bytes` above the least value that holds. The refusal at
+the engine budget prints the charge it asked as `requested`, and that count
+is exact to the byte for the build that printed it. A later build can charge
+the same sizing more: two builds of 27 and 28 December 2026 moved the charge
+that the plan's cases hold for one sizing from 268,438,792 to 268,438,800
+and to 268,438,816 bytes, by 8 and by 16 bytes, and a third
+took the 16 bytes off again. An owner whose file states
+the least value of the build before such a move is refused at its next
+start, which ends with status 2, and its supervisor starts it no more. Leave
+1,048,576 bytes above the printed count: that holds 65,536 moves of 16
+bytes, and the host holds that much more for the owner. A build that changes
+what it charges for an entry moves the charge by that change for each entry,
+which no fixed room holds, and a file that omits the key at the most keys of
+the table above has no room at all. So ahead of a wave the target build's
+`kestrike-inspect plan` runs over each owner's values
+([RB-wave](runbooks/failover/RB-wave.md) step 1).
 
 ## What each owner and each standby takes
 
@@ -230,14 +289,16 @@ each takes:
   same size, the capture's headroom, which bounds a checkpoint pass's copy
   of its cut and its stage's units apart from the start budget; and
   hugepages for an arena of 44,040,192 bytes, 21 pages of 2 MiB at a
-  `registrant_max` of 8. Where the configuration omits `engine_bytes`, the
-  engine budget and the two budgets of that size
+  `registrant_max` of 8. Where the configuration omits `engine_bytes` and
+  the start budget stands at that size, the engine budget and the two
+  budgets
   bound a role's charges at 2,415,919,104 bytes together, and the hugepages
   stand beside that sum. Near the most keys of the first table a warm
   start's charges pass the start budget: at 1,834,944 keys of 1,024 bytes
-  on 1 GiB the start's allowance is 1,088,066,046 bytes and the three
-  budgets hold 2,430,243,326 bytes. A larger owner's three budgets are larger, and so
-  is the start budget of a volume whose guard lifts a warm start's charges
+  on 1 GiB the start's allowance is 1,713,057,089 bytes and the three
+  budgets hold 3,055,234,369 bytes. A larger owner's three budgets are larger, and so
+  is the start budget of an owner whose entries, beside a full delta region
+  and the coverage's share, lift a warm start's charges
   past that size ([A larger owner](#a-larger-owner)). An owner's coverage stands beside both: at most
   208 bytes for each entry of its shard's pages (56 more while its table
   grows), which no budget holds
@@ -259,7 +320,7 @@ and its standby entries together. `HOST_ROLES_MAX` gives it as 10, and
 `standbys_per_host_max` bounds the standby entries at 6 by default
 (`crates/kestrike/src/failover/zone_loop/config.rs`). The zone loop counts
 roles and reads nothing of what a role takes. So set `host_roles_max` no
-higher than each of the four allows on the host:
+higher than each of the five allows on the host:
 
 - the network interfaces of the instance type, less the one the host keeps
   for itself;
@@ -268,7 +329,27 @@ higher than each of the four allows on the host:
   `crates/kestrike/src/host/plan.rs`), so a host with a role on every CPU
   runs the helpers on polled CPUs;
 - the volume attachments of the instance type;
-- its memory, at what the list above gives one role.
+- its memory, at what the list above gives one role;
+- the device commands and the bytes a second that the instance type passes
+  to its volumes, over what one owner asks of its volume.
+
+**What an owner asks of its volume.** In commands a second an owner asks
+its hits, at most twice its changes, and a pass's own commands in the
+seconds of a checkpoint pass. A hit is one read command where the object
+fits the attach shape's command, as every object does on an EBS volume. A
+fill is one such write command for its body and one for its journal block,
+a removal is the block's write alone, and changes that arrive together
+share a block. A pass's own commands are a write and a read-back for each
+run of its units, one command at a time at the pass's pace
+([How a tenure ends](#how-a-tenure-ends) gives the run and the pace). In
+bytes a second the owner asks the bodies of its hits and of its fills, one
+unit of 4 KiB for each journal block, and a pass's unit writes and
+read-backs, which the recovery share admits at 64 MiB a second together. A
+warm start asks its read commands two at a time. The counts are those of
+the commands as the storage issues them, and no device ran them. No program
+of this tree checks a host's owners against its instance's limits:
+`crates/kestrike/src/net/envelope.rs` holds a host budget of `ebs_iops` and
+`ebs_bytes_per_s` that test code alone builds.
 
 This page sizes a host's network interfaces and no bandwidth: no document
 states a figure for the network traffic of a role.
@@ -409,8 +490,10 @@ Each of the 23 puts has a waiting place for a free run of units, as each of
 the 4 puts has on `ebs` and `hdd`.
 
 Its low-unit mark is 4,349 units where the mark of an owner of 4 puts is 2,268,
-so fewer objects rest on its volume than the table above gives, and a volume
-that places fewer units than the mark is refused at the plan.
+both under an `object_bytes` of 253,888. The mark falls with `object_bytes`,
+since the plan builds it from the units of the largest object. So fewer
+objects rest on the volume than the table above gives, and the plan refuses a
+volume whose units do not hold the mark and one largest object beside it.
 
 Where the driver keeps 48 commands, the same owner attaches once and serves
 over the same arena with a table of 48: 36 reads and 11 writes, 36 gets and
@@ -433,19 +516,39 @@ the device posted:
 
 - **The checkpoint slots.** The layout holds 4 checkpoint slots, and a
   tenure publishes each checkpoint into a slot it has not named before. A
-  checkpoint pass is due every 60 seconds on an owner whose objects change,
-  and a start that finds no free slot makes the roll due. The first tenure
-  on an empty volume publishes at its open, and its start at the fourth
-  ceiling finds no slot: about 4 minutes. A tenure that starts warm finds
-  none at the fifth: about 5. One that opens with its capacity more than 32
-  blocks under its last block spends a slot on the pass at its open and
-  finds none at the fourth: about 4. A pass that the suffix asks brings
-  either sooner. An owner with no change behind its last checkpoint starts no pass.
-  Runs of this journal on a simulated device, for a sizing of 5,400 keys,
-  ended the first tenure of an empty volume 240.6 s behind its open. They
-  ended a tenure that started warm 300.2 to 300.4 s behind its open, where
-  the blocks did not end it sooner. Such a tenure rolls with no publication,
-  and the next start replays up to 60 seconds of changes.
+  start that finds no free slot makes the roll due. The capture ceiling of
+  60 seconds starts a pass once a restart would replay more blocks from the
+  tenure's own checkpoint than the delta region holds for each slot, a
+  quarter of the layout's delta blocks (`serving` in
+  `crates/kestrike/src/host/plan.rs`): 4,096 at 4,096 keys or more, 256 at
+  256 keys and 64 at 64 keys. Four passes that far apart span the region, so
+  the delta blocks end a tenure and its slots outlast them. A tenure on an
+  empty volume publishes at its open, and so does one that opens with its
+  capacity more than 128 blocks under its last block. In a delta region of
+  fewer than 1,024 blocks that distance is 32 blocks. A tenure that starts
+  warm on fewer publishes at its first ceiling, over its predecessor's
+  checkpoint. A pass that the suffix asks takes a slot as well. An owner
+  with no change behind its last checkpoint starts no pass.
+  At 4,096 keys or more and changes of a block each a tenure ends 16,258
+  blocks behind its open, 2,709.7 s at 6 blocks a second.
+  Runs of five tenures in a row on a simulated store and device, on a build
+  whose roll came due 32 blocks ahead of the last, for a
+  sizing of 4,096 keys and changes of a block each, ended every tenure
+  16,353 or 16,354 blocks behind its open: 5,451.3 s at 3 blocks a second,
+  with its passes at its open and 1,380, 2,760 and 4,140 s behind it,
+  2,725.7 s at 6 blocks a second, 1,635.4 s at 10, 817.7 s at 20, 302.8 s at
+  54 and 163.5 s at 100. Under a ceiling that started a pass behind every
+  change, the same runs ended a tenure by its slots, 240.0 s behind its
+  open, at each of those paces up to 54 blocks a second. A tenure rolls with
+  no publication, and the next start replays the blocks behind its last
+  checkpoint: 3,393 to 3,933 in the runs at 3 to 10 blocks a second, where
+  a tenure that ended by its slots left 180 to 600. A power cut replays at
+  most a quarter of the region, one ceiling's blocks and the blocks that
+  come while the pass runs and publishes: 4,141 at 3 blocks a
+  second, 4,321 at 6 and 4,201 at 10. On a shard of shared reach whose
+  changes take two blocks each, cuts at 3 and at 10 changes a second read
+  4,892 blocks at the most. The recovery share of 64 MiB a second admits
+  those in 0.3 s, and the runs' starts took 0.5 s over them.
 - **The delta blocks.** A tenure records its changes in the layout's delta
   blocks, four for each key of `keys_max`: 259 for a sizing of 64 keys,
   1,027 for one of 256 keys and 16,387 for one of 4,096 keys or more. A
@@ -461,73 +564,98 @@ the device posted:
   opening one client's changes, a round trip apart, take a block each. On
   an NVMe device the age is 250 microseconds: the records that arrive
   within 250 microseconds of a block's first record share it, and a
-  removed object's units return that much later. The roll is due 32 blocks
-  ahead of the last.
-  An NVMe plan whose delta region holds 1,024 blocks or more also lets a
-  tenure stand 256 blocks above its certified end, where every other plan
-  lets it stand 64. It reserves 256 blocks at a step and asks its store
-  steps 128 blocks ahead of each bound (`suffix_uncertified` in
-  `crates/kestrike/src/storage/device/shape.rs`, `suffix_bounds` in
-  `crates/kestrike/src/host/plan.rs`), and its roll is due 128 blocks ahead
-  of the last block. The blocks above the certified end are those a
+  removed object's units return that much later. The roll is due 128 blocks
+  ahead of the last, and 32 in a delta region of fewer than 1,024 blocks.
+  A plan whose delta region holds 1,024 blocks or more lets a tenure stand
+  256 blocks above its certified end on a device of every kind. It reserves
+  256 blocks at a step and asks its store steps 128 blocks ahead of each
+  bound (`SUFFIX` and `suffix_bounds` in
+  `crates/kestrike/src/host/plan.rs`). A plan with a smaller region, a
+  sizing of fewer than 256 keys, keeps 64, 64 and 32 (`SUFFIX_SMALL`), so
+  the layout of a volume in service stands as it is. The blocks above the
+  certified end are those a
   restart may read as the unflushed tail: a block there that the device
   lost, with no whole block of the tenure behind it, costs the tenure's
-  records from that block on and holds no load, so such a plan can lose the
-  records of 256 blocks that way where another can lose those of 64.
+  records from that block on and holds no load, so a plan can lose the
+  records of 256 blocks that way, and of 64 in the smaller region.
   Runs of this journal on a simulated device that answers a block's write
   inside 20 microseconds and a store that answers at once, with fills that
   each record an eviction and a publication, one fill behind another: at
   5,000 fills a second each fill took a block at one nanosecond, and the
   blocks ended the tenure behind 16,386 fills, 3.28 s behind the first.
-  Sealed at 250 microseconds under the NVMe plan's bounds a block carried
+  Sealed at 250 microseconds under the bounds of 256 blocks a block carried
   two fills, and the blocks ended the tenure behind 32,772 fills, 6.56 s.
   At 25,000 fills a second a block sealed at the poll behind its first
   record carried 3 records, the recovery share held the log to 16,642
   blocks a second, and the blocks ended the tenure behind 24,604 fills,
-  0.98 s. Sealed at 250 microseconds a block carried 14 records, the log
-  wrote 3,572 blocks a second, and the records' bytes and the checkpoint
-  slots below ended the tenure behind 87,711 fills, 3.51 s. At 95,000 fills
-  a second the blocks ended the tenure behind 93,459 fills under the first
-  age, and the records' bytes and the slots ended it behind 87,527 fills
-  under the second, each inside one second. Those runs start
-  a tenure's pass by the margin alone.
+  0.98 s. Sealed at 250 microseconds a block carried 14 records and the log
+  wrote 3,572 blocks a second. At 95,000 fills a second the blocks ended
+  the tenure behind 93,459 fills under the first age, inside one second.
+  Those runs start a tenure's pass by the margin alone.
   Where the store takes time, the certified end and the reserved end move
   one store step at a time, and the log refuses the records past them. On
   the same device, with the test store holding each request 5 milliseconds
   and blocks sealed at 250 microseconds, the bounds of 64 blocks refused 10
   percent of the fills at 5,000 fills a second, 26 percent at 25,000, 28
-  percent at 47,500 and 30 percent at 95,000, and the NVMe plan's bounds
+  percent at 47,500 and 30 percent at 95,000, and the bounds of 256 blocks
   refused none at any of the four. At an age of 100 microseconds the bounds
   of 64 blocks refused 65 to 67 percent at 25,000 fills a second and more,
-  and the NVMe plan's bounds 3 percent at 47,500 and at 95,000. With the
-  store holding each request 20 milliseconds the NVMe plan's bounds refused
+  and the bounds of 256 blocks 3 percent at 47,500 and at 95,000. With store
+  steps asked 32 blocks ahead of each bound, in place of the plan's 128,
+  one run of that store offered 32,400 records at a block each third round
+  and had 535 refused. With the
+  store holding each request 20 milliseconds the bounds of 256 blocks refused
   28 to 39 percent at the four paces and the bounds of 64 blocks 70 to 79
   percent. Where the device answers a block's write in 500 microseconds the
   ages of one nanosecond and of 250 microseconds each wrote 1,998 to 2,001
   blocks a second at each pace: the records gather behind
   the write in flight, so the EBS volume and the rotating disk keep their
   age.
-- **The records' bytes.** Changes that arrive together share a block, and
-  the records of one tenure above its last checkpoint's cut fill at most the
-  room of 1,027 blocks: 4,087,460 bytes with their part headers, which is
-  what a warm start is charged for a tenure's records. A publication takes
-  96 of those bytes, a removal 73 and a replacement 153, so a tenure holds at
-  most 42,577 publications above one cut. A checkpoint pass is due the room
-  of 32 blocks ahead of that bound, at 3,960,100 bytes, and the settled
-  publication of that pass gives the tenure the bytes below its cut again.
-  Under an NVMe plan's bounds the pass is due the room of 128 blocks ahead,
-  at 3,578,020 bytes.
-  Where a second checkpoint slot is free the pass is due sooner, by the
-  bytes it lets in at the pace of the tenure's record bytes, where the
-  bytes end ahead of the tenure's last block (`publish_ahead` in
-  `crates/kestrike/src/host/duties_capture.rs`).
-  While that pass runs the tenure takes the bytes that were left and refuses
-  each change past them, until the publication settles. At 95,000 fills a
-  second, each with its eviction, the room of 32 blocks lasts 8
-  milliseconds: by that margin alone a pass over 4,096 keys settles inside it
-  on a simulated device and refused 1 change in 100, and the unit commands of
-  a pass over 917,440 keys take 2.7 seconds there, so about 1 change in 12 is
-  taken while it runs.
+  With blocks sealed at one nanosecond, one client that holds 64 changes in
+  flight and a store that takes 10 milliseconds a call, the bounds of 64
+  blocks failed 56 PUTs in 100 behind their bytes and the bounds of 256
+  blocks 4.9; at a store call of 5 milliseconds 17.4 and 0.9, and at 20
+  milliseconds 85 and 0.6. With GETs beside those PUTs the owner refused
+  53,072 removals under the first bounds and 282 under the second. Each of
+  those cells ran once, over ten warm tenures on a simulated device. Cut by
+  power loss at the same rounds, 110 cuts under each bounds, 9 of 1,536
+  published objects read missing at the next start under the bounds of 64
+  blocks and 14 of 2,061 under those of 256, each in a cell whose cuts found
+  a block waiting for its write, and no key behind an acknowledged
+  INVALIDATE returned bytes under either.
+  Those cells ran on a build that also held a tenure's records to the room
+  of 1,027 blocks.
+- **The records of a tenure.** Changes that arrive together share a block,
+  and the delta blocks are the one bound of what a tenure records above the
+  cut of its last settled checkpoint. A block holds 3,980 bytes of records
+  with their part headers: a publication takes 96 of them, a removal 73 and
+  a replacement 153. A warm start is charged for each block above the cut
+  it loads, whatever the block holds: 4,096 bytes for the block and 40,837
+  bytes for its records, the 985 bytes that a replay holds for a
+  publication of one extent over the 96 bytes that record takes of the
+  block. A full region of 16,387 blocks is charged 736,324,131 bytes and
+  one of 259 blocks 11,653,443
+  (`bytes` in `crates/kestrike/src/storage/recovery/delta_replay.rs`). A
+  replay keeps the publications of up to as many extents as the storage's
+  largest object takes, which is one for every plan. It counts a
+  publication of more extents, keeps no entry of it and supersedes by its
+  key, slot and units, and it applies the records around it. An
+  earlier build held a tenure's records above one cut to the room of 1,027 blocks and charged a suffix the records of that many blocks
+  alone, while it reads every block: over a suffix of this build that holds
+  more it starts warm and holds memory it did not charge, and no row of the
+  format set refuses that pair.
+  A checkpoint pass is due ahead of the blocks, as the paragraphs on the
+  end of a tenure state below, and on a shard of single reach the settled
+  publication of that pass gives the tenure the blocks below its cut again.
+  While the pass runs the tenure takes the blocks that were left and refuses
+  each change past them, until the publication settles. On the plan's
+  fixture, a simulated NVMe device with a full owner of single reach under
+  two clients of two uploads each, 190,000 keys took 5,000 fills a second
+  with 4 fills a block and started 4.9 passes a minute, where a tenure that
+  held its records to the room of 1,027 blocks started 16.7; one of
+  1,800,000 keys took 4,683 fills a second and refused 158,528 PUTs in
+  500 s, where that tenure took 2,038 and refused 1,481,201. No device was
+  read for these rows.
   A tenure whose four checkpoint slots are spent starts no such pass: at the
   bound each PUT then ends failed, and each removal that needs a record is
   refused, and the tenure's roll is due.
@@ -590,23 +718,37 @@ writes one unit and one more for each 41 residents and reads each back, one
 command at a time, in commands of up to 64 units on an EBS volume: 4 commands
 for 4,096 residents, 100 for 131,072 and 700 for 917,504. The recovery share
 of 64 MiB a second admits the units of the larger two in 0.4 and 2.7 seconds,
-beside the walk of the pool's slots. A
+beside the walk of the pool's slots. On an NVMe device a command carries up
+to 32 units and the share is 200 MB a second, which admits the units of the
+larger two in 0.1 and 0.9 seconds. The journal presses a pass once its
+blocks left to the capacity are at most the blocks a paced pass lets in and
+the margin: the pass then goes on at 400 MB a second, 0.1 and 0.5 seconds
+for the same units, and every other charge to the share stays under 200 MB
+a second. On an EBS volume and a rotating disk the pressed rate is the paced
+one. A
 tenure publishes a checkpoint ahead of the end that comes first, while PUTs
-go on. A tenure that opens with its capacity more than 32 blocks under its
+go on. A tenure that opens with its capacity more than 128 blocks under its
 last block, because its predecessor's roll took a checkpoint that far
 behind, has published nothing of its own and starts a pass at its open,
 which gives it its whole region. Ahead of its last block a tenure whose own
 checkpoint lies more than half the delta blocks behind starts a pass where
-the blocks left are 32 and twice what a pass lets in, and at most half the
-delta blocks. Ahead of its records' bytes it starts one where the bytes left
-are the room of 32 blocks and what a pass lets in, and only where the bytes
-end ahead of the last block at the tenure's pace. What a pass lets in is its
+the blocks left are 128 and twice what a pass lets in, and at most half the
+delta blocks; a tenure that has published nothing of its own counts the
+first of the two to its capacity.
+In a delta region of fewer
+than 1,024 blocks each 128 of this paragraph reads 32. What a pass lets in is its
 time at the tenure's own pace, the highest of
-its last two view periods and the one that runs. Ahead of a tenure's first
-pass the pass's time is what its units take at the paced interval of 100
-microseconds a unit or under the recovery share, whichever is longer, with a
-turn of the owner for each 41 key slots of the walk and the publication's
-two store calls; behind it, the measured time of that pass. Its
+its last two view periods and the one that runs, which is read over the time
+since the turn before its first block or record byte and over a quarter view
+period at the least. The time of a pass's units
+is the longest of three: the paced interval of 100 microseconds a unit for
+each run but the last; the units' writes and read-backs above the share's
+bulk room, at what the recovery share leaves beside the journal's blocks at
+the fastest of those three paces; and, behind a tenure's first pass, that
+pass's measured time a run for each run. Beside its units a pass takes, ahead
+of a tenure's first pass, a turn of the owner for each 41 key slots of the
+walk and the publication's two store calls, and behind it the time the last
+pass measured beside its units. Its
 roll then takes that checkpoint and runs no pass: it stops changes, seals
 the open block and certifies the journal's end in the store
 (`host::plan::tests::roll::a_tenure_publishes_while_fills_go_on_and_its_roll_starts_no_capture_pass`).
@@ -639,7 +781,7 @@ block until then.
 So the delta blocks bound what an owner takes in the long run:
 
 - **With a standby named** a tenure's blocks bound no rate. The owner takes
-  changes at the pace of its device and its store, and each 16,355 blocks
+  changes at the pace of its device and its store, and each 16,259 blocks
   end a tenure in a restart, which fences every page of the shard's
   coverage again.
 - **With no standby named**, on a shard of shared reach whose owner holds a
@@ -656,16 +798,24 @@ So the delta blocks bound what an owner takes in the long run:
 - **On a shard of single reach** a tenure takes each delta block and each
   checkpoint slot again once its own settled checkpoint no longer needs it,
   so neither the blocks nor the slots end the tenure. A checkpoint pass is
-  due ahead of the last block the settled cut allows by the blocks that a
-  pass lets in and the margin, which is 32 blocks, or 128 on an NVMe device
-  whose region holds 1,024 blocks or more, and the
+  due 128 blocks, or 32 in a delta region of fewer than 1,024
+  blocks, and the blocks that a pass lets in ahead of the last block
+  the settled cut allows, and the
   settled publication of that pass gives the tenure the region's blocks
-  above its cut. This rests on the premise COMPLETED-LANDS-NO-LATER of
+  above its cut. A tenure that opens with the settled cut more than those
+  32 or 128 blocks under its first block has published nothing of its own
+  and starts a pass at its open. This rests on the premise
+  COMPLETED-LANDS-NO-LATER of
   [the storage assumptions](storage-assumptions.md), and it ends for a
   tenure with the first write of its metadata area that ends without a
   completion the device posted: that tenure holds each block and each slot
-  once from there on, and its roll is due that margin ahead of its last
-  block, 50 seconds or more behind its open. Such a
+  once from there on, and its last block is the last of the region's blocks
+  from its first. Where that write finds the tenure inside those blocks, its
+  roll is due those 32 or 128 blocks ahead of its last block, 50 seconds or
+  more behind its open. Where it finds the tenure past them, the tenure has
+  no block left: each PUT ends failed and each removal that needs a record
+  is refused until a new tenure serves, and its roll is due at once, 50
+  seconds or more behind its open. Such a
   tenure acknowledges changes at the pace of the entry above.
   On the plan's simulated device a tenure of 64 keys, one of 256
   and one of 1,024 took 200 changes a second, a block each, through 2,072,
@@ -677,8 +827,10 @@ A restart behind a tenure that filled 16,387 blocks reads them again, on an
 EBS volume in 257 reads of 262,144 bytes, two outstanding. No device was read
 for this page. The agent gives a restart 60 seconds.
 
-So an owner that rolls under a steady load restarts about every 5 minutes,
-or sooner where its changes fill the delta blocks first: about every 50
+So an owner that rolls under a steady load restarts once for each region
+of delta blocks that its changes fill
+([How a tenure ends](#how-a-tenure-ends)): each 45 minutes at 6 blocks a
+second and 4,096 keys or more, and about every 50
 seconds where no standby is named and each tenure fills its blocks.
 No document gives the whole time an owner is dark across a restart:
 [Silence does not name a successor](agents/hosted-client.md#silence-does-not-name-a-successor)
@@ -722,8 +874,9 @@ first request behind its load, so the read takes the device's time. The
 share goes on pacing the serving owner's capture pass and journal blocks. A
 slot holds 41 entries in each unit of 4 KiB behind its first unit, so a
 checkpoint of 131,072 objects is 13,099,008 bytes in 51 commands, and one of
-1,835,008 objects, the most a plan admits, is 183,328,768 bytes in 700
-commands.
+1,835,008 objects, about the most under the absent `engine_bytes`, is
+183,328,768 bytes in 700 commands. A larger `engine_bytes` admits more, and
+the read grows with them.
 
 On a device that serves two commands side by side the read takes the count
 of commands times the answer time, over two: for the 700 commands 0.35 s
@@ -735,6 +888,19 @@ inside 7.8 ms, so the charge lengthens the read on such a device and leaves
 it as it is on a slower one. The delta blocks add at most 67,121,152 bytes
 in 257 commands of the same kind, and the commands at and behind the
 journal's first unwritten block are issued a second time.
+
+For a larger owner the rule is the same: the read's time is its count of
+commands times the device's answer time, over two. A slot is 4,096 bytes for
+each 41 objects that rest and one unit more: one of 8,000,000 objects is
+799,223,808 bytes in 3,049 commands, 1.5 s where the device answers a
+command in 1 ms and 15.2 s where it takes 10 ms, and one of 20,000,000
+objects is 1,998,053,376 bytes in 7,623 commands, 3.8 s and 38.1 s. With the
+257 commands of a full delta region behind it, at 10 ms a command the two
+reads pass the 60 seconds that the agent gives a restart from 30,813,223
+objects on. Under a share that its host divides, the same bytes go over the
+part: 11.9 s and 29.8 s at a part of 64 MiB a second, and past the 60
+seconds from 39,632,733 objects on.
+
 `host::plan::tests::a_warm_start_of_the_plan_reads_its_checkpoint_slot_in_commands_of_256_kib_two_at_a_time`
 holds the commands' count and the two outstanding for 131,072 objects on a
 simulated device that holds each command 1 ms and 10 ms, and
@@ -756,7 +922,47 @@ sixteen times the 409,600 bytes of the store's item: as many pages as
 those bytes hold, sixteen at the least. That is two store round trips for
 each such call, so 32 round trips for 1,024 pages where a call carries 64,
 and up to 30 s on a table sized by
-[the store guide's rule](agents/reconciler.md#store-reads).
+[the store guide's rule](agents/reconciler.md#store-reads) for one start.
+Where starts share what the table admits, a fence goes on for as long as
+it fences a page inside each 30 s, to 600 s, and its host reads healthy
+for that time.
+
+Two rules for a planner follow from the two bounds:
+
+- **Size an owner of 4,096 keys or more by its keys times its changes.** A
+  tenure that its delta blocks end takes about as many changes that arrive
+  apart as its layout holds delta blocks. Where the roll that ends it runs
+  a checkpoint pass, the pass covers every resident; a roll runs none where
+  a publication of its tenure stands near the log's head
+  (`publication_stands` in `crates/kestrike/src/host/duties_roll.rs`). Over
+  `n` residents the pass writes and reads back
+  `1 + ceil(n / 41)` units in runs of the attach shape's command length,
+  one command in flight, which is `2 * ceil((1 + ceil(n / 41)) / 64)`
+  commands on an EBS volume (`CapturePolicy::in_runs` in
+  `crates/kestrike/src/storage/recovery/capture_policy.rs`; `UNIT_ENTRIES` in
+  `crates/kestrike/src/failover/records.rs`). The roll stops fills while
+  its pass runs. At 4,096 keys or more the layout holds 16,387 delta blocks
+  whatever the keys, so there the share of changes that an owner refuses
+  for its passes grows with its keys times its changes a second times the
+  device's answer time; below 4,096 keys the blocks grow with the keys, and
+  the share does not grow with them. This page gives a pass no length in
+  seconds, since the plan holds no answer time of a device. A roll that has
+  not withdrawn the tenure inside 10 seconds resumes it in place.
+- **The time a suffix step takes bounds the changes a second.** A suffix
+  step reserves the log 64 blocks above its head, and
+  the owner sends a step ahead of its period once the head stands within
+  32 blocks of the reserved end (`SUFFIX` in
+  `crates/kestrike/src/host/plan.rs`; `Duties::needed` in
+  `crates/kestrike/src/host/duties.rs`). A change that arrives alone takes
+  a block, and the log admits a change only up to the reserved end. So
+  from that step's submit until the log takes its new end the log admits at
+  most 32 such changes. That time holds the wait for the store lane, the
+  step's store request and the apply behind its commit, and an owner whose
+  changes arrive apart faster than about 32 in that time has the rest
+  refused until the log takes the new end. `view_us` paces the steps where the step by need is held: behind
+  an early step that stored nothing, and behind the second store error of a
+  run, the next step waits for its period (`Duties::stepped`). No case
+  holds a figure of this rate on a device or against a real store.
 
 ## Invalidated keys
 
@@ -844,41 +1050,52 @@ tenure before it changed (`Fencing::fenced` in
 `crates/kestrike/src/storage/cache/coverage.rs`), so its price follows the
 pages' size and not the changes. Under the production class a page write
 costs one write unit for each started 1,024 bytes of its item, and a page
-read one read unit for each started 4,096. An owner that ends its tenures
-by its slots starts about every 5 minutes on any shard whose objects change
-([How a tenure ends](#how-a-tenure-ends)), from one change of a cached object
-a minute on. The two rules multiply: `B` page writes of
-the pages' size about every 5 minutes.
+read one read unit for each started 4,096. A tenure ends by its delta
+blocks ([How a tenure ends](#how-a-tenure-ends)), so an owner starts once
+for each region of blocks that its changes fill: 16,258 blocks at 4,096
+keys or more. The two rules multiply: `B` page writes of the pages' size
+for each region.
 
 Runs of five tenures in a row on a simulated store and device, of an owner
-with the plan's 4 slots and one change of a cached key a second, ended each
-tenure 302.99 s behind its open, and each start wrote every page. At that
-pace, 303 s, a day holds 285 starts. Those runs had no pass at a tenure's
-open. Runs with that pass ended a tenure that spent a slot on it 240.0 to
-240.1 s behind its open. At 240 s a day holds 360 starts, 1.3 times the
-figures below. By the two unit rules, on pages of
-equal counts:
+with the plan's 4 slots at 4,096 keys and 6 blocks a second whose roll came
+due 32 blocks ahead of the last, ended each
+tenure 2,725.7 s behind its open, and each start wrote every page. That
+pace is 3 changes of a cached key a second where the removal and the
+refill take a block each. At this plan's 2,709.7 s a day holds 31 starts; under a
+ceiling that started a pass behind every change the same owner ended its
+tenures by its slots each 240.0 s, 360 starts a day. The price of the
+longer tenure is a longer replay at a start, 0.5 s at the most in the runs
+([How a tenure ends](#how-a-tenure-ends)). By the two unit rules, on pages
+of equal counts, at 31 starts a day:
 
 - 430 pages of 233 entries, 100,190 entries: 4.8 MB and 4,730 write units
-  a start, 1.37 GB and 1.35 million write units a day.
+  a start, 0.15 GB and 0.15 million write units a day.
 - 430 pages of 2,326 entries, 1,000,180 entries: 48.0 MB and 47,300 write
-  units a start, 13.7 GB and 13.5 million write units a day.
+  units a start, 1.5 GB and 1.5 million write units a day.
 - 430 pages of 6,401 entries, 2,752,430 entries: 132.1 MB, 129,430 write
-  units and 32,680 read units a start, 37.7 GB and 36.9 million write units
+  units and 32,680 read units a start, 4.1 GB and 4.0 million write units
   a day.
 - 1,024 pages of 2,688 entries, 2,752,512 entries: 132.1 MB and 130,048
-  write units a start, 37.7 GB and 37.1 million write units a day.
+  write units a start, 4.1 GB and 4.0 million write units a day.
 
-An owner that spends its delta blocks first starts more often, above 54
-blocks a second at 4,096 keys or more: up to 1,728 times a day with no
-standby named, six times these figures.
+A shard whose 430 pages are full, 8,531 entries each and 3,668,330 in all,
+takes 176.1 MB and 172,000 write units a start.
 
-An entry of the third row costs 13.4 write units for each day it stands.
+The starts follow the blocks: 5 a day at 1 block a second, 53 at 10, 286
+at 54 and 531 at 100, and up to 1,728 times a day with no standby named,
+56 times these figures.
+
+An entry of the third row costs 1.5 write units for each day it stands.
 Its commit, alone in a page write, costs the 301 units of its page once, so
-the starts pass the commit's price after 22 days. The starts write more
-page bytes than the changes of their tenures wherever fewer than `B / 303`
-changes a second each take a page write: 1.4 a second on 430 pages and 3.4
-on 1,024. No store of a provider was called for these figures, and a
+the starts pass the commit's price after 206 days. The pages' shape sets that
+price: at three quarters of its entries a page write costs 301 write units
+on 430 pages, 127 on 1,024 pages and 54 on 2,400 pages. Where each delete
+takes a page write of its own, the 2,500 deletes a second of the first
+projection cost 752,500, 317,500 and 135,000 write units a second on those
+shapes. The starts write more
+page bytes than the changes of their tenures wherever fewer than `B` of a
+tenure's 16,258 blocks each take a page write: 1 block in 38 on 430 pages
+and 1 in 16 on 1,024. No store of a provider was called for these figures, and a
 start's store calls took no time in the runs.
 
 A warm start charges its budget nothing for the coverage: it reads the
@@ -987,6 +1204,105 @@ steps for both.
 - Keep a client reading across a takeover, a handoff or a drain: the shard
   then answers at another address than the one its clients name.
 
+## How many owners a rate of changes takes
+
+The first table counts the owners of a workload by its keys. A rate of
+changes gives two further counts: by the share of the time in which an
+owner answers nothing across its restarts, and by what the zone's store
+table pays for its starts ([A worked example](#a-worked-example)). Both
+follow from one rule over four terms of the plan. The figures under the
+rule are its arithmetic at the terms' values, for a shard on an EBS volume
+whose record names a standby.
+
+**The terms.**
+
+- **The changes that end a tenure:** 16,259, one for each delta block
+  ahead of the roll's 128, where each change takes a block of its own.
+- **The slots:** they end no such tenure. The capture ceiling starts a pass
+  once a quarter of the delta blocks stands above the tenure's checkpoint,
+  and four such passes span the region
+  ([How a tenure ends](#how-a-tenure-ends)).
+- **The read of a warm start:** one command for each 64 units of the
+  checkpoint slot, at 41 residents a unit, and up to 257 commands more for
+  the delta blocks, two outstanding: the count of commands times the
+  device's answer time, over two.
+- **The supervisor's wait:** none behind a tenure of 50 seconds or longer,
+  and 1 second behind a shorter one, which an owner of more than 325
+  changes a second has.
+
+**The rule,** for an owner of `r` residents that takes `c` changes a
+second:
+
+1. Its tenure lasts the changes that end it over `c`.
+2. Its restart answers nothing for the supervisor's wait and the start's
+   read.
+3. So the share of the time with no answer is the wait and the read over
+   the tenure, the wait and the read together.
+4. It refuses no change while two checkpoint passes fit in its tenure, one
+   in the blocks ahead of its capacity and one ahead of its last block
+   ([How a tenure ends](#how-a-tenure-ends) gives a pass's time).
+
+**Two workloads,** of no measured service. A session store of 50,000,000
+objects of 2,048 bytes takes 5,000 changes a second, and a feature store
+of 400,000,000 objects of 200 bytes takes 2,000. By their keys they take
+28 and 219 owners on volumes of 16 GiB, where an owner rests `keys_max` less
+960 objects. Each row spreads the workload evenly over its owners. The two
+last columns give the time with no answer, in 100 of the time, where the
+device answers a read command in 1 ms and in 10 ms.
+
+| Owners | Residents an owner | Changes a second an owner | Tenure, s | Restarts an hour | Read commands | At 1 ms | At 10 ms |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 28 | 1,785,715 | 178.6 | 91.1 | 39.4 | 681 | 0.37 | 3.60 |
+| 44 | 1,136,364 | 113.6 | 143.1 | 25.1 | 434 | 0.15 | 1.49 |
+| 56 | 892,858 | 89.3 | 182.1 | 19.8 | 341 | 0.09 | 0.93 |
+| 70 | 714,286 | 71.4 | 227.6 | 15.8 | 273 | 0.06 | 0.60 |
+| 100 | 500,000 | 50.0 | 325.2 | 11.1 | 191 | 0.03 | 0.29 |
+| 219 | 1,826,485 | 9.1 | 1780.4 | 2.0 | 697 | 0.02 | 0.20 |
+| 300 | 1,333,334 | 6.7 | 2438.9 | 1.5 | 509 | 0.01 | 0.10 |
+| 438 | 913,243 | 4.6 | 3560.7 | 1.0 | 349 | 0.00 | 0.05 |
+
+The first five rows are the session store's and the last three the feature
+store's. Where the device answers in 1 ms the count by keys answers nothing
+for under 1 in 100 of the time on both workloads. Where it takes 10 ms a
+share under 1 in 100 takes 54 owners for the session store and 219 for the
+feature store. The read commands are the checkpoint slot's, and the
+restarts an hour are those at 1 ms.
+
+**The runs behind the rule.** An owner under the values of a plan whose roll
+came due 32 blocks ahead of the last and whose ceiling started a pass behind
+every change, over a
+simulated device and store, with a standby named: one client's PUTs over
+resident keys at an even pace, a GET each millisecond from a second client,
+four whole tenures a row, each row once. On a device that holds each
+command 0.25 ms the session store's owner of 28 ended each tenure at 91.58
+s and read 0.094 to 0.097 s at its restart, in 773 commands with the delta
+blocks' among them, and 0.388 s at 1 ms a command. Its owner of 44 read
+0.060 s and its owner of 70 0.039 to 0.042 s. The feature store's owner of
+219 ended each tenure at 240.06 s behind 2,193 changes and read 0.089 s,
+and 0.357 s at 1 ms a command. No row refused a change. At 357 changes a
+second the owner of 28 refused none in six tenures of 45.79 s, each of
+which has the supervisor's second behind it by the rule above. In one
+tenure at 1,667 changes a second it refused 4,297 of 20,684.
+
+**What the rule leaves out.**
+
+- The time with no answer is the wait and the read alone. The stages behind
+  the read, the process's start, the fence of the coverage and a client's
+  way back to a restarted owner stand beside it
+  ([How a tenure ends](#how-a-tenure-ends)), and the table holds none of
+  the delta blocks' commands.
+- A change takes a block of its own where one client's changes come a round
+  trip apart. Changes that share a block lengthen the tenure, and an
+  eviction that takes a block of its own shortens it.
+- An owner whose objects have a lifetime needs room for the new keys of one
+  tenure beside the objects that live at once: 16,259 keys. With less it evicts residents that live while ended
+  ones stand: in the runs a tenure of a full owner evicted 4,565 residents
+  while 8,832 stood expired.
+- The rule has no row for deletes, for an owner whose record names no
+  standby, for the first tenure behind a takeover, for a cold start, or for
+  a rate that changes inside a tenure.
+- No device ran, and a device's answer times are its own.
+
 ## A worked example
 
 For 200,000,000 objects of 20,000 bytes: an owner on 64 GiB rests 1,816,652
@@ -997,14 +1313,17 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
 
 - **Hosts.** 23 hosts leave 8 roles free. To keep a standby for each shard
   with one host lost takes 24. A host of 10 roles takes 11 network
-  interfaces, 11 CPUs, 10 volume attachments, 24,159,191,040 bytes of memory
+  interfaces, 11 CPUs, 10 volume attachments, 30,554,341,890 bytes of memory
   and 210 hugepages of 2 MiB, beside what the native environment takes. The
   coverage of 10 owners adds at most 7,633,631,200 bytes where each shard's
   pages stand at the create's ceiling.
 - **Volumes.** An `io2` volume is created with a provisioned IOPS count
   from 100 to 256,000 and at most 1,000 for each GiB
   (`crates/kestrike-aws/src/ec2/actions.rs`), so at most 64,000 on 64 GiB.
-  No document states what an owner needs.
+  An owner asks its volume its hits a second, at most twice its changes
+  and a pass's commands
+  ([What each owner and each standby takes](#what-each-owner-and-each-standby-takes)),
+  and the host's instance passes the sum over its owners.
 - **Clients.** At most 222 client processes read the zone, 2 for each
   owner. A host that reads every owner runs 111 client processes, with 111
   network interfaces and 111 polling CPUs, and no more than 2 hosts do. A
@@ -1013,7 +1332,7 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   the first standbys of 111 shards take at least 7 such windows.
 - **Filling.** Filled by one client behind the log's opening, an owner of
   1,816,652 objects takes at least 111 tenures, and 112 where each rolls
-  32 blocks ahead of the last. On a full owner each PUT also brings an
+  128 blocks ahead of the last. On a full owner each PUT also brings an
   eviction. In runs on a simulated device the two records shared a block
   where no read fell between the PUTs, so a tenure took one PUT for each
   block it wrote. Where reads fell between PUTs sent as fast as the owner
@@ -1021,5 +1340,18 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   about two thirds as many PUTs as its blocks; with objects of two
   lifetimes, down to about half.
 - **The store table.** [Store reads](agents/reconciler.md#store-reads)
-  gives the reads that each shard adds to a tick of the reconciler. No
-  document states a figure for the table's writes.
+  gives the reads that each shard adds to a tick of the reconciler, and
+  the rent of a zone's starts. Each
+  start writes every page of its shard
+  ([Invalidated keys](#invalidated-keys)), so `N` owners whose tenures
+  last `T` seconds ask the table `N x U / T` write units a second for
+  their starts, where `U` is the write units of one start: 172,000 on 430
+  full pages and 129,430 at three quarters. For the 111 owners at 6 blocks a
+  second, tenures of 2,709 s, that is 7,048 write units a second on full
+  pages and 5,303 at three quarters, beside the writes of their changes. The
+  provider's default quota for one table is 40,000 write units a second,
+  by its quotas page as read on 28 December 2026, and it is adjustable: it
+  carries the starts of 630 such owners on full pages and of 837 at three
+  quarters. The starts follow the blocks, so at 54 blocks a second they ask
+  nine times as much ([Invalidated keys](#invalidated-keys)).
+  No store of a provider was called for these figures.
