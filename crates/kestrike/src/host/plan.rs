@@ -176,7 +176,7 @@ use super::config::Config;
 use super::duties::{Composes, Filed, Periods};
 use super::incarnation::Serving;
 use super::lane::Plane;
-use crate::bind::{DeviceKind, NvmeBinding, identity_reach};
+use crate::bind::{NvmeBinding, identity_reach};
 use crate::failover::bounds::Bounds;
 use crate::failover::identity::Split;
 use crate::failover::planned::Deadline;
@@ -436,11 +436,8 @@ fn refused(keys: &'static [&'static str]) -> impl Fn(String) -> Refused {
     move |refusal| Refused { keys, refusal }
 }
 
-fn kind_of(mapped: Option<&NvmeBinding>) -> DeviceKind {
-    mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind)
-}
-
-fn counted(kind: DeviceKind, owners: u8) -> Result<(), Refused> {
+fn counted(mapped: Option<&NvmeBinding>, owners: u8) -> Result<(), Refused> {
+    let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
     let most = AttachShape::owners_most(kind);
     if owners <= most {
         return Ok(());
@@ -954,7 +951,7 @@ impl Plan {
         index: u8,
     ) -> Result<Self, Refused> {
         let owners = config.owners;
-        counted(kind_of(mapped), owners)?;
+        counted(mapped, owners)?;
         let Some(own) = config.owner(index) else {
             return Err(refused(&OWNERS)(format!(
                 "owner {index} is none of the {owners} owners, or its endpoint number passes 32 bits"
@@ -1024,7 +1021,7 @@ impl Plan {
         mapped: Option<&NvmeBinding>,
     ) -> Result<Self, Refused> {
         let owners = config.owners;
-        counted(kind_of(mapped), owners)?;
+        counted(mapped, owners)?;
         if owners != 1 {
             return Err(refused(&OWNERS)(format!(
                 "{owners} owners share the device, each over a range of its own, and this plan is one \
@@ -1039,7 +1036,7 @@ impl Plan {
         recovery: CpuSet,
         mapped: Option<&NvmeBinding>,
     ) -> Result<Self, Refused> {
-        let kind = kind_of(mapped);
+        let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
         let flush_ns = AttachShape::suffix_flush_ns(kind);
         let reach = mapped.map_or(Reach::Shared, |entry| identity_reach(entry.kind, entry.pci));
         let queue_pairs = mapped.map_or(1, |entry| AttachShape::queue_pairs(entry.kind));
@@ -1276,7 +1273,7 @@ impl Plan {
             )));
         }
         let owners = config.owners;
-        counted(mapped.kind, owners)?;
+        counted(Some(mapped), owners)?;
         if split.count() != owners {
             return Err(refused(&OWNERS)(format!(
                 "range {} of {} stands under an `owners` of {owners}, and a range's count is that key's",
