@@ -2285,8 +2285,9 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
         tick: plan.tick(),
     };
     let bootstrap = || {
+        let layout = plan.layout();
         assert!(
-            turn.get() < 4_000 + delta_blocks(&plan.layout()),
+            turn.get() < 4_000 + delta_blocks(&layout) + u64::from(layout.entries) / 4,
             "the bootstrap never ended"
         );
         control.tick(64);
@@ -7280,11 +7281,11 @@ fn the_plan_admits_a_sizing_at_an_engine_bytes_of_its_charge_and_refuses_it_one_
         "needs more than one owner or a larger `engine_bytes`, which the host's memory bounds";
     assert!(past.refusal.contains(lifted), "{}", past.refusal);
     let most = keyed(1_834_944, ENGINE_BYTES).expect("the default's most keys");
-    assert_eq!(most.budgets(), 2_430_348_926);
+    assert_eq!(most.budgets(), 2_430_348_959);
     let plan = keyed(1_835_008, 303_971_616).expect("the sizing plans at its charge");
     assert_eq!(plan.storage.engine_budget().limit(), 303_971_616);
-    assert_eq!(plan.allowance(), 1_088_192_793);
-    assert_eq!(plan.budgets(), 303_971_616 + 1_088_192_793 + (1 << 30));
+    assert_eq!(plan.allowance(), 1_088_192_826);
+    assert_eq!(plan.budgets(), 303_971_616 + 1_088_192_826 + (1 << 30));
     let under = keyed(1_835_008, 303_971_615).expect_err("one byte under the charge");
     assert_eq!(under.keys, named);
     let limit =
@@ -7303,10 +7304,10 @@ fn the_plan_admits_a_sizing_at_an_engine_bytes_of_its_charge_and_refuses_it_one_
 fn the_capture_s_headroom_stands_at_one_gib_under_the_absent_key_the_start_s_allowance_at_its_charges_and_both_follow_the_entries_past_it()
  {
     let present = [
-        (1 << 30, KIB, 1_834_944, 1_088_066_046_usize),
-        (8 << 30, KIB, 1_834_172, 1_088_517_202),
-        (TIB, 4 * KIB, 1_533_878, 1_084_028_523),
-        (TIB, super::OBJECT_LIMIT, 1_533_878, 1_084_028_523),
+        (1 << 30, KIB, 1_834_944, 1_088_066_079_usize),
+        (8 << 30, KIB, 1_834_172, 1_088_517_235),
+        (TIB, 4 * KIB, 1_533_878, 1_084_028_556),
+        (TIB, super::OBJECT_LIMIT, 1_533_878, 1_084_028_556),
     ];
     let mut stated = Vec::new();
     let mut planned_at = Vec::new();

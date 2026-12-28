@@ -112,7 +112,8 @@ fn admin_answers(log: &[Call], answers: &[(usize, Answer)]) -> Vec<Answer> {
 }
 
 #[test]
-fn the_connect_of_an_attach_of_each_kind_carries_the_changed_namespace_list_option() {
+fn the_connect_of_an_attach_of_each_kind_carries_the_changed_namespace_list_option_and_a_retry_count_of_zero()
+ {
     let kinds = [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd];
     let entries = ["qualification", "fresh", "restart"];
     let each = |kind| entries.iter().map(move |&entry| (kind, entry));
@@ -153,9 +154,9 @@ fn the_connect_of_an_attach_of_each_kind_carries_the_changed_namespace_list_opti
             "{kind} {entry}"
         );
         assert_eq!(
-            SCRIPT.with_borrow(|script| script.connected_list_option),
-            Some(1),
-            "{kind} {entry}"
+            SCRIPT.with_borrow(|script| (script.connected_list_option, script.connected_retries)),
+            (Some(1), Some(0)),
+            "{kind} {entry}: the scripted driver's options hold a retry count of 4 ahead of the connect"
         );
         match (kind, attached) {
             (DeviceKind::Ebs, Ok(disk)) => {
@@ -270,6 +271,11 @@ fn accepted_ebs(bdf: &str, change: Option<fn(&mut Script)>, prepare: fn(&mut Scr
     let mut page = [0u8; 4096];
     let memory = DmaRange::new(NonNull::from(&mut page).cast(), 0, 4096);
     let mut disk = attach(&setup, &mut registration).unwrap();
+    // A `transport_retry_count` of 0 exposes each command's first completion status to the engine.
+    assert_eq!(
+        SCRIPT.with_borrow(|script| script.connected_retries),
+        Some(0)
+    );
     assert!(names_the_connected_controller(&READS));
     assert!(names_the_connected_controller(&[Call::AllocQpair]));
     let facts = disk.attach_facts().unwrap().clone();
@@ -774,6 +780,10 @@ fn an_inspection_connects_with_the_option_and_zero_identifier_fields_and_reads_i
         )
     });
     assert_eq!(connected, (Some(1), Some([0; 8]), Some([0; 16]), vec![1]));
+    assert_eq!(
+        SCRIPT.with_borrow(|script| script.connected_retries),
+        Some(0)
+    );
     assert_eq!(
         SCRIPT.with_borrow(|script| script.allocated),
         Some((256, START_REQUESTS, true))

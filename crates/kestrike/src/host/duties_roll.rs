@@ -847,7 +847,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             // later builder call sets.
             let deadline_us = cap.of(Some(request.request().deadline_us));
             if now >= received_us.saturating_add(deadline_us) {
-                (roll.accepted, self.filed) = (None, false);
+                roll.accepted = None;
                 return self.perform(roll, Step::Resume(Resume::Deadline), owner, now);
             }
             let seen = (roll.seen).filter(|(_, view)| roll.volume_read && *view > views);
@@ -1167,7 +1167,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 #[cfg(test)]
                 super::roll_tests::resumed(reason);
                 owner.resume(reason);
-                self.page_quiet = None;
+                (self.page_quiet, self.filed) = (None, false);
                 #[cfg(test)]
                 if super::roll_tests::planted(super::roll_tests::Plant::ResumeEndsSessions) {
                     owner.end_sessions();
