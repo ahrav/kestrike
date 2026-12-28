@@ -496,7 +496,7 @@ pub(super) struct PutCore<'m> {
     /// The peer and table slot of the PUT that holds each lane, written when the PUT takes the lane; read only for a lane marked in `holding`.
     holders: Box<[(PeerId, u16)]>,
     marked_waiters: Box<[u64]>,
-    /// `wait_floor` is a lower bound on the marked PUTs' wait units and equals their minimum while `floor_stale` is false. A lower floor makes `proves_no_run` harder to satisfy. When `proves_no_run(wait_floor)` is false, each marked PUT retries using its own wait units.
+    /// `wait_floor` is a lower bound on the marked PUTs' wait units and equals their minimum while `floor_stale` is false. A lower floor makes `proves_no_run` harder to satisfy.
     wait_floor: u64,
     /// `floor_stale` records removal of a mark at `wait_floor`. The next progress pass with work recomputes `wait_floor` by scanning remaining marks once, batching recomputation across waiter removals.
     floor_stale: bool,
