@@ -45,6 +45,7 @@ fn read(burst: Burst, end_us: u64) -> Option<(u64, u64, Vec<u128>)> {
     ] {
         shared.count(owner, 1_000_000, row);
     }
+    shared.ordered();
     let settled = shared.settled();
     settled.map(|settled| (settled.begin_us, settled.us, settled.bytes))
 }

@@ -4766,7 +4766,8 @@ difference inside the limit as well.
 
 ```sh
 bash scripts/tool.sh measure-host judge --owners N --unit DIR=SERIAL [--unit DIR=SERIAL]... --run RUN \
-  --cycle CYCLE --workload FILE --commit COMMIT --executable SHA256 --record FILE [--generator-ppm PPM]
+  --cycle CYCLE --workload FILE --commit COMMIT --executable SHA256 --record FILE [--generator-ppm PPM] \
+  [--burst-s N] [--burst-bytes N]
 ```
 
 `judge` gives one figure for the owners that ran in step on one host, each a run of `kestrike-measure measure`
