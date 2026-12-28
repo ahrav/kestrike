@@ -685,7 +685,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             return Ok(false);
         }
         let storage = owner.storage();
-        let read = storage.with_suffix_counted(Ahead::read);
+        let read = storage.with_suffix_counted(|log| Ahead::read(log));
         let log = match read {
             Ok(read) => read,
             Err(CaptureError::Unavailable) => return Err(CaptureError::Unavailable),
