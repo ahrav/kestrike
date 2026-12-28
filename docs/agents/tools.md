@@ -4881,6 +4881,8 @@ each owner's drive, state directory, gate and share of node 0's free 2 MiB pages
 
 - Run it as root, as the measure asks, with a DIR whose ancestors root alone can write.
 - Give each owner processors of its own. The command refuses two owners that share one, or a drive.
+- The command starts no owner while a process has a drive open or udev holds events back, and it asks for 180 seconds
+  at the most. udev opens a drive again behind a writer's close, which would else end an owner at its bind.
 - `--load-at-us` holds the first phase until an instant of `CLOCK_MONOTONIC`, so the binds and the zeroing stand
   inside a rest that both sides of a pair take. An owner that is ready later delays the release for all.
 - The command signals no owner, at a fault and at its own limit alike: on a host with no IOMMU a killed owner leaves
@@ -4913,7 +4915,8 @@ without words prints the rows, the states, the words of a void pair and of a ref
 - Set `pairs_set` ahead of the first run. A series of another count is refused, so a run that went badly cannot be
   left out unseen.
 - The three instants of a side are microseconds of `CLOCK_MONOTONIC`: the end of its condition, its release and its
-  first request. They hold the order that the series states, and no record is named by two sides.
+  first request. They hold the order that the series states, and no record is named by two sides. A side that was
+  cut states a planned release and first request, so the side behind it is held to the end of its condition alone.
 - A series names the sweep of each drive. Its climb of the row's own load over the workload's sizes gives the ceiling,
   so a sweep that ended with exit 1 for an unsettled climb of another load or size still serves.
 - Several drives, and a sweep of an earlier boot, take the ceiling from a raw point over all drives at once: unpaced,

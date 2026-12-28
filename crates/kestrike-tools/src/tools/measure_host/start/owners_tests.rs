@@ -65,6 +65,10 @@ fn now_us() -> std::io::Result<u64> {
     System.monotonic_ns().map(|now| now / 1_000)
 }
 
+fn free(_: &str) -> std::io::Result<Option<String>> {
+    Ok(None)
+}
+
 fn exits(ran: &Ran) -> Vec<(Option<i32>, Option<i32>)> {
     let owners = ran.owners.iter();
     owners.map(|owner| (owner.exit, owner.signal)).collect()
@@ -78,7 +82,7 @@ fn said(asked: &Asked, at: usize) -> String {
 fn three_owners_are_released_phase_by_phase_on_their_own_processors_and_pipes() {
     let scratch = Scratch::new("measure-host-start");
     let asked = asked(&scratch.0, "");
-    let ran = asked.ran(&now_us).expect("the owners run");
+    let ran = asked.ran(&now_us, &free).expect("the owners run");
     assert_eq!(ran.refusal, None);
     assert_eq!(exits(&ran), [(Some(0), None); 3]);
     let words: Vec<_> = ran.released_us.iter().map(|(word, _)| *word).collect();
@@ -112,14 +116,14 @@ fn three_owners_are_released_phase_by_phase_on_their_own_processors_and_pipes() 
         assert_eq!(mode & 0o7777, 0o700);
     }
     assert_eq!(pipes.len(), 6, "two owners hold one pipe");
-    assert!(asked.ran(&now_us).is_err(), "the directory is taken");
+    assert!(asked.ran(&now_us, &free).is_err(), "the directory is taken");
 }
 
 #[test]
 fn an_early_end_closes_the_other_gates_and_signals_no_owner() {
     let scratch = Scratch::new("measure-host-start");
     let asked = asked(&scratch.0, "B steady");
-    let ran = asked.ran(&now_us).expect("the owners run");
+    let ran = asked.ran(&now_us, &free).expect("the owners run");
     let why = ran.refusal.as_deref();
     let own = "owner 1 ended its gate behind 1 words; the first line of owner 1's error is: \
                measure: steady is refused";
@@ -140,7 +144,7 @@ fn a_program_that_does_not_start_leaves_no_owner_waiting() {
     let scratch = Scratch::new("measure-host-start");
     let mut asked = asked(&scratch.0, "");
     asked.program = scratch.0.join("absent").into_os_string();
-    let ran = asked.ran(&now_us).expect("the call ends");
+    let ran = asked.ran(&now_us, &free).expect("the call ends");
     let why = ran.refusal.as_deref().expect("a refusal");
     assert!(why.starts_with("owner 0 does not start: "), "{why}");
     assert_eq!(exits(&ran), [(None, None); 3]);
@@ -161,7 +165,7 @@ fn an_owner_past_the_limit_is_left_running_unsignalled_and_named() {
         reads.set(reads.get() + 1);
         Ok(first + if reads.get() > 3 { asked.limit_us } else { 0 })
     };
-    let ran = asked.ran(&stepped).expect("the call ends");
+    let ran = asked.ran(&stepped, &free).expect("the call ends");
     let why = ran.refusal.as_deref();
     assert_eq!(why, Some("the command reached its limit"));
     assert_eq!(exits(&ran), [(None, None); 3]);
@@ -191,7 +195,7 @@ fn an_owner_of_a_local_kind_gets_its_drive_s_serial_and_a_cache_name_of_its_own(
         for (owner, serial) in asked.owners.iter_mut().zip(serials) {
             serial.clone_into(&mut owner.serial);
         }
-        asked.ran(&now_us).expect("the owners run");
+        asked.ran(&now_us, &free).expect("the owners run");
         [0, 1].map(|at| said(&asked, at).trim_end().to_owned())
     };
     let disks = ["AWS1443058ED4B66BB25", "AWS2255A9A263E95AE4E"];
@@ -215,4 +219,47 @@ fn an_owner_of_a_local_kind_gets_its_drive_s_serial_and_a_cache_name_of_its_own(
     let own = volumes.map(|volume| format!("{volume} unset"));
     assert_eq!(given(Some("hdd"), volumes), own);
     assert_eq!(given(None, volumes), ["unset unset"; 2]);
+}
+
+#[test]
+fn a_drive_that_is_held_starts_its_owners_once_when_it_is_free_and_never_while_it_is_not() {
+    let scratch = Scratch::new("measure-host-start");
+    let mut own = asked(&scratch.0, "");
+    own.owners.truncate(1);
+    let asks = Cell::new(0);
+    let opened = |device: &str| {
+        assert_eq!(device, "/dev/made0");
+        asks.set(asks.get() + 1);
+        assert!(
+            !own.dir.join("owner-0").exists(),
+            "an owner started ahead of the free drive"
+        );
+        Ok((asks.get() < 3).then(|| "process 71".to_owned()))
+    };
+    let ran = own.ran(&now_us, &opened).expect("the owner runs");
+    assert_eq!((ran.refusal.as_deref(), ran.asks, asks.get()), (None, 4, 4));
+    assert_eq!(exits(&ran), [(Some(0), None)]);
+    let log = fs::read_to_string(scratch.0.join("log")).expect("the owner's log");
+    assert_eq!(log.lines().count(), 3, "one start: {log}");
+    let scratch = Scratch::new("measure-host-start");
+    let own = asked(&scratch.0, "");
+    let clock = Cell::new(0);
+    let late = || {
+        clock.set(clock.get() + 100_000_000);
+        Ok(clock.get())
+    };
+    let stays = |_: &str| Ok(Some("process 71".to_owned()));
+    let ran = own.ran(&late, &stays).expect("the wait ends");
+    let why = "the drive A is held by process 71, at each of 2 asks to the last";
+    assert_eq!((ran.refusal.as_deref(), ran.asks), (Some(why), 2));
+    assert_eq!(exits(&ran), [(None, None); 3]);
+    assert!(!own.dir.join("owner-0").exists() && !scratch.0.join("log").exists());
+    let scratch = Scratch::new("measure-host-start");
+    let own = asked(&scratch.0, "");
+    clock.set(0);
+    let unread = |_: &str| Err(std::io::Error::from_raw_os_error(libc::EACCES));
+    let ran = own.ran(&late, &unread).expect("the wait ends");
+    let why = ran.refusal.as_deref().expect("a refusal");
+    assert!(why.starts_with("who holds A is not read: "), "{why}");
+    assert_eq!(exits(&ran), [(None, None); 3]);
 }

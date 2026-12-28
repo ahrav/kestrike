@@ -673,7 +673,10 @@ fn nine_whole_pairs_give_no_verdict_and_name_the_void() {
         &[
             ("rows.0.builds.0.pairs", "9"),
             ("rows.0.builds.0.ratio", "null"),
-            ("rows.0.builds.0.unjudged", "9 whole pairs, under 10"),
+            (
+                "rows.0.builds.0.unjudged",
+                "9 whole pairs, under 10; pair 10 is void first, as absent: the cache side has no record",
+            ),
             ("series.0.voids.0.pair", "10"),
             ("series.0.voids.0.word", "absent"),
         ],
@@ -1285,6 +1288,45 @@ fn a_call_holds_the_loads_of_two_builds_once_each_and_the_record_names_what_a_se
         third,
     ];
     refused("doubled", &["third build"], &calls);
+}
+
+#[test]
+fn a_side_that_ended_ahead_of_its_planned_release_puts_no_later_side_out_of_order() {
+    let planned: Edit = |name, text| match name {
+        "cache-3" => {
+            let text = swapped(text, "\"exit\": 0", "\"exit\": 1");
+            let own = "\"refusal\": {\"word\": \"missing\", \"reason\": \"in-use device=made\"}";
+            swapped(text, "\"refusal\": null", own)
+        }
+        "series" => {
+            let text = swapped(
+                text,
+                "\"released_us\": 1261000000",
+                "\"released_us\": 1401000001",
+            );
+            swapped(text, "\"first_us\": 1261000900", "\"first_us\": 1401000001")
+        }
+        _ => text,
+    };
+    let (_, record) = judged(&edited("hit", "half", planned));
+    let why = said(&record, "rows.0.builds.0.unjudged");
+    let side = "pair 4 is void first, as missing: cache-3 ended with exit 1: ";
+    assert!(
+        why.contains(side) && why.contains("in-use device=made"),
+        "{why}"
+    );
+    let whole: Edit = |name, text| match name {
+        "series" => {
+            let text = swapped(
+                text,
+                "\"released_us\": 1261000000",
+                "\"released_us\": 1401000001",
+            );
+            swapped(text, "\"first_us\": 1261000900", "\"first_us\": 1401000001")
+        }
+        _ => text,
+    };
+    refused("order", &["pair 4"], &edited("hit", "half", whole));
 }
 
 #[test]
