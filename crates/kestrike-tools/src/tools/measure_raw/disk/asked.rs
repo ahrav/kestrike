@@ -469,11 +469,12 @@ the host sets on the drive, as a cgroup's io.max does, reads the same. bound is 
 ceiling, where ran_out names what stood in the way: processors, depth, processors and depth, or
 repeats, where the third repeat still moved. Through SPDK it can also read queues, or queues and
 depth, for the drive's own count of queues, and memory, for which pages holds the needed and the free
-2 MiB pages. A sweep on one road with an unsettled climb runs to its end and exits 1. bound is cut where the command ended. A count of processors that is no power of two leaves
-the rest unused. least_in_flight is the least depth times queues within 2 percent of the ceiling, or
-of the best rung where there is none. A rung that read as much ahead of the ceiling's repeat can
-have read a burst, so it runs once more behind that repeat, the fewest in flight first, until one
-reads within 2 percent of the ceiling.
+2 MiB pages. A sweep on one road with an unsettled climb runs to its end and exits 1. bound is cut
+where the command ended. A count of processors that is no power of two leaves the rest unused.
+least_in_flight is the least depth times queues within 2 percent of the ceiling, or of the best rung
+where there is none. A rung that read as much ahead of the ceiling's repeat can have read a burst, so
+it runs once more behind that repeat, the fewest in flight first, until one reads within 2 percent of
+the ceiling.
 ",
                 roads!(
                     "  both    the kernel's climbs of a load, then those through SPDK. A condition, preconditioned
