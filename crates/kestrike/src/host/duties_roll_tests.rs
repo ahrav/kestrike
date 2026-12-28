@@ -2972,3 +2972,22 @@ fn a_repeated_transfer_request_behind_a_deadline_resume_takes_the_pass_of_the_re
     );
     assert_eq!(late.record.owner, target, "the transfer committed");
 }
+
+#[test]
+fn the_line_of_a_roll_behind_a_failed_metadata_write_names_its_cause_and_its_start() {
+    use crate::host::duties::StrayedRoll;
+
+    let at_once = StrayedRoll::AtOnce.to_string();
+    let aged = StrayedRoll::Aged {
+        least_us: 50_000_000,
+    }
+    .to_string();
+    for line in [&at_once, &aged] {
+        assert!(line.contains("(journal-write-failed)"), "{line}");
+    }
+    assert!(
+        at_once.ends_with("it starts with no wait for the tenure's age"),
+        "{at_once}"
+    );
+    assert!(aged.contains("once the tenure is 50 s old"), "{aged}");
+}

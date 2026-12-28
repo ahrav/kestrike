@@ -2074,6 +2074,7 @@ where
                 (1, crate::failover::records::UNIT_ENTRIES as u32, 0),
             )),
             roll: None,
+            spaced: false,
             requests: None,
             status_us: Some(STATUS_US),
             next_start: None,

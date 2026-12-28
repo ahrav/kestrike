@@ -173,6 +173,7 @@ use super::config::Config;
 use super::duties::{Composes, Filed, Periods};
 use super::incarnation::Serving;
 use super::lane::Plane;
+use super::supervise::{SPACED_NAME, spaced_of};
 use crate::bind::{NvmeBinding, identity_reach};
 use crate::failover::bounds::Bounds;
 use crate::failover::planned::Deadline;
@@ -1267,6 +1268,7 @@ impl Plan {
             periods,
             capture: Some((self.capture, EngineBudget::new(self.headroom), pass)),
             roll: Deadline::new(ROLL_US).ok().map(|cap| (cap, ROLL_LEAST_US)),
+            spaced: spaced_of(std::env::var_os(SPACED_NAME).as_deref()),
             requests: None,
             status_us: None,
             next_start: Some(Box::new(Next::of(self, hosted))),

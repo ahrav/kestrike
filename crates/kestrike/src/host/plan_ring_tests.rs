@@ -9,7 +9,7 @@ use super::{
 };
 use crate::failover::records::{Reach, VolumeRecord, delta_blocks};
 use crate::host::config::Config;
-use crate::host::duties::roll_tests;
+use crate::host::duties::{StrayedRoll, roll_tests};
 use crate::host::recover::Role;
 use crate::host::{Exit, Rerun};
 use crate::net::owner_tests::OWNER;
@@ -624,4 +624,322 @@ fn a_warm_tenure_of_single_reach_that_opens_short_publishes_at_once_and_the_next
         );
         assert_eq!((first.rolls, second.rolls, third.rolls), (0, 0, 0));
     }
+}
+
+/// One second of the fixture's clock, in rounds.
+const SECOND: u64 = 10_000;
+
+/// What a tenure of [`strayed`] left. Each time is a round of the tenure's serving.
+#[derive(Debug)]
+struct Strayed {
+    exit: Exit,
+    region: u64,
+    opened_at: u64,
+    /// The changes the log took.
+    taken: u64,
+    /// The round in which a write of a delta block was given an error status.
+    failed_at: Option<u64>,
+    /// The first round behind that write in which the log refused a change, and the changes it refused.
+    refused_from: Option<u64>,
+    refused: u64,
+    ended_at: u64,
+    rolls: u32,
+    told: Option<StrayedRoll>,
+}
+
+/// One tenure that `run` serves over `plan`'s layout: it offers its log a change each `pace` rounds from its
+/// open, and the first write of a delta block that its device accepts behind `fails_behind` changes ends with
+/// an error status and moves no byte. The tenure ends by its own roll, or stopped at 90 s.
+fn strayed(
+    plan: &Plan,
+    volume: &Volume,
+    (fails_behind, pace): (u64, u64),
+    run: impl FnOnce(&mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>)) -> Exit,
+) -> Strayed {
+    use super::{Captured, DeviceStatus, Fault, IO_UNIT, Operation, STRAYED};
+
+    roll_tests::reset();
+    STRAYED.set(None);
+    let layout = plan.layout();
+    let region = delta_blocks(&layout);
+    let delta = (layout.units - region) * IO_UNIT as u64..layout.units * IO_UNIT as u64;
+    let (mut taken, mut refused) = (0_u64, 0_u64);
+    let (mut rounds, mut opened_at) = (0_u64, None);
+    let (mut failed_at, mut refused_from) = (None, None);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        for event in &round.control.capture().events {
+            let Captured::Submitted {
+                token,
+                operation: Operation::Write,
+                device,
+                ..
+            } = *event
+            else {
+                continue;
+            };
+            let due = failed_at.is_none() && opened_at.is_some() && taken >= fails_behind;
+            let status = Fault::Status(DeviceStatus::Kernel(-5));
+            if due
+                && delta.contains(&device.start())
+                && round.control.try_fault(token, status).is_ok()
+            {
+                failed_at = Some(rounds);
+            }
+        }
+        round.control.clear_capture();
+        if !rounds.is_multiple_of(pace) {
+            return;
+        }
+        if opened_at.is_none() && opened(volume) {
+            opened_at = Some(rounds);
+        }
+        if opened_at.is_none() {
+            return;
+        }
+        match round.storage.probe_append(round.now * 1_000) {
+            Some(Ok(_)) => taken += 1,
+            _ if failed_at.is_some() => {
+                refused += 1;
+                refused_from = refused_from.or(Some(rounds));
+            }
+            _ => {}
+        }
+        if rounds >= 90 * SECOND {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let exit = run(script);
+    Strayed {
+        exit,
+        region,
+        opened_at: opened_at.unwrap_or_default(),
+        taken,
+        failed_at,
+        refused_from,
+        refused,
+        ended_at: rounds,
+        rolls: roll_tests::starts(),
+        told: STRAYED.get(),
+    }
+}
+
+fn strayed_of_single_reach(
+    held: (&Config, &Plan, &Volume),
+    role: Role,
+    fails_behind: u64,
+    stepping: Stepping,
+) -> Strayed {
+    let (config, plan, volume) = held;
+    strayed(plan, volume, (fails_behind, 50), |script| {
+        let device = (DeviceKind::Nvme, nvme_facts(config.volume_bytes));
+        let serving = (1, Some(stepping));
+        single_reach_served(
+            device,
+            plan,
+            config.volume_bytes,
+            (role, volume),
+            serving,
+            script,
+        )
+    })
+}
+
+/// The rounds a warm tenure over `volume` serves until its client's first PUT is published, and the PUT tries
+/// that ended otherwise ahead of it.
+fn rounds_to_the_next_fill((config, plan, volume): (&Config, &Plan, &Volume)) -> (u64, u64, Exit) {
+    use super::put;
+    use crate::net::UploadOutcome;
+
+    let object = ring_object(0, 1);
+    let (mut upload, mut rounds, mut failed) = (None, 0_u64, 0_u64);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        let named = (ring_key(0), 1);
+        match put(
+            &mut round.clients[0],
+            &mut upload,
+            named,
+            &object,
+            round.now,
+        )
+        .0
+        {
+            None => {}
+            Some(UploadOutcome::Published) => round.stop.store(true, Ordering::Relaxed),
+            Some(_) => failed += 1,
+        }
+    };
+    let device = (DeviceKind::Nvme, nvme_facts(config.volume_bytes));
+    let held = (Role::Restart, volume);
+    let exit = single_reach_served(
+        device,
+        plan,
+        config.volume_bytes,
+        held,
+        (1, Some(LAB)),
+        script,
+    );
+    (rounds, failed, exit)
+}
+
+/// A failed write of a delta block ends a turned tenure's second use of its journal, and the tenure stands past
+/// its bound in that round. Ten seconds behind its open, with no start before its own, its roll withdraws it
+/// inside a second, and the tenure behind it publishes a fill inside a tenth of a second of its serving. A roll
+/// that waited for the tenure's 50 s would refuse changes for 40 s.
+#[test]
+fn a_failed_journal_write_ten_seconds_behind_a_turned_tenure_s_open_is_followed_by_its_roll_inside_a_second()
+ {
+    let (config, plan, volume) = single_reach(64);
+    let held = (&config, &plan, &volume);
+    let left = strayed_of_single_reach(held, Role::Fresh, 2_000, LAB);
+    assert_eq!(left.region, 259, "premise");
+    let failed_at = left.failed_at.expect("a write of a delta block failed");
+    assert!(
+        failed_at - left.opened_at < 40 * SECOND && left.taken > 3 * left.region,
+        "premise: the tenure is younger than 50 s and has turned: {left:?}"
+    );
+    assert_eq!(
+        (left.rolls, &left.exit, left.told),
+        (1, &Exit::Rerun(Rerun::Planned), Some(StrayedRoll::AtOnce)),
+        "{left:?}"
+    );
+    assert!(
+        left.ended_at - failed_at <= SECOND,
+        "the roll withdraws the tenure inside one second of the failed write: {left:?}"
+    );
+    let (rounds, failed, exit) = rounds_to_the_next_fill(held);
+    assert_eq!((failed, &exit), (0, &Exit::Stopped), "{rounds}");
+    assert!(
+        rounds <= SECOND / 10,
+        "the next tenure's first fill: {rounds}"
+    );
+}
+
+/// A failed write in a tenure's first region leaves its log with one use. The roll ends the supervisor's first
+/// tenure no later than one second after the region's end.
+#[test]
+fn a_failed_journal_write_in_a_tenure_s_first_region_is_followed_by_its_roll_at_the_region_s_end() {
+    let (config, plan, volume) = single_reach(64);
+    let held = (&config, &plan, &volume);
+    let left = strayed_of_single_reach(held, Role::Fresh, 100, LAB);
+    let failed_at = left.failed_at.expect("a write of a delta block failed");
+    assert!(
+        failed_at - left.opened_at < 5 * SECOND && left.taken <= left.region,
+        "premise: the write fails in the tenure's first region: {left:?}"
+    );
+    assert_eq!(
+        (left.rolls, &left.exit, left.told),
+        (1, &Exit::Rerun(Rerun::Planned), Some(StrayedRoll::AtOnce)),
+        "{left:?}"
+    );
+    assert!(
+        left.ended_at <= left.opened_at + left.region * 50 + SECOND,
+        "the roll withdraws the tenure inside one second of its region's end: {left:?}"
+    );
+    assert!(
+        (left.refused_from).is_none_or(|from| left.ended_at - from <= SECOND),
+        "the log refuses changes for one second at the most: {left:?}"
+    );
+    let (rounds, failed, exit) = rounds_to_the_next_fill(held);
+    assert_eq!((failed, &exit), (0, &Exit::Stopped), "{rounds}");
+    assert!(
+        rounds <= SECOND / 10,
+        "the next tenure's first fill: {rounds}"
+    );
+}
+
+/// Two tenures in a row each meet a failed write in their first region. The first, with no start before its own,
+/// rolls at its region's end. The second, whose start lies inside 50 s of the first's, serves at its bound until
+/// it is 50 s old and rolls then, as every tenure of a record that names no standby did.
+#[test]
+fn the_second_of_two_tenures_in_a_row_that_meet_a_failed_journal_write_rolls_at_its_fifty_seconds()
+{
+    let (config, plan, volume) = single_reach(64);
+    let held = (&config, &plan, &volume);
+    let first = strayed_of_single_reach(held, Role::Fresh, 100, LAB);
+    assert_eq!(
+        (first.rolls, &first.exit, first.told),
+        (1, &Exit::Rerun(Rerun::Planned), Some(StrayedRoll::AtOnce)),
+        "{first:?}"
+    );
+    assert!(first.ended_at < 5 * SECOND, "premise: {first:?}");
+    let close = Stepping { close: true, ..LAB };
+    let second = strayed_of_single_reach(held, Role::Restart, 100, close);
+    let from = second
+        .refused_from
+        .expect("the log refuses a change at its region's end");
+    assert!(
+        second.failed_at.is_some() && from < 5 * SECOND,
+        "premise: {second:?}"
+    );
+    let aged = Some(StrayedRoll::Aged {
+        least_us: 50_000_000,
+    });
+    assert_eq!(
+        (second.rolls, &second.exit, second.told),
+        (1, &Exit::Rerun(Rerun::Planned), aged),
+        "{second:?}"
+    );
+    assert!(
+        (50 * SECOND..51 * SECOND).contains(&second.ended_at),
+        "the second tenure's roll withdraws it between 50 and 51 s behind its first round: {second:?}"
+    );
+}
+
+/// Over a record that names a standby a due roll starts whatever the tenure's age and whatever its start's
+/// bit: a tenure whose start lies inside 50 s of the one before, and which met a failed write of a delta block,
+/// rolls at its region's end.
+#[test]
+fn a_tenure_of_a_record_that_names_a_standby_rolls_at_its_bound_behind_a_failed_journal_write() {
+    use super::{planned, tenure_under};
+    use crate::failover::takeover::tests::{d_host, designate};
+
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the lab configuration plans");
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    designate(&volume.store, Some(d_host()));
+    let close = Stepping { close: true, ..LAB };
+    let left = strayed(&plan, &volume, (100, 10), |script| {
+        let held = (Role::Fresh, &volume);
+        tenure_under(&plan, config.volume_bytes, held, (1, Some(close)), script).0
+    });
+    assert!(left.failed_at.is_some(), "premise: {left:?}");
+    assert_eq!(
+        (&left.exit, left.told),
+        (&Exit::Rerun(Rerun::Planned), Some(StrayedRoll::AtOnce)),
+        "{left:?}"
+    );
+    assert!(
+        left.ended_at < 40 * SECOND,
+        "the tenure is withdrawn younger than 50 s: {left:?}"
+    );
+}
+
+/// A turned tenure older than 50 s rolls inside a second of its failed write by its own age, whatever its
+/// start's bit.
+#[test]
+fn a_failed_journal_write_sixty_seconds_behind_a_turned_tenure_s_open_is_followed_by_its_roll_inside_a_second()
+ {
+    let (config, plan, volume) = single_reach(64);
+    let held = (&config, &plan, &volume);
+    let close = Stepping { close: true, ..LAB };
+    let left = strayed_of_single_reach(held, Role::Fresh, 12_000, close);
+    let failed_at = left.failed_at.expect("a write of a delta block failed");
+    assert!(
+        failed_at > 50 * SECOND && left.taken > 3 * left.region,
+        "premise: the tenure is older than 50 s and has turned: {left:?}"
+    );
+    assert_eq!(
+        (left.rolls, &left.exit),
+        (1, &Exit::Rerun(Rerun::Planned)),
+        "{left:?}"
+    );
+    assert!(
+        left.ended_at - failed_at <= SECOND,
+        "the roll withdraws the tenure inside one second of the failed write: {left:?}"
+    );
 }

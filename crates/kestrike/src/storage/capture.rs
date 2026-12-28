@@ -790,6 +790,12 @@ impl<P: Platform> Storage<P> {
             .is_none_or(|pool| pool.journal_words().strayed())
     }
 
+    /// A storage with no live pool reads `false`, where [`Storage::strayed`] reads `true`.
+    pub(crate) fn write_failed(&self) -> bool {
+        self.live_pool()
+            .is_some_and(|pool| pool.journal_words().strayed())
+    }
+
     #[cfg(test)]
     pub(crate) fn stray(&self) {
         if let Some(pool) = self.live_pool() {

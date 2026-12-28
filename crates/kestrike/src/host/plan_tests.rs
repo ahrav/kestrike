@@ -1897,6 +1897,8 @@ struct Stepping {
     pass_run: Option<u32>,
     /// `Some(bounds)` overrides the plan's suffix bounds for the tenure's duties.
     bounds: Option<SuffixBounds>,
+    /// For rolling duties, `close: false` requests spacing via `Duties::set_spaced`.
+    close: bool,
 }
 
 const LAB: Stepping = Stepping {
@@ -1909,6 +1911,7 @@ const LAB: Stepping = Stepping {
     lost: None,
     pass_run: None,
     bounds: None,
+    close: false,
 };
 
 const SMALL: Stepping = Stepping {
@@ -2227,6 +2230,8 @@ thread_local! {
     static WORDS: RefCell<Option<String>> = const { RefCell::new(None) };
     static TOLD: RefCell<Option<(&'static str, Option<String>)>> = const { RefCell::new(None) };
     static LINES: RefCell<Vec<(&'static str, Option<String>)>> = const { RefCell::new(Vec::new()) };
+    /// `STRAYED` retains the most recent `Some` returned by `Duties::strayed_roll` on this thread.
+    static STRAYED: Cell<Option<crate::host::duties::StrayedRoll>> = const { Cell::new(None) };
 }
 
 fn served<D: Disk, S: Store, L: WatermarkLog>(
@@ -2407,6 +2412,9 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
             }
             if let Some((cap, least_us)) = roll {
                 duties.set_rolling(cap, least_us);
+                if !stepping.close {
+                    duties.set_spaced();
+                }
             }
             if let Some(next) = next_start {
                 duties.set_composing(next);
@@ -2469,6 +2477,7 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
                     if store_us == 0 {
                         answered(now);
                         let exit = duties.turn(owner, now);
+                        STRAYED.set(duties.strayed_roll(owner).or(STRAYED.get()));
                         REFUSED.set(duties.start_refused());
                         WORDS.set(duties.start_words().map(str::to_owned));
                         TOLD.with_borrow_mut(|told| {
