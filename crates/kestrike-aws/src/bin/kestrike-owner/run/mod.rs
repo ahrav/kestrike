@@ -22,10 +22,9 @@
 //!    initialize end it with status 1. Each stands ahead of the owner lock and of the first device, store or
 //!    port.
 //!    `time_namespace::check` runs after `Plan::of` and before `plan.storage`.
-//! 3. The two handoffs in front of the process's streams are made and the stop guard is installed, which
-//!    stands until the run's last line is drained. The start then binds its thread to the owner's CPU,
-//!    which it sampled once beside the recovery CPUs, and takes the state directory's owner lock. An end
-//!    here is status 1.
+//! 3. Startup sets up both stream handoffs, installs the stop guard, and acquires the state directory's owner
+//!    lock. The stop guard remains active until the run's last line drains. Failure to acquire the owner lock
+//!    ends the run with status 1.
 //! 4. Under the lock it reads the mark of the boot, at its name and at each name a removal set it aside to.
 //!    A mark of the running boot, or one it cannot read or tell stale, ends the run with status 10, with no
 //!    memory of the dataplane taken and no device touched, and so does a state directory it cannot list; a

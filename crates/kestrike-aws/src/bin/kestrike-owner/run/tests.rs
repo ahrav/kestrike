@@ -55,7 +55,9 @@ use kestrike::storage::{BufferConfigError, CpuSet, ServingClock};
 use super::exits::{ENDS, End, LABELS, usage, word};
 use super::hold::{hold, in_reach};
 use super::lines::{Lines, kept_panic, panicked, quiet_panics};
-use super::start::{Custody, Start, Words, closed, finished, guarded, left, on, permits_format};
+use super::start::{
+    Custody, Seated, Start, Words, closed, finished, guarded, left, on, permits_format,
+};
 use super::tenure::{Cycle, Outcome, Parking, Turns, lane_behind, park, reading};
 use crate::lab_tests::{identity_host, lab_host, locking, snapshot, spawning, verified};
 
@@ -291,6 +293,16 @@ struct Ran {
     writer_cpus: Option<CpuSet>,
 }
 
+fn seated((recovery, processor): (CpuSet, u32)) -> Result<Seated, String> {
+    super::start::bound(processor).map_err(|error| error.to_string())?;
+    Ok(Seated {
+        processor,
+        node: None,
+        recovery,
+        said: Vec::new(),
+    })
+}
+
 /// One run of `line` on a thread of its own, on a host whose boot reads as `boot`.
 fn ran_in(line: &[&str], boot: Option<&str>) -> Ran {
     let _one = RUNS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -306,7 +318,7 @@ fn ran_in(line: &[&str], boot: Option<&str>) -> Ran {
             metadata: &Unread,
             cpus: &plan::recovery_cpus,
             memory: &|| Ok(BUDGETS),
-            entered: &|_, _| Ok(()),
+            entered: &|_, _, _, sample| seated(sample),
             err: &mut direct,
             lines: &handoffs,
         };
@@ -546,19 +558,6 @@ fn a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owne
     removed([files, state]);
 }
 
-/// ONE-CPU: a run behind its plan leaves its thread permitted one CPU, one of those it was permitted ahead
-/// of the run, and a run that a refusal ends ahead of its plan leaves its thread's CPUs as they were. The
-/// handoff's drain thread, which wrote the bound run's last line, is permitted every CPU the run's thread was
-/// permitted ahead of the run: the handoffs are made ahead of the bind. The bound run goes on to the
-/// assignment's read, which ends it with status 1, and no entry of the two directories changes. The CPU is
-/// the one the run's sample names as the owner's: the case gives a run a sample of the highest CPU its thread
-/// is permitted beside a recovery set that leaves that CPU out, on a thread it first bound to the lowest, and
-/// that thread is left permitted the highest alone. On the same thread a run whose sample failed, and one
-/// whose handoffs cannot be made, each end with status 1 and one line on the stream of a run that ends ahead
-/// of its handoffs, and leave the thread on the lowest CPU: no bind stands ahead of either. A start that
-/// binds no thread, one that makes its handoffs behind the bind, one that binds its thread to the CPU it
-/// runs on or to any other CPU of the recovery set, and one that ends a failed sample as a refusal each
-/// fail it.
 #[test]
 fn a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted() {
     let _locks = locking();
@@ -582,7 +581,11 @@ fn a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted() {
     assert_eq!(behind.len(), 1, "{:?}", cpus(&behind));
     assert!(cpus(&behind).iter().all(|&cpu| ahead.contains(cpu)));
     let writer = bound.writer_cpus.as_ref().map(cpus);
-    assert_eq!(writer, Some(cpus(&ahead)), "the drain thread");
+    let apart: Vec<usize> = cpus(&ahead)
+        .into_iter()
+        .filter(|&cpu| !behind.contains(cpu))
+        .collect();
+    assert_eq!(writer, Some(apart), "the drain thread");
     let (lowest, highest) = (cpus(&ahead)[0], cpus(&ahead)[ahead.len() - 1]);
     let mut recovery = ahead;
     recovery.remove(highest);
@@ -601,7 +604,7 @@ fn a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted() {
             metadata: &Unread,
             cpus: &|| sample.clone(),
             memory: &|| Ok(BUDGETS),
-            entered: &|_, _| Ok(()),
+            entered: &|_, _, _, sample| seated(sample),
             err: &mut direct,
             lines: &handoffs,
         };
@@ -624,7 +627,7 @@ fn a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted() {
     let short = (
         1,
         said("the output streams: no thread starts"),
-        vec![lowest],
+        cpus(&recovery),
     );
     assert_eq!(unmade, short, "handoffs that cannot be made");
     let (status, lines, behind) = threaded(sampled, true);
@@ -669,7 +672,7 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
                 metadata: &Unread,
                 cpus: &plan::recovery_cpus,
                 memory: &memory,
-                entered: &|_, _| Ok(()),
+                entered: &|_, _, _, sample| seated(sample),
                 err: &mut direct,
                 lines: &handoffs,
             };
@@ -879,11 +882,19 @@ fn the_process_s_own_run_reads_its_boot_by_the_binder_s_reader_and_removes_no_ma
     let run = || {
         let mut direct = Vec::new();
         let (out, err) = (Kept::default(), Kept::default());
-        let handoffs = || patient(out.clone(), err.clone());
+        let held = Cell::new(false);
+        let handoffs = || {
+            let entry = std::fs::File::options()
+                .write(true)
+                .open(trees.join("locks/budgets.0"));
+            let probed = entry.map(|entry| entry.try_lock());
+            held.set(matches!(probed, Ok(Err(std::fs::TryLockError::WouldBlock))));
+            patient(out.clone(), err.clone())
+        };
         let line = words(&line(&config, "1", "none"));
         let status = on(&host, &trees.join("locks"), &line, &mut direct, &handoffs);
         let direct = String::from_utf8(direct).expect("the lines are text");
-        (status, format!("{direct}{}", err.text()))
+        (status, direct, err.text(), held.get())
     };
     let ended = {
         let _one = RUNS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -891,7 +902,17 @@ fn the_process_s_own_run_reads_its_boot_by_the_binder_s_reader_and_removes_no_ma
     };
     let unread = "kestrike-owner: run: cell-unstopped stands and the host's boot id cannot be read; reboot \
                   the host before the next start\n";
-    assert_eq!(ended, (10, unread.to_owned()));
+    let (status, direct, lines, held) = ended;
+    let (seat, rest) = direct.split_once('\n').expect("the line of the run's seat");
+    assert!(
+        seat.starts_with("kestrike-owner: run: the owner takes processor "),
+        "{seat}"
+    );
+    assert_eq!((status, format!("{rest}{lines}")), (10, unread.to_owned()));
+    assert!(
+        held,
+        "a run that drops its entry behind `enter` leaves it with no lock at its handoffs"
+    );
     assert_eq!(snapshot([&files, &state]), before);
     std::fs::remove_dir_all(trees).expect("the host's trees");
     removed([files, state]);
@@ -2362,7 +2383,7 @@ fn termed() {
         metadata: &Unread,
         cpus: &plan::recovery_cpus,
         memory: &|| Ok(BUDGETS),
-        entered: &|_, _| Ok(()),
+        entered: &|_, _, _, sample| seated(sample),
         err: &mut direct,
         lines: &handoffs,
     };
