@@ -10,9 +10,9 @@ use super::Instances;
 use crate::credentials::{REFRESH_SPACING, Role};
 use crate::ec2::pages::Refusal;
 use crate::ec2::replay::{
-    Answer, Replay, ZONE, adverse, answers, assert_each_fault_unlisted, assert_paged,
-    assert_zone_names, client, client_in, edited, fixture, listing, listing_named, listing_of, ok,
-    prepended, unusable,
+    Answer, NAMED, OTHER, Replay, ZONE, adverse, answers, assert_each_fault_unlisted, assert_paged,
+    assert_zone_names, client, client_in, edited, fixture, listing, listing_named, listing_of,
+    misnamed, naming, ok, one_renamed, prepended, unusable, without_row,
 };
 use crate::loopback::{Credentials, Manual, metadata, origin, refused};
 
@@ -81,46 +81,6 @@ fn single(rows: &str) -> String {
     format!(
         "<DescribeInstanceStatusResponse><requestId>r</requestId><{SET}>{rows}</{SET}></DescribeInstanceStatusResponse>"
     )
-}
-
-/// The zone field of each authored row, which names the listing's zone.
-const NAMED: &str = "<availabilityZone>us-east-1a</availabilityZone>";
-
-/// A zone field that names another zone than the listing's.
-const OTHER: &str = "<availabilityZone>us-east-1b</availabilityZone>";
-
-/// `bodies` with the zone field of every row replaced by `field`.
-fn naming(bodies: &[String], field: &str) -> Vec<String> {
-    let renamed = |body: &String| {
-        assert!(body.contains(NAMED));
-        body.replace(NAMED, field)
-    };
-    bodies.iter().map(renamed).collect()
-}
-
-/// The authored pages with one row renamed to another zone, the one such
-/// row of the reply: the first row of page `at`, or its last row.
-fn one_row_of_another_zone(at: usize, last: bool) -> Vec<String> {
-    let mut bodies = bodies();
-    let field = match last {
-        true => bodies[at].rfind(NAMED),
-        false => bodies[at].find(NAMED),
-    };
-    let field = field.expect("the page holds a zone field");
-    bodies[at].replace_range(field..field + NAMED.len(), OTHER);
-    assert_eq!(bodies.concat().matches(OTHER).count(), 1, "page {at}");
-    bodies
-}
-
-/// `body` without the row of the instance `id`. An authored page indents a
-/// row by eight spaces and opens it with its instance ID, and no element
-/// inside a row closes at that indent.
-fn without_row(body: &str, id: &str) -> String {
-    let open = format!("        <item>\n            <instanceId>{id}</instanceId>");
-    let close = "\n        </item>\n";
-    let start = body.find(&open).expect("the page holds the row");
-    let end = start + body[start..].find(close).expect("the row closes") + close.len();
-    [&body[..start], &body[end..]].concat()
 }
 
 /// A read of `bodies` under a bound of three pages: what it returned, the
@@ -563,7 +523,7 @@ fn a_row_with_no_zone_field_lists() {
 fn another_zone_s_rows_without_a_configured_host_s_instance_are_no_listing() {
     let configured = "i-0000000000000a003";
     let mut bodies = bodies();
-    bodies[0] = without_row(&bodies[0], configured);
+    bodies[0] = without_row(&bodies[0], "instanceId", configured);
     assert!(bodies.iter().all(|body| !body.contains(configured)));
     let rest: Vec<Instance> = (authored().into_iter())
         .filter(|row| row.instance.as_str() != configured)
@@ -592,7 +552,7 @@ fn another_zone_s_rows_without_a_configured_host_s_instance_are_no_listing() {
 /// within its page, and one that holds only a new instance to the zone.
 #[test]
 fn a_row_of_another_zone_among_the_zone_s_own_leaves_the_instances_unlisted() {
-    let (view, sent, refusal) = read_held(&one_row_of_another_zone(1, false));
+    let (view, sent, refusal) = read_held(&one_renamed(bodies(), 1, false));
     assert_eq!(view, Err(Unlisted), "the first row of the second page");
     assert_eq!(sent, 2);
     assert_eq!(refusal, Some(row_refused(4)));
@@ -601,7 +561,7 @@ fn a_row_of_another_zone_among_the_zone_s_own_leaves_the_instances_unlisted() {
         "item 4 of DescribeInstanceStatus is a row the listing cannot read, or one that differs from \
          an earlier row of its volume or instance"
     );
-    let (view, sent, refusal) = read_held(&one_row_of_another_zone(2, true));
+    let (view, sent, refusal) = read_held(&one_renamed(bodies(), 2, true));
     assert_eq!(view, Err(Unlisted), "the last row of the third page");
     assert_eq!(sent, 3);
     assert_eq!(refusal, Some(row_refused(9)));
@@ -633,17 +593,9 @@ fn a_row_of_another_zone_among_the_zone_s_own_leaves_the_instances_unlisted() {
 /// three forms.
 #[test]
 fn a_zone_field_that_reads_other_than_the_listing_s_name_leaves_the_instances_unlisted() {
-    let forms = [
-        "<availabilityZone>us-east-1a </availabilityZone>",
-        "<availabilityZone>US-EAST-1A</availabilityZone>",
-        "<availabilityZone/>",
-        "<availabilityZone>us-east-1a<name/></availabilityZone>",
-        &format!("{NAMED}{OTHER}"),
-        &format!("{OTHER}{NAMED}"),
-    ];
-    for form in forms {
+    for form in misnamed() {
         let mut bodies = bodies();
-        bodies[1] = bodies[1].replacen(NAMED, form, 1);
+        bodies[1] = bodies[1].replacen(NAMED, &form, 1);
         let (view, sent, refusal) = read_held(&bodies);
         assert_eq!(view, Err(Unlisted), "{form}");
         assert_eq!(sent, 2, "{form}");
