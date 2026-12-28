@@ -106,6 +106,7 @@ pub(super) struct Crash {
     pub(super) unread: Option<Key>,
     /// The next `read_cause` call for this key consumes the fault and returns `Err(ReadFailure::Lost)`.
     pub(super) lost: Option<Key>,
+    pub(super) absent: Option<Key>,
     /// The callback runs once, before the loop's next read of the stored key.
     pub(super) before: Option<(Key, Box<dyn FnOnce()>)>,
     /// The keys whose writes by the loop return unknown and commit nothing, for as long as they stand here.
@@ -149,6 +150,9 @@ impl Store for Probe {
         let faults = self.faults.borrow();
         if faults.dead || faults.unread == Some(*key) {
             return Err(Unavailable);
+        }
+        if faults.absent == Some(*key) {
+            return Ok(None);
         }
         drop(faults);
         let due = matches!(&self.faults.borrow().before, Some((at, _)) if at == key);

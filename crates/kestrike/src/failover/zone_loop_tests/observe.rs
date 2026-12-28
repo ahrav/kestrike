@@ -1468,23 +1468,24 @@ fn a_repeat_of_a_returning_boot_s_report_ends_a_run_of_equal_refusals() {
     let (first, latest, returning) = (seal(0, 1), seal(1, 2), seal(0, 3));
     let refused = vec![];
     let reads = [
-        (&first, 0, true, 0),
-        (&latest, 0, true, 0),
-        (&returning, 0, true, 0),
-        (&refused, 1, true, 1),
-        (&returning, 0, true, 1),
-        (&refused, 1, true, 2),
-        (&latest, 1, false, 2),
-        (&refused, 1, true, 2),
-        (&returning, 0, true, 2),
-        (&refused, 1, true, 3),
+        (&first, 0, (true, true), 0),
+        (&latest, 0, (true, true), 0),
+        (&returning, 0, (true, false), 0),
+        (&refused, 1, (true, false), 1),
+        (&returning, 0, (true, false), 1),
+        (&refused, 1, (true, false), 2),
+        (&latest, 1, (false, false), 2),
+        (&refused, 1, (true, false), 2),
+        (&returning, 0, (true, false), 2),
+        (&refused, 1, (true, false), 3),
     ];
     let mut boots = Vec::new();
     for (at, (bytes, dropped, answered, lengths)) in reads.into_iter().enumerate() {
         fixture.world.reports.insert(host(1), bytes.clone());
         let observation = fixture.observe(START + at as u64 * 10 * S);
         assert_eq!(observation.dropped, dropped, "read {at}");
-        assert_eq!(zone(&observation).hosts[0].answered, answered, "read {at}");
+        let view = &zone(&observation).hosts[0];
+        assert_eq!((view.answered, view.read), answered, "read {at}");
         assert_eq!(
             fixture.zone.telemetry.events,
             refusals(&vec![ReportError::Length; lengths]),

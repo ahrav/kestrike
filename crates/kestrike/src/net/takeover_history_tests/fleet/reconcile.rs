@@ -3022,8 +3022,6 @@ impl Fleet<'_> {
     /// and when it names a blocker it starts the next run there, whichever reconciler's survey either row came from.
     fn collect(&mut self, at: usize, state: ShardState, blocker: Option<Blocker>) {
         let shard = self.cells[at].placement.shard.get();
-        let guard = state == ShardState::NoCandidate && blocker == Some(Blocker::DeviceFailureHold);
-        self.volumes.guarded += u32::from(guard && self.cells[at].device_holds.len() >= 2);
         let round = self.round - self.host_start;
         let runs = &mut self.recon.runs;
         let open = (runs.iter()).rposition(|(of, .., to)| *of == shard && to.is_none());

@@ -2,10 +2,14 @@
 //! to a serving tenure or to the incarnation's one exit, with each open's line on standard output and a
 //! status that names the end.
 //!
-//! `run --config FILE --incarnation N --ended LABEL --takeover STATE`, in this order:
+//! `run --config FILE --incarnation N --ended LABEL --takeover STATE`, with `--status-fd D` behind them where a
+//! supervisor starts the run, in this order:
 //!
 //! 1. The command line is read: `N` is the incarnation its starter assigns the run, and `LABEL` the label of
-//!    the volume's last end, or `none`. Another form ends the run with status 2 and the usage text.
+//!    the volume's last end, or `none`. Another form ends the run with status 2 and the usage text. `D` is
+//!    the number under which a supervisor left the write end of its status pipe open for the run: the run
+//!    takes a descriptor of its own on that end, and a `D` that names no such end ends the run with status 2
+//!    and one line that says so, ahead of the configuration.
 //! 2. The configuration at `FILE` is loaded and its places are admitted, as for `init` and `reset`
 //!    (`lab_provision`): its state directory is private to its user, and neither the configuration nor the key
 //!    file stands under a name that a record write, the owner lock's sweep or the mark of the boot takes. Then
@@ -22,12 +26,13 @@
 //!    stands until the run's last line is drained. The start then binds its thread to the owner's CPU,
 //!    which it sampled once beside the recovery CPUs, and takes the state directory's owner lock. An end
 //!    here is status 1.
-//! 4. Under the lock it reads the mark of the boot. A mark of the running boot, or one it cannot read or tell
-//!    stale, ends the run with status 10, with no memory of the dataplane taken and no device touched; a
-//!    mark of another boot is removed, and a removal that fails ends the run with status 10 as well. On a
-//!    host its configuration lists as one that may run without an IOMMU the start then lays the mark. It
-//!    then reads the mappings and holds them to the host's instance and boot as its own reader gave them:
-//!    where that pair does not read, or the mappings are another's, the run ends with status 1.
+//! 4. Under the lock it reads the mark of the boot, at its name and at each name a removal set it aside to.
+//!    A mark of the running boot, or one it cannot read or tell stale, ends the run with status 10, with no
+//!    memory of the dataplane taken and no device touched, and so does a state directory it cannot list; a
+//!    mark of another boot at the mark's name is removed, and a removal that fails ends the run with status
+//!    10 as well. On a host its configuration lists as one that may run without an IOMMU the start then lays
+//!    the mark. It then reads the mappings and holds them to the host's instance and boot as its own reader
+//!    gave them: where that pair does not read, or the mappings are another's, the run ends with status 1.
 //! 5. The verified assignment, the qualification and both lab gates and the file store's client follow. An
 //!    end here is status 1.
 //! 6. The dataplane comes up with the owner role's stage. The stage takes the bound claim of the mapped device
@@ -77,9 +82,17 @@
 //!   that holds no proof that its cycle named no end: one whose incarnation returned no store client, one
 //!   whose incarnation or park ended on an unwind, and one whose process kept a panic, a store job's on the
 //!   lane's thread among them. A panic that stood in no store call ends its run the same way.
+//! - A run that was given a status descriptor publishes through the incarnation function's link with the
+//!   status period, and a relay on a thread of its own, placed on the recovery CPUs, takes each status of
+//!   the link's cell and writes it to that descriptor as one frame of the link codec, whole or not at all:
+//!   the `Starting` status first, which the incarnation waits a status period at the most for the relay to
+//!   take; then the tenure's statuses and a park's; and last each status the cell still holds at the
+//!   incarnation's end and the final status the incarnation returned unpublished (`tenure`). A run with no
+//!   status descriptor publishes to a cell that nothing takes from, and its tenure publishes no status.
 //! - The statuses stand in one table (`exits`), which the usage text prints.
 //!
-//! What this build leaves out: the status link, the standby's wait, and a retirement intake that keeps a
+//! What this build leaves out: a link to a host agent (the statuses go to a supervisor's pipe alone, and the
+//! link's inbox takes no message), the standby's wait, and a retirement intake that keeps a
 //! request: the run's intake refuses a restart's request to retire, and the run drops it with the incarnation's
 //! end. No peer of a restart is bound, since the lookup of a standby's instance answers none. The two record
 //! files of the state directory are the supervisor's (the module `supervise`), which takes each open's line from
