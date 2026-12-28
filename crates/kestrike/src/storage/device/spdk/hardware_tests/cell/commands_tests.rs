@@ -14509,10 +14509,18 @@ pub(super) fn private_scratch() -> Scratch {
 type Base<'b> = (&'b str, &'b dyn Fn() -> Result<std::path::PathBuf, String>);
 
 fn private_scratch_from(candidate: Result<Scratch, String>) -> Scratch {
+    private_scratch_over(candidate, &|| {
+        home_base(std::env::var_os("HOME").map(std::path::PathBuf::from))
+    })
+}
+
+fn private_scratch_over(
+    candidate: Result<Scratch, String>,
+    home: &dyn Fn() -> Result<std::path::PathBuf, String>,
+) -> Scratch {
     let executable = std::env::current_exe().unwrap();
     let beside = || Ok(executable.parent().unwrap().to_owned());
-    let home = || home_base(std::env::var_os("HOME").map(std::path::PathBuf::from));
-    let later: [Base<'_>; 2] = [("beside executable", &beside), ("under home", &home)];
+    let later: [Base<'_>; 2] = [("beside executable", &beside), ("under home", home)];
     let selected = selected(candidate, &later);
     selected.unwrap_or_else(|why| panic!("no usable scratch directory: {why}"))
 }
@@ -15022,7 +15030,16 @@ fn home_base_takes_a_private_tmp_below_an_absolute_home_directory_and_refuses_ea
     let absolute = "HOME names no absolute directory";
     assert_eq!(home_base(None), Err(absolute.to_owned()));
     assert_eq!(home_base(Some("relative".into())), Err(absolute.to_owned()));
-    let scratch = private_scratch();
+    let scratch = private_scratch_over(made(Scratch::new), &|| {
+        let home = std::env::var_os("HOME").ok_or("HOME is unset")?;
+        let tmp = Path::new(&home).join(".tmp");
+        match tmp_made(&tmp) {
+            Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
+                Err(format!("{}: {error}", tmp.display()))
+            }
+            _ => Ok(tmp),
+        }
+    });
     let root = std::fs::canonicalize(scratch.path()).unwrap();
     let root = root.as_path();
     let moded = |path: &Path, mode: u32| {
