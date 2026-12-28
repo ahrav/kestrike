@@ -25995,15 +25995,15 @@
     },
     {
       "id": "single-reach-reopen-under-fair-starts-model",
-      "property": "I6; Reopens; AdmissionPath",
+      "property": "I6; Reopens; AdmissionPath; NameKept; NamedBehindRelease",
       "transition": "one single-reach device and owner in tla/Reopen.tla: fresh and restart acquisition, exact-version store operations with uncertain replies and one possible late settlement, a durable local hold, two root slots that may be blank, torn or whole, one checkpoint name, and up to three stops; E is exact below four and saturates at four while each write still changes the version basis",
-      "invariant": "From each reachable non-Live configuration, fair starts and fair progress after the store heals lead to Live, provided an uncertain fresh confirmation's diagnostic reread returns, the acquisition is eligible to rerun, attempts still have room to bump, acknowledged device writes persist, and any nonverifying name has a droppable refusal. A verifying name admits warm, and cold admission requires the name to be absent. The separate reread-park case admits a transient failed reread after a lost confirm reply and shows a fair role-poll cycle with no Live, even after the store heals. The model supplies no bound on restart time and does not prove Rust conformance.",
+      "invariant": "From each reachable non-Live configuration, fair starts and fair progress after the store heals lead to Live, provided the record and the store client stay usable, each exit of the library is followed by a next start, attempts still have room to bump, acknowledged device writes persist, and any nonverifying name has a droppable refusal. This covers a fresh confirmation whose reply is lost and whose diagnostic reread is unavailable: the child ends, the hold stays and the next start releases it behind its own bump. A verifying name admits warm and no step clears or changes it, and cold admission requires the name to be absent. No checkpoint is named while the local hold stands. Two premises lie outside the model. A load refused with the cause Clock, or as Memory with no cause, keeps its name and ends held; the separate held-name case shows that repeated starts then never reach Live, and the clock's healing is an environment premise. The tree's owner program starts no child behind a store request that ended unknown or unavailable, where a person makes the next start, and on a host without an IOMMU a killed run leaves the mark of the boot, which refuses each start until a reboot; the model covers neither. The model supplies no bound on restart time and does not prove Rust conformance.",
       "job": "tlc",
       "module": "pr",
       "tests": [
         "reopen-live",
         "reopen-safety",
-        "reopen-confirm-reread-parks",
+        "reopen-held-name-stays",
         "ReopenNoLateCommit",
         "ReopenNoLateRefusal",
         "ReopenNoThreeStops"
@@ -26020,9 +26020,25 @@
         {
           "test": "reopen-fallback-keeps-name",
           "violation": "Reopens"
+        },
+        {
+          "test": "reopen-confirm-reread-parks",
+          "violation": "Reopens"
+        },
+        {
+          "test": "reopen-skips-label-commit",
+          "violation": "Reopens"
+        },
+        {
+          "test": "reopen-drops-verifying-name",
+          "violation": "NameKept"
+        },
+        {
+          "test": "reopen-names-under-hold",
+          "violation": "NamedBehindRelease"
         }
       ],
-      "reference": "tla/README.md, Reopening one device. A liveness control must end in a TLC back edge. The hold and torn-root controls cycle in the parked role poll; the fallback control cycles through new starts that keep the name. The full safety graph also includes the reread park."
+      "reference": "tla/README.md, Reopening one device. A liveness control must end in a TLC back edge. The hold, torn-root, reread and label controls cycle in the parked role poll; the fallback control and the held-name case cycle through new starts that keep the name. The model parks on every refusal of the root decision, where the code's first-format guard ends held. The full safety graph also includes a held name and the park of a reread that finds a record or client fault."
     },
     {
       "id": "single-reach-replacements-check-the-old-owner-and-the-old-device",

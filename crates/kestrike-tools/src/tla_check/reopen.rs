@@ -8,6 +8,7 @@ const COLD: &[(&str, &str)] = &[
     ("StoreFault", "FALSE"),
     ("Late", "FALSE"),
 ];
+const SAFETY: &[(&str, &str)] = &[("RereadFault", "TRUE"), ("HeldName", "TRUE")];
 const JOINT_ACTIONS: &[&str] = &[
     "Start",
     "Hold",
@@ -17,6 +18,7 @@ const JOINT_ACTIONS: &[&str] = &[
     "HealStore",
     "LandLate",
     "ReadConfirm",
+    "ReadUnknown",
     "Release",
     "Inspect",
     "Warm",
@@ -84,15 +86,17 @@ fn bad_live(name: &str, settings: &[(&str, &str)]) -> Case {
 
 pub(super) fn cases() -> Vec<Case> {
     let verify_fault = [COLD, &[("ReadFaultAt", "\"verify\"")]].concat();
-    let park_read = [("ParkRead", "TRUE")];
-    let safety_actions = [JOINT_ACTIONS, &["ReadUnknown", "PollPark"]].concat();
+    let safety_actions = [JOINT_ACTIONS, &["RereadRefused", "PollPark"]].concat();
     let mut all = vec![
-        live("reopen-live", &[], JOINT_ACTIONS),
         Case {
-            extra: "PROPERTY AdmissionPath\n".to_owned(),
-            ..case("reopen-safety", &park_read, &safety_actions)
+            extra: "PROPERTY AdmissionPath\nPROPERTY NameKept\nPROPERTY Reopens\n".to_owned(),
+            ..live("reopen-live", &[], JOINT_ACTIONS)
         },
-        bad_live("reopen-confirm-reread-parks", &park_read),
+        Case {
+            extra: "PROPERTY AdmissionPath\nPROPERTY NameKept\n".to_owned(),
+            ..case("reopen-safety", SAFETY, &safety_actions)
+        },
+        bad_live("reopen-held-name-stays", &[("HeldName", "TRUE")]),
         case("cold-reset", COLD, COLD_ACTIONS),
         case("cold-reset-verify-fault", &verify_fault, COLD_ACTIONS),
         live("cold-reset-live", COLD, COLD_ACTIONS),
@@ -113,12 +117,41 @@ pub(super) fn cases() -> Vec<Case> {
             "CanDrop == TRUE",
             "CanDrop == FALSE",
         ),
+        (
+            "reopen-confirm-reread-parks",
+            "ParkUnread == FALSE",
+            "ParkUnread == TRUE",
+        ),
+        (
+            "reopen-skips-label-commit",
+            "SkipCommit == FALSE",
+            "SkipCommit == TRUE",
+        ),
     ] {
         all.push(Case {
             mutation: mutation(old, new),
             ..bad_live(name, &[])
         });
     }
+    let commits = owned(&["AckWrite", "CutWrite", "LandLate", "LoseReply"]);
+    all.push(Case {
+        invariant: Some("TypeOK".to_owned()),
+        extra: "PROPERTY NameKept\n".to_owned(),
+        expected: "Error: Action property NameKept is violated.".to_owned(),
+        mutation: mutation(
+            "r.named = \"verifies\" -> \"warm\"",
+            "r.named = \"verifies\" -> \"fallback\"",
+        ),
+        ends: commits.clone(),
+        ..case("reopen-drops-verifying-name", SAFETY, &[])
+    });
+    all.push(Case {
+        invariant: Some("NamedBehindRelease".to_owned()),
+        expected: violation("NamedBehindRelease"),
+        mutation: mutation("DelayRelease == FALSE", "DelayRelease == TRUE"),
+        ends: commits,
+        ..case("reopen-names-under-hold", SAFETY, &[])
+    });
     for (name, property, end, settings, old, new) in [
         (
             "cold-reset-skips-verification",

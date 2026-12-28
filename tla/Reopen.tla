@@ -3,7 +3,7 @@
 (* The cold branch surveys and clears three journal units with two cells. *)
 EXTENDS Naturals, Sequences
 
-CONSTANTS EpochCap, Stops, StoreFault, Late, ParkRead, ColdOnly, ReadFaultAt, ClearFault
+CONSTANTS EpochCap, Stops, StoreFault, Late, RereadFault, HeldName, ColdOnly, ReadFaultAt, ClearFault
 
 Slots == 1..2
 Cells == 1..2
@@ -12,7 +12,7 @@ Medium == 0..4
 ReadSpan(i) == IF i = 1 THEN 1..2 ELSE {3}
 Ids == {"a", "b"}
 NoName == "unnamed"
-Names == {NoName, "verifies", "droppable"}
+Names == {NoName, "verifies", "droppable", "held"}
 Writes == {"enroll", "bump", "confirm", "pending", "commit", "drop", "name"}
 NoLate == [op |-> "none", id |-> "a", valid |-> FALSE]
 ColdPCs == {"survey", "clear", "verify", "first", "second", "opened", "commit"}
@@ -37,7 +37,7 @@ Init ==
           /\ roots = Blank /\ p = Idle /\ journal = {}
        \/ /\ ~ColdOnly
           /\ r \in {[e |-> 1, enrolled |-> TRUE, label |-> "committed", id |-> "a", named |-> n] :
-                      n \in Names \ {NoName}}
+                      n \in {"verifies", "droppable"} \cup (IF HeldName THEN {"held"} ELSE {})}
           /\ roots = <<"a", "a">> /\ p = Idle /\ journal \in SUBSET Journal
        \/ /\ ColdOnly
           /\ r \in {[e |-> 1, enrolled |-> TRUE, label |-> l, id |-> "a", named |-> NoName] :
@@ -61,6 +61,8 @@ At(pc) == p' = [p EXCEPT !.pc = pc]
 DelayRelease == FALSE
 TornIsForeign == FALSE
 CanDrop == TRUE
+ParkUnread == FALSE
+SkipCommit == FALSE
 FirstSlot == IF newest = 1 THEN 2 ELSE 1
 Other(i) == 3 - i
 NextId == IF r.id = "a" THEN "b" ELSE "a"
@@ -139,7 +141,12 @@ ReadConfirm ==
     /\ UNCHANGED <<r, hold, roots, newest, owed, cuts, lossy, journal, io, readFault, clearFault>>
 
 ReadUnknown ==
-    /\ ParkRead /\ p.pc = "recheck" /\ lossy
+    /\ p.pc = "recheck" /\ lossy
+    /\ At(IF ParkUnread THEN "park-shard" ELSE "down")
+    /\ UNCHANGED <<r, hold, roots, newest, owed, cuts, lossy, journal, io, readFault, clearFault>>
+
+RereadRefused ==
+    /\ RereadFault /\ p.pc = "recheck"
     /\ At("park-shard")
     /\ UNCHANGED <<r, hold, roots, newest, owed, cuts, lossy, journal, io, readFault, clearFault>>
 
@@ -153,11 +160,12 @@ Inspect ==
     /\ p.pc = "inspect"
     /\ LET seen == {roots[i] : i \in Slots} \cap Ids
            refused == ~(seen \subseteq {r.id}) \/
+                      (r.named # NoName /\ r.label # "committed") \/
                       (seen = {} /\ (r.label = "committed" \/
                           (TornIsForeign /\ r.label = "pending" /\ roots[1] = "torn")))
            next == CASE refused -> "park-shard"
                      [] r.named = "verifies" -> "warm"
-                     [] r.named = "droppable" -> "fallback"
+                     [] r.named \in {"droppable", "held"} -> "fallback"
                      [] seen = {} /\ ~ColdOnly -> "pending"
                      [] OTHER -> "survey"
        IN p' = [p EXCEPT !.pc = next, !.id = IF next = "pending" THEN NextId ELSE r.id,
@@ -171,7 +179,7 @@ Warm ==
 
 Fallback ==
     /\ p.pc = "fallback"
-    /\ At(IF CanDrop THEN "drop" ELSE "down")
+    /\ At(IF CanDrop /\ r.named # "held" THEN "drop" ELSE "down")
     /\ UNCHANGED <<r, hold, roots, newest, owed, cuts, lossy, journal, io, readFault, clearFault>>
 
 OfferName ==
@@ -254,7 +262,7 @@ RootWritten ==
 
 OpenCold ==
     /\ p.pc = "opened"
-    /\ At(IF r.label = "pending" THEN "commit" ELSE "cold-live")
+    /\ At(IF r.label = "pending" /\ ~SkipCommit THEN "commit" ELSE "cold-live")
     /\ UNCHANGED <<r, hold, roots, newest, owed, cuts, lossy, journal, io, readFault, clearFault>>
 Stop ==
     /\ p.pc # "down" /\ cuts > 0
@@ -292,7 +300,8 @@ Next ==
     \/ Start \/ PollPark \/ Rest \/ OfferName
     \/ Hold \/ AckWrite \/ StaleWrite \/ ReadConfirm \/ Release \/ Inspect
     \/ Warm \/ Fallback \/ OpenCold \/ FinishSurvey \/ EndClear
-    \/ Stop \/ CutWrite \/ CutRoot \/ LoseReply \/ HealStore \/ LandLate \/ ReadUnknown
+    \/ Stop \/ CutWrite \/ CutRoot \/ LoseReply \/ HealStore \/ LandLate
+    \/ ReadUnknown \/ RereadRefused
     \/ IssueClear \/ CompleteClear \/ RootWritten \/ FailClear \/ LoseClear
     \/ \E i \in Cells : IssueRead(i) \/ CompleteRead(i) \/ FailRead(i)
 
@@ -319,6 +328,7 @@ Safety ==
 AdmissionPath == [][(~Live /\ Live') =>
     (p'.pc = "warm-live" /\ r.named = "verifies") \/
     (p'.pc = "cold-live" /\ r.named = NoName)]_vars
+NameKept == [][r.named \in {"verifies", "held"} => r'.named = r.named]_vars
 
 Reopens == ~Live ~> Live
 Spec == Init /\ [][Next]_vars

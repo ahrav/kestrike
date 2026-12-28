@@ -1811,34 +1811,53 @@ write can make the late bump stale. `ReopenNoLateCommit` and
 three stops followed by cold Live at the epoch bound.
 
 `Reopens` requires every reachable non-Live configuration to reach Live
-under `FairSpec`. `AdmissionPath` checks entry to Live: a verifying name opens
-warm, and cold admission follows an unnamed record. A nonverifying name in
-this model is a refusal eligible for the exact-version fallback drop. The
-attempt that drops it exits; a later start takes the cold path. A pending
-label before the first root write binds that write's format ID. A torn first
-root can leave no valid root; a retry can format again. A whole root under
-the pending label carries its ID into RESET. The host commits the pending
-label after both root writes and before Live.
+under `FairSpec`. `AdmissionPath` checks entry to Live: a warm entry had a
+verifying name and a cold entry had none. `NameKept` checks that no step
+clears or changes a verifying name or a held one. With `Reopens`, the three
+give the warm half: a name that verifies opens warm. `NamedBehindRelease` checks that no
+checkpoint is named while the local hold stands. A droppable name is a
+refusal eligible for the exact-version fallback drop. The attempt that drops
+it exits; a later start takes the cold path. A pending label before the first
+root write binds that write's format ID. A torn first root can leave no valid
+root; a retry can format again. A whole root under the pending label carries
+its ID into RESET. The host commits the pending label after both root writes
+and before Live, since a named checkpoint under a label that is not committed
+parks as another device.
 
 Four weak fairness rules apply. `HealStore` is an environment premise: reply
-loss can recur for any finite prefix before the store heals. `Start` models
-the supervisor retrying an eligible exited child after its backoff.
+loss can recur for any finite prefix before the store heals. The clock's
+healing is a second one, and the model has no step for it: a load refused with
+the cause `Clock` ends held and keeps its name, and each later start repeats
+that until the clock gives a bound. A load refused as `Memory` with no cause
+keeps its name as well, as every refusal with no cause does, and the model
+covers no end of it. The unmutated `reopen-held-name-stays` starts with such a
+name: each start bumps, meets the refusal and ends held, with no Live.
+
+`Start` models a supervisor that retries each exited child after its backoff.
+It takes every exit of the library as eligible for a next start. The tree's
+owner program, `kestrike-owner`, starts fewer. A store request that ended
+unknown or unavailable ends its run with status 9; its supervision then ends,
+its unit does not restart it, and a person makes the next start. On a host
+that its configuration lists as one without an IOMMU, a killed run leaves the
+mark of the boot, which refuses each start until a reboot. The model covers
+neither, so `Reopens` says nothing of that program until such a start or
+reboot.
+
 `Advance` models the usable child taking its next recovery step: acquisition
 returns, polling and completions advance bootstrap, and the feed completes
 any warm replay. `PollPark` models the two role reads of a scheduled parked
 child; a same-role answer keeps it parked. Optional publication, a later
 stop and a delayed CAS settling are not forced. The model has no time bound.
 
-The successful liveness case assumes that the diagnostic reread after an
-uncertain fresh confirmation returns. `reopen-safety` admits a failure of
-that read and still checks safety. The unmutated `reopen-confirm-reread-parks`
-case shows the actual liveness exception: an acknowledged bump, lost confirm
-reply and unavailable reread leave a refused start parked in the restart
-role, with no new child even when the store heals. The device can be healthy
-throughout. The successful case also assumes a stable owner and device,
-usable local records and coverage, admitted root probes, enough attempt
-room, a warm load that verifies or meets all drop guards, and qualified
-persistence. It does not cover permanent failures or other park reasons.
+A diagnostic reread after an uncertain fresh confirmation ends the child
+whether it returns or reads unavailable. The hold stays, and the next start
+releases it behind its own acknowledged bump. A reread that finds a fault of
+the record or the client parks. `reopen-safety` admits that park and a held
+name, and checks safety alone. The successful liveness case assumes a stable
+owner and device, a usable record and client, usable local records and
+coverage, admitted root probes, enough attempt room, a warm load that verifies
+or meets all drop guards, and qualified persistence. It does not cover
+permanent failures or other park reasons.
 
 ### Cold survey and clear
 
@@ -1865,10 +1884,15 @@ stop, both read-back outcomes and a later start's cold Open.
 | Case | Outcome or broken rule |
 |---|---|
 | `reopen-live` | Joint safety and liveness, 278,856 distinct configurations |
-| `reopen-safety` | Joint safety with the diagnostic read fault, 278,952 distinct configurations |
+| `reopen-safety` | Joint safety with the reread's fault and a held name, 282,280 distinct configurations |
+| `reopen-held-name-stays` | The unmutated model with a held name. Repeated starts meet the same refusal and never reach Live. |
 | `reopen-hold-until-named` | A stop leaves a named checkpoint under the hold. The restart parks as unconfirmed. |
-| `reopen-torn-as-foreign` | An own torn first root under a pending label is judged foreign. The restart parks. |
+| `reopen-names-under-hold` | With the same late release, the first checkpoint is named while the hold stands. |
+| `reopen-torn-as-foreign` | An own torn first root under a pending label is judged foreign. The model's restart parks. The code's first-format guard would end each start held, so its process exits and repeats. |
 | `reopen-fallback-keeps-name` | The refusal keeps the name. Repeated starts revisit the same fallback. |
+| `reopen-drops-verifying-name` | A verifying name takes the fallback, which clears it. |
+| `reopen-skips-label-commit` | A first format reaches Live with its label pending and names a checkpoint. The next start parks. |
+| `reopen-confirm-reread-parks` | An acknowledged bump, a lost confirm reply and an unavailable reread park the child. It stays parked when the store heals. |
 | `cold-reset`, `cold-reset-live` | Cold-only safety and liveness, 5,780 distinct configurations each |
 | `cold-reset-verify-fault` | Cold-only safety with a forced verification read failure, 2,255 distinct configurations |
 | `cold-reset-skips-verification`, `cold-reset-skips-failing-verification` | The last clear enters RESET without a clean initial survey. In the forced case, the unchanged verification would end with a failed read. |

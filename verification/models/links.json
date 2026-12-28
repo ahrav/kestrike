@@ -1212,7 +1212,7 @@
       {"path": "crates/kestrike/src/bind/supervise/shell.rs", "quote": "pub fn supervise("},
       {"path": "crates/kestrike/src/host/recover.rs", "quote": "fn classify(holder:"},
       {"path": "crates/kestrike/src/failover/single_reach.rs", "quote": "if held && unconfirmed(&record)"}
-    ], "note": "The supervisor starts the next child after an eligible exit. The role read distinguishes E=0 from a restart; the restart reads the local hold before it requests a bump. The model takes these reads together and assumes that they select the same device and owner."},
+    ], "note": "The supervisor starts the next child after an eligible exit, and the model takes each exit of the library as eligible. The tree's owner program does not: behind a store request that ended unknown or unavailable its supervision ends and a person makes the next start, and on a host without an IOMMU a killed run leaves the mark of the boot, which refuses each start until a reboot. The model covers neither. The role read distinguishes E=0 from a restart; the restart reads the local hold before it requests a bump. The model takes these reads together and assumes that they select the same device and owner."},
     {"model": "tla/Reopen.tla", "kind": "action", "name": "Hold", "anchors": [
       {"path": "crates/kestrike/src/failover/single_reach.rs", "quote": "fn hold(local:"},
       {"path": "crates/kestrike/src/bind/authority.rs", "quote": "fn write_hold("}
@@ -1224,7 +1224,7 @@
       {"path": "crates/kestrike/src/storage/store/client.rs", "quote": "pub(crate) fn drop_checkpoint("}
     ], "note": "One acknowledged conditional write gives the caller its next record. The phase selects enrollment, bump, confirmation, label, name or drop. A bump at the cap still consumes the model's current version, even though the displayed epoch stays at its cap."},
     {"model": "tla/Reopen.tla", "kind": "action", "name": "StaleWrite", "anchors": [
-      {"path": "crates/kestrike/src/storage/store/client.rs", "quote": "fn replace_one<R: Tracked>("}
+      {"path": "crates/kestrike/src/storage/store/client.rs", "quote": "fn exact_one<R: Tracked>("}
     ], "note": "A late successful write voids a saved basis. The store's exact-version condition refuses a write on that basis. The model retains equality with the basis, not store versions or client watermark logging."},
     {"model": "tla/Reopen.tla", "kind": "action", "name": "LoseReply", "abstraction": "The store call ends uncertain, before or after commit.", "note": "The write can leave the old value, commit without a reply, or leave one conditional write to settle later. Fresh confirmation enters a diagnostic reread; the other modeled calls end the attempt."},
     {"model": "tla/Reopen.tla", "kind": "action", "name": "HealStore", "abstraction": "The reply-loss episode ends; new calls can complete with their answers.", "note": "Eventual store health is an environment premise. This action settles no outstanding write."},
@@ -1234,8 +1234,11 @@
     ], "note": "In the one-owner, unnamed history the diagnostic read can confirm the basis but supplies no acknowledgment of the confirming write. The next start still uses its own bump. The conditional-retry arm of confirmation is abstracted as a new attempt."},
     {"model": "tla/Reopen.tla", "kind": "action", "name": "ReadUnknown", "anchors": [
       {"path": "crates/kestrike/src/failover/single_reach.rs", "quote": ".map_err(SingleReachCheck::Reread)?"},
+      {"path": "crates/kestrike/src/host/recover.rs", "quote": "C::Reread(StoreError::Unavailable | StoreError::Unknown) => rerun"}
+    ], "note": "A diagnostic reread that ends unavailable or unknown ends the child with a rerun and leaves the hold. It proves nothing about the record, so the next start releases the hold behind its own bump."},
+    {"model": "tla/Reopen.tla", "kind": "action", "name": "RereadRefused", "anchors": [
       {"path": "crates/kestrike/src/host/recover.rs", "quote": "| C::Reread(_)"}
-    ], "note": "A failed diagnostic reread parks the child. The liveness case assumes this read returns; the separate counterexample and safety case admit the failure."},
+    ], "note": "A reread that finds a fault of the record or the store client parks the child. The safety case admits it. The liveness cases assume a usable record and client."},
     {"model": "tla/Reopen.tla", "kind": "action", "name": "PollPark", "anchors": [
       {"path": "crates/kestrike/src/host/incarnation.rs", "quote": "fn parked<S: Store, L: WatermarkLog>("},
       {"path": "crates/kestrike/src/host/recover.rs", "quote": "pub fn survey<S: Store, L: WatermarkLog>("}
@@ -1245,16 +1248,17 @@
     ], "note": "The hold ends durably after an acknowledged unnamed record: a confirming write on fresh or the bump on restart. The model combines its unlink and successful directory sync."},
     {"model": "tla/Reopen.tla", "kind": "action", "name": "Inspect", "anchors": [
       {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "fn decide_under("},
+      {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "fn warm_gate_under("},
       {"path": "crates/kestrike/src/storage/recovery/block.rs", "quote": "fn patterned("},
       {"path": "crates/kestrike/src/host/serve.rs", "quote": "fn labeled_format<'a"}
-    ], "note": "The model combines root probes and the decision. A whole root carries its ID; a torn first RESET under a pending label can be recognized as part of that format. The wider root area, other encodings, the first-format signature scan and failed root reads remain outside the model."},
+    ], "note": "The model combines root probes and the decision. A whole root carries its ID; a torn first RESET under a pending label can be recognized as part of that format. A named checkpoint under a label that is absent or pending is refused, as warm_gate_under refuses it. The model sends every refusal to the park. The code parks where the outcome is another or a blank device; the first-format guard and the other outcomes end held, and the process exits. The wider root area, other encodings, the first-format signature scan and failed root reads remain outside the model."},
     {"model": "tla/Reopen.tla", "kind": "action", "name": "Warm", "anchors": [
       {"path": "crates/kestrike/src/host/serve.rs", "quote": "pub(crate) fn turn_up<'a"}
     ], "note": "A verifying name stands for an admitted warm load and its replay reaching Live. The model carries neither its objects nor the contents of the checkpoint and suffix."},
     {"model": "tla/Reopen.tla", "kind": "action", "name": "Fallback", "anchors": [
       {"path": "crates/kestrike/src/host/fallback.rs", "quote": "pub fn decide(account:"},
       {"path": "crates/kestrike/src/host/fallback.rs", "quote": "pub(crate) fn fall_back_owner<'a"}
-    ], "note": "A droppable name stands for an unloadable checkpoint under all drop guards. The drop uses the refused name and version; reattachment, not that attempt, can then open cold."},
+    ], "note": "A droppable name stands for an unloadable checkpoint under all drop guards. The drop uses the refused name and version; reattachment, not that attempt, can then open cold. A held name stands for a load that the guards keep on a healthy device: one refused with the cause Clock, or as Memory with no cause. That attempt ends held and the name stays. reopen-live has no such name."},
     {"model": "tla/Reopen.tla", "kind": "action", "name": "OfferName", "anchors": [
       {"path": "crates/kestrike/src/host/duties_capture.rs", "quote": "pub(super) fn published("}
     ], "note": "The model lets the live owner publish one checkpoint. Capture and staging, and the bytes that make a checkpoint loadable, remain premises of the name."},

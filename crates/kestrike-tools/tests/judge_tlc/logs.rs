@@ -273,10 +273,10 @@ fn loss_fence_and_reopen_temporal_outcomes_credit_only_from_a_lasso() {
         }
     };
     let (restage, stage) = ("wait-without-restage", "ahead-without-stage-alarm");
-    let (release, reread) = ("reopen-hold-until-named", "reopen-confirm-reread-parks");
+    let (release, held) = ("reopen-hold-until-named", "reopen-held-name-stays");
     let (cut, second) = (edit(restage, ""), edit(stage, ""));
     let cut_release = edit(release, "");
-    let stuttering_reread = edit(reread, "State 2: Stuttering\n");
+    let stuttering_held = edit(held, "State 2: Stuttering\n");
     let stuttering = edit(restage, "State 2: Stuttering\n");
     let absent = edit(
         restage,
@@ -294,9 +294,9 @@ fn loss_fence_and_reopen_temporal_outcomes_credit_only_from_a_lasso() {
         ),
         (
             "a reopen witness that stutters",
-            &stuttering_reread,
+            &stuttering_held,
             1,
-            words(reread),
+            words(held),
         ),
         (
             "a lasso cut ahead of its back edge",
