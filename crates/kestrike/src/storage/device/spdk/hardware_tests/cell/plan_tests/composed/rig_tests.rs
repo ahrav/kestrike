@@ -164,6 +164,7 @@ fn a_restart_of_a_shape_with_no_warm_guard_draws_its_session_over_one_cold_stora
     assert_eq!(made(), from + 1);
 }
 
+super::cell::binding::head_form! {
 #[test]
 fn with_no_shape_named_the_composed_attach_runs_the_product_s_shape_of_each_kind_as_the_measure_command_s_does()
  {
@@ -226,4 +227,5 @@ fn with_no_shape_named_the_composed_attach_runs_the_product_s_shape_of_each_kind
             "{word}"
         );
     }
+}
 }

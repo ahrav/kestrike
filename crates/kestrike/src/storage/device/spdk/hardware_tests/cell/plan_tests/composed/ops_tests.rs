@@ -943,6 +943,10 @@ struct Waited {
 }
 
 fn waited(until_us: u64, answers: &[(u64, &[Answer])]) -> Waited {
+    waited_of(until_us, answers, 1)
+}
+
+fn waited_of(until_us: u64, answers: &[(u64, &[Answer])], first_class: usize) -> Waited {
     use super::rig::{Composed, Opening};
     let classes = [
         Class {
@@ -982,7 +986,7 @@ fn waited(until_us: u64, answers: &[(u64, &[Answer])]) -> Waited {
     let ops = Counted::over(scripted, of, &mut call_clock, &ended, true).unwrap();
     let mut ops = ops.waiting_until(until_us);
     let large = Request {
-        class: 1,
+        class: first_class,
         ..fill(1, 1).request
     };
     let rows = [
@@ -1104,6 +1108,31 @@ fn no_waiting_fill_starts_again_at_or_behind_the_phase_s_end() {
         assert_eq!(outcomes, [Outcome::Refused; 2], "{until_us}");
         let caused: u64 = tally.refused.values().sum();
         assert_eq!(caused, tally.restarted + 2, "{until_us}");
+    }
+}
+
+#[test]
+fn no_waiting_fill_is_prepared_behind_a_reading_at_or_past_the_phase_s_end() {
+    let refusals = vec![Answer::Now(Outcome::Refused); 4096];
+    let answers: [(u64, &[Answer]); 2] = [(1, &refusals), (2, &refusals)];
+    for until_us in 2_000..2_008 {
+        let Waited { log, samples, .. } = waited_of(until_us, &answers, 0);
+        let (mut reading, mut prepared) = (0u64, 0);
+        for event in &log {
+            if let Some(at) = event.strip_prefix("at ") {
+                reading = at.parse().unwrap();
+            }
+            if event.starts_with("prepare ") {
+                prepared += 1;
+                assert!(
+                    reading < until_us,
+                    "{until_us}: {event} behind the reading {reading}"
+                );
+            }
+        }
+        assert!(prepared > 200, "{until_us}: {prepared} preparations");
+        let outcomes: Vec<Outcome> = samples.iter().map(|(_, sample)| sample.outcome).collect();
+        assert_eq!(outcomes, [Outcome::Refused; 2], "{until_us}");
     }
 }
 

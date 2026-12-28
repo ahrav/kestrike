@@ -246,12 +246,22 @@ fn with_no_shape_named_the_input_check_takes_the_product_s_shape_of_the_file_s_k
         on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)))
     };
     let values = |record: Option<Record>| record.map(|record| record.values());
+    let head = include_str!("../../binding.rs") != include_str!("../../binding_start.rs");
+    let unset = match binding::clock_segment(None) {
+        Some(true) => Provider::Segment,
+        _ => Provider::Scripted,
+    };
+    assert_eq!(unset == Provider::Segment, head);
     for word in ["ebs", "nvme", "hdd"] {
         let read = check(word, &[]).unwrap_or_else(|why| panic!("{word}: {why}"));
         let product = Record::selected(word).unwrap();
-        assert!(product.is_some(), "{word}");
+        assert_eq!(product.is_some(), head, "{word}");
         assert_eq!(values(read.plan.shape.record), values(product), "{word}");
-        assert_eq!(read.clock, Provider::Segment, "{word}: the unset word");
+        assert_eq!(read.clock, unset, "{word}: the unset word");
+        assert_eq!(
+            read.shape, None,
+            "{word}: the record states a named file alone"
+        );
     }
     let unkinded = check("made-composed", &[]).unwrap_or_else(|why| panic!("{why}"));
     assert_eq!(
@@ -270,16 +280,70 @@ fn with_no_shape_named_the_input_check_takes_the_product_s_shape_of_the_file_s_k
         Some(stated.values()),
         "a named shape stays"
     );
+    let digest = read.shape.as_ref().map(|shape| shape["sha256"].clone());
+    assert_eq!(digest, Some(sha256_of(record.as_bytes()).into()));
 
     let scripted = check("nvme", &[("CLOCK", "scripted")]).unwrap();
     assert_eq!(scripted.clock, Provider::Scripted);
     let refused = check("nvme", &[("CLOCK", "monotonic")])
         .map(drop)
         .unwrap_err();
-    assert_eq!(
-        refused,
-        "KESTRIKE_CELL_CLOCK: monotonic: segment or scripted"
+    let words = binding::CLOCK_WORDS;
+    assert_eq!(refused, format!("KESTRIKE_CELL_CLOCK: monotonic: {words}"));
+    assert_eq!(words == "segment or scripted", head);
+}
+
+#[test]
+fn the_input_check_refuses_a_candidate_over_another_native_patch_set_ahead_of_its_input_files() {
+    use super::measure::checked_over;
+    let scratch = Scratch::new();
+    let whole = composed_inputs(&scratch);
+    let (absent, targets) = (
+        scratch.path().join("absent"),
+        scratch.path().join("targets"),
     );
+    std::fs::write(&targets, "").unwrap();
+    let (absent, targets) = (absent.to_str().unwrap(), targets.to_str().unwrap());
+    let check = |class: &str, sets: (Option<&str>, &str)| {
+        let mut changes = vec![("CLASS", class), ("WORKLOAD", absent)];
+        if class == "candidate" {
+            changes.push(("TARGETS", targets));
+        }
+        let changed = given(&whole, &changes);
+        let var = |name: &str| changed.get(name).cloned().map(Into::into);
+        on_low_cpus(|| checked_over(&var, sets)).map(drop)
+    };
+    let reached = Err("KESTRIKE_CELL_WORKLOAD".to_owned());
+    assert_eq!(check("candidate", (Some("3f2a"), "3f2a")), reached);
+    assert_eq!(
+        check("candidate", (Some("start-form"), "start-form")),
+        reached
+    );
+    let rule = "KESTRIKE_CELL_CLASS: candidate asks for a sealed row, which a run takes over the commit's native library: the install states the patch set";
+    assert_eq!(
+        check("candidate", (Some("9c1b"), "3f2a")),
+        Err(format!("{rule} 9c1b and the commit 3f2a"))
+    );
+    assert_eq!(
+        check("candidate", (None, "3f2a")),
+        Err(format!("{rule} none and the commit 3f2a"))
+    );
+    for class in ["baseline", "noise", "characterization"] {
+        for sets in [(Some("9c1b"), "3f2a"), (None, "3f2a")] {
+            assert_eq!(check(class, sets), reached, "{class}");
+        }
+    }
+}
+
+#[test]
+fn the_composed_judge_holds_the_clock_first_and_a_short_run_to_its_state_directory_and_its_mismatch_count()
+ {
+    let source = include_str!("measure.rs");
+    let counted = "let mismatched = ran.as_ref().map_or(0, |ran| ran.samples.mismatched());";
+    let (ahead, behind) = source.split_once(counted).expect("the command counts them");
+    assert!(!ahead.contains("ran.map(shed)") && behind.contains("ran.map(shed)"));
+    let judged = "        let judge = || {\n            clock_held(&inputs.class, clocks.word(), clocks.cause().as_deref())?;\n            if end == End::Saturation {\n                binding::state_held(sealing.as_ref(), &inputs.state)?;\n                return short_held(mismatched);\n            }\n            let tools = tools.as_ref().map_err(Clone::clone)?;";
+    assert_eq!(behind.matches(judged).count(), 1);
 }
 
 #[test]
