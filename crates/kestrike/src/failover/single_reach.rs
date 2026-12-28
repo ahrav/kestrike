@@ -770,6 +770,9 @@ impl Fresh {
         match record.succeeds(bumped.value()) {
             Ok(()) => {}
             Err(SuccessorRule::Tenure) => return Err(SingleReachCheck::Superseded),
+            Err(SuccessorRule::Ancestry) if !record.ancestry.as_slice().is_empty() => {
+                return Err(SingleReachCheck::SuffixOnly);
+            }
             Err(rule) => return Err(SingleReachCheck::Reread(StoreError::Successor(rule))),
         }
         if !record.ancestry.as_slice().is_empty() {
