@@ -183,6 +183,23 @@ impl Members {
         Ok(())
     }
 
+    fn serving(&self) -> Result<(), Refusal> {
+        if *self.member("serving").unwrap_or(&Value::Null) == Value::Null {
+            let why = "states no serving, so its owner served under a clock that stood still";
+            return Err(refusal("serving", format!("{} {why}", self.0)));
+        }
+        let serving = self.object("serving")?;
+        serving.holds("clock", Value::Text("boottime".to_owned()), "missing")?;
+        for key in ["period_us", "deadline_us", "start_gap_us_max"] {
+            serving.number(key)?;
+        }
+        let reports = serving.object("reports")?;
+        for key in ["sent", "ended", "given_up"] {
+            reports.number(key)?;
+        }
+        Ok(())
+    }
+
     fn generator(&self, bound: u64) -> Result<(u128, [u128; 3]), Refusal> {
         let refused = |why: String| refusal("generator", format!("{} {why}", self.0));
         self.member("generator")?;
@@ -298,19 +315,7 @@ impl Unit {
         record.holds("workload_sha256", text(workload.sha256()), "unlike")?;
         record.holds("kind", text(workload.kind()), "unlike")?;
         if workload.kind() == "ebs" {
-            if *record.member("serving").unwrap_or(&Value::Null) == Value::Null {
-                let why = "states no serving, so its owner served under a clock that stood still";
-                return Err(refusal("serving", format!("{RECORD} {why}")));
-            }
-            let serving = record.object("serving")?;
-            serving.holds("clock", text("boottime"), "missing")?;
-            for key in ["period_us", "deadline_us", "start_gap_us_max"] {
-                serving.number(key)?;
-            }
-            let reports = serving.object("reports")?;
-            for key in ["sent", "ended", "given_up"] {
-                reports.number(key)?;
-            }
+            record.serving()?;
         }
         let (generator_ppm, saturation) = record.generator(asked.bound_ppm)?;
         let (meta, mut identity) = Members::read(&dir, IDENTITY)?;

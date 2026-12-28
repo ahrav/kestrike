@@ -71,9 +71,11 @@ fn read(unit: &Unit) -> Result<Samples, Refusal> {
 }
 
 fn verdict(unit: &Unit, samples: &Samples, workload: &Workload) -> Result<Verdict, Refusal> {
+    if unit.short && samples.phases().len() > SHARED.len() {
+        return Err(refused("it holds other phases than its record"));
+    }
     match judge::judge(workload, samples) {
         Err(judge::Refusal::Absent(PhaseName::Restart)) if unit.short => {}
-        Ok(_) if unit.short => return Err(refused("it holds other phases than its record")),
         judged => return judged.map_err(refused),
     }
     let notes = samples.phases().iter().map(|phase| {

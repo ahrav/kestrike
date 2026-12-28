@@ -35,15 +35,16 @@ A refusal prints one word, the unit's serial and the reason:
   missing        another count of units than N (no unit); a directory, file or member that is absent, not
                  read or of no form the cell writes; a link at one of DIR's files; an exit other than 0,
                  read ahead of the kind, the generator and the samples; an exit of 0 beside a failure or a
-                 hit reported from draining, or, for a run of five phases, with no judged line
+                 hit reported from draining; five phases with no judged line; three phases with one, with a
+                 verdict other than none or with a class other than characterization
   doubled        two units of one directory, serial, namespace or owner processor
   another-drive  an identity of another serial than SERIAL
   stale          another run, cycle, commit or executable than the call's, or files of another boot
   unlike         a form other than 1; another kind, workload digest or drive span than FILE's; phases other
                  than the five or the first three; units that differ in phases, class, seed, tools digest,
                  shape, clock, compare, pool_bytes, concurrency, fills_in_flight or journal
-  serving        for the kind ebs alone, a record whose serving is absent or null: its owner's serving
-                 clock stood still, and it sent no Report behind its attach gate
+  serving        for the kind ebs alone, a record whose serving is absent or null: its owner served under a
+                 clock that stood still and sent no Report behind its attach gate
   generator      a null generator, one whose share its members do not give or is at or above PPM, or one of
                  another saturation than the samples'; compared bytes below the hit bytes or beside none, or
                  under edges under 128 bytes a hit or over 1 GiB a get that ended hit or error

@@ -26,10 +26,13 @@ const SAMPLES: &str = include_str!("measure/samples.jsonl");
 const SHAPE: &str = "{\"read_ops\":8,\"read_commands\":4,\"read_ahead\":0,\"buffer_bytes\":16384,\"table_depth\":8,\"metadata_commands\":1,\"sha256\":\"4444444444444444444444444444444444444444444444444444444444444444\"}";
 const MERGE: &str =
     include_str!("../../kestrike/src/storage/device/spdk/hardware_tests/cell/merge.rs");
+const BOUNDED: &str =
+    include_str!("../../kestrike/src/storage/device/spdk/hardware_tests/cell/binding/bounded.rs");
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const GENERATOR: &str = "{\"pattern_bytes\":67108864,\"pattern_us\":2660739,\"hit_bytes\":6303744,\"compared_bytes\":6305472,\"span_us\":1000000,\"share_ppm\":249999}";
 const FIVE: &str = "[\"load\",\"steady\",\"saturation\",\"restart\",\"refill\"]";
 const DRAINED: &str = "{\"load\":{\"hit\":0,\"other\":0},\"steady\":{\"hit\":0,\"other\":7},\"saturation\":{\"hit\":0,\"other\":0},\"restart\":{\"hit\":0,\"other\":0},\"refill\":{\"hit\":0,\"other\":0}}";
+const LATER: &str = ",\"restart\":{\"hit\":0,\"other\":0},\"refill\":{\"hit\":0,\"other\":0}";
 const SERVING: &str = "{\"clock\":\"boottime\",\"period_us\":100000,\"deadline_us\":1000000,\"reports\":{\"sent\":12,\"ended\":11,\"given_up\":1},\"answer_us\":{\"p99\":930,\"max\":null},\"start_gap_us_max\":100400}";
 const FIRST: &str = "vol0a1";
 const SECOND: &str = "vol0b2";
@@ -666,6 +669,11 @@ missing | cell-record | serving | true | no object as the member serving
 missing | cell-record | serving | {} | serving lacks the member clock
 missing | cell-record | serving | "clock":"scripted" for "clock":"boottime" | serving reads clock "scripted" and not "boottime"
 missing | cell-record | serving | "period_us":null for "period_us":100000 | as the member period_us
+missing | cell-record | serving | "deadline_us":null for "deadline_us":1000000 | as the member deadline_us
+missing | cell-record | serving | "start_gap_us_max":null for "start_gap_us_max":100400 | as the member start_gap_us_max
+missing | cell-record | serving | "reports":7,"spare":{ for "reports":{ | no object as the member reports
+missing | cell-record | serving | "spare":{ for "reports":{ | serving lacks the member reports
+missing | cell-record | serving | "ended":null for "ended":11 | as the member ended
 missing | cell-record | serving | "sent":"12" for "sent":12 | serving reports holds no whole number as the member sent
 missing | cell-record | serving | "late":1 for "given_up":1 | serving reports lacks the member given_up
 unlike | cell-record | form | 2 | cell-record reads form 2
@@ -781,11 +789,9 @@ fn each_word_of_the_preflight_refuses_a_made_unit_by_its_serial_and_gives_no_lin
     });
     refused("unlike", FIRST, "cell-record reads phases", |case| {
         for unit in &mut case.units {
-            set(&mut unit.record, "class", "\"characterization\"");
+            short(unit);
             let four = "[\"load\",\"steady\",\"saturation\",\"restart\"]";
             set(&mut unit.record, "phases", four);
-            set(&mut unit.record, "measures", "0");
-            set(&mut unit.record, "verdict", "\"none\"");
         }
     });
     let reason = "reads exit 1 with the judge \"late\" with the limit \"passed\"";
@@ -838,10 +844,7 @@ phase refill ends elsewhere | "end_us":12403360 | "end_us":12403361"#;
 #[test]
 fn a_samples_file_that_no_whole_run_of_the_record_writes_is_refused_as_judge() {
     let whole = samples("ebs");
-    let ended = whole
-        .split_once("{\"phase\":\"refill\",\"begin_us\"")
-        .expect("a refill")
-        .0;
+    let ended = ahead_of("refill", &whole);
     let refill = whole.strip_prefix(ended).expect("the refill's text");
     let late = refill.replace("12403360", "13400040");
     let short = changed(
@@ -1271,39 +1274,38 @@ fn a_member_that_no_unit_states_reads_unstated_and_one_that_one_unit_lacks_is_un
     }
 }
 
-fn ahead_of(phase: &str, samples: &str) -> String {
-    let opening = format!("{{\"phase\":\"{phase}\"");
-    samples
-        .split_once(&opening)
-        .expect("the phase")
-        .0
-        .to_owned()
+fn ahead_of<'a>(phase: &str, samples: &'a str) -> &'a str {
+    let opening = format!("{{\"phase\":\"{phase}\",\"begin_us\"");
+    samples.split_once(&opening).expect("the phase").0
 }
 
 fn short(unit: &mut Unit) {
-    unit.samples = ahead_of("restart", &unit.samples);
+    unit.samples = ahead_of("restart", &unit.samples).to_owned();
     let three = "[\"load\",\"steady\",\"saturation\"]";
     set(&mut unit.record, "phases", three);
     set(&mut unit.record, "class", "\"characterization\"");
     set(&mut unit.record, "measures", "0");
     set(&mut unit.record, "verdict", "\"none\"");
-    let later = ",\"restart\":{\"hit\":0,\"other\":0},\"refill\":{\"hit\":0,\"other\":0}";
-    let drained = changed(DRAINED, later, "");
+    let drained = changed(DRAINED, LATER, "");
     set(&mut unit.record, "gets_reported_from_draining", &drained);
+}
+
+fn lines_of_whole_runs() -> String {
+    let mut case = Case::new();
+    case.write();
+    let (code, lines, _, _) = case.run();
+    assert_eq!((code, lines.lines().count()), (Some(0), 20));
+    lines
 }
 
 #[test]
 fn runs_that_ended_behind_their_saturation_give_the_figures_of_whole_ones_and_no_later_phase() {
-    let mut whole = Case::new();
-    whole.write();
-    let (code, lines, _, _) = whole.run();
-    assert_eq!((code, lines.lines().count()), (Some(0), 20));
     let mut case = Case::new();
     case.units.iter_mut().for_each(short);
     case.write();
     let (code, out, err, record) = case.run();
     assert_eq!((code, err.as_str()), (Some(0), ""));
-    assert_eq!(out, lines);
+    assert_eq!(out, lines_of_whole_runs());
     let text = |text: &str| Value::Text(text.to_owned());
     let phases = ["load", "steady", "saturation"].map(text);
     assert_eq!(*at(&record, "run_phases"), Value::Array(phases.into()));
@@ -1327,18 +1329,21 @@ fn a_short_run_of_the_compare_edges_gives_its_figures_and_its_notes_count_a_fail
         let fewer = generator("6303744", "6303743", "1000000", "249931");
         set(&mut unit.record, "generator", &fewer);
     }
-    case.units[1].samples = changed(&case.units[1].samples, "\"refused\"", "\"error\"");
+    let refused = "7666950,\"get\",9,1048576,\"refused\"";
+    let failed = refused.replace("refused", "error");
+    case.units[0].samples = changed(&case.units[0].samples, refused, &failed);
     case.write();
     let (code, lines, err, record) = case.run();
     assert_eq!((code, err.as_str()), (Some(0), ""));
-    assert_eq!(lines.lines().count(), 20);
+    assert_eq!(lines, lines_of_whole_runs());
     let note = "phase steady: 0 refused and 1 error rows count for no measure";
     let note = Value::Text(note.to_owned());
-    assert_eq!(*at(&record, "owners.1.notes.1"), note);
+    assert_eq!(*at(&record, "owners.0.notes.1"), note);
 }
 
 #[test]
 fn a_record_of_three_phases_that_no_short_run_writes_is_refused_as_missing() {
+    let runs = "no list that its class runs as the member phases";
     for (key, value, reason) in [
         ("verdict", "null", "as the member verdict"),
         (
@@ -1347,21 +1352,19 @@ fn a_record_of_three_phases_that_no_short_run_writes_is_refused_as_missing() {
             "reads verdict \"some\" and not \"none\"",
         ),
         ("gets_reported_from_draining", "{}", "lacks the member load"),
-        (
-            "class",
-            "\"baseline\"",
-            "no list that its class runs as the member phases",
-        ),
+        ("class", "\"baseline\"", runs),
+        ("class", "\"noise\"", runs),
+        ("class", "\"candidate\"", runs),
     ] {
         refused("missing", SECOND, reason, |case| {
             case.units.iter_mut().for_each(short);
             set(&mut case.units[1].record, key, value);
         });
     }
-    let none = "{\"load\":{\"hit\":0},\"steady\":{\"hit\":0},\"saturation\":{\"hit\":0}}";
+    let none = changed(DRAINED, LATER, "");
     for phase in ["load", "steady", "saturation"] {
         let hit = |hit| format!("\"{phase}\":{{\"hit\":{hit}");
-        let drained = changed(none, &hit(0), &hit(1));
+        let drained = changed(&none, &hit(0), &hit(1));
         let reason = format!("draining {phase} reads hit 1 and not 0");
         refused("missing", SECOND, &reason, |case| {
             case.units.iter_mut().for_each(short);
@@ -1414,15 +1417,14 @@ fn a_run_of_three_phases_is_held_to_its_record_its_tape_and_the_other_units() {
             case.units[1].samples = changed(&case.units[1].samples, from, to);
         });
     }
-    refused(
-        "judge",
-        SECOND,
-        "it holds other phases than its record",
-        |case| {
+    let five = shifted(&samples("ebs"), 357);
+    for longer in [ahead_of("refill", &five), &five] {
+        let reason = "it holds other phases than its record";
+        refused("judge", SECOND, reason, |case| {
             case.units.iter_mut().for_each(short);
-            case.units[1].samples = shifted(&samples("ebs"), 357);
-        },
-    );
+            case.units[1].samples = longer.to_owned();
+        });
+    }
     refused(
         "stale",
         SECOND,
@@ -1434,10 +1436,10 @@ fn a_run_of_three_phases_is_held_to_its_record_its_tape_and_the_other_units() {
     );
     refused("judge", SECOND, "lacks the phase saturation", |case| {
         case.units.iter_mut().for_each(short);
-        case.units[1].samples = ahead_of("saturation", &case.units[1].samples);
+        case.units[1].samples = ahead_of("saturation", &case.units[1].samples).to_owned();
     });
     refused("judge", SECOND, "lacks the phase restart", |case| {
-        case.units[1].samples = ahead_of("restart", &case.units[1].samples);
+        case.units[1].samples = ahead_of("restart", &case.units[1].samples).to_owned();
     });
 }
 
@@ -1512,16 +1514,34 @@ fn a_record_of_the_kind_ebs_without_its_serving_clock_is_refused_and_one_of_nvme
         case.units.iter_mut().for_each(short);
         case.units[1].record.retain(|(key, _)| *key != "serving");
     });
-    for kind in ["nvme", "hdd"] {
+    let ebs = lines_of_whole_runs();
+    for (kind, ended) in [
+        ("nvme", false),
+        ("nvme", true),
+        ("hdd", false),
+        ("hdd", true),
+    ] {
         let mut case = Case::of(kind);
+        if ended {
+            case.units.iter_mut().for_each(short);
+        }
         for unit in &case.units {
             assert!(unit.record.iter().all(|(key, _)| *key != "serving"));
         }
         case.write();
         let (code, lines, err, _) = case.run();
         assert_eq!((code, err.as_str()), (Some(0), ""), "{kind}");
-        assert_eq!(lines.lines().count(), 20, "{kind}");
+        assert_eq!(lines, ebs.replace("\"ebs.", &format!("\"{kind}.")));
     }
+}
+
+#[test]
+fn the_made_serving_states_the_members_that_the_cell_writes() {
+    let (_, behind) = BOUNDED.split_once("Some(json!({").expect("the member");
+    let (written, _) = behind.split_once("}))").expect("its end");
+    let written = written.split('"').skip(1).step_by(2);
+    let made = SERVING.split('"').skip(1).step_by(2);
+    assert_eq!(made.collect::<Vec<_>>(), written.collect::<Vec<_>>());
 }
 
 fn booted() -> u64 {
