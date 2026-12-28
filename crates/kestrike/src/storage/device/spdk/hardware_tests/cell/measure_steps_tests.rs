@@ -6697,17 +6697,27 @@ fn a_kernel_attribute_on_another_mount_than_its_sysfs_root_is_left_unread() {
     assert_eq!(shown_attribute(&sys.join("absent"), &serial), None);
 }
 
-/// The case holds the source, by its spellings: the body of `mount` and the body of `on` each hold one record, start it with `zeroed()`, spell no `uninit()` and take it with one `assume_init()`. Over a zeroed start a call that returns 0 and wrote no record reads as no mount id and as another file system type; no case asserts by a run what `mount` and `on` answer for such a call. A start that left the record unwritten would hand such a call's bytes on as the kernel's answer.
+/// The case holds the source, by its spellings: the body of `mount`, the body of `on` and the body of the closure `piped` of `stepping` each hold one record, start it with `zeroed()`, spell no `uninit()` and take it with one `assume_init()`. Over a zeroed start a call that returns 0 and wrote no record reads as no mount id, as another file system type and as no pipe end; no case asserts by a run what the three answer for such a call. A start that left the record unwritten would hand such a call's bytes on as the kernel's answer.
 #[test]
-fn a_sysfs_read_starts_both_of_its_records_zeroed() {
+fn a_sysfs_read_and_the_step_s_pipe_check_start_each_record_zeroed() {
     let source = include_str!("measure.rs");
-    for open in [
-        "\nfn mount(file: &File) -> Option<(u64, bool)> {\n",
-        "\nfn on(file: &File, own: libc::c_long) -> bool {\n",
+    for (open, close) in [
+        (
+            "\nfn mount(file: &File) -> Option<(u64, bool)> {\n",
+            "\n}\n",
+        ),
+        (
+            "\nfn on(file: &File, own: libc::c_long) -> bool {\n",
+            "\n}\n",
+        ),
+        (
+            "\n    let piped = |fd: i32, mode: libc::c_int| {\n",
+            "\n    };\n",
+        ),
     ] {
         assert_eq!(source.matches(open).count(), 1, "{open}");
         let body = &source[source.find(open).unwrap() + open.len()..];
-        let body = &body[..body.find("\n}\n").unwrap()];
+        let body = &body[..body.find(close).unwrap()];
         assert_eq!(body.matches("MaybeUninit::<").count(), 1, "{open}");
         assert_eq!(body.matches(">::zeroed();\n").count(), 1, "{open}");
         assert!(!body.contains("uninit()"), "{open}");

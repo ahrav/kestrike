@@ -3065,15 +3065,15 @@ impl StepEnds {
     }
 }
 
-/// `stepping` requires open ends of distinct pipes: read-only `go` and write-only `ready`. It rejects `O_PATH` descriptors and preserves status flags. On failure, it closes both descriptors.
+/// `stepping` requires open ends of distinct pipes: read-only `go` and write-only `ready`. It rejects `O_PATH` descriptors and preserves status flags. A call of `fstat` that returns 0 and wrote no record reads as no pipe end. On failure, it closes both descriptors.
 pub(crate) fn stepping((go, ready): (OwnedFd, OwnedFd)) -> Result<StepEnds, String> {
     let piped = |fd: i32, mode: libc::c_int| {
-        let mut found = std::mem::MaybeUninit::<libc::stat>::uninit();
+        let mut found = std::mem::MaybeUninit::<libc::stat>::zeroed();
         // SAFETY: `found` is writable for one `stat` record.
         if unsafe { libc::fstat(fd, found.as_mut_ptr()) } != 0 {
             return None;
         }
-        // SAFETY: a zero result means the kernel filled the whole record.
+        // SAFETY: all-zero bytes are a valid `stat` record, so the zeroed record is initialized whether or not the call wrote to it.
         let found = unsafe { found.assume_init() };
         // SAFETY: `F_GETFL` takes only the descriptor and command arguments.
         let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
