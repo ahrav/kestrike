@@ -463,6 +463,16 @@ struct Filed {
     len: u64,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// `SYNCING` is a case's hook at the syncs of a writes record's file. Where a case planted it on this
+    /// thread, it runs ahead of the `sync_data` of [`Filed::sync`], which [`Writes::begin`] reaches for the
+    /// header's line feed and [`Writes::line`] behind each line it appends to a record that `begin` created.
+    /// The header's own `sync_all` and the directory's sync do not pass it. The planted closure must not
+    /// itself reach [`Filed::sync`]: the hook is borrowed while it runs.
+    pub(crate) static SYNCING: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+}
+
 impl Journal for Filed {
     /// An append first holds the record's name to this file, alone and at the length its appends left, so a
     /// record that was moved, unlinked, linked again or resized since its last line takes no further line. The
@@ -481,6 +491,12 @@ impl Journal for Filed {
     }
 
     fn sync(&mut self) -> io::Result<()> {
+        #[cfg(test)]
+        SYNCING.with(|planted| {
+            if let Some(stall) = planted.borrow_mut().as_mut() {
+                stall();
+            }
+        });
         self.file.sync_data()
     }
 }
