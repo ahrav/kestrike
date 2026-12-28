@@ -2161,3 +2161,51 @@ fn a_bind_whose_proxy_listing_s_first_run_lacks_the_hop_s_entry_reads_again_and_
         );
     });
 }
+
+/// A host without IPv6 has no route census, and a capture asks it for
+/// none. Such a host has neither `if_inet6` nor `rt6_stats`, and the
+/// fixture's is taken away here. The capture feeds its IPv6 program no
+/// command there, and a run that is fed none takes no reading: each of the
+/// bind's two captures settles in two runs of that program, which print
+/// nothing, and the bind succeeds. A settled listing run that took a
+/// reading around every run would fail the IPv6 read for the census it
+/// cannot open and refuse the bind with `"ip"`, on every host without
+/// IPv6.
+#[test]
+fn a_bind_on_a_host_without_ipv6_and_without_its_census_reads_none_and_succeeds() {
+    let id = "bind::interrupted_listing_tests::\
+              a_bind_on_a_host_without_ipv6_and_without_its_census_reads_none_and_succeeds";
+    exact_child::run(id, ALONE, || {
+        let (seen, ran) = bound_beside(Vec::new(), |fixture, _| {
+            let net = fixture.root.join("proc/thread-self/net");
+            assert!(
+                !net.join("if_inet6").exists(),
+                "premise: the fixture's host has no IPv6"
+            );
+            fs::remove_file(net.join("rt6_stats"))
+                .expect("premise: the fixture's census is taken away");
+            Some(Torn::of(fixture, Read::Capture6, HELD6, "never"))
+        });
+        assert_eq!(
+            seen.ended,
+            [
+                (Read::Capture6, Ended::Listed),
+                (Read::Capture6, Ended::Listed)
+            ],
+            "{}",
+            settled(&seen.ended)
+        );
+        assert_eq!(
+            (
+                seen.answer,
+                seen.wrote,
+                seen.recorded,
+                seen.driver.as_deref(),
+                ran
+            ),
+            (Ok(()), true, true, Some("vfio-pci"), vec![2, 2]),
+            "(the answer, a driver write, a record, the ENI's driver, the stand-in's runs for each \
+             IPv6 listing run of a capture)"
+        );
+    });
+}
