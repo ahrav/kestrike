@@ -732,13 +732,13 @@ fn a_start_whose_close_is_refused_or_unanswered_takes_no_tenure_and_the_next_sta
         (Closes::Unanswered { commit: false }, StoreError::Unknown),
         (Closes::Unanswered { commit: true }, StoreError::Unknown),
     ];
-    for (role, first) in [(Role::Fresh, 1), (Role::Restart, 2)] {
+    for behind in [None, Some(Behind::Bump), Some(Behind::Report)] {
         for (close, error) in closes {
             for cleared in [false, true] {
-                let name = format!("{role:?}, {close:?}, registration cleared: {cleared}");
-                let volume = match role {
-                    Role::Fresh => awaiting(),
-                    _ => first_start_ending(Behind::Bump, 2),
+                let name = format!("{behind:?}, {close:?}, registration cleared: {cleared}");
+                let (role, volume, first) = match behind {
+                    None => (Role::Fresh, awaiting(), 1),
+                    Some(behind) => (Role::Restart, first_start_ending(behind, 2), 2),
                 };
                 let store = volume.store.clone();
                 let ran = started(
@@ -757,11 +757,27 @@ fn a_start_whose_close_is_refused_or_unanswered_takes_no_tenure_and_the_next_sta
                         ..Start::of(role)
                     },
                 );
-                let cause = Cause::Fresh(Check::Confirm(error));
-                assert_eq!(ran.exit, Exit::Rerun(Rerun::Unactivated), "{name}");
+                let (exit, cause, kind, next, attempts) = match behind {
+                    Some(Behind::Report) => (
+                        Exit::Held {
+                            recovery: Target::of(&fresh_tests::shard_record(first)),
+                        },
+                        Cause::Restart(restart::Check::Confirm(error)),
+                        RecoveryKind::Restart,
+                        RecoveryNext::Hold,
+                        1,
+                    ),
+                    _ => (
+                        Exit::Rerun(Rerun::Unactivated),
+                        Cause::Fresh(Check::Confirm(error)),
+                        RecoveryKind::Fresh,
+                        RecoveryNext::Restart,
+                        first,
+                    ),
+                };
+                assert_eq!(ran.exit, exit, "{name}");
                 assert_eq!(ran.cause, Some(cause), "{name}");
-                let (kind, check) = (RecoveryKind::Fresh, RecoveryCheck::Confirm);
-                let part = refused(kind, check, RecoveryNext::Restart, first);
+                let part = refused(kind, RecoveryCheck::Confirm, next, attempts);
                 assert_eq!(ran.part, part, "{name}");
                 assert_eq!(
                     (ran.release, ran.marked, ran.parked),

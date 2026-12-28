@@ -715,7 +715,10 @@ impl Fresh {
             .fence(client, confirmed.value(), session)
             .map_err(|check| Refused { check, flip: None })?;
         if resume::resumes() {
-            close(client, &confirmed)?;
+            close(client, &confirmed).map_err(|error| Refused {
+                check: Check::Confirm(error),
+                flip: None,
+            })?;
         }
         Ok(fencing)
     }
@@ -887,15 +890,11 @@ impl Fresh {
     }
 }
 
-fn close<S: Store, L: WatermarkLog>(
+pub(super) fn close<S: Store, L: WatermarkLog>(
     client: &mut Client<S, L>,
-    confirmed: &Read<ShardRecord>,
-) -> Result<(), Refused> {
-    let closed = client.replace(confirmed, *confirmed.value());
-    closed.map(drop).map_err(|error| Refused {
-        check: Check::Confirm(error),
-        flip: None,
-    })
+    written: &Read<ShardRecord>,
+) -> Result<Read<ShardRecord>, StoreError> {
+    client.replace(written, *written.value())
 }
 
 /// Whether `now` holds attempt 1 of the tenure `first` holds, with an empty checkpoint and an empty ancestry.

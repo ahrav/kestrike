@@ -462,6 +462,7 @@ fn restart_check(check: &restart::Check) -> (RecoveryCheck, Option<&StoreError>)
         C::SecondReport(_) => (R::SecondReport, None),
         C::NotSole(_) => (R::NotSole, None),
         C::Coverage(refused) => (R::Coverage, fence_store(refused)),
+        C::Confirm(error) => (R::Confirm, Some(error)),
     }
 }
 

@@ -14,6 +14,7 @@ const BUMP: usize = 5;
 const CONNECT: usize = 6;
 const ACQUIRE: usize = 8;
 const CONFIRM: usize = 13;
+const PAGES: usize = 14;
 const FENCE: usize = 16;
 const CLOSE: usize = 18;
 
@@ -345,7 +346,7 @@ impl Process {
             locked: self.world.locked.clone(),
         });
         let refusals = &mut Refusals::default();
-        if self.name == "first" {
+        if self.name == FIRST {
             let run = fresh().run(&mut client, &mut listing, &mut local, &mut plug, refusals);
             return match run {
                 Ok(activated) => End::First(activated.session().target()),
@@ -386,31 +387,104 @@ impl Process {
     }
 }
 
+const FIRST: &str = "first";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Road {
+    #[default]
+    First,
+    Restart,
+    Resume,
+}
+
+impl Road {
+    const fn bump(self) -> usize {
+        match self {
+            Self::First => BUMP,
+            Self::Restart => 8,
+            Self::Resume => 14,
+        }
+    }
+
+    const fn pages(self) -> usize {
+        match self {
+            Self::First => PAGES,
+            Self::Restart => 12,
+            Self::Resume => 23,
+        }
+    }
+
+    const fn fence(self) -> usize {
+        self.pages() + 2
+    }
+
+    const fn close(self) -> usize {
+        self.pages() + 4
+    }
+
+    const fn last(self) -> usize {
+        match self {
+            Self::First => CLOSE,
+            Self::Restart | Self::Resume => Self::Resume.close(),
+        }
+    }
+}
+
 struct Raced {
     world: World,
     later: Process,
     ends: (End, End),
 }
 
+#[derive(Clone, Copy)]
+struct Ahead {
+    at: usize,
+    wakes: usize,
+}
+
 #[derive(Clone, Copy, Default)]
 struct Paused {
+    road: Road,
+    ahead: Option<Ahead>,
     locks: bool,
     bump_reply_lost: bool,
     loses_its_registration: bool,
     at: usize,
 }
 
+fn stands(world: &World, paused: Paused) -> Process {
+    let name = match paused.road {
+        Road::First => FIRST,
+        Road::Restart | Road::Resume => "second",
+    };
+    let process = Process::of(world, name);
+    let lost = paused.bump_reply_lost.then_some(BUMP);
+    process.life.loses_the_reply_of.set(lost);
+    assert_eq!(process.wake(Some(paused.at)), End::Stands);
+    assert_eq!(process.life.at("write shard", 0), paused.road.bump());
+    process
+}
+
 fn raced(paused: Paused, wakes: [usize; 2], rests_at: usize) -> Raced {
     let world = World::new(paused.locks);
-    let first = Process::of(&world, "first");
-    let lost = paused.bump_reply_lost.then_some(BUMP);
-    first.life.loses_the_reply_of.set(lost);
-    assert_eq!(first.wake(Some(paused.at)), End::Stands);
-    assert_eq!(first.life.at("write shard", 0), BUMP);
+    let ahead = (paused.road != Road::First).then(|| {
+        let ahead = Process::of(&world, FIRST);
+        let at = paused.ahead.map_or(PAGES, |ahead| ahead.at);
+        assert_eq!(ahead.wake(Some(at)), End::Stands);
+        ahead
+    });
+    if paused.road == Road::Resume {
+        world.clear_reservation();
+    }
+    let first = stands(&world, paused);
     if paused.loses_its_registration {
         world.clear_reservation();
     }
     let later = Process::of(&world, "later");
+    if let (Some(ahead), Some(Ahead { wakes, .. })) = (ahead, paused.ahead) {
+        let wake: Wake = Box::new(move || assert_eq!(ahead.wake(None).tenure(), None));
+        later.life.wakes.borrow_mut().push((wakes, wake));
+    }
     let ended = Rc::new(RefCell::new(End::Stands));
     for (at, rests) in [(wakes[0], Some(rests_at)), (wakes[1], None)] {
         let (first, ended) = (first.clone(), Rc::clone(&ended));
@@ -465,6 +539,8 @@ fn name_of(end: &End) -> &'static str {
         End::Refused(refused) => match refused.check {
             restart::Check::Driver(restart::Driver::LiveQueues) => "locked out",
             restart::Check::Bump(StoreError::Refused(Refusal::Condition)) => "bump lost",
+            restart::Check::Confirm(StoreError::Refused(Refusal::Condition)) => "close lost",
+            restart::Check::Coverage(FenceRefused::Fence(_)) => "fence lost",
             _ => "another refusal",
         },
     }
@@ -479,7 +555,7 @@ fn every_race(paused: Paused, pauses: std::ops::RangeInclusive<usize>) -> Pairs 
         let paused = Paused { at, ..paused };
         let acts = undisturbed(paused).acts.get();
         for wakes in (0..=acts).flat_map(|one| (one..=acts).map(move |two| [one, two])) {
-            for rests_at in at..=CLOSE + 1 {
+            for rests_at in at..=paused.road.last() + 1 {
                 let ran = raced(paused, wakes, rests_at);
                 let name = format!("{at} {wakes:?} {rests_at}: {:?}", ran.ends);
                 let (first, later) = &ran.ends;
@@ -569,6 +645,8 @@ fn a_paused_first_start_whose_bump_landed_behind_a_lost_reply_leaves_the_shard_t
 }
 
 const CLEARED: Paused = Paused {
+    road: Road::First,
+    ahead: None,
     locks: false,
     bump_reply_lost: false,
     loses_its_registration: true,
@@ -655,4 +733,139 @@ fn a_first_start_that_closed_ahead_of_the_resume_s_bump_takes_the_one_tenure() {
     let session = (attempt_1.generation.get() << 32) | 2;
     assert_eq!(later, End::Held(Hold::Fenced(session)));
     assert_eq!(shard_now(&world.store), shard_record(1));
+}
+
+#[test]
+fn of_a_restart_paused_behind_its_bump_and_a_resume_one_takes_a_tenure() {
+    let paused = Paused {
+        road: Road::Restart,
+        ..CLEARED
+    };
+    let bump = Road::Restart.bump();
+    let ahead_of_report_2 = every_race(paused, bump + 1..=bump + 2);
+    let expected = [
+        ("a holder appeared", "resumed"),
+        ("bump lost", "resumed"),
+        ("close lost", "restarted"),
+        ("close lost", "resumed"),
+        ("fence lost", "restarted"),
+        ("fence lost", "resumed"),
+        ("foreign unit", "superseded"),
+        ("page 0 fenced", "resumed"),
+        ("resumed", "a holder appeared"),
+        ("resumed", "bump lost"),
+        ("resumed", "foreign unit"),
+        ("resumed", "page 0 fenced"),
+        ("resumed", "restarted"),
+        ("resumed", "superseded"),
+        ("superseded", "foreign unit"),
+        ("superseded", "restarted"),
+        ("superseded", "resumed"),
+    ];
+    assert_eq!(ahead_of_report_2, Pairs::from(expected));
+    let behind_report_2 = every_race(paused, bump + 3..=Road::Restart.close());
+    let expected = [
+        ("restarted", "bump lost"),
+        ("restarted", "page 0 fenced"),
+        ("close lost", "resumed"),
+        ("fence lost", "resumed"),
+    ];
+    assert_eq!(behind_report_2, Pairs::from(expected));
+}
+
+fn wakes_whole(paused: Paused, wakes: usize) {
+    let ran = raced(paused, [wakes, usize::MAX], usize::MAX);
+    let Paused {
+        road, ahead, at, ..
+    } = paused;
+    let ahead = ahead.map(|ahead| (ahead.at, ahead.wakes));
+    let name = format!("{road:?} at {at}, first {ahead:?}, wakes {wakes}");
+    let life = &ran.later.life;
+    let fenced_ahead_of = |act: usize| {
+        at > road.fence() || wakes <= act || ahead.is_some_and(|(_, wakes)| wakes <= act)
+    };
+    let later_loses = if fenced_ahead_of(life.at("read page 0", 0)) {
+        Some("page 0 fenced")
+    } else {
+        (wakes <= life.at("write shard", 0)).then_some("bump lost")
+    };
+    let (paused, later) = &ran.ends;
+    match later_loses {
+        Some(end) => {
+            let kept = Some(Target::of(&shard_record(2)));
+            assert_eq!((paused.tenure(), name_of(later)), (kept, end), "{name}");
+        }
+        None => {
+            let lost = ["close lost", "fence lost"].contains(&name_of(paused));
+            assert!(lost, "{name}: {paused:?}");
+            assert_eq!(later, &End::Resumed(Target::of(&shard_record(3))), "{name}");
+        }
+    }
+    one_owner(&ran, &name);
+}
+
+#[test]
+fn a_restart_or_a_resume_that_wakes_ahead_of_a_later_resume_s_bump_keeps_the_shard_and_loses_it_behind()
+ {
+    let _switch = Resuming::set();
+    for road in [Road::Restart, Road::Resume] {
+        for at in road.pages()..=road.close() {
+            let paused = Paused {
+                road,
+                at,
+                ..CLEARED
+            };
+            for wakes in 0..=undisturbed(paused).acts.get() {
+                wakes_whole(paused, wakes);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_restart_or_a_resume_closes_where_the_first_start_fences_ahead_of_it_and_behind_its_bump() {
+    let _switch = Resuming::set();
+    for road in [Road::Restart, Road::Resume] {
+        for at in road.pages()..=road.close() {
+            let paused = Paused {
+                road,
+                at,
+                ..CLEARED
+            };
+            let acts = undisturbed(paused).acts.get();
+            for (first, wakes) in (0..=acts).flat_map(|one| (0..=acts).map(move |two| (one, two))) {
+                for at in PAGES..=FENCE {
+                    let ahead = Some(Ahead { at, wakes: first });
+                    wakes_whole(Paused { ahead, ..paused }, wakes);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn each_close_a_restart_loses_takes_another_writer_s_commit_and_the_next_start_with_none_serves() {
+    let _switch = Resuming::set();
+    let world = World::new(false);
+    assert_eq!(Process::of(&world, FIRST).wake(Some(PAGES)), End::Stands);
+    let bumped = |attempts| Target::of(&shard_record(attempts));
+    for attempts in 2..=4 {
+        let start = Process::of(&world, "later");
+        let store = world.store.clone();
+        let commit: Wake = Box::new(move || {
+            let mut other = client(&store);
+            let read = other.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+            other.replace(&read, *read.value()).unwrap();
+        });
+        let wakes = &start.life.wakes;
+        wakes.borrow_mut().push((Road::Restart.fence(), commit));
+        let refused = End::Refused(restart::Refused {
+            check: restart::Check::Confirm(StoreError::Refused(Refusal::Condition)),
+            flip: None,
+            recovery: Some(bumped(attempts)),
+        });
+        assert_eq!(start.wake(None), refused);
+    }
+    let next = Process::of(&world, "later").wake(None);
+    assert_eq!(next, End::Restarted(bumped(5)));
 }

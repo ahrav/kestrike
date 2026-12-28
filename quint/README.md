@@ -1822,10 +1822,10 @@ The model's ended first acquisition is an attempt whose bump's reply was
 lost. It issues no later command, and the model holds no coverage page, no
 record version and no Confirm step of its own. The late writes of an ended
 process therefore rest on the code alone, on the cases the obligation record
-`fresh-acquisition-resume-unfenced` names. The write that closes a first
-acquisition behind its last page fence (`close` in `failover/fresh.rs`), and
-with it a first start that pauses behind its Confirm, stands outside the model
-as well:
+`fresh-acquisition-resume-unfenced` names. The write that closes a start
+behind its last page fence (`close` in `failover/fresh.rs`), and with it a first
+start or a restart that pauses ahead of that write, stands outside the model as
+well:
 
 | Late write of the ended process | What the Rust cases hold | Model |
 | --- | --- | --- |
