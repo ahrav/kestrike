@@ -9,17 +9,20 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use super::binding::Journal;
 use super::clocked::{Clocked, Clocks};
+use super::journal::{Journaled, OPENED, Opening, Reading};
 use super::measure::StepEnds;
 use super::ops::{Drained, Local, Pool, STAGED_LIMIT, Written, overstaged};
 use super::owner::{
-    Attach, CellRig, Cut, EVENTS, OpenRecord, Shape, Storages, Tenure, Turn, clean_stop, idle,
-    open, stop, warm_reads_peak, zero, zero_held,
+    Attach, CellRig, Cut, EVENTS, OpenRecord, Opened, Shape, Storages, Tenure, Turn, clean_stop,
+    clean_stop_journaled, idle, open, stop, warm_reads_peak, zero, zero_held,
 };
 use super::samples::{Samples, unwritten};
 use super::tape::Tape;
 use super::timed::{Bounds, Ends, Mode, Row, Turns, counted, forward};
 use super::tools::{POLL, readable, threaded, until};
+use crate::failover::records::ShardRecord;
 
 const SECOND_US: u64 = 1_000_000;
 
@@ -60,6 +63,8 @@ pub(crate) struct Ran {
     pub(crate) restart_wait_us: Option<u64>,
     /// `busy` records, in execution order, each phase whose closing succeeded and whose span `samples.spanned` returned.
     pub(crate) busy: Vec<(&'static str, Busy)>,
+    /// `journal` holds the opening of the run's last journal and the journal's reading behind each phase of a tenure that held one, in execution order.
+    pub(crate) journal: Journaled,
     pub(crate) cut: Option<Cut>,
 }
 
@@ -188,6 +193,8 @@ pub(crate) struct Runner<'r, C: FnMut() -> Option<u64>> {
     busy: Vec<(&'static str, Busy)>,
     pool: Option<&'r Pool>,
     end: End,
+    journal: Option<Journal>,
+    journaled: Journaled,
     clocks: Option<&'r Clocks>,
 }
 
@@ -763,6 +770,63 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         }
     }
 
+    /// Opens the journal of a cold tenure whose shape carries the journal's word, behind its open and ahead of its first request.
+    fn journaled<'s, 'a, R: CellRig<'a>>(
+        &mut self,
+        rig: &mut R,
+        mut tenure: Tenure<'s, 'a, R::Disk>,
+        stored: Option<&ShardRecord>,
+    ) -> Result<Tenure<'s, 'a, R::Disk>, Cut> {
+        self.journal = None;
+        if !self.plan.shape.journaled() {
+            return Ok(tenure);
+        }
+        let layout = self.plan.shape.admitted();
+        let layout = match layout.map_err(|refused| Cut::new(format!("shape {refused}"))) {
+            Ok(layout) => layout,
+            Err(cut) => return Err(halt(rig, tenure, cut)),
+        };
+        let share = tenure.volume().storage().recovery.io;
+        let (volume, _) = tenure.parts();
+        let mut admit = admitting(&mut self.clock, self.plan.limit_us);
+        let opened = Journal::begun(rig, volume, (layout, stored), &mut admit);
+        let (tenure, journal) = live(rig, tenure, opened)?;
+        self.journaled.opening = Some(Opening {
+            region: journal.region(),
+            share_bytes: share.bytes,
+            share_interval: share.interval,
+        });
+        let opened = Reading {
+            blocks: journal.blocks(tenure.volume().storage()),
+            counts: journal.counts(),
+        };
+        self.journaled.phases.push((OPENED, opened));
+        self.journal = Some(journal);
+        Ok(tenure)
+    }
+
+    /// Writes out the blocks that a phase left unwritten, so the next phase counts its own blocks.
+    fn drained<'s, 'a, R: CellRig<'a>>(
+        &mut self,
+        rig: &mut R,
+        mut tenure: Tenure<'s, 'a, R::Disk>,
+    ) -> Result<Tenure<'s, 'a, R::Disk>, Cut> {
+        let Some(journal) = self.journal.as_mut() else {
+            return Ok(tenure);
+        };
+        let (volume, _) = tenure.parts();
+        let mut admit = admitting(&mut self.clock, self.plan.limit_us);
+        let drained = journal.drained(rig, volume, &mut admit);
+        let reading = Reading {
+            blocks: journal.blocks(volume.storage()),
+            counts: journal.counts(),
+        };
+        if let Some((_, last)) = self.journaled.phases.last_mut() {
+            *last = reading;
+        }
+        live(rig, tenure, drained).map(|(tenure, ())| tenure)
+    }
+
     fn begin<'s, 'a, R: CellRig<'a>>(
         &mut self,
         rig: &mut R,
@@ -791,6 +855,8 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         };
         ops.pool = self.pool;
         ops.timed = span.phase == "saturation";
+        ops.journal = self.journal.as_mut();
+        ops.again = span.filling;
         let limit_us = self.plan.limit_us;
         let (cut_us, cut) = match span.cap_us {
             Some(cap_us) if cap_us < limit_us => (cap_us, "refill-cap"),
@@ -821,6 +887,13 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         drop(ops);
         self.drained.push((span.phase, drained));
         self.written.push((span.phase, written));
+        if let Some(journal) = &self.journal {
+            let reading = Reading {
+                blocks: journal.blocks(tenure.volume().storage()),
+                counts: journal.counts(),
+            };
+            self.journaled.phases.push((span.phase, reading));
+        }
         let ended = match ran {
             Ok((end_us, turns)) => {
                 let closed = match (span.phase, counted) {
@@ -937,8 +1010,10 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         self.now()?;
         let storages = Storages::default();
         let (tenure, _) = self.open(rig, &storages, None, None)?;
+        let tenure = self.journaled(rig, tenure, None)?;
         let (tenure, _) = self.begin(rig, tenure, "load")?;
         let tenure = self.timed(rig, tenure, tape.load(), Mode::Closed, whole)?;
+        let tenure = self.drained(rig, tenure)?;
 
         let tenure = self.stepped(rig, tenure, "steady")?;
         let (tenure, begin_us) = self.begin(rig, tenure, "steady")?;
@@ -960,7 +1035,16 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             cycle,
             Span::of("saturation"),
         )?;
-        clean_stop(rig, tenure, &mut admitting(&mut self.clock, plan.limit_us))?;
+        let journal = self.journal.take();
+        let mut admit = admitting(&mut self.clock, plan.limit_us);
+        let stored = match journal {
+            Some(mut journal) => {
+                clean_stop_journaled(rig, tenure, &mut journal, &mut admit)?;
+                Some(*journal.record())
+            }
+            None => clean_stop(rig, tenure, &mut admit).map(|_| None)?,
+        };
+        drop(admit);
         drop(storages);
         if self.end == End::Saturation {
             return Ok(());
@@ -973,17 +1057,23 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             None => None,
         };
         after(begin_us, plan.restart_span_s)?;
-        let storages = Storages::default();
+        let storages = Storages::behind(stored);
         let restart = Some(("restart", begin_us));
         // The warm-load gate measures `plan.restart_span_s` from `command_us`. A successful clock reading at or past that deadline yields `Turn::Over`.
         let span_s = Some(plan.restart_span_s);
         let (tenure, command_us) = self.open(rig, &storages, restart, span_s)?;
+        let warm = self
+            .opens
+            .last()
+            .is_some_and(|open| open.open == Opened::Warm);
+        let tenure = self.journaled(rig, tenure, stored.as_ref().filter(|_| warm))?;
         let (tenure, until) = live(rig, tenure, after(command_us, plan.restart_span_s))?;
         let replay = Mode::Open {
             begin_us: command_us,
             until_us: Some(until),
         };
         let tenure = self.timed(rig, tenure, tape.open(), replay, Span::of("restart"))?;
+        self.journal = None;
         stop(rig, tenure)
     }
 
@@ -995,12 +1085,14 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         let storages = Storages::default();
         let refill = Some(("refill", begin_us));
         let (tenure, command_us) = self.open(rig, &storages, refill, None)?;
+        let tenure = self.journaled(rig, tenure, None)?;
         let (tenure, cap) = live(rig, tenure, after(command_us, plan.refill_cap_s))?;
         let span = Span {
             cap_us: Some(cap),
             ..Span::of("refill")
         };
         let tenure = self.timed(rig, tenure, tape.load(), Mode::Closed, span)?;
+        self.journal = None;
         stop(rig, tenure)?;
         self.now().map(|_| ())
     }
@@ -1125,6 +1217,7 @@ pub(crate) fn gated_pooled<'a, B: Bench<'a>>(
             written: Vec::new(),
             restart_wait_us: None,
             busy: Vec::new(),
+            journal: Journaled::default(),
             cut: Some(Cut::new("concurrency").behind(step.map_or(Ok(()), Step::end))),
         };
     };
@@ -1144,6 +1237,8 @@ pub(crate) fn gated_pooled<'a, B: Bench<'a>>(
         busy: Vec::new(),
         pool,
         end,
+        journal: None,
+        journaled: Journaled::default(),
         clocks,
     };
     let cut = (runner.samples.header(tape.header(), &plan.run))
@@ -1162,6 +1257,7 @@ pub(crate) fn gated_pooled<'a, B: Bench<'a>>(
         written: runner.written,
         restart_wait_us: runner.restart_wait_us,
         busy: runner.busy,
+        journal: runner.journaled,
         cut,
     }
 }

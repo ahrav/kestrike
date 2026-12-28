@@ -98,13 +98,6 @@ impl Pass {
         }))
     }
 
-    pub(crate) fn ended(&self) -> Option<&Ended> {
-        match self {
-            Self::Done(ended) => Some(ended),
-            _ => None,
-        }
-    }
-
     pub(crate) fn step<D: Disk>(
         self,
         volume: &mut RigVolume<'_, '_, D>,

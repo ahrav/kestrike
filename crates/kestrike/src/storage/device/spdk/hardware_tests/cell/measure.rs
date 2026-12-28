@@ -24,6 +24,7 @@ use super::device::{
     Bound, Lent, bound, cell_arena, finish, held_dir, no_iommu_allowed, reported, state_of, unbound,
 };
 use super::inputs::{Base, Inputs, Reader, USAGE, Workload};
+use super::journal::Word;
 use super::ops::{Class, Compare, Pattern, Pool};
 use super::owner::{
     Cpus, ENGINE_BUDGET, Shape, cpus, dir_identity, recover_held_store, recover_store, startable,
@@ -2843,6 +2844,7 @@ pub(crate) struct Checked {
     pub(crate) compare: Compare,
     pub(crate) end: End,
     pub(crate) clock: Provider,
+    pub(crate) journal: Word,
     pub(crate) cpus: Cpus,
     pub(crate) step: Option<Step>,
     pub(crate) hugepages: Option<serde_json::Value>,
@@ -2968,6 +2970,11 @@ pub(crate) fn checked_over(
         #[cfg(test)]
         Arena::Stand => (Compare::Whole, End::Refill, Provider::Scripted),
     };
+    let journal = match arena {
+        Arena::Cell => Word::named(var)?.beside(clock == Provider::Segment)?,
+        #[cfg(test)]
+        Arena::Stand => Word::Closed,
+    };
     if inputs.class != "characterization" {
         if compare == Compare::Edges {
             let word = compare.word();
@@ -3048,6 +3055,11 @@ pub(crate) fn checked_over(
         }
         plan.shape.concurrency = slots;
     }
+    if journal == Word::Plan {
+        let record = plan.shape.record.take();
+        plan.shape.record = Some(Record::journaled(record, plan.shape.concurrency));
+        (plan.shape.prefix()).map_err(|error| Reader::refused(Word::VARIABLE, "plan", &error))?;
+    }
     super::shape::dry_checked(&plan.shape, binding::attach_budget(&workload.kind), arena)?;
     let tools = tools_of(&inputs)?;
     let targets = (inputs.targets.as_deref())
@@ -3083,6 +3095,7 @@ pub(crate) fn checked_over(
         compare,
         end,
         clock,
+        journal,
         cpus,
         step,
         hugepages,
@@ -3434,6 +3447,7 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
         compare,
         end,
         clock,
+        journal,
         cpus,
         mut step,
         hugepages,
@@ -3628,6 +3642,7 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
             clock_cause: clocks.cause(),
             shape_selected: clocks.selected(),
             notes: clocks.notes(),
+            journal,
         },
     );
     let locked = sealing.is_some();

@@ -334,13 +334,16 @@ fn monotonic_us() -> u64 {
     now.tv_sec as u64 * 1_000_000 + now.tv_nsec as u64 / 1_000
 }
 
-/// For paths other than `*_tests.rs`, `naming` matches `name` or `crate::host` only in code tokens; it treats comments and string literals as opaque.
+/// For files outside `*_tests.rs`, `naming` checks code tokens and treats comments and string literals as opaque. It permits the `crate::host::plan` prefix and flags other `crate::host` prefixes. Any token equal to `name` independently flags the file.
 fn naming(tree: &[(String, String)], name: &str) -> Vec<String> {
     use crate::oracle::guard_tests::tokens;
     let host = ["crate", "::", "host"];
+    let plan = ["crate", "::", "host", "::", "plan"];
     let names = |text: &str| {
         let tokens = tokens(text);
-        tokens.contains(&name) || tokens.windows(3).any(|window| window == host)
+        let hosted =
+            |at: usize| tokens[at..].starts_with(&host) && !tokens[at..].starts_with(&plan);
+        tokens.contains(&name) || (0..tokens.len()).any(hosted)
     };
     let sources = tree.iter().filter(|(path, _)| !path.ends_with("_tests.rs"));
     let mut found: Vec<String> = (sources.filter(|(_, text)| names(text)))
@@ -368,13 +371,18 @@ fn no_source_of_the_executor_names_the_host_gate() {
             "fn gate() { let _ = super::HostGate::qualified(); }",
         ),
         source("owner.rs", "use crate::host::serve;"),
+        source("binding/journal.rs", "use crate::host::plan::SUFFIX;"),
+        source("shape.rs", "use crate::host::planned::SUFFIX;"),
         source(
             "record.rs",
             "// HostGate\nconst NOTE: &str = \"crate::host::HostGate\";",
         ),
         source("gate_tests.rs", "use crate::host::HostGate;"),
     ];
-    assert_eq!(naming(&planted, "HostGate"), ["device.rs", "owner.rs"]);
+    assert_eq!(
+        naming(&planted, "HostGate"),
+        ["device.rs", "owner.rs", "shape.rs"]
+    );
 }
 
 /// Each missing or malformed variable, a class outside the four, a targets file beside another class than `candidate` and a `candidate` with none are refused by the variable's name.
@@ -4689,6 +4697,7 @@ fn the_record_states_the_clock_the_compare_the_phases_and_the_journal() {
         notes: Vec::new(),
         compare: "edges",
         end: super::phases::End::Saturation,
+        journal: super::journal::Word::Closed,
     };
     let short = super::phases_tests::short();
     let ended = cell_ended(run, Ok(&short), released(), judge, provenance(), edges);

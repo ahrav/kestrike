@@ -2351,10 +2351,6 @@ impl Journal {
         match *self {}
     }
 
-    pub(crate) fn free_slot(&self) -> bool {
-        match *self {}
-    }
-
     pub(crate) fn laid(_keys: u64) -> Option<(u64, u64)> {
         None
     }
@@ -2376,6 +2372,44 @@ impl Journal {
 
     pub(crate) fn members(_storage: &Storage<TestPlatform>) -> usize {
         0
+    }
+
+    pub(crate) fn drained<'a, R: super::owner::CellRig<'a>>(
+        &mut self,
+        _rig: &mut R,
+        _volume: &mut crate::storage::warm_cycle::RigVolume<'_, 'a, R::Disk>,
+        _admit: super::journal::Admit<'_>,
+    ) -> Result<(), super::owner::Cut> {
+        match *self {}
+    }
+
+    pub(crate) fn begun<'a, R: super::owner::CellRig<'a>>(
+        _rig: &mut R,
+        _volume: &mut crate::storage::warm_cycle::RigVolume<'_, 'a, R::Disk>,
+        _laid: (
+            crate::failover::records::Layout,
+            Option<&crate::failover::records::ShardRecord>,
+        ),
+        _admit: super::journal::Admit<'_>,
+    ) -> Result<Self, super::owner::Cut> {
+        Err(super::owner::Cut::new("journal: the start form opens none"))
+    }
+
+    pub(crate) fn last<'a, R: super::owner::CellRig<'a>>(
+        &mut self,
+        _rig: &mut R,
+        _volume: &mut crate::storage::warm_cycle::RigVolume<'_, 'a, R::Disk>,
+        _admit: super::journal::Admit<'_>,
+    ) -> Result<crate::storage::warm_cycle::Captured, super::owner::Cut> {
+        match *self {}
+    }
+
+    pub(crate) fn blocks(&self, _storage: &Storage<TestPlatform>) -> Option<u64> {
+        match *self {}
+    }
+
+    pub(crate) fn region(&self) -> u64 {
+        match *self {}
     }
 }
 

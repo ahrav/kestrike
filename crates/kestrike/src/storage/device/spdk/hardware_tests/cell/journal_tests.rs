@@ -66,19 +66,26 @@ fn capture(storage: &Storage<TestPlatform>) -> CaptureConfig {
 
 type Ticks = Box<dyn Fn() -> Option<u64>>;
 
-fn ticking() -> (Rc<Cell<u64>>, Ticks) {
+fn ticking(every: u64) -> (Rc<Cell<u64>>, Ticks) {
     let tick = Rc::new(Cell::new(5_000_000_000));
-    let read = Rc::clone(&tick);
+    let (read, calls) = (Rc::clone(&tick), Cell::new(0u64));
     let ticks = move || {
-        read.set(read.get() + 1_000_000);
+        calls.set(calls.get() + 1);
+        if calls.get().is_multiple_of(every) {
+            read.set(read.get() + 1_000_000);
+        }
         Some(read.get())
     };
     (tick, Box::new(ticks))
 }
 
 fn clocks() -> (Rc<Cell<u64>>, Clocks) {
-    let (tick, ticks) = ticking();
-    let open = Box::new(|| Ok(ScriptedClock::trusted()));
+    clocks_stepping(1)
+}
+
+fn clocks_stepping(every: u64) -> (Rc<Cell<u64>>, Clocks) {
+    let (tick, ticks) = ticking(every);
+    let open = Box::new(|_: &dyn Fn() -> bool| Ok(ScriptedClock::trusted()));
     (tick, Clocks::over(open, ticks))
 }
 
@@ -633,5 +640,175 @@ fn publish_before_suffix_an_opening_whose_publication_fails_opens_no_log() {
     let blocks = journal_writes(&control, &layout);
     assert!(blocks.is_empty(), "blocks written at {blocks:?}");
     stop(&mut rig, tenure).unwrap();
+}
+
+fn journaled_plan() -> super::phases::Plan {
+    let mut plan = super::phases_tests::planned(200_000);
+    let record = super::shape::Record::journaled(None, plan.shape.concurrency);
+    plan.shape.record = Some(record);
+    plan
+}
+
+fn run_of(plan: &super::phases::Plan, tape: &str) -> (super::phases::Ran, Clocks) {
+    use super::phases::{End, gated_pooled};
+    let (scratch, tape) = (Scratch::new(), super::tape::Tape::parse(tape).unwrap());
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &plan.shape);
+    let (_, clocks) = clocks();
+    let now = Cell::new(super::phases_tests::FIRST_US);
+    let clock = || {
+        now.set(now.get() + 250);
+        Some(now.get())
+    };
+    let taken = (None, End::Refill, Some(&clocks));
+    let ran = gated_pooled(&mut rig, scratch.path(), plan, &tape, clock, None, taken);
+    (ran, clocks)
+}
+
+#[test]
+fn a_run_under_the_plan_s_journal_ends_whole_and_its_restart_opens_warm_from_the_store_s_record() {
+    let plan = journaled_plan();
+    let layout = plan.shape.admitted().unwrap();
+    assert_eq!((layout.slots, delta_blocks(&layout) >= 256), (4, true), "{layout:?}");
+    let (ran, _) = run_of(&plan, super::phases_tests::WARM_TAPE);
+    assert_eq!(ran.cut.as_ref().map(|cut| cut.what.as_str()), None);
+    let opens: Vec<_> = ran.opens.iter().map(|open| (open.open, open.reason_code.as_str())).collect();
+    let (cold, warm) = (super::owner::Opened::Cold, super::owner::Opened::Warm);
+    assert_eq!(opens, [(cold, "Open"), (warm, "Open"), (cold, "Open")]);
+    let rows = ran.samples.text();
+    for word in ["\"error\"", "\"mismatched\"", "\"refused\""] {
+        assert!(!rows.contains(word), "a row reads {word}");
+    }
+    let opening = ran.journal.opening.expect("the refill's journal opened");
+    assert_eq!(opening.region, delta_blocks(&layout));
+    assert_eq!((opening.share_bytes, opening.share_interval), (64 << 20, 1_000_000));
+    let phases: Vec<&str> = ran.journal.phases.iter().map(|(phase, _)| *phase).collect();
+    let listed = ["open", "load", "steady", "saturation", "open", "restart", "open", "refill"];
+    assert_eq!(phases, listed);
+    let counts = |at: usize| ran.journal.phases[at].1.counts;
+    let load = counts(1);
+    assert_eq!((load.records, load.publications, load.passes), (plan.population, 1, 1));
+    let (resumed, restart) = (counts(4), counts(5));
+    assert_eq!((resumed.passes, resumed.publications), (0, 0), "a warm tenure publishes none at its opening");
+    assert_eq!(restart.records, 1, "the restart's one fill of a new key");
+    assert_eq!(counts(7).records, plan.population);
+}
+
+fn planned_shape(keys: u64) -> Shape {
+    let shape = Shape {
+        bytes: 512 << 20,
+        keys,
+        classes: vec![Class {
+            metadata: 64,
+            body: 2048,
+        }],
+        concurrency: 2,
+        record: None,
+        cpus: None,
+    };
+    let record = super::shape::Record::journaled(None, shape.concurrency);
+    Shape {
+        record: Some(record),
+        ..shape
+    }
+}
+
+fn filled_to_the_end(keys: u64, every: u64) -> (u64, Option<String>, (u64, u64, u64), u64) {
+    let shape = planned_shape(keys);
+    let scratch = Scratch::new();
+    let arena = shape.cell_arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &shape);
+    zero(&mut sim, scratch.path(), &shape).unwrap();
+    let (_, clocks) = clocks_stepping(every);
+    clocks.draw(1).unwrap();
+    let mut rig = Clocked::over(&mut sim, &clocks);
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let layout = shape.admitted().unwrap();
+    let storage = tenure.volume().storage();
+    let (volume, _) = tenure.parts();
+    let mut journal = Journal::begun(&mut rig, volume, (layout, None), &mut || Ok(())).unwrap();
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &shape.classes).unwrap();
+    ops.journal = Some(&mut journal);
+    ops.again = true;
+    let (mut acked, mut waits) = (0, 0);
+    let unended = loop {
+        let request = fill(acked % keys, 1 + acked / keys);
+        match sent(&mut ops, acked + (waits << 32), request, &mut || {}) {
+            Some(Outcome::Acked) => (acked, waits) = (acked + 1, 0),
+            Some(Outcome::Refused) if ops.ended().is_none() && waits < 64 => {
+                idled(&mut ops, 4);
+                waits += 1;
+            }
+            other => break other,
+        }
+    };
+    assert_eq!(unended, None, "behind {acked} fills");
+    let ended = ops.ended();
+    drop(ops);
+    let ends = storage
+        .with_suffix(|log| (log.head(), log.bound(), log.recorded().start))
+        .unwrap();
+    assert_eq!(journal.counts().records, acked);
+    assert_eq!(journal.counts().refusals.full, 1, "{:?}", journal.counts());
+    stop(&mut rig, tenure).unwrap();
+    (acked, ended, ends, journal.region())
+}
+
+#[test]
+fn a_small_room_fills_ahead_of_a_large_region_and_a_small_region_ahead_of_the_room() {
+    let (acked, ended, (head, bound, start), region) = filled_to_the_end(50_000, 64);
+    assert_eq!(ended.as_deref(), Some("journal-full: room"));
+    assert_eq!((region, bound - start), (16_387, 16_387));
+    assert!(head + 8 < bound, "the head {head} stands below the region's end {bound}");
+    assert!((40_000..46_000).contains(&acked), "{acked} fills at the room");
+
+    let (acked, ended, (head, bound, start), region) = filled_to_the_end(64, 1);
+    assert_eq!(ended.as_deref(), Some("journal-full: region"));
+    assert_eq!((region, bound - start), (259, 259));
+    assert!(head + 1 >= bound, "the head {head} stands at the region's end {bound}");
+    assert!((200..=259).contains(&acked), "{acked} fills at the region");
+}
+
+#[test]
+fn a_steady_phase_of_hits_alone_behind_a_load_writes_no_block() {
+    let plan = super::phases::Plan {
+        steady_s: 1,
+        ..journaled_plan()
+    };
+    let (ran, _) = run_of(&plan, super::phases_tests::WARM_TAPE);
+    assert_eq!(ran.cut.as_ref().map(|cut| cut.what.as_str()), None);
+    let reading = |at: usize| ran.journal.phases[at];
+    let (load, steady) = (reading(1), reading(2));
+    assert_eq!((load.0, steady.0), ("load", "steady"));
+    assert_eq!(load.1.counts.records, plan.population);
+    assert!(load.1.blocks > Some(0), "{load:?}");
+    assert_eq!(steady.1, load.1, "the steady phase's three hits");
+}
+
+#[test]
+fn the_journal_s_word_is_closed_unset_and_plan_beside_the_scripted_clock_is_refused_by_name() {
+    use super::journal::Word;
+    let named = |word: Option<&'static str>| {
+        Word::named(&|name| {
+            assert_eq!(name, "KESTRIKE_CELL_JOURNAL");
+            word.map(Into::into)
+        })
+    };
+    assert_eq!(named(None), Ok(Word::Closed));
+    assert_eq!(named(Some("closed")), Ok(Word::Closed));
+    assert_eq!(named(Some("plan")), Ok(Word::Plan));
+    for word in ["open", "", "Plan", "plan "] {
+        let refused = named(Some(word)).expect_err(word);
+        assert!(refused.starts_with("KESTRIKE_CELL_JOURNAL: "), "{refused}");
+        assert!(refused.ends_with(": plan or closed"), "{refused}");
+    }
+    assert_eq!((Word::Closed.word(), Word::Plan.word()), ("closed", "open"));
+    assert_eq!(Word::Plan.beside(true), Ok(Word::Plan));
+    assert_eq!(Word::Closed.beside(false), Ok(Word::Closed));
+    let refused = Word::Plan.beside(false).expect_err("plan beside the scripted clock");
+    assert!(refused.starts_with("KESTRIKE_CELL_JOURNAL: plan: "), "{refused}");
+    assert!(refused.contains("KESTRIKE_CELL_CLOCK=segment"), "{refused}");
 }
 }

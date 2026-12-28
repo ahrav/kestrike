@@ -8,10 +8,6 @@ pub(crate) type Clock<'c> = &'c mut dyn FnMut() -> Option<u64>;
 pub(crate) type Admit<'c> = &'c mut dyn FnMut() -> Result<(), Cut>;
 pub(crate) type Planned = (Layout, SuffixBounds, CaptureConfig);
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the cell's cases alone end a pass")
-)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Ended {
     Published {
@@ -115,5 +111,52 @@ impl Word {
             Self::Closed => "closed",
             Self::Plan => "open",
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Reading {
+    pub(crate) blocks: Option<u64>,
+    pub(crate) counts: Counts,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Opening {
+    pub(crate) region: u64,
+    pub(crate) share_bytes: u64,
+    pub(crate) share_interval: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Journaled {
+    pub(crate) opening: Option<Opening>,
+    pub(crate) phases: Vec<(&'static str, Reading)>,
+}
+
+/// The name of the reading taken behind an opening, ahead of the tenure's first phase.
+pub(crate) const OPENED: &str = "open";
+
+impl Reading {
+    /// The counts of this reading less those of `last`, as the record's members of one phase.
+    pub(crate) fn since(&self, last: &Self) -> serde_json::Value {
+        let (now, then) = (self.counts, last.counts);
+        let blocks = self.blocks.zip(last.blocks.or(Some(0)));
+        let (refused, before) = (now.refusals, then.refusals);
+        serde_json::json!({
+            "blocks": blocks.map(|(now, then)| now.saturating_sub(then)),
+            "records": now.records.saturating_sub(then.records),
+            "publications": now.publications.saturating_sub(then.publications),
+            "passes": now.passes.saturating_sub(then.passes),
+            "quarantined": now.quarantined.saturating_sub(then.quarantined),
+            "store_steps": now.steps.saturating_sub(then.steps),
+            "refusals": {
+                "queue": refused.queue.saturating_sub(before.queue),
+                "certificate": refused.certificate.saturating_sub(before.certificate),
+                "capacity": refused.capacity.saturating_sub(before.capacity),
+                "full": refused.full.saturating_sub(before.full),
+                "closed": refused.closed.saturating_sub(before.closed),
+                "unread": refused.unread.saturating_sub(before.unread),
+            },
+        })
     }
 }

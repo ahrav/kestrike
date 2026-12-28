@@ -2266,10 +2266,6 @@ pub(crate) fn serving() -> (crate::net::serving::Serving, Option<String>) {
 mod held_log;
 pub(crate) use held_log::HeldLog;
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the cell's cases alone open a journal")
-)]
 mod journal;
 pub(crate) use journal::Journal;
 
