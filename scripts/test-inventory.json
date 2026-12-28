@@ -5142,6 +5142,8 @@
             "host::plan::tests::the_layout_of_a_volume_is_one_at_every_grant_and_its_record_is_admitted_under_each",
             "host::plan::tests::a_rate_whose_bound_is_under_the_kind_s_table_is_refused_with_the_rate_s_keys_and_both_numbers",
             "host::plan::tests::two_clients_with_half_the_gets_of_a_rated_plan_each_are_refused_none_and_the_device_holds_as_many_reads",
+            "host::plan::tests::each_report_behind_a_full_read_share_returns_inside_half_its_deadline_at_the_stated_rates",
+            "host::plan::tests::an_owner_of_a_rated_plan_publishes_the_sixteen_puts_each_of_two_clients_sends_at_once",
             "host::plan::tests::a_driver_that_keeps_48_of_192_commands_serves_with_the_counts_of_48_over_the_same_storage",
             "host::plan::tests::the_bring_up_holds_the_volume_s_write_room_to_the_open_writes_of_the_gate_s_shape",
             "host::plan::tests::each_kind_s_plan_holds_sixteen_maintenance_buffers_and_funds_two_read_windows",
