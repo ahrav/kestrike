@@ -9305,16 +9305,32 @@ fn an_install_under_a_path_that_is_not_plain_ascii_is_refused_by_its_first_query
 
 /// The build refuses a `SPDK_PKG_CONFIG_PATH` whose value is no UTF-8 by the variable's name and
 /// starts no query: read as an unset variable, the value would turn the build's queries to the
-/// default metadata directory.
+/// default metadata directory. A stand-in `pkg-config` that leads the build's `PATH` leaves a
+/// mark beside itself at each start and exits 1: behind the refusal no mark stands, and over a
+/// metadata path of UTF-8 the same stand-in is started, so the absent mark is no stand-in that
+/// the build could not reach.
 #[test]
 fn a_metadata_path_variable_that_is_no_utf8_is_refused_by_its_name_ahead_of_any_query() {
     use std::os::unix::ffi::OsStrExt;
-    let refusal = build_refusal(OsStr::from_bytes(b"/opt/spdk\xff/lib/pkgconfig"), None);
+    let tree = Tree::new("answer-path-no-utf8");
+    let stub = tree.0.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    executable(&stub, "pkg-config", ": > \"${0%/*}/started\"\nexit 1\n");
+    let started = stub.join("started");
+    let no_utf8 = OsStr::from_bytes(b"/opt/spdk\xff/lib/pkgconfig");
+    let refusal = build_refusal(no_utf8, Some(&stub));
     assert!(
         refusal.contains("SPDK_PKG_CONFIG_PATH holds a value that is no UTF-8")
             && !refusal.contains("pkg-config --"),
         "{refusal}"
     );
+    assert!(
+        !started.exists(),
+        "the build started pkg-config for a metadata path that is no UTF-8"
+    );
+    let refusal = build_refusal(OsStr::new("/opt/spdk/lib/pkgconfig"), Some(&stub));
+    let first = "pkg-config --variable=libdir libdpdk ended with status 1 ";
+    assert!(refusal.contains(first) && started.exists(), "{refusal}");
 }
 
 /// Rows of the table of an answer through the build, with the prefixes that `pkg-config` escapes.
