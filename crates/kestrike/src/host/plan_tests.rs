@@ -4676,6 +4676,9 @@ struct Stream {
     refused: u64,
     report: crate::net::PutReport,
     lent: (u64, u64),
+    /// The pair records `(volume.lends, volume.lends_checked)` in the first round with `published >= 5_000`.
+    /// It remains `None` if the stream stops before sampling.
+    lent_at_5_000: Option<(u64, u64)>,
     /// The blocks the journal's head passed from the stream's first round.
     blocks: u64,
     /// The PUT places of the plan, and the blocks of one store step.
@@ -4687,6 +4690,11 @@ struct Stream {
 /// key of its own, until the journal's head has passed four store steps, and for 20,000 rounds, 2 s, at the most.
 /// A store call takes ten milliseconds and a view comes each half second.
 fn puts_alone(kind: DeviceKind, keys_max: u64, body: usize) -> Stream {
+    puts_keyed(kind, keys_max, body, u64::MAX)
+}
+
+/// Each PUT that begins once `published > replacing` uses a fresh key.
+fn puts_keyed(kind: DeviceKind, keys_max: u64, body: usize, replacing: u64) -> Stream {
     let lab = Config {
         keys_max,
         ..lab().0
@@ -4724,6 +4732,14 @@ fn puts_alone(kind: DeviceKind, keys_max: u64, body: usize) -> Stream {
     let mut sent = vec![vec![0_u64; each]; 2];
     let (mut published, mut refused) = (0_u64, 0_u64);
     let (mut turns, mut began, mut head) = (0_u64, None::<(u64, u64)>, 0_u64);
+    let (mut fresh, mut lent_at_5_000) = (0_u32, None);
+    let mut keys: Vec<Vec<[u8; 32]>> = (0..2_u32)
+        .map(|peer| {
+            (0..each as u32)
+                .map(|place| turning_key(peer << 20 | place))
+                .collect()
+        })
+        .collect();
     let script = &mut |round: &mut Round<'_, '_>| {
         turns += 1;
         let read = (round.storage).with_suffix(|log| log.is_open().then(|| log.head()));
@@ -4738,12 +4754,17 @@ fn puts_alone(kind: DeviceKind, keys_max: u64, body: usize) -> Stream {
             round.stop.store(true, Ordering::Relaxed);
             return;
         }
+        if published >= 5_000 {
+            lent_at_5_000.get_or_insert(LENDS.get());
+        }
         for (peer, client) in round.clients.iter_mut().enumerate() {
             for (place, upload) in uploads[peer].iter_mut().enumerate() {
-                let named = (
-                    turning_key((peer as u32) << 20 | place as u32),
-                    sent[peer][place],
-                );
+                if upload.is_none() && published > replacing {
+                    fresh += 1;
+                    keys[peer][place] = turning_key(1 << 24 | fresh);
+                    sent[peer][place] = 0;
+                }
+                let named = (keys[peer][place], sent[peer][place]);
                 match put(client, upload, named, &object, round.now).0 {
                     None => continue,
                     Some(UploadOutcome::Published) => published += 1,
@@ -4784,6 +4805,7 @@ fn puts_alone(kind: DeviceKind, keys_max: u64, body: usize) -> Stream {
         refused,
         report: PUTS.take().expect("the tenure's owner reported its PUTs"),
         lent: LENDS.take(),
+        lent_at_5_000,
         blocks: head - began.expect("the journal opened").1,
         plan: (plan.owner.put.puts, step),
     }
@@ -4855,6 +4877,25 @@ fn every_fill_of_the_nvme_plan_s_own_puts_lends_over_the_plan_s_data_buffers_and
         );
         eprintln!("{data}: lends {lends} checked {checked} {stream:?}");
     }
+}
+
+#[test]
+fn nine_in_ten_fills_of_the_nvme_plan_send_ahead_once_the_duties_certified_past_the_last_returned_removal()
+ {
+    let stream = puts_keyed(DeviceKind::Nvme, 16_384, 20_000, 2_000);
+    let (lends, checked) = stream.lent;
+    let (lends_at, checked_at) = stream.lent_at_5_000.expect("5,000 PUTs published");
+    let (later, waited) = (lends - lends_at, checked - checked_at);
+    eprintln!("{later} later fills, {waited} waited: {stream:?}");
+    assert!(
+        checked_at >= 100,
+        "premise: fills over replaced objects' units checked first: {stream:?}"
+    );
+    assert!(
+        later >= 1_000 && waited * 10 <= later,
+        "of the {later} fills behind the 5,000th PUT, which no removal follows, {waited} waited for their \
+         check: the duties raise the volume's certified end past the last returned removal: {stream:?}"
+    );
 }
 
 #[test]
