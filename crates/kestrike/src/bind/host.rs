@@ -14,6 +14,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use super::eni::TABLE_LISTINGS;
+use super::held_directory::HeldDirectory;
 #[cfg(test)]
 use super::identity::ControllerIdentity;
 use super::identity::{IDENTITIES, IdentityRow, Mounts};
@@ -1556,6 +1557,25 @@ impl Host {
         use std::os::unix::fs::MetadataExt;
         let function = self.held(&self.pci(bdf)).ok()?.metadata().ok()?;
         function.is_dir().then(|| function.ino())
+    }
+
+    #[cfg(not(test))]
+    pub(crate) fn held_mark(function: &HeldDirectory) -> Option<InstanceMark> {
+        let held = function.metadata().ok()?;
+        held.is_dir().then(|| InstanceMark(held.ino()))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn held_mark(function: &HeldDirectory) -> Option<InstanceMark> {
+        match function.regular(std::ffi::OsStr::new(INSTANCE_MARK), false) {
+            Ok(mark) => Self::fitting(mark, ID_BYTES).ok()??.trim().parse().ok(),
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => {
+                let held = function.metadata().ok()?;
+                held.is_dir().then(|| held.ino())
+            }
+            Err(_) => None,
+        }
+        .map(InstanceMark)
     }
 
     #[cfg(test)]
