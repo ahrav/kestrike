@@ -68,6 +68,14 @@ pub(super) enum Owner {
 #[cfg(test)]
 const BOUND_ROOM: usize = 1 << 14;
 
+#[cfg(test)]
+fn written_room<T: Clone>(filler: T) -> Vec<T> {
+    let mut room = Vec::with_capacity(BOUND_ROOM);
+    room.resize(BOUND_ROOM, filler);
+    room.clear();
+    room
+}
+
 /// The owner a command token was bound to when the volume accepted its command: a write set with its fill's serial, or a read record's slot and generation.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -590,6 +598,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let Some(publication) = words.claim() else {
             return Err((AttachError::AlreadyAttached, disk));
         };
+        let _ = storage.pool().place.allocate();
         let mut authority = lent.take().expect("the checks read the lent authority");
         if let Some(limits) = limits {
             let pair = crate::failover::evidence::Pair {
@@ -725,11 +734,17 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             opening_claim: None,
             queue_full: false,
             #[cfg(test)]
-            bound: Vec::with_capacity(BOUND_ROOM),
+            bound: written_room((
+                CommandToken::from_raw(0),
+                Bound::Read {
+                    slot: 0,
+                    generation: 0,
+                },
+            )),
             #[cfg(test)]
             bound_overflow: false,
             #[cfg(test)]
-            minted: Vec::with_capacity(BOUND_ROOM),
+            minted: written_room((0, 0)),
             #[cfg(test)]
             minted_overflow: false,
             cursor: 0,

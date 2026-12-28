@@ -560,7 +560,7 @@ pair of the function at the recorded address to the record's pair, reads the
 hugepage counts, opens the function by its config file, refuses a function that has a function-level reset,
 opens the function's device file through its group, at which the kernel clears bus mastering, reads the
 command register and the controller's registers, disables an enabled controller and reads the disable back
-with bus mastering still clear, and closes every descriptor. That proof alone removes the mark, by its bytes:
+with bus mastering still clear and no request of the function pending, and closes every descriptor. That proof alone removes the mark, by its bytes:
 no variable, option or word does. Where a step is refused the owner refuses with the mark kept, nothing mapped
 and no environment, in a line that names the step, and the host is rebooted, by a platform reset and no kexec,
 before the next bind; a release, a bind and a measure under the mark stay refused. The proof undoes no write that the controller
