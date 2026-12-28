@@ -850,8 +850,8 @@ impl Fleet<'_> {
     /// supervisor ([`Fleet::note_exit`]) and drops the value, a stated limit of the fleet. The one refusal that
     /// the fleet's cases and scenarios reach is a tenure whose record handle a plant withholds
     /// ([`Plant::RenewalWithheld`](super::Plant)): it ends `Held` with the bare driver in custody, as a facade
-    /// already issued, a refused attach shape and a refused attach end a fault. For a driver in custody the
-    /// product's settlement keeps the checkpoint with no store request and returns the driver as it came, so a
+    /// already issued, a refused attach shape and a refused attach end a fault. For that refusal the
+    /// product's settlement keeps the checkpoint with no store request and returns the driver as it came, so the
     /// settled refusal would read the same in every history. The limit leaves unshown what the product does
     /// behind a setup fault, which none of them reaches: the final status `host::serve::bring_up` hands over
     /// ahead of the settlement, which this arm does not build, and the drain of a volume or the teardown of an
