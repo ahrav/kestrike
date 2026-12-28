@@ -213,9 +213,9 @@ fn stream(body: [&[u8]; 2], mut absorb: impl FnMut(&[u8])) {
 #[cfg(target_arch = "aarch64")]
 mod pmull {
     use std::arch::aarch64::{
-        __crc32cd, uint8x16_t, vdupq_n_u8, veorq_u8, vextq_u8, vgetq_lane_p64, vld1q_u8, vmull_p64,
-        vqtbl1q_u8, vreinterpretq_p64_u8, vreinterpretq_p128_u8, vreinterpretq_u8_p128,
-        vreinterpretq_u8_u64, vreinterpretq_u64_u8, vst1q_u8, vuzp1q_u64, vuzp2q_u64,
+        uint8x16_t, vdupq_n_u8, veorq_u8, vextq_u8, vgetq_lane_p64, vld1q_u8, vmull_p64,
+        vqtbl1q_u8, vreinterpretq_p64_u8, vreinterpretq_u8_p128, vreinterpretq_u8_u64,
+        vreinterpretq_u64_u8, vst1q_u8, vuzp1q_u64, vuzp2q_u64,
     };
 
     use crate::storage::RunningCrc;
@@ -901,39 +901,126 @@ mod pmull {
         (digest, RunningCrc::past_words(first, HALF_WORDS) ^ second)
     }
 
-    /// `run` contains 1 to 63 whole blocks. The function returns the [`fold`] accumulator and updates `crc` with both words of each block as part of the fold.
+    macro_rules! fold_pair {
+        ($data:literal, $second:literal, $keys:literal, $sums:literal, $join:literal) => {
+            concat!(
+                gather!($data, $keys, $join, "4", "5", "28", "29", "30"),
+                "ldp {a}, {b}, ",
+                $data,
+                "\n",
+                "crc32cx {crc:w}, {crc:w}, {a}\n",
+                "crc32cx {crc:w}, {crc:w}, {b}\n",
+                multiply!(
+                    $sums,
+                    "4",
+                    "5",
+                    "28",
+                    "29",
+                    "30",
+                    "v8",
+                    "v9",
+                    "v10",
+                    concat!(
+                        "ldp {a}, {b}, ",
+                        $second,
+                        "\n",
+                        "crc32cx {crc:w}, {crc:w}, {a}\n",
+                        "crc32cx {crc:w}, {crc:w}, {b}\n",
+                    )
+                ),
+            )
+        };
+    }
+
+    /// `run` must contain 1 to 63 whole blocks. The function returns the [`fold`] accumulator and the CRC after processing `run` in order.
     #[inline(never)]
-    #[target_feature(enable = "neon,aes,crc")]
-    fn fold_and_crc(entries: &[Entry; PAIRS], sum: u128, mut crc: u32, run: &[u8]) -> (u128, u32) {
-        let words = |crc: u32, block: &[u8; BLOCK]| {
-            let (low, high) = block.split_at(8);
-            let low = u64::from_le_bytes(low.try_into().unwrap_or_default());
-            let high = u64::from_le_bytes(high.try_into().unwrap_or_default());
-            __crc32cd(__crc32cd(crc, low), high)
-        };
-        let (mut blocks, _) = run.as_chunks::<BLOCK>();
-        debug_assert!(blocks.len() < STEP && run.len().is_multiple_of(BLOCK));
-        let mut table = &entries[PAIRS - blocks.len().div_ceil(2)..];
-        let joins = vreinterpretq_u8_p128(sum);
-        let mut sums = if blocks.len() % 2 == 1
-            && let ([head, rest @ ..], [entry, after @ ..]) = (blocks, table)
-        {
-            (blocks, table) = (rest, after);
-            crc = words(crc, head);
-            Sums::lone(veorq_u8(block(head), joins), keys(entry))
-        } else if let ([x, y, rest @ ..], [entry, after @ ..]) = (blocks, table) {
-            (blocks, table) = (rest, after);
-            crc = words(words(crc, x), y);
-            Sums::pair(veorq_u8(block(x), joins), block(y), keys(entry))
-        } else {
-            return (sum, crc);
-        };
-        while let ([x, y, rest @ ..], [entry, after @ ..]) = (blocks, table) {
-            (blocks, table) = (rest, after);
-            crc = words(words(crc, x), y);
-            sums.add(block(x), block(y), keys(entry));
+    #[target_feature(enable = "neon,aes,sha3,crc")]
+    fn fold_and_crc(entries: &[Entry; PAIRS], sum: u128, crc: u32, run: &[u8]) -> (u128, u32) {
+        let blocks = run.len() / BLOCK;
+        assert!((1..STEP).contains(&blocks) && run.len().is_multiple_of(BLOCK));
+        let (low, high): (u64, u64);
+        let register: u32;
+        // SAFETY: `run` contains 1 to 63 whole blocks. Fold and CRC loads stay within `run`. Key loads read three vectors per entry from the final `blocks.div_ceil(2)` entries. The asm declares every written register as an output or clobber and preserves the stack pointer.
+        unsafe {
+            std::arch::asm!(
+                "fmov d3, {low}",
+                "mov v3.d[1], {high}",
+                "fmov d11, {p1}",
+                "movi v8.2d, #0",
+                "movi v9.2d, #0",
+                "movi v10.2d, #0",
+                "tbz {n}, #0, 3f",
+                // The lone block uses its entry's second power, matching `Sums::lone`.
+                "ldr q22, [{data}]",
+                "eor v22.16b, v22.16b, v3.16b",
+                "movi v3.2d, #0",
+                "ldp q4, q5, [{keys}]",
+                "ldr q6, [{keys}, #32]",
+                "ext v23.16b, v22.16b, v22.16b, #8",
+                "eor v24.16b, v22.16b, v23.16b",
+                "pmull2 v8.1q, v23.2d, v4.2d",
+                "pmull2 v9.1q, v22.2d, v5.2d",
+                "pmull2 v10.1q, v24.2d, v6.2d",
+                "ldp {a}, {b}, [{data}]",
+                "crc32cx {crc:w}, {crc:w}, {a}",
+                "crc32cx {crc:w}, {crc:w}, {b}",
+                "add {data}, {data}, #16",
+                "add {keys}, {keys}, #64",
+                "3:",
+                "lsr {n}, {n}, #1",
+                "tbz {n}, #0, 4f",
+                fold_pair!(
+                    "[{data}]",
+                    "[{data}, #16]",
+                    "[{keys}]",
+                    "[{keys}, #32]",
+                    "eor v22.16b, v22.16b, v3.16b\nmovi v3.2d, #0\n"
+                ),
+                "add {data}, {data}, #32",
+                "add {keys}, {keys}, #64",
+                "4:",
+                "lsr {n}, {n}, #1",
+                "cbz {n}, 6f",
+                "5:",
+                fold_pair!(
+                    "[{data}]",
+                    "[{data}, #16]",
+                    "[{keys}]",
+                    "[{keys}, #32]",
+                    "eor v22.16b, v22.16b, v3.16b\nmovi v3.2d, #0\n"
+                ),
+                fold_pair!(
+                    "[{data}, #32]",
+                    "[{data}, #48]",
+                    "[{keys}, #64]",
+                    "[{keys}, #96]",
+                    ""
+                ),
+                "add {data}, {data}, #64",
+                "add {keys}, {keys}, #128",
+                "subs {n}, {n}, #1",
+                "b.ne 5b",
+                "6:",
+                reduce!(),
+                "fmov {low}, d3",
+                "mov {high}, v3.d[1]",
+                low = inout(reg) sum as u64 => low,
+                high = inout(reg) (sum >> 64) as u64 => high,
+                data = inout(reg) run.as_ptr() => _,
+                keys = inout(reg) entries.as_ptr().wrapping_add(PAIRS - blocks.div_ceil(2)) => _,
+                n = inout(reg) blocks => _,
+                p1 = in(reg) P1,
+                crc = inout(reg) crc => register,
+                a = out(reg) _,
+                b = out(reg) _,
+                out("v3") _, out("v4") _, out("v5") _, out("v6") _,
+                out("v8") _, out("v9") _, out("v10") _, out("v11") _, out("v12") _, out("v13") _,
+                out("v22") _, out("v23") _, out("v24") _, out("v25") _, out("v26") _, out("v27") _,
+                out("v28") _, out("v29") _, out("v30") _,
+                options(readonly, nostack),
+            );
         }
-        (vreinterpretq_p128_u8(sums.reduce()), crc)
+        (u128::from(low) | u128::from(high) << 64, register)
     }
 
     /// `blocks` continues the input accumulated in `sum`. [`fold_and_crc`] handles the remainder modulo 64 first; [`steps_eor3_crc`] then handles 64-block steps.
