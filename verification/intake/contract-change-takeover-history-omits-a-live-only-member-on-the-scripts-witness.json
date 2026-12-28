@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-takeover-history-omits-a-live-only-member-on-the-scripts-witness",
+  "kind": "contract-change",
+  "changed": "The invariant of takeover-history-omits-a-live-only-member-on-the-scripts-witness states the oracle's rule for a live-only entry by its key search. Before, an entry beside a witnessed publication was live-only where an acknowledged invalidation below the activated tenure covered each publication without the witness in every legal order, a lookup in the activated tenure stood where a publication of that tenure was invoked ahead of its response, and the invariant listed nine shapes of witnessed history that the check judged wrongly. Now the entry is live-only where the search finds no legal order of the key's whole history that lands a publication without the witness; such a publication keeps the entry required only where the search lands it and no effect may remove the entry once it has landed; a recorded expiry, and a logical eviction behind the tenure's first restore from the cut, show the member as a hit does; each of these uses stands only where the search lands a publication of the activated tenure; an entry that is live-only only once the cancelled and timed-out rows are taken out ends the preservation account as an unknown exclusion; and a search that stops without an answer makes the verdict Inconclusive. The list of nine shapes goes, since the oracle's own cases hold each at its due verdict beside its control. One clause changes for every history, with a witness or without one: a publication that takes hold in the activated tenure or above it counts on neither side as a candidate for the captured entry, where the standing rule read every publication of the key and label that may take hold. The record's one test, its two controls and their rule texts stay as they were, and none of them forms one of the shapes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "takeover-history-omits-a-live-only-member-on-the-scripts-witness"
+  }
+}
