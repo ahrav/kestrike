@@ -134,7 +134,7 @@ pub(crate) enum ExtentRefusal {
     Length { units: u32, payload: usize },
     /// The budget holds fewer steps than the caller's work limit; it is unchanged.
     BudgetExhausted,
-    /// No free run holds `units` units, or the search passed the work limit; the visits the search made, at most the limit, are debited.
+    /// No free run of a part holds `units` units, or the search passed the work limit or, behind an index miss on a volume of several parts, its share of that limit; the visits the search made, at most the limit, are debited.
     NoFit { units: u32 },
     /// The ledger refused the transition, which a conserved ledger never does; the search's visits are debited.
     Ledger,
@@ -391,14 +391,11 @@ impl<'t> ExtentAllocator<'t> {
         let (mut filling, mut open, mut sum) = (self.fill_plan(counts), None, 0);
         for (start, len) in runs {
             self.summarize_run(&mut open, start, len);
-            let (mut at, end) = (start, start + len);
-            while at < end {
-                let len = end.min(self.part_of(at).1) - at;
-                self.fill_run(&mut filling, at, len);
+            for (at, end) in self.segments(start, start + len) {
+                self.fill_run(&mut filling, at, end - at);
                 if cfg!(debug_assertions) {
-                    sum += plan::placeable(len, self.root.charge);
+                    sum += plan::placeable(end - at, self.root.charge);
                 }
-                at += len;
             }
         }
         debug_assert_eq!(placeable, sum, "the caller's sum matches the runs");
@@ -441,15 +438,13 @@ impl<'t> ExtentAllocator<'t> {
         // Tree 0 holds the free runs of at least `TREES` units and tree `t` the runs of exactly `t` units for `0 < t < TREES`. The pass that checks the held ranges also counts the free run before each and the one after the last, and sums `plan::placeable(len, c)` for tree 0's runs; `counts[t] * plan::placeable(t, c)` then joins the sum for each exact-length tree. The pass precedes the charge check in `blank`, so `c = charge.max(1)` keeps the divisor positive; `fill` receives the sum only after that check passes, when `c == charge`.
         let (mut counts, mut placeable, c) = ([0; TREES], 0, charge.max(1));
         let mut count = |start: u64, len: u64| {
-            let (mut at, end) = (start, start + len);
-            while at < end {
-                let edge = parts::part_around(payload_units, metadata_units, parts, at).1;
-                let len = end.min(edge) - at;
+            let run = (start, start + len);
+            for (at, end) in parts::segments(payload_units, metadata_units, parts, run) {
+                let len = end - at;
                 counts[tree_of(run_key(at, len))] += 1;
                 if len >= TREES as u64 {
                     placeable += plan::placeable(len, c);
                 }
-                at += len;
             }
         };
         let (mut free, mut summed) = (0, 0u64);
@@ -533,11 +528,11 @@ impl<'t> ExtentAllocator<'t> {
         self.work = 0;
     }
 
-    /// `place_in_parts` gives a best-fit volume of one part its `count` parts, once: the tables' init calls it on a fresh allocator, and a restore keeps the count. Each part begins where [`part_begin`](parts::part_begin) puts it. The bitmap can represent a free run across a part edge, but the index splits the run at the edge and `root.placeable` counts whole charges separately on each side.
+    /// `place_in_parts` sets the part count of a best-fit volume of one part to `count`, the payload's own count for a configured maximum, and cuts each indexed free run at the parts' first units, where [`part_begin`](parts::part_begin) puts them. The tables' init calls it on a fresh allocator, and a restore keeps the count. The bitmap and the summaries keep a free run across an edge whole; the index is offered the run's segment on each side, and `root.placeable` counts whole charges on each side.
     ///
     /// # Panics
     ///
-    /// On an address-ordered volume, on a volume that has its parts, and for a `count` other than [`part_count`](parts::part_count) of the payload for that count, each ahead of any change.
+    /// On an address-ordered volume or one of several parts, and for a `count` that [`part_count`](parts::part_count) of the payload does not return for `count`, which holds for 1 and for a power of two from 8 to 64 whose share of the payload holds three periods. Both checks precede any change.
     pub(crate) fn place_in_parts(&mut self, count: u64) {
         assert!(
             self.root.places == 0 && self.root.parts == 1,
@@ -586,15 +581,19 @@ impl<'t> ExtentAllocator<'t> {
         parts::part_around(units, self.offset_units(), count, unit)
     }
 
-    /// The part edges cut the free units `low..high` into pieces; the result sums [`plan::placeable`] over the pieces.
+    /// [`parts::segments`] of the units `low..high` on this volume's parts.
+    #[inline(always)]
+    fn segments(&self, low: u64, high: u64) -> impl Iterator<Item = (u64, u64)> + use<> {
+        let (units, count) = (self.root.payload_units, u64::from(self.root.parts));
+        parts::segments(units, self.offset_units(), count, (low, high))
+    }
+
+    /// The part edges cut the free units `low..high` into segments; the result sums [`plan::placeable`] over them.
     fn placeable_in(&self, low: u64, high: u64) -> u64 {
-        let (mut at, mut placeable) = (low, 0);
-        while at < high {
-            let end = high.min(self.part_of(at).1);
-            placeable += plan::placeable(end - at, self.root.charge);
-            at = end;
-        }
-        placeable
+        let c = self.root.charge;
+        (self.segments(low, high))
+            .map(|(at, end)| plan::placeable(end - at, c))
+            .sum()
     }
 
     /// The payload units, metadata units, index capacity and charge a prior [`init`](Self::init) set on `root`.
@@ -882,18 +881,14 @@ impl<'t> ExtentAllocator<'t> {
         let mut low = self.first_fit(n)?;
         while self.work <= allowed {
             let top = low + self.free_after(low);
-            let mut start = low;
-            while start < top {
-                let high = top.min(self.part_of(start).1);
-                if high - start >= n {
-                    return (self.work <= allowed).then_some(Fit::Fallback {
-                        start,
-                        high,
-                        low,
-                        top,
-                    });
-                }
-                start = high;
+            let fit = (self.segments(low, top)).find(|(start, high)| high - start >= n);
+            if let Some((start, high)) = fit {
+                return (self.work <= allowed).then_some(Fit::Fallback {
+                    start,
+                    high,
+                    low,
+                    top,
+                });
             }
             low = self.fit_from(top, n)?;
         }
@@ -1027,25 +1022,24 @@ impl<'t> ExtentAllocator<'t> {
         self.mark(start, len, true);
         let (low, high) = plan::joined(start, end, self.free_before(start), self.free_after(end));
         self.update(start, end, Change::Joined { low, high });
-        if start < self.root.cursor && self.root.cursor <= end {
+        if self.root.places != 0 && start < self.root.cursor && self.root.cursor <= end {
             self.root.cursor = low;
         }
-        let (low, high) = if self.root.parts > 1 {
+        // The joined run inside the parts of the extent's first and last unit; an extent that ends at its part's end stays in that part.
+        let (low, high, across) = if self.root.parts > 1 {
             let (part_low, part_high) = self.part_of(start);
-            if part_high < end {
-                let high = high.min(self.part_of(end - 1).1);
-                self.join_across(start, end, (low.max(part_low), high));
-                self.root.ledger = ledger;
-                self.debug_check_placeable();
-                debug_assert!(self.work <= self.bound_for(len));
-                return Ok(());
-            }
-            (low.max(part_low), high.min(part_high))
+            let last_high = match part_high < end {
+                true => self.part_of(end - 1).1,
+                false => part_high,
+            };
+            (low.max(part_low), high.min(last_high), part_high < end)
         } else {
-            (low, high)
+            (low, high, false)
         };
         let c = self.root.charge;
-        if low == start && high == end {
+        if across {
+            self.join_across(start, end, (low, high));
+        } else if low == start && high == end {
             self.offer_at(start, len, own);
             self.root.placeable += plan::placeable(len, c);
         } else {
@@ -1070,27 +1064,24 @@ impl<'t> ExtentAllocator<'t> {
         self.unindex(low, start - low);
         self.unindex(end, high - end);
         self.root.placeable -= plan::placeable(start - low, c) + plan::placeable(high - end, c);
-        let (mut at, mut longest) = (low, (low, 0));
-        while at < high {
-            let len = high.min(self.part_of(at).1) - at;
-            self.root.placeable += plan::placeable(len, c);
-            if len > longest.1 {
-                longest = (at, len);
+        let mut longest = (low, 0);
+        for (at, end) in self.segments(low, high) {
+            self.root.placeable += plan::placeable(end - at, c);
+            if end - at > longest.1 {
+                longest = (at, end - at);
             }
-            at += len;
         }
         self.offer(longest.0, longest.1);
-        let (mut at, limit) = (low, self.bound_for(end - start));
-        while at < high {
-            let len = high.min(self.part_of(at).1) - at;
-            if at != longest.0 {
-                if self.work + self.offer_cost(at, len) <= limit {
-                    self.offer(at, len);
-                } else {
-                    self.root.drops += 1;
-                }
+        let limit = self.bound_for(end - start);
+        for (at, end) in self.segments(low, high) {
+            if at == longest.0 {
+                continue;
             }
-            at += len;
+            if self.work + self.offer_cost(at, end - at) <= limit {
+                self.offer(at, end - at);
+            } else {
+                self.root.drops += 1;
+            }
         }
     }
 
@@ -1262,13 +1253,9 @@ impl ExtentAllocator<'_> {
     /// The runs of [`free_set`](Self::free_set), each cut at the part edges inside it.
     pub(crate) fn part_runs(&self) -> Vec<(u64, u64)> {
         let mut runs = Vec::new();
-        for (mut start, len) in self.free_set() {
-            let end = start + len;
-            while start < end {
-                let high = end.min(self.part_of(start).1);
-                runs.push((start, high - start));
-                start = high;
-            }
+        for (start, len) in self.free_set() {
+            let segments = self.segments(start, start + len);
+            runs.extend(segments.map(|(at, end)| (at, end - at)));
         }
         runs
     }
@@ -1316,6 +1303,10 @@ impl ExtentAllocator<'_> {
             "the longest-run accessor matches the free bitmap"
         );
         let longest = free.iter().map(|run| run.1).max().unwrap_or(0);
+        assert!(
+            self.run_bound() >= longest.min(SATURATED),
+            "the run bound is at or above the longest run of a part"
+        );
         if self.root.parts == 1 {
             assert_eq!(self.longest_part_run(), longest);
         } else if self.root.drops == 0 {

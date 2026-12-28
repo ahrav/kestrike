@@ -22,11 +22,11 @@
 //! largest object's charged units, so an empty volume
 //! holds the largest object's charge; when watermarks are present, `min_free_slots` lies in
 //! `1..O` and the headroom target `H`, `low_units`, satisfies
-//! `R + Cmax <= H <= P - P mod c`, with `c` the units of the largest
-//! object's first extent, so an empty volume, whose one free run holds
-//! `P - P mod c` placeable units, meets `H` (a payload of several parts
-//! holds one free run a part, and the bound is the sum of `L - L mod c`
-//! over each part's units `L`), and a volume whose free units
+//! `R + Cmax <= H <=` [`placeable_ceiling`](ValidatedConfig::placeable_ceiling),
+//! the sum of `L - L mod c` over the units `L` of each part the payload
+//! takes, with `c` the units of the largest object's first extent: `P - P mod c`
+//! on a payload of one part. An empty volume holds one free run a part and
+//! so that many placeable units, and meets `H`; and a volume whose free units
 //! less the escrow, plus
 //! its in-flight units, reach `H` holds, once its in-flight extents return,
 //! the units the largest object needs to pass the clean reserve check beside

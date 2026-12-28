@@ -329,7 +329,7 @@ impl ExtentAllocator<'_> {
 
     /// The smallest key of the nonempty tree 0 at least `(SATURATED, cursor)`, else the tree's largest key.
     ///
-    /// A key's length field holds a run's exact length below [`SATURATED`], so the largest key names the longest run while every run is shorter. Runs of at least [`SATURATED`] units share one length field and take turns in address order: [`index_turned`](Self::index_turned) moves the cursor past the run a placement took, and back to unit 0 behind the tree's largest key.
+    /// A key's length field holds a run's exact length below [`SATURATED`], so the largest key names the longest run while every run is shorter. Runs of at least [`SATURATED`] units share one length field and take turns in address order: [`index_turned`](Self::index_turned) moves the cursor past the run a placement took, and back to unit 0 behind the tree's largest key. A return that joins the tree's last run to units below the cursor leaves no key at or above it, so the joined run takes the next turn as the largest key and the round begins again at the lowest run.
     /// The lookup counts at most `3h + 1` visits for a tree of `h` inner levels: the descent `h + 1`, and the walk to the next leaf `2h` when the descent's leaf holds only smaller keys and a later leaf exists.
     fn index_turn(&mut self) -> Found {
         let key = run_key(self.root.cursor, SATURATED);

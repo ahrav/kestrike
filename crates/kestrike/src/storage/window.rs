@@ -494,7 +494,12 @@ impl Window {
                     if self.in_flight(live) || scanned == steps {
                         return (Stepped::Waiting, scanned, None);
                     }
+                    // A position that names no holder is free already: its window has no victim and no return to wait for, so the step ends with the window. The index of a volume of several parts can have dropped such a run.
+                    let free = self.chosen == 0;
                     self.end();
+                    if free {
+                        return (Stepped::Waiting, scanned, None);
+                    }
                 }
                 Phase::Rest => {
                     self.rest = self.rest.saturating_sub(1);

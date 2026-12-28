@@ -607,17 +607,18 @@ impl Tables<'_> {
         restored
     }
 
-    /// Stores the longest free run as the run bound. A hold that returns
-    /// units to the allocator must call this after the return, so the run
-    /// bound covers the runs the return lengthened. Any other gate holder may
-    /// call it to lower a bound that claims left above the longest run.
+    /// Stores the allocator's [`run_bound`](super::extent::ExtentAllocator::run_bound),
+    /// the longest free run on a volume of one part, as the run bound. A hold
+    /// that returns units to the allocator must call this after the return,
+    /// so the run bound covers the runs the return lengthened. Any other gate
+    /// holder may call it to lower a bound that claims left above it.
     #[inline(always)]
     pub(crate) fn bound_runs(&mut self) {
-        let longest = self.extents().longest_free_run();
+        let longest = self.extents().run_bound();
         self.store_run_bound(longest);
     }
 
-    /// `longest` must equal the longest free run this hold observed.
+    /// `longest` must be the allocator's run bound as this hold read it.
     #[inline(always)]
     pub(crate) fn store_run_bound(&mut self, longest: u64) {
         // SAFETY: as for `PoolAccess::tables`; the record holds only atomics.

@@ -886,6 +886,15 @@ impl ExtentAllocator<'_> {
         self.decode(self.levels() - 1, 0).max
     }
 
+    /// `run_bound` preserves the visit count and returns a length that no free run a reservation can take exceeds, so a request above it fits no run. For one part, it is the longest free run. For several parts, it is the longest indexed run while the index has dropped none: the longest run of a part, up to the `2^24 - 1` units of a key, which no admitted extent exceeds. Behind a drop it is the bitmap's longest run, which a stretch across an edge can put above every run of a part.
+    #[inline(always)]
+    pub(crate) fn run_bound(&self) -> u64 {
+        if self.root.parts > 1 && self.root.drops == 0 {
+            return self.index_longest().map_or(0, |run| run.1);
+        }
+        self.longest_free_run()
+    }
+
     /// `longest_part_run` preserves the visit count and returns the length in units of a free run that a placement can take: the length of [`longest_run_at`](Self::longest_run_at), or zero when no unit is free. For one part, it is the root summary's maximum.
     #[inline(always)]
     pub(crate) fn longest_part_run(&self) -> u64 {

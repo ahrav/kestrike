@@ -1,6 +1,8 @@
 //! Among candidate windows, the kept run favors the fewest residents and breaks ties by favoring the fewest read residents.
 
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 use super::IO_UNIT;
 use super::attempt_tests::invalidate;
@@ -1418,6 +1420,146 @@ fn a_window_s_span_holds_the_positions_beside_its_run_inside_the_run_s_part() {
     assert_eq!(span_around(1200, 300, 59, (1000, 2000)), (1200, 59));
     // No free unit: the span is the position at the volume's first unit.
     assert_eq!(span_around(0, 0, 59, (0, 4000)), (0, 59));
+}
+
+/// Objects of 7 units fill 48 GiB in eight parts: part 0 holds 234,054 of them and six free units below its end
+/// at unit 1,638,384. With its last object and 108 others far apart returned, 776 units are free, above the
+/// low-unit mark of 758, and the longest free run is the 13 units below that end. A kept run of 63 units has one
+/// position beside them inside part 0, the part's last 63 units, which hold units of eight objects that were
+/// all read; the positions across the edge hold objects of part 1 that no one read. The window takes the eight
+/// read objects, and the run it makes is the part's last 69 units.
+///
+/// An object of 63 units then takes that run, and part 2's first two objects return: 14 free units from the
+/// part's first unit 3,276,784, the longest run. The one position beside them inside part 2 is the part's first
+/// 63 units, which hold seven more objects; the positions that begin below the edge hold seven objects of part 1
+/// each and stand lower. The window takes part 2's seven, and its run is that part's first 63 units.
+#[test]
+fn a_kept_run_beside_a_part_s_edge_is_made_inside_that_part() {
+    const EDGE: u64 = 1_638_384;
+    const NEXT: u64 = 3_276_784;
+    let (units, keys) = (12_582_912, 1_797_557);
+    let storage = shaped_volume(units, keys, 0, 64);
+    let work = || WorkBudget::new(1 << 20);
+    let (mut last, mut first) = (Vec::new(), Vec::new());
+    for n in 0..keys {
+        let body = Some(7 * IO_UNIT - 300);
+        let mut claim = storage.reserve(Some(0), body, &mut work()).unwrap();
+        let start = held_units(&storage, claim.id()).0;
+        if (EDGE - 69..EDGE).contains(&start) {
+            last.push((start, n));
+        }
+        if (NEXT..NEXT + 63).contains(&start) {
+            first.push((start, n));
+        }
+        claim.mark_written();
+        let completed = claim.complete(numbered(n), u64::MAX, &mut work());
+        completed.ok().unwrap().publish(TRIES, &mut work()).unwrap();
+    }
+    last.sort_unstable();
+    let starts: Vec<u64> = last.iter().map(|object| object.0).collect();
+    let expected: Vec<u64> = (1..=9).rev().map(|k| EDGE - 6 - 7 * k).collect();
+    assert_eq!(starts, expected, "premise: part 0's last nine objects");
+    let read: Vec<usize> = last[..8].iter().map(|object| object.1).collect();
+    let returned = (1..=108).map(|k| k * 10_000).chain([last[8].1]);
+    for n in returned {
+        invalidate(&storage, &numbered(n)).unwrap();
+    }
+    let _ = storage.certify(&mut work()).unwrap();
+    storage.service(&mut work()).unwrap();
+    assert_eq!(runs(&storage), (776, 13, 0));
+    let mut reader = storage.register().unwrap();
+    for &n in &read {
+        drop(lookup(&mut reader, &numbered(n), RETRIES).unwrap());
+    }
+    refuse_the_largest(&storage);
+    assert_eq!(evicted_by(&storage, 6_000), 8);
+    let mut gone = |n: &usize| lookup(&mut reader, &numbered(*n), RETRIES).is_err();
+    assert!(
+        read.iter().all(&mut gone),
+        "the victims are part 0's last objects"
+    );
+    assert_eq!(runs(&storage), (776 + 56, 69, 0));
+
+    let mut claim = storage
+        .reserve(Some(0), Some(253_888), &mut work())
+        .unwrap();
+    assert_eq!(held_units(&storage, claim.id()), (EDGE - 69, 63));
+    claim.mark_written();
+    let completed = claim.complete(numbered(keys), u64::MAX, &mut work());
+    completed.ok().unwrap().publish(TRIES, &mut work()).unwrap();
+    first.sort_unstable();
+    let starts: Vec<u64> = first.iter().map(|object| object.0).collect();
+    let expected: Vec<u64> = (0..9).map(|k| NEXT + 7 * k).collect();
+    assert_eq!(starts, expected, "premise: part 2's first nine objects");
+    for object in &first[..2] {
+        invalidate(&storage, &numbered(object.1)).unwrap();
+    }
+    let _ = storage.certify(&mut work()).unwrap();
+    storage.service(&mut work()).unwrap();
+    assert_eq!(runs(&storage), (832 - 63 + 14, 14, 0));
+    refuse_the_largest(&storage);
+    assert_eq!(evicted_by(&storage, 600), 7);
+    let seven: Vec<usize> = first[2..].iter().map(|object| object.1).collect();
+    assert!(
+        seven.iter().all(&mut gone),
+        "the victims are part 2's objects"
+    );
+    assert_eq!(runs(&storage), (783 + 49, 63, 0));
+}
+
+/// A volume of eight parts with an index of nine entries: nine runs of 300 units stand in the index, and the
+/// run of the volume's first 256 units is dropped. Three reservations of 80 units from each indexed run leave 60
+/// units of it, short of a kept run of 63 units. No slot holds a unit, so the window finds no position beside
+/// the longest indexed run, and its rotor takes the volume's first 63 units, which are free. That position names
+/// no holder, so the step ends with its window and returns, as the step behind it does on the next 63 units.
+#[test]
+fn a_window_whose_position_is_free_already_ends_its_step() {
+    let units = 12_582_912_u64;
+    let storage = Arc::new(shaped_volume(units as usize, 8, 0, 64));
+    let stepping = Arc::clone(&storage);
+    let (sent, received) = mpsc::channel();
+    std::thread::spawn(move || {
+        let live = stepping.live_pool().unwrap();
+        let mut access = live.lock().unwrap();
+        let mut tables = access.tables();
+        let runs = (0..9).map(|run| (10_000 + 1_000 * run, 300));
+        let free: Vec<(u64, u64)> = [(0, 256)].into_iter().chain(runs).collect();
+        let ends = free.iter().map(|&(start, len)| start + len);
+        let starts = free.iter().map(|run| run.0).skip(1).chain([units]);
+        let held: Vec<(u64, u64)> = ends.zip(starts).collect();
+        let total: u64 = held.iter().map(|(start, end)| end - start).sum();
+        assert!(tables.restore_runs(held.iter().copied(), (total as usize, 0)));
+        for _ in 0..27 {
+            let reserved = tables.extents().reserve(80, 0, 1 << 12, &mut generous());
+            reserved.unwrap();
+        }
+        let extents = tables.extents();
+        let read = (
+            extents.drops(),
+            extents.longest_part_run(),
+            extents.longest_free_run(),
+        );
+        let step = |tables: &mut super::tables::Tables<'_>| {
+            let mut window = stepping.maintain.window();
+            let (stepped, _, named) =
+                window.step(tables, live, 63, 1 << 16, (u64::MAX, &|_| false));
+            (stepped, named.is_none())
+        };
+        let steps = [step(&mut tables), step(&mut tables)];
+        access.release();
+        sent.send((read, steps)).unwrap();
+    });
+    let (read, steps) = received
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the steps return");
+    assert_eq!(
+        read,
+        (1, 60, 256),
+        "premise: a dropped run and a short index"
+    );
+    assert_eq!(steps, [(Stepped::Waiting, true); 2]);
+    let live = storage.live_pool().unwrap();
+    live.lock().expect("the gate is free").release();
 }
 
 /// A rotor span of 59 units that ends at its part's end stays; one that would pass it begins at the next part.

@@ -428,7 +428,9 @@
 //!   fits, the exact best fit among indexed runs shorter than `2^24 - 1`
 //!   units, and falls back to address-ordered first fit through the
 //!   summaries when the index holds none; a return sets its extent's bits,
-//!   so free neighbours coalesce, and indexes the joined run. Every
+//!   so free neighbours coalesce, and indexes the joined run. A volume of
+//!   several parts indexes each free run's units inside one part and places
+//!   by the rule for several parts in the `extent` module's head. Every
 //!   reservation and return counts the words and nodes it visits, updates
 //!   included, within the bound derived for its extent and at most
 //!   `alloc_search_words`, which validation checks against the bound for the
