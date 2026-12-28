@@ -20267,6 +20267,7 @@
         "storage::volume::write_join_tests::holds::a_close_a_loss_a_withdrawal_or_an_ended_token_ends_the_held_run_unwritten_with_the_count_at_the_device",
         "storage::volume::write_join_tests::holds::a_fill_that_ends_or_is_revoked_beside_its_held_run_leaves_what_it_leaves_beside_its_command_at_the_device",
         "storage::volume::write_join_tests::holds::a_run_that_a_flush_sealed_goes_out_at_the_next_flush_with_the_count_at_the_device",
+        "storage::volume::write_join_tests::holds::a_run_that_the_count_would_hold_is_sealed_at_a_spent_allowance_and_goes_out_at_the_next_turn_s_flush",
         "storage::volume::write_join_tests::holds::a_read_takes_the_kept_slot_beside_a_held_run_and_a_second_read_waits_for_one_write_terminal"
       ],
       "controls": [
