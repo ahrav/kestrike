@@ -22,9 +22,7 @@
 //!   refusal. At `E > 0` the volume belongs to the restart sequence.
 //! - NoWriteBeforeFB: `Fresh::run` passes the FB value from its own fresh Report to [`Device::look`],
 //!   [`Device::write`] and [`Device::read`].
-//! - NoEpochReuse: the session comes only from the acknowledged success of the path's own bump. A failed bump, a
-//!   timeout and a lost acknowledgment refuse, and a rerun at `E = 1` takes the restart sequence, whose own bump
-//!   activates `a = 4`.
+//! - NoEpochReuse: the session comes only from the acknowledged success of the path's own bump.
 //! - FreshIsEmpty, attachment scope: the path continues only on a listing of exactly the own attachment, the
 //!   listing premise of [`poll::fresh`].
 //! - Every refusal issues no later device command. A refusal on records that name this host and this volume active
@@ -82,23 +80,34 @@ use crate::failover::identity::{Exhid, Key as ReservationKey};
 use crate::failover::poll::{self, Holder, Reads, Verdict};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{
-    CreationSource, Enrollment, Layout, Lineage, PastLimit, Reach, ShardRecord, VolumeId,
+    CreationSource, Enrollment, Layout, Lineage, PastLimit, Reach, Record, ShardRecord, VolumeId,
     VolumeRecord,
 };
 pub use crate::failover::restart::FENCE_ROUNDS;
-use crate::failover::restart::{Failed, Local, bump_target, exhausted, parse};
+use crate::failover::restart::{Failed, Local, bump_target, enrolled, exhausted, parse};
 use crate::failover::retire::{Retirement, Role, Target, Trigger};
 use crate::failover::single_reach::other_instance;
 use crate::net::ownership::Shard;
 use crate::storage::activation::{Action, ActivationStep, Command, Fault, RECORD_LEN};
 use crate::storage::page_coverage::{FenceRefused, Fencing, FencingRefusal, Withdraw};
-use crate::storage::store::{Client, Key, Read, Refusal, Store, StoreError, WatermarkLog};
+use crate::storage::store::{Bumped, Client, Key, Read, Refusal, Store, StoreError, WatermarkLog};
 use crate::storage::{
     ControllerEvent, Crc32c, DeviceStatus, Fenced, ReservationLimits, Session, SessionRefusal,
     Unwritten,
 };
 
 use crate::failover::admission::AdmissionError;
+
+/// First-bump settlement reads the shard record at most `SETTLE_ROUNDS` times.
+pub const SETTLE_ROUNDS: usize = 10;
+
+/// The pause, in microseconds, ahead of each settling read after the first.
+pub const SETTLE_WAIT_US: u64 = 2_000_000;
+
+/// First-bump settlement starts a later round only while less than `SETTLE_SPAN_US` microseconds have passed since it
+/// began. The time limit applies to a round only when both the initial and that round's [`Client::pause`] calls return
+/// timestamps.
+pub const SETTLE_SPAN_US: u64 = 20_000_000;
 
 /// Device completions preserve their raw failure status. `Ok` acknowledges the step's completion; Report
 /// supplies the complete extended report used to establish the fencing boundary.
@@ -499,21 +508,24 @@ impl Fresh {
                 });
             }
         };
-        self.acquire_recorded(client, local, device, &shard, &record, &enrolled)
+        let bumped = self.bump_first(client, plane, local, &shard, &record)?;
+        self.acquire_recorded(client, local, device, bumped, &record, &enrolled)
     }
 
-    fn acquire_recorded<S: Store, L: WatermarkLog>(
+    fn bump_first<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
+        plane: &mut impl ControlPlane,
         local: &mut impl LocalRecords,
-        device: &mut impl Device,
         shard: &Read<ShardRecord>,
         record: &LocalRecord,
-        enrolled: &Read<VolumeRecord>,
-    ) -> Result<Activated, Refused> {
+    ) -> Result<Bumped, Refused> {
         let read = Target::of(shard.value());
-        let own = record.pair();
-        let bumped = client.bump(shard).map_err(|error| {
+        let sent = match client.bump(shard) {
+            Err(StoreError::Unknown) => self.settle(client, plane, shard, record.pair()),
+            sent => sent,
+        };
+        sent.map_err(|error| {
             let unknown = matches!(error, StoreError::Unknown);
             let refused = Refused {
                 flip: (!uncommitted(&error)).then(|| bump_target(&error, read)),
@@ -523,18 +535,27 @@ impl Fresh {
                 true => retained(local, record, refused),
                 false => refused,
             }
-        })?;
-        let own_target = Target {
-            attempts: read.attempts + 1,
-            ..read
-        };
+        })
+    }
+
+    fn acquire_recorded<S: Store, L: WatermarkLog>(
+        &self,
+        client: &mut Client<S, L>,
+        local: &mut impl LocalRecords,
+        device: &mut impl Device,
+        bumped: Bumped,
+        record: &LocalRecord,
+        enrolled: &Read<VolumeRecord>,
+    ) -> Result<Activated, Refused> {
+        let own = record.pair();
+        let committed = bumped.committed().clone();
+        let session =
+            Session::activate(bumped).expect("the record checks refused an exhausted generation");
+        let own_target = session.target();
         let refuse = |check| Refused {
             check,
             flip: Some(own_target),
         };
-        let committed = bumped.committed().clone();
-        let session =
-            Session::activate(bumped).expect("the record checks refused an exhausted generation");
         device
             .set_host_id(own.exhid)
             .map_err(|failed| refuse(Check::HostId(failed)))?;
@@ -552,6 +573,45 @@ impl Fresh {
             enrolled.value(),
             self.holder.host,
         ))
+    }
+
+    fn settle<S: Store, L: WatermarkLog>(
+        &self,
+        client: &mut Client<S, L>,
+        plane: &mut impl ControlPlane,
+        first: &Read<ShardRecord>,
+        own: Pair,
+    ) -> Result<Bumped, StoreError> {
+        let started = client.pause(0);
+        let spent = |now: Option<u64>| {
+            let waited = now.zip(started);
+            waited.is_some_and(|(now, from)| now.saturating_sub(from) >= SETTLE_SPAN_US)
+        };
+        for round in 0..SETTLE_ROUNDS {
+            if round > 0 && spent(client.pause(SETTLE_WAIT_US)) {
+                break;
+            }
+            let (read, volume) = match self.records(client, plane) {
+                Ok(read) => read,
+                Err(_) if client.withdrawn() => break,
+                Err(Refused {
+                    check: Check::Records(_) | Check::Unobserved,
+                    ..
+                }) => continue,
+                Err(_) => break,
+            };
+            let stands = read.value().succeeds(first.value()).is_ok()
+                && enrolled(&self.holder, volume.value(), own).is_ok();
+            if !stands || spent(client.pause(0)) {
+                break;
+            }
+            match client.bump(&read) {
+                Ok(bumped) => return Ok(bumped),
+                Err(error @ (StoreError::Log | StoreError::Regression(_))) => return Err(error),
+                Err(_) => {}
+            }
+        }
+        Err(StoreError::Unknown)
     }
 
     pub(super) fn look(

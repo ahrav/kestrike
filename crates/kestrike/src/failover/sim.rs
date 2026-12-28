@@ -1741,8 +1741,7 @@ fn a_release_acts_only_on_a_pending_request() {
     assert_eq!(world.unreleased(), Vec::<u64>::new());
 }
 
-/// When a fresh host's bump times out before commit, the host raises a recovering request for its volume and parks
-/// pending the operator's release. While the host waits, the shard record remains unchanged and the trace holds one
+/// While the host waits, the shard record remains unchanged and the trace holds one
 /// start and no device command. After the release the flip moves the shard to the spare, and the next activation
 /// runs there.
 #[test]
@@ -1753,7 +1752,7 @@ fn a_fresh_host_parks_while_its_request_waits_for_the_release() {
     for _ in 0..4 {
         world.store.schedule(Arm::Pass);
     }
-    world.store.schedule(Arm::Timeout { commit: false });
+    crate::failover::fresh::tests::lose_first_bump(&world.store, Arm::Timeout { commit: false });
     assert!(!world.activate(3), "the host parks on its waiting request");
     assert!(!world.activate(2), "a later activation parks as well");
     assert_eq!(
@@ -1860,8 +1859,7 @@ fn a_fresh_host_whose_bump_committed_parks_on_its_recovering_request() {
     );
 }
 
-/// Under the releasing operator a fresh host's uncommitted bump timeout raises a request that the operator releases
-/// at once and the reconciler defers while the spare's listing is empty. The host stays parked across activation
+/// The host stays parked across activation
 /// rounds and later `activate` calls while the request is deferred. Once the listing returns, one tick applies the
 /// deferred release and flips the shard to the spare. The host on the spare then activates.
 #[test]
@@ -1873,7 +1871,7 @@ fn a_fresh_host_parks_while_its_released_request_is_deferred() {
     for _ in 0..4 {
         world.store.schedule(Arm::Pass);
     }
-    world.store.schedule(Arm::Timeout { commit: false });
+    crate::failover::fresh::tests::lose_first_bump(&world.store, Arm::Timeout { commit: false });
     assert!(!world.activate(3));
     assert!(world.awaiting.is_empty());
     assert_eq!(world.deferred, world.alarms);

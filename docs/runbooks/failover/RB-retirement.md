@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 97 |
+| Revision | 98 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds, which step 3 holds at no exit with the volume retained. Only the recorded owner's entry for the active volume with `entries.tenure` matching the shard record's `(g, 2E)` at `E > 0` can put the shard in `RetirementRequested` (`assess` in `failover/zone_loop/plan.rs`). The plan reads `entries.flip` true or, on shared reach, `entries.metadata` `foreign-format` with `entries.serving` present and neither `withdrawn` nor `closed` ahead of the receipt and the volume's health. Without a requesting entry, the plan follows a pending replacement receipt, except an unheld one on shared reach beside an active volume that reads available while the shard record names no spare that awaits its flip (`resumes`, same file): that shard takes the state its own records give it, and its receipt keeps its replace step. If there is also no pending receipt, the usual loss checks can start replacement. Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which parks with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -371,7 +371,9 @@ later record that closed either. With no such record, or where one of the reads 
       the withdrawal label of that name.
     - At the bump: `bump` with any store class but a failed version condition or a write that was not sent,
       neither of which carries a request. Store class `unknown` is a
-      retained refusal, handed here by [RB-unknown-write](RB-unknown-write.md); every other class retains nothing.
+      retained refusal, handed here by [RB-unknown-write](RB-unknown-write.md): the start first tried to settle the
+      lost reply itself, and that runbook's step 3 lists the ends that leave this entry. Every other class retains
+      nothing.
       Store class `log` or `regression` (`entries.recovery.store`) reads a bump the store committed
       (`bump_target` in `failover/restart.rs`): the record holds `E = 1` and the request names that tenure. Every
       other class that carries a request, `unknown` apart, left the record at `E = 0`.
@@ -645,6 +647,11 @@ later record that closed either. With no such record, or where one of the reads 
     of a shard, in `failover/reconcile.rs`, refuses a record that names one), a flip leaves it unset, and every
     spare enters through the reconciler's write of a spare, which the zone loop calls for the replacement of a
     volume it judged lost.
+    Behind a `bump` with `unknown` over a record at `E = 1`, and behind a restart's `local` with `next` `flip` that
+    names `E = 1`, another incarnation of the same host can have made the bump and can be serving. The retained refusal
+    alone is no ground for either exit there. Read the host's latest report first: where an entry of the shard reads
+    `serving` or carries a tenure at the record's `(g, 2E)`, an owner lives, so take neither exit and leave the volume
+    in service. Where no report of the host sealed behind the refusal can be read, escalate to `{escalation_owner}`.
     So read `spare` in the current shard record. Where it names none, the request stands with the volume
     retained, and the operator escalates to `{escalation_owner}`. Where it names one, as behind such a
     replacement, the retained refusal is a ground of its own for exit B, beside the evidence that a volume
@@ -664,7 +671,10 @@ later record that closed either. With no such record, or where one of the reads 
     confirmed it, the shard record and the store class. This is the one road of a fresh acquisition
     whose store client withdrew, which
     [RB-blocker](RB-blocker.md#a-fresh-acquisition-that-refused-with-no-retirement-request) names for a
-    `confirm` of store class `log` as well.
+    `confirm` of store class `log` as well. A `bump` with `unknown` takes it too where the store client withdrew
+    while the start settled the bump: the entry reads store class `unknown` and does not name the withdrawal, and
+    the park ends at its first role read. A park of that entry that lasts past one view period shows that the
+    client did not withdraw.
   - A cause in the host's state directory or in the store that is not retained and left the record at `E = 0`
     (`local`, a `persist` shown to be a failed write, and a `bump` whose store class is none of `unknown`,
     `log` and `regression`) does not show that the volume cannot serve and is no ground for exit B. Its

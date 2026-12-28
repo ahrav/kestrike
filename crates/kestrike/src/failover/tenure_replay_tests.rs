@@ -70,7 +70,7 @@ use crate::storage::gate_fixture::{
     Control, arena, bounds_of, cross, deliver, encode_report, limits, registry, reserving_as,
 };
 use crate::storage::store::sim::{AsReconciler, MemLog, Shared};
-use crate::storage::store::{Client, Key, Outcome, Store, Write};
+use crate::storage::store::{Client, Key, Outcome, Store, Unavailable, Write};
 use crate::storage::store_tests::{client, shard};
 use crate::storage::volume_fixture::{BUFFER, device_with};
 use crate::storage::{
@@ -86,11 +86,13 @@ macro_rules! fixtures {
 }
 
 /// The replay consumes traces that `tenure_fixtures` regenerates.
-const FIXTURES: [(&str, &str); 21] = fixtures![
+const FIXTURES: [(&str, &str); 23] = fixtures![
     "arm_preempt_fails",
     "arm_register_fails",
     "fresh_activates",
     "fresh_reply_lost",
+    "fresh_settles_ahead_of_the_late_copy",
+    "fresh_settles_behind_the_late_copy",
     "fresh_timeout_then_commit",
     "restart_preempt_fails_then_rerun",
     "restart_reaches_fb",
@@ -111,12 +113,13 @@ const FIXTURES: [(&str, &str); 21] = fixtures![
 ];
 
 /// Action vocabulary for recipes from `tenure_fixtures`.
-const ACTIONS: [&str; 26] = [
+const ACTIONS: [&str; 27] = [
     "start",
     "decideAny",
     "decideOf",
     "reply",
     "timeout",
+    "settle",
     "command",
     "observe",
     "freshReport",
@@ -142,13 +145,14 @@ const ACTIONS: [&str; 26] = [
 
 /// The events the committed traces must reach, by the name the model's `ev.act` gives each: every event a recipe
 /// action records.
-const EVENTS: [&str; 26] = [
+const EVENTS: [&str; 27] = [
     "start",
     "nameStandby",
     "restartLineagePreemptFailed",
     "decide",
     "reply",
     "timeout",
+    "settle",
     "command",
     "observe",
     "freshReport",
@@ -1085,7 +1089,37 @@ impl Replay {
         op.write_of(&Key::Shard(shard()))?;
         attempt.replied = true;
         op.answer(Reply::Write(outcome))?;
+        let silent = lost && attempt.kind == Kind::Fresh && self.stored()?.attempts == 0;
+        let attempt = self.attempts.get_mut(&id).ok_or("no such attempt")?;
+        let op = attempt.op.as_mut().ok_or("the sequence ended")?;
+        while silent && matches!(op.pending(), Message::Read(_)) {
+            op.answer(Reply::Read(Err(Unavailable)))?;
+        }
         self.settle(id)
+    }
+
+    /// Attempt `id` receives `Outcome::Unknown` while its bump write remains pending at the store. The settling read
+    /// returns the stored record, and the sequence continues as attempt `next` at its second bump.
+    fn settle_bump(&mut self, id: u64, next: u64) -> Result<(), String> {
+        let key = Key::Shard(shard());
+        let read = self.store.clone().read(&key);
+        let attempt = self.attempts.get_mut(&id).ok_or("no such attempt")?;
+        let mut op = attempt.op.take().ok_or("the sequence ended")?;
+        op.write_of(&key)?;
+        op.answer(Reply::Write(Outcome::Unknown))?;
+        let Message::Read(volume @ Key::Volume(_)) = op.pending() else {
+            return Err("the settlement opens with no volume read".into());
+        };
+        let held = self.store.clone().read(volume);
+        op.answer(Reply::Read(held))?;
+        op.read_of(&key)?;
+        op.answer(Reply::Read(read))?;
+        let fb = std::mem::replace(&mut attempt.fb, channel().1);
+        attempt.ended = Some(("refused".into(), "unconnected"));
+        let mut resumed = Attempt::new(attempt.kind, attempt.host, Some(op), fb);
+        resumed.read.clone_from(&attempt.read);
+        self.attempts.insert(next, resumed);
+        self.submit(next)
     }
 
     /// Answers attempt `id`'s wait before the device call `call` with the table of `st`, or the table its driver
@@ -1139,6 +1173,10 @@ impl Replay {
             }
             "reply" => self.reply(id, false),
             "timeout" => self.reply(id, true),
+            "settle" => {
+                let next = procs(after)?.keys().max().copied();
+                self.settle_bump(id, next.ok_or("the model holds no process")?)
+            }
             "restartBump" => self.submit(id),
             "restartReady" => self.device(id, "start", None, false, &one("connect".into())),
             "restartReport1" => {

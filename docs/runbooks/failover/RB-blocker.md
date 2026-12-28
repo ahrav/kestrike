@@ -513,7 +513,8 @@ by decision ([the entry of 2026-12-25 on a restart that finds nobody holding](..
 The first acquisition's window produces the park too, with no device event: a process stopped between its bump and
 its Acquire leaves the shard record at `E = 1` and nobody holding, so the host's next start runs the restart, which
 refuses `unheld` and parks, and the service has no exit from that park either, by the same decision, as from the
-others.
+others. A process that stops while it settles a lost reply of its first bump, which takes up to 20 seconds, leaves the
+same state where a bump committed: no marker, no retirement request and a next start that parks here.
 
 A first acquisition leaves this hold too. A fresh acquisition whose process ends between its acknowledged bump
 and its Acquire leaves the shard record naming the host owner at `E = 1` with nobody holding, its own pair

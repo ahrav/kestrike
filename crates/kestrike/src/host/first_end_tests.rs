@@ -53,6 +53,8 @@ use crate::storage::{
     DeviceStatus, EngineBudget, Fenced, FillPublishError, IO_UNIT, MetadataOutcome, WorkBudget,
 };
 
+#[path = "first_bump_tests.rs"]
+mod bump;
 #[path = "first_end_resume_tests.rs"]
 mod resume;
 
