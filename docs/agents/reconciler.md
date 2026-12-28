@@ -755,7 +755,12 @@ second time for up to 16 of its reads ([Store reads](#store-reads)). No deadline
 bounds the whole tick. A tick takes the two listings' time, the count of
 its store reads times one read's time, and the seal and publish of its
 status: at 7 ms a read, 1,000 shards take 21.007 s of store reads, more
-than two tick periods at the default `tick_us`. The figure assumes one
+than two tick periods at the default `tick_us`. A step acts only within
+`tick_us` of its survey's time (`Discard::Overrun` in
+`crates/kestrike/src/failover/zone_loop/actuate.rs`), so a loop whose survey
+takes that long plans each repair and makes none: at 7 ms a read that holds
+from 477 shards on, and no lost shard of such a zone comes back by itself.
+The figure assumes one
 read at a time and a read that takes 7 ms. This tree holds no measurement
 of a deployed store. A zone's own journal gives its mean read time on the
 loop's clock for a tick that ran over: the overrun line's store time
