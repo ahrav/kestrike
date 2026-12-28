@@ -5754,9 +5754,11 @@ pub(crate) fn pending_at_a_no_holder_hold() -> (ShardRecord, crate::host::link::
 }
 
 /// The record a transfer request was sealed for and the first status its tenure published with the request's exit
-/// `withdrawn`, where the tenure withdraws for the plan and the store commits its transfer.
+/// `withdrawn`, where the tenure withdraws for the plan and the store commits its transfer: the last status reads
+/// `exited`.
 pub(crate) fn withdrawn_for_a_planned_transfer() -> (ShardRecord, crate::host::link::Status) {
     use crate::failover::report::ExitStatus;
+    // `Request` is a plain `fn`, so the record leaves it through this cell.
     thread_local! {
         static SEALED_FOR: Cell<Option<ShardRecord>> = const { Cell::new(None) };
     }
@@ -5764,12 +5766,20 @@ pub(crate) fn withdrawn_for_a_planned_transfer() -> (ShardRecord, crate::host::l
         SEALED_FOR.set(Some(*record));
         transfer_request(record)
     };
-    let statuses = published_statuses(request, Answer::Commit);
+    let run = || published_statuses(request, Answer::Commit);
+    let statuses = crate::host::serve::tests::inline(run);
     let record = SEALED_FOR.take().expect("the harness seals the request");
-    let withdrawn = statuses.into_iter().find(|status| {
+    let label = |status: &crate::host::link::Status| {
         let exit = status.entry.and_then(|entry| entry.exit);
-        exit.is_some_and(|exit| exit.status == ExitStatus::Withdrawn)
-    });
+        exit.map(|exit| exit.status)
+    };
+    assert_eq!(
+        statuses.last().and_then(label),
+        Some(ExitStatus::Exited),
+        "the tenure's transfer commits"
+    );
+    let mut statuses = statuses.into_iter();
+    let withdrawn = statuses.find(|status| label(status) == Some(ExitStatus::Withdrawn));
     (record, withdrawn.expect("a withdrawn status"))
 }
 

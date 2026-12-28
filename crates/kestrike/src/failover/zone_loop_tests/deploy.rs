@@ -3325,15 +3325,13 @@ fn turn_as(cell: &mut Actuated, edit: impl Fn(&mut VolumeEntry)) -> Survey {
     acted(cell, survey)
 }
 
-/// The store commits the transfer of shard `number` to its named standby, and the target bumps the record as its
-/// own restart does.
-fn commit_transfer(cell: &Actuated, number: u32) {
-    let key = Key::Shard(super::actuate::shard(number));
+/// Shard `number` moves to its named standby as a committed transfer moves it. The takeover write stands in for the
+/// transfer's: it leaves the same owner, attempts and standby, and it asks neither a named checkpoint nor room for a
+/// second attempt. The target then bumps the record as its own restart does.
+fn move_to_standby(cell: &Actuated, number: u32) {
+    super::actuate::take_over(cell, number);
     let mut client = super::actuate::owner(cell.store());
-    let read = client.read::<ShardRecord>(key).unwrap();
-    let tenure = crate::failover::retire::Target::of(read.value());
-    let target = read.value().standby.unwrap();
-    client.take_over(&read, tenure, target).unwrap();
+    let key = Key::Shard(super::actuate::shard(number));
     let read = client.read::<ShardRecord>(key).unwrap();
     client.bump(&read).unwrap();
 }
@@ -5212,15 +5210,6 @@ fn a_committed_transfer_keeps_its_slot_until_the_loop_names_and_enrolls_a_standb
         matches!(admitted.decisions[..], [Decision::Admitted(_)]),
         "{admitted:?}"
     );
-    let unreleased = |cell: &Actuated| {
-        cell.zone
-            .deploy
-            .as_ref()
-            .unwrap()
-            .gate()
-            .unreleased()
-            .count()
-    };
     // The owner withdrew for the plan: its entry of the shard holds the planned cause beside the exit's label.
     let withdrawn = |owned: &mut VolumeEntry| {
         owned.withdrawal = Some(Withdrawal::Planned);
@@ -5237,8 +5226,8 @@ fn a_committed_transfer_keeps_its_slot_until_the_loop_names_and_enrolls_a_standb
         assert_eq!(census_steps(&survey), 0, "{:?}", survey.plan().steps);
     }
     assert_eq!(super::actuate::census_of(cell.store()), census);
-    assert_eq!(unreleased(&cell), 1);
-    commit_transfer(&cell, 1);
+    assert_eq!(unreleased_of(&cell), 1);
+    move_to_standby(&cell, 1);
     let committed = cell.shard(1);
     assert_eq!(
         (committed.owner, committed.standby, committed.attempts),
@@ -5252,7 +5241,7 @@ fn a_committed_transfer_keeps_its_slot_until_the_loop_names_and_enrolls_a_standb
         if standby.is_some() && named.is_none() {
             named = Some(round);
         }
-        if unreleased(&cell) == 0 {
+        if unreleased_of(&cell) == 0 {
             released = Some(round);
             break;
         }
@@ -5280,8 +5269,9 @@ fn a_committed_transfer_keeps_its_slot_until_the_loop_names_and_enrolls_a_standb
 }
 
 /// The report the agent of `record`'s owner seals over `status` on its first turn, as the production reader decodes
-/// it under the owner's key alone. The agent takes the arguments of `agent_on` in the incarnation's tests, which is
-/// private to that module.
+/// it under the agent fixture's key of that owner alone. The cell's directory gives the host another report key, so
+/// the loop's own intake refuses the sealed bytes and [`handed`] puts the decoded report into a survey. The agent
+/// takes the arguments of `agent_on` in the incarnation's tests, which is private to that module.
 fn reported(record: &ShardRecord, status: crate::host::link::Status) -> HostReport {
     use crate::failover::arbiter::Partition;
     use crate::failover::detect::tests::{bounds, clock};
@@ -5298,7 +5288,7 @@ fn reported(record: &ShardRecord, status: crate::host::link::Status) -> HostRepo
         reporting(own, STATUS_US),
     )
     .unwrap();
-    let peer = crate::failover::takeover::tests::c_host();
+    let peer = record.standby.expect("the record names a standby");
     let placement = [own, peer, host(21), host(22)].map(|host| (host, Partition(1)));
     let inputs = Inputs {
         statuses: &[status],
@@ -5309,15 +5299,19 @@ fn reported(record: &ShardRecord, status: crate::host::link::Status) -> HostRepo
         clock: clock(STATUS_US),
         ..Inputs::NONE
     };
-    let sealed = agent.turn(STATUS_US, inputs).report;
+    let turned = agent.turn(STATUS_US, inputs);
+    assert_eq!(turned.refused, [], "the agent takes the record's sync");
+    let sealed = turned.report;
     let sealed = sealed.expect("the agent seals a report on its first turn");
     let owner_key = |writer| reader_key(writer).filter(|_| writer == own);
     let mut reader = crate::failover::report::Reader::default();
     reader.accept(&sealed, owner_key).unwrap()
 }
 
-/// Puts `report` in the place of the report `survey` holds for the host that wrote it. The survey's plan and status,
-/// and the host's freshness and stated instances in its view, stay those of the report the fixture published.
+/// Puts `report` in the place of the report `survey` holds for the host that wrote it. The actuation's readers of the
+/// host's report take it from there: the gate for the owner's exits, and the resend for an answer to its request. The
+/// survey's plan and status, the host's freshness and stated instances, and the entries and holds that each shard's
+/// view took from the host's report stay those of the report the fixture published.
 fn handed(survey: &mut Survey, report: &HostReport) {
     let view = survey.edit().observation.zone.as_mut().unwrap();
     let mut hosts = view.hosts.iter_mut();
@@ -5325,28 +5319,34 @@ fn handed(survey: &mut Survey, report: &HostReport) {
     own.unwrap().report = Some(std::sync::Arc::new(report.clone()));
 }
 
-/// A cell whose last shard holds `record` itself. The directory lists each host the record names. The store and the
-/// zone's listing hold each volume it names, attached to its hosts, with the owner's and the standby's pairs
-/// enrolled in the active one. The listing drops the volume the fixture made for that shard, and the store keeps
-/// that volume's record.
+/// A cell whose last shard holds `record` itself. The directory lists each host the record names, with the standby in
+/// another color than the owner, as a transfer's admission asks. The census lists the standby's slot. The store and
+/// the zone's listing hold each volume the record names, attached to its hosts, with the owner's and the standby's
+/// pairs enrolled in the active one. The listing drops the volume the fixture made for that shard, and the store
+/// keeps that volume's record.
 fn seated(record: &ShardRecord) -> Actuated {
     use crate::failover::records::{ERA, EventKind};
     let standby = record.standby.expect("the record names a standby");
     let number = record.shard.get();
-    let spare = record.spare.map(|(_, host)| host);
-    let last = spare.into_iter().chain([record.owner, standby]).max();
+    let spare_host = record.spare.map(|(_, host)| host);
+    let last = spare_host.into_iter().chain([record.owner, standby]).max();
     let mut cell = Actuated::new(last.unwrap().get(), number);
+    let hosts = &mut cell.fixture.listing.as_mut().unwrap().hosts;
+    let color = |host| hosts.iter().find(|row| row.host == host).unwrap().placement.color;
+    let other = Color(u16::from(color(record.owner) == Color(0)));
+    let row = hosts.iter_mut().find(|row| row.host == standby);
+    row.unwrap().placement.color = other;
     let made = cell.volume(number);
     let listed = &mut cell.fixture.world.volumes;
     listed.retain(|row| row.volume != made.volume);
-    let bare = |volume| VolumeRecord {
+    let unattached = |volume| VolumeRecord {
         volume,
         next: 0,
         pairs: Vec::new(),
         events: Vec::new(),
-        ..made.clone()
+        ..made
     };
-    let mut active = bare(record.active);
+    let mut active = unattached(record.active);
     for host in [record.owner, standby] {
         active.push(EventKind::Attach, host, ERA).unwrap();
         let pair = super::survey::standby_pair(&active, host);
@@ -5354,9 +5354,9 @@ fn seated(record: &ShardRecord) -> Actuated {
         active = enrolled.unwrap().unwrap();
     }
     let spare = record.spare.map(|(volume, host)| {
-        let mut spare = bare(volume);
-        spare.push(EventKind::Attach, host, ERA).unwrap();
-        spare
+        let mut held = unattached(volume);
+        held.push(EventKind::Attach, host, ERA).unwrap();
+        held
     });
     let mut client = super::actuate::owner(cell.store());
     for held in std::iter::once(active).chain(spare) {
@@ -5368,13 +5368,21 @@ fn seated(record: &ShardRecord) -> Actuated {
         client.create(Key::Volume(held.volume), held).unwrap();
     }
     super::actuate::plant_shard(&cell, number, |planted| *planted = *record);
+    let slot = crate::failover::standbys::Entry {
+        target: crate::failover::retire::Target::of(record),
+        host: standby,
+    };
+    let census = crate::failover::standbys::tests::listing(ZONE, record.shard, slot);
+    let mut reconciler = super::actuate::reconciler_client(cell.store());
+    reconciler.create(Key::Standbys(ZONE), census).unwrap();
     cell
 }
 
 /// Rebuilds the gate of a loop over a cell [`seated`] on `record` with the transfer `id` of its shard unreleased,
-/// and ticks the loop while its gate reads `report` in the owner's place. Behind those ticks the store commits the
-/// transfer, the target reports its own restart, and the loop names and enrolls a standby again. Returns the first
-/// round that reads that standby, with the count of unreleased actions behind it.
+/// and ticks the loop while it reads the shard protected and its gate reads `report` in the owner's place. Behind
+/// those ticks the shard moves to its standby, the target reports its own restart, the host fixture enrolls another
+/// host's pair, and the loop names that host standby. Returns the first round that reads the new standby, with the
+/// count of unreleased actions behind it, where no action is abandoned and no halt stands.
 fn unreleased_behind(
     record: &ShardRecord,
     id: ExitOperation,
@@ -5387,27 +5395,30 @@ fn unreleased_behind(
     let gate = StandbyGate::qualified();
     let opened = cell.zone.open_served(&gate, gate_bounds(), deadline(), 100);
     assert_eq!(opened, Ok(()));
+    let admission = cell.zone.reports.latest(target).unwrap();
     let transfer = Action {
         id,
         host: record.owner,
         shard: (record.shard, record.generation, record.attempts),
         volume: record.active,
         kind: ActionKind::Transfer { target },
-        seen: Some(([1; 16], 1)),
+        seen: Some((admission.writer.boot, admission.sequence)),
         admitted_us: cell.now_us,
         retry: 0,
-        saved: record.checkpoint.is_some(),
+        saved: true,
     };
     let rebuilt = (cell.zone).rebuild_deploy(vec![transfer], Vec::new(), None, cell.now_us);
     assert_eq!(rebuilt, Some(Ok(())));
     for _ in 0..3 {
         let mut survey = surveyed_over(&mut cell, None);
+        let read = state_of(survey.plan(), number);
+        assert_eq!(read, (ShardState::Protected, None));
         handed(&mut survey, report);
         acted(&mut cell, survey);
     }
     assert_eq!(cell.shard(number), *record, "the loop keeps the record");
     assert_eq!(unreleased_of(&cell), 1, "the transfer has yet to commit");
-    commit_transfer(&cell, number);
+    move_to_standby(&cell, number);
     let moved = |owned: &mut VolumeEntry| {
         if owned.shard == record.shard {
             lineage(owned);
@@ -5418,6 +5429,8 @@ fn unreleased_behind(
         turn_as(&mut cell, moved);
         if let Some(standby) = named {
             assert!(cell.volume(number).enrolled(standby).is_some());
+            let gate = cell.zone.gate().unwrap();
+            assert_eq!((gate.halt(), gate.abandoned().count()), (None, 0));
             cell.clean();
             return (round, unreleased_of(&cell));
         }
