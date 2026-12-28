@@ -39,11 +39,13 @@
 //! or until the supervisor's next child that announces starts: that child's first publication replaces it, so
 //! the agent then reads the successor's status and never the predecessor's ([`Fleet::start_child`]). A child
 //! that announces nothing, a wait's, leaves it there: the agent's turn takes it, but in a turn where the fleet
-//! builds a status of the volume under the newer run, which is that later publication. The planted early start
-//! publishes the final status behind the successor's, in place of the status the fleet built for the successor
-//! in that turn. An agent that received the successor's `Starting` status ahead of it drops it as a
-//! predecessor's late one, by the incarnation order of `host::agent`; where the successor published none, the
-//! agent reads the predecessor's.
+//! builds a status of the volume under the newer run, which is that later publication. Such a child leaves a
+//! status that its predecessor published itself there as well: the agent's turn receives it as that
+//! incarnation's ([`Fleet::announced`]), ahead of each status the fleet makes for the volume under its run or a
+//! newer one. The planted early start publishes the final status behind the successor's, in place of the status
+//! the fleet built for the successor in that turn. An agent that received the successor's `Starting` status
+//! ahead of it drops it as a predecessor's late one, by the incarnation order of `host::agent`; where the
+//! successor published none, the agent reads the predecessor's.
 //!
 //! That cell is the one the volume's process on the host publishes to through its link ([`Wire`]) where an
 //! incarnation runs `begin` or settles a bring-up, and the one its supervisor's hand-overs publish to: `begin`
@@ -412,8 +414,9 @@ impl Fleet<'_> {
     /// the agent has not taken, a final status a hand-over published or one its predecessor published, leaves
     /// the volume's cell at the start of a child that `announces`: the child's first publication replaces it
     /// there, as the cell keeps the later publication. A child that announces nothing, as a wait's child does
-    /// ([`Fleet::run_or_start`]), publishes nothing over a final status a hand-over published: that status
-    /// stands in the cell for the agent's take ([`Fleet::handed_over`]).
+    /// ([`Fleet::run_or_start`]), publishes nothing over either: a final status a hand-over published stands in
+    /// the cell for the agent's take ([`Fleet::handed_over`]), and one its predecessor published itself stands
+    /// there for the turn's read of the incarnations' statuses ([`Fleet::announced`]).
     ///
     /// Under [`Plant::EarlyStart`] a supervisor whose hand-over still waits for its first publish try starts
     /// the child itself, with the number the core's rule gives: the core answers that start's tick with
@@ -454,7 +457,7 @@ impl Fleet<'_> {
                     ended,
                     unsettled,
                 }) => {
-                    if announces || !of.handed {
+                    if announces {
                         let _ = of.wire.link.status.take();
                         of.handed = false;
                     }

@@ -1346,6 +1346,42 @@ fn a_handed_over_final_status_reaches_the_agent_behind_a_start_that_publishes_no
     );
 }
 
+/// A final status that an incarnation published itself reaches the host's agent where the process's next child
+/// publishes nothing over it, on a seeded fleet. An incarnation of H0's process for s1 publishes its held final
+/// status to the volume's cell through its own link, as a bring-up that ends short of `Live` does at its
+/// settlement, and the process ends there ([`Fleet::note_waited`]). The host next runs the process with a start
+/// that announces nothing: a wait's child takes its start from the core through [`Fleet::run_or_start`] and runs
+/// no `begin`, so no publication of its own replaces the status in the volume's cell, and the start leaves it
+/// there as it leaves a handed-over one. The agent's turn builds no status of the volume and takes that status,
+/// the one status of the volume, under the ended run, and the cell is empty behind the take. A start that
+/// emptied the cell of a status no hand-over published would hand the agent none.
+#[test]
+fn a_final_status_a_run_published_itself_reaches_the_agent_behind_a_start_that_publishes_nothing() {
+    let legal = Config::supervised_kill(1);
+    let mut fleet = hosted(&legal);
+    let placement = fleet.cells[KILLED].placement;
+    let (_, first, _, wire) = fleet.start(0, KILLED);
+    let last = Status {
+        ended: Some(Ended::Held),
+        ..Status::idle(placement.shard, placement.volume, first, Phase::Held)
+    };
+    assert!(wire.link.status.publish(last), "the cell takes the status");
+    drop(wire);
+    let target = crate::failover::retire::Target::of(&fleet.record_now(KILLED));
+    fleet.note_waited(0, KILLED, &Exit::Held { recovery: target });
+    let next = fleet.run_or_start(0, KILLED);
+    assert!(next.1 > first.1, "{next:?} follows {first:?}");
+    assert_eq!(
+        taken(&mut fleet, 0, placement.volume),
+        [(first, Phase::Held)],
+        "the run's own final status stands in the cell behind a start that publishes nothing"
+    );
+    assert!(
+        !fleet.wire(0, KILLED).link.status.waiting(),
+        "the take emptied the cell"
+    );
+}
+
 /// A handed-over final status whose take the cell refused stays the hand-over's, on a seeded fleet. H0's
 /// supervisor for s1 hands a final status over, and the agent's turn finds the volume's cell held, as the
 /// publishing side holds it for the instant of a publication: the turn's take returns nothing, and the turn
