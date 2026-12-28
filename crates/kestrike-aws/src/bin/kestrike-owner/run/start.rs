@@ -94,7 +94,7 @@ use kestrike::host::link::Incarnation;
 use kestrike::host::plan::{self, Plan};
 use kestrike::host::time_namespace::{self, Source};
 use kestrike::host::{HostGate, Inputs, LabQualification};
-use kestrike::native::{Ended, MarkKeeper, bring_up};
+use kestrike::native::{Ended, MarkKeeper, bring_up, short_pool};
 use kestrike::net::OwnerConfig;
 use kestrike::storage::device::{MarkAhead, marked_ahead, quiet_boot};
 use kestrike::storage::{CpuSet, EngineBudget, LinuxPlatform, Storage};
@@ -679,6 +679,9 @@ impl Start<'_> {
         if let Err(ended) = quiet_boot(host, &lock, shown, recorded, ahead, pool) {
             return (End::Marked, ended);
         }
+        if let Some(stands) = lock.held_note(pool) {
+            lines.say(stands);
+        }
         // The steps under the mark and the bring-up with its release, to the custody they left.
         let up = |lock: &mut OwnerLock| {
             let short = |line: String| Custody::Released(((End::Failed, line), false));
@@ -770,6 +773,7 @@ impl Start<'_> {
                 let _ = files.clear_behind(true);
                 return short(refused);
             }
+            let starved = OnceCell::new();
             let custody = left(|| {
                 keys.with_view(|keys| {
                     let parts = Parts {
@@ -795,7 +799,7 @@ impl Start<'_> {
                         err: &lines.err,
                         status,
                     };
-                    bring_up(
+                    let ended = bring_up(
                         &dataplane,
                         &mappings,
                         MarkKeeper::Caller(lock),
@@ -809,7 +813,12 @@ impl Start<'_> {
                             lines.say(ahead.fall(&NodePages::read(host)));
                             incarnation(parts, dataplane, stage)
                         },
-                    )
+                    );
+                    let free = NodePages::read(host);
+                    if let Some(words) = short_pool(&dataplane, &ended, files.as_deref(), &free) {
+                        let _ = starved.set(words);
+                    }
+                    ended
                 })
             });
             if let Custody::Kept(_) = custody {
@@ -819,17 +828,26 @@ impl Start<'_> {
             }
             let released = matches!(custody, Custody::Released(_));
             let cleared = files.as_deref().map(|files| files.clear_behind(released));
-            match (custody, cleared) {
-                (Custody::Released(((end, mut line), held)), Some(Err(error))) => {
-                    // CYCLE-ENDS-THE-RUN: the reset that status 9 asks for stands over a failed clean-up.
-                    let end = if end == End::Cycle { end } else { End::Failed };
-                    line.push_str(&format!(
-                        "; the start's files under {} stay: {error}",
-                        pool.display()
-                    ));
+            match custody {
+                Custody::Released(((end, mut line), held)) => {
+                    if let Some(words) = starved.get() {
+                        line.push_str(&format!("; {words}"));
+                    }
+                    let end = match &cleared {
+                        Some(cleared) => {
+                            if let Err(error) = cleared {
+                                line.push_str(&format!(
+                                    "; the start's files under {} stay: {error}",
+                                    pool.display()
+                                ));
+                            }
+                            cleaned(end, cleared)
+                        }
+                        None => end,
+                    };
                     Custody::Released(((end, line), held))
                 }
-                (custody, _) => custody,
+                kept => kept,
             }
         };
         match guarded(&mut lock, boot, listed, up) {
@@ -846,6 +864,15 @@ impl Start<'_> {
             Ok((Custody::Kept(why), _)) => hold(&why),
             Err(ended) => ended,
         }
+    }
+}
+
+/// Status 9 requests a reset, so `cleaned` preserves `End::Cycle` when cleanup fails.
+pub(crate) fn cleaned<T>(end: End, cleared: &io::Result<T>) -> End {
+    match cleared {
+        Ok(_) => end,
+        Err(_) if end == End::Cycle => end,
+        Err(_) => End::Failed,
     }
 }
 

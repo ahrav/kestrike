@@ -327,3 +327,74 @@ fn a_clean_up_goes_on_over_an_entry_it_cannot_unlink_and_returns_that_error() {
         "what stands is read at the next start"
     );
 }
+
+#[test]
+fn a_start_with_no_mark_is_told_what_stands_of_an_earlier_start() {
+    let place = Place::new();
+    assert_eq!(place.lock.held_note(&place.pool), None, "nothing stands");
+    assert_eq!(place.lock.held_note(&place.pool.join("absent")), None);
+    filled(&place.start(), "arena", 4096);
+    filled(&place.start(), "arena", 4096);
+    let said = format!(
+        "2 files of 8192 bytes in length stand in {} from an earlier start, and stay while the pool stays \
+         mounted and the files are left",
+        place.owner_dir().display()
+    );
+    assert_eq!(place.lock.held_note(&place.pool), Some(said));
+    fs::write(place.owner_dir().join("stray"), b"").unwrap();
+    let unread = place.lock.held_note(&place.pool).unwrap();
+    let opens = format!(
+        "what stands of this owner's memory under {} did not read: ",
+        place.pool.display()
+    );
+    assert!(unread.starts_with(&opens), "{unread}");
+}
+
+#[test]
+fn a_clean_up_unlinks_behind_an_entry_whose_length_does_not_read() {
+    let place = Place::new();
+    let start = place.start();
+    filled(&start, "arena", 4096);
+    std::os::unix::fs::symlink("/nowhere/else", start.path().join("dangling")).unwrap();
+    let removed = start.clear_released().unwrap();
+    assert_eq!(removed.files, 2, "the link and the file are both unlinked");
+    assert!(!start.path().exists());
+}
+
+#[test]
+fn a_short_pool_s_line_names_the_pool_the_pages_and_what_earlier_starts_left() {
+    let (one, mut other) = (Place::new(), Place::new());
+    let _ = fs::remove_dir_all(std::mem::replace(&mut other.pool, one.pool.clone()));
+    let pool = one.pool.display();
+    let start = one.lock.held_start(&one.pool).unwrap();
+    assert_eq!(
+        start.short_pool(64, 2 << 20, Some(3)),
+        format!(
+            "the hugepage pool {pool} is short: the arena takes 64 pages of 2097152 bytes and 3 are free; no \
+             file of an earlier start stands under it; files of earlier starts keep their pages until the \
+             host restarts, and a restart frees them"
+        )
+    );
+    filled(&one.start(), "arena", 8192);
+    filled(&other.start(), "arena", 4096);
+    let mut left = [
+        format!(
+            "1 file of 8192 bytes in length under {}",
+            one.owner_dir().display()
+        ),
+        format!(
+            "1 file of 4096 bytes in length under {}",
+            other.owner_dir().display()
+        ),
+    ];
+    left.sort_by_key(|said| said.rsplit(' ').next().unwrap().to_owned());
+    assert_eq!(
+        start.short_pool(64, 2 << 20, None),
+        format!(
+            "the hugepage pool {pool} is short: the arena takes 64 pages of 2097152 bytes and an unread count \
+             of are free; earlier starts left {}; files of earlier starts keep their pages until the host \
+             restarts, and a restart frees them",
+            left.join(", ")
+        )
+    );
+}

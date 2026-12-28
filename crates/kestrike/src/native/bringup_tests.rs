@@ -4365,6 +4365,14 @@ fn the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_
             ended.body.err()
         };
         // The stale start carries a configuration the arena refuses, so a start that passed the inventory's check would end at that refusal, ahead of the arena and of the environment's probe.
+        // A start whose policy admits a host with no IOMMU takes the directory for its device memory from its caller.
+        let mut listed = config();
+        listed.dma.allow_no_iommu = true;
+        let unheld = start(&listed, &mappings(false));
+        assert!(
+            matches!(unheld, Some(StartError::Unheld)),
+            "a listed start that is handed no files: {unheld:?}"
+        );
         let mut invalid = config();
         invalid.arena.pools = &[];
         let stale = start(&invalid, &mappings(false));
@@ -4622,4 +4630,54 @@ fn a_start_gives_its_port_its_writer_for_the_reset_log_and_a_start_with_none_lea
         assert_eq!(link, Some(Link::Down), "the scripted restart failed");
         assert_eq!(took, LOG, "descriptor 2 with no writer");
     });
+}
+
+#[test]
+fn a_short_pool_s_words_come_for_a_held_start_whose_arena_s_mapping_ended_for_want_of_pages() {
+    use crate::storage::{ArenaFailure, InitError, InitPhase, OsCode, Region};
+
+    let scratch = crate::bind::ScratchStart::new("short-pool");
+    let start = scratch.lock.held_start(scratch.pool()).unwrap();
+    let free = crate::bind::NodePages::read(&crate::bind::Host::system());
+    let ended = |code: i32| Ended::<(), ()> {
+        body: Err(StartError::Arena(ArenaFailure {
+            error: InitError::Os {
+                phase: InitPhase::Map,
+                region: Region::Buffers,
+                code: OsCode(code),
+            },
+            retained: None,
+        })),
+        release: Ok(super::ReleaseReport::default()),
+    };
+    let config = config();
+    let arena = config.arena.validate().unwrap();
+    let wanted = arena.backing_len() / arena.hugepage().bytes();
+    let words = super::short_pool(&config, &ended(libc::ENOMEM), Some(&start), &free).unwrap();
+    let opens = format!(
+        "the hugepage pool {} is short: the arena takes {wanted} pages of 2097152 bytes and ",
+        scratch.pool().display()
+    );
+    assert!(words.starts_with(&opens), "{words}");
+    assert!(
+        words.ends_with("until the host restarts, and a restart frees them"),
+        "{words}"
+    );
+
+    assert_eq!(
+        super::short_pool(&config, &ended(libc::ENOMEM), None, &free),
+        None
+    );
+    assert_eq!(
+        super::short_pool(&config, &ended(libc::EINVAL), Some(&start), &free),
+        None
+    );
+    let served = Ended::<(), ()> {
+        body: Ok(()),
+        release: Ok(super::ReleaseReport::default()),
+    };
+    assert_eq!(
+        super::short_pool(&config, &served, Some(&start), &free),
+        None
+    );
 }
