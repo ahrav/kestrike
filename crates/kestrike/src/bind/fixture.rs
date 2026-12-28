@@ -1257,8 +1257,34 @@ impl Drop for Fixture {
             let premise = inotify_premise(refused);
             let _ = writeln!(io::stderr(), "at the fixture's drop, {premise}");
         }
-        let _ = fs::remove_dir_all(&self.root);
+        let _ = remove_unmounted(&self.root);
     }
+}
+
+#[cfg(test)]
+pub(super) fn remove_unmounted(root: &Path) -> io::Result<()> {
+    use std::io::Write;
+    let free = fs::canonicalize(root).and_then(|at| {
+        let table = fs::read_to_string("/proc/thread-self/mountinfo")?;
+        let mut records = super::identity::records(&table).peekable();
+        if records.peek().is_none() {
+            return Err(io::Error::other("the mount table holds no record"));
+        }
+        for record in records {
+            let point = record
+                .and_then(|mount| super::identity::unescaped(mount.at))
+                .ok_or_else(|| io::Error::other("a record of the mount table does not parse"))?;
+            if point.starts_with(&at) {
+                let held = format!("{} is a mount point", point.display());
+                return Err(io::Error::other(held));
+            }
+        }
+        Ok(())
+    });
+    if let Err(reason) = &free {
+        let _ = writeln!(io::stderr(), "{}: not removed: {reason}", root.display());
+    }
+    free.and_then(|()| fs::remove_dir_all(root))
 }
 
 /// For a failed inotify allocation, `inotify_premise` reports `error`, its
