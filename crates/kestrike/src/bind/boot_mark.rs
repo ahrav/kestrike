@@ -42,8 +42,11 @@
 //!   name between the two reads is read at that name. The two reads are no state of the whole directory: an
 //!   entry that a removal sets aside behind the listing, and that is not back at the mark's name at the look,
 //!   is read at neither, whether the removal returns it later, fails to return it or ends between its two
-//!   renames, and a mark that reaches the mark's name behind the look is not read. Each takes a writer that
-//!   holds no owner lock of the directory, and an owner's own acts hold it; an entry that stays aside is
+//!   renames, and a mark that reaches the mark's name behind the look is not read. A name the listing gave
+//!   is opened behind the listing, and the entry judged there is the one that stands at that open: where the
+//!   name is reused, an entry that a removal sets aside there behind the listing is judged if it reaches the
+//!   name ahead of the open, and is not read by this admission if it reaches it behind. Each takes a writer
+//!   that holds no owner lock of the directory, and an owner's own acts hold it; an entry that stays aside is
 //!   judged by the next admission.
 //! - CREATE-ONLY: [`OwnerLock::lay_boot_mark`] writes and syncs a file that has no name and links it at the
 //!   mark's name, so the lay replaces no entry and stages none: an entry that stands at the name stays as it
@@ -365,7 +368,8 @@ impl OwnerLock {
         let directory = self.directory();
         // The listing stands ahead of the look at the mark's name: an entry that a removal returns to the
         // mark's name behind the listing is read there. One that a removal sets aside behind the listing,
-        // and that is not back at the look, is read at neither.
+        // and that is not back at the look, is read at neither, but for one that reaches a listed name
+        // ahead of that name's open.
         let asides = directory.names_where(set_aside).map_err(at("listing"))?;
         for aside in asides {
             if let Err(refusal) = judged(directory, &aside, boot) {
