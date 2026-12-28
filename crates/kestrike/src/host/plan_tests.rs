@@ -820,8 +820,8 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
         ..configured()
     };
     let words = "layout: TooWide { units: 4220, max: 4219 }; the layout of `keys_max` takes 4220 units of 4096 \
-        bytes ahead of the payload, and `volume_bytes` of 17289216 bytes leaves it 4219: a larger \
-        `volume_bytes` holds it, and fewer keys narrow it"
+        bytes ahead of the payload, and `volume_bytes` of 17289216 leaves it 4219: a larger `volume_bytes` \
+        holds it, and fewer keys narrow it"
         .to_owned();
     assert_eq!(refusal(&narrow), (sizing.clone(), words.clone()));
     let small = Config {
@@ -829,25 +829,48 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
         ..narrow
     };
     assert_eq!(refusal(&small), (sizing.clone(), words));
-    let fitting = Config {
-        volume_bytes: 4222 * IO_UNIT as u64,
-        ..configured()
+    // Six keys take the narrowest layout, the 280 units that one key takes, so the words name no fewer keys.
+    let narrowest = Config {
+        volume_bytes: 281 * IO_UNIT as u64,
+        ..six_keys()
     };
-    let (keys, words) = refusal(&fitting);
-    assert_eq!(keys, sizing);
-    // Two units behind the layout: the plan's words behind the constructor's name the key, the units it leaves
-    // and the way to more.
+    let words = "layout: TooWide { units: 280, max: 279 }; the layout of `keys_max` takes 280 units of 4096 \
+        bytes ahead of the payload, and `volume_bytes` of 1150976 leaves it 279: a larger `volume_bytes` \
+        holds it"
+        .to_owned();
+    assert_eq!(refusal(&narrowest), (sizing.clone(), words));
+    // Behind the layout's 4,220 units the largest object charges 63 and the clean reserve is one: two units
+    // hold no such object, 63 hold it and no reserve, and of 64 an empty volume places the 63 of one object,
+    // under the 64 of the object and the reserve. The plan's words behind the constructor's name the key, the
+    // units it leaves and what they lack.
+    let behind = |units: u64| {
+        let sized = Config {
+            volume_bytes: (4220 + units) * IO_UNIT as u64,
+            ..configured()
+        };
+        let (keys, words) = refusal(&sized);
+        assert_eq!(keys, sizing);
+        words
+    };
     let lacking = "storage config: RecordExceedsPayload { record_units: 63, payload_units: 2 }; `volume_bytes` \
-        of 17293312 bytes leaves 2 units of 4096 bytes behind the layout's 4220, and the largest object of \
-        `object_bytes` charges 63: a larger `volume_bytes` leaves more, and fewer keys in `keys_max` narrow \
-        the layout";
-    assert_eq!(words, lacking);
+        of 17293312 leaves 2 units of 4096 bytes behind the layout's 4220, and the largest object of \
+        `object_bytes` charges 63: a larger `volume_bytes` leaves more";
+    assert_eq!(behind(2), lacking);
+    let unreserved = "storage config: ReserveExceedsPayload { reserve_units: 1, record_units: 63, \
+        payload_units: 63 }; `volume_bytes` of 17543168 leaves 63 units of 4096 bytes behind the layout's 4220, \
+        and the largest object of `object_bytes` charges 63 beside a clean reserve of 1: a larger \
+        `volume_bytes` leaves more";
+    assert_eq!(behind(63), unreserved);
+    let unplaced = "storage config: LowUnitsOutOfRange { low_units: 63 }; `volume_bytes` of 17547264 leaves 64 \
+        units of 4096 bytes behind the layout's 4220, and an empty volume places 63 of them, fewer than the \
+        largest object of `object_bytes` charges beside the clean reserve: a larger `volume_bytes` leaves more";
+    assert_eq!(behind(64), unplaced);
     let off_unit = Config {
         volume_bytes: (1 << 30) + 1,
         ..configured()
     };
     let words = "storage config: RawBytesNotUnitMultiple { raw_bytes: 1073741825 }; `volume_bytes` is a whole \
-        count of units of 4096 bytes, and 1073741825 is none: 1073741824 is the whole count below it"
+        count of units of 4096 bytes, and 1073741825 is none: the whole units below it are 1073741824 bytes"
         .to_owned();
     assert_eq!(refusal(&off_unit), (sizing.clone(), words));
     // The entry cap is counted from the keys and the largest object's extents, and the volume's bytes are no
@@ -940,7 +963,7 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
     assert_eq!(keys, sizing);
     let under = "storage config: FloorExceedsCeiling { floor: ";
     let least =
-        "; a `volume_bytes` of 20647936 bytes or more keeps an object of the largest size at rest";
+        "; a `volume_bytes` of 20647936 or more keeps an object of the largest size at rest";
     assert!(
         words.starts_with(under) && words.ends_with(least),
         "{words}"
@@ -954,8 +977,7 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
     assert_eq!(keys, sizing);
     let short = "the sizing keeps no object of the largest size its storage places at rest: beside one such \
         object 757 units of the payload are free, under the low-unit mark of 758, so maintenance evicts it \
-        once its lease ends; a `volume_bytes` of 20647936 bytes or more keeps an object of the largest size \
-        at rest";
+        once its lease ends; a `volume_bytes` of 20647936 or more keeps an object of the largest size at rest";
     assert_eq!(words, short);
 }
 
@@ -1019,7 +1041,7 @@ fn a_sizing_that_keeps_no_object_of_the_largest_size_at_rest_is_refused() {
         format!(
             "the sizing keeps no object of the largest size its storage places at rest: beside one such \
              object {beside} units of the payload are free, under the low-unit mark of {floor}, \
-             so maintenance evicts it once its lease ends; a `volume_bytes` of {least} bytes or more keeps an \
+             so maintenance evicts it once its lease ends; a `volume_bytes` of {least} or more keeps an \
              object of the largest size at rest"
         )
     };

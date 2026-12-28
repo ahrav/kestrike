@@ -3229,7 +3229,7 @@ mod plan_word {
         let unheld = "sizing volume_bytes=0 keys_max=1024 object_bytes=4096 engine_bytes=268435456\n\
             the values of volume_bytes, keys_max, object_bytes are refused: layout: TooWide { units: 4220, max: 0 }; \
             the layout of `keys_max` takes 4220 units of 4096 bytes ahead of the payload, and `volume_bytes` of 0 \
-            bytes leaves it 0: a larger `volume_bytes` holds it, and fewer keys narrow it\n";
+            leaves it 0: a larger `volume_bytes` holds it, and fewer keys narrow it\n";
         assert_eq!(
             plan("0", "1024", "4096"),
             (Some(1), unheld.to_owned(), String::new())
@@ -3239,19 +3239,10 @@ mod plan_word {
         let (ended, widest, said) = plan("18446744073709547520", "1024", "4096");
         assert_eq!((ended, said.as_str()), (Some(1), ""));
         let placed = "the values of volume_bytes, keys_max, object_bytes are refused: storage config: \
-            VolumeTooLarge { units: 4503599627370495 }; `volume_bytes` of 18446744073709547520 bytes holds \
+            VolumeTooLarge { units: 4503599627370495 }; `volume_bytes` of 18446744073709547520 holds \
             4503599627370495 units of 4096 bytes, and the storage places 137438953472 at most, which \
             562949953421312 bytes hold";
         assert_eq!(widest.lines().nth(1), Some(placed));
-        // A drive's bytes that are no whole count of units: the refusal names the whole count below them, which
-        // the same keys plan on.
-        let (ended, off_unit, said) = plan("1073741825", "1024", "4096");
-        assert_eq!((ended, said.as_str()), (Some(1), ""));
-        let whole = "the values of volume_bytes, keys_max, object_bytes are refused: storage config: \
-            RawBytesNotUnitMultiple { raw_bytes: 1073741825 }; `volume_bytes` is a whole count of units of 4096 \
-            bytes, and 1073741825 is none: 1073741824 is the whole count below it";
-        assert_eq!(off_unit.lines().nth(1), Some(whole));
-        assert_eq!(plan("1073741824", "1024", "4096").0, Some(0));
     }
 
     /// On a 2 GiB volume with 1,024-byte objects, 1,835,008 keys exceed the default 256 MiB engine budget but fit

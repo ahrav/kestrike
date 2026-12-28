@@ -31,9 +31,9 @@
 //!   the command reserve, which no key of the configuration sets, and the refusal's printed form says so. The
 //!   refusal at the engine budget names the three sizing keys and `engine_bytes`. Behind the words of the
 //!   storage's constructor and of the records' rule for a created volume, the plan adds its own for a refusal
-//!   that one sizing key reaches: the key by its name in the configuration, the figure the plan handed for it
-//!   and the way to a value that passes ([`way_out`]). Those constructors speak of units and slots, and the
-//!   plan is where a key becomes them.
+//!   that the sizing keys reach: the key by its name in the configuration, the figure the plan handed over for
+//!   it and the bound it broke ([`way_out`] for the storage's, and [`Plan::of`] for a layout wider than the
+//!   volume).
 //! - ONE-BODY-A-RULE: each range is its constructor's: [`StorageConfig::validate`], [`IndexConfig::validate`],
 //!   [`BufferConfig::validate`], [`EndpointConfig::validate`], [`Wire::new`], [`CapturePolicy::new`] and, for
 //!   the layout, the records' rule for a volume the control plane creates ([`Layout::check_created_on`]). The
@@ -598,7 +598,7 @@ fn owner(endpoint: u32, clients: usize) -> OwnerConfig {
 /// procedure that floor's own text gives a deployer ([`ValidatedConfig::structural_floor`]), which the storage
 /// holds as text and as no function.
 ///
-/// A refusal of the storage's constructor that a sizing key reaches carries the plan's words behind the
+/// A refusal of the storage's constructor that the sizing keys reach carries the plan's words behind the
 /// constructor's ([`way_out`]).
 fn watermarked(
     mut config: StorageConfig,
@@ -606,8 +606,7 @@ fn watermarked(
     puts: u32,
 ) -> Result<ValidatedConfig, String> {
     let (bytes, prefix) = (config.volume.raw_bytes, config.volume.metadata_units);
-    let slots = config.volume.slot_count;
-    let refused = |error: ConfigError| match way_out(error, bytes, prefix, slots, keys) {
+    let refused = |error: ConfigError| match way_out(error, bytes, prefix, keys) {
         Some(words) => format!("storage config: {error:?}; {words}"),
         None => format!("storage config: {error:?}"),
     };
@@ -666,49 +665,37 @@ fn watermarked(
 /// low-unit mark: `least`, the fewest bytes of a volume that leaves the mark's units free beside one largest
 /// object.
 fn rests(least: u64) -> String {
-    format!("a `volume_bytes` of {least} bytes or more keeps an object of the largest size at rest")
+    format!("a `volume_bytes` of {least} or more keeps an object of the largest size at rest")
 }
 
-/// The plan's words behind `error`, a refusal of the storage's constructor, where a sizing key reaches it: the
-/// key in the configuration's name, the figure the plan handed the constructor for it and the way to a value
-/// that passes. The constructor states its refusal in the storage's terms, units and slots, and the plan is
-/// where a key becomes those terms: `bytes` are the volume's, `prefix` the layout's units ahead of the payload,
-/// `slots` the object slots and `keys` the key count. The low-unit mark the constructor first reads is the
-/// one [`watermarked`] hands it, the units an empty volume places. `None` for a refusal that no sizing key
-/// reaches alone, which prints as the constructor wrote it.
-fn way_out(
-    error: ConfigError,
-    bytes: usize,
-    prefix: u64,
-    slots: usize,
-    keys: usize,
-) -> Option<String> {
+/// The plan's words behind `error`, a refusal of the storage's constructor, where the sizing keys reach it: the
+/// key in the configuration's name, the figure the plan handed the constructor for it and the bound it broke.
+/// The constructor states its refusal in the storage's terms, units and slots, and the plan is where a key
+/// becomes those terms: `bytes` are the volume's, `prefix` the layout's units ahead of the payload and `keys`
+/// the key count. The low-unit mark the constructor first reads is the one [`watermarked`] hands it, the
+/// units an empty volume places. `None` for every other refusal, which prints as the constructor wrote it.
+fn way_out(error: ConfigError, bytes: usize, prefix: u64, keys: usize) -> Option<String> {
     let unit = IO_UNIT;
     let small = |payload: u64, lacks: String| {
         format!(
-            "`volume_bytes` of {bytes} bytes leaves {payload} units of {unit} bytes behind the layout's \
-             {prefix}, and {lacks}: a larger `volume_bytes` leaves more, and fewer keys in `keys_max` \
-             narrow the layout"
+            "`volume_bytes` of {bytes} leaves {payload} units of {unit} bytes behind the layout's {prefix}, \
+             and {lacks}: a larger `volume_bytes` leaves more"
         )
     };
     Some(match error {
         ConfigError::RawBytesNotUnitMultiple { raw_bytes } => format!(
-            "`volume_bytes` is a whole count of units of {unit} bytes, and {raw_bytes} is none: {} is the \
-             whole count below it",
+            "`volume_bytes` is a whole count of units of {unit} bytes, and {raw_bytes} is none: the whole \
+             units below it are {} bytes",
             raw_bytes - raw_bytes % unit
         ),
         ConfigError::VolumeTooLarge { units } => format!(
-            "`volume_bytes` of {bytes} bytes holds {units} units of {unit} bytes, and the storage places \
+            "`volume_bytes` of {bytes} holds {units} units of {unit} bytes, and the storage places \
              {VOLUME_UNITS} at most, which {} bytes hold",
-            VOLUME_UNITS.saturating_mul(unit as u64)
+            VOLUME_UNITS * unit as u64
         ),
-        ConfigError::TableIndexLimit { slot_count } => format!(
-            "`keys_max` and its {SPARE} spare slots make {slot_count} object slots, which reach the \
-             storage's bound on them: a lower `keys_max` stays under it"
-        ),
-        ConfigError::MinFreeSlotsOutOfRange { .. } if keys == 0 => format!(
-            "`keys_max` of 0 puts all {slots} object slots under the floor of slots that stay free, and none \
-             is left for an object: an owner is sized for 1 key or more"
+        ConfigError::MinFreeSlotsOutOfRange { min_free_slots } if keys == 0 => format!(
+            "`keys_max` of 0 puts all {min_free_slots} object slots under the floor of slots that stay free, \
+             and none is left for an object: an owner is sized for 1 key or more"
         ),
         ConfigError::RecordExceedsPayload {
             record_units,
@@ -829,9 +816,9 @@ impl Plan {
     ///   structural floor above the placeable ceiling and a free-slot floor that leaves no slot among them; for
     ///   a sizing that keeps no object of the largest size its storage places at rest, in the plan's words; and
     ///   for an index or capture policy that its constructor rejects. Behind a layout wider than the volume and
-    ///   behind a storage refusal that one of the keys reaches stand the plan's words for that key
-    ///   ([`way_out`]), and behind a volume too small at the low-unit mark the least `volume_bytes` that keeps
-    ///   an object of the largest size at rest.
+    ///   behind a storage refusal that the keys reach stand the plan's words for the key ([`way_out`]), and
+    ///   behind a volume too small at the low-unit mark the least `volume_bytes` that keeps an object of the
+    ///   largest size at rest.
     /// - The sizing keys and `engine_bytes` for an engine charge above the engine budget.
     /// - No key for a reservation command count that leaves a write no slot of the command table, in the plan's
     ///   words; then the reservation pool's key for a report above the storage driver's largest command, in the
@@ -883,11 +870,20 @@ impl Plan {
         let created = layout.check_created_on((bytes / IO_UNIT) as u64);
         created.map_err(|refusal| {
             sizing(match refusal {
-                LayoutRefusal::TooWide { units, max } => format!(
-                    "layout: {refusal:?}; the layout of `keys_max` takes {units} units of {IO_UNIT} bytes \
-                     ahead of the payload, and `volume_bytes` of {bytes} bytes leaves it {max}: a larger \
-                     `volume_bytes` holds it, and fewer keys narrow it"
-                ),
+                // The rule's own bound on a prefix is the storage's widest, which no volume lifts: a prefix
+                // refused under that bound is one that this volume is too small for.
+                LayoutRefusal::TooWide { units, max } if max < PREFIX_UNIT_MAX => {
+                    let one = self::layout(1, largest as u64, SPARE);
+                    let fewer = match one.is_ok_and(|one| one.units < units) {
+                        true => ", and fewer keys narrow it",
+                        false => "",
+                    };
+                    format!(
+                        "layout: {refusal:?}; the layout of `keys_max` takes {units} units of {IO_UNIT} \
+                         bytes ahead of the payload, and `volume_bytes` of {bytes} leaves it {max}: a larger \
+                         `volume_bytes` holds it{fewer}"
+                    )
+                }
                 other => format!("layout: {other:?}"),
             })
         })?;
