@@ -23,7 +23,9 @@
 # With `--instrumented` as its first word the script hands `-Cprofile-generate` in the profile's
 # place, on every host and under the same refusals: the build a recording runs, and the build the tool
 # `release-profile` reads a tree's function names from. Compiler flags leave the crate hashes as they
-# are, so an instrumented build names its functions as the build that ships names them.
+# are, so an instrumented build names its functions as the build that ships names them. The build
+# scripts and procedural macros of such a build are instrumented too and each writes a profile where
+# it ends, so the script gives the build `LLVM_PROFILE_FILE=/dev/null`.
 set -euo pipefail
 
 refuse() {
@@ -72,6 +74,7 @@ own=()
 handed=
 named="none (this host is $host, and the committed profile is of Linux aarch64)"
 if [ -n "$instrumented" ]; then
+  export LLVM_PROFILE_FILE=/dev/null
   handed=-Cprofile-generate
   own=(--config "target.'cfg(all())'.rustflags=['$handed']")
   named="none (an instrumented build, which records a profile)"

@@ -1,7 +1,7 @@
 {
-  "sha256": "31266e30777567bde09d45eeb4880f73f6c9a4baca55031e7a4162e5d156b863",
+  "sha256": "295f43f2c3f951902f4d9e502d962b11db9749033e52ac977aaac2a260bd8f07",
   "compiler": "rustc 1.99.0 (b940084d7 2026-09-28)",
-  "commit": "32436a0996852327b874b79018f94cbf0777a145",
+  "commit": "f2788dd5c5412cd5fe9df2d63d298911be5eff91",
   "programs": [
     {
       "program": "kestrike-measure",
@@ -10,7 +10,77 @@
       "host": "r8gb.8xlarge",
       "drive": "none",
       "phases": []
+    },
+    {
+      "program": "kestrike-owner",
+      "command": "kestrike-owner --help, of a build under the lab cfg",
+      "source": "repository",
+      "host": "r8gb.8xlarge",
+      "drive": "none",
+      "phases": []
     }
   ],
-  "targets": []
+  "builds": [
+    {
+      "programs": [
+        "kestrike-measure"
+      ],
+      "crate": "CsftlCBzWs8ej_8kestrike",
+      "carried": [
+        {
+          "program": "kestrike-measure",
+          "crate": "CsftlCBzWs8ej_8kestrike",
+          "functions": 21,
+          "left": 0,
+          "instances": []
+        },
+        {
+          "program": "kestrike-owner",
+          "crate": "Cs1Ln4tCAIaof_8kestrike",
+          "functions": 8,
+          "left": 6,
+          "instances": [
+            [
+              "CslDm6yGy63oZ_14kestrike_owner",
+              "Cs3SIMdcd2NSz_10serde_json"
+            ],
+            [
+              "CslDm6yGy63oZ_14kestrike_owner",
+              "CseJReszEFb81_12kept_threads"
+            ],
+            [
+              "CslDm6yGy63oZ_14kestrike_owner",
+              "CsftlCBzWs8ej_8kestrike"
+            ],
+            [
+              "CslDm6yGy63oZ_14kestrike_owner",
+              "CslOX1WkZKdLi_10serde_core"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "programs": [
+        "kestrike-owner"
+      ],
+      "crate": "Cs1Ln4tCAIaof_8kestrike",
+      "carried": [
+        {
+          "program": "kestrike-measure",
+          "crate": "CsftlCBzWs8ej_8kestrike",
+          "functions": 11,
+          "left": 10,
+          "instances": []
+        },
+        {
+          "program": "kestrike-owner",
+          "crate": "Cs1Ln4tCAIaof_8kestrike",
+          "functions": 14,
+          "left": 0,
+          "instances": []
+        }
+      ]
+    }
+  ]
 }
