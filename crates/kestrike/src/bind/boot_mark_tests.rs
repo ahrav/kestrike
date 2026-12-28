@@ -594,7 +594,9 @@ fn an_entry_returned_to_the_mark_s_name_behind_the_listing_is_read_there() {
 /// name with a suffix behind it and under another record's aside name refuses no start, whether the boot's id
 /// was read or not, and each entry stands. An admission that takes every name that opens with the mark's name
 /// for a mark fails it, and so does one that reads the id by a parse that takes a sign or a leading zero, or
-/// that takes the id 0.
+/// that takes the id 0. Beside those entries the same bytes under the name with the id 1, the least id a
+/// process has, refuse the start in that name, and every entry stands: the form's bound stands between 0
+/// and 1. An admission that takes an id from 2 on fails it.
 #[test]
 fn a_name_that_is_no_process_s_aside_name_refuses_no_start() {
     let state = State::new();
@@ -616,6 +618,16 @@ fn a_name_that_is_no_process_s_aside_name_refuses_no_start() {
     for boot in [Some(BOOT), None] {
         assert_eq!(said(state.lock.admit_boot(boot)), "ok", "in {boot:?}");
     }
+    assert_eq!(state.entries(), before);
+
+    let least = "cell-unstopped.1.aside";
+    fs::write(state.dir.join(least), BOOT).unwrap();
+    let before = state.entries();
+    assert_eq!(
+        said(state.lock.admit_boot(Some(BOOT))),
+        format!("{least} {CURRENT}"),
+        "the id 1 beside the id 0"
+    );
     assert_eq!(state.entries(), before);
 }
 
