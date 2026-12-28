@@ -625,7 +625,7 @@ fn later(shell: &Shell, than_us: u64) -> u64 {
     }
 }
 
-/// A completion's record holds each value of the handle's completion in the member of its name, and absence under a presence member, never as a zero. The polling side answers a get complete with an object whose two lengths and allocation differ and whose five instants stand in strict order, each read off the clock behind the one before; a put failed with the owner's status at endpoint 0 and no admission; and an invalidate acknowledged at endpoint 3 with an admission and no status: so a record that crossed two members, wrote a number of its own for the endpoint, read a present endpoint 0 as absent or read one value's presence off another's, reads another value. The complete get's record points into the entry's own buffer, where the polling side wrote the bytes: the boundary copies none. A failed get whose terminal names an object gives no bytes and, beside them, no length. A kept completion is released by its own ticket alone: the ticket of its entry at another generation releases nothing.
+/// A completion's record holds each value of the handle's completion in the member of its name, and absence under a presence member, never as a zero. The polling side answers a get complete at endpoint 1 with an object whose two lengths and allocation differ and whose five instants stand in strict order, each read off the clock behind the one before; a put failed with the owner's status at endpoint 0 and no admission; and an invalidate acknowledged at endpoint 3 with an admission and no status: so a record that crossed two members, wrote a number of its own for the endpoint, read a present endpoint 0 as absent or read one value's presence off another's, reads another value. The complete get's endpoint reads present with its number beside the bytes the get returns, and a failed get that names no endpoint reads it absent: so a record that wrote the endpoint only for a completion with no bytes, one that read the endpoint's presence off the outcome, and one that took the number 1 for the absent tag, each read another value. The complete get's record points into the entry's own buffer, where the polling side wrote the bytes: the boundary copies none. A failed get whose terminal names an object gives no bytes and, beside them, no length. A kept completion is released by its own ticket alone: the ticket of its entry at another generation releases nothing.
 #[test]
 fn a_completion_s_record_holds_each_value_in_the_member_of_its_name() {
     let (told, instants) = mpsc::channel();
@@ -654,6 +654,7 @@ fn a_completion_s_record_holds_each_value_in_the_member_of_its_name() {
                     allocation: Some(77),
                 };
                 (terminal.object, terminal.admitted_us) = (Some(object), Some(admitted_us));
+                terminal.endpoint = Some(1);
                 terminal
             }
             Request::Put { .. } => {
@@ -691,7 +692,8 @@ fn a_completion_s_record_holds_each_value_in_the_member_of_its_name() {
     assert_eq!(unsafe { read(&whole) }, b"mmmbbbbb", "metadata then body");
     assert_eq!((whole.allocation_present, whole.allocation), (PRESENT, 77));
     assert_eq!((whole.status_present, whole.status), (ABSENT, 0));
-    assert_eq!((whole.endpoint_present, whole.endpoint), (ABSENT, 0));
+    // A completion that returns bytes reads its endpoint present, under its own number.
+    assert_eq!((whole.endpoint_present, whole.endpoint), (PRESENT, 1));
     assert_eq!(whole.intended_us, INTENDED_US);
     assert_eq!(whole.attempted_us, result.attempted_us);
     assert_eq!(
@@ -773,7 +775,7 @@ fn a_completion_s_record_holds_each_value_in_the_member_of_its_name() {
     let kept = requests::completion_release(handle, result.ticket);
     assert_eq!(kept, REFUSED, "a completion is released once");
 
-    // A record gives its two lengths beside the pointer they sum to: a completion with no bytes reads both as zero, also where its terminal names an object.
+    // A record gives its two lengths beside the pointer they sum to: a completion with no bytes reads both as zero, also where its terminal names an object. That terminal names no endpoint, and its record reads the endpoint absent, under the outcome the put's present endpoint stands under.
     let odd = got(handle, &[2; 32]);
     let failed = waited(handle, odd);
     assert_eq!(failed.outcome, abi::outcome(Outcome::Failed));
@@ -782,6 +784,11 @@ fn a_completion_s_record_holds_each_value_in_the_member_of_its_name() {
         (failed.metadata_len, failed.body_len),
         (0, 0),
         "no bytes, so no length"
+    );
+    assert_eq!(
+        (failed.endpoint_present, failed.endpoint),
+        (ABSENT, 0),
+        "no endpoint named, so none read"
     );
     assert_eq!(requests::completion_release(handle, odd), OK);
     // SAFETY: as the first read of `whole`: its ticket is not released.
