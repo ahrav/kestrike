@@ -2144,10 +2144,16 @@ pub(crate) fn clock_said(report: &crate::storage::ClockReport) -> Result<(), Str
 pub(crate) fn warm_clock<D: crate::storage::Disk>(
     volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,
 ) -> Option<String> {
+    let (cause, reason) = {
+        let warm = &volume.recovery_report().warm;
+        (warm.cause, warm.reason)
+    };
+    if cause != Some(crate::storage::LoadCause::Clock) {
+        return None;
+    }
     if let Some(crate::storage::Trust::Untrusted(cause)) = volume.report().clock.trust {
         return Some(format!("{cause:?}"));
     }
-    let reason = volume.recovery_report().warm.reason;
     reason.map(|reason| format!("warm load {reason:?}"))
 }
 
@@ -2207,6 +2213,10 @@ pub(crate) fn tick(kind: &str) -> crate::storage::TickConfig {
 pub(crate) fn buffers(kind: &str) -> Option<(u32, u32)> {
     let shaped = DeviceKind::parse(kind).map(|kind| plan_of(kind).shaped());
     shaped.map(|shaped| (shaped.read_buffers, shaped.write_buffers))
+}
+
+pub(crate) fn puts(kind: &str) -> Option<u32> {
+    DeviceKind::parse(kind).map(|kind| plan_of(kind).shaped().puts)
 }
 
 pub(crate) fn selected(kind: &str) -> Option<serde_json::Value> {

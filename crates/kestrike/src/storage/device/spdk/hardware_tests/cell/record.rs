@@ -135,6 +135,7 @@ pub(crate) struct Attached {
     pub(crate) serving: Option<Value>,
     pub(crate) pool_bytes: Option<u64>,
     pub(crate) concurrency: Option<u32>,
+    pub(crate) fills_in_flight: Option<u32>,
     pub(crate) journal: Word,
 }
 
@@ -152,6 +153,7 @@ impl Attached {
             serving: None,
             pool_bytes: None,
             concurrency: None,
+            fills_in_flight: None,
             journal: Word::Closed,
         }
     }
@@ -396,6 +398,8 @@ fn ended_with(
     record["pool_bytes"] = json!(attached.pool_bytes);
     let slots = ran.map(|ran| ran.concurrency).or(attached.concurrency);
     record["concurrency"] = json!(slots);
+    let fills = ran.map(|ran| ran.fills).or(attached.fills_in_flight);
+    record["fills_in_flight"] = json!(fills);
     record["journal"] = json!(attached.journal.word());
     if attached.journal == Word::Plan {
         let read = ran.map(|ran| &ran.journal);
