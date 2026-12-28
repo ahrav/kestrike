@@ -2643,7 +2643,7 @@
     },
     {
      "path": "crates/kestrike/src/host/plan.rs",
-     "symbol": "const CAPTURE_CEILING_NS",
+     "symbol": "pub(crate) const CAPTURE_CEILING_NS",
      "sha256": null
     },
     {
