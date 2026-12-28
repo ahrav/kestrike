@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 52 |
+| Revision | 53 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a cap below the zone's shard count, configured or left there by a shard that an edit added behind the unit's start; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -52,7 +52,9 @@
   runs it (`TBD - BLOCKS EXECUTION`). So a shard the directory lists reads `CensusFull` under a cap at or above
   the directory's shard count only while such entries hold places, and `cap_below` then reads null. On a document
   with no `Unobserved` row they number `census` less the shard rows that print a `target`.
-- A shard with no slot reads `NoCandidate` with the blocker `CensusFull`; FRESH-FIRST may withhold a standby
+- A shard with no slot reads `NoCandidate` with the blocker `CensusFull`, past the in-flight limit as with a unit
+  free and ahead of a hold or the start window: the plan counts the places that the tick's earlier reservations
+  take. FRESH-FIRST may withhold a standby
   re-reservation so a fresh need takes the freed place, and that shard reads `CensusFull` too
   (`failover/zone_loop/plan.rs`). So does a standby re-reservation that the tick leaves out because that fresh
   need took the in-flight unit or the start credit it needed, when the tick releases its entry. Both read
@@ -61,7 +63,9 @@
   stop anyway waits for that hold or window: under a hold it reads no `CensusFull`, and under the full window it
   reads `CensusFull` only when the fresh need took a start credit.
 - A row prints one blocker: the enrollment's own or, where the enrollment names none, the shard's host-side
-  blocker (`blocker.or(host_side)` in `Zone::assess`, `failover/zone_loop/plan.rs`). The row of a shard whose
+  blocker (`blocker.or(host_side)` in `Zone::assess`, `failover/zone_loop/plan.rs`). Where neither stands and the
+  zone host hold alone stops a standby need's new attach, the row prints `NoEligibleHost` (`Zone::admit`), and
+  `holds.zone_host` names the cause. The row of a shard whose
   named standby the loop reads silent prints `StandbySilent` in place of both (`ShardPlan::name_silent`). The host-side blocker is
   `RestartHeld` for a held restart, else `RecordedHolderHold` or `DeviceFailureHold` by the owner's entry, else
   the named standby's `SelfSuspect` (`Zone::host_side`). `CensusFull` is the enrollment's own, so a full census

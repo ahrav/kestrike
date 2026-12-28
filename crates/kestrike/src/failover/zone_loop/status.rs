@@ -32,7 +32,8 @@
 //!   the in-flight limit or the start window leaves out after a charged fresh need took the in-flight unit or the
 //!   start credit; a start past the in-flight limit whose new attach a hold or the full window would stop with a
 //!   unit free is judged by that hold or window, as FRESH-FIRST states. When a hold or warm-up withholds an
-//!   `Enrolling` shard's step, the plan's holds report it.
+//!   `Enrolling` shard's step, the plan's holds report it. A standby need's start whose new attach the zone host hold
+//!   stops while the operator hold is off also carries `NoEligibleHost`, behind the host-side blocker.
 //!   [`ZoneStatus::inflight`] counts the units in flight before the plan. For a start,
 //!   `Zone::admit` counts those units and, ahead of the start, one for each fresh need it charged (FRESH-FIRST in
 //!   `plan`) and one for each reservation it admitted, one the plan then withholds included; a start on a slot that
