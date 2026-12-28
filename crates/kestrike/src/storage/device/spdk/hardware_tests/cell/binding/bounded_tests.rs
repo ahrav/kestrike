@@ -179,14 +179,16 @@ fn a_bounded_owner_sends_a_report_each_period_for_a_second_and_serves() {
     assert_eq!(reports["given_up"], 0, "{stated}");
 }
 
-/// On the boot clock the bounded owner has a Report behind its open certified, and every look until then returns `None`. The case waits for that one Report and holds no count or gap to the host's scheduling: a window start moves only to the submit of a certified Report, and an owner that sent none would end the loop at its window's end, where the look returns `window-closed`.
+/// On the boot clock the bounded owner has a Report behind its open certified, and every look until then returns `None`. The case waits for that one Report and holds no count or gap to the host's scheduling: a window start moves only to the submit of a certified Report. An owner whose clock stands still sends none and never reaches its window's end, so the case gives the Report five seconds of the host's clock.
 #[test]
 fn a_bounded_owner_on_the_boot_clock_has_a_further_report_certified_and_serves() {
     let fixture = (&gate_fixture::storage(), &gate_fixture::arena());
     let _ = serving_member();
     let (mut volume, control, _registry) = served(fixture, drawn(true));
-    let opened = volume.serving_window().0;
+    let (begun, opened) = (Instant::now(), volume.serving_window().0);
     while volume.serving_window().0 == opened {
+        let waited = begun.elapsed();
+        assert!(waited < Duration::from_secs(5), "no Report in {waited:?}");
         ticks(&mut volume, &control, 1);
         assert_eq!(window_ended(&mut volume), None);
     }
