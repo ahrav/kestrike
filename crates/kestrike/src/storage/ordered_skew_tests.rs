@@ -1,4 +1,5 @@
-//! A measurement, and no case of the suite: its one test is ignored, prints its figures and asserts none.
+//! A measurement beside one case: `a_skewed_load_over_a_full_volume_by_rule` prints its figures and asserts
+//! none, and runs only where `SKEW_RULES` names its rules.
 //!
 //! The question is what a skewed load loses on a volume that joins its writes, where the hand takes the oldest
 //! member whether it was read or not, and what copying a read member forward gives back. Copying forward is
@@ -572,10 +573,68 @@ fn rule(name: &str) -> Rule {
     }
 }
 
-/// Runs each rule of `SKEW_RULES` under each seed of `SKEW_SEEDS`, one thread a run, and prints one line a run.
+/// The oldest member of a full volume is read, and the load then makes room once. Under `MarkAtFront` no member
+/// is evicted: the read member is published again where the placement before it ended, a lookup finds it, and
+/// the room is its incumbent's units. Making room again evicts the member behind it, which was not read. Under
+/// `Ordered` the read member is evicted.
 #[test]
-#[ignore = "a measurement that prints its figures and asserts none"]
+fn a_read_member_at_the_front_is_copied_to_the_cursor_and_an_unread_one_is_evicted() {
+    let shape = Shape {
+        units: 8192,
+        slots: 4096,
+        keys: 4000,
+        large_in_16: 0,
+        alpha: 0.9,
+        warm: 0,
+        measured: 0,
+        ghost: 0,
+        turn: 0,
+        drift: 0,
+        spread: false,
+        once_in_1000: 0,
+    };
+    for rule in [Rule::MarkAtFront(4), Rule::Ordered] {
+        let storage = storage(&shape, true);
+        let mut load = Load::new(&storage, shape, rule);
+        let mut filled = 0;
+        while !load.short() {
+            filled += 1;
+            load.request(filled);
+        }
+        assert_eq!(load.totals.evictions, 0, "premise: the fills evict nothing");
+        load.request(1);
+        assert_eq!(load.totals.hits, 1, "premise: the oldest member is read");
+        let end = (load.totals.placed.last()).map(|&(start, units)| start + u64::from(units));
+        load.evict();
+        let found = lookup(&mut load.reader, &key(1), RETRIES).is_ok();
+        if rule == Rule::Ordered {
+            assert!(!found, "the read member is evicted in queue order");
+            assert_eq!((load.totals.copies, load.totals.evictions), (0, 1));
+            continue;
+        }
+        assert!(found, "the read member is found behind the hand's pass");
+        assert_eq!((load.totals.copies, load.totals.evictions), (1, 0));
+        assert_eq!(
+            load.totals.placed.last().map(|&(start, _)| start),
+            end,
+            "the copy adjoins the placement before it"
+        );
+        load.evict();
+        assert!(
+            lookup(&mut load.reader, &key(2), RETRIES).is_err(),
+            "the unread member behind it is evicted"
+        );
+        assert_eq!((load.totals.copies, load.totals.evictions), (1, 1));
+    }
+}
+
+/// The measurement: where `SKEW_RULES` names rules, runs each of them under each seed of `SKEW_SEEDS`, one
+/// thread a run, and prints one line a run. It asserts nothing, and with `SKEW_RULES` unset it runs nothing.
+#[test]
 fn a_skewed_load_over_a_full_volume_by_rule() {
+    let Ok(rules) = std::env::var("SKEW_RULES") else {
+        return;
+    };
     let var = |name: &str, default: &str| std::env::var(name).unwrap_or_else(|_| default.into());
     let number =
         |name: &str, default: &str| -> u64 { var(name, default).parse().expect("a number") };
@@ -593,7 +652,6 @@ fn a_skewed_load_over_a_full_volume_by_rule() {
         spread: number("SKEW_SPREAD", "0") != 0,
         once_in_1000: number("SKEW_ONCE", "0"),
     };
-    let rules = var("SKEW_RULES", "sieve,ordered,front:1:1,hit:8192");
     let seeds = var("SKEW_SEEDS", "1");
     let runs: Vec<(Rule, u64)> = (rules.split(','))
         .flat_map(|name| {
