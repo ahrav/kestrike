@@ -83,6 +83,65 @@ fn single(rows: &str) -> String {
     )
 }
 
+/// The zone field of each authored row, which names the listing's zone.
+const NAMED: &str = "<availabilityZone>us-east-1a</availabilityZone>";
+
+/// A zone field that names another zone than the listing's.
+const OTHER: &str = "<availabilityZone>us-east-1b</availabilityZone>";
+
+/// `bodies` with the zone field of every row replaced by `field`.
+fn naming(bodies: &[String], field: &str) -> Vec<String> {
+    let renamed = |body: &String| {
+        assert!(body.contains(NAMED));
+        body.replace(NAMED, field)
+    };
+    bodies.iter().map(renamed).collect()
+}
+
+/// The authored pages with one row renamed to another zone, the one such
+/// row of the reply: the first row of page `at`, or its last row.
+fn one_row_of_another_zone(at: usize, last: bool) -> Vec<String> {
+    let mut bodies = bodies();
+    let field = match last {
+        true => bodies[at].rfind(NAMED),
+        false => bodies[at].find(NAMED),
+    };
+    let field = field.expect("the page holds a zone field");
+    bodies[at].replace_range(field..field + NAMED.len(), OTHER);
+    assert_eq!(bodies.concat().matches(OTHER).count(), 1, "page {at}");
+    bodies
+}
+
+/// `body` without the row of the instance `id`. An authored page indents a
+/// row by eight spaces and opens it with its instance ID, and no element
+/// inside a row closes at that indent.
+fn without_row(body: &str, id: &str) -> String {
+    let open = format!("        <item>\n            <instanceId>{id}</instanceId>");
+    let close = "\n        </item>\n";
+    let start = body.find(&open).expect("the page holds the row");
+    let end = start + body[start..].find(close).expect("the row closes") + close.len();
+    [&body[..start], &body[end..]].concat()
+}
+
+/// A read of `bodies` under a bound of three pages: what it returned, the
+/// requests it sent, and the first failure the adapter holds behind it.
+fn read_held(bodies: &[String]) -> (Result<Vec<Instance>, Unlisted>, usize, Option<Refusal>) {
+    let replay = Replay::new(answers(bodies));
+    let mut instances =
+        Instances::new(client(replay.clone(), "fake", DEADLINE), listing(3)).unwrap();
+    let view = instances.instances(ZONE);
+    (view, replay.sent().len(), instances.refused().cloned())
+}
+
+/// The refusal of the `item`th row of a listing's replies, counted from 1
+/// across its pages.
+fn row_refused(item: usize) -> Refusal {
+    Refusal::Row {
+        action: "DescribeInstanceStatus",
+        item,
+    }
+}
+
 /// Three authored pages, each following the previous page's token, give one
 /// view in reply order with every instance state and every status check as
 /// reported. Each page is one request that asks for all instances with the
@@ -478,30 +537,111 @@ fn each_instance_read_lists_its_own_replies_and_a_failed_read_is_unlisted() {
     }
 }
 
-/// A view holds every row its replies hold, whatever zone a row names:
-/// the authored pages list the same view when their rows name another
-/// zone and when they name none.
+/// A row with no zone field lists: the authored pages list the same view
+/// when no row holds the field. Each request is filtered by the zone's
+/// name, and an omitted field shows nothing against the filter. The case
+/// rejects a read that takes a row only with its zone field.
 #[test]
-fn a_row_lists_whatever_zone_it_names() {
-    let named = "<availabilityZone>us-east-1a</availabilityZone>";
-    for other in ["<availabilityZone>us-east-1b</availabilityZone>", ""] {
-        let renamed = |body: &String| {
-            assert!(body.contains(named));
-            body.replace(named, other)
-        };
-        let bodies: Vec<String> = bodies().iter().map(renamed).collect();
-        assert_eq!(read(answers(&bodies), 3).0, Ok(authored()), "{other}");
+fn a_row_with_no_zone_field_lists() {
+    let bodies = naming(&bodies(), "");
+    assert_eq!(read(answers(&bodies), 3).0, Ok(authored()));
+}
+
+/// Another zone's rows where the zone's own should stand give no listing,
+/// so the zone loop counts no absence from them: it counts a host's
+/// instance absent from each whole listing that holds no row of it
+/// (`zone_loop::evidence`). The authored pages without the row of one
+/// running instance, which stands for the instance of a configured host,
+/// one the directory lists, list a whole view without that instance under
+/// the zone's own name. Once every row names another zone the read is
+/// unlisted at the first row: it sends one request, and the adapter holds
+/// the first row as the refused one. The case rejects a read that takes no
+/// zone from a row, which lists the whole view of eight; one that leaves
+/// out the rows of another zone, which lists a whole view of none; and one
+/// that checks behind the last page, which sends three requests.
+#[test]
+fn another_zone_s_rows_without_a_configured_host_s_instance_are_no_listing() {
+    let configured = "i-0000000000000a003";
+    let mut bodies = bodies();
+    bodies[0] = without_row(&bodies[0], configured);
+    assert!(bodies.iter().all(|body| !body.contains(configured)));
+    let rest: Vec<Instance> = (authored().into_iter())
+        .filter(|row| row.instance.as_str() != configured)
+        .collect();
+    assert_eq!(rest.len(), 8);
+    let own = read(answers(&bodies), 3).0;
+    assert_eq!(own, Ok(rest), "under the zone's own name");
+    let (view, sent, refusal) = read_held(&naming(&bodies, OTHER));
+    assert_eq!(view, Err(Unlisted), "a whole view without {configured}");
+    assert_eq!(sent, 1);
+    assert_eq!(refusal, Some(row_refused(1)));
+}
+
+/// One row of another zone among the zone's own rows leaves the listing
+/// unlisted, and the read sends no page after the one that holds the row.
+/// The adapter holds the row by its place in reply order across the pages:
+/// the first row of the second page is the fourth row, behind the three of
+/// the first page, and the last row of the third page is the ninth. The
+/// held refusal prints as the line of a refused row, which names the action
+/// and the place. The case rejects a read that judges a reply by its first
+/// row or by most of its rows, one that leaves the row out and lists the
+/// other eight, and one that counts a row's place within its page.
+#[test]
+fn a_row_of_another_zone_among_the_zone_s_own_leaves_the_instances_unlisted() {
+    let (view, sent, refusal) = read_held(&one_row_of_another_zone(1, false));
+    assert_eq!(view, Err(Unlisted), "the first row of the second page");
+    assert_eq!(sent, 2);
+    assert_eq!(refusal, Some(row_refused(4)));
+    assert_eq!(
+        row_refused(4).to_string(),
+        "item 4 of DescribeInstanceStatus is a row the listing cannot read, or one that differs from \
+         an earlier row of its volume or instance"
+    );
+    let (view, sent, refusal) = read_held(&one_row_of_another_zone(2, true));
+    assert_eq!(view, Err(Unlisted), "the last row of the third page");
+    assert_eq!(sent, 3);
+    assert_eq!(refusal, Some(row_refused(9)));
+}
+
+/// A zone field lists only where its text is exactly the listing's name.
+/// A field that reads the name padded or in upper case, an empty field, a
+/// field that holds an element beside the name, and a second field of
+/// another zone beside one of the zone's own each leave the listing
+/// unlisted at the row that holds it, the first of the second page, and
+/// the read sends no page after that one. The case rejects a read that
+/// compares the text trimmed or without its letter case, one that takes an
+/// empty field for an omitted one, and one that takes the field as the
+/// row's one child of that name with text alone, which finds no field in
+/// the last two forms.
+#[test]
+fn a_zone_field_that_reads_other_than_the_listing_s_name_leaves_the_instances_unlisted() {
+    let forms = [
+        "<availabilityZone>us-east-1a </availabilityZone>",
+        "<availabilityZone>US-EAST-1A</availabilityZone>",
+        "<availabilityZone/>",
+        "<availabilityZone>us-east-1a<name/></availabilityZone>",
+        &format!("{NAMED}{OTHER}"),
+    ];
+    for form in forms {
+        let mut bodies = bodies();
+        bodies[1] = bodies[1].replacen(NAMED, form, 1);
+        let (view, sent, refusal) = read_held(&bodies);
+        assert_eq!(view, Err(Unlisted), "{form}");
+        assert_eq!(sent, 2, "{form}");
+        assert_eq!(refusal, Some(row_refused(4)), "{form}");
     }
 }
 
 /// A read takes a row by the elements it names and an instance's state
 /// by its name: the authored pages list the same view when every row and
-/// check detail also holds an element the adapter never reads, every row
-/// holds a scheduled event and an impaired attached-EBS status, and each
-/// state code has a bit of its high byte set.
+/// check detail also holds elements the adapter never reads, among them
+/// an `availabilityZoneId`, whose name the zone field's begins and whose
+/// text is no zone name, every row holds a scheduled event and an impaired
+/// attached-EBS status, and each state code has a bit of its high byte
+/// set.
 #[test]
 fn a_row_with_an_extra_element_or_another_state_code_lists_the_same() {
-    let extra = "<item><futureField><nested>x</nested></futureField>";
+    let extra = "<item><futureField><nested>x</nested></futureField><availabilityZoneId>use1-az2</availabilityZoneId>";
     let event = "<item><code>instance-retirement</code><description>x</description></item>";
     let ebs = "<attachedEbsStatus>\n                <status>ok</status>";
     let bodies: Vec<String> = bodies()
@@ -546,10 +686,14 @@ fn a_listing_of_fifteen_hundred_instances_lists_every_instance() {
 
 /// An adapter reads the zone its listing is configured for, by number: one
 /// configured for zone 7 lists zone 7 and refuses zone 1 before any
-/// request.
+/// request. Its reply holds rows of the zone it is named for.
 #[test]
 fn an_adapter_reads_the_zone_number_it_is_configured_for() {
-    let replay = Replay::new([ok(&bodies()[2])]);
+    let page = naming(
+        &bodies()[2..],
+        "<availabilityZone>us-east-1c</availabilityZone>",
+    );
+    let replay = Replay::new(answers(&page));
     let listing = listing_of(Zone(7), "us-east-1c", 1);
     let mut instances = Instances::new(client(replay.clone(), "fake", DEADLINE), listing).unwrap();
     assert_eq!(instances.instances(ZONE), Err(Unlisted));
