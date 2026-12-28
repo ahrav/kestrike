@@ -663,11 +663,10 @@ fn a_status_counts_the_frames_of_another_version_and_no_other_drop() {
     });
 }
 
-/// The entry's three owner counts occupy 23 bytes immediately before the encoded status's final eight bytes.
-fn count_bytes(status: &Status) -> [u8; 23] {
+fn count_bytes(status: &Status) -> [u8; 25] {
     let mut bytes = vec![0; crate::host::link::STATUS_LEN];
     let len = encode_status(status, &mut bytes).unwrap();
-    bytes[len - 31..len - 8].try_into().unwrap()
+    bytes[len - 33..len - 8].try_into().unwrap()
 }
 
 /// `got` sends one GET for each object in `objects` after the previous GET's answer. It returns the client's
@@ -740,15 +739,16 @@ fn a_status_counts_a_get_that_ends_whole_in_served_and_each_answer_of_missing_in
         assert_eq!(
             count_bytes(&status),
             [
-                1, 0, 0, 0, 0, 0, 0, 0, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0
+                1, 0, 0, 0, 0, 0, 0, 0, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0
             ],
-            "two answers of missing, no eviction and no late Report"
+            "two answers of missing, no eviction, no late Report and no command the device failed"
         );
     });
 }
 
 #[test]
 fn a_get_that_ends_with_another_status_than_missing_counts_in_no_part_of_missed() {
+    use crate::failover::report::alarm_tests::fired_on_entries;
     use crate::storage::device::Operation;
     staged(|mut stage| {
         let link = leaked();
@@ -756,6 +756,7 @@ fn a_get_that_ends_with_another_status_than_missing_counts_in_no_part_of_missed(
         let (sent, faulted) = (Cell::new(None), Cell::new(false));
         let failed = Cell::new(None::<Fetched>);
         let last = Cell::new(None::<(Status, u64, u64)>);
+        let entries = RefCell::new(Vec::new());
         let (served, _) = stage.serve_until(
             |rounds, _, stop| {
                 if last.get().is_some() {
@@ -783,6 +784,11 @@ fn a_get_that_ends_with_another_status_than_missing_counts_in_no_part_of_missed(
             |owner, now| {
                 let exit = duties.turn(owner, now);
                 let status = link.status.take();
+                if last.get().is_none() {
+                    entries
+                        .borrow_mut()
+                        .extend(status.and_then(|status| status.entry));
+                }
                 if let (Some(status), Some(_), None) = (status, failed.get(), last.get()) {
                     let report = owner.serve_report();
                     let missing = report.errors_of(crate::net::Status::Missing);
@@ -805,7 +811,70 @@ fn a_get_that_ends_with_another_status_than_missing_counts_in_no_part_of_missed(
             "the owner sent one ERROR frame, of another status than missing"
         );
         assert_eq!(count_bytes(&status)[..9], [1, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(
+            count_bytes(&status)[23..],
+            [1, 0],
+            "the device ended one read with an error and no write"
+        );
+        let entries = entries.into_inner();
+        let first = entries.first().expect("a status ahead of the GET");
+        assert_eq!((first.read_errors, first.write_errors), (Some(0), Some(0)));
+        assert_eq!(fired_on_entries("read-failed", &entries), 1, "{entries:?}");
+        assert_eq!(fired_on_entries("write-failed", &entries), 0, "{entries:?}");
     });
+}
+
+#[test]
+fn a_write_the_device_ends_with_an_error_counts_once_in_write_errors_and_fires_write_failed_once() {
+    use crate::failover::report::alarm_tests::fired_on_entries;
+    use crate::storage::device::Operation;
+    let statuses = crate::host::serve::tests::inline(|| {
+        staged_over(warm_volume_certified(0), |mut stage| {
+            let link = leaked();
+            let duties = capture_duties_under(&stage, policy_every(1_000_000));
+            let mut duties = duties.linked(Linked {
+                status_us: ROUND_US,
+                ..linked(link)
+            });
+            let script = |rounds: &Rounds<'_>, turned: &[Turned]| {
+                let Some(last) = turned.last() else {
+                    return;
+                };
+                if !rounds.frozen.get() {
+                    let failed = last.report.write_errors > 0;
+                    rounds
+                        .frozen
+                        .set(!failed && last.status.phase == Phase::Serving);
+                    return;
+                }
+                let held = rounds.control.held();
+                if let Some(write) = held.iter().find(|held| held.operation == Operation::Write) {
+                    let failed = Fault::Status(DeviceStatus::Kernel(-5));
+                    rounds.control.fault(write.token, failed);
+                    rounds.frozen.set(false);
+                }
+            };
+            let enough = |turned: &[Turned]| {
+                (turned.last()).is_some_and(|last| last.report.write_errors > 0)
+            };
+            turned(&mut stage, &mut duties, link, script, enough)
+        })
+    });
+    let [.., held, failed] = statuses.as_slice() else {
+        panic!("a status over the held write and one behind its end: {statuses:?}");
+    };
+    assert_eq!(count_bytes(&held.status)[23..], [0, 0], "{held:?}");
+    assert_eq!(count_bytes(&failed.status)[23..], [0, 1], "{failed:?}");
+    assert_eq!(
+        (failed.report.write_errors, failed.report.read_errors),
+        (1, 0),
+        "the device ended one write with an error and no read: {failed:?}"
+    );
+    let entries: Vec<VolumeEntry> = (statuses.iter())
+        .filter_map(|turned| turned.status.entry)
+        .collect();
+    assert_eq!(fired_on_entries("write-failed", &entries), 1, "{entries:?}");
+    assert_eq!(fired_on_entries("read-failed", &entries), 0, "{entries:?}");
 }
 
 fn pressed() -> crate::storage::Storage<TestPlatform> {

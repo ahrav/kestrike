@@ -782,6 +782,8 @@ mod verification {
             missed: None,
             evicted: None,
             reports_late: None,
+            read_errors: None,
+            write_errors: None,
         }
     }
 

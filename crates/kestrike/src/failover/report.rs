@@ -179,8 +179,8 @@ pub const ENTRY_LEN: usize = match entry_len(SCHEMA) {
 };
 const ENDED_EXIT: usize = 1 + 16 + 8 + 1;
 const DISPUTED: usize = 2 * 2;
-/// Two flagged 8-byte counts and one flagged 4-byte count: each flag occupies one byte.
-const OWNER_COUNTS: usize = 2 * 9 + 5;
+/// Two flagged 8-byte counts and one flagged 4-byte count, each flag one byte, and two one-byte counts.
+const OWNER_COUNTS: usize = 2 * 9 + 5 + 2;
 /// Volume, shard, role, `(g, a)`, the volume-state, serving, flags, withdrawal, refusal, enumeration and watermark
 /// bytes, the flagged Report age (9), the flagged own-record count (5), the flagged checkpoint, the flagged
 /// checkpoint age and capture counts (3 × 9), the exit code and operation (17) and four pressure gauges.
@@ -193,6 +193,11 @@ const AUTHORITY_LEN: usize =
 const RECOVERY_LEN: usize =
     12 + 1 + 5 + 9 + 5 * 9 + RETENTION + 2 * (GAUGE + 9) + GAUGE + 4 * 9 + 3 * GAUGE + 3 * 9;
 const DISPUTED_MOST: u16 = u16::MAX - 1;
+const ERRORS_MOST: u8 = u8::MAX - 1;
+
+pub fn command_errors(count: u64) -> u8 {
+    u8::try_from(count).map_or(ERRORS_MOST, |count| count.min(ERRORS_MOST))
+}
 const EXPIRED_MOST: u64 = u32::MAX as u64 - 1;
 /// A flag byte, the first-damage label, three 8-byte entry and unit counts, four 4-byte unit and suffix counts and
 /// four 8-byte suffix and slot counts.
@@ -274,11 +279,11 @@ const _: () = assert!(
         && ENTRY_9 == 518
         && ENTRY_10 == 544
         && ENTRY_11 == 548
-        && ENTRY_12 == 571
+        && ENTRY_12 == 573
         && HOST_10 == 256
         && HOST_11 == 265
         && HOST_LEN == 274
-        && MAX_LEN == 73_442
+        && MAX_LEN == 73_698
 );
 const _: () = assert!(
     MAX_LEN <= 73_728
@@ -286,6 +291,11 @@ const _: () = assert!(
         && MAX_ENTRIES <= u8::MAX as usize
         && READS.0 <= SCHEMA
         && SCHEMA <= READS.1
+);
+const _: () = assert!(
+    73_728 - MAX_LEN == 30 && MAX_ENTRIES == 128,
+    "REPORT-BOUNDED leaves 30 bytes at 128 entries, so the next count of an entry needs another bound or \
+     another form"
 );
 
 /// The key that authenticates one host's reports. It has no `Debug`, so no format string prints it.
@@ -878,6 +888,8 @@ pub struct VolumeEntry {
     pub missed: Option<u64>,
     pub evicted: Option<u64>,
     pub reports_late: Option<u32>,
+    pub read_errors: Option<u8>,
+    pub write_errors: Option<u8>,
 }
 
 /// The last recovery attempt's status. `kind` is present whenever a field other than `attempts` is, and `check`,
@@ -1732,6 +1744,8 @@ impl VolumeEntry {
             missed: None,
             evicted: None,
             reports_late: None,
+            read_errors: None,
+            write_errors: None,
         }
     }
 
@@ -1891,8 +1905,11 @@ impl VolumeEntry {
     fn fits<const N: usize>(&self) -> bool {
         let undisputed =
             |kept: Retention| kept.disputed_units.is_none() && kept.disputed_blocks.is_none();
-        let uncounted =
-            self.missed.is_none() && self.evicted.is_none() && self.reports_late.is_none();
+        let uncounted = self.missed.is_none()
+            && self.evicted.is_none()
+            && self.reports_late.is_none()
+            && self.read_errors.is_none()
+            && self.write_errors.is_none();
         match N {
             ENTRY_9 => uncounted && self.fits_6() && self.retention.is_none_or(undisputed),
             ENTRY_10 => uncounted && self.retention.is_none_or(undisputed),
@@ -2057,6 +2074,9 @@ fn put_entry<const N: usize>(e: &VolumeEntry, out: &mut [u8; N]) {
         w.count(e.missed);
         w.count(e.evicted);
         w.count32(e.reports_late);
+        for errors in [e.read_errors, e.write_errors] {
+            w.u8(errors.map_or(u8::MAX, |count| count.min(ERRORS_MOST)));
+        }
     }
     debug_assert!(w.at == N, "the fields cover the entry");
 }
@@ -2705,6 +2725,8 @@ fn take_fields<const N: usize>(e: &[u8; N], out: &mut VolumeEntry) -> Result<(),
         out.missed = f.count()?;
         out.evicted = f.count()?;
         out.reports_late = flagged(f.u8(), f.u32())?;
+        [out.read_errors, out.write_errors] =
+            [f.u8(), f.u8()].map(|count| (count != u8::MAX).then_some(count));
     }
     debug_assert!(f.at == N, "the fields cover the entry");
     let hold = (out.recovery.outcome, out.recovery.next)

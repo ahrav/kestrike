@@ -2760,6 +2760,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             missed: Some(self.serve.report().errors_of(Status::Missing)),
             evicted: Some(self.volume.storage().maintain_totals().evicted),
             reports_late: Some(u32::try_from(late).unwrap_or(u32::MAX)),
+            read_errors: Some(crate::failover::report::command_errors(reads.read_errors)),
+            write_errors: Some(crate::failover::report::command_errors(reads.write_errors)),
         })
     }
 

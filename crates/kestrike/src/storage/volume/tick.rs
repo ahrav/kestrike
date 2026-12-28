@@ -25,8 +25,8 @@ use std::mem;
 use std::ops::Range;
 
 use super::super::device::{
-    Admission, CommandTable, CommandToken, Disk, Failure, PoolKind, Refusal, RefusalReason,
-    SubmitRefusal, Terminal, slot_of,
+    Admission, CommandTable, CommandToken, Disk, Failure, Operation, PoolKind, Refusal,
+    RefusalReason, SubmitRefusal, Terminal, slot_of,
 };
 use super::super::geometry::extent_count;
 use super::super::os::Platform;
@@ -705,6 +705,17 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             self.report.stale += 1;
             return;
         };
+        if let Terminal::Failed {
+            op,
+            failure: Failure::Device | Failure::Short { .. },
+            ..
+        } = &terminal
+        {
+            match op {
+                Operation::Read => self.report.read_errors += 1,
+                Operation::Write => self.report.write_errors += 1,
+            }
+        }
         match mapped.owner {
             Owner::Read(slot) => self.apply_read(slot, terminal, now),
             Owner::Write { slot, span } => self.apply_write(slot, Ending::of(&terminal), span),

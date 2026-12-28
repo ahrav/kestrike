@@ -365,6 +365,12 @@ fn the_cursor_moves_only_on_a_call_that_serves() {
         ended.extend(delivered);
     }
     assert_eq!(ended, [(op, ReadStatus::Quiesced)]);
+    let report = volume.report();
+    assert_eq!(
+        (report.reads_failed, report.read_errors),
+        (1, 0),
+        "a read that a proven stop quiesced is no command the device ended with an error"
+    );
     assert!(
         blocked_after_stop,
         "a call without room ran after the proven stop with the read live"

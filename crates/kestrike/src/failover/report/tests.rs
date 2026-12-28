@@ -120,6 +120,8 @@ pub(crate) fn bare(name: &str, role: RecordedRole) -> VolumeEntry {
         missed: None,
         evicted: None,
         reports_late: None,
+        read_errors: None,
+        write_errors: None,
     }
 }
 
@@ -288,6 +290,8 @@ fn owner_serving() -> (HostState, Vec<VolumeEntry>) {
         missed: Some(77),
         evicted: Some(9),
         reports_late: Some(2),
+        read_errors: Some(3),
+        write_errors: Some(1),
         ..bare("vol-0a", RecordedRole::Owner)
     };
     (host, vec![entry])
@@ -688,6 +692,8 @@ fn entry_view(e: &VolumeEntry) -> Value {
         "missed": e.missed,
         "evicted": e.evicted,
         "reports_late": e.reports_late,
+        "read_errors": e.read_errors,
+        "write_errors": e.write_errors,
     });
     let mut view = authority;
     for part in [recovery, counts] {
@@ -964,7 +970,7 @@ fn assert_labels_match(
 
 /// The count fields of the contract and the reset identity their field documentation gives each: the writer boot for
 /// the sequence, the detector's nominations and the recovery attempts, and the tenure for the other entry counts.
-const COUNTS: [(&str, &str); 19] = [
+const COUNTS: [(&str, &str); 21] = [
     ("sequence", "writer.boot"),
     ("detector.nominations", "writer.boot"),
     ("other_version_frames", "writer.boot"),
@@ -984,6 +990,8 @@ const COUNTS: [(&str, &str); 19] = [
     ("entries.missed", "tenure"),
     ("entries.evicted", "tenure"),
     ("entries.reports_late", "tenure"),
+    ("entries.read_errors", "tenure"),
+    ("entries.write_errors", "tenure"),
 ];
 
 /// `base` with each value of each recovery-part table in turn.
@@ -1098,9 +1106,8 @@ fn assert_wire_row(contract: &Value, row: &Value, bytes: &[u8], scope: &Value, e
     let field = row["field"].as_str().unwrap();
     let encoding = row["encoding"].as_str().unwrap();
     let width = match encoding {
-        "u8" | "count" | "zero" | "label" | "flags" | "known_flags" | "presence" | "account" => {
-            Some(1)
-        }
+        "u8" | "known_u8" | "count" | "zero" | "label" | "flags" | "known_flags" | "presence"
+        | "account" => Some(1),
         "u16" | "known_u16" => Some(2),
         "u32" | "known_u32" | "magic" => Some(4),
         "u64" => Some(8),
@@ -1237,6 +1244,10 @@ fn assert_wire_row(contract: &Value, row: &Value, bytes: &[u8], scope: &Value, e
         }
         "known_u16" => match be(bytes) {
             unknown if unknown == u64::from(u16::MAX) => Value::Null,
+            count => json!(count),
+        },
+        "known_u8" => match bytes[0] {
+            u8::MAX => Value::Null,
             count => json!(count),
         },
         "u16" | "u32" | "u64" => json!(be(bytes)),
@@ -1939,6 +1950,8 @@ fn fields_and_fixtures() {
             missed: Some(0),
             evicted: Some(0),
             reports_late: Some(0),
+            read_errors: Some(0),
+            write_errors: Some(0),
             ..bare("vol-0a", RecordedRole::Owner)
         };
         assert_eq!(
@@ -2595,6 +2608,8 @@ mod field_by_field {
         };
         let (missed, evicted) = (take_u64(r)?, take_u64(r)?);
         let reports_late = flagged(r.u8()?, r.u32()?)?;
+        let known = |count: u8| (count != u8::MAX).then_some(count);
+        let (read_errors, write_errors) = (known(r.u8()?), known(r.u8()?));
         Ok(VolumeEntry {
             volume,
             shard,
@@ -2647,6 +2662,8 @@ mod field_by_field {
             missed,
             evicted,
             reports_late,
+            read_errors,
+            write_errors,
         })
     }
     fn take_exit(r: &mut Bytes<'_>) -> Result<Option<Exit>, ReportError> {
@@ -4308,6 +4325,8 @@ fn largest(at: usize) -> VolumeEntry {
         missed: most,
         evicted: most,
         reports_late: Some(u32::MAX),
+        read_errors: Some(254),
+        write_errors: Some(254),
     }
 }
 
@@ -6734,6 +6753,8 @@ fn the_withdrawal_suspend_stands_in_the_schema_11_table_alone() {
         missed: None,
         evicted: None,
         reports_late: None,
+        read_errors: None,
+        write_errors: None,
         ..owner_serving().1[0]
     };
     let suspended = withdrawn(Withdrawal::Suspend);
@@ -6871,7 +6892,7 @@ fn answers() -> (String, [usize; 3]) {
 const ANSWERS: (u16, u16, &str) = (
     12,
     13,
-    "c0d5a725ea577cbcf78b378267f042a42a7b918d55521eb67edf76d937ffbab8",
+    "f090b3b5c5bf26d81573d34c705cd5b4fc1859a7ed0146ba65b6123b1857dafe",
 );
 
 #[test]
@@ -6944,7 +6965,7 @@ pub(crate) fn tables_digest(contract: &Value) -> String {
 
 const TABLES: (u16, &str) = (
     12,
-    "bb3bec8839ea7b5638beb2da7a363f210301af381ad7eeecc6abd6590ca3e1c0",
+    "db71b6615a946d84b79cac5d029100e69a196a24163876137a5330f169075ae4",
 );
 
 #[test]

@@ -242,7 +242,7 @@ fn unknown_labels_and_bytes_outside_their_encoding_refuse() {
     odd[TENURE_AT + 8..TENURE_AT + 12].copy_from_slice(&3u32.to_be_bytes());
     assert_eq!(decode(&odd), Err(LinkError::Field), "odd epoch");
     let mut entry = status.clone();
-    entry[STATUS_LEN - 9] ^= 0xff;
+    entry[STATUS_LEN - 15] ^= 0xff;
     assert!(
         matches!(decode(&entry), Err(LinkError::Entry(_))),
         "{:?}",
@@ -826,8 +826,11 @@ fn an_inbound_message_is_written_under_each_version_the_link_reads_and_under_no_
     twelve[..2].copy_from_slice(&12_u16.to_be_bytes());
     twelve.extend(status.entry.unwrap().encode_as::<ENTRY_11>().unwrap());
     twelve.extend(&sealed[sealed.len() - 8..]);
-    assert_eq!(twelve.len() + 23, sealed.len());
+    assert_eq!(twelve.len() + 25, sealed.len());
     assert_eq!(decode(&twelve), Ok(Message::Status(Box::new(status))));
+    let entry = status.entry.unwrap();
+    assert_eq!((entry.read_errors, entry.write_errors), (None, None));
+    assert_eq!(sealed[sealed.len() - 10..sealed.len() - 8], [255, 255]);
     assert_eq!(
         [&earlier, &eleven, &twelve, &sealed].map(|bytes| version_of(bytes)),
         [Ok(10), Ok(11), Ok(12), Ok(13)]
@@ -885,7 +888,7 @@ fn the_link_s_label_tables_and_status_length_change_only_with_its_version() {
                   Stopped Rerun Held Deposed Retire Refused Retired Fault RoleChanged Takeover";
     assert_eq!(
         (VERSION, STATUS_LEN, labels.join(" ").as_str()),
-        (13, 3 + 3 + 4 + 4 + 8 + 22 + 12 + 20 + 7 * 8 + 571, pinned),
+        (13, 3 + 3 + 4 + 4 + 8 + 22 + 12 + 20 + 7 * 8 + 573, pinned),
         "a label table or the status length of the link changed: the link's version moves with it, and this pin \
          moves with the version"
     );

@@ -99,7 +99,7 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
     let twelve = writer.seal(&counted, &[counting], 0, 0).unwrap();
     assert_eq!(
         (nine.len(), ten.len(), eleven.len(), twelve.len()),
-        (336 + 518, 336 + 544, 345 + 548, 354 + 571)
+        (336 + 518, 336 + 544, 345 + 548, 354 + 573)
     );
     let mut reader = Reader::default();
     let third = reader.accept(&eleven, key).unwrap();
@@ -138,12 +138,13 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
     let mut counts = vec![1, 0, 0, 0, 0, 0, 0, 0, 3];
     counts.extend([1, 0, 0, 0, 0, 0, 0, 1, 2]);
     counts.extend([1, 0, 0, 0, 5]);
+    counts.extend([255, 255]);
     assert_eq!(
-        twelve[twelve.len() - TAG_LEN - 23..twelve.len() - TAG_LEN],
+        twelve[twelve.len() - TAG_LEN - 25..twelve.len() - TAG_LEN],
         counts
     );
     assert_eq!(
-        twelve[..twelve.len() - TAG_LEN - 23][354..],
+        twelve[..twelve.len() - TAG_LEN - 25][354..],
         eleven[345..eleven.len() - TAG_LEN]
     );
     let mut expected = vec![5];
@@ -561,14 +562,23 @@ fn a_full_schema_12_report_is_max_len_bytes_inside_the_bound_and_accepts_to_its_
             missed: Some(u64::MAX),
             evicted: Some(u64::MAX),
             reports_late: Some(u32::MAX),
+            read_errors: Some(254),
+            write_errors: Some(254),
             ..bare(&format!("vol-{at:03x}"), RecordedRole::Owner)
         })
         .collect();
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
     let bytes = writer.seal(&state(), &entries, 0, 0).unwrap();
-    assert_eq!((bytes.len(), MAX_LEN), (73_442, 73_442));
-    assert_eq!(bytes.len(), 48 + 265 + 9 + 128 * (548 + 9 + 9 + 5) + 32);
-    assert!(bytes.len() <= 18 * 4_096, "REPORT-BOUNDED's 73,728 bytes");
+    assert_eq!((bytes.len(), MAX_LEN), (73_698, 73_698));
+    assert_eq!(
+        bytes.len(),
+        48 + 265 + 9 + 128 * (548 + 9 + 9 + 5 + 1 + 1) + 32
+    );
+    assert_eq!(
+        18 * 4_096 - bytes.len(),
+        30,
+        "REPORT-BOUNDED's 73,728 bytes"
+    );
     let report = Reader::default().accept(&bytes, key).unwrap();
     assert_eq!((report.schema, &report.entries), (12, &entries));
     let uncounted: Vec<VolumeEntry> = (entries.iter())
@@ -576,6 +586,8 @@ fn a_full_schema_12_report_is_max_len_bytes_inside_the_bound_and_accepts_to_its_
             missed: None,
             evicted: None,
             reports_late: None,
+            read_errors: None,
+            write_errors: None,
             ..*entry
         })
         .collect();
@@ -591,26 +603,41 @@ fn a_full_schema_12_report_is_max_len_bytes_inside_the_bound_and_accepts_to_its_
 }
 
 #[test]
-fn a_schema_12_entry_carries_three_owner_counts_in_its_last_23_bytes_and_the_earlier_forms_carry_none()
+fn a_schema_12_entry_carries_five_owner_counts_in_its_last_25_bytes_and_the_earlier_forms_carry_none()
  {
     let plain = bare("vol-0a", RecordedRole::Owner);
     let counted = VolumeEntry {
         missed: Some(0x0102),
         evicted: Some(3),
         reports_late: Some(0x0405),
+        read_errors: Some(6),
+        write_errors: Some(7),
         ..plain
     };
     let bytes = counted.encode().unwrap();
-    assert_eq!(bytes.len(), 571);
+    assert_eq!(bytes.len(), 573);
     assert_eq!(
         bytes[548..],
         [
-            1, 0, 0, 0, 0, 0, 0, 1, 2, 1, 0, 0, 0, 0, 0, 0, 0, 3, 1, 0, 0, 4, 5
+            1, 0, 0, 0, 0, 0, 0, 1, 2, 1, 0, 0, 0, 0, 0, 0, 0, 3, 1, 0, 0, 4, 5, 6, 7
         ]
     );
     assert_eq!(VolumeEntry::decode(&bytes), Ok(counted));
     let absent = plain.encode().unwrap();
-    assert_eq!(absent[548..], [0; 23]);
+    assert_eq!(absent[548..571], [0; 23]);
+    assert_eq!(absent[571..], [255, 255]);
+    let most = VolumeEntry {
+        read_errors: Some(255),
+        write_errors: Some(254),
+        ..plain
+    };
+    let bytes = most.encode().unwrap();
+    assert_eq!(bytes[571..], [254, 254]);
+    let read = VolumeEntry::decode(&bytes).unwrap();
+    assert_eq!(
+        (read.read_errors, read.write_errors),
+        (Some(254), Some(254))
+    );
     assert_eq!(VolumeEntry::decode(&absent), Ok(plain));
     let eleven = plain.encode_as::<ENTRY_11>().unwrap();
     assert_eq!(eleven[..], absent[..548]);
@@ -626,6 +653,14 @@ fn a_schema_12_entry_carries_three_owner_counts_in_its_last_23_bytes_and_the_ear
         },
         VolumeEntry {
             reports_late: Some(0),
+            ..plain
+        },
+        VolumeEntry {
+            read_errors: Some(0),
+            ..plain
+        },
+        VolumeEntry {
+            write_errors: Some(0),
             ..plain
         },
     ];
@@ -688,20 +723,26 @@ fn the_schema_9_writer_s_sealed_reports_read_as_that_writer_stated_them() {
     let statuses = ".other_version_statuses";
     let (evicted, missed) = (".entries[0].evicted", ".entries[0].missed");
     let late = ".entries[0].reports_late";
+    let (reads, writes) = (".entries[0].read_errors", ".entries[0].write_errors");
     let rows = [
         (
             "owner-serving",
             &[
-                exit, evicted, missed, late, blocks, units, expired, witness, frames, statuses,
+                exit, evicted, missed, reads, late, blocks, units, expired, witness, writes,
+                frames, statuses,
             ][..],
         ),
         (
             "replacement-restarting",
-            &[exit, evicted, missed, late, witness, frames, statuses][..],
+            &[
+                exit, evicted, missed, reads, late, witness, writes, frames, statuses,
+            ][..],
         ),
         (
             "standby-unavailable",
-            &[exit, evicted, missed, late, witness, frames, statuses][..],
+            &[
+                exit, evicted, missed, reads, late, witness, writes, frames, statuses,
+            ][..],
         ),
     ];
     assert_eq!(cases.as_object().unwrap().len(), rows.len());

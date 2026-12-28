@@ -1007,7 +1007,7 @@ fn a_journal_block_past_its_retry_budget_reruns_the_tenure_and_its_restart_serve
     assert!(ran.state.contains(stands), "{}", ran.state);
     assert_eq!(metadata_of(ran.ending.as_ref()), Some(FAILED));
     assert_eq!(ran.statuses.last(), ran.ending.as_ref());
-    assert_eq!(firing(&ran.entries), []);
+    assert_eq!(firing(&ran.entries), [("write-failed", 1)]);
     assert_eq!(ran.after.checkpoint, ran.before.checkpoint);
     let restarted = world.restart(Identity::owner(), (&ran, ran.durable), &warm);
     let (again, [durable, prefix, applied]) = restarted.unwrap();
@@ -1729,8 +1729,13 @@ fn a_disk_that_refuses_every_write_serves_its_pool_through_each_restart_and_ends
             if incarnation > 2 && !rolling {
                 assert!(ran.turns > 3_000, "{row}: {}", ran.turns);
                 let tickets = [("handoff-due", 1), ("publication-stuck", 1)];
-                assert_eq!(firing(&ran.entries), tickets, "{row}");
+                let mut fired = firing(&ran.entries);
+                let failed = fired.iter().position(|(id, _)| *id == "write-failed");
+                let failed = failed.map(|at| fired.remove(at));
+                assert!(failed.is_some_and(|(_, count)| count >= 1), "{row}");
+                assert_eq!(fired, tickets, "{row}");
                 let last = ran.entries.last().expect("an entry of the tenure");
+                assert!(last.write_errors > Some(0), "{row}");
                 let due = (last.roll_due, last.publication_due);
                 assert_eq!(due, (Some(true), Some(true)), "{row}");
                 assert_eq!(last.captures.abandoned, Some(2), "{row}");

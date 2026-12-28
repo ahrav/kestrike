@@ -146,6 +146,8 @@ struct Contract {
     /// The label tables whose first code is 0.
     zero_based: BTreeSet<String>,
     arrays: BTreeSet<String>,
+    /// `known_u8` entry counts saturate at 254.
+    saturating: BTreeMap<String, u64>,
 }
 
 fn kinds_of(
@@ -260,6 +262,11 @@ impl Contract {
             .filter(|(_, code)| code.as_u64() == Some(0))
             .map(|(name, _)| name.clone())
             .collect();
+        let wire = contract["wire"]["entry"].as_array().into_iter().flatten();
+        let saturating = wire
+            .filter(|row| row["encoding"] == "known_u8")
+            .filter_map(|row| Some((row["field"].as_str()?.to_owned(), u64::from(u8::MAX) - 1)))
+            .collect();
         Self {
             fields,
             counters,
@@ -267,6 +274,7 @@ impl Contract {
             labels,
             zero_based,
             arrays,
+            saturating,
         }
     }
 
@@ -572,6 +580,7 @@ fn structural(row: &Value, name: &str) -> bool {
         }
         ("again.reports", _) => row[AGAIN]["reports"] == 1,
         ("condition.at_least", Some("delta")) => condition["at_least"] == 1,
+        ("condition.saturated", Some("delta")) => true,
         ("condition.above", Some("ratio")) => condition["above"].as_f64() == Some(0.0),
         _ => false,
     }
@@ -640,7 +649,7 @@ fn validate_condition(
         Some("in") => &["op", "values"],
         Some("ratio") => &["op", "at_least", "above"],
         Some("above") => &["op", "value"],
-        Some("delta") => &["op", "at_least"],
+        Some("delta") => &["op", "at_least", "saturated"],
         _ => &["op"],
     };
     let keys = keys_of(condition);
@@ -694,7 +703,19 @@ fn validate_condition(
         (Some("delta"), Some(Kind::Number))
             if condition["at_least"].as_u64().is_some_and(|n| n >= 1) =>
         {
-            vec!["condition.at_least".into()]
+            let mut numbers = vec!["condition.at_least".to_owned()];
+            match (condition.get("saturated"), contract.saturating.get(signal)) {
+                (None, None) => {}
+                (Some(level), Some(most)) if level.as_u64() == Some(*most) => {
+                    numbers.push("condition.saturated".to_owned());
+                }
+                _ => refuse(
+                    out,
+                    id,
+                    "saturated names the largest value of a count that stands still there".into(),
+                ),
+            }
+            numbers
         }
         (Some("absent"), _) if scope_of(signal).is_none() => {
             refuse(out, id, "absent reads an entry or zone series".into());
@@ -1400,7 +1421,11 @@ impl<'r> Rule<'r> {
             (Some(reading), Some(identity)) => rise(state, identity, reading, counter, deltas),
             _ => 0,
         };
-        self.slot(state, at_us, rise)
+        let level = self.condition["saturated"].as_u64();
+        let saturated = reading
+            .zip(level)
+            .is_some_and(|(reading, level)| reading >= level);
+        self.slot(state, at_us, rise) || saturated
     }
 
     /// Whether the entry `scope` names a tenure the monitor saw no entry of in the report ahead: the row reads a
@@ -1982,7 +2007,7 @@ fn the_part_count_refuses_an_empty_slice() {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 96);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 98);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }
@@ -2891,6 +2916,34 @@ fn each_planted_row_fails_validation() {
             let at = row_at(c, "census-near-cap");
             c["rows"][at]["condition"]["at_least"] = 0.into();
         }),
+        (
+            "read-failed",
+            "saturated names the largest value of a count that stands still there",
+            &|c| {
+                let at = row_at(c, "read-failed");
+                c["rows"][at]["condition"]["saturated"] = 255.into();
+            },
+        ),
+        (
+            "write-failed",
+            "saturated names the largest value of a count that stands still there",
+            &|c| {
+                let at = row_at(c, "write-failed");
+                let row = &mut c["rows"][at];
+                row["condition"] = json!({"op": "delta", "at_least": 1});
+                row["basis"] =
+                    json!({"condition.at_least": "derived", "window.reports": "derived"});
+            },
+        ),
+        (
+            "read-defect",
+            "saturated names the largest value of a count that stands still there",
+            &|c| {
+                let at = row_at(c, "read-defect");
+                c["rows"][at]["condition"]["saturated"] = 254.into();
+                c["rows"][at]["basis"]["condition.saturated"] = "derived".into();
+            },
+        ),
         ("census-near-cap", "a ratio takes one fraction", &|c| {
             let at = row_at(c, "census-near-cap");
             c["rows"][at]["condition"]["at_least"] = 1.5.into();
@@ -3329,6 +3382,48 @@ fn report(entry: crate::failover::report::VolumeEntry) -> controls::Step {
         state: Box::new(controls::host_state()),
         entries: vec![entry],
     }
+}
+
+#[test]
+fn a_failed_row_fires_at_the_step_to_254_and_on_each_report_behind_it() {
+    let errors = |read: u8, write: u8| {
+        report(VolumeEntry {
+            read_errors: Some(read),
+            write_errors: Some(write),
+            ..controls::owner()
+        })
+    };
+    let (read, write) = (
+        row(&catalog(), "read-failed"),
+        row(&catalog(), "write-failed"),
+    );
+    let times = |row: &Value, steps: &[controls::Step]| firing_times(row, steps).0;
+    let stepped = [errors(252, 7), errors(253, 7), errors(254, 7)];
+    let received = firing_times(&read, &stepped).1;
+    assert_eq!(times(&read, &stepped), received[1..]);
+    assert_eq!(times(&write, &stepped), [0; 0]);
+    let behind = [
+        errors(253, 7),
+        errors(254, 7),
+        errors(254, 7),
+        errors(254, 8),
+    ];
+    let received = firing_times(&read, &behind).1;
+    assert_eq!(times(&read, &behind), received[1..]);
+    assert_eq!(times(&write, &behind), received[3..]);
+    let below = [errors(253, 0), errors(253, 0), errors(253, 0)];
+    assert_eq!(times(&read, &below), [0; 0]);
+    let first = [errors(254, 254)];
+    let received = firing_times(&read, &first).1;
+    assert_eq!(times(&read, &first), received);
+    assert_eq!(times(&write, &first), received);
+    let mut unsaturated = read.clone();
+    let condition = unsaturated["condition"].as_object_mut().unwrap();
+    condition.remove("saturated");
+    assert_eq!(
+        times(&unsaturated, &behind),
+        firing_times(&read, &behind).1[1..2]
+    );
 }
 
 /// A count of 5 in tenure A, then 0 and 3 in tenure B, fires a `delta >= 3` row: tenure B's series is its own, its

@@ -1154,6 +1154,11 @@ fn failed_and_short_reads_expose_nothing() {
         nothing_follows(&mut volume, &control);
         let report = volume.report();
         assert_eq!(report.reads_failed, 1);
+        assert_eq!(
+            (report.read_errors, report.write_errors),
+            (1, 0),
+            "{fault:?}"
+        );
         assert_eq!(report.short, u64::from(expected == ReadStatus::Short));
     }
 }
@@ -2418,7 +2423,13 @@ fn write_faults_fail_the_set_and_never_count_as_complete() {
         assert!(progress.failed, "{fault:?}");
         assert_eq!(progress.completed_units, 0, "{fault:?}");
         assert!(!progress.is_ready(), "{fault:?}");
-        assert_eq!(volume.report().writes_failed, 1);
+        let report = volume.report();
+        assert_eq!(report.writes_failed, 1);
+        assert_eq!(
+            (report.write_errors, report.read_errors),
+            (1, 0),
+            "{fault:?}"
+        );
     }
 }
 

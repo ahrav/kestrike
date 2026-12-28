@@ -2434,8 +2434,10 @@
     "block-disputed",
     "owner-report-stale",
     "read-defect",
+    "read-failed",
     "unit-disputed",
-    "volume-lost"
+    "volume-lost",
+    "write-failed"
    ],
    "status": "DRAFT",
    "verified_sha256": null,
