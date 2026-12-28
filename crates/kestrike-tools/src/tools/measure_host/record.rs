@@ -49,9 +49,11 @@ fn phase(shared: &Shared, figures: &Figures) -> String {
         let (serial, rate) = (unit.stated("serial"), shared.rate(*bytes));
         object(members! { "serial": serial, "bytes": bytes, "bytes_per_s": rate })
     });
+    let [_, hits, large, fills] = &figures.latencies;
     let split = (shared.name == PhaseName::Steady).then(|| {
-        let [_, hits, large, fills] = figures.latencies.each_ref().map(latency);
-        let split = members! { "hits": hits, "large_hits": large, "fills": fills };
+        let split = members! {
+            "hits": latency(hits), "large_hits": latency(large), "fills": latency(fills),
+        };
         ("latency".to_owned(), object(split))
     });
     let ((begin_us, end_us), total) = (shared.window(), shared.total());

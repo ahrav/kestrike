@@ -1,10 +1,21 @@
+use std::cell::Cell;
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
 
-use super::super::unit::in_host_time;
-use super::{COUNT_MAX, Latency, P50, P99, QUANTILES, idle, ranked};
+use super::super::command::{Asked, Call};
+use super::super::unit::{Refusal, host, in_host_time, read as units};
+use super::{COUNT_MAX, Figures, Latency, P50, P99, QUANTILES, idle, ranked};
+use crate::measure::sha256;
+use crate::measure::workload::Workload;
 use crate::paths::tests::Scratch;
+
+type Between = Option<Box<dyn FnOnce()>>;
+
+thread_local! {
+    pub(super) static BETWEEN: Cell<Between> = const { Cell::new(None) };
+}
 
 #[test]
 fn a_count_above_the_limit_of_the_interval_keeps_its_nearest_rank_and_has_no_interval() {
@@ -22,6 +33,7 @@ fn an_owner_is_idle_under_one_tenth_of_an_even_share_also_where_most_owners_are(
     assert_eq!(idle(&[19, 1]), None);
     assert_eq!(idle(&[20, 1]), Some(1));
     assert_eq!(idle(&[800, 1, 1, 1]), Some(1));
+    assert_eq!(idle(&[10, 10, 0]), Some(2));
     assert_eq!(idle(&[0, 0]), Some(0));
 }
 
@@ -35,14 +47,129 @@ fn a_latency_of_no_request_has_no_quantile() {
 #[test]
 fn a_process_reads_the_host_s_clocks_in_the_first_time_namespace_or_on_a_kernel_with_none() {
     let scratch = Scratch::new("measure-host-namespaces");
-    let (time, uts) = (scratch.0.join("time"), scratch.0.join("uts"));
+    let (time, mnt) = (scratch.0.join("time"), scratch.0.join("mnt"));
     let kind = || in_host_time(&scratch.0).map_err(|error| error.kind());
+    let refused = |why: &str| host(&scratch.0).err().is_some_and(|err| err.contains(why));
     assert_eq!(kind(), Err(ErrorKind::NotFound));
-    fs::write(&uts, "").expect("the entry is made");
+    assert!(refused("the time namespace is not read"));
+    fs::write(&mnt, "").expect("the entry is made");
     assert_eq!(kind(), Ok(true));
+    assert!(host(&scratch.0).is_ok());
     fs::write(&time, "").expect("the entry is made");
     assert_eq!(kind(), Ok(false));
+    assert!(refused("another time namespace than the host's"));
     fs::remove_file(&time).expect("the entry goes");
     symlink(scratch.0.join("absent"), &time).expect("the link is made");
     assert_eq!(kind(), Err(ErrorKind::NotFound));
+}
+
+const WORKLOAD: &str = include_str!("../../../tests/measure/workload.json");
+const SAMPLES: &str = include_str!("../../../tests/measure/samples.jsonl");
+const LAST_US: u64 = 12_403_360;
+
+fn whole() -> String {
+    let mut text = SAMPLES.to_owned();
+    for (golden, made) in [
+        ("\"end_us\":5003600", "\"end_us\":5003570"),
+        ("\"end_us\":8000000", "\"end_us\":7667010"),
+        ("\"end_us\":12300000", "\"end_us\":11867000"),
+        ("\"end_us\":12410000", "\"end_us\":12403360"),
+        (
+            "[12400960,12400960,12401760,\"fill\",3,1048576,\"acked\"]\n",
+            "",
+        ),
+    ] {
+        assert!(text.contains(golden), "{golden}");
+        text = text.replace(golden, made);
+    }
+    text
+}
+
+fn made(scratch: &Scratch) -> (Call, PathBuf) {
+    let dir = scratch.0.join("unit");
+    fs::create_dir(&dir).expect("the unit's directory is made");
+    let digest = |text: &str| sha256::hex(text.as_bytes());
+    let (samples, workload, other) = (digest(&whole()), digest(WORKLOAD), digest("other"));
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    let none = ["load", "steady", "saturation", "restart", "refill"]
+        .map(|phase| format!("\"{phase}\":{{\"hit\":0,\"other\":0}}"));
+    let head = "\"form\":1,\"run\":\"made-run-1\",\"cycle\":3";
+    let nulls = ["cut", "teardown", "unstopped", "release", "judge", "limit"];
+    let nulls = nulls.map(|mark| format!("\"{mark}\":null")).join(",");
+    let record = format!(
+        "{{{head},{nulls},\"kind\":\"made\",\"seed\":6,\"class\":\"baseline\",\
+         \"commit\":\"{commit}\",\"executable_sha256\":\"{other}\",\"tools_sha256\":\"{other}\",\
+         \"workload_sha256\":\"{workload}\",\"samples_sha256\":\"{samples}\",\"shape\":null,\
+         \"cpus\":{{\"owner\":2}},\"kernel_read\":\"released\",\"measures\":8,\"verdict\":null,\
+         \"exit\":0,\"gets_reported_from_draining\":{{{}}},\"generator\":{{\
+         \"pattern_bytes\":67108864,\"pattern_us\":1,\"hit_bytes\":9437184,\
+         \"compared_bytes\":9437184,\"span_us\":1000000,\"share_ppm\":0}}}}\n",
+        none.join(",")
+    );
+    let identity = format!(
+        "{{{head},\"bytes\":1073741824,\"serial\":\"made-1\",\"namespace\":\"nvme0n1\"}}\n"
+    );
+    for (name, text) in [
+        ("cell-record", record),
+        ("cell-identity", identity),
+        ("cell-samples", whole()),
+    ] {
+        fs::write(dir.join(name), text).expect("a file of the unit");
+    }
+    let asked = Asked {
+        owners: 1,
+        units: vec![(dir.clone(), "made-1".to_owned())],
+        run: "made-run-1".to_owned(),
+        cycle: 3,
+        workload: PathBuf::new(),
+        commit: commit.to_owned(),
+        executable: other,
+        record: PathBuf::new(),
+        bound_ppm: 250_000,
+    };
+    let workload = Workload::read(WORKLOAD.as_bytes()).expect("the workload");
+    let host = host(Path::new("/proc/self/ns")).expect("the host's facts");
+    ((asked, workload, host), dir)
+}
+
+fn figured(call: &Call) -> Result<u128, Refusal> {
+    let figures = units(call).and_then(|units| Figures::of(call, units))?;
+    Ok(figures.phases[1].total())
+}
+
+#[test]
+fn a_samples_file_that_changes_between_its_two_reads_gives_no_figure() {
+    let scratch = Scratch::new("measure-host-between");
+    let (call, dir) = made(&scratch);
+    let steady = figured(&call).map_err(|refusal| refusal.why);
+    assert_eq!(steady, Ok(5 << 20));
+    let away = scratch.0.join("away");
+    let (from, to) = (dir.clone(), away.clone());
+    let moved = move || fs::rename(from, to).expect("the directory moves");
+    BETWEEN.set(Some(Box::new(moved)));
+    let steady = figured(&call).map_err(|refusal| refusal.why);
+    assert_eq!(steady, Ok(5 << 20));
+    fs::rename(&away, &dir).expect("the directory returns");
+    let row = "7333617,\"get\",4,1048576,\"hit\"";
+    let other = whole().replacen(row, &row.replace("hit", "refused"), 1);
+    assert_ne!(other, whole());
+    let changed = move || fs::write(dir.join("cell-samples"), other).expect("other samples");
+    BETWEEN.set(Some(Box::new(changed)));
+    let refusal = figured(&call).expect_err("the second read is of another file");
+    let said = (refusal.word, refusal.serial.as_deref());
+    assert_eq!(said, ("judge", Some("made-1")));
+    assert!(refusal.why.contains("samples_sha256"), "{}", refusal.why);
+}
+
+#[test]
+fn a_last_stamp_at_the_clock_s_reading_passes_and_one_microsecond_above_it_is_stale() {
+    let scratch = Scratch::new("measure-host-clock");
+    let (mut call, _) = made(&scratch);
+    call.2.now_us = LAST_US;
+    assert_eq!(figured(&call).map_err(|refusal| refusal.why), Ok(5 << 20));
+    call.2.now_us = LAST_US - 1;
+    let refusal = figured(&call).expect_err("the clock stands behind the last stamp");
+    assert_eq!(refusal.word, "stale");
+    let both = "ends at 12403360, above this boot's monotonic clock at 12403359";
+    assert!(refusal.why.contains(both), "{}", refusal.why);
 }
