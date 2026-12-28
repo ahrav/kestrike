@@ -2246,13 +2246,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.requests.census()
     }
 
-    /// The lifetime count includes each admitted GET once when a send round retires its COMPLETE or ERROR frame,
+    /// The lifetime count includes completed GETs, errors, GETs superseded after all their fragments were sent,
     /// and each admitted PUT that reached its published or failed terminal, which queues the PUT's result or error for
     /// its peer. A request counts once, at that point, so the count holds still while requests wait on the device
     /// or on a fill, and a datagram that ends no request adds nothing.
     pub fn answered(&self) -> u64 {
         let (serve, put) = (self.serve.report(), self.put.report());
         serve.completed
+            + serve.superseded_whole
             + serve.errors
             + put.published
             + put.failed_timed_out

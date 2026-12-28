@@ -4163,6 +4163,90 @@ fn a_lone_hit_of_one_frame_reads_the_serving_clock_for_each_deadline_pass_and_ea
 }
 
 #[test]
+fn a_hit_whose_wire_slot_the_next_get_takes_counts_as_answered() {
+    let object = payload(1_000, 11);
+    let storage = storage(8);
+    let buffers = arena(8);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8384, 11, [Faults::default(); 2]);
+    let (mut owner, control) = start(
+        &storage,
+        &buffers,
+        &receive,
+        &[(key(1), 0, &object)],
+        vec![owner_end],
+    );
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let mut turn = open(&mut client, &mut owner, &control, &nets, 0);
+    let before = owner.answered();
+    let first = client
+        .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
+        .unwrap();
+    turn = drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        1_000,
+        |clients| {
+            while let Some(fragment) = clients[0].take(first) {
+                drop(fragment);
+            }
+            clients[0].outcome(first).is_some()
+        },
+    );
+    assert_eq!(client.outcome(first), Some(Outcome::Complete));
+    assert_eq!(
+        owner.answered() - before,
+        0,
+        "premise: the first hit's final ACK waits in the client's kept record"
+    );
+    assert!(client.retire(first));
+    let second = client
+        .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
+        .unwrap();
+    turn = drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        1_000,
+        |clients| {
+            while let Some(fragment) = clients[0].take(second) {
+                drop(fragment);
+            }
+            clients[0].outcome(second).is_some()
+        },
+    );
+    assert_eq!(client.outcome(second), Some(Outcome::Complete));
+    assert_eq!(
+        owner.answered() - before,
+        1,
+        "the second GET took the first's wire slot and found every fragment of the first sent, so the first hit counts"
+    );
+    assert!(client.retire(second));
+    drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        20,
+        |_| false,
+    );
+    assert_eq!(
+        owner.answered() - before,
+        2,
+        "the second hit counts at its final ACK"
+    );
+}
+
+#[test]
 fn a_window_that_ends_behind_a_turn_s_deadline_sample_lets_no_command_and_no_datagram_leave() {
     let (whole, _) = hit_turns(None);
     for cut in 0..whole.len() {
