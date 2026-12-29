@@ -1758,7 +1758,10 @@ impl<P: Platform> Storage<P> {
             taken: self.maintain.runs.taken.load(Ordering::Relaxed),
             free,
             waiting: u64::from(self.maintain.runs.waiters.load(Ordering::Relaxed)),
-            most: marks.low_units.min(marks.retired_units) / charge.min(kept_run.max(1)),
+            most: match tables.places() {
+                0 => marks.low_units.min(marks.retired_units) / charge.min(kept_run.max(1)),
+                _ => 1,
+            },
             now_us: self.maintain.runs.awaited_us.load(Ordering::Relaxed),
         }
     }
