@@ -583,6 +583,12 @@ impl<'t> ExtentAllocator<'t> {
         parts::part_index(units, self.offset_units(), count)
     }
 
+    #[inline(always)]
+    pub(super) fn part_range(&self) -> impl Fn(u64) -> (u64, u64) + use<> {
+        let (units, count) = (self.root.payload_units, u64::from(self.root.parts));
+        parts::part_range(units, self.offset_units(), count)
+    }
+
     /// Counts one record more out in the part that holds `unit`: a record whose units are placed there and whose slot is filling. The count stops at 255. It orders the parts for a new record and decides nothing else, and a volume of one part counts nothing.
     pub(crate) fn record_out(&mut self, unit: u64) {
         self.count_out(unit, u8::saturating_add);
@@ -830,6 +836,9 @@ impl<'t> ExtentAllocator<'t> {
             }
         };
         self.root.ledger = ledger;
+        if self.root.parts > 1 {
+            self.root.index.next = (self.part_of_unit()(start) as u32 + 1) % self.root.parts;
+        }
         self.debug_check_placeable();
         debug_assert!(
             self.work <= limit

@@ -63,16 +63,28 @@ pub(crate) fn part_around(
     if count == 1 {
         return (0, payload_units);
     }
+    let part = part_index(payload_units, offset_units, count)(unit) as u64;
+    part_range(payload_units, offset_units, count)(part)
+}
+
+/// For `part < count`, the returned closure gives the part's half-open unit range `(begin, end)`.
+#[inline(always)]
+pub(crate) fn part_range(
+    payload_units: u64,
+    offset_units: u64,
+    count: u64,
+) -> impl Fn(u64) -> (u64, u64) + use<> {
     let shift = offset_units % (PERIOD_UNITS / count);
     let stride = part_stride(payload_units, count);
-    let part = part_index(payload_units, offset_units, count)(unit) as u64;
-    let begin = (part * stride).saturating_sub(shift);
-    let end = if part + 1 == count {
-        payload_units
-    } else {
-        (part + 1) * stride - shift
-    };
-    (begin, end)
+    move |part| {
+        let begin = (part * stride).saturating_sub(shift);
+        let end = if part + 1 == count {
+            payload_units
+        } else {
+            (part + 1) * stride - shift
+        };
+        (begin, end)
+    }
 }
 
 /// The segments `(start, end)` of the payload units `low..high` in address order, one for each part that holds units of the range: a segment ends at its part's end or at `high`.
