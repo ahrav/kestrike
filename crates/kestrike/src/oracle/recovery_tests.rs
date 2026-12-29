@@ -1893,7 +1893,9 @@ fn two_labels_of_one_key_are_explained_in_one_legal_order() {
 /// behind the restore, in a refusal or in B's publication, the eviction
 /// waited for it and shows the member. A visibility end held behind the
 /// restore in the same way does so too, unless it may report an eviction
-/// that was a refusal.
+/// that was a refusal. A covered retry of A that T0 made behind the capture
+/// excuses no such end: what the end would report of it is no removal of the
+/// captured A.
 #[test]
 fn a_removal_in_the_activated_tenure_shows_a_held_live_only_entry() {
     use super::outcome::VisibilityCause::{Eviction, Expiry};
@@ -2168,6 +2170,33 @@ fn a_removal_in_the_activated_tenure_shows_a_held_live_only_entry() {
             s.in_tenure(None);
         });
         judges(case, &history, due);
+    }
+
+    const RETRIES_AND_COVERS: Rows = |s| {
+        attempt(s, 2, None);
+        invalidate_version(s, 2, ACK);
+    };
+    for (filled, covered, due) in [
+        (true, true, shown),
+        (true, false, shown),
+        (false, true, Due::Passes),
+    ] {
+        const RETRIES: Rows = |s| attempt(s, 2, None);
+        let t0 = if covered { RETRIES_AND_COVERS } else { RETRIES };
+        let history = live_only_beside_c(t0, |s| {
+            let fill = filled.then(|| s.fill(K, B, BODY));
+            let end = s.begin_ended(K, A, Eviction);
+            restore_c(s);
+            if let Some(fill) = fill {
+                let mut publication = s.open(fill, ActionKind::Publish, K, Some(B));
+                publication.set_version(8);
+                s.close(publication, Some(REFUSED));
+            }
+            s.close(end, None);
+        });
+        let case =
+            format!("ended across the restore, B filled {filled}, a retry covered {covered}");
+        judges(&case, &history, due);
     }
 
     use super::tenure_golden::{CUT, T1};
@@ -3078,7 +3107,7 @@ fn a_search_that_stops_at_its_bound_leaves_the_entry_undecided() {
     let superseded = around_the_capture(OMITS, |s| attempt_of_b(s, 8, None), OMITS);
     assert_eq!(judged(&superseded, &[]), Ok(Some(reason)));
     let overlapped = live_only_beside_c(OMITS, |s| under_a_fill(s, |s| s.begin_evict(K, A)));
-    assert_eq!(judged(&overlapped, &[1]), Ok(Some(reason)));
+    assert_eq!(judged(&overlapped, &[]), Ok(Some(reason)));
     let ended = live_only_beside_c(OMITS, |s| {
         restore_c(s);
         invalidate_version(s, 1, ACK);

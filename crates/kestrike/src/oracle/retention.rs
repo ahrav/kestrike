@@ -130,7 +130,10 @@
 //! the omission the class asks for, unless a fill that stays current past the
 //! restore holds the eviction behind it ([`refuses_at_recovery`]). So is a
 //! visibility end by eviction
-//! there. A recovery refuses no entry by an expiry, by collision collateral
+//! there. The order that places either ahead of the restore lands a witnessed
+//! publication that the cut can hold, so a cover of another publication of
+//! the label makes no end by eviction a refusal of the entry. A recovery
+//! refuses no entry by an expiry, by collision collateral
 //! or by the end of a grace: a visibility end by one of the three shows the
 //! member ahead of the first restore and in a tenure that restores nothing
 //! as it does behind the restore.
@@ -207,6 +210,9 @@
 //!   one legal order need join two omissions.
 //! - The key search holds no capture row, so a publication of the activated
 //!   tenure can explain a use of a label that the cut already holds.
+//! - Each visibility end of an entry asks for an order of its own, and no one
+//!   legal order need excuse two ends of one entry. So two ends can each pass
+//!   by an order in which the other one selected the entry.
 //! - A search that stops at its bound leaves the entry neither required nor
 //!   live-only. Where the class turns on its answer, its reason is the
 //!   verdict unless a judgment fails: it is Inconclusive and never a pass.
@@ -2954,11 +2960,16 @@ fn judge_cold_start(
 /// from it. An eviction that overlaps the restore has such an order unless
 /// other rows of its key hold it behind, as a fill does that stays current
 /// past the restore: the key model evicts no label while a fill is current.
+/// The order lands each row of `beside` as its copy. A live-only entry is
+/// read beside the witnessed publication that its cut captured, since an end
+/// by eviction can otherwise stand there to report a cover of another
+/// publication of the label.
 fn refuses_at_recovery(
     live: &[&Row],
     log: &ActivationLog,
     row: &Row,
     first_restore: Option<Ordinal>,
+    beside: &[(&Row, Row)],
     search: KeySearch<'_>,
 ) -> Result<bool, Inconclusive> {
     let Some(first) = first_restore.filter(|_| row.is_logical_eviction()) else {
@@ -2970,7 +2981,7 @@ fn refuses_at_recovery(
     }
     let mut ahead = row.clone();
     ahead.responded = Some(first);
-    lands_together(live, log, &[(row, ahead)], search)
+    lands_together(live, log, &[beside, &[(row, ahead)]].concat(), search)
 }
 
 /// Judges `owed`, what `activation`'s tenure owes each entry its cut
@@ -3021,7 +3032,7 @@ fn judge_cut(
                 .chain(in_tenure(ActionKind::VisibilityEnded))
                 .filter(named)
                 .any(|row| {
-                    refuses_at_recovery(&live, log, row, first_restore, &mut *search)
+                    refuses_at_recovery(&live, log, row, first_restore, &[], &mut *search)
                         .unwrap_or(true)
                 });
             return Err(fail(
@@ -3059,9 +3070,10 @@ fn judge_cut(
 /// A use of an entry's key and label shows that the tenure held the entry: a
 /// hit, an expired lookup, a recorded expiry, or a visibility end or a
 /// logical eviction that is no refusal of the entry at recovery
-/// ([`refuses_at_recovery`]). A visibility end of any cause is no use where
+/// ([`refuses_at_recovery`]) in any order that lands a witnessed publication
+/// of the cut ([`held`]). A visibility end of any cause is no use where
 /// it reports what took the label out before it. The key search says whether
-/// one legal order lands a witnessed publication of the cut ([`held`]) and
+/// one legal order lands such a publication and
 /// holds ahead of the end a refusal, or an invalidation that covers that
 /// publication, below the tenure or in it. The refusal has to take the label
 /// out itself, so an end by eviction that a current fill leaves to report
@@ -3110,16 +3122,30 @@ fn judge_live_only(
     if let Some(restore) = restores.iter().find(restored) {
         return Err(shown(restore));
     }
+    // The witnessed publications that the cut of `entry` can hold, each
+    // landed.
+    let witnessed = |entry: &Row| -> Vec<(&Row, Row)> {
+        (publications(live, log, entry).into_iter())
+            .filter(|&(row, segment)| {
+                row.provider.is_some() && held(live, log, entry, row, segment)
+            })
+            .filter_map(|(row, _)| Some((row, landed(live, log, row)?)))
+            .collect()
+    };
     let mut refusals: Vec<&Row> = Vec::new();
     for &row in live {
-        let named = live_only.iter().any(|entry| names(row, entry));
-        let refuses = named
-            && refuses_at_recovery(live, log, row, first_restore, &mut *search).unwrap_or_else(
-                |reason| {
-                    bound.set(Some(reason));
-                    true
-                },
-            );
+        let Some(&entry) = live_only.iter().find(|entry| names(row, entry)) else {
+            continue;
+        };
+        let origins = witnessed(entry);
+        let refuses = any_held(origins.iter().map(|origin| {
+            let beside = std::slice::from_ref(origin);
+            refuses_at_recovery(live, log, row, first_restore, beside, &mut *search)
+        }));
+        let refuses = refuses.unwrap_or_else(|reason| {
+            bound.set(Some(reason));
+            true
+        });
         refusals.extend(refuses.then_some(row));
     }
     let refusal = |row: &Row| refusals.iter().any(|&known| std::ptr::eq(known, row));
@@ -3133,13 +3159,8 @@ fn judge_live_only(
                 ahead_of(live, log, first, last)
             }
         };
-        let witnessed = (publications(live, log, entry).into_iter())
-            .filter(|&(row, segment)| {
-                row.provider.is_some() && held(live, log, entry, row, segment)
-            })
-            .filter_map(|(row, _)| Some((row, landed(live, log, row)?)));
         let mut orders: Vec<Vec<(&Row, Row)>> = Vec::new();
-        for (published, origin) in witnessed {
+        for (published, origin) in witnessed(entry) {
             for &row in live {
                 let removals = if row.kind == ActionKind::Invalidate && row.key() == entry.key() {
                     let covers = |rows: &[&Row], landed: &Row| {
