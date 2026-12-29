@@ -1162,6 +1162,10 @@ pub(crate) fn staged_record(name: &[u8]) -> Option<&[u8]> {
     bind::staged_record(name)
 }
 
+pub(crate) fn swept(name: &[u8]) -> bool {
+    bind::swept_name(name)
+}
+
 pub(crate) fn install_refused(error: &io::Error) -> bool {
     bind::Unconfirmed::of(error) == Some(bind::Unconfirmed::Installed)
 }
@@ -2343,6 +2347,13 @@ pub(crate) fn buffers(kind: &str, rated: Option<&Rated>) -> Result<Option<(u32, 
     };
     let shaped = planned(kind, rated)?.shaped();
     Ok(Some((shaped.read_buffers, shaped.write_buffers)))
+}
+
+pub(crate) fn read_buffer(kind: &str, rated: Option<&Rated>) -> Result<Option<u32>, String> {
+    let Some(kind) = DeviceKind::parse(kind) else {
+        return Ok(None);
+    };
+    Ok(Some(planned(kind, rated)?.shaped().read_buffer_bytes))
 }
 
 /// # Errors

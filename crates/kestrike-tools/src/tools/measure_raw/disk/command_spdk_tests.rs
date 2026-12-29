@@ -2354,6 +2354,50 @@ fn a_sweep_on_both_roads_binds_once_a_load_and_names_the_better_road() {
 }
 
 #[test]
+fn a_workload_s_climb_through_spdk_states_its_payload_and_load_ahead_as_the_kernel_s_does() {
+    let cell = seated("measure-raw-both-words");
+    let (drive, workload) = (cell.drive(0), workload());
+    let line = format!("{drive} --condition fresh --workload {workload} {COMMON}");
+    ran(&cell, Word::Sweep, "both", &line).expect("the sweep ends");
+    let record = cell.record();
+    let climbs = items(of(&record, "climbs")).iter();
+    let own = climbs.filter(|climb| {
+        let read = ["load", "size"].map(|member| of(climb, member).clone());
+        read == ["random-read", "workload"].map(text)
+    });
+    let held: Vec<_> = own
+        .map(|climb| {
+            let Value::Integer(at) = of(climb, "held_rung") else {
+                panic!("no held rung: {climb:?}");
+            };
+            let rung = &items(of(climb, "rungs"))[*at as usize];
+            ["road", "payload_bytes_per_s", "load_ahead_s"].map(|member| of(rung, member).clone())
+        })
+        .collect();
+    // The stand-in completes 4,000 requests of 8 KiB a second for the kernel's road and 8,000 for
+    // SPDK's. Four equal shares of 8,192, 15,743, 241,011 and 8,076 payload bytes take blocks of
+    // 8,192, 16,384, 241,664 and 8,192, so 273,022 of each 274,432 bytes are payload.
+    let expected = [("kernel", 32_599_642), ("spdk", 65_199_284)];
+    let expected =
+        expected.map(|(road, payload)| [text(road), Value::Integer(payload), Value::Integer(38)]);
+    assert_eq!(held, expected);
+}
+
+#[test]
+fn a_point_through_spdk_states_no_start_of_fio_behind_the_condition_that_it_made() {
+    let cell = seated("measure-raw-spdk-start");
+    let line = format!("{} --condition fresh {COMMON} {POINT}", cell.drive(0));
+    ran(&cell, Word::Point, "spdk", &line).expect("the point is taken");
+    let record = cell.record();
+    for member in ["fio_start_us", "length", "settled"] {
+        assert_eq!(*of(&record, member), Value::Null, "{member}");
+    }
+    let made = of(&record, "conditioned_us");
+    assert!(matches!(made, Value::Integer(_)), "{made:?}");
+    assert_eq!(*of(&record, "rungs.0.load_ahead_s"), Value::Integer(2));
+}
+
+#[test]
 fn roads_that_tie_are_told_apart_by_their_p99() {
     let cell = seated("measure-raw-tie");
     cell.write("spdk-behavior", "cap=4\ngain=2\n");
@@ -2751,7 +2795,10 @@ fn queues_that_spdk_names_of_one_parity_send_the_climb_to_twice_as_many() {
 fn a_road_is_compared_by_the_rung_that_held_and_not_by_a_burst() {
     let rung = |depth, bytes_per_s, p99_ns| Rung {
         shape: (depth, 1),
+        requests_per_s: 0,
         bytes_per_s,
+        payload_bytes_per_s: None,
+        ran_ms: 10_000,
         p99_ns: Some(p99_ns),
         queue_ids: Vec::new(),
         rates: String::new(),

@@ -685,13 +685,16 @@ fn a_kani_target_directory_of_another_or_over_the_evidence_fails_the_lane_ahead_
 /// `rm --one-file-system` enters a bind mount of the directory's own file system.
 #[test]
 fn a_kani_lane_ends_ahead_of_the_removal_of_a_directory_that_holds_a_mount() {
+    const ID: &str = "rust_lane_checkers::kani::batches::a_kani_lane_ends_ahead_of_the_removal_of_a_directory_that_holds_a_mount";
     let fixture = BatchLane::new();
     let held = "kani-target/kani/held";
     let command = fixture.lane.over_mount(&fixture.command("pr", &[]), held);
     let step = fixture.lane.run(command);
     let root = fs::canonicalize(fixture.lane.dir()).expect("the lane's directory resolves");
     let tree = root.join("kani-target/kani");
-    fixture.lane.mount_kept(&step, "evidence", held, &tree);
+    if fixture.lane.mount_kept(&step, "evidence", held, &tree) {
+        println!("body ran {ID}");
+    }
 }
 
 fn batch_files(total: usize, index: usize) -> [(&'static str, String); 3] {
