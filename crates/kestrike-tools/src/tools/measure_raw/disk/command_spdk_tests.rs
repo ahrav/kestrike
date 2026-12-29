@@ -818,9 +818,9 @@ fn the_standard_error_of_kestrike_bind_and_of_fio_has_its_room_ahead_of_their_st
 fn a_start_whose_standard_error_gets_no_room_is_refused() {
     let cell = seated("measure-raw-no-room");
     let program = std::process::Command::new("/bin/true");
-    let refused = Started::new(program, &cell.at("run"), "fio", 1 << 62).err();
-    let refusal = refused.expect("no room of that size");
-    let cause = "fio does not start: its standard error has no room of 4611686018427387904 bytes: ";
+    let refused = Started::new(program, &cell.at("run"), "fio", 0).err();
+    let refusal = refused.expect("no room of no bytes");
+    let cause = "fio does not start: its standard error has no room of 0 bytes: ";
     assert!(refusal.starts_with(cause), "{refusal}");
 }
 
