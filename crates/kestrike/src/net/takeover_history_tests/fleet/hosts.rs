@@ -2677,12 +2677,128 @@ pub(crate) fn checkpoint_outcome(report: &super::Report) -> Option<super::Verdic
         });
         let receipts = report.evidence.drops.iter();
         let receipts = receipts.filter(|drop| drop.shard == *shard).count();
-        if split || mixed || fell || changed || receipts != clears.len() {
+        let opened = report.evidence.opened.iter();
+        let named = |row: &&super::Opened| {
+            row.shard == *shard
+                && (versions.iter()).any(|version| version.checkpoint == Some(row.named))
+        };
+        let unowed = opened.filter(named).any(|row| {
+            let entries = |named| captured_by(report, shard.get(), named);
+            let kept = entries(row.restored).zip(entries(row.named));
+            let whole = kept.is_some_and(|(restored, own)| {
+                own.checked_add(row.omitted as usize) == Some(restored)
+            });
+            row.omitted == 0 || !whole
+        });
+        if split || mixed || fell || changed || unowed || receipts != clears.len() {
             let at = format!("shard {}", shard.get());
             return Some(super::Verdict::Fail(CHECKPOINT, at));
         }
     }
     None
+}
+
+/// `carried` preserves the history position of each matching incarnation reply for `shard` across
+/// `carry_publish`. The first pre-carry match determines the position.
+pub(crate) fn carried(report: &mut super::Report, shard: u32, from: Tenure, to: Option<Tenure>) {
+    let versions = |report: &super::Report| -> Vec<records::ShardRecord> {
+        let histories = report.evidence.histories.iter();
+        let own = histories.filter(|(of, _)| of.get() == shard);
+        own.flat_map(|(_, versions)| versions.iter().copied())
+            .collect()
+    };
+    let before = versions(report);
+    carry_publish(report, shard, from, to);
+    let after = versions(report);
+    for of in &mut report.degraded.restarts.incarnations {
+        let read =
+            (of.replied).and_then(|reply| before.iter().position(|version| *version == reply));
+        if let (true, Some(read)) = (of.shard == shard, read) {
+            of.replied = Some(after[read]);
+        }
+    }
+}
+
+/// For `shard`, `carry_publish` matches `from`'s session across history, capture, and `Evidence::opened` records.
+/// With `Some(to)`, each match names `to`'s session.
+/// With `None`, each matched version inherits the latest earlier unmatched version's `checkpoint`, or `None` if none
+/// exists. For `shard`, `carry_publish` removes matching capture entries and removes an `opened` row only when
+/// `row.named.session` matches `from`'s session.
+pub(crate) fn carry_publish(
+    report: &mut super::Report,
+    shard: u32,
+    from: Tenure,
+    to: Option<Tenure>,
+) {
+    let was = super::degraded::fence_of(from);
+    let now = to.map(super::degraded::fence_of);
+    let own = |named: &records::NamedCheckpoint| named.session == was;
+    for (of, versions) in &mut report.evidence.histories {
+        if of.get() != shard {
+            continue;
+        }
+        let mut kept = None;
+        for version in versions.iter_mut() {
+            match (version.checkpoint, now) {
+                (Some(mut named), Some(session)) if own(&named) => {
+                    named.session = session;
+                    version.checkpoint = Some(named);
+                }
+                (Some(named), None) if own(&named) => version.checkpoint = kept,
+                (other, _) => kept = other,
+            }
+        }
+    }
+    let row = (shard as usize).checked_sub(1);
+    if let Some(row) = row.and_then(|at| report.evidence.captures.get_mut(at)) {
+        match now {
+            Some(session) => {
+                for (named, ..) in row.iter_mut().filter(|(named, ..)| own(named)) {
+                    named.session = session;
+                }
+            }
+            None => row.retain(|(named, ..)| !own(named)),
+        }
+    }
+    let opened = &mut report.evidence.opened;
+    match now {
+        Some(session) => {
+            for row in opened.iter_mut().filter(|row| row.shard.get() == shard) {
+                for named in [&mut row.restored, &mut row.named] {
+                    if own(named) {
+                        named.session = session;
+                    }
+                }
+            }
+        }
+        None => opened.retain(|row| !(row.shard.get() == shard && own(&row.named))),
+    }
+}
+
+/// `publishers` returns tenures in history order for checkpoints that differ from the first version's checkpoint.
+/// It collapses consecutive equal sessions in the filtered sequence.
+pub(crate) fn publishers(report: &super::Report, shard: u32) -> Vec<Tenure> {
+    let versions = versions_of(report, shard);
+    let seeded = versions.first().and_then(|version| version.checkpoint);
+    let mut sessions: Vec<u64> = (versions.iter())
+        .filter_map(|version| version.checkpoint)
+        .filter(|named| Some(*named) != seeded)
+        .map(|named| named.session)
+        .collect();
+    sessions.dedup();
+    sessions.into_iter().map(super::super::tenure_of).collect()
+}
+
+/// `renumber` gives shard `shard`'s row of `Evidence::shard_versions` one store version for each version of its
+/// history. The sequence starts at the row's previous first value, or at `1` for an empty row.
+pub(crate) fn renumber(report: &mut super::Report, shard: u32) {
+    let versions = versions_of(report, shard).len();
+    for (of, stored) in &mut report.evidence.shard_versions {
+        if of.get() == shard {
+            let first = stored.first().copied().unwrap_or(1);
+            *stored = (first..).take(versions).collect();
+        }
+    }
 }
 
 /// The two witnesses of a retirement the operator served for [`FAULTED`]'s shard with the spare on `host`: the
@@ -7059,7 +7175,7 @@ impl<'c> Fleet<'c> {
         let recovery = serving.owner.recovery_report();
         let (peak_bytes, saturated) = (recovery.io_peak_bytes, recovery.io_saturated_windows);
         let share = share_of(serving.storage);
-        let mut read_bytes = super::device_reads(serving);
+        let (mut read_bytes, pass_bytes) = super::device_reads(serving);
         if after_loss
             && self.config.planted_at(Plant::RestoredEntryMiss, at)
             && let Some(n) = first
@@ -7167,7 +7283,14 @@ impl<'c> Fleet<'c> {
         self.planted |= share.owners != self.divisor(member);
         let host = self.topology.members[member].host;
         let load = peak_bytes.max(read_bytes);
-        (self.cells[at].charges).push(super::Charge { host, share, load });
+        let pass = pass_bytes;
+        let charge = super::Charge {
+            host,
+            share,
+            load,
+            pass,
+        };
+        self.cells[at].charges.push(charge);
         self.cells[at].recoveries.push(Recovered {
             tenure,
             host,
@@ -7177,6 +7300,7 @@ impl<'c> Fleet<'c> {
             share,
             peak_bytes,
             read_bytes,
+            pass_bytes,
             saturated,
         });
         self.brought_up(at, tenure, super::BringUp::Served);

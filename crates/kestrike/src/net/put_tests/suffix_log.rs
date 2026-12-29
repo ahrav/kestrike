@@ -30,8 +30,8 @@ use super::super::owner_tests::{OWNER, PRINCIPALS, key, payload};
 use super::super::put::{PutConfig, PutReport};
 use super::super::upload::UploadOutcome;
 use super::{
-    Scene, error, escrow, prepare, publish_upload, ready_upload_at, request, scene_over,
-    three_extent_storage, three_extents,
+    Scene, error, escrow, prepare, publish_upload, request, scene_over, three_extent_storage,
+    three_extents,
 };
 use crate::failover::records::{Suffix, delta_blocks};
 use crate::index::ShardIndex;
@@ -56,7 +56,7 @@ const SPAN: u64 = 5;
 /// Limits no case reaches by itself: the open block is sealed by the case alone, the queue and the uncertified
 /// allowance hold more blocks than the region, and no block stalls.
 const LIMITS: SuffixLimits = SuffixLimits {
-    flush_ns: 1 << 40,
+    flush_ns: u32::MAX,
     queue_blocks: 64,
     oldest_ns: 1 << 50,
     uncertified: 64,
@@ -800,15 +800,20 @@ fn a_placement_of_several_extents_is_refused_ahead_of_its_shard_hold() {
 
 /// The control of the guard at publication. A PUT is granted while the journal holds room for its record: six
 /// blocks stand reserved past the head. Behind the reservation other records spend those six blocks, so the log
-/// can no longer take the PUT's record when its payload is written: the publication refuses it, and the upload
-/// ends `ObjectPressure` with its payload written and nothing published.
+/// can no longer take the PUT's record when its payload is written: the fill waits for room with its body written, and
+/// at the PUT's deadline the upload ends `ObjectPressure` with nothing published.
 #[test]
 fn a_log_that_fills_behind_the_reservation_still_refuses_the_publication_with_object_pressure() {
     log_scene(|mut scene| {
         let object = payload(1_000, 38);
         open(&scene, LIMITS, (0, SPAN + 1), 0);
         let at = request(1, 1);
-        let serial = ready_upload_at(&mut scene, at, 21, &object);
+        let begin = scene.frame(1, Kind::PutBegin, at, 21, |header| {
+            header.remaining_ms = 20;
+        });
+        let serial = scene.one(1, &begin).allocation;
+        let header = scene.frame(1, Kind::PutPrepare, at, 21, prepare(serial, 1_000, 60_000));
+        assert_eq!(scene.one(1, &header).kind, Kind::PutReady);
         assert_eq!(spend(&mut scene, SPAN + 1), SPAN + 1);
         let before = (
             scene.owner.put_report(),
@@ -817,6 +822,17 @@ fn a_log_that_fills_behind_the_reservation_still_refuses_the_publication_with_ob
         let (header, body) = scene.fragment_from(1, at, serial, 21, &object, 0);
         scene.inject_edited(1, &header, &body, |_| {});
         scene.turns(20);
+        assert_eq!(
+            (
+                (replies(&mut scene).iter())
+                    .filter(|(_, status)| status.is_some())
+                    .count(),
+                scene.owner.put_report().record_waiters
+            ),
+            (0, 1),
+            "the fill waits for its record's room"
+        );
+        scene.turns(200);
         let errors: Vec<_> = (replies(&mut scene).into_iter())
             .filter_map(|(_, status)| status)
             .collect();
@@ -973,49 +989,74 @@ fn a_prepare_the_claim_would_refuse_ends_under_the_journal_s_cause_at_a_required
     });
 }
 
-/// A volume that refuses fills by its own word is not asked for its log's bound. At the bound of an ended ring
-/// ([`end_ring_at_its_bound`]), where the plan of a PUT's record refuses it and the journal is short of room, a
-/// PREPARE on a withdrawn volume draws no reply and waits for the room, which no step raises. At the end of its run
-/// wait, twenty turns, it ends `ObjectPressure` with no payload written, counted for want of the journal's room and
-/// under neither cause of the log.
+/// Volume withdrawal takes precedence over log refusal and journal room shortage at the ring bound.
 #[test]
-fn a_put_on_a_withdrawn_volume_waits_at_the_bound_of_an_ended_ring_and_counts_no_cause_of_the_log()
-{
-    /// Microseconds a claim waits before its PUT ends, twenty of the scene's turns.
-    const SPAN_US: u64 = 2_000;
-    let config = OwnerConfig {
-        put: PutConfig {
-            run_wait_us: SPAN_US,
-            ..OWNER.put
-        },
-        ..OWNER
-    };
-    let storage = storage_prefixed_as(FIXTURE, CHUNK_LEN);
-    scene_over(storage, config, &PRINCIPALS, |mut scene| {
+fn a_put_on_a_withdrawn_volume_ends_closed_at_the_bound_of_an_ended_ring() {
+    log_scene(|mut scene| {
         end_ring_at_its_bound(&mut scene);
         assert_eq!(scene.storage.withdraw(), Readiness::Withheld);
         let writes = scene.owner.volume_report().writes_submitted;
         send_prepare(&mut scene, 1, 20, &payload(1_000, 41));
-        scene.turns(4);
-        assert_eq!(
-            (replies(&mut scene), scene.owner.put_report().run_waiters),
-            (Vec::new(), 1),
-            "the log's bound refuses no PREPARE of a withdrawn volume"
-        );
-        scene.turns(SPAN_US / 100);
+        scene.polls(1);
         let report = scene.owner.put_report();
         assert_eq!(
             (
                 replies(&mut scene),
                 journal_counts(&report),
+                report.run_waiters,
                 scene.owner.volume_report().writes_submitted - writes
             ),
             (
-                vec![(Kind::PutError, Some(Status::ObjectPressure))],
-                (1, 1, (0, 0), 1, (0, 0)),
+                vec![(Kind::PutError, Some(Status::Closed))],
+                (1, 0, (0, 0), 0, (0, 0)),
+                0,
                 0
             ),
-            "{report:?}"
+            "the volume's own cause ends the PUT in the poll that takes its PREPARE: {report:?}"
+        );
+    });
+}
+
+/// Volume withdrawal takes precedence over an existing wait for journal room.
+#[test]
+fn a_put_that_waits_for_the_journal_s_room_ends_closed_in_the_poll_behind_a_withdrawal() {
+    log_scene(|mut scene| {
+        open(&scene, LIMITS, (0, SPAN), 0);
+        assert_eq!(
+            scene.storage.admits_prepare(1, 1),
+            Ok(Err(SuffixShort::Room)),
+            "premise: the journal is short of room and the log refuses nothing"
+        );
+        let writes = scene.owner.volume_report().writes_submitted;
+        send_prepare(&mut scene, 1, 20, &payload(1_000, 43));
+        scene.turns(8);
+        let waiting = scene.owner.put_report();
+        assert_eq!(
+            (
+                replies(&mut scene),
+                journal_counts(&waiting),
+                waiting.run_waiters
+            ),
+            (Vec::new(), (0, 0, (0, 0), 1, (0, 0)), 1),
+            "a volume that takes fills keeps the PUT waiting for the journal's room: {waiting:?}"
+        );
+        assert_eq!(scene.storage.withdraw(), Readiness::Withheld);
+        scene.polls(1);
+        let report = scene.owner.put_report();
+        assert_eq!(
+            (
+                replies(&mut scene),
+                journal_counts(&report),
+                report.run_waiters,
+                scene.owner.volume_report().writes_submitted - writes
+            ),
+            (
+                vec![(Kind::PutError, Some(Status::Closed))],
+                (1, 0, (0, 0), 1, (0, 0)),
+                0,
+                0
+            ),
+            "the claim of the poll behind the withdrawal ends the PUT under the volume's own cause: {report:?}"
         );
     });
 }

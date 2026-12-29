@@ -67,16 +67,19 @@ pub(crate) enum Files {
     Named,
 }
 
-/// For an unheld start, native initialization uses the resolved path that [`apart`](crate::bind::apart) checked.
+/// Every initialization uses `placed` to select its hugepage directory. For `held: None`, `placed` checks that `config.hugepage_dir` can form a C string, then returns the resolved path from [`apart`](crate::bind::apart). For `Some(held)`, `placed` uses `held.directory()`.
 pub(crate) fn placed(
     config: &EnvConfig<'_>,
     held: Option<&HeldStart>,
 ) -> Result<(PathBuf, Files), EnvError> {
     match held.map(HeldStart::directory) {
-        None => match crate::bind::apart(config.hugepage_dir) {
-            Ok(resolved) => Ok((resolved, Files::Unlinked)),
-            Err(refused) => Err(EnvError::Directory(refused.to_string())),
-        },
+        None => {
+            hugedir(config.hugepage_dir).ok_or(EnvError::Config)?;
+            match crate::bind::apart(config.hugepage_dir) {
+                Ok(resolved) => Ok((resolved, Files::Unlinked)),
+                Err(refused) => Err(EnvError::Directory(refused.to_string())),
+            }
+        }
         Some(Ok(made)) => Ok((made.path().to_owned(), Files::Named)),
         Some(Err(_)) => Err(EnvError::Config),
     }
@@ -833,7 +836,7 @@ impl Environment {
     ///
     /// [`EnvError`] naming the step that refused or failed:
     ///
-    /// - `Config` and `AlreadyInitialized` return before any native step.
+    /// - `Config`, `Directory` and `AlreadyInitialized` return before any native step.
     /// - `PreInit` returns before SPDK's environment init.
     /// - `Pin` returns before SPDK's environment init, and at
     ///   [`PinStep::Posture`] before the latch is set. At
@@ -932,7 +935,7 @@ impl Environment {
         reserved: Option<&mut Option<Reservation<'_>>>,
         kept: Option<&mut String>,
     ) -> Result<Self, EnvError> {
-        let env = Self::initialize_files(config, steps, reserved, kept, Files::Unlinked)?;
+        let env = Self::initialize_files(config, None, steps, reserved, kept)?;
         // A caller of this road has no stop to prove ahead of a finalizer. An environment that a refused hold left unready stays live for the life of the process, with its ring and its pins, and the refusal counts as probed.
         match env.unheld {
             Some(refused) => Err(EnvError::Pin(refused)),
@@ -946,23 +949,20 @@ impl Environment {
         reservation: &mut Option<Reservation<'static>>,
         kept: Option<&mut String>,
     ) -> Result<Self, EnvError> {
-        let (dir, files) = placed(config, held)?;
-        let config = EnvConfig {
-            hugepage_dir: &dir,
-            ..config.clone()
-        };
-        Self::initialize_files(&config, &mut Native, Some(reservation), kept, files)
+        Self::initialize_files(config, held, &mut Native, Some(reservation), kept)
             .inspect_err(|_| super::log::written())
     }
 
+    /// `initialize_files` passes the directory from [`placed`] to the native steps. If `placed` returns an error, `initialize_files` propagates it before setting the latch or calling the first native step.
     fn initialize_files(
         config: &EnvConfig<'_>,
+        held: Option<&HeldStart>,
         steps: &mut impl EnvSteps,
         reserved: Option<&mut Option<Reservation<'_>>>,
         kept: Option<&mut String>,
-        files: Files,
     ) -> Result<Self, EnvError> {
-        let dir = hugedir(config.hugepage_dir).ok_or(EnvError::Config)?;
+        let (placed, files) = placed(config, held)?;
+        let dir = hugedir(&placed).ok_or(EnvError::Config)?;
         if config.core >= sys::RTE_MAX_LCORE {
             return Err(EnvError::Config);
         }

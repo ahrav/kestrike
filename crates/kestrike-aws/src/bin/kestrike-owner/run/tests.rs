@@ -957,11 +957,17 @@ fn a_run_whose_mappings_record_no_binding_or_another_than_its_plan_s_ends_with_s
     record(&state, Some(&mapping(DeviceKind::Ebs, 0x8061)));
     let planned = mapping(DeviceKind::Nvme, 0xcd01);
     let (status, lines, _) = planned_run(&config, Some(planned), BUDGETS);
-    let other = "kestrike-owner: run: the mappings record another device entry under the owner lock than \
-                 the plan was made on: 0000:00:1f.0 of kind ebs against 0000:00:1f.0 of kind nvme\n";
+    let loaded = kestrike::host::lab::lab_provision(&config, &Host::system());
+    let slots = loaded.expect("the lab configuration loads").1.keys_max + 64;
+    let other = format!(
+        "kestrike-owner: run: the engine budget holds the last bytes of a record for {slots} of the \
+         storage's {slots} slots\n\
+         kestrike-owner: run: the mappings record another device entry under the owner lock than the plan \
+         was made on: 0000:00:1f.0 of kind ebs against 0000:00:1f.0 of kind nvme\n"
+    );
     assert_eq!(
         (status, lines.as_str()),
-        (1, other),
+        (1, other.as_str()),
         "a run that holds its plan to no binding goes on to the assignment's read"
     );
     removed([files, state]);
@@ -1429,7 +1435,7 @@ fn a_start_leaves_a_device_in_reach_unless_it_ended_ahead_of_the_environment_or_
         len: 1 << 21,
         code: OsCode(libc::EINVAL),
     });
-    let rows: [(&str, Start, bool); 25] = [
+    let rows: [(&str, Start, bool); 27] = [
         (
             "the claim",
             refused(StartError::CallerClaim(words()), whole(&[])),
@@ -1450,6 +1456,22 @@ fn a_start_leaves_a_device_in_reach_unless_it_ended_ahead_of_the_environment_or_
             "the environment's configuration",
             refused(
                 StartError::Environment(EnvError::Config),
+                whole(&[ArenaRelease]),
+            ),
+            false,
+        ),
+        (
+            "the environment's native log",
+            refused(
+                StartError::Environment(EnvError::Capture),
+                whole(&[ArenaRelease]),
+            ),
+            false,
+        ),
+        (
+            "the environment's pre-init hook",
+            refused(
+                StartError::Environment(EnvError::PreInit(12)),
                 whole(&[ArenaRelease]),
             ),
             false,
