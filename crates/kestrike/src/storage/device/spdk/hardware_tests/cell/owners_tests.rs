@@ -4,7 +4,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use super::cap::Capped;
-use super::counted::{late_ns, unattended};
+use super::counted::{Seated, Several, asked as asked_of, late_ns, unattended};
+use super::lent::entered;
 use super::loads::{Answer, Ask, End, Load, Pace, Planned, Stated, Tenure};
 use super::ops::{BLOCK, BLOCKS, Class, Compare, Op, Pool, Request};
 use super::owner::{CellRig, Cut};
@@ -875,5 +876,110 @@ fn the_seats_of_two_and_of_four_owners_of_a_drive_are_stated_by_role_with_one_pr
     assert_eq!(
         seated(&high.iter().collect::<Vec<_>>(), 20).unwrap_err(),
         "owner 0 names no turn below processor 128"
+    );
+}
+
+fn worded(pairs: &[(&str, &str)]) -> Result<Option<Several>, String> {
+    let product = [
+        ("OWNER", "product"),
+        ("SINCE_TRIM_BYTES", "0"),
+        ("BESIDE_RELEASE", "{}"),
+    ];
+    let words: std::collections::HashMap<String, std::ffi::OsString> =
+        (product.iter().chain(pairs))
+            .map(|(name, word)| (format!("KESTRIKE_CELL_{name}"), (*word).into()))
+            .collect();
+    let turned = asked_of(&|name| words.get(name).cloned());
+    turned.map(|turned| turned.expect("the product's owner is named").several)
+}
+
+const TWO: [(&str, &str); 4] = [
+    ("OWNERS", "2"),
+    ("OWNERS_STATE", "/var/lib/owners"),
+    ("OWNERS_SEATS", "4/5-10/11,12;13/14-19/20,21"),
+    ("OWNERS_RECORD", "/var/tmp/owners.json"),
+];
+
+#[test]
+fn the_words_of_two_owners_name_their_count_their_seats_their_state_and_the_record() {
+    let seat = |turn: u32, recovery: std::ops::RangeInclusive<usize>, peers: [usize; 2]| Seated {
+        turn,
+        recovery: recovery.collect(),
+        peers: peers.to_vec(),
+    };
+    let several = Several {
+        state: PathBuf::from("/var/lib/owners"),
+        seats: vec![seat(4, 5..=10, [11, 12]), seat(13, 14..=19, [20, 21])],
+        record: PathBuf::from("/var/tmp/owners.json"),
+    };
+    assert_eq!(worded(&TWO), Ok(Some(several)));
+    assert_eq!(worded(&[]), Ok(None));
+    assert_eq!(worded(&[("OWNERS", "1")]), Ok(None));
+    let with = |name: &'static str, word: &'static str| {
+        let mut words: Vec<_> = TWO.into_iter().filter(|(kept, _)| *kept != name).collect();
+        words.push((name, word));
+        worded(&words).expect_err("a refusal")
+    };
+    for (name, word) in [
+        ("OWNERS", "0"),
+        ("OWNERS", "9"),
+        ("OWNERS", "02"),
+        ("OWNERS", "3"),
+        ("OWNERS_SEATS", "4/5-10/11,12"),
+        ("OWNERS_SEATS", "4/5-10/11;13/10-19/20"),
+        ("OWNERS_SEATS", "4/5-10/11;13/14-19"),
+        ("OWNERS_SEATS", "4/10-5/11;13/14-19/20"),
+        ("OWNERS_SEATS", "4/5-10/11;13/14-19/20;"),
+        ("OWNERS_STATE", "owners"),
+        ("OWNERS_RECORD", "/"),
+    ] {
+        let refused = with(name, word);
+        let named = if (name, word) == ("OWNERS", "3") {
+            "OWNERS_SEATS"
+        } else {
+            name
+        };
+        assert!(
+            refused.starts_with(&format!("KESTRIKE_CELL_{named}: ")),
+            "{word}: {refused}"
+        );
+    }
+    let beside = with("PLAYS", "tape:100");
+    assert!(beside.starts_with("KESTRIKE_CELL_OWNERS: "), "{beside}");
+    let alone = worded(&[("OWNERS_STATE", "/var/lib/owners")]).expect_err("no count");
+    assert_eq!(alone, "KESTRIKE_CELL_OWNERS_STATE: set with no OWNERS");
+}
+
+/// The product's admission reads each owner's directory for the entry of that owner's range.
+#[test]
+fn each_owner_s_state_directory_takes_its_range_s_entry_and_a_record_of_another_range_is_refused() {
+    let simulated = Simulated::new(2, Plant::Nothing);
+    let state = |at: usize| simulated.setups[at].lock().unwrap().state.clone();
+    let (members, _) = simulated.owners();
+    let laid = |at: usize| OwnerLock::acquire(&state(at)).unwrap().mappings();
+    let drive = Mappings {
+        nvme: Some(simulated.drive.clone()),
+        ..laid(0).unwrap()
+    };
+    for at in 0..2 {
+        std::fs::remove_file(state(at).join("mappings")).unwrap();
+    }
+    assert_eq!(entered(&drive, &members), Ok(()));
+    for (at, member) in members.iter().enumerate() {
+        let read = laid(at).unwrap();
+        assert_eq!(read.nvme.as_ref(), Some(member.plan.mapped()), "owner {at}");
+        assert_eq!(
+            (read.instance, read.boot),
+            (drive.instance.clone(), drive.boot.clone())
+        );
+    }
+    let crossed: Vec<Member> = members.into_iter().rev().collect();
+    let swapped = [state(0), state(1)];
+    let mut crossed = crossed;
+    crossed[0].state.clone_from(&swapped[0]);
+    let refused = entered(&drive, &crossed).unwrap_err();
+    assert!(
+        refused.contains("its host-local record names vol-0123456789abcde20"),
+        "{refused}"
     );
 }

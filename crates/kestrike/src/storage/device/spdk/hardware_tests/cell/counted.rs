@@ -55,7 +55,7 @@ pub(crate) struct Turned {
     ahead: bool,
     turn_cpu: Option<u32>,
     commit: Option<String>,
-    several: Option<Several>,
+    pub(super) several: Option<Several>,
 }
 
 fn turn_cpu(var: Var<'_>) -> Result<Option<u32>, String> {
