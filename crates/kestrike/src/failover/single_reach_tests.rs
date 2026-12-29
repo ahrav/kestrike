@@ -8,7 +8,7 @@ use crate::failover::records::{ATTEMPTS_MAX, CoveragePage, Label, NamedCheckpoin
 use crate::failover::restart::tests as restart_fixture;
 use crate::failover::restart::tests::fences;
 use crate::storage::gate_fixture::{bounds_with, limits};
-use crate::storage::store::sim::{Arm, Shared};
+use crate::storage::store::sim::{Arm, Asking, MemLog, Shared};
 use crate::storage::store_tests::{client, shard};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1769,6 +1769,41 @@ fn a_single_reach_restart_mints_behind_its_bound_bump_and_fences_every_page() {
 #[should_panic(expected = "the bump committed before the mint")]
 fn negative_control_a_restart_that_mints_from_its_first_read_with_no_bump() {
     with_plant(Plant::MintWithoutBump, restart_mints_behind_its_bump);
+}
+
+#[test]
+fn a_single_reach_restart_whose_bump_is_answered_throttled_once_mints_behind_its_one_commit() {
+    use crate::storage::store::Ask;
+    let store = restart_store(single(restart_fixture::shard_record(3), instance()));
+    let before = shard_version(&store);
+    let asking = Asking::over(&store).clocked();
+    asking
+        .record
+        .borrow_mut()
+        .push_back(Arm::Throttled { commit: false });
+    let mut client = Client::open(asking.clone(), MemLog::default()).unwrap();
+    let mut script = restart_script();
+    let (restarted, _) = restart_for(restart_holder(), instance())
+        .run(&mut client, &restart_fixture::sample(), &mut script)
+        .expect("the second ask of the bound bump commits");
+    assert_eq!(script.calls(), ["start", "ready", "mint"]);
+    let after = shard_now(&store);
+    assert_eq!(after.attempts, 4, "the bump raised E once");
+    assert_eq!(shard_version(&store), before + 1, "one shard write");
+    assert_eq!(
+        after.binding,
+        Some(TenureBinding {
+            instance: restart_holder().instance,
+            execution: execution_bytes(),
+        })
+    );
+    assert_eq!(restarted.session().target(), Target::of(&after));
+    let asks: Vec<Ask> = (asking.asks.borrow().iter())
+        .map(|&(_, ask, _)| ask)
+        .collect();
+    assert_eq!(asks, [Ask::Full, Ask::Rest]);
+    let leads = asking.leads.borrow();
+    assert_eq!(leads[0], leads[1]);
 }
 
 #[test]
