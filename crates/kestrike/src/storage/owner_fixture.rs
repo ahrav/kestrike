@@ -1296,7 +1296,7 @@ pub(crate) fn write_holds(storage: &Storage<TestPlatform>) -> (Vec<(u64, u64)>, 
     let mut tables = access.tables();
     let extents = tables.extents();
     let holds = (extents.holds().iter())
-        .map(|held| (held.start, held.len))
+        .map(|held| (held.start_unit(), u64::from(held.len_units())))
         .collect();
     let units = extents.held_units();
     access.release();

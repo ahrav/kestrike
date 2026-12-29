@@ -182,6 +182,10 @@ const KEPT_MOST: u32 = 64;
 
 const UNPRESSED_VICTIMS: usize = 2;
 
+const FIT_MOST: u8 = 16;
+
+const PROBE_EVERY: u64 = 16;
+
 /// The stage the cursor stands in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(usize)]
@@ -240,6 +244,8 @@ pub(super) struct MaintainCursor {
     pub(super) kept_limit: std::sync::atomic::AtomicU32,
     /// `left_short` holds the [`DomainReport::lacks`] score from the last Headroom selection step.
     left_short: AtomicU64,
+    fit: std::sync::atomic::AtomicU8,
+    probe: AtomicU64,
     /// Saturating totals over every call; they decide nothing.
     pub(super) evicted: AtomicU64,
     pub(super) expired: AtomicU64,
@@ -265,6 +271,8 @@ impl MaintainCursor {
             restart_at_tail: std::sync::atomic::AtomicBool::new(false),
             kept_limit: std::sync::atomic::AtomicU32::new(1),
             left_short: AtomicU64::new(0),
+            fit: std::sync::atomic::AtomicU8::new(0),
+            probe: AtomicU64::new(0),
             evicted: AtomicU64::new(0),
             expired: AtomicU64::new(0),
             short_stages: AtomicU64::new(0),
@@ -283,6 +291,10 @@ impl MaintainCursor {
         self.window
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn fits(&self) -> bool {
+        self.fit.load(Ordering::Relaxed) > 0
     }
 }
 
@@ -420,6 +432,8 @@ pub struct DomainReport {
     pub longest_run: u64,
     /// KEPT-RUN's threshold in units.
     pub kept_run: u64,
+    pub unfit_units: u64,
+    pub late_units: u64,
     pub sweep_step: u64,
     pub sweep_taken: u32,
 }
@@ -434,7 +448,7 @@ impl DomainReport {
     fn counted_units(&self) -> u64 {
         let free = match self.policy_keeps_runs() {
             true => (self.placeable_units + self.charge_units - 1).min(self.free_units),
-            false => self.free_units,
+            false => self.free_units.saturating_sub(self.unfit_units),
         };
         free.saturating_sub(self.escrow_units) + self.in_flight_units
     }
@@ -636,6 +650,10 @@ impl MaintainReport {
 
 /// An open call's report, or the close service's once admission closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "every maintenance call returns its report by value; a boxed variant would allocate in each call"
+)]
 pub enum Maintained {
     Open(MaintainReport),
     Closed(ClosingReport),
@@ -1319,7 +1337,18 @@ impl<P: Platform> Storage<P> {
                 budget
                     .debit(WorkKind::Comparison)
                     .expect("the stage minimum covered the predicate read");
-                let read = self.read_domain(tables, marks);
+                let mut read = self.read_domain(tables, marks);
+                let step = self.inserted();
+                let due =
+                    step.wrapping_sub(self.maintain.probe.load(Ordering::Relaxed)) >= PROBE_EVERY;
+                if !read.ordered && read.late_units > 1 && !self.maintain.fits() && due {
+                    self.maintain.probe.store(step, Ordering::Relaxed);
+                    let fit = self.candidates_fit(tables, read.late_units, FIT_MOST);
+                    if fit >= FIT_MOST / 2 {
+                        self.maintain.fit.store(fit, Ordering::Relaxed);
+                        read.unfit_units = tables.short_units(read.late_units);
+                    }
+                }
                 short = read.short();
                 let limit = u32::try_from(marks.min_free_slots).unwrap_or(u32::MAX);
                 let limit = limit.min(KEPT_MOST);
@@ -1385,13 +1414,26 @@ impl<P: Platform> Storage<P> {
                     ..
                 })
             );
-            if matches!(evicted.commit, Some(Commit::Evicted { .. })) {
-                saturating_add(&self.maintain.evicted_units, evicted.units);
-            }
             let domain = report
                 .domain
                 .as_ref()
                 .expect("the selection hold read the domain");
+            if matches!(evicted.commit, Some(Commit::Evicted { .. })) {
+                saturating_add(&self.maintain.evicted_units, evicted.units);
+                let before = self.maintain.fit.load(Ordering::Relaxed);
+                if domain.late_units > 1 && before > 0 {
+                    let fit = match evicted.units as u64 >= domain.late_units {
+                        true => (before + 1).min(FIT_MOST),
+                        false => before - 1,
+                    };
+                    self.maintain.fit.store(fit, Ordering::Relaxed);
+                    if fit == 0 {
+                        self.maintain
+                            .probe
+                            .store(self.inserted(), Ordering::Relaxed);
+                    }
+                }
+            }
             // When `claimable_units == 0`, evictions in flight keep `units_short` false
             // and certification stalls, only readers leaving grace can recover capacity.
             let only_in_flight =
@@ -1579,6 +1621,10 @@ impl<P: Platform> Storage<P> {
         }
     }
 
+    fn inserted(&self) -> u64 {
+        self.pool.insert_step.load(Ordering::Relaxed)
+    }
+
     /// The domain's exact state under the caller's hold on the pool gate.
     #[inline(always)]
     pub(super) fn read_domain(
@@ -1595,12 +1641,18 @@ impl<P: Platform> Storage<P> {
         // between two reads cannot leave them disagreeing.
         let escrow_units = self.pool.telemetry().escrow();
         let sweep = self.sweep();
+        let ordered = tables.places() != 0;
+        let late_units = tables.late_units();
+        let unfit_units = match !ordered && self.maintain.fits() {
+            true => tables.short_units(late_units),
+            false => 0,
+        };
         DomainReport {
             free_units,
             placeable_units,
             charge_units,
             used_units: payload_units - free_units,
-            ordered: tables.places() != 0,
+            ordered,
             reserve_units,
             claimable_units: super::reserve::claimable(free_units, reserve_units, escrow_units),
             escrow_units,
@@ -1620,6 +1672,8 @@ impl<P: Platform> Storage<P> {
             read_limit: marks.read_units,
             longest_run: tables.longest_part_run(),
             kept_run: self.pool.telemetry().kept_run(),
+            unfit_units,
+            late_units,
             sweep_step: sweep.start,
             sweep_taken: sweep.victims,
         }

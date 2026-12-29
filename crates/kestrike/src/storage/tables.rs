@@ -770,6 +770,16 @@ impl Tables<'_> {
     }
 
     #[inline(always)]
+    pub(crate) fn short_units(&mut self, below: u64) -> u64 {
+        self.extents().short_units(below)
+    }
+
+    #[inline(always)]
+    pub(crate) fn late_units(&mut self) -> u64 {
+        self.extents().late_units()
+    }
+
+    #[inline(always)]
     pub(crate) fn payload_and_charge(&mut self) -> (u64, u64) {
         let extents = self.extents();
         (extents.payload_units(), extents.charge())
