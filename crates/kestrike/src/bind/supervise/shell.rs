@@ -296,7 +296,7 @@ pub(super) enum Plant {
     KeepsTheGuard,
     /// Builds its agent over the fixture's key and assignment, whatever the shell's one read answered.
     BuildsUnverified,
-    /// Leaves the agent's turn out of a start's carrying-out.
+    /// Leaves out the agent's turn of a due tick, ahead of the start that tick asks for.
     StartsUntaken,
 }
 
@@ -547,9 +547,9 @@ impl Shell<'_> {
         }
     }
 
-    /// Carries out the core's start of `incarnation` behind the label `ended`: gives the agent its turn
-    /// ahead of the start (AGENT-TURN), launches the child and writes the record's `start` line, or answers
-    /// a launch that made no child with that start's end (ONE-END-A-START).
+    /// Carries out the core's start of `incarnation` behind the label `ended`: launches the child and writes
+    /// the record's `start` line, or answers a launch that made no child with that start's end
+    /// (ONE-END-A-START).
     ///
     /// # Errors
     ///
@@ -560,13 +560,6 @@ impl Shell<'_> {
         ended: Option<Ended>,
         unsettled: bool,
     ) -> Result<Option<Output>, Failed> {
-        #[cfg(test)]
-        let untaken = PLANT.get() == Some(Plant::StartsUntaken);
-        #[cfg(not(test))]
-        let untaken = false;
-        if !untaken {
-            self.turn();
-        }
         let words = |status: RawFd| (self.program.words)(incarnation, ended, unsettled, status);
         match launch(self.program.path, &words, (incarnation, self.spaced), ended) {
             Launch::Started(child) => {
@@ -608,8 +601,10 @@ impl Shell<'_> {
     }
 
     /// One turn with no child: the tick the core asked for once its time has come, or the first tick of an
-    /// idle core, and otherwise a sleep to that time, a turn at most, and the agent's turn behind it
-    /// (AGENT-TURN).
+    /// idle core, each behind the agent's turn, and otherwise a sleep to that time, a turn at most, and the
+    /// agent's turn behind it (AGENT-TURN). The core gets the clock's reading behind the agent's turn, for
+    /// the spacing of the start and for the tick that dates it, so the time that turn's install takes is no
+    /// part of the child's run.
     fn rest(&mut self) -> Result<Option<Output>, Failed> {
         let now_us = self.now_us();
         let due = match self.wake {
@@ -618,6 +613,14 @@ impl Shell<'_> {
         };
         if due {
             self.wake = None;
+            #[cfg(test)]
+            let untaken = PLANT.get() == Some(Plant::StartsUntaken);
+            #[cfg(not(test))]
+            let untaken = false;
+            if !untaken {
+                self.turn();
+            }
+            let now_us = self.now_us();
             self.spaced = self.core.spaced(now_us);
             if let Some(output) = self.core.step(Event::Tick { now_us }) {
                 return Ok(Some(output));

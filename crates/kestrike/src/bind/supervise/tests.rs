@@ -3464,8 +3464,8 @@ fn a_final_status_handed_over_ahead_of_a_start_is_sealed_where_a_seal_is_due_and
     );
 }
 
-/// The control of the two judges above: a shell that leaves the agent's turn out of a start's carrying-out
-/// takes nothing between the hand-over and the successor's launch, so with a seal due the report that
+/// The control of the two judges above: a shell that leaves out the agent's turn of the tick that starts a
+/// child takes nothing between the hand-over and the successor's launch, so with a seal due the report that
 /// stands at the successor's start carries no entry of the final status, and with none due the cell still
 /// holds that status there.
 #[test]
@@ -3512,8 +3512,8 @@ fn slow_policy() -> Policy {
 /// periods, the report that stands when the shell asks for the successor's words is at least two sequences
 /// above the report that stood at the first child's end. Both are read on the shell's thread: the one at
 /// the end in the exit table, behind the turn that reaped the child and ahead of the backoff, and the one
-/// at the start behind the start's own turn. So no turn of the running child adds a sequence between the
-/// two, the start's own turn makes one seal at the most, and the other was made in the backoff. Three
+/// at the start behind the turn of the tick that starts it. So no turn of the running child adds a sequence
+/// between the two, that tick's turn makes one seal at the most, and the other was made in the backoff. Three
 /// seals fall due in that backoff and the case asks for one of them, so a shell whose thread stands still
 /// for a period and a half of it still passes; the backoff's length is a lower bound on the time that
 /// passed and no reading of how many turns the shell had. A shell
@@ -3614,6 +3614,56 @@ fn a_report_that_is_not_installed_is_said_once_and_changes_no_start() {
                 "end 2 exit=0 label=stopped",
             ];
             assert_eq!(stage.told(), told);
+        },
+    );
+}
+
+/// The time an install ahead of a start takes is no part of the run the core reads for that start's child:
+/// the core dates a start by the tick that asks for it, and that tick's reading of the boot clock stands
+/// behind the agent's turn. Over a keyed stage with a directory at the report's staging name, the agent's
+/// first seal is due at its first turn, ahead of the first start, and its install fails with one line,
+/// which the shell says from that turn. Inside that line, on the shell's thread, the case reads the boot
+/// clock until it reads a later microsecond, so no tick read ahead of the turn ties with the later reading.
+/// The first incarnation is the first start's tick, with no earlier incarnation to pass, so it reads at or
+/// above that later reading. A shell that read the tick first and gave its agent the turn behind it, on the
+/// way to the launch, would start an incarnation below it.
+#[test]
+fn an_install_ahead_of_a_start_stands_ahead_of_the_reading_that_dates_the_start() {
+    exact_child::run(
+        "bind::supervise::tests::an_install_ahead_of_a_start_stands_ahead_of_the_reading_that_dates_the_start",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::keyed("supervise-start-behind-install");
+            let at = stage.state.join(format!("{REPORT_NAME}{STAGING_SUFFIX}"));
+            DirBuilder::new().mode(0o700).create(&at).unwrap();
+            let uninstalled = "the report file was not replaced: Is a directory (os error 21)\n";
+            let behind_us = Cell::new(None);
+            let failed = |line: &[u8]| {
+                if line.ends_with(uninstalled.as_bytes()) {
+                    let read_us = boot_us();
+                    let later = std::iter::repeat_with(boot_us).find(|&us| us > read_us);
+                    behind_us.set(later);
+                }
+            };
+            let staging = Staging {
+                ahead: &|_| (),
+                cell: &StatusCell::default(),
+                exited: &exited,
+                laid: &|_, _| Vec::new(),
+                policy: policy(),
+                said: &failed,
+            };
+            let (ended, said) = ran(&stage, &["serve"], &staging, |stage| {
+                until("the start", || stage.starts().first().cloned());
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, format!("kestrike-owner: supervise: {uninstalled}"));
+            let behind_us = behind_us.get().expect("the failed install's line");
+            let first = run_of(&stage.starts()[0]).get();
+            assert!(
+                first >= behind_us,
+                "incarnation {first} below {behind_us}, read inside the install's line"
+            );
         },
     );
 }
