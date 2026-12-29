@@ -415,7 +415,9 @@ fn last_receipt(mut log: impl BufRead, line: &mut Vec<u8>) -> io::Result<Option<
 
 /// The reading of the lane receipt that `receipt` names. `close` takes the receipt's file once its
 /// bytes are read; an open, read, or close error or a nonregular file yields `None`. Invalid
-/// UTF-8, malformed JSON, or a missing or null `hardware.credited` also yields `None`. So does
+/// UTF-8, malformed JSON, a member that an object of the receipt holds twice, or a missing or
+/// null `hardware.credited` also yields `None`: the lane writes no member twice, and of two
+/// values of one member the reader could hold the entry to one alone. So does
 /// an entry of `cases` that the lane does not write, which is read in every entry ahead of the
 /// scans for a failed test and for a death by a signal: one that is no object, one whose
 /// `summary` stands and is no array, one whose `exit` stands and is neither null nor an integer
@@ -434,7 +436,8 @@ fn read_receipt(
 ) -> Option<Reading> {
     let named = receipt.filter(|receipt| !receipt.is_empty())?.to_os()?;
     let data = regular_closed(&pure(Path::new(&named)), close).ok()?;
-    let Value::Object(mut document) = json::parse(std::str::from_utf8(&data).ok()?).ok()? else {
+    let text = std::str::from_utf8(&data).ok()?;
+    let Value::Object(mut document) = json::parse_unique(text).ok()? else {
         return None;
     };
     let Some(Value::Object(mut hardware)) = document.remove("hardware") else {
