@@ -112,11 +112,11 @@
   the reconciler's retirement reads the shard record first and finds none while its shard has no record
   (`StoreError::Absent`): record its id, its volume record and the
   read of that shard's record and escalate to `{escalation_owner}`. Ahead of the first listing, record the file
-  that `PATH` resolves for `aws` (`type -P aws` in bash). Run both listings as written and add no
+  that `PATH` resolves for `aws` (`type -P aws` in bash) and compare it with `{aws_cli}`. Run both listings as written and add no
   option to them: each ignores the endpoint URLs that the shell's environment and the profile's configuration set
   and runs the AWS CLI on `PATH`, as step 2's scan does. That selects the endpoints of `{region}` where the
-  recorded file is the AWS CLI that the site installed, and authenticates no account; where it is another file,
-  or cannot be shown to be that one, both listings are unread. `--query` prints the volumes alone, so a listing that `--max-items` cut carries no
+  recorded file is `{aws_cli}`, the AWS CLI that the site installed, and authenticates no account; where it is another file,
+  or the operator file holds no `{aws_cli}`, both listings are unread. `--query` prints the volumes alone, so a listing that `--max-items` cut carries no
   `NextToken` to show it. For each token value, with one volume under it or more, read the receipt `replacement#<shard>` and
   the shard record `shard#<shard>` of the token's shard ([reading a store record](README.md#reading-a-store-record)),
   with the shard taken from the token as step 2's Target proof reads it: the Deviation's cases turn on those two
