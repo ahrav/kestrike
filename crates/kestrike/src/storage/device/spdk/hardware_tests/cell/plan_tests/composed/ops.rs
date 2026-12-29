@@ -434,11 +434,11 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
         };
         let now_us = turn.now_us();
         let waiting = turn.waited();
-        let first_holds = waiting
-            .first()
-            .is_some_and(|&(_, until_us)| turn.holds(until_us));
+        let first = waiting.iter().position(|&(_, until_us)| now_us < until_us);
+        let first_holds = first.is_some_and(|first| turn.holds(waiting[first].1));
         for (at, (id, until_us)) in waiting.into_iter().enumerate() {
-            if at > 0 && first_holds && now_us < until_us {
+            let later = first.is_some_and(|first| at > first);
+            if later && first_holds && now_us < until_us {
                 self.waited();
                 if let Some(turn) = &mut self.turn {
                     turn.still(id, until_us);

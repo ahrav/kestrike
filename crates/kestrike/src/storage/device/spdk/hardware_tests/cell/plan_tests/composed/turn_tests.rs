@@ -507,11 +507,13 @@ fn a_later_waiter_makes_no_claim_once_the_first_has_waited_half_its_run_wait_and
             assert_eq!(driven.ended, [], "{at_us}");
         }
         driven.turn(5_300, &[]);
-        assert_eq!(driven.ended, [(1, Outcome::Refused)]);
-        assert_eq!(claims(driven, 2), 0, "the pass of the first waiter's end");
+        assert_eq!(driven.ended[0], (1, Outcome::Refused));
+        assert_eq!(
+            claims(driven, 2),
+            1,
+            "key 2 is the first waiter left in the pass of key 1's end"
+        );
         driven.turn(5_400, &[]);
-        assert_eq!(claims(driven, 2), 1, "key 2 is the first waiter");
-        driven.turn(5_500, &[]);
         assert_eq!(driven.ended.last(), Some(&(2, Outcome::Acked)));
     });
     driven(Some(TURN), &plays, |driven| {
