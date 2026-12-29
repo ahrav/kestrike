@@ -128,7 +128,7 @@ pub struct Rest {
 impl Rest {
     pub const NONE: Self = Self { units: 0, slots: 0 };
 
-    pub(crate) const SHARE: u64 = 32;
+    pub(crate) const SHARE: u64 = 16;
 
     /// Two round trips of a store of 20 ms, taken twice: a step is asked once half of the rest waits, and the
     /// other half holds the removals of the step that is out and of the one behind it.
@@ -830,6 +830,10 @@ impl AttachShape {
         }
     }
 
+    pub(crate) const fn rest_above(slots: usize) -> usize {
+        Self::rest(DeviceKind::Nvme, 0, slots).slots
+    }
+
     pub(crate) const fn expected(kind: DeviceKind, chunk: u32) -> Self {
         match Self::select(Self::expected_grant(kind), chunk) {
             Ok(shape) => Self {
@@ -1273,24 +1277,24 @@ mod tests {
     /// The rows state a volume's payload units and object slots, then the units and the slots it rests on each
     /// kind. A kind's values are what its rate retires in 80 ms, worked by hand: 6,000 MB a second are 1,464,844
     /// units a second and 87,700 objects, 4,000 MB a second 976,563 units and 58,480 objects, 540 MB a second
-    /// 131,836 units and 7,895 objects, each times 80 and divided by 1,000, rounded down. A volume rests at most
-    /// one part in 32 of its own units and slots, rounded down. A rest that kept a floor under a small volume,
-    /// that took the kind's values whole, or that gave one kind another's values fails a row.
+    /// 131,836 units and 7,895 objects, each times 80 and divided by 1,000, rounded down. For payload units and
+    /// object slots separately, `AttachShape::rest` takes the smaller of the device kind's 80 ms retirement count
+    /// and the volume count divided by 16, rounded down. A count below 16 yields zero for that field.
     #[test]
-    fn each_kind_rests_what_its_rate_retires_in_80_ms_and_at_most_one_part_in_32_of_the_volume() {
+    fn each_kind_rests_what_its_rate_retires_in_80_ms_and_at_most_one_part_in_16_of_the_volume() {
         let rows = [
             (DeviceKind::Nvme, 915_527_343, 1_834_235, 117_187, 7_016),
             (DeviceKind::Ebs, 915_527_343, 1_834_235, 78_125, 4_678),
             (DeviceKind::Hdd, 915_527_343, 1_834_235, 10_546, 631),
-            (DeviceKind::Nvme, 3_750_016, 224_544, 117_187, 7_016),
-            (DeviceKind::Nvme, 3_749_983, 224_511, 117_186, 7_015),
-            (DeviceKind::Ebs, 2_500_000, 149_696, 78_125, 4_678),
-            (DeviceKind::Ebs, 2_499_999, 149_695, 78_124, 4_677),
-            (DeviceKind::Hdd, 337_472, 20_192, 10_546, 631),
-            (DeviceKind::Hdd, 337_471, 20_191, 10_545, 630),
-            (DeviceKind::Nvme, 32_768, 65_600, 1_024, 2_050),
-            (DeviceKind::Hdd, 8_192, 16_448, 256, 514),
-            (DeviceKind::Ebs, 31, 31, 0, 0),
+            (DeviceKind::Nvme, 1_875_008, 112_272, 117_187, 7_016),
+            (DeviceKind::Nvme, 1_874_991, 112_255, 117_186, 7_015),
+            (DeviceKind::Ebs, 1_250_000, 74_848, 78_125, 4_678),
+            (DeviceKind::Ebs, 1_249_999, 74_847, 78_124, 4_677),
+            (DeviceKind::Hdd, 168_736, 10_096, 10_546, 631),
+            (DeviceKind::Hdd, 168_735, 10_095, 10_545, 630),
+            (DeviceKind::Nvme, 16_384, 32_800, 1_024, 2_050),
+            (DeviceKind::Hdd, 4_096, 8_224, 256, 514),
+            (DeviceKind::Ebs, 15, 15, 0, 0),
         ];
         for (kind, payload, objects, units, slots) in rows {
             assert_eq!(

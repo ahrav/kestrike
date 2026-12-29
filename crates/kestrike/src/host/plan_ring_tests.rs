@@ -479,15 +479,15 @@ fn four_regions(recorded: Option<u64>, region: u64) {
         "{kept:?}"
     );
     assert!(kept.cut > 2 * region && kept.capture >= 4, "{kept:?}");
-    let (reserve, removals) = (32_768 / 32, 2 * 55 + 1);
+    let (reserve, removals) = (32_768 / 16, 2 * 55 + 1);
     let low = 1 + 23 + removals + reserve;
-    assert_eq!((reserve, low), (1_024, 1_159));
+    assert_eq!((reserve, low), (2_048, 2_183));
     assert_eq!(
         kept.members,
         32_768 - low,
         "premise: the pool is full above its low-unit mark. For objects of one unit the mark is one unit, one for \
          each of the 23 PUTs, two for each of the 55 REMOVE records of a log block and one more, and the reserve \
-         of one part in 32 of the payload for removals that wait for their certified end: {kept:?}"
+         of one part in 16 of the payload for removals that wait for their certified end: {kept:?}"
     );
     let refused: u64 = kept.refused.values().sum();
     assert!(

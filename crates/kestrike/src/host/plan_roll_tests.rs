@@ -288,9 +288,10 @@ fn a_tenure_publishes_while_fills_go_on_and_its_roll_starts_no_capture_pass() {
         if by_margin == (false, false) {
             assert_eq!(
                 second.under_the_bound_at_the_open,
-                Some(MARGIN + 2 * 5),
-                "the blocks the first tenure's cut lies under its bound: the margin, and twice the 5 that a \
-                 pass of the lab's pool lets in, 39 rounds at a block each 8 to 9 rounds; the second tenure \
+                Some(MARGIN + 2 * 6),
+                "the blocks the first tenure's cut lies under its bound: the margin, and twice the 6 that a \
+                 pass of the lab's pool lets in at a block each 8 to 9 rounds, its walk 29 turns of 41 slots \
+                 for 1,156 slots; the second tenure \
                  opens more than the margin under its bound, so it publishes at its \
                  open and once more ahead of its bound"
             );

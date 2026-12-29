@@ -174,7 +174,7 @@ use super::incarnation::Serving;
 use super::inputs::Inputs;
 use super::lane::Plane;
 use super::supervise::{SPACED_NAME, spaced_of};
-use crate::bind::{NvmeBinding, identity_reach};
+use crate::bind::{DeviceKind, NvmeBinding, identity_reach};
 use crate::failover::bounds::Bounds;
 use crate::failover::identity::Split;
 use crate::failover::planned::Deadline;
@@ -251,6 +251,53 @@ const CHANGES_A_KEY: u64 = 4;
 const JOURNAL_MAX: u64 = 16_384;
 /// The layout reserves capacity for `SPARE` objects beyond `keys_max`.
 const SPARE: u32 = 64;
+
+/// When `Form::top` is true, the layout reserves `top(keys)` removal slots above `keys + SPARE`. The count is
+/// the same on every device kind ([`AttachShape::rest_above`]).
+fn top(keys: u64) -> u32 {
+    let table = keys.saturating_add(u64::from(SPARE));
+    let table = usize::try_from(table).unwrap_or(usize::MAX);
+    u32::try_from(AttachShape::rest_above(table)).unwrap_or(u32::MAX)
+}
+
+/// A layout's form: the delta-block limit, and whether the slots of [`top`] stand above `keys_max + SPARE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Form {
+    most: u64,
+    top: bool,
+}
+
+impl Form {
+    /// A start tries both limits with removal slots above the table, then both with removal slots within the
+    /// table. For each placement, the device's delta region precedes [`JOURNAL_MAX`].
+    fn admitted(kind: DeviceKind) -> [Self; 4] {
+        let limits = [AttachShape::delta_region(kind), JOURNAL_MAX];
+        let formed = |top: bool| limits.map(|most| Self { most, top });
+        let (above, among) = (formed(true), formed(false));
+        [above[0], above[1], among[0], among[1]]
+    }
+
+    fn spare(self, keys: u64) -> u32 {
+        match self.top {
+            true => SPARE.saturating_add(top(keys)),
+            false => SPARE,
+        }
+    }
+
+    /// Returns the least `keys` for which `sum(keys) == objects`, or `None` if the search finds no exact match.
+    fn keys(self, objects: u64) -> Option<u64> {
+        let sum = |keys: u64| keys.saturating_add(u64::from(self.spare(keys)));
+        let (mut low, mut high) = (0, objects);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            match sum(middle) < objects {
+                true => low = middle + 1,
+                false => high = middle,
+            }
+        }
+        (sum(low) == objects).then_some(low)
+    }
+}
 /// The retired allowance caps the REMOVE charge at `payload / ALLOWANCE_SHARE` to limit its contribution to the
 /// low-unit mark on small volumes.
 const ALLOWANCE_SHARE: u64 = 128;
@@ -808,7 +855,7 @@ pub(super) fn lowered(config: OwnerConfig, shaped: &Shaped, clients: usize) -> O
 /// slots, `config.volume.slot_count - keys`, and the kind's share of the slots with `rest.slots` above it.
 fn watermarked(
     mut config: StorageConfig,
-    keys: usize,
+    (keys, above): (usize, usize),
     (requests, puts): (u32, (u32, u32)),
     (share, gathered): (usize, u64),
     rest: Rest,
@@ -832,7 +879,10 @@ fn watermarked(
         .and_then(|units| units.checked_add(rest.units));
     let apart = (u64::from(requests) + 1).checked_mul(largest);
     let slots = config.volume.slot_count;
-    let free = free_slots(slots, keys, share, rest.slots);
+    let free = (slots.checked_sub(above))
+        .and_then(|table| free_slots(table, keys, share, rest.slots))
+        .zip(slots.checked_sub(keys))
+        .map(|(floor, spare)| floor.max(spare));
     let (Some(retired_units), Some(apart_units), Some(min_free_slots)) = (retired, apart, free)
     else {
         return Err("a maintenance term passes its type".to_owned());
@@ -991,21 +1041,23 @@ pub struct Plan {
     keeps: bool,
     /// The tuple stores delta-block limits: the selected limit first, then the limits the device kind admits for
     /// volume records.
-    region: (u64, [u64; 2]),
+    region: (Form, [Form; 4]),
 }
 
 impl Plan {
-    /// `laid` returns `None` if `object_bytes` exceeds `OBJECT_LIMIT`, conversion to `usize` fails, adding
-    /// `METADATA_CAP` overflows, or `layout` rejects `most` or another layout argument.
-    fn laid(config: &Config, most: u64) -> Option<Layout> {
+    /// `laid` returns `None` if `object_bytes` exceeds `OBJECT_LIMIT`, its `usize` conversion fails, adding
+    /// `METADATA_CAP` overflows, or `layout` returns an error.
+    fn laid(config: &Config, form: Form) -> Option<Layout> {
         let largest = (usize::try_from(config.object_bytes).ok())
             .filter(|_| config.object_bytes <= OBJECT_LIMIT)?
             .checked_add(METADATA_CAP)?;
-        layout(config.keys_max, largest as u64, SPARE, most).ok()
+        let spare = form.spare(config.keys_max);
+        layout(config.keys_max, largest as u64, spare, form.most).ok()
     }
 
+    /// `free` computes the free-slot floor of the layout with removal slots within the table.
     fn free(config: &Config, share: usize, most: u64) -> Option<u32> {
-        let layout = Self::laid(config, most)?;
+        let layout = Self::laid(config, Form { most, top: false })?;
         let keys = usize::try_from(config.keys_max).ok()?;
         u32::try_from(free_slots(layout.entries as usize, keys, share, 0)?).ok()
     }
@@ -1039,13 +1091,12 @@ impl Plan {
             return Err(refused(&STATED)(RATE_WAITS.to_owned()));
         }
         let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
-        let admitted = [AttachShape::delta_region(kind), JOURNAL_MAX];
-        let stated = (admitted.into_iter())
-            .find(|most| Self::laid(config, *most).as_ref() == Some(recorded));
+        let stated = (Form::admitted(kind).into_iter())
+            .find(|form| Self::laid(config, *form).as_ref() == Some(recorded));
         match stated {
-            Some(most) => Self::regioned(config, recovery, mapped, most),
+            Some(form) => Self::regioned(config, recovery, mapped, form),
             None => {
-                let plan = Self::regioned(config, recovery, mapped, admitted[0])?;
+                let plan = Self::of(config, recovery, mapped)?;
                 Err(refused(&ENTRIES)(plan.unplanned(recorded)))
             }
         }
@@ -1090,18 +1141,20 @@ impl Plan {
         mapped: Option<&NvmeBinding>,
     ) -> Result<Self, Refused> {
         let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
-        Self::regioned(config, recovery, mapped, AttachShape::delta_region(kind))
+        let [above, _, among, _] = Form::admitted(kind);
+        Self::regioned(config, recovery, mapped, above)
+            .or_else(|_| Self::regioned(config, recovery, mapped, among))
     }
 
     fn regioned(
         config: &Config,
         recovery: CpuSet,
         mapped: Option<&NvmeBinding>,
-        most: u64,
+        form: Form,
     ) -> Result<Self, Refused> {
         let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
-        let planned = |free| Self::with_free(config, recovery, mapped, most, free);
-        let free = Self::free(config, AttachShape::free_slot_share(kind), most);
+        let planned = |free| Self::with_free(config, recovery, mapped, form, free);
+        let free = Self::free(config, AttachShape::free_slot_share(kind), form.most);
         let whole = planned(free);
         let places = free.map_or(0, |free| free.saturating_sub(SPARE) / 2);
         if whole.is_ok() || places == 0 {
@@ -1123,9 +1176,10 @@ impl Plan {
         config: &Config,
         recovery: CpuSet,
         mapped: Option<&NvmeBinding>,
-        most: u64,
+        form: Form,
         free_slots: Option<u32>,
     ) -> Result<Self, Refused> {
+        let most = form.most;
         let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
         let flush_ns = AttachShape::suffix_flush_ns(kind);
         let kept = (
@@ -1171,13 +1225,14 @@ impl Plan {
                 "the largest object of {} bytes passes its limit of {OBJECT_LIMIT} bytes: an owner caches \
                  objects of one extent, whose payload of {EXTENT_PAYLOAD} bytes holds an object with the \
                  {METADATA_CAP} bytes of its metadata; set object_bytes to the limit, and over a volume that a \
-                 larger value laid out set keys_max to the volume record's entries less {SPARE}",
+                 larger value laid out set keys_max to the count the start then names for the volume's record",
                 config.object_bytes
             ))
         })?;
         let caps = owner(config.endpoint, &requests, AttachShape::batch(kind));
+        let spare = form.spare(config.keys_max);
         let layout =
-            layout(config.keys_max, largest as u64, SPARE, most).map_err(refused(&ENTRIES))?;
+            layout(config.keys_max, largest as u64, spare, most).map_err(refused(&ENTRIES))?;
         let region = crate::failover::records::delta_blocks(&layout);
         let aged = (flush_ns, AttachShape::suffix_rest_ns(kind));
         let suffix = suffix_bounds(aged, kept, region);
@@ -1199,8 +1254,19 @@ impl Plan {
         let payload = bytes / IO_UNIT - layout.units as usize;
         // The rest follows the rate of a kind the configuration maps; a volume it maps to no kind states no rate
         // and keeps the marks of its PUT cap.
+        let above = (spare - SPARE) as usize;
         let rest = mapped.map_or(Rest::NONE, |entry| {
-            AttachShape::rest(entry.kind, payload as u64, slots)
+            let rest = AttachShape::rest(entry.kind, payload as u64, slots - above);
+            // A small record can occupy a slot for a single unit, so `small_puts > 0` requires at least
+            // `min(rest.units, top(config.keys_max))` slots.
+            let small = rest.units.min(u64::from(top(config.keys_max))) as usize;
+            match shaped.small_puts {
+                0 => rest,
+                _ => Rest {
+                    slots: rest.slots.max(small),
+                    ..rest
+                },
+            }
         });
         let record_units = (largest / IO_UNIT) as u64 + 2;
         let volume = VolumeConfig {
@@ -1251,11 +1317,11 @@ impl Plan {
             AttachShape::suffix_run(kind),
         );
         // A sizing whose marks do not hold the rest plans without it.
-        let rested = watermarked(storage, keys, marked, share, rest);
+        let rested = watermarked(storage, (keys, above), marked, share, rest);
         let (rest, (configured, storage)) = match rested {
             Ok(rested) => (rest, rested),
             Err(_) => {
-                let bare = watermarked(storage, keys, marked, share, Rest::NONE);
+                let bare = watermarked(storage, (keys, above), marked, share, Rest::NONE);
                 (Rest::NONE, bare.map_err(&sizing)?)
             }
         };
@@ -1357,7 +1423,7 @@ impl Plan {
             walk_slots,
             rest,
             keeps,
-            region: (most, [AttachShape::delta_region(kind), JOURNAL_MAX]),
+            region: (form, Form::admitted(kind)),
         };
         let arena = (planned.arena().validate())
             .map_err(|error| reservations(format!("arena config: {error:?}")))?;
@@ -1746,13 +1812,25 @@ impl Plan {
         let blocks = delta_blocks(recorded);
         let (made, _) = self.region;
         let way = match self.keys_of(recorded) {
-            Some((keys, most)) if most == made => {
+            Some((keys, form)) if form == made => {
                 format!("a `keys_max` of {keys} plans the recorded layout")
             }
-            Some((keys, most)) => format!(
-                "a `keys_max` of {keys} plans the recorded layout under a delta region of up to {most} blocks, \
-                 which this plan's device kind admits beside this plan's {made}: a start that plans by its \
-                 volume's record (`Plan::recorded`) plans it"
+            Some((keys, form)) if form.top == made.top => format!(
+                "a `keys_max` of {keys} plans the recorded layout under a delta region of up to {} blocks, \
+                 which this plan's device kind admits beside this plan's {}: a start that plans by its \
+                 volume's record (`Plan::recorded`) plans it",
+                form.most, made.most
+            ),
+            Some((keys, form)) => format!(
+                "a `keys_max` of {keys} plans the recorded layout with the slots of its removals {} its \
+                 `keys_max` and {SPARE} entries and a delta region of up to {} blocks, a form this plan's \
+                 device kind admits beside this plan's: a start that plans by its volume's record \
+                 (`Plan::recorded`) plans it",
+                match form.top {
+                    true => "above",
+                    false => "among",
+                },
+                form.most
             ),
             None => format!(
                 "no `keys_max` plans the recorded layout at this `object_bytes`; its delta region holds {blocks} \
@@ -1766,17 +1844,23 @@ impl Plan {
 
     /// Returns the `keys_max` whose layout at this plan's largest object equals `recorded` under an admitted
     /// delta-block limit, together with the matching limit, or `None` if neither limit reproduces `recorded`.
-    fn keys_of(&self, recorded: &Layout) -> Option<(u64, u64)> {
+    fn keys_of(&self, recorded: &Layout) -> Option<(u64, Form)> {
         let largest = (self.storage.body_cap()).checked_add(self.storage.metadata_cap())? as u64;
-        let objects = u64::from(recorded.entries) / largest.div_ceil(EXTENT_PAYLOAD).max(1);
-        let keys = objects
-            .checked_sub(u64::from(SPARE))
-            .filter(|keys| *keys > 0)?;
-        let lays = |most: &u64| layout(keys, largest, SPARE, *most).ok().as_ref() == Some(recorded);
+        let extents = largest.div_ceil(EXTENT_PAYLOAD).max(1);
         let (made, admitted) = self.region;
-        ([made].into_iter().chain(admitted))
-            .find(lays)
-            .map(|most| (keys, most))
+        let forms = [made].into_iter().chain(admitted);
+        let lays = |keys: u64, form: Form| {
+            let laid = layout(keys, largest, form.spare(keys), form.most).ok();
+            (keys > 0 && laid.as_ref() == Some(recorded)).then_some((keys, form))
+        };
+        let own = made.keys(u64::from(self.layout.entries) / extents);
+        let kept = own.and_then(|keys| forms.clone().find_map(|form| lays(keys, form)));
+        let objects = u64::from(recorded.entries) / extents;
+        kept.or_else(|| {
+            forms
+                .clone()
+                .find_map(|form| lays(form.keys(objects)?, form))
+        })
     }
 }
 

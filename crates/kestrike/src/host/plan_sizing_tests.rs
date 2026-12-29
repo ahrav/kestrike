@@ -50,10 +50,10 @@ fn client(host: u8) -> Client {
 fn a_sizing_s_figures_are_those_worked_by_hand_and_the_charge_of_its_initialized_storage() {
     let keys_bind = sized(GIB, 1024, 253_888);
     let layout = Layout {
-        units: 4220,
+        units: 4228,
         slots: 4,
-        slot_units: 28,
-        entries: 1088,
+        slot_units: 30,
+        entries: 1156,
     };
     assert_eq!((keys_bind.layout, keys_bind.delta_blocks), (layout, 4099));
     assert_eq!((keys_bind.rest, keys_bind.placed_bytes), (1024, 253_952));
@@ -64,7 +64,7 @@ fn a_sizing_s_figures_are_those_worked_by_hand_and_the_charge_of_its_initialized
     assert_eq!(storage.init_peak(), keys_bind.engine_charge);
 
     let units_bind = sized(GIB, 8192, 253_888);
-    assert_eq!(units_bind.rest, 3853);
+    assert_eq!(units_bind.rest, 3852);
 }
 
 #[test]
@@ -103,7 +103,7 @@ fn a_refused_sizing_returns_the_plan_s_own_refusal() {
             "the largest object of 18446744073709551615 bytes passes its limit of 253888 bytes: an owner \
              caches objects of one extent, whose payload of 253952 bytes holds an object with the 64 bytes \
              of its metadata; set object_bytes to the limit, and over a volume that a larger value laid out \
-             set keys_max to the volume record's entries less 64",
+             set keys_max to the count the start then names for the volume's record",
         ),
         (
             GIB,
@@ -501,7 +501,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let room = wide.delta_blocks;
     let written = u64::from(wide.layout.entries).div_ceil(unit_entries);
     let pass_ms = written * shared / 1_000_000;
-    assert_eq!((room, pass_ms), (16_387, 23_818));
+    assert_eq!((room, pass_ms), (16_387, 23_839));
     page.states(&format!(
         "A tenure of 8,000,000 keys holds at most the {} blocks of its delta region above its last settled cut",
         grouped(room)
@@ -588,7 +588,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let metadata = plan.storage.metadata_cap() as u64;
     let (one, two) = (EXTENT_PAYLOAD - metadata, EXTENT_PAYLOAD - metadata + 1);
     let entries = |object| sized(GIB, 1024, object).layout.entries;
-    assert_eq!(entries(one), 1024 + 64);
+    assert_eq!(entries(one), 1024 + 64 + 68);
     let larger = Sizing::of(GIB, 1024, two, ENGINE_BYTES).unwrap_err();
     assert_eq!(larger.keys, ["object_bytes"]);
     page.states(&format!(
@@ -932,18 +932,18 @@ fn the_sizing_page_states_the_plan_s_figures() {
         .volume()
         .maintenance
         .map(|marks| marks.low_units);
-    // A mapped kind's low-unit mark stands its reserve above the mark of its row: one part in 32 of the lab
-    // volume's payload units, which lies under what each kind's rate retires in 80 ms.
-    let kept = plan.storage.geometry().payload_units() / 32;
-    assert_eq!(kept, 8_060);
+    // Each mapped kind adds its reserve to its row's low-unit mark. On `ebs` and `nvme` the reserve is one part in
+    // 16 of the lab volume's payload units; on `hdd` it is the 10,546 units its rate retires in 80 ms.
+    let kept = plan.storage.geometry().payload_units() / 16;
+    assert_eq!(kept, 16_119);
     let rested = shared.map(|low| low + kept);
-    let unmapped = shared.expect("the table's plan has watermarks");
     assert_eq!((ebs.0, ebs.1, Some(ebs.2)), ((4, 2), (16, 16, 16), rested));
     assert_eq!(
         (nvme.0, nvme.1, nvme.2),
         ((23, 11), (16, 16, 32), 4_349 + kept)
     );
-    assert_eq!((hdd.0, hdd.1, hdd.2), ((32, 16), ebs.1, 6_050 + kept));
+    assert_eq!((hdd.0, hdd.1, hdd.2), ((32, 16), ebs.1, 6_050 + 10_546));
+    let unmapped = shared.expect("the table's plan has watermarks");
     page.states(&format!(
         "The counts are those of an owner on the device kind `ebs`, which holds {} puts in all.",
         ebs.0.0
@@ -1079,10 +1079,31 @@ fn the_sizing_page_states_the_plan_s_figures() {
         ebs.0.0,
         grouped(ebs.2)
     ));
+    let share = crate::storage::Rest::SHARE;
+    assert_eq!(share, 16);
     page.states(&format!(
         "Each holds the {} units that a mapped kind keeps over a volume of this size for removals that wait \
-         for their certified end, one part in 32 of the payload.",
+         for their certified end, one part in {share} of the payload.",
         grouped(kept)
+    ));
+    let rates = [DeviceKind::Nvme, DeviceKind::Ebs, DeviceKind::Hdd]
+        .map(|kind| crate::storage::AttachShape::rest(kind, u64::MAX, usize::MAX));
+    let slots = rates.map(|rest| grouped(rest.slots as u64 * share));
+    let units = rates.map(|rest| grouped(rest.units * share));
+    page.states(&format!(
+        "That part is the whole reserve of a table under {} slots on `nvme`, {} on `ebs` and {} on `hdd`, and \
+         of a payload under {}, {} and {} units.",
+        slots[0], slots[1], slots[2], units[0], units[1], units[2]
+    ));
+    page.states(&format!(
+        "A larger volume keeps what its kind's rate retires in 80 ms: {}, {} and {} slots and {}, {} and {} \
+         units.",
+        grouped(rates[0].slots as u64),
+        grouped(rates[1].slots as u64),
+        grouped(rates[2].slots as u64),
+        grouped(rates[0].units),
+        grouped(rates[1].units),
+        grouped(rates[2].units)
     ));
     let lowered = |queue: u32| {
         let driver = crate::storage::DriverGrant {
@@ -1272,7 +1293,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
         &most,
         CpuSet::empty(),
         None,
-        super::super::JOURNAL_MAX,
+        super::super::Form {
+            most: super::super::JOURNAL_MAX,
+            top: false,
+        },
         None,
     );
     let bare = rest(&bare.expect("the plan with no small put").storage);
@@ -1743,11 +1767,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let flat = BUDGET as u64;
     let allowed = |keys: u64| sized(64 * GIB, keys, 1024).allowance as u64;
     let most = most_keys(64 * GIB, 1024);
-    assert_eq!([allowed(4_096), allowed(99_000)], [flat; 2]);
+    assert_eq!([allowed(4_096), allowed(93_000)], [flat; 2]);
     let (million, full) = (allowed(1_000_000), allowed(most));
     let sentence = format!(
         "On a volume of 64 GiB with objects of 1,024 bytes the allowance is {} bytes at 4,096 keys and at \
-         99,000, {} at 1,000,000 and {} at {}, the most keys the absent `engine_bytes` admits there.",
+         93,000, {} at 1,000,000 and {} at {}, the most keys the absent `engine_bytes` admits there.",
         grouped(flat),
         grouped(million),
         grouped(full),
@@ -2191,9 +2215,31 @@ fn the_sizing_page_states_the_plan_s_figures() {
     );
     let spare = u64::from(example.layout.entries) - most_keys(64 * GIB, 20_000);
     page.states(&format!(
-        "The layout's `entries` are `keys_max` and {spare} more. On a full cache the floor's slots stay free"
+        "its `entries` are `keys_max` and {spare} more, and the slots of its removals stand among them. On a \
+         full cache the floor's slots stay free"
     ));
     assert_eq!(spare, 64);
+    let above = |keys: u64| u64::from(sized(64 * GIB, keys, 1024).layout.entries) - keys - spare;
+    let whole = 112_192;
+    assert_eq!(
+        (above(1_024), above(4_096), above(whole - 1), above(whole)),
+        (68, 260, 7_015, 7_016)
+    );
+    assert_eq!(above(1_000_000), above(whole));
+    page.states(&format!(
+        "The layout's `entries` are `keys_max`, {spare} more and, above those, {} at 1,024 keys, {} at 4,096 \
+         and {} from {} keys on: one slot for each 16 of the first two",
+        above(1_024),
+        above(4_096),
+        grouped(above(whole)),
+        grouped(whole)
+    ));
+    let rested = sized(64 * GIB, 4_096, 1024).rest;
+    assert_eq!(rested, 4_096);
+    page.states(&format!(
+        "Those slots and the {spare} stay free, so a full cache of 4,096 keys rests {} objects.",
+        grouped(rested)
+    ));
     page.states(
         "so more of them rest, up to the slots the floor leaves. Each count is the rule's upper bound",
     );
