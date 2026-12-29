@@ -761,25 +761,70 @@ earlier build refuses a configuration that holds either key, so take both
 out before one starts
 ([the way back](agents/hosted-client.md#the-way-back-from-a-stated-rate)).
 
-A local drive can read a volume more slowly once the entire volume has been
-read many times since its bytes were written. On a 5.6 TB drive of an
-i9g.48xlarge that began after 50 to 60 reads of the entire volume, and the
-volume then read at 0.6 to 0.8 of its earlier rate. On one of an
-i9ge.48xlarge it began after about 60 reads, at 0.9, and on one of an
-i9g.24xlarge after some two hundred, at 0.9. Writing the volume anew brought
-the full rate back, and a volume that lay idle kept it. These are four
-fillings on three drives. What the drive does inside is not known, nor why
-two drives of one type differ in the count.
+A local drive reads a stretch of its bytes more slowly once its reads have
+touched the stretch often enough since the bytes were written. The count
+that fits the falls read so far is one of 64 KiB blocks touched, whatever
+the length of a read: a stretch of 16 GiB of what the drive wrote in order
+fell to 0.89 of its rate near 118 million blocks touched (five falls lay at
+107 to 130 million), and to 0.71 near 2.2 times that. That first count is 28
+touches for each page of 4,096 bytes. Pages at rest in the stretch fall with
+the pages that are read. With hits of one and two pages the drives also
+stopped for 0.4 to 4.5 s past the count, where one-page reads of the raw
+drive kept their rate. A write of the bytes, at the same place or another,
+brought the full rate back for what was written and for nothing else, and a
+volume that lay idle kept its rate. These are readings of two drive types.
+What the drive does inside is not known.
 
-The owner leaves an object at its place however often it is read. So where a
-volume is read more than some 50 times for each time its bytes are written,
-plan its reads at 0.6 of the drive's rate. At the drive's full rate a volume
-of 97.5 GB comes there in about seven minutes, and one over the whole drive
-in about seven hours. A load of 95 gets for each 5 puts of the same sizes
-writes as many bytes as the volume holds for each 19 times that it reads
-them. That keeps a place below the count only where puts or evictions reach
-it in turn. A popular object that no put replaces stays where it is, and its
-reads go on counting.
+On `nvme` the owner counts, for each object, the 64 KiB blocks that its read
+commands crossed since the object's bytes were written, repeats and its own
+second reads of a failed command included. It is a count of reads and
+protects no cell of the drive. A warm start begins the count anew, and the
+owner then reports the touches before the start as unknown and never as
+zero.
+
+At 14 touches for each page of its extent, half of the first count, an
+object is written once more in place: the owner sends the record that a hit
+has just read and verified back over the same range. Nothing else changes:
+no index entry, journal record, checkpoint or place. That holds a stretch
+below its count however the reads are spread, since no object gives its
+stretch more than its share. Three kinds of hits stay without it and get the
+count alone:
+
+- A hit that reads one page, so an object of up to 4,096 bytes with its
+  header. Its rewrite would write 7 in 100 of the bytes it reads.
+- A hit of a record longer than one command of 131,072 bytes, so the
+  largest objects stay uncured.
+- Every hit of a volume whose reads move under 7,500 bytes for each block
+  they touch, which is a volume of mostly one-page hits.
+
+Hits that stay without it count into their stretch all the same, and they
+carry their neighbours past the count. So for a volume of one-page hits,
+plan its reads at 0.89 of the drive's rate past 118 million blocks touched a
+stretch and at 0.71 past 2.2 times that, and lay the volume anew when a
+window allows. At the drive's full rate of one-page hits a stretch comes to
+the first count in about 74 s if the hits fall on it alone, and a drive of
+5.6 TB in about seven hours. State a hit rate of a local drive with its
+blocks touched a stretch since the laying, or say that the count is not
+known. A rate of small hits holds for objects read under some 60 million
+blocks a stretch since their laying.
+
+The rewrites cost writes: 3.8 in 100 of the bytes read for objects of two
+pages, 2.1 at 16 KiB and under 1 from 64 KiB on. The volume counts the bytes
+it wrote so as a figure of their own, beside the blocks touched, the most
+of one stretch and the rewrites it gave up (`Volume::read_count`); set the
+bytes against the drive's for drive-writes a day. The owner does not read
+the drive's rated writes, so that rating stands as unknown until a person
+reads it from the vendor. A rewrite goes only while a write slot beyond the
+fills' next is free and no fill waits, at most two stand at once, and the
+volume has a switch that turns them off (`Volume::rewrite_in_place`). The
+owner's status and its configuration carry neither the figures nor the
+switch yet. While an object's rewrite is due, new hits of that object
+wait for it: for the reads of the object that are out, at most 200
+microseconds, and then for the one write. A rewrite that the device fails or
+ends short takes its object out of the index, as a read that fails twice
+does, and the next get fills it anew. The tests cut a rewrite by a failed,
+a short and a torn command. What a loss of the host's power under a rewrite
+leaves has not been read.
 
 A rate that a document of this tree gives for small hits on `nvme` holds for
 objects on a unit of 16 GiB of the drive, in writing order, that has not
