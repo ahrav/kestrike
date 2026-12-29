@@ -4894,10 +4894,11 @@ fn a_pass_over_600_unpublished_residents_reads_blocked_at_the_call_that_ends_it(
                 .reserve(Some(4), Some(100), &mut generous())
                 .expect("premise: a free slot for each resident");
             claim.mark_written();
-            claim
-                .complete(burst_key(1_000 + n), u64::MAX, &mut generous())
-                .ok()
-                .expect("premise: the resident binds")
+            let completed = claim.complete(burst_key(1_000 + n), u64::MAX, &mut generous());
+            let Ok(completed) = completed else {
+                panic!("premise: the resident binds");
+            };
+            completed
         })
         .collect();
     burst.publish(1);
@@ -4913,4 +4914,167 @@ fn a_pass_over_600_unpublished_residents_reads_blocked_at_the_call_that_ends_it(
          middle of the queue, and reads no call as blocked"
     );
     drop(held);
+}
+
+const SCENE_RESIDENTS: u32 = 2_000;
+const SCENE_GETS: u32 = 19;
+
+#[derive(Clone, Copy)]
+enum SceneReads {
+    /// The first `hot` keys of the fill, drawn evenly; `marked` reads each
+    /// once ahead of the first fill.
+    Set { hot: u32, marked: bool },
+    /// The last `newest` keys written, drawn evenly.
+    Newest { newest: u32 },
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct SceneTally {
+    gets: u64,
+    missed: u64,
+    /// `missed` within the first `SCENE_RESIDENTS` fills.
+    missed_first_round: u64,
+    most_visits: usize,
+}
+
+/// A full pool of `SCENE_RESIDENTS` one-unit objects takes four times
+/// `SCENE_RESIDENTS` fills of new keys. Maintenance calls follow each fill
+/// until a call's report clears `more_work`, then `SCENE_GETS` reads follow,
+/// and a read that finds its key gone publishes the key again.
+fn read_scene(reads: SceneReads) -> SceneTally {
+    let burst = Burst::at_rest(SCENE_RESIDENTS, 4, true);
+    let mut tally = SceneTally::default();
+    let mut written: Vec<u32> = (0..SCENE_RESIDENTS).collect();
+    let put = |n: u32, tally: &mut SceneTally| {
+        let mut claim = burst
+            .storage
+            .reserve(Some(4), Some(100), &mut generous())
+            .expect("premise: a free slot for each fill");
+        claim.mark_written();
+        let completed = claim.complete(burst_key(n), u64::MAX, &mut generous());
+        let published = completed.ok().unwrap().publish(RETRIES, &mut generous());
+        published.unwrap();
+        for call in 0.. {
+            let report = maintain(&burst.storage);
+            tally.most_visits = tally.most_visits.max(report.headroom.visited);
+            if !report.more_work {
+                break;
+            }
+            assert!(call < 64, "premise: the calls behind a fill come to rest");
+        }
+    };
+    if let SceneReads::Set { hot, marked: true } = reads {
+        read_each(&burst, 0..hot);
+    }
+    let mut draw = 14_u64;
+    for fill in 0..4 * SCENE_RESIDENTS {
+        put(SCENE_RESIDENTS + fill, &mut tally);
+        written.push(SCENE_RESIDENTS + fill);
+        let mut reader = burst.storage.register().unwrap();
+        for _ in 0..SCENE_GETS {
+            draw = draw
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let drawn = (draw >> 33) as usize;
+            let n = match reads {
+                SceneReads::Set { hot, .. } => (drawn % hot as usize) as u32,
+                SceneReads::Newest { newest } => {
+                    written[written.len() - 1 - drawn % newest as usize]
+                }
+            };
+            tally.gets += 1;
+            if lookup(&mut reader, &burst_key(n), RETRIES).is_err() {
+                tally.missed += 1;
+                tally.missed_first_round += u64::from(fill < SCENE_RESIDENTS);
+                put(n, &mut tally);
+                written.push(n);
+            }
+        }
+    }
+    assert_eq!(
+        tally.gets, 152_000,
+        "premise: 19 reads behind each of 8,000 fills"
+    );
+    assert!(
+        tally.most_visits <= super::evict::HAND_PASS,
+        "a maintenance call visited {} members",
+        tally.most_visits
+    );
+    let live = burst.storage.live_pool().unwrap();
+    let mut access = live.lock().unwrap();
+    let mut tables = access.tables();
+    let nodes = tables.queue().nodes();
+    super::policy::check_domain(&nodes, tables.domain, |slot| {
+        use super::tables::SlotState;
+        matches!(
+            live.gate_state(slot).0,
+            SlotState::Resident | SlotState::Retired
+        )
+    });
+    access.release();
+    tally
+}
+
+#[test]
+fn a_read_set_under_nine_tenths_of_a_full_pool_loses_no_read_object() {
+    for hot in [1_200, 1_600, 1_780] {
+        let tally = read_scene(SceneReads::Set { hot, marked: true });
+        assert_eq!(
+            tally.missed, 0,
+            "{hot} of 2,000 residents are read, 19 reads a fill, and each fill is a key nobody reads. The other \
+             residents and the fills stand ahead of the newest tenth, so each victim is an unread object: \
+             {tally:?}"
+        );
+    }
+}
+
+#[test]
+fn a_read_set_of_95_in_100_of_a_full_pool_loses_no_more_reads_than_5_308_of_152_000() {
+    let tally = read_scene(SceneReads::Set {
+        hot: 1_900,
+        marked: true,
+    });
+    assert!(
+        tally.missed <= 5_308,
+        "1,900 of 2,000 residents are read, more than the nine tenths the newest tenth leaves, so the hand \
+         clears each mark it meets, returns to the tail at the spared fills and takes read objects: {} of \
+         152,000 reads found their key gone, 3.5 in 100, which is the hand's count in this scene with its \
+         clearing spread over calls of 512 visits. A form that loses more than that here is no gain: \
+         {tally:?}",
+        tally.missed
+    );
+}
+
+#[test]
+fn readers_of_the_newest_quarter_half_and_eight_tenths_keep_their_keys_and_no_call_visits_over_512_members()
+ {
+    for (newest, most) in [(500, 0), (1_000, 15), (1_600, 304)] {
+        let tally = read_scene(SceneReads::Newest { newest });
+        assert!(
+            tally.missed <= most,
+            "every read asks a key drawn from the last {newest} keys written, 19 reads a fill, over a pool of \
+             2,000: {} of 152,000 reads found their key gone for a bound of {most} (none; 0.01; 0.2 in 100). \
+             The keys the readers have left stand at the tail with their marks, and the newest keys are the \
+             readers' next, so a hand that takes the newest unread keys, or that takes a member it has just \
+             cleared, loses keys the readers still ask: {tally:?}",
+            tally.missed
+        );
+    }
+}
+
+#[test]
+fn the_first_round_behind_a_start_with_no_mark_loses_304_reads_of_a_set_of_1_200_and_none_behind_it()
+ {
+    let tally = read_scene(SceneReads::Set {
+        hot: 1_200,
+        marked: false,
+    });
+    assert!(
+        tally.missed_first_round <= 304 && tally.missed == tally.missed_first_round,
+        "1,200 of 2,000 residents are read from a start at which no member carries a mark: {} reads found \
+         their key gone in the first 2,000 fills and {} in all, for a bound of 304, each a key that no read \
+         had reached when the first victims left: {tally:?}",
+        tally.missed_first_round,
+        tally.missed
+    );
 }
