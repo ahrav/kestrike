@@ -2501,6 +2501,12 @@ impl Gate {
         self.unreleased().chain(self.abandoned())
     }
 
+    /// The hosts with a restart in the flight, whose build the gate has not verified on them.
+    pub fn unproven(&self) -> impl Iterator<Item = Host> + '_ {
+        let restarts = |action: &&Action| action.release().is_some();
+        self.in_flight().filter(restarts).map(|action| action.host)
+    }
+
     fn cancels(&self, operation: ExitOperation, host: Host, entry: &VolumeEntry) -> bool {
         (self.actions.iter()).any(|admitted| {
             let (shard, generation, attempts) = admitted.action.shard;

@@ -386,7 +386,7 @@ fn a_zero_depth_pair_count_or_timeout_threshold_is_refused() {
     let good = SpdkConfig {
         queue_depth: 8,
         queue_pairs: 1,
-        timeout_io_us: 1,
+        timeout_io_us: Some(1),
         timeout_admin_us: 1,
         slice: None,
     };
@@ -401,7 +401,7 @@ fn a_zero_depth_pair_count_or_timeout_threshold_is_refused() {
             ..good
         },
         SpdkConfig {
-            timeout_io_us: 0,
+            timeout_io_us: Some(0),
             ..good
         },
         SpdkConfig {

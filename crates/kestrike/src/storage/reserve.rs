@@ -71,6 +71,7 @@ use super::allocation::{AllocationId, ExtentReservation};
 use super::blocks::{Block, BlockArena};
 use super::budget::{BudgetExhausted, WorkBudget, WorkKind};
 use super::extent::{ExtentAllocator, ExtentLocator, ExtentRefusal, HeldPhase};
+use super::failed_writes::ReadFault;
 use super::free::window_of;
 use super::gate::GateError;
 use super::held::Held;
@@ -360,6 +361,7 @@ impl<P: Platform> Storage<P> {
         ) && access.tables().state.ledger.retired != 0
         {
             self.returns.asks.store(true, Ordering::Relaxed);
+            self.returns.presses.store(true, Ordering::Relaxed);
             self.returns.awaited.store(true, Ordering::Relaxed);
         }
         access.release();
@@ -817,7 +819,7 @@ fn return_held(
             let extents = &mut tables.extents();
             let marked = match failed & WRITE_FAILED != 0 {
                 true => Some(Failed::Write),
-                false => (pool.failed_writes.take_read(locator)).then_some(Failed::Read),
+                false => pool.failed_writes.take_read(locator).map(Failed::Read),
             };
             let (freed, visits) = give_back(extents, pool, locator, (phase, payload), marked);
             Returned {
@@ -1004,14 +1006,14 @@ pub(crate) fn return_last(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Failed {
-    Read,
+    Read(ReadFault),
     Write,
 }
 
 #[inline(always)]
 fn take_failed(pool: &Pool, failed: u64, locator: ExtentLocator) -> Option<Failed> {
     if failed & WRITE_FAILED == 0 {
-        return (pool.failed_writes.take_read(locator)).then_some(Failed::Read);
+        return pool.failed_writes.take_read(locator).map(Failed::Read);
     }
     let recorded = pool.failed_writes.take(locator);
     (recorded || failed & RANGE_DROPPED != 0).then_some(Failed::Write)
@@ -1036,7 +1038,9 @@ fn give_back(
 }
 
 /// FAILED-PLACE-KEPT: the extent of a failed write stays taken. The hold set records it, or the pool counts its units
-/// and stops fills. An extent whose reads failed joins the free set when the hold set refuses it.
+/// and stops fills. The extent of a [`ReadFault::Place`] stays taken too: the hold set records it, or the pool counts
+/// its units and preserves the fill state. If the hold set refuses a [`ReadFault::Check`] extent, `try_hold` returns
+/// `None`.
 #[inline(always)]
 fn try_hold(
     extents: &mut ExtentAllocator<'_>,
@@ -1048,14 +1052,22 @@ fn try_hold(
     let failed = offered?;
     let held = extents.hold(locator, phase, payload, pool.hold_floor());
     if held != Ok(true) {
-        if failed == Failed::Read {
-            assert!(held.is_ok(), "{EXTENT_REFUSED}");
-            return None;
+        match failed {
+            Failed::Read(fault) => {
+                assert!(held.is_ok(), "{EXTENT_REFUSED}");
+                if fault != ReadFault::Place {
+                    return None;
+                }
+                extents.keep(locator, phase, payload);
+                pool.keep_unreadable(locator.len_units());
+            }
+            Failed::Write => {
+                let refused = pool.holds_refused.load(Ordering::Relaxed);
+                (pool.holds_refused).store(refused.saturating_add(1), Ordering::Relaxed);
+                extents.keep(locator, phase, payload);
+                pool.stop_fills(locator.len_units());
+            }
         }
-        let refused = pool.holds_refused.load(Ordering::Relaxed);
-        (pool.holds_refused).store(refused.saturating_add(1), Ordering::Relaxed);
-        extents.keep(locator, phase, payload);
-        pool.stop_fills(locator.len_units());
     }
     Some(extents.visits())
 }

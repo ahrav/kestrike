@@ -2405,6 +2405,13 @@ pub(crate) fn buffers(kind: &str, rated: Option<&Rated>) -> Result<Option<(u32, 
     Ok(Some((shaped.read_buffers, shaped.write_buffers)))
 }
 
+pub(crate) fn read_buffer(kind: &str, rated: Option<&Rated>) -> Result<Option<u32>, String> {
+    let Some(kind) = DeviceKind::parse(kind) else {
+        return Ok(None);
+    };
+    Ok(Some(planned(kind, rated)?.shaped().read_buffer_bytes))
+}
+
 /// # Errors
 ///
 /// The refusal of [`planned`].
@@ -2839,11 +2846,12 @@ pub(crate) fn movable_frames(host: &Host) -> Option<String> {
     Some(format!("registration: Frames: {roads}"))
 }
 
-/// The config a bind step is asked at a table of `depth` for `pairs` queue pairs: the queue depth that `queue_depth` of `cell/device.rs` gives, with `pairs`, or the harness's own count of pairs for `None`.
+/// The config a bind step is asked at a table of `depth` for `pairs` queue pairs: the queue depth that `queue_depth` of `cell/device.rs` gives, with `pairs`, or the harness's own count of pairs for `None`, and with no report of a slow command registered.
 pub(crate) fn asked_of(depth: u16, pairs: Option<u32>) -> SpdkConfig {
     SpdkConfig {
         queue_depth: super::device::queue_depth(depth),
         queue_pairs: pairs.unwrap_or(super::super::CONFIG.queue_pairs),
+        timeout_io_us: None,
         ..super::super::CONFIG
     }
 }
