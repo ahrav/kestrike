@@ -768,7 +768,7 @@ fn answered(sent: u64, end: u64, end_kind: End) -> Answer {
 fn offered<'p>(begin: u64, sends: &'p [Planned], answers: &'p [Answer]) -> Offered<'p> {
     Offered {
         begin,
-        late_ns: super::counted::late_ns(DeviceKind::Nvme),
+        late_ns: 1_000,
         lead: 0,
         sends,
         answers,
@@ -821,7 +821,7 @@ fn a_phase_s_sum_counts_each_owner_s_ends_inside_the_window_that_all_share() {
 fn a_paced_phase_times_a_send_from_its_planned_instant_and_a_refused_fill_is_no_end() {
     let sends = [asked(Op::Fill, 0), asked(Op::Fill, 2_000)];
     let stored = |sent, end| answered(sent, end, End::Stored);
-    let first = [stored(2_400, 2_500), stored(3_000, 6_000)];
+    let mut first = [stored(2_400, 2_500), stored(3_000, 6_000)];
     let second = [
         stored(2_000, 3_000),
         answered(4_000, 5_000, End::Refused(9)),
@@ -853,6 +853,17 @@ fn a_paced_phase_times_a_send_from_its_planned_instant_and_a_refused_fill_is_no_
     );
     assert_eq!(fell(&fills["owners"][1]), (1.into(), 0.into()));
     assert_eq!(fell(&fills["sum"]), (1.into(), 1.into()));
+    first[0].waited = true;
+    let owners = [
+        offered(1_000, &sends, &first),
+        offered(2_000, &sends, &second),
+    ];
+    let sum = &phase("fills", true, &owners).unwrap()["fills"]["sum"];
+    assert_eq!(
+        (&sum["late"], &sum["waited_for_a_place"]),
+        (&0.into(), &1.into()),
+        "every place in the owner was taken at its instant"
+    );
 }
 
 #[test]
