@@ -187,9 +187,9 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "CPrepare",
       "anchors": [
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn prepare(", "digest": "d679414c8e7cd2b9cee93cdd782483349c36007ab6cd296c35d472c823affa55"}
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn prepare(", "digest": "d18d1ef4d8e0bab57a7f5cb2882c1bf8c5e7486cd8477931e1fa1f3a915f11c9"}
       ],
-      "note": "`prepare` fixes the shape, moves an undecided upload from `Authority` to `Prepared` and makes PUT PREPARE due, which `send_marked` stages for the transport. The model's guard admits PREPARE after a cancel; the code refuses it. Toward a session whose READY states `put_ahead` above zero, `prepare` also takes the lengths of an object of one fragment in `Begin` and moves the upload to `Ahead`, with BEGIN and a PREPARE that carries `PUT_AHEAD` due; the model holds no such step."
+      "note": "`prepare` fixes the shape, moves an undecided upload from `Authority` to `Prepared` and makes PUT PREPARE due, which `send_marked` stages for the transport. The model's guard admits PREPARE after a cancel; the code refuses it. Toward a session whose READY states `put_ahead` above zero, and in a client of four source slots or more, `prepare` also takes the lengths of an object of one fragment in `Begin` and moves the upload to `Ahead`, with BEGIN and a PREPARE that carries `PUT_AHEAD` due; the model holds no such step."
     },
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "CReady",
@@ -203,11 +203,11 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "CSupply",
       "anchors": [
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn supply(", "digest": "5245001cc373971ef28ea1edc0ff2bada0037cb23ab7e8afb7f68838a99ac0ca"},
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn supply(", "digest": "bb9880a472962f77ef59fdfc14599dbab5748ee36a50a575bc3f38845a57372c"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn fill(", "digest": "50540f283acb2c35b86cef22e1f4dfcfc7fb9461df64792547c2eb7a8c2a9ce3"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn takes_data(&self) -> bool", "digest": "1b7624e19c16cb553dce05b2fecc5d1818a8032d255658eeb2fd5759821a3a7e"}
       ],
-      "note": "`supply` admits a fragment only to an upload that `takes_data` (undecided, not cancelled, in `Ready`), the model's guard, and `fill` copies it into a free source slot, the model's `c.src[i] = \"held\"`. The code admits any index from the receipt base below the fragment count that the upload holds no slot for, and applies the grant when DATA is staged (`next_data`), where the model supplies only within the grant. The supply rule the code holds keeps the last free source slot for the upload's lowest fragment at or above its receipt base that it holds no slot for and refuses another with `SupplyRefused::Prefix`; in the model each fragment has its own slot, so no slot is ever the last, and it supplies any fragment within the grant in any order, which over-approximates that order. Aligning the supply abstraction with that rule refreshes this row. An upload whose PREPARE granted fragment 0 ahead also `takes_data` in `Ahead` and `Prepared`, which the model's guard leaves out."
+      "note": "`supply` admits a fragment only to an upload that `takes_data` (undecided, not cancelled, in `Ready`), the model's guard, and `fill` copies it into a free source slot, the model's `c.src[i] = \"held\"`. The code admits any index from the receipt base below the fragment count that the upload holds no slot for, and applies the grant when DATA is staged (`next_data`), where the model supplies only within the grant. The supply rule the code holds keeps the last free source slot for the upload's lowest fragment at or above its receipt base that it holds no slot for and refuses another with `SupplyRefused::Prefix`; in the model each fragment has its own slot, so no slot is ever the last, and it supplies any fragment within the grant in any order, which over-approximates that order. Aligning the supply abstraction with that rule refreshes this row. An upload whose PREPARE granted fragment 0 ahead also `takes_data` in `Ahead` and `Prepared`, which the model's guard leaves out; there `supply` refuses it the last free source slot with `SupplyRefused::Slots`, and in `Ready` the rule stands as above."
     },
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "CSend",
