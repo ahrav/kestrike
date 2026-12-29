@@ -166,6 +166,14 @@ impl RecoveryStatus {
         }
     }
 
+    pub(crate) fn unresumed(&mut self) {
+        if let Some(attempt) = self.last.as_mut().filter(|attempt| {
+            attempt.outcome == Outcome::Running && attempt.kind == RecoveryKind::Fresh
+        }) {
+            attempt.kind = RecoveryKind::Restart;
+        }
+    }
+
     /// `complete` changes the status only when an attempt is running, ending that attempt.
     pub fn complete(&mut self) {
         self.end(Outcome::Completed);
@@ -454,6 +462,7 @@ fn restart_check(check: &restart::Check) -> (RecoveryCheck, Option<&StoreError>)
         C::SecondReport(_) => (R::SecondReport, None),
         C::NotSole(_) => (R::NotSole, None),
         C::Coverage(refused) => (R::Coverage, fence_store(refused)),
+        C::Confirm(error) => (R::Confirm, Some(error)),
     }
 }
 

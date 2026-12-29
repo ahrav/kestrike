@@ -44,7 +44,7 @@
 use std::num::{NonZeroU32, NonZeroU64};
 
 use crate::failover::planned::request::AuthenticatedRequest;
-use crate::failover::records::{ATTEMPTS_MAX, Host, NamedCheckpoint, ShardRecord};
+use crate::failover::records::{ATTEMPTS_MAX, Host, NamedCheckpoint, ShardRecord, StatedLimits};
 use crate::failover::report::{ExitStatus, Restart, Resume};
 use crate::failover::retire::Target;
 use crate::net::ownership::Shard;
@@ -190,6 +190,10 @@ pub struct Position {
 
 impl Position {
     fn settled(&self) -> bool {
+        #[cfg(test)]
+        if tests::planted(tests::Plant::PendingReadsSettled) {
+            return true;
+        }
         !self.pending && self.durable == self.head
     }
 
@@ -200,6 +204,14 @@ impl Position {
             || self.head < earlier.head
             || (same && earlier.pending && !self.pending)
     }
+}
+
+/// A transfer requires `stated` to hold against `own` and `host` to match the transfer target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    pub own: StatedLimits,
+    pub host: Host,
+    pub stated: StatedLimits,
 }
 
 /// A reading or an effect's outcome the driver feeds to [`Planned::step`].
@@ -240,6 +252,8 @@ pub enum Input {
     /// for every other drain. The machine takes it only in `Sealed` before the seal or the confirm is issued; an
     /// `Unopened` fed in `Received` or `FillsStopped`, or after the seal or the confirm was issued, changes nothing.
     Unopened,
+    /// [`Planned::refusal`] uses the latest limits reading for a transfer.
+    Limits(Option<Limits>),
 }
 
 /// What the driver does after it withdraws serving authority.
@@ -308,6 +322,7 @@ pub struct Planned {
     unopened: bool,
     confirming: bool,
     standing: bool,
+    limits: Option<Limits>,
 }
 
 impl Planned {
@@ -369,6 +384,7 @@ impl Planned {
             unopened: false,
             confirming: false,
             standing: false,
+            limits: None,
         }
     }
 
@@ -482,6 +498,10 @@ impl Planned {
             (_, Input::Suffix(position)) => self.observed(position),
             (_, Input::Coverage { acknowledgeable }) => {
                 self.acknowledgeable = acknowledgeable;
+                Step::Wait
+            }
+            (_, Input::Limits(limits)) => {
+                self.limits = limits;
                 Step::Wait
             }
             (State::Sealed, Input::Certified(certified)) => {
@@ -723,6 +743,8 @@ impl Planned {
     /// The resume `record` forces before the withdrawal. [`Resume::Store`] comes first: the record names another
     /// shard or tenure, or `self.budgeted()` returns false. [`Resume::Standby`] follows for a transfer's record whose
     /// standby is not the target (W5).
+    /// After the store and standby checks pass, a limits reading that names another host or cannot hold the owner's
+    /// set resumes a transfer for [`Resume::Target`]. With no reading the transfer goes on.
     fn refusal(&self, record: &ShardRecord) -> Option<Resume> {
         let own = record.shard == self.shard && Target::of(record) == self.own;
         if !own || !self.budgeted() {
@@ -734,7 +756,17 @@ impl Planned {
         };
         #[cfg(test)]
         let standby = standby || tests::planted(tests::Plant::TransferStandbyIgnored);
-        (!standby).then_some(Resume::Standby)
+        if !standby {
+            return Some(Resume::Standby);
+        }
+        let holds = match (self.kind, self.limits) {
+            (ExitKind::Transfer { target }, Some(limits)) => {
+                limits.host == target && limits.stated.holds(&limits.own)
+            }
+            (ExitKind::Transfer { .. }, None) => true,
+            (ExitKind::Restart | ExitKind::Roll { .. }, _) => true,
+        };
+        (!holds).then_some(Resume::Target)
     }
 
     fn budgeted(&self) -> bool {

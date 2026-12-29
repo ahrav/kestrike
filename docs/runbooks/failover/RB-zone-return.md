@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 57 |
+| Revision | 58 |
 | Status | DRAFT |
 | Outcome | A return stopped before a batch or before the hold clears (a deviation of step 2) or at an unverified batch (a deviation of step 3 or step 4): the verified batches run, the hosts not yet started stay stopped, `holds.operator` is recorded as the run last read it, and what stopped it is recorded with the runbook, the escalation or the pending read it stands at: a shard row, a count, a record, a listed volume or a receipt, by step 2's Deviation; a shard that held or parked, in [RB-blocker](RB-blocker.md); an owner entry that serves with a withhold or a refusal label, pending by step 4's Deviation; and an owner entry that serves without a warm load, a host that does not run or report, or an origin rate past its budget, at its escalation. A return that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops; no further host starts, and the return does not stop the hosts already started, whether step 4 has verified them or not. Every return records its claim at step 1, under its own hold as under an inherited one, and reads it back there ahead of its first start of a host: a return that cannot read back its claim under its own hold writes no flag on that pass, leaves the hold as read, releases the lock and stops at step 1, and no host starts; where that pass read `zone_hold` `false`, the zone stands with no hold and the two persons tell `{escalation_owner}`. A return that stops at step 1 ahead of a set, or at step 5 on a flag already clear, where its operations in `{evidence_store}` under the lock take in sum longer than the time that the operator file gives for them, writes no flag on that pass and is not complete; no further host starts, and the return does not stop the hosts already started. On a completed return, every host of the zone runs again, and each shard of the zone serves on the host its record names: its recorded owner by a same-host restart, or a host that returned earlier and took the shard over while its owner was still down. Each fences its coverage before its first admission and serves warm at an unchanged generation; no volume was created. A shard whose `Replacing` row waits for the operator hold alone, a named row of step 2, is the exception: its volume is lost, it serves nothing, and in a build whose gate is open the shard's replacement goes on once step 5 has cleared the hold. A host whose instance reads `terminated` stays down. |
 | Applies to / excludes | The return of one zone's hosts after they stopped together. Excludes the loss of one host ([RB-blocker](RB-blocker.md)), a volume loss ([RB-correlated-hold](RB-correlated-hold.md)), an impaired volume ([RB-hold-device](RB-hold-device.md)) and a retirement request ([RB-retirement](RB-retirement.md)). |
@@ -668,12 +668,18 @@ ends the tenure short of `live`, so its entry never reads `serving`.
 - **Deviation:** no rate from before the outage can be read: the budget cannot be judged; start no batch and
   escalate to `{escalation_owner}`. An owner's restart holds or parks on another shard than a named row's: the batch
   is not verified (step 4); start
-  no further batch, keep the operator hold, and open [RB-blocker](RB-blocker.md) for the shard. The start itself
-  can bring that park to a shard of shared reach whose owner's instance had stopped: on the kernel's driver a
-  stopped holder's registration was gone at that host's next start, and on the cache's own driver a stop and a
-  start of the instance are unread
-  ([the row REGISTRATION-END](../../storage-assumptions.md#the-assumptions)), so the owner's restart can read
-  nobody holding, refuse `unheld` and park (`admit` in `failover/restart.rs`, `restart_exit` in
+  no further batch, keep the operator hold, and open [RB-blocker](RB-blocker.md) for the shard. A restart of an
+  owner ahead of the bind of its volume refuses `driver` and holds until the bind, which the unit of
+  [the bind at boot](RB-bind-volume.md#the-bind-at-boot) makes for the one state directory that it serves, where
+  its run exits 0, and a person as that section states in every other case: that hold is no fault of the device.
+  The start itself
+  can bring that park to a shard of shared reach whose owner's instance had stopped, where the stop or the start
+  ended the holder's registration: on the kernel's driver a stopped holder's registration was gone at that host's
+  next start; on the cache's own driver, the one an owner's restart admits (`Driver::KernelBinding` in
+  `failover/restart.rs`), it stood and held behind four stops and starts of the instance on one volume, and the
+  owner's start behind each opened warm
+  ([the row REGISTRATION-END](../../storage-assumptions.md#the-assumptions)). An owner's restart that reads
+  nobody holding refuses `unheld` and parks (`admit` in `failover/restart.rs`, `restart_exit` in
   `host/recover.rs`); a report of the host that carries the shard's entry then reads
   `entries.recovery.outcome` `refused` and `entries.recovery.check` `unheld`, and the way on is
   [RB-blocker's section on that restart](RB-blocker.md#a-restart-that-finds-nobody-holding), which ends at the

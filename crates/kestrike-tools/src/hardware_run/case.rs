@@ -302,7 +302,7 @@ impl Execution<'_> {
                     self.fail(text!(
                         id,
                         " names no readable mappings file of format ",
-                        MAPPINGS_FORMAT,
+                        MAPPINGS_FORMAT.join(" or ").as_str(),
                         " at ",
                         repr(&path)
                     ));
