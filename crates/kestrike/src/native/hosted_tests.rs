@@ -6521,6 +6521,8 @@ fn a_served_start_sends_and_receives_nothing_from_ready_to_its_end_record() {
 /// the bring-up names an invalid arena, with no stage called either. A
 /// deadline word of zero is no row here: the words' reader refuses it, so
 /// it reaches no check of the configuration.
+/// The line of a shard number of zero names `--shard` ahead of the
+/// refusal's name, `Config(Slots)`, which reads as the word `--slots`.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -6542,7 +6544,7 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
             "a shard number of zero",
             Box::new(|state| start_with("serve", state, ROUTED, &[("--shard", "0")])),
             "unstarted",
-            "Config(Slots)",
+            "the start failed: --shard 0 is no shard number: Config(Slots)",
         ),
         (
             "a base port whose last source port is past the port numbers",
