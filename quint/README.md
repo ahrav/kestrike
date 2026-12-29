@@ -14110,13 +14110,13 @@ tells two blocks apart.
   bytes written again. The next hit serves it, and no check has anything to find
   (`rewrite-reach-reset-between-two-blocks-then-warm`).
 - **A kill.** The memory of the buffer goes to others while the drive still takes
-  bytes from it, until the next start's connect. So a block that lands behind the
-  kill can hold other bytes, over an object that the index of the next start lists.
-  The next hit refuses the first block by the header's own checksum, or by the
-  comparison of its identity where the block is another record's. It refuses a
-  later block by that block's checksum in the header's table. It misses, and the
-  record leaves. A fill that is cut so costs nothing that was published; a rewrite
-  can cost the object.
+  bytes from it, until the next start's connect. Pages of a hugepage file that a
+  name still holds stay out of this. So a block that lands behind the kill can hold
+  other bytes, over an object that the index of the next start lists. The next hit
+  refuses the first block by the header's own checksum, or by the comparison of its
+  identity where the block is another record's. It refuses a later block by that
+  block's checksum in the header's table. It misses, and the record leaves. A fill
+  that is cut so costs nothing that was published; a rewrite can cost the object.
 - **An error or a short end.** The buffer goes back with a block that can still
   land. The record has left by then. Where a cut loses its removal, the next start
   lists it again, and the same checks refuse the block.
@@ -14136,24 +14136,24 @@ so a search that passes held its property in every state of the instance and not
 to a depth. T counts the tenures, F the fills, K the keys that hits ask for, and H
 the hits at one time. One rewrite is under way at a time.
 
-| Case | T, F, K, H | Outcome |
-|---|---|---|
-| `rewrite-safety` | 2, 0, 1, 2 | `safety` holds in 82,576 distinct states. |
-| `rewrite-third-tenure-safety` | 3, 0, 1, 1 | `safety` holds in 61,336. The object of one tenure is written again in the next, and the third one opens over it. |
-| `rewrite-fill-safety` | 2, 1, 1, 1 | `safety` holds in 2,700,016. |
-| `rewrite-both-keys-safety` | 2, 0, 2, 1 | `safety` holds in 1,553,980. |
-| `rewrite-torn-any-drive` | 2, 0, 1, 2 | `anyDrive` holds in 87,088 where a cut leaves other bytes in a block. |
-| `rewrite-wide-any-drive` | 2, 0, 1, 2 | `anyDrive` holds in 91,600 where a cut leaves other bytes in a unit across two places. |
-| `rewrite-progress`, `rewrite-hold-ends` | 2, 0, 1, 2 | `progress` and `holdEnds` hold in 82,576. |
-| `rewrite-broad-safety` | 2, 1, 1, 2 | `safety` holds in 10,043,152. |
-| `rewrite-broad-third-tenure-safety` | 3, 1, 1, 1 | `safety` holds in 4,863,614. |
-| `rewrite-broad-both-keys-safety` | 2, 0, 2, 2 | `safety` holds in 6,167,780. |
+| Case | T, F, K, H | Outcome | Seconds |
+|---|---|---|---|
+| `rewrite-safety` | 2, 0, 1, 2 | `safety` holds in 82,576 distinct states. | 8 |
+| `rewrite-third-tenure-safety` | 3, 0, 1, 1 | `safety` holds in 61,336. The object of one tenure is written again in the next, and the third one opens over it. | 7 |
+| `rewrite-fill-safety` | 2, 1, 1, 1 | `safety` holds in 2,700,016. | 40 |
+| `rewrite-both-keys-safety` | 2, 0, 2, 1 | `safety` holds in 1,553,980. | 25 |
+| `rewrite-torn-any-drive` | 2, 0, 1, 2 | `anyDrive` holds in 87,088 where a cut leaves other bytes in a block. | 8 |
+| `rewrite-wide-any-drive` | 2, 0, 1, 2 | `anyDrive` holds in 91,600 where a cut leaves other bytes in a unit across two places. | 8 |
+| `rewrite-progress`, `rewrite-hold-ends` | 2, 0, 1, 2 | `progress` and `holdEnds` hold in 82,576. | 13 and 15 |
+| `rewrite-broad-safety` | 2, 1, 1, 2 | `safety` holds in 10,043,152. | 169 |
+| `rewrite-broad-third-tenure-safety` | 3, 1, 1, 1 | `safety` holds in 4,863,614. | 73 |
+| `rewrite-broad-both-keys-safety` | 2, 0, 2, 2 | `safety` holds in 6,167,780. | 100 |
 
 Run the six searches ahead of the broad ones, the two temporal cases, the directed
 runs and the controls on every change of the model or of the family. With eight
-workers those searches and the temporal cases took 123 seconds one at a time, and
-the directed runs and the controls 393. The three broad searches took 318, and the
-scheduled lane runs them with the rest.
+workers on eight CPUs, one case at a time, those searches and the temporal cases
+took 125 seconds and the directed runs and the controls 369. The three broad
+searches took 342, and the scheduled lane runs them with the rest.
 
 Nineteen directed runs reach what their names say, each behind
 `rewrite-reach-`: `ends-well`, `open-read-ends-first`,
