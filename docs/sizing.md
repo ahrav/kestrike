@@ -1578,6 +1578,16 @@ behind such a write:
   at about a million objects and from between 400 and 2,000 at 1.5 million.
   Those are device readings of one run each and no bound.
 
+  **A volume that clients drive to its full rate for minutes holds single
+  commands back, and longer under a deeper table.** An `ebs` owner that states
+  16,000 operations a second keeps up to 96 commands in flight. On such a
+  volume with two hosts attached, a read's 99th percentile at the full rate was
+  2.1 milliseconds with 16 commands in flight, 11 with 24, 28 with 48 and 52
+  with 96, and the volume carried the same rate each time. At nine tenths of
+  the rate it was 2 milliseconds with 24, 32 and 96. Where the tail of a hit
+  counts, plan a volume's load at nine tenths of its stated rate or less. These
+  are times seen on one volume, in raw commands, and no bound.
+
   On the plan's simulated device, with the pass's unit lengthened so that a
   pressed pass took 9.6 s and 29.9 s, an owner of 32,633 members under 3,500
   and under 4,500 changes of cached keys a second was acknowledged 0.9986
