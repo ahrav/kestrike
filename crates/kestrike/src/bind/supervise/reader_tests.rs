@@ -321,6 +321,9 @@ fn the_reader_returns_an_end_that_no_start_stands_ahead_of() {
 /// carriage return and a line feed together would take the parts.
 /// `read` requires a well-formed `label=` word to accept an `end` line.
 /// `read` requires LF termination and rejects CRLF, including for unknown labels.
+/// A `start` line whose time does not read, in mid record, is passed over as well: the `status` behind it,
+/// which names the start ahead of it, is that start's phase, where a reader that ended the newest start
+/// at such a line would leave the phase as it was.
 #[test]
 fn the_reader_passes_over_each_line_the_record_s_writer_does_not_write() {
     let whole = concat!(
@@ -369,12 +372,25 @@ fn the_reader_passes_over_each_line_the_record_s_writer_does_not_write() {
             "{line:?}"
         );
     }
+    let running = "start volume=vol-0a incarnation=7 at_us=100 pid=41 started=9 command=run\n";
+    let headless = concat!(
+        "start volume=vol-0a incarnation=8 at_us=x pid=44 started=9 command=run\n",
+        "status volume=vol-0a incarnation=7 at_us=115 phase=Serving\n",
+    );
+    let served = Reading {
+        phase: Some(Phase::Serving),
+        served: true,
+        ..reading(Some(start(7, 100, 41)), None)
+    };
+    assert_eq!(read(format!("{running}{headless}").as_bytes()), served);
 }
 
 /// The read of a state directory takes its record by the record's name and reads its end alone. The record's
-/// second line is a `line` whose text holds an end, and the bound begins at that text's first word: the cut
-/// line is passed over, so the read under that bound returns the third line's start and no end, where a tail
-/// read that kept its cut first line would return the end the text holds. A bound that begins at the third
+/// second line is a `line` whose text holds an end. The read takes the byte ahead of its bound with the
+/// bound's bytes, so under the bound that begins on that text's second byte a tail read that kept its cut
+/// first line would begin on the text's word `end` and return the end the text holds: the cut line is passed
+/// over, and the read returns the third line's start and no end. It returns the same under the bound that
+/// begins on that text's first byte. A bound that begins at the third
 /// line's first byte returns that start too: a tail that left out a line beginning on its first byte would
 /// return no start. A state directory with no record is refused as such, and the read takes no lock: it
 /// reads beside a holder of the supervisor's lock.
@@ -399,6 +415,7 @@ fn the_read_of_a_state_directory_takes_the_record_s_end_and_refuses_a_directory_
     let bound = (lines[2].len() + text.len()) as u64;
     let tail = reading(Some(start(9, 140, 45)), None);
     assert_eq!(within(&state, bound).unwrap(), tail);
+    assert_eq!(within(&state, bound - 1).unwrap(), tail);
     assert_eq!(within(&state, lines[2].len() as u64).unwrap(), tail);
     drop(record);
     fs::remove_dir_all(&state).unwrap();
@@ -495,7 +512,14 @@ fn an_end_under_a_word_the_table_does_not_hold_is_the_newest_end_with_its_word_k
 /// end, stays as it was, where a reader that gave a line to the first child with no end that it names
 /// would end the first. An `end` line that names another incarnation, behind a child with no end, ends
 /// no child. A `start` line whose tick is neither `none` nor a number, one with no command field, and one
-/// that its line feed does not end, are no child either.
+/// that its line feed does not end, are no child either. A `start` line whose command holds no byte is no
+/// child and ends the child ahead of it as every whole `start` line does: the `status` behind it, which
+/// names that child, is read for none, where a reader that took the line would give a second child. One
+/// whose command begins with a space is a child, with that space. Between its tick and its command a
+/// `start` line may hold the field of its child's image digest: with 64 lowercase hexadecimal digits
+/// there, with the word `unread` there, and with no such field, the line is the same child with its
+/// tick and its command, where a reader of the form without the field would read the first two as no
+/// child. With 63 digits there, and with a field of another name there, it is none.
 #[test]
 fn the_reader_gives_each_child_its_own_status_lines_and_its_end_in_the_record_s_order() {
     let record = concat!(
@@ -570,6 +594,36 @@ fn the_reader_gives_each_child_its_own_status_lines_and_its_end_in_the_record_s_
         "end volume=vol-0a incarnation=8 at_us=1420 exit=0 label=stopped\n",
     );
     assert_eq!(runs(format!("{third}{headless}").as_bytes()), alone);
+    let empty = concat!(
+        "start volume=vol-0a incarnation=9 at_us=1400 pid=44 started=4 command=\n",
+        "status volume=vol-0a incarnation=8 at_us=1410 phase=Serving\n",
+    );
+    assert_eq!(runs(format!("{third}{empty}").as_bytes()), alone);
+    let spaced = "start volume=vol-0a incarnation=9 at_us=1400 pid=44 started=4 command= run\n";
+    let commands: Vec<Vec<u8>> = (runs(spaced.as_bytes()).into_iter())
+        .map(|run| run.command)
+        .collect();
+    assert_eq!(commands, [b" run".to_vec()]);
+    let stated = |field: &str| {
+        let line = "start volume=vol-0a incarnation=8 at_us=1300 pid=43 started=6 ";
+        runs(format!("{line}{field}command=/bin/owner run\n").as_bytes())
+    };
+    let child = Run {
+        tick: Some(6),
+        phase: None,
+        first_status_us: None,
+        last_status_us: None,
+        ..running.clone()
+    };
+    let digits = "0123456789abcdef".repeat(4);
+    let digest = format!("executable-sha256={digits} ");
+    for field in [digest.as_str(), "executable-sha256=unread ", ""] {
+        assert_eq!(stated(field), std::slice::from_ref(&child), "{field:?}");
+    }
+    let short = format!("executable-sha256={} ", &digits[1..]);
+    for field in [short.as_str(), "executable=unread "] {
+        assert_eq!(stated(field), Vec::<Run>::new(), "{field:?}");
+    }
     let again = concat!(
         "start volume=vol-0a incarnation=8 at_us=1500 pid=47 started=none command=/bin/owner run\n",
         "status volume=vol-0a incarnation=8 at_us=1510 phase=Serving\n",
