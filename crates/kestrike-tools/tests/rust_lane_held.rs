@@ -286,6 +286,7 @@ fn the_lane_fails_where_a_case_that_mounts_does_not_run_and_pass_outside_the_hol
                 || source.contains("mounted(")
                 || source.contains("mount_code(")
                 || source.contains("covered(")
+                || source.contains("over_mount(")
                 || source.contains("Command::new(\"mount\")"),
             "{}",
             path.display()
