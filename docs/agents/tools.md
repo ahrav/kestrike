@@ -5499,6 +5499,10 @@ without words prints the rows, the states, the words of a void pair and of a ref
   `settled`, which a point without a length has as null, and `measure-raw condition` writes `conditioned_us`.
 - A failed request is one of 1,000 requests, and a miss with its fill is one request. A hit series counts hits
   alone, so a cache that misses reads lower in the rate and in `delivered`.
+- `delivered` holds each side to the rate that it was offered itself: the part of its rate that the cache served,
+  over the part that the raw side served. The raw side's queues can be offered up to 1 percent less than the cache,
+  so the two completed rates alone would read kind to the cache. A raw record that lacks `offered_per_s` is refused
+  as `unread`.
 - Over several drives a latency reads `met` against the quickest drive's raw figure and `missed` against the
   slowest's, since the raw figure of all drives together lies between the two. `ratio` and `bound` are of the
   quickest.

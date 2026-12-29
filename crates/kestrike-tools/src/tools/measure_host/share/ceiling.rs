@@ -261,9 +261,12 @@ impl Series {
         Ok(ceiling)
     }
 
+    pub(super) fn requests_per_s(&self) -> f64 {
+        self.workload.requests_per_second() as f64 * self.sweeps.len() as f64
+    }
+
     pub(super) fn offered_per_s(&self) -> f64 {
-        let rate = self.workload.requests_per_second() as f64;
-        rate * object_mean(&self.workload) * self.sweeps.len() as f64
+        self.requests_per_s() * object_mean(&self.workload)
     }
 
     fn held_load(&self, ceiling: &Ceiling) -> Result<(), Refusal> {

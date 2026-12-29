@@ -39,7 +39,8 @@ owner ran a shape that the product did not select. counted_s is the least count 
                                  fills of the load, both of steady for mixed. Each side leaves out the
                                  series' burst_s seconds, or for fills the bytes that the ceiling
                                  moves in them. share is the cache's rate over the ceiling's
-  <metric>.<load>.delivered      hits and acknowledged fills a second of steady, over the raw requests
+  <metric>.<load>.delivered      the part of its offered rate that the cache served of steady, by hits and
+                                 acknowledged fills, over the part that the raw side served of its own
   <metric>.<load>.p90, .p99, .large-p99, .hit-p99, .fill-p99
                                  from the submit; a fill's begins at the offer of its whole object.
                                  intended_ratio counts the cache from the intended send and has no bound:

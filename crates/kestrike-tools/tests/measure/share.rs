@@ -1775,6 +1775,48 @@ fn a_raw_side_is_held_to_what_fio_offered_and_to_a_condition_it_made_itself() {
 }
 
 #[test]
+fn delivered_holds_each_side_to_the_rate_that_it_was_offered() {
+    let fewer: Edit = |name, text| match name.split_once('-') {
+        Some(("raw", at)) if !at.starts_with("state") => {
+            let text = swapped(text, "\"offered_per_s\": 50000", "\"offered_per_s\": 49500");
+            let text = swapped(
+                text,
+                "\"requests_per_s\": 50000",
+                "\"requests_per_s\": 49500",
+            );
+            swapped(text, "3276800000", "3244032000")
+        }
+        _ => text,
+    };
+    let series = Made {
+        rates: vec![0.945; 10],
+        edit: fewer,
+        ..made("hit", "half")
+    };
+    let (_, record) = judged(&[series]);
+    let ratio = said(&record, "rows.0.builds.0.ratio");
+    assert_eq!(
+        ratio, "0.945000",
+        "the cache served 47250 of 50000 = 0.945, the raw side 49500 of 49500 = 1"
+    );
+    assert_eq!(states(&record, 0, 0), ["met", "missed"]);
+    let short = "load not served: the bound of delivered is 0.9450, under 0.95";
+    stated(
+        &record,
+        &[
+            ("rows.0.row", "hit.half.delivered"),
+            ("rows.1.builds.0.unjudged", short),
+        ],
+    );
+    let silent: Edit = |name, text| match name {
+        "raw-3" => swapped(text, ", \"offered_per_s\": 50000", ""),
+        _ => text,
+    };
+    let reasons = ["raw-3 lacks the member rungs.0.pacing.offered_per_s"];
+    refused("unread", &reasons, &edited("hit", "half", silent));
+}
+
+#[test]
 fn a_volume_id_alone_reads_alike_with_and_without_its_hyphen() {
     let hyphen: Edit = |name, text| match name {
         "cache-3" | "cache-state-3" => text.replace("DRIVE0", "vol-0a1"),

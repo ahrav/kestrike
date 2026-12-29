@@ -122,7 +122,9 @@ impl Judged {
                     Metric::Fill | Metric::Mixed => cache.figure("latency.count")?,
                 };
                 let rate = summed(raw, "rungs", "requests_per_s")?;
-                (done * MICROS / span as f64, [rate; 2], None)
+                let raw = rate / summed(raw, "rungs", "pacing.offered_per_s")?;
+                let own = done * MICROS / span as f64;
+                (own / self.series.requests_per_s(), [raw; 2], None)
             }
             Figure::Latency {
                 split,
