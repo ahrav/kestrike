@@ -49,6 +49,9 @@ use std::alloc::Layout;
 
 use super::geometry::{EXTENT_CHARGE_LIMIT, LOCAL_HEADER_LIMIT, OBJECT_LIMIT};
 use super::layout::{AllocationLayout, IO_UNIT, LayoutError, ObjectGeometry};
+
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) const SMALL_UNITS: u64 = (super::device::SMALL_EXTENT as usize / IO_UNIT) as u64;
 use super::ledger::EngineBudget;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 use super::volume::VolumeGeometry;
@@ -734,13 +737,26 @@ impl ValidatedConfig {
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     #[inline]
     pub fn structural_floor(&self, promises: u32) -> Result<u64, ConfigError> {
+        self.structural_floor_classed(promises, 0)
+    }
+
+    /// The structural floor of `low_units` for an owner admitting `large` PUTs of any admitted size and `small`
+    /// PUTs of [`PutClass::Small`](super::device::PutClass): `R + large × Cmax + small × min(Cmax, Csmall) + T`,
+    /// with `Csmall` the units of [`SMALL_EXTENT`](super::device::SMALL_EXTENT).
+    ///
+    /// # Errors
+    ///
+    /// As [`structural_floor`](Self::structural_floor).
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    #[inline]
+    pub fn structural_floor_classed(&self, large: u32, small: u32) -> Result<u64, ConfigError> {
         FloorTerms {
             reserve_units: self.volume.reserve_units,
             record_units: self.record_units,
             ceiling: self.placeable_ceiling(),
             marks: self.volume.maintenance,
         }
-        .floor(promises)
+        .floor_classed(large, small)
     }
 
     /// Lays out one allocation against the configured caps and record format.
@@ -793,10 +809,29 @@ impl FloorTerms {
     ///
     /// As [`ValidatedConfig::structural_floor`].
     #[inline]
+    #[cfg(test)]
     pub(crate) fn floor(self, promises: u32) -> Result<u64, ConfigError> {
+        self.floor_classed(promises, 0)
+    }
+
+    pub(crate) fn promised(self, large: u32, small: u32) -> Option<u64> {
+        let small_units = self.record_units.min(SMALL_UNITS);
+        u64::from(large)
+            .checked_mul(self.record_units)?
+            .checked_add(u64::from(small).checked_mul(small_units)?)
+    }
+
+    /// `floor_classed` implements [`ValidatedConfig::structural_floor_classed`].
+    ///
+    /// # Errors
+    ///
+    /// As [`ValidatedConfig::structural_floor`].
+    #[inline]
+    pub(crate) fn floor_classed(self, large: u32, small: u32) -> Result<u64, ConfigError> {
         let marks = self.marks.ok_or(ConfigError::FloorWithoutWatermarks)?;
-        let floor = u64::from(promises)
-            .checked_mul(self.record_units)
+        let promises = large.saturating_add(small);
+        let floor = self
+            .promised(large, small)
             .and_then(|units| units.checked_add(self.reserve_units))
             .and_then(|units| units.checked_add(marks.retired_units))
             .ok_or(ConfigError::FloorOverflow { promises })?;

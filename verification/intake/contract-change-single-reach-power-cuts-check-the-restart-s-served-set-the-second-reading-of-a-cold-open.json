@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-single-reach-power-cuts-check-the-restart-s-served-set-the-second-reading-of-a-cold-open",
+  "kind": "contract-change",
+  "changed": "The invariant of single-reach-power-cuts-check-the-restart-s-served-set states two counts of its seed 1 line on Attached reach under the atomic verdict anew: 46 cuts ahead of the first named checkpoint where it stated 47, and 42 behind it whose restart answers a GET with bytes where it stated 40. A cold open reads its delta region a second time where the first reading marks no unit, so each later command of the cold sweep runs in a later round. The case of host::duties::step_tests::power_cut_tests has asserted the two counts since that change, and the record had kept the earlier ones. Every other count of the record stands, and each line reads that every restart served a durable prefix. No property of the record changes.",
+  "property_action": {
+    "action": "none",
+    "reason": "The counts follow from a change of the product whose rule stands in records of its own, and the rule text, the judgment and the test list of this record are as they were. One run of the two sweep cases over the joined change gave the counts above. No cut is marked. The sweeps run over the simulated disk and the store double, and no device was used."
+  }
+}
