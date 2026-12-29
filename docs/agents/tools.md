@@ -5796,8 +5796,9 @@ top level on the tree's small workload file of the kind `io2-served`, the fixtur
 program `kestrike-end-to-end`: 8 objects, and one second for the steady phase and for the saturation.
 `TAPE`, `PLAN` and `SAMPLES` stand for three paths that the caller chooses in a directory outside
 the checkout, and `SAMPLES` names a file that does not exist yet. The last command prints two
-`MEASURE` lines on standard output, of `hit-latency-p50` and of `fill-throughput`, and on standard
-error a note for each of the kind's five other rows, whose samples in so short a run give no line:
+`MEASURE` lines on standard output, of `hit-latency-p50` and of `fill-throughput`, and among its
+notes on standard error one for each of the kind's five other rows, whose samples in so short a
+run give no line:
 
 ```sh
 bash scripts/tool.sh measure-tape tape --workload crates/kestrike/benches/end_to_end/fixture/workload.json --seed 1 > TAPE
@@ -5807,11 +5808,12 @@ target/release/kestrike-tools "$PWD" measure-drive dry --plan PLAN --tape TAPE -
 bash scripts/tool.sh measure-pair lines --workload crates/kestrike/benches/end_to_end/fixture/workload.json --samples SAMPLES --sustained-bits-per-second 3750000000
 ```
 
-- The fourth command starts a release build of the tools by the binary's path. Its first word is
-  the checkout's top level, which the launcher gives the build that it starts. The launcher builds
-  the tools with debug assertions on, so a dry run that it starts states `debug_assertions` as
-  true in the samples header, and `measure-pair lines` prints no line from such a file: it exits 0
-  with an empty standard output and one note, which names the debug assertions.
+- The third command builds the tools without debug assertions, and the fourth starts that build's
+  binary by its path. Its first word is the checkout's top level, which the launcher gives the
+  build that it starts. The launcher builds the tools with debug assertions on, so a dry run that
+  it starts states `debug_assertions` as true in the samples header, and `measure-pair lines`
+  prints no line from such a file: it exits 0 with an empty standard output and one note, which
+  names the debug assertions.
 - `--sustained-bits-per-second` is the sustained rate of the client host's class, which the order
   of a measured run states. A dry run has no client host, and 3,750,000,000 is the rate for which
   the usage text of `measure-pair` works its two caps.
