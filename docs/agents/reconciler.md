@@ -2078,7 +2078,8 @@ read reads the shard record once more (`Client::read_view` in
 `crates/kestrike/src/storage/store/client.rs`), so an owner makes one read
 more for each of its views that meets a commit of its volume record, and at
 most `3 / view_us` a second beside one view for each run of failed step
-writes (below): 60 at a `view_us` of 50,000 microseconds and
+writes and, on a shard of single reach, one for each run of failed views
+(both below): 60 at a `view_us` of 50,000 microseconds and
 1.2 at 2,500,000. Each of these reads is one strongly consistent `GetItem`
 of an item below 4 KB, which DynamoDB counts as one read capacity unit: a
 volume record encodes to at most 951 bytes and a shard record to at most
@@ -2144,7 +2145,11 @@ their periods, and behind a second such write before a step commits it
 waits for the period (`Duties::stepped` in
 `crates/kestrike/src/host/duties.rs`). So each run of failed step writes
 costs one view's reads and one write more, and an owner whose every write
-fails sends one view and one step each view period. A start whose role read
+fails sends one view and one step each view period. An owner of single reach
+serves inside the window that its last answered view opened, so behind a view
+whose read of the shard record failed it sends one view 1 ms later, and
+behind a second such view it waits for the period (`Duties::viewed` in the
+same file). A start whose role read
 fails ends `Rerun::Records` and comes up no sooner than its supervisor's
 next run (`crates/kestrike/src/host/incarnation.rs`), so a table below the
 owners' rate costs starts, the planned restarts among them. On a shard of
