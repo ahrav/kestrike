@@ -232,7 +232,8 @@ const fn fail(op: OpId, rule: RuleText) -> Violation {
 /// with the same label to be refused. A cancelled or timed-out invalidation
 /// lands wherever no hit, expired lookup, restore, expiry or eviction of a
 /// label it would cover forces its omission, and where an acknowledged
-/// publication came from a fill its landing leaves unrevoked.
+/// publication came from a fill its landing leaves unrevoked. `rows` holds
+/// live rows alone.
 pub(super) fn segments(rows: &[&Row], row: &Row, log: &ActivationLog) -> Option<(Tenure, Tenure)> {
     if row.outcome == Some(Outcome::Acknowledged) {
         let own = log.domain(row);

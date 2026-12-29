@@ -36,20 +36,22 @@
 //! committed coverage page covers the entry or that the load applies a whole
 //! record of its removal: the entry is no member, whatever binding stands
 //! beside it, and in the activated tenure a restore of it from the activated
-//! cut fails, as does a hit of it in that tenure behind the activation that
-//! no publication or replacement of its key and label explains. One explains
-//! the hit where it may take hold in that very tenure and was invoked ahead
-//! of the hit's answer. A `Binding` row states that neither holds for the
-//! invalidations invoked ahead of the row: with no exclusion beside it, an
-//! entry that the retained set holds once those of them that can take hold
-//! below the activated tenure alone are left out is a member. An entry that
+//! cut fails, as does a hit of it in that tenure behind the activation,
+//! unless a live publication or replacement of its key and label may take
+//! hold in that very tenure and was invoked ahead of the hit's answer. A
+//! `Binding` row states that neither holds for the invalidations invoked
+//! ahead of the row: with no exclusion beside it, an entry that the retained
+//! set holds once those of them that can take hold below the first tenure
+//! activated behind that row alone are left out is a member. An entry that
 //! unknown outcomes alone remove stays inconclusive with no such row, with a
 //! binding that leaves an unknown removal of it standing, and with both rows
-//! where neither that restore nor that hit stands. Whoever records a fact
-//! row reads the page behind the activated tenure's fence of it, or the
-//! media of a tenure that is fenced, so that no write of the lost owner
-//! lands behind the read: the order of the rows cannot show an invalidation
-//! that was in flight at an earlier read.
+//! where neither that restore nor that hit stands. Whoever records an
+//! exclusion has read the page behind the activated tenure's fence of it or
+//! the media of a tenure that is fenced. Whoever records a binding has read
+//! both: the page behind the fence of the first tenure activated behind the
+//! row, and the media of every tenure below that one, each fenced by then. So
+//! no write of a lost owner lands behind the read; the order of the rows
+//! cannot show an invalidation that was in flight at an earlier one.
 //! Acknowledged effects that remove an entry
 //! in only some legal orders, such as an invalidation or replacement that
 //! overlaps the entry's publication, or an acknowledged invalidation in the
@@ -99,7 +101,7 @@ use super::action::ActionKind;
 use super::checker::{check, implied_ends};
 use super::evidence::DurableFact;
 use super::history::History;
-use super::ids::{KeyId, Label, Tenure};
+use super::ids::{KeyId, Label, Ordinal, Tenure};
 use super::ledger::EXCLUSION_REVIVED;
 use super::obligation::Obligation;
 use super::outcome::Outcome;
@@ -154,7 +156,7 @@ pub(crate) struct Preserved {
 /// excused, in any activation; then `UnknownExclusion` naming the first
 /// captured entry that only an unknown outcome removes from a retained set.
 /// A `Restart` violation of an activation names a revived exclusion ahead of
-/// an unserved member, and an entry that a fact row settles ([`spoken_of`])
+/// an unserved member, and an entry that a fact row settles ([`last_read`])
 /// is no unknown one.
 pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
     let verdict = check(history);
@@ -162,16 +164,12 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
         return Err(verdict);
     }
     let all: Vec<&Row> = history.rows().iter().collect();
-    let live: Vec<&Row> = all
-        .iter()
-        .copied()
-        .filter(|row| !row.evidence.is_recovery())
-        .collect();
+    let live = all.iter().copied();
+    let mut live: Vec<&Row> = live.filter(|row| !row.evidence.is_recovery()).collect();
     let ended = implied_ends(&live);
-    let rows: Vec<&Row> = all.iter().copied().chain(ended.iter()).collect();
+    live.extend(&ended);
+    let rows: Vec<&Row> = all.iter().copied().chain(&ended).collect();
     let log = ActivationLog::of(&rows).map_err(Verdict::Inconclusive)?;
-    let live = rows.iter().copied();
-    let live: Vec<&Row> = live.filter(|row| !row.evidence.is_recovery()).collect();
     let mut judged = Vec::new();
     let mut unknown = None;
     for activation in log.activations() {
@@ -180,40 +178,26 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
         };
         let retained = retained_set(&rows, &log, activation);
         let unknowns = excluded_by_unknown(&rows, &log, activation, &retained);
-        let captured = captured_in(&rows, activation, cut);
-        let spoken = |entry: &Row, fact| spoken_of(&rows, activation, entry, fact);
-        let excluded = |entry: &Row| !spoken(entry, DurableFact::RecoveryExclusion).is_empty();
-        let revival = (captured.iter())
-            .filter(|entry| excluded(entry))
-            .find_map(|entry| revived(&live, &log, activation, entry));
-        if let Some(row) = revival {
-            return Err(Verdict::Violation(Violation {
-                obligation: Obligation::Restart,
-                op: row.op,
-                rule: rule!(EXCLUSION_REVIVED),
-            }));
-        }
-        let among = |set: &[&Row], entry: &Row| set.iter().any(|of| std::ptr::eq(*of, entry));
         let mut members = Vec::new();
-        for entry in captured {
-            let settled = spoken(entry, DurableFact::Binding);
-            // An invalidation that may still take hold in the activated tenure or above it is another effect than the
-            // one the binding was read behind, so its row stays.
-            let below = |row: &Row| {
-                let taken = segments(&live, row, &log);
-                taken.is_none_or(|(_, high)| high < activation.tenure)
-            };
-            let bound = || {
-                let left_out = |row: &&Row| among(&settled, row) && below(row);
-                let others = rows.iter().copied().filter(|row| !left_out(row));
-                let others: Vec<&Row> = others.collect();
-                !settled.is_empty() && among(&retained_set(&others, &log, activation), entry)
-            };
-            let excluded = excluded(entry);
-            if excluded && settled.is_empty() {
-                continue;
-            }
-            if !excluded && (among(&retained, entry) || bound()) {
+        for entry in captured_in(&rows, activation, cut) {
+            let last = |fact| last_read(&rows, activation, entry, fact);
+            let speaks = |at| !unanswered(&live, entry, at).is_empty();
+            let read = last(DurableFact::Binding);
+            let excluded = last(DurableFact::RecoveryExclusion).is_some() && speaks(activation.at);
+            if excluded {
+                if let Some(row) = revived(&live, &log, activation, entry) {
+                    return Err(Verdict::Violation(Violation {
+                        obligation: Obligation::Restart,
+                        op: row.op,
+                        rule: rule!(EXCLUSION_REVIVED),
+                    }));
+                }
+                if among(&unknowns, entry) && read.is_some_and(speaks) {
+                    unknown = unknown.or(Some(entry.op));
+                }
+            } else if among(&retained, entry)
+                || read.is_some_and(|read| bound(&rows, &live, &log, activation, entry, read))
+            {
                 members.push(entry);
             } else if among(&unknowns, entry) {
                 unknown = unknown.or(Some(entry.op));
@@ -253,56 +237,87 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
     }
 }
 
-/// The unanswered invalidations that a `fact` row of captured `entry`,
-/// recorded ahead of `activation`, speaks of: each live cancelled or
-/// timed-out one of the entry's key invoked ahead of the activation, and for
-/// a binding ahead of the row as well. A cancellation or a timeout bounds no
-/// effect, so the invocation places it.
+fn among(set: &[&Row], row: &Row) -> bool {
+    set.iter().any(|of| std::ptr::eq(*of, row))
+}
+
+/// When the last `fact` row of captured `entry`'s key and label ahead of
+/// `activation` was recorded.
 ///
 /// An exclusion stays true once it is true, whatever other effect was open,
 /// whatever binding was read ahead of it and on whichever side of the
 /// invalidation it was read: a committed page that covers the entry, or the
-/// applied removal of its frozen identity, removes it. So a restore beside
-/// both facts fails, while a miss beside both stays inconclusive. A binding
-/// says of the invalidations ahead of it alone that they left the entry in
-/// place.
-fn spoken_of<'r>(
-    rows: &[&'r Row],
+/// applied removal of its frozen identity, removes it. So it counts for each
+/// unanswered invalidation invoked ahead of the activation. An exclusion
+/// counts at each later activation of the cut as well, also where the record
+/// that it states was damaged behind it; no history here records such
+/// damage. A binding says of those invoked ahead of its own row alone that
+/// they left the entry in place.
+fn last_read(
+    rows: &[&Row],
     activation: &Activation,
     entry: &Row,
     fact: DurableFact,
-) -> Vec<&'r Row> {
-    let of_key = || rows.iter().copied().filter(|row| row.key() == entry.key());
-    let recorded = of_key().filter(|row| {
+) -> Option<Ordinal> {
+    let recorded = rows.iter().filter(|row| {
         row.kind == ActionKind::Persistence
             && row.records_event()
             && row.fact == Some(fact)
+            && row.key() == entry.key()
             && row.label == entry.label
-            && row.responded < Some(activation.at)
     });
-    let Some(last) = recorded.map(|row| row.responded).max() else {
-        return Vec::new();
-    };
-    let bound = match fact {
-        DurableFact::RecoveryExclusion => Some(activation.at),
-        _ => last,
-    };
-    of_key()
-        .filter(|row| {
-            row.kind == ActionKind::Invalidate
-                && row.pending_effect()
-                && !row.evidence.is_recovery()
-                && row.invoked < bound
-        })
-        .collect()
+    let ahead = recorded.filter_map(|row| row.responded);
+    ahead.filter(|&at| at < activation.at).max()
+}
+
+/// The cancelled and timed-out invalidations of captured `entry`'s key among
+/// the `live` rows that were invoked ahead of `at`. A cancellation or a
+/// timeout bounds no effect, so the invocation places one.
+fn unanswered<'r>(live: &[&'r Row], entry: &Row, at: Ordinal) -> Vec<&'r Row> {
+    let of_key = live.iter().copied().filter(|row| {
+        row.kind == ActionKind::Invalidate && row.pending_effect() && row.key() == entry.key()
+    });
+    of_key.filter(|row| row.invoked < Some(at)).collect()
+}
+
+/// Whether the binding of captured `entry` recorded at `read` makes it a
+/// member at `activation`: the retained set holds the entry once the
+/// invalidations that the binding settles are left out of the rows. It
+/// settles those invoked ahead of it that can take hold only below the tenure
+/// whose fence it was read behind, the first one activated behind it. One
+/// that may take hold there or above may have removed the entry behind the
+/// read, so its row stays.
+fn bound(
+    rows: &[&Row],
+    live: &[&Row],
+    log: &ActivationLog,
+    activation: &Activation,
+    entry: &Row,
+    read: Ordinal,
+) -> bool {
+    let fenced = (log.activations().iter())
+        .find(|later| later.at > read)
+        .map(|later| later.tenure);
+    let mut settled = unanswered(live, entry, read);
+    settled.retain(|row| {
+        let taken = segments(live, row, log);
+        taken.is_none_or(|(_, high)| Some(high) < fenced)
+    });
+    if settled.is_empty() {
+        return false;
+    }
+    let others = rows.iter().copied().filter(|row| !among(&settled, row));
+    let others: Vec<&Row> = others.collect();
+    among(&retained_set(&others, log, activation), entry)
 }
 
 /// The first row of `activation`'s tenure that shows captured `entry` held
 /// by the activation's load: a restore of it from the activated cut, or a
-/// hit of it that no publication of its key and label explains. As where
-/// retention judges a live-only entry, one explains the hit where it may
-/// take hold in that very tenure and was invoked ahead of the hit's answer.
-/// `live` holds the history's live rows.
+/// hit of it, unless a live publication or replacement of its key and label
+/// may take hold in that very tenure and was invoked ahead of the hit's
+/// answer. Such a publication excuses the hit also where its deadline, the
+/// tenure's clock or a covering invalidation shows that it did not supply
+/// it. `live` holds the history's live rows.
 fn revived<'r>(
     live: &[&'r Row],
     log: &ActivationLog,
