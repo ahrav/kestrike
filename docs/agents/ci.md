@@ -2337,8 +2337,8 @@ when the step's test selection or the nightly pin changes.
   Rust case declarations. The workspace suite runs the listing and replay
   tests. Schedule and dispatch split every declared case
   between two jobs on the Linux heavy registrations and preserve each case's
-  worker count. In each job the lane step gives the runner a 410-minute
-  deadline inside the step's own 450-minute limit, and the job's limit is 475
+  worker count. In each job the lane step gives the runner a 600-minute
+  deadline inside the step's own 640-minute limit, and the job's limit is 665
   minutes. The Quint judge credits
   one receipt only after rechecking both raw artifacts from that attempt.
   The `quint` job runs after every shard result except a skip, so a shard
@@ -2366,6 +2366,15 @@ when the step's test selection or the nightly pin changes.
   each (an m7i.8xlarge) both met the former 360-minute deadline with no
   failed case and 34 and 11 cases left, which are about 3 minutes and
   1 minute of work there by the seconds of the first host.
+  The registry of 3,463 cases comes to 36,412 case-seconds in shard 0, with
+  1,725 cases, and to 31,747 in shard 1, with 1,738, at eight workers on a
+  32-vCPU Graviton4 host beside other runs. 2,476 of the cases ran there. The
+  other 987 are reckoned, at 12,792 seconds in all, by the medians of 6.8
+  seconds a case and 32.6 seconds a million distinct states. The 3,053 cases of
+  `b047608e677d` come to 27,239 and 24,877 by the same seconds, so a minute there
+  stands for 0.83 on the 16-core host, and the shards come to about 506 and 441
+  minutes on it. The longer one ends at 84 percent of the deadline. No shard of
+  this registry has run on that host.
   The original deadline was about twice the 186 minutes the 508 cases of
   that measurement took with eight workers on a
   128-core AMD EPYC 9R14 workstation. Cases added since are outside that
@@ -2516,17 +2525,32 @@ when the step's test selection or the nightly pin changes.
   took 1,181 case-seconds at eight workers one case at a time on that host
   under the same versions, `loss-succession-safety-flights` 350 seconds for
   29,502,120 distinct states,
-  the 169 TLC and typecheck cases of the suffix family over the model that holds a
-  closed end to what each load took, which took 3,808 case-seconds at eight
-  workers three cases at a time on that host under the same versions,
-  836 of them in the nine cases of the close of admission and 529 in the
-  sixteen of `quint/attempt.qnt`, `suffix-safety` 542 seconds for 11,073,948
-  distinct states, `suffix-closed-safety` 625 for 35,525,540,
-  `suffix-attempt-safety` 276 for 8,587,070 and the two searches behind a
-  lost tenure 266 and 226,
+  the 234 TLC and typecheck cases of the suffix family over the model that holds a
+  closed end to what each load took, a refused load to the record it read and a
+  journal command to two blocks, which took 8,681 case-seconds at eight
+  workers with two or more other runs beside each case on that host under the same
+  versions, 1,943 of them in the twelve cases of the close of admission and 891 in
+  the seventeen of `quint/attempt.qnt`, the two searches that share `safety` 674
+  and 719 seconds for 5,531,324 distinct states each, the two that share
+  `closedSafety` 753 and 746 for 21,132,893 each, `suffix-attempt-safety` 473 for
+  8,605,150 and the two searches behind a lost tenure 652 and 480,
+  the 94 cases of the family `displaced`, which took 3,763 case-seconds at eight
+  workers one case at a time on eight CPUs of that host under the same
+  versions, beside other searches there, `displaced-cleared-no-end` 2,019
+  seconds for 54,914,131 distinct states and `displaced-bad-end` 179 for
+  3,980,354 on shard 0, `displaced-bad-end-no-end` 325 for 10,935,008 and
+  `displaced-attempts-no-end` 225 for 5,177,059 on shard 1,
   the 19 overlap cases of the configuration `W`, which took 93 case-seconds at
   eight workers one case at a time on that host under the same versions,
   `overlap-W-bound` 7 seconds for 367,190 distinct states,
+  the fourteen join cases of the projection `coverage-replacement`, which took
+  614 case-seconds at eight workers one case at a time on that host under the
+  same versions, `join-coverage-replacement-safety` 449 seconds for 11,265,567
+  distinct states,
+  the 100 payload cases, which took 1,793 case-seconds at eight workers one case
+  at a time on a 32-vCPU share of a Graviton4 host under the same versions,
+  `payload-safety` 416 seconds for 9,039,731 distinct states and
+  `payload-beside-safety` 314 for 6,917,100,
   the `tenure-replay` case, whose test regenerated its 22 traces eight Quint
   runs at a time and replayed them in 21.1 to 21.7 seconds in three runs on an
   8-vCPU aarch64 host under Quint 0.33.0 and that host's aarch64 build of
