@@ -257,6 +257,17 @@ impl Owner {
         submit(&mut self.disk, &mut self.pages, write, token, unit)
     }
 
+    fn submit_list(&mut self, token: u64, unit: u64) -> Result<(), RefusalReason> {
+        let at = usize::try_from(token).unwrap() * PAGE;
+        let page = &mut self.pages[at..at + PAGE];
+        let memory = DmaRange::new(NonNull::from(page).cast(), at, PAGE as u32);
+        let device = DeviceRange::new(unit * PAGE as u64, PAGE as u32).unwrap();
+        let token = CommandToken::from_raw(token);
+        // SAFETY: the page stays the command's until its terminal or the proven stop.
+        let taken = unsafe { self.disk.submit_write_list(token, device, &[memory]) };
+        taken.map_err(|refusal| refusal.reason)
+    }
+
     fn pick(&mut self, room: usize) -> Vec<(u64, u16)> {
         let mut out: Vec<Completion> = Vec::with_capacity(room);
         self.disk
@@ -1637,29 +1648,41 @@ fn a_callback_of_another_pair_inside_a_stop_s_poll_certifies_nothing_and_closes_
 
 #[test]
 fn a_driver_refuses_a_submit_behind_its_sibling_s_loss_with_no_pick_between() {
-    let mut drive = lender("loss-ahead-of-a-submit");
-    let (mut seeing, mut sibling) = (owner(&mut drive, 0), owner(&mut drive, 1));
-    SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-libc::ENXIO));
-    assert_eq!(seeing.submit(true, 0, 0), Err(RefusalReason::DeviceGone));
-    assert!(
-        sibling.disk.lost(),
-        "premise: the sibling reads the flag with no pick"
-    );
-    let from = calls().len();
-    for (write, token) in [(true, 0), (false, 1)] {
-        assert_eq!(
-            sibling.submit(write, token, token),
-            Err(RefusalReason::DeviceGone),
-            "a driver that reads lost takes no command: write {write}"
+    for list in [false, true] {
+        let mut drive = lender(match list {
+            false => "loss-ahead-of-a-submit",
+            true => "loss-ahead-of-a-list-write",
+        });
+        let (mut seeing, mut sibling) = (owner(&mut drive, 0), owner(&mut drive, 1));
+        SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-libc::ENXIO));
+        assert_eq!(seeing.submit(true, 0, 0), Err(RefusalReason::DeviceGone));
+        assert!(
+            sibling.disk.lost(),
+            "premise: the sibling reads the flag with no pick"
         );
+        let from = calls().len();
+        if list {
+            assert_eq!(
+                sibling.submit_list(2, 2),
+                Err(RefusalReason::DeviceGone),
+                "a driver that reads lost takes no list write as its first command"
+            );
+        }
+        for (write, token) in [(true, 0), (false, 1)] {
+            assert_eq!(
+                sibling.submit(write, token, token),
+                Err(RefusalReason::DeviceGone),
+                "a driver that reads lost takes no command: write {write}"
+            );
+        }
+        assert_eq!(calls().len(), from, "a refused submit makes no native call");
+        assert_eq!(
+            sibling.disk.controller_event(),
+            Some(ControllerEvent::Reset)
+        );
+        assert_eq!(sibling.disk.witness().accepted, 0);
+        assert_eq!(drive.turn(0), Turn::Closing);
     }
-    assert_eq!(calls().len(), from, "a refused submit makes no native call");
-    assert_eq!(
-        sibling.disk.controller_event(),
-        Some(ControllerEvent::Reset)
-    );
-    assert_eq!(sibling.disk.witness().accepted, 0);
-    assert_eq!(drive.turn(0), Turn::Closing);
 }
 
 /// A drive of two ranges whose holder read the scripted medium that `seed` left, which the script models.
