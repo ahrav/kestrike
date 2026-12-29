@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::cap::Capped;
-use super::counted::{beside, logged, seated};
+use super::counted::{beside, logged, seated, unattended};
 use super::loads::{Ask, Load, Pace, Tenure};
 use super::ops::{BLOCK, BLOCKS, Class, Compare, Op, Pool, Request};
 use super::owner::{CellRig, Cut};
@@ -200,7 +200,7 @@ fn lived(
     let tenure = beside(
         &control,
         (far, wires),
-        (load, asks),
+        (load, asks, unattended()),
         ground.plan.seats(),
         || {
             let wire = ground.plan.wire(&storage)?;
@@ -306,7 +306,7 @@ fn a_life_on_a_simulated_drive_stores_fills_serves_them_stops_clean_and_serves_t
             "{report:?}"
         );
         let phased = [
-            &report.thread,
+            &report.phase_work,
             &report.owner_refused,
             &report.drive_seconds,
             &report.journal,
@@ -334,4 +334,263 @@ fn seats_keep_the_owner_s_core_and_the_peer_s_core_to_themselves_on_the_owner_s_
         seated(2, alone, &node, &core).is_err(),
         "the far node and the owner's core seat no peer"
     );
+}
+
+/// Names of the functions by which the product's turn, its duties, its store lane, its volume or its checks take a
+/// step. `with_suffix` hands out the log itself.
+const STEPS: [&str; 23] = [
+    "begin_fill",
+    "begin_write_turn",
+    "capture_key_pair",
+    "certify",
+    "certify_to",
+    "check_hits_apart",
+    "flush_writes",
+    "lend_ahead",
+    "maintain",
+    "poll",
+    "poll_storage",
+    "poll_storage_folding",
+    "poll_terminals",
+    "publish_ahead",
+    "publish_fill",
+    "receive_fill",
+    "ring",
+    "service_disk",
+    "service_fills",
+    "step",
+    "submit",
+    "turn",
+    "with_suffix",
+];
+
+/// Each reach of a file of the counted command into the product's owner, with its reason.
+const REACHES: [(&str, &str, &str); 30] = [
+    ("shipped.rs", "Ok(owner", "a processor's number"),
+    (
+        "peer.rs",
+        "turn.step",
+        "the peer's own turn over its two clients",
+    ),
+    ("shipped.rs", "&owner", "a processor's number"),
+    (
+        "shipped.rs",
+        ").turn",
+        "the cell's device, which a simulated drive ticks",
+    ),
+    (
+        "shipped.rs",
+        "Owner(owner",
+        "the custody that the incarnation hands back",
+    ),
+    (
+        "shipped.rs",
+        "failover::poll",
+        "the path of the type Holder",
+    ),
+    (
+        "shipped.rs",
+        "seconds::turn",
+        "the reading of the drive's seconds",
+    ),
+    ("shipped.rs", "shared(owner", "a processor's number"),
+    ("counted.rs", "&owner", "the owner's report as a value"),
+    ("counted.rs", "Some(owner", "a processor's number"),
+    ("counted.rs", "node_of(owner", "a processor's number"),
+    (
+        "loads.rs",
+        "owner.is_finished",
+        "the handle of the life's thread",
+    ),
+    ("loads.rs", "owner.join", "the handle of the life's thread"),
+    ("memory.rs", "Lane::new", "the rings' own lane"),
+    ("memory.rs", "Lane::reaches", "the rings' own lane"),
+    (
+        "peer.rs",
+        "Client::poll",
+        "the turn of the product's client",
+    ),
+    (
+        "shipped.rs",
+        ").with_suffix",
+        "reads the log's opening, head and durable end",
+    ),
+    (
+        "shipped.rs",
+        "Lane::start",
+        "the start that the incarnation calls",
+    ),
+    (
+        "shipped.rs",
+        "contain(owner",
+        "keeps an owner whose stop is unproven",
+    ),
+    (
+        "shipped.rs",
+        "duties.open",
+        "reads the state of the journal's open",
+    ),
+    (
+        "shipped.rs",
+        "journal(owner",
+        "a reader over a shared borrow",
+    ),
+    ("shipped.rs", "owner.body_check_threads", "reads a count"),
+    (
+        "shipped.rs",
+        "duties.passing",
+        "reads whether a pass is under way",
+    ),
+    ("shipped.rs", "owner.hits_hashed", "reads a count"),
+    ("shipped.rs", "owner.put_report", "reads counters"),
+    ("shipped.rs", "owner.report", "reads counters"),
+    ("shipped.rs", "owner.serve_report", "reads counters"),
+    ("shipped.rs", "owner.storage", "reads the journal's log"),
+    ("shipped.rs", "owner.volume_report", "reads counters"),
+    (
+        "shipped.rs",
+        "refusals(owner",
+        "a reader over a shared borrow",
+    ),
+];
+
+/// The reaches of `text`: each call on a binding named `owner` or `duties`, each use of either as an argument, each
+/// function named on a type of the product's turn, and each name of [`STEPS`] that is called or named by a path.
+fn reaches(text: &str) -> std::collections::BTreeSet<String> {
+    let tokens = crate::oracle::guard_tests::tokens(text);
+    let token = |at: Option<usize>| at.and_then(|at| tokens.get(at)).copied().unwrap_or("");
+    let mut found = std::collections::BTreeSet::new();
+    for (at, word) in tokens.iter().enumerate() {
+        let (before, behind) = (token(at.checked_sub(1)), token(Some(at + 1)));
+        let further = token(at.checked_sub(2));
+        if ["owner", "duties"].contains(word) && before != "." {
+            match (before, behind) {
+                (_, ".") if token(Some(at + 3)) == "(" => {
+                    found.insert(format!("{word}.{}", token(Some(at + 2))));
+                }
+                ("(", "," | ")") => {
+                    found.insert(format!("{further}({word}"));
+                }
+                ("," | "&" | "mut" | "*" | "=", "," | ")" | ";") => {
+                    found.insert(format!("{before}{word}"));
+                }
+                _ => {}
+            }
+        }
+        if ["Owner", "Duties", "Lane", "Volume", "Storage"].contains(word) && behind == "::" {
+            found.insert(format!("{word}::{}", token(Some(at + 2))));
+        }
+        let called = before == "." && behind == "(";
+        if STEPS.contains(word) && (called || before == "::") {
+            found.insert(format!("{further}{before}{word}"));
+        }
+    }
+    found
+}
+
+/// The files that serve a counted run step no part of the owner's turn. A step called on the hook's `&mut Owner`, as
+/// the first planted text has it, would do work that the shipped owner does at another place of its turn.
+#[test]
+fn no_file_of_a_counted_run_takes_a_step_of_the_product_s_turn() {
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let cell = source.join("storage/device/spdk/hardware_tests/cell");
+    let read = |path: std::path::PathBuf| std::fs::read_to_string(path).expect("a source");
+    let files = [
+        "counted.rs",
+        "loads.rs",
+        "memory.rs",
+        "peer.rs",
+        "shipped.rs",
+    ];
+    let found: Vec<(String, String)> = (files.iter())
+        .flat_map(|file| {
+            let reached = reaches(&read(cell.join(file)));
+            reached.into_iter().map(|reach| ((*file).to_owned(), reach))
+        })
+        .collect();
+    let listed = |(file, reach): &(String, String)| {
+        (REACHES.iter()).any(|(at, name, _)| (*at, *name) == (file.as_str(), reach.as_str()))
+    };
+    let unlisted: Vec<_> = found.iter().filter(|found| !listed(found)).collect();
+    assert!(
+        unlisted.is_empty(),
+        "a step of the turn, or a reach with no reason: {unlisted:?}"
+    );
+    let gone: Vec<_> = (REACHES.iter())
+        .filter(|(file, reach, _)| {
+            !found
+                .iter()
+                .any(|(at, name)| (at, name) == (&(*file).to_owned(), &(*reach).to_owned()))
+        })
+        .collect();
+    assert!(gone.is_empty(), "a reason that no reach needs: {gone:?}");
+
+    let product = [
+        "net/owner.rs",
+        "host/duties.rs",
+        "host/duties_capture.rs",
+        "host/lane.rs",
+        "storage/attempt.rs",
+        "storage/capture.rs",
+        "storage/checkpoint.rs",
+        "storage/owner.rs",
+        "storage/volume/attach.rs",
+        "storage/volume/hit_checks.rs",
+        "storage/volume/readiness.rs",
+        "storage/volume/tick.rs",
+        "storage/volume/write.rs",
+    ];
+    let product: Vec<String> = product.iter().map(|path| read(source.join(path))).collect();
+    let declared = |name: &str| {
+        product
+            .iter()
+            .any(|text| text.contains(&format!("fn {name}")))
+    };
+    let unknown: Vec<_> = STEPS.iter().filter(|name| !declared(name)).collect();
+    assert!(
+        unknown.is_empty(),
+        "a step that the product declares nowhere: {unknown:?}"
+    );
+
+    let command = read(cell.join("counted.rs"));
+    let command = crate::oracle::guard_tests::tokens(&command);
+    let calls = |name: &str| {
+        command
+            .windows(2)
+            .filter(|pair| *pair == [name, "("])
+            .count()
+    };
+    assert_eq!(
+        (calls("drive"), calls("life")),
+        (1, 0),
+        "one constructor makes a counted life"
+    );
+
+    let planted = [
+        (
+            "|owner, duties, now| { owner.flush_writes(); }",
+            "owner.flush_writes",
+        ),
+        (
+            "fn hook(owner: &mut Owner) { Owner::poll(owner, 0) }",
+            "Owner::poll",
+        ),
+        ("let step = Duties::turn;", "Duties::turn"),
+        (
+            "fn hook(owner: &mut Owner) { ahead(now, owner); }",
+            ",owner",
+        ),
+        ("volume.poll_storage(now, out);", "volume.poll_storage"),
+    ];
+    for (text, reach) in planted {
+        let found = reaches(text);
+        assert!(found.contains(reach), "{text}: {found:?}");
+        assert!(
+            !listed(&("shipped.rs".to_owned(), reach.to_owned())),
+            "{reach}"
+        );
+    }
+    let quiet =
+        "// owner.poll(now)\nconst NOTE: &str = \"owner.poll(now)\"; seats.owner.is_some();";
+    assert_eq!(reaches(quiet), std::collections::BTreeSet::new());
 }

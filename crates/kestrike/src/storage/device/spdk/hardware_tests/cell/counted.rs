@@ -1,20 +1,24 @@
-use std::sync::atomic::Ordering;
-use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
 use std::thread::Scope;
 
 use super::clocked::Provider;
 use super::commands::Var;
 use super::device::{Bound, noted};
 use super::inputs::Reader;
-use super::loads::{self, Answer, Ask, Load, Pace, Peer as _, Planned, Stated, Tenure, Waits};
+use super::loads::{
+    self, Answer, Ask, Beside, Flags, Load, Pace, Peer as _, Planned, Said, Stated, Tenure, Waits,
+};
 use super::memory::Far;
 use super::ops::{Class, Compare, Pool, RUN_BYTES};
 use super::owner::Cut;
 use super::peer::{Peer, Setup, Wire};
-use super::phases::{Plan as Phases, Ran};
+use super::phases::{Plan as Phases, Ran, Step};
 use super::samples::Samples;
 use super::shipped::{
-    Behind, Card, Control, Custody, Marks, Plan, Report, STORE_MS, Seats, Sizes, drive,
+    Behind, Card, Control, Custody, ENGINE_BYTES, Marks, Plan, Report, STORE_MS, Seats, Sizes,
+    drive,
 };
 use super::tape::Tape;
 use crate::bind::{Imds, Metadata};
@@ -29,13 +33,28 @@ pub(crate) const SENDS: &str = "SENDS";
 const WAIT_NS: u64 = 600_000_000_000;
 const LAY: &str = "lay";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The words of a run of the shipped owner beside those of the measure command.
 pub(crate) struct Turned {
-    pub(crate) store_ms: u64,
-    pub(crate) sends: u64,
+    store_ms: u64,
+    sends: u64,
+    asks: Vec<Ask<'static>>,
+    young_keys: Option<u64>,
+    engine_bytes: u64,
+    keys_above: u64,
+    zeroed: Option<u64>,
+    answers: Option<PathBuf>,
+    said: Said,
 }
 
-pub(crate) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
+const YOUNG: &str = "YOUNG_KEYS";
+const ENGINE: &str = "ENGINE_BYTES";
+const ABOVE: &str = "KEYS_ABOVE";
+const ZEROED: &str = "ZEROED";
+const ANSWERS: &str = "ANSWERS";
+const TRIMMED: &str = "SINCE_TRIM_BYTES";
+const BESIDE: &str = "BESIDE_RELEASE";
+
+fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
     let word =
         |name: &str| var(&Reader::name(name)).map(|word| word.to_string_lossy().into_owned());
     match word(OWNER).as_deref() {
@@ -46,16 +65,31 @@ pub(crate) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
             return Err(format!("{name}: {other}: the one word is {PRODUCT}"));
         }
     }
-    let count = |name: &str, unset: u64| match word(name) {
-        None => Ok(unset),
-        Some(digits) => {
-            let read = digits.parse::<u64>();
-            read.map_err(|_| format!("{}: a count", Reader::name(name)))
-        }
+    let refused = |name: &str, rule: &str| format!("{}: {rule}", Reader::name(name));
+    let count = |name: &str| {
+        let digits = word(name).map(|digits| digits.parse::<u64>());
+        digits.transpose().map_err(|_| refused(name, "a count"))
+    };
+    let trimmed = count(TRIMMED)?.ok_or_else(|| {
+        refused(
+            TRIMMED,
+            "the bytes written to the drive since its last trim, a count",
+        )
+    })?;
+    let beside = match word(BESIDE) {
+        None => serde_json::json!("not measured"),
+        Some(text) => serde_json::from_str(&text).map_err(|_| refused(BESIDE, "a JSON value"))?,
     };
     Ok(Some(Turned {
-        store_ms: count(STORE, STORE_MS)?,
-        sends: count(SENDS, 20_000)?,
+        store_ms: count(STORE)?.unwrap_or(STORE_MS),
+        sends: count(SENDS)?.unwrap_or(20_000),
+        asks: Ask::named(var)?,
+        young_keys: count(YOUNG)?,
+        engine_bytes: count(ENGINE)?.unwrap_or(ENGINE_BYTES),
+        keys_above: count(ABOVE)?.unwrap_or(0),
+        zeroed: count(ZEROED)?,
+        answers: word(ANSWERS).map(PathBuf::from),
+        said: Said::checked(trimmed, Some(beside))?,
     }))
 }
 
@@ -135,12 +169,17 @@ impl loads::Peer for Dialed<'_, '_> {
 pub(super) fn beside<R: Send>(
     control: &Control,
     laid: (Far, Receiver<Wire>),
-    (load, asks): (&mut Load, &[Ask<'_>]),
+    (load, asks, mut attended): (&mut Load, &[Ask<'_>], Beside<'_>),
     seats: &Seats,
     owner: impl FnOnce() -> Result<R, String>,
 ) -> Result<Tenure<R>, String> {
     let (bodies, classes) = (load.bodies().to_vec(), load.classes().to_vec());
-    let (told, telling) = sync_channel(1);
+    let (told, telling) = sync_channel::<()>(1);
+    let over = AtomicBool::new(false);
+    let ended = &|| match over.load(Ordering::Acquire) {
+        true => Err("the owner's life ended ahead of the load's stop".to_owned()),
+        false => Ok(()),
+    };
     let (cpu, aside) = (seats.peers.first().copied(), seats.recovery);
     std::thread::scope(|threads| {
         let (bodies, classes) = (&bodies, &classes);
@@ -160,25 +199,59 @@ pub(super) fn beside<R: Send>(
                     cpu,
                     peer: None,
                 };
-                let unsaid = || Err("the owner's life unwound".to_owned());
-                let life = move || telling.recv().unwrap_or_else(|_| unsaid());
                 let waits = Waits {
                     clock: &loads::clock,
                     wait_ns: WAIT_NS,
                 };
-                let mut tenure = loads::tenure(control, life, &mut peer, load, asks, &waits);
+                let mut phases = Vec::new();
+                let on = (control, ended as &dyn Fn() -> Result<(), String>);
+                let ran = loads::phased(
+                    on,
+                    &mut peer,
+                    load,
+                    asks,
+                    &waits,
+                    &mut attended,
+                    &mut phases,
+                );
+                Flags::stop(control);
+                let _ = telling.recv();
                 let stopped = peer.stop();
                 let placed = placed.map_err(|error| format!("the load's seat: {error}"));
-                tenure.cut = tenure.cut.or(placed.and(stopped).err());
-                tenure
+                (phases, ran.and(placed).and(stopped).err())
             })
         });
-        let _ = told.send(owner());
-        drop(told);
-        loading
-            .join()
-            .map_err(|_| "the load's thread panicked".to_owned())
+        let ending = Ending(told, &over);
+        let report = owner();
+        drop(ending);
+        let loaded = loading.join();
+        let (phases, cut) = loaded.map_err(|_| "the load's thread panicked".to_owned())?;
+        Ok(Tenure {
+            report,
+            phases,
+            cut,
+        })
     })
+}
+
+/// Tells the load that the owner's life has ended, also where that life unwinds.
+struct Ending<'o>(SyncSender<()>, &'o AtomicBool);
+
+impl Drop for Ending<'_> {
+    fn drop(&mut self) {
+        self.1.store(true, Ordering::Release);
+        let _ = self.0.try_send(());
+    }
+}
+
+/// A load with no gate and no file of its answers.
+#[cfg(test)]
+pub(super) fn unattended<'b>() -> Beside<'b> {
+    Beside {
+        step: None,
+        limit_ns: u64::MAX,
+        answers: None,
+    }
 }
 
 /// The processors that share `cpu`'s core, `cpu` among them.
@@ -226,10 +299,12 @@ pub(super) fn seated(
     })
 }
 
+type Asked<'g> = (&'g Phases, &'g Tape, Option<&'g mut Step>);
+
 fn turn(
-    turned: Turned,
+    turned: &Turned,
     bench: &mut Bound<'_, '_>,
-    (phases, tape): (&Phases, &Tape),
+    (phases, tape, mut step): Asked<'_>,
     var: Var<'_>,
 ) -> Result<Vec<(Tenure<Report>, bool)>, String> {
     let (env, bytes) = (bench.env, bench.bytes);
@@ -264,9 +339,10 @@ fn turn(
     let largest = phases.shape.classes.iter().map(|class| class.body).max();
     let sizes = Sizes {
         volume_bytes: bytes,
-        keys_max: phases.shape.keys,
+        keys_max: (phases.shape.keys.checked_add(turned.keys_above))
+            .ok_or("the keys above the population pass u64")?,
         object_bytes: largest.ok_or("the shape states no class")? as u64,
-        engine_bytes: crate::host::config::ENGINE_BYTES,
+        engine_bytes: turned.engine_bytes,
     };
     let state = lock.directory().anchored();
     let plan = Plan::of(&sizes, &mapped, (&state, instance), seats, turned.store_ms)?;
@@ -288,28 +364,45 @@ fn turn(
         .filter(|row| row.request.op == super::ops::Op::Get)
         .copied()
         .collect();
-    let mut load = Load::new(tape.load(), &gets, classes, pool, Compare::Whole)?;
+    let load = Load::new(tape.load(), &gets, classes, pool, Compare::Whole)?;
+    let mut load = match turned.young_keys {
+        Some(keys) => load.youngest(keys)?,
+        None => load,
+    };
     let sends = turned.sends;
     let pace = Pace::Closed;
-    let fresh = [
-        Ask::Standing,
-        Ask::Hits { pace, sends },
-        Ask::Fills {
-            pace,
-            sends,
-            passes: 0,
-        },
-    ];
+    let mut fresh = vec![Ask::Standing];
+    match turned.asks.is_empty() {
+        true => fresh.extend([
+            Ask::Hits { pace, sends },
+            Ask::Fills {
+                pace,
+                sends,
+                passes: 0,
+            },
+        ]),
+        false => fresh.extend(&turned.asks),
+    }
     let warm = [Ask::Hits { pace, sends }];
     let mut lives = Vec::new();
     for (incarnation, asks) in [(1, &fresh[..]), (2, &warm[..])] {
         let control = Control::default();
         let (card, far, wires) = Card::laid(&plan);
         let (mut started, mut unstopped) = (Vec::new(), false);
+        let kept = (turned.answers.as_ref()).map(|dir| dir.join(format!("life-{incarnation}")));
+        if let Some(dir) = &kept {
+            let made = std::fs::create_dir(dir);
+            made.map_err(|error| format!("{}: {error}", dir.display()))?;
+        }
+        let attended = Beside {
+            step: step.as_deref_mut(),
+            limit_ns: phases.limit_us.saturating_mul(1_000),
+            answers: kept.as_deref(),
+        };
         let tenure = beside(
             &control,
             (far, wires),
-            (&mut load, asks),
+            (&mut load, asks, attended),
             plan.seats(),
             || {
                 let grounds = (&store, &marks);
@@ -358,42 +451,56 @@ pub(super) fn logged(report: &Report, phases: &mut [Stated]) {
     }
 }
 
-/// The report of one life beside the statement of each of its phases.
-pub(super) fn said(tenure: Tenure<Report>) -> serde_json::Value {
+/// The record of one life. A life with no report, or with one that the record refuses, states why.
+fn said(turned: &Turned, life: usize, tenure: Tenure<Report>) -> (bool, serde_json::Value) {
     let Tenure {
         report,
         mut phases,
         cut,
     } = tenure;
-    let owner = match &report {
-        Ok(report) => serde_json::to_value(report).unwrap_or_else(|error| error.to_string().into()),
-        Err(why) => serde_json::json!({ "failed": why }),
-    };
-    let of = |name: &str, at: usize| owner[name].get(at).cloned().unwrap_or_default();
-    let phases: Vec<_> = (phases.iter_mut().enumerate())
-        .map(|(at, phase)| phase.json(of("drive_seconds", at), of("owner_refused", at)))
-        .collect();
-    serde_json::json!({ "owner": owner, "phases": phases, "cut": cut })
+    let zeroed = turned.zeroed.map_or("not stated".into(), Into::into);
+    let base = [("life", life.into()), ("zeroed_prefix_bytes", zeroed)];
+    let base = base.map(|(name, value): (_, serde_json::Value)| (name.to_owned(), value));
+    let base = serde_json::Map::from_iter(base);
+    let made = report.and_then(|report| {
+        let owner = serde_json::to_value(report).map_err(|error| error.to_string())?;
+        loads::record(base, &turned.said, &owner, &mut phases, cut.as_deref())
+            .map_err(|why| format!("{why}; the owner's report: {owner}"))
+    });
+    match made {
+        Ok(record) => (record["exit"] == 0, record),
+        Err(why) => (
+            false,
+            serde_json::json!({ "life": life, "failed": why, "cut": cut }),
+        ),
+    }
 }
 
+/// The run of the product's owner over `bench`, and `None` where the command's words name no such owner.
 pub(crate) fn ran(
-    turned: Turned,
     bench: &mut Bound<'_, '_>,
-    (phases, tape): (&Phases, &Tape),
+    (phases, tape, step): Asked<'_>,
     var: Var<'_>,
-) -> Ran {
-    let cut = match turn(turned, bench, (phases, tape), var) {
-        Ok(lives) => {
-            let whole = lives.len() == 2 && lives.iter().all(|(_, clean)| *clean);
-            for (tenure, _) in lives {
-                let stated = said(tenure).to_string();
+) -> Option<Ran> {
+    let turned = asked(var).transpose()?;
+    let lived = turned.and_then(|turned| {
+        let lives = turn(&turned, bench, (phases, tape, step), var)?;
+        Ok((turned, lives))
+    });
+    let cut = match lived {
+        Ok((turned, lives)) => {
+            let mut whole = lives.len() == 2;
+            for (at, (tenure, clean)) in lives.into_iter().enumerate() {
+                let (passed, stated) = said(&turned, at + 1, tenure);
+                whole &= clean && passed;
+                let stated = stated.to_string();
                 let _ = super::measure::tagged(&mut super::tools::Printed, "cell-shipped", &stated);
             }
             (!whole).then(|| Cut::new("a life of the shipped owner failed or did not close clean"))
         }
         Err(why) => Some(Cut::new(why)),
     };
-    Ran {
+    Some(Ran {
         samples: Samples::bounded(phases.samples_limit),
         opens: Vec::new(),
         peaks: Vec::new(),
@@ -406,5 +513,5 @@ pub(crate) fn ran(
         fills: phases.fills.unwrap_or(phases.shape.concurrency),
         journal: super::journal::Journaled::default(),
         cut,
-    }
+    })
 }

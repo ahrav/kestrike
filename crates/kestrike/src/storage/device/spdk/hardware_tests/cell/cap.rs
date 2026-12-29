@@ -1,6 +1,8 @@
 //! [`Capped`] is a [`Disk`] that forwards each method to an inner driver and reports a byte limit as its capacity.
 
 use super::seconds::Out;
+use std::cell::Cell;
+
 use crate::storage::{
     AttachFacts, CommandToken, CompletionSink, DeviceGeometry, DeviceRange, Disk, DmaRange, Fenced,
     IO_UNIT, QuiesceStatus, RefusalReason, ReportError, ReservationCommand, ReservationLimits,
@@ -59,6 +61,19 @@ impl<D: Disk> Capped<D> {
     }
 }
 
+thread_local! {
+    static COMMANDS: Cell<u64> = const { Cell::new(0) };
+}
+
+fn commanded(more: usize) {
+    COMMANDS.set(COMMANDS.get().wrapping_add(more as u64));
+}
+
+/// The reads and writes that the thread's capped drivers have taken, and the completions they have handed out.
+pub(crate) fn commands() -> u64 {
+    COMMANDS.get()
+}
+
 // SAFETY: `Capped<D>` forwards every method to the inner driver, whose contract covers each call; a forwarded read or
 // write ends at or below the reported capacity, which is at most the inner driver's.
 unsafe impl<D: Disk> Disk for Capped<D> {
@@ -77,7 +92,7 @@ unsafe impl<D: Disk> Disk for Capped<D> {
     ) -> Result<(), SubmitRefusal> {
         self.admit(device)?;
         // SAFETY: For an admitted `device`, the caller must satisfy the inner driver's `submit_read` preconditions for the unchanged `token`, `device`, and `memory`.
-        unsafe { self.disk.submit_read(token, device, memory) }
+        unsafe { self.disk.submit_read(token, device, memory) }.inspect(|()| commanded(1))
     }
 
     unsafe fn submit_write(
@@ -89,6 +104,7 @@ unsafe impl<D: Disk> Disk for Capped<D> {
         self.admit(device)?;
         // SAFETY: For an admitted `device`, the caller must satisfy the inner driver's `submit_write` preconditions for the unchanged `token`, `device`, and `memory`.
         unsafe { self.disk.submit_write(token, device, memory) }?;
+        commanded(1);
         (self.out).sent(token, device.byte_len(), || {
             self.disk.geometry().queue_depth
         });
@@ -109,6 +125,7 @@ unsafe impl<D: Disk> Disk for Capped<D> {
         }
         // SAFETY: For an admitted `device`, the caller must satisfy the inner driver's `submit_write_list` preconditions for the unchanged `token`, `device`, and `pieces`.
         unsafe { self.disk.submit_write_list(token, device, pieces) }?;
+        commanded(1);
         (self.out).sent(token, device.byte_len(), || {
             self.disk.geometry().queue_depth
         });
@@ -136,7 +153,9 @@ unsafe impl<D: Disk> Disk for Capped<D> {
     }
 
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
+        let room = sink.remaining();
         self.out.polled(&mut self.disk, sink);
+        commanded(room.saturating_sub(sink.remaining()));
     }
 
     fn admit_medium(&mut self, gate: &Fenced) {

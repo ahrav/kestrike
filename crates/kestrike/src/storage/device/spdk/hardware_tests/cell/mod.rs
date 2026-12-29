@@ -25,7 +25,11 @@ pub(super) mod clocked;
 mod clocked_tests;
 pub(super) mod commands;
 #[cfg(test)]
-pub(super) mod counted;
+binding::head_form! {
+    pub(super) mod counted;
+    pub(super) mod shipped;
+    mod shipped_tests;
+}
 #[cfg(test)]
 mod commands_tests;
 pub(super) mod device;
@@ -112,10 +116,6 @@ pub(super) mod seconds;
 #[cfg(test)]
 mod seconds_tests;
 pub(super) mod shape;
-#[cfg(test)]
-pub(super) mod shipped;
-#[cfg(test)]
-mod shipped_tests;
 #[cfg(test)]
 mod shape_tests;
 #[cfg(test)]

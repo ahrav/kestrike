@@ -409,7 +409,8 @@ fn no_source_of_the_executor_names_the_host_gate() {
     for source in ["measure.rs", "device.rs", "owner.rs", "binding.rs"] {
         assert!(tree.iter().any(|(path, _)| path == source), "{source}");
     }
-    assert_eq!(naming(&tree, "HostGate"), Vec::<String>::new());
+    // The file that runs the product's own incarnation in a test build takes that build's gate.
+    assert_eq!(naming(&tree, "HostGate"), ["shipped.rs"]);
 
     let source = |path: &str, text: &str| (path.to_owned(), text.to_owned());
     let planted = [

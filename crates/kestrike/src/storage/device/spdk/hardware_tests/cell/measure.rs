@@ -3792,11 +3792,6 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
         Ok(checked) => checked,
         Err(reason) => return usage(&reason),
     };
-    #[cfg(test)]
-    let turned = match super::counted::asked(var) {
-        Ok(turned) => turned,
-        Err(reason) => return usage(&reason),
-    };
     let late = Box::new(move || !inside(clock_us(), limit_us));
     let clocks = Clocks::under(clock, late).rated(rated);
     let host = Host::system();
@@ -3922,10 +3917,6 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
                 let generated = &mut provenance.generator;
                 let run = |bench: &mut Bound<'_, '_>| {
                     drop(cycle.take());
-                    #[cfg(test)]
-                    if let Some(turned) = turned {
-                        return super::counted::ran(turned, bench, (&plan, tape), var);
-                    }
                     let ran = gated_pooled(
                         bench.under(budget).bounded(),
                         &inputs.state,

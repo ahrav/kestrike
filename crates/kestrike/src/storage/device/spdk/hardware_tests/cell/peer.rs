@@ -40,10 +40,10 @@ struct Event {
 const TAPPED_OUT: [Kind; 4] = [Kind::Get, Kind::PutBegin, Kind::PutData, Kind::Invalidate];
 const TAPPED_IN: [Kind; 2] = [Kind::PutReady, Kind::PutAck];
 
-fn tapped(frame: &[u8], kinds: &[Kind]) -> Option<(u8, [u8; 32])> {
+fn tapped(frame: &[u8], taps: &[Kind]) -> Option<(u8, [u8; 32])> {
     let kind = *frame.get(KIND_AT)?;
     let key = frame.get(KEY_AT..KEY_AT + 32)?;
-    (kinds.iter().any(|tapped| *tapped as u8 == kind))
+    (taps.iter().any(|tapped| *tapped as u8 == kind))
         .then(|| (kind, key.try_into().unwrap_or([0; 32])))
 }
 

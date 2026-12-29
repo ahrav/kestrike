@@ -8,7 +8,7 @@ use std::time::Duration;
 use super::super::super::disk::SpdkDisk;
 use super::super::{PATIENCE, Unreachable};
 use super::binding::detached;
-use super::cap::Capped;
+use super::cap::{Capped, commands};
 use super::clocked::Provider;
 use super::device::{no_iommu_allowed, noted};
 use super::loads::Flags;
@@ -29,6 +29,7 @@ use crate::failover::records::{
 };
 use crate::failover::report::RecoveryStatus;
 use crate::failover::restart::LocalSource;
+pub(super) use crate::host::config::ENGINE_BYTES;
 use crate::host::config::{Client as Peer, Config};
 use crate::host::duties::{Open, Periods, STATUS_US};
 use crate::host::fencer::{Admit, Admitted, Kept};
@@ -63,6 +64,7 @@ use crate::storage::{
 pub(super) const OWNER_CODE: &str = "of the product";
 pub(super) const LEFT_OUT: &str = "left out";
 pub(super) const STORE_MS: u64 = 20;
+const WORK_SIGN: &str = "a turn is work where a datagram was taken or sent, a drive command was given or ended, or a pass is under way";
 const SHARD: u32 = 1;
 const HOST: u64 = 1;
 const PATIENCE_US: u64 = 30_000_000;
@@ -431,12 +433,15 @@ pub(super) struct Report {
     pub sessions: serde_json::Value,
     pub seats: serde_json::Value,
     pub work: Work,
+    pub work_sign: &'static str,
     pub generator_ppm: u64,
     pub totals: serde_json::Value,
     pub owner_refused: Vec<serde_json::Value>,
-    pub thread: Vec<serde_json::Value>,
+    pub phase_work: Vec<serde_json::Value>,
     pub hits_hashed: Vec<serde_json::Value>,
     pub arena_bytes: u64,
+    pub engine_bytes: u64,
+    pub keys_max: u64,
     pub drive_seconds: Vec<serde_json::Value>,
     pub journal_from: &'static str,
     pub journal: Vec<serde_json::Value>,
@@ -883,7 +888,7 @@ where
     let seconds = RefCell::new(Vec::new());
     let journals = RefCell::new(Vec::new());
     let mut journal_began = serde_json::Value::Null;
-    let (mut mark, mut seen, mut told, mut looked) = (began, moved(), 0_u64, 0_u64);
+    let (mut mark, mut seen, mut told, mut looked) = (began, (moved(), commands()), 0_u64, 0_u64);
     let (mut phase, mut before) = (0_u32, [0_u64; REFUSALS.len()]);
     let stopped = Cell::new(None::<Result<(), String>>);
     let returned = RefCell::new(None::<T>);
@@ -914,8 +919,8 @@ where
                     checkers.set(owner.body_check_threads());
                     control.live.store(true, Ordering::Release);
                 }
-                let (at, census) = (moved(), owner.census());
-                let works = at != seen || census.active + census.draining > 0;
+                let at = (moved(), commands());
+                let works = at != seen || duties.passing();
                 seen = at;
                 counted.turns += 1;
                 if works {
@@ -964,7 +969,8 @@ where
                     let (open, _) = journal(owner, duties.open());
                     control.journal.store(open, Ordering::Release);
                 }
-                if now.saturating_sub(told) >= 1_000_000 {
+                let stopping = control.stop.load(Ordering::Acquire);
+                if stopping || now.saturating_sub(told) >= 1_000_000 {
                     told = now;
                     let (base, serve) = (owner.report(), owner.serve_report());
                     let (volume, put) = (owner.volume_report(), owner.put_report());
@@ -1047,15 +1053,15 @@ where
     let stopped = stopped.take().unwrap_or(Ok(()));
     let mut work = work.get();
     let reading = reading_ns();
-    let thread = (spans.take().into_iter()).map(|[busy, heavy, worked, wall]| {
+    let phase_work = (spans.take().into_iter()).map(|[busy, heavy, worked, wall]| {
         let made = heavy + worked.saturating_mul(reading);
         serde_json::json!({
             "busy_ns": busy.saturating_sub(made),
-            "made_ns": made,
+            "own_ns": made,
             "wall_ns": wall,
         })
     });
-    let thread = thread.collect();
+    let phase_work = phase_work.collect();
     work.own_ns = heavy.get() + work.worked.saturating_mul(reading);
     work.busy_ns = work.busy_ns.saturating_sub(work.own_ns);
     let timed = store.timed();
@@ -1095,12 +1101,15 @@ where
             "node": seats.node,
         }),
         work,
+        work_sign: WORK_SIGN,
         generator_ppm: work.generator_ppm(),
         totals: totals.take(),
         owner_refused: refused.take(),
-        thread,
+        phase_work,
         hits_hashed: hashed.take(),
         arena_bytes: product.backing()?,
+        engine_bytes: plan.config.engine_bytes,
+        keys_max: plan.config.keys_max,
         drive_seconds: seconds.take(),
         journal_from: "the owner",
         journal: journals.take(),

@@ -759,6 +759,18 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
         self.stopped()?;
         self.sessions.draw(opens)
     }
+
+    #[cfg(test)]
+    super::binding::head_form! {
+        fn product(
+            &mut self,
+            plan: &super::phases::Plan,
+            tape: &super::tape::Tape,
+            step: Option<&mut super::phases::Step>,
+        ) -> Option<super::phases::Ran> {
+            super::counted::ran(self, (plan, tape, step), &|name| std::env::var_os(name))
+        }
+    }
 }
 
 /// Ends the environment, then releases the arena.

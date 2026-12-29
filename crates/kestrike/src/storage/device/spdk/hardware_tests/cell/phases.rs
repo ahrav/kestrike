@@ -209,6 +209,12 @@ pub(crate) trait Bench<'a> {
 
     /// Draws the sessions that the next `opens` opens can take, in place of any session left of an earlier draw. The phases call it directly behind a zeroing that ran to its end, with no driver of the bench standing.
     fn draw(&mut self, opens: usize) -> Result<(), Cut>;
+
+    /// `Some` is the run of the product's owner over this bench, where the command's words name that owner.
+    #[cfg(test)]
+    fn product(&mut self, _: &Plan, _: &Tape, _: Option<&mut Step>) -> Option<Ran> {
+        None
+    }
 }
 
 /// What a run holds across its stretches: the clock, the samples and the open records.
@@ -1322,9 +1328,13 @@ pub(crate) fn gated_pooled<'a, B: Bench<'a>>(
     plan: &Plan,
     tape: &Tape,
     clock: impl FnMut() -> Option<u64>,
-    step: Option<&mut Step>,
+    #[cfg_attr(not(test), expect(unused_mut))] mut step: Option<&mut Step>,
     (pool, end, clocks): (Option<&Pool>, End, Option<&Clocks>),
 ) -> Ran {
+    #[cfg(test)]
+    if let Some(ran) = bench.product(plan, tape, step.as_deref_mut()) {
+        return ran;
+    }
     let samples = Samples::bounded(plan.samples_limit);
     let opens = Vec::new();
     let Some(slots) = NonZeroUsize::new(plan.shape.concurrency as usize) else {

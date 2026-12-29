@@ -1077,7 +1077,11 @@ fn the_record_items_that_the_shared_files_name_are_items_of_the_start_commit() {
     let mut tree = Vec::new();
     crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
     let forms = ["binding.rs", "binding_start.rs"];
-    tree.retain(|(path, _)| !forms.contains(&path.as_str()) && !path.starts_with("binding/"));
+    let head = ["counted.rs", "shipped.rs", "shipped_tests.rs"];
+    tree.retain(|(path, _)| {
+        let alone = forms.contains(&path.as_str()) || head.contains(&path.as_str());
+        !alone && !path.starts_with("binding/")
+    });
     for read in ["owner.rs", "binding_tests.rs", "owner_tests/reach.rs"] {
         let found = tree.iter().filter(|(path, _)| path == read).count();
         assert_eq!(found, 1, "premise: the scan reads {read}");

@@ -1207,7 +1207,7 @@ pub(super) fn phased(
     let until = waits.now()?.saturating_add(waits.wait_ns);
     let unserved = "the owner reached no serving turn within the wait";
     waits.until(until, unserved, || ended().map(|()| flags.live()))?;
-    let unready = "the peer reached no READY within the wait";
+    let unready = "the peer reached no READY, or the owner's journal stayed closed, within the wait";
     waits.until(until, unready, || ended().and_then(|()| peer.ready()))?;
     for &ask in asks {
         if ask.gets() && load.evicting() {
