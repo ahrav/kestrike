@@ -117,7 +117,11 @@ fn finish(
         if let Some(reason) = unwatched(&held) {
             break reason;
         }
-        match unread.take().map_or_else(|| streams.read(PAUSE, kept), Err) {
+        let watch = held.watch.as_ref().ok();
+        match unread
+            .take()
+            .map_or_else(|| streams.read(PAUSE, kept, watch), Err)
+        {
             Err(error) => break format!("was not read to its end: {error}"),
             Ok(false) => break format!("wrote more than {kept} bytes"),
             Ok(true) => {}
@@ -547,7 +551,9 @@ impl Streams {
     /// `read` polls the open streams, for up to `pause` in its first round and without waiting in
     /// each later one, and reads once from each stream a poll reports. It returns after a poll
     /// that reports neither stream, after [`ROUNDS`] polls, or once both streams have ended;
-    /// where both had ended at the call it sleeps for `pause` first.
+    /// where both had ended at the call it first waits for the end of the process that `watch`
+    /// names, for at most `pause`, and sleeps for `pause` where `watch` holds no pidfd or the
+    /// wait fails. A child that ends behind its streams is so seen at its end, and no pause later.
     ///
     /// `read` returns immediately when [`read_once`] returns `Ok(false)` or an error.
     ///
@@ -555,12 +561,21 @@ impl Streams {
     ///
     /// `read` propagates poll errors except `Interrupted` and read errors except `Interrupted`
     /// and `WouldBlock`.
-    fn read(&mut self, pause: Duration, kept: usize) -> io::Result<bool> {
+    fn read(&mut self, pause: Duration, kept: usize, watch: Option<&OwnedFd>) -> io::Result<bool> {
+        let mut wait = libc::c_int::try_from(pause.as_millis()).unwrap_or(libc::c_int::MAX);
         if self.ended() {
-            std::thread::sleep(pause);
+            let mut ending = libc::pollfd {
+                fd: watch.map_or(-1, AsRawFd::as_raw_fd),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: `ending` is one initialized record that outlives the call, which writes
+            // its `revents` alone. A pidfd reads as ready once its process has ended.
+            if watch.is_none() || unsafe { libc::poll(&raw mut ending, 1, wait) } == -1 {
+                std::thread::sleep(pause);
+            }
             return Ok(true);
         }
-        let mut wait = libc::c_int::try_from(pause.as_millis()).unwrap_or(libc::c_int::MAX);
         for _ in 0..ROUNDS {
             let entry = |descriptor: Option<i32>| libc::pollfd {
                 fd: descriptor.unwrap_or(-1),
