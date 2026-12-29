@@ -547,10 +547,10 @@ pub struct RetainedCensus {
 pub(crate) const MAINTAIN_REST_US: u64 = 1_000;
 
 /// An ended fill's publication or a PUT BEGIN can defer maintenance for at most this many consecutive turns.
-pub(super) const MAINTAIN_PASS_TURNS: u32 = 4;
+pub(crate) const MAINTAIN_PASS_TURNS: u32 = 4;
 
 /// An ended fill's publication or a PUT BEGIN can defer maintenance only if fewer than this many microseconds of turn time have elapsed since the last turn that reached the stage.
-pub(super) const MAINTAIN_PASS_US: u64 = 15;
+pub(crate) const MAINTAIN_PASS_US: u64 = 15;
 
 /// The gate tries and work the planted aborting detach's invalidation takes.
 #[cfg(test)]

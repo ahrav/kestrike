@@ -811,11 +811,10 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     busy: bool,
     read_us: Option<u64>,
     logged_us: u64,
+    passed: u32,
     #[cfg(test)]
     pub(crate) late: Option<Vec<(u64, Unbegun)>>,
 }
-
-pub(crate) const LOG_REST_US: u64 = 15;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Compared {
@@ -903,6 +902,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             busy: false,
             read_us: None,
             logged_us: 0,
+            passed: 0,
             #[cfg(test)]
             late: None,
         })
@@ -1808,11 +1808,14 @@ impl<'a, R: Rig<'a>> Local<'_, '_, 'a, R> {
         let busy = std::mem::take(&mut self.busy);
         let due = match self.read_us.take() {
             Some(now_us) => {
-                let due = !busy || now_us.saturating_sub(self.logged_us) >= LOG_REST_US;
-                if due {
-                    self.logged_us = now_us;
+                let waits = busy
+                    && self.passed < crate::net::MAINTAIN_PASS_TURNS
+                    && now_us.saturating_sub(self.logged_us) < crate::net::MAINTAIN_PASS_US;
+                match waits {
+                    true => self.passed += 1,
+                    false => (self.passed, self.logged_us) = (0, now_us),
                 }
-                due
+                !waits
             }
             None => true,
         };

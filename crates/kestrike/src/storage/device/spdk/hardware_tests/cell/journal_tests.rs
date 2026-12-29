@@ -2068,9 +2068,9 @@ fn turn(
     started
 }
 
-/// A stage that runs in every turn acknowledges the removal in the turns that start a get, and a stage that waits for a turn with no start and no end leaves it unacknowledged at 15 us.
+/// A turn that starts or ends a request skips the stage if fewer than `MAINTAIN_PASS_TURNS` consecutive turns have skipped it and fewer than `MAINTAIN_PASS_US` microseconds have elapsed since the stage last ran. Every other turn runs the stage.
 #[test]
-fn the_log_s_stage_waits_while_turns_start_or_end_a_request_and_runs_15_us_behind_its_last_turn() {
+fn the_log_s_stage_passes_at_most_four_turns_that_start_or_end_a_request_and_less_than_15_us() {
     let scratch = Scratch::new();
     let arena = shape().cell_arena(TestPlatform::heap(4096));
     let mut sim = Sim::shaped(&arena, &shape());
@@ -2084,7 +2084,7 @@ fn the_log_s_stage_waits_while_turns_start_or_end_a_request_and_runs_15_us_behin
     let mut journal = journaled(&mut rig, &mut tenure, bounds(8, 8), &tick).unwrap();
     let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
     ops.journal = Some(&mut journal);
-    for key in 0..2 {
+    for key in 0..3 {
         let acked = sent(&mut ops, key, fill(key, 1), &mut || {});
         assert_eq!(acked, Some(Outcome::Acked), "fill {key}");
     }
@@ -2094,27 +2094,47 @@ fn the_log_s_stage_waits_while_turns_start_or_end_a_request_and_runs_15_us_behin
     assert_eq!(turn(&mut ops, 1_000, None, &mut ended), None);
     let removal = Some((10, invalidate(0, 1)));
     assert_eq!(turn(&mut ops, 1_001, removal, &mut ended), None);
-    for at_us in 1_002..=1_014 {
+    for at_us in 1_002..=1_004 {
         let missed = turn(&mut ops, at_us, miss, &mut ended);
         assert_eq!(missed, Some(Outcome::Miss));
     }
     assert_eq!(
         ended,
         [],
-        "the removal's page waits for the stage, which no turn that starts a get runs below 15 us behind the last"
+        "four turns in a row that start a request pass the stage, 4 us behind the last"
     );
-    assert_eq!(turn(&mut ops, 1_015, miss, &mut ended), Some(Outcome::Miss));
-    assert_eq!(ended, [(10, Outcome::Acked)], "the stage at 15 us");
+    assert_eq!(turn(&mut ops, 1_005, miss, &mut ended), Some(Outcome::Miss));
+    assert_eq!(
+        ended,
+        [(10, Outcome::Acked)],
+        "the fifth turn runs the stage, 5 us behind the last"
+    );
     let removal = Some((11, invalidate(1, 1)));
-    assert_eq!(turn(&mut ops, 1_016, removal, &mut ended), None);
-    assert_eq!(ended.len(), 1, "no stage in the turn that started it");
-    for at_us in 1_017..=1_019 {
-        assert_eq!(turn(&mut ops, at_us, None, &mut ended), None);
-    }
+    assert_eq!(turn(&mut ops, 1_006, removal, &mut ended), None);
+    assert_eq!(turn(&mut ops, 1_019, miss, &mut ended), Some(Outcome::Miss));
+    assert_eq!(
+        ended.len(),
+        1,
+        "two turns pass the stage, the second 14 us behind the last"
+    );
+    assert_eq!(turn(&mut ops, 1_020, miss, &mut ended), Some(Outcome::Miss));
     assert_eq!(
         ended,
         [(10, Outcome::Acked), (11, Outcome::Acked)],
-        "the stage in a turn that started and ended nothing, at most 4 us behind the last"
+        "the third turn runs the stage, 15 us behind the last"
+    );
+    let removal = Some((12, invalidate(2, 1)));
+    assert_eq!(turn(&mut ops, 1_021, removal, &mut ended), None);
+    assert_eq!(ended.len(), 2, "no stage in the turn that started it");
+    assert_eq!(turn(&mut ops, 1_022, None, &mut ended), None);
+    assert_eq!(
+        ended,
+        [
+            (10, Outcome::Acked),
+            (11, Outcome::Acked),
+            (12, Outcome::Acked)
+        ],
+        "the stage in a turn that started and ended nothing, 2 us behind the last"
     );
     drop(ops);
     stop(&mut rig, tenure).unwrap();
