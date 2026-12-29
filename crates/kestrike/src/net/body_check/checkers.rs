@@ -95,6 +95,10 @@ impl<H: Held, P: Copy, R: Runtime> Checkers<H, P, R> {
         Err(offered)
     }
 
+    pub fn publish(&mut self) {
+        self.set.iter_mut().for_each(Checker::publish);
+    }
+
     pub fn check_here(&self, refused: &Refused<H, P>) -> Option<Verdict<P>> {
         self.set.first()?.check_here(refused)
     }

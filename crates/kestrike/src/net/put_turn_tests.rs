@@ -1121,3 +1121,82 @@ fn a_fill_at_the_volume_s_slot_mark_gets_the_maintenance_call_in_the_turn_that_p
         );
     });
 }
+
+#[test]
+fn a_turn_whose_last_datagram_is_refused_settles_the_fragment_handed_over_ahead_of_it() {
+    scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+        let object = payload(45_000, 4311);
+        let (upload, _) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+        let (header, body) = piece(&mut scene, upload, &object, 0);
+        scene.inject_edited(PEER, &header, &body, |_| {});
+        let (mut foreign, body) = piece(&mut scene, upload, &object, 1);
+        foreign.allocation += 1;
+        scene.inject_edited(PEER, &foreign, &body, |_| {});
+        let dropped = scene.owner.report().dropped;
+        scene.turns(4);
+        assert_eq!(scene.owner.report().dropped, dropped + 1);
+        assert_eq!(
+            acks(&scene.replies(PEER)).last(),
+            Some(&1),
+            "the first fragment's verdict settles it"
+        );
+    });
+}
+
+#[test]
+fn an_owner_that_closes_behind_a_hand_over_takes_the_verdict_and_frees_the_packet() {
+    scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+        let object = payload(45_000, 4312);
+        let (upload, _) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+        let before = free(&scene);
+        let held = Held::hold();
+        let (header, body) = piece(&mut scene, upload, &object, 0);
+        scene.inject_edited(PEER, &header, &body, |_| {});
+        scene.turns(4);
+        assert_eq!(free(&scene), before - 1, "the fragment's packet is out");
+        let _ = scene.owner.close(scene.turn * 100);
+        drop(held);
+        scene.turns(4);
+        assert_eq!(free(&scene), before, "the verdict returned the packet");
+    });
+}
+
+#[test]
+fn every_call_that_reaches_a_push_stands_in_a_loop_that_publishes_at_its_end() {
+    let source = include_str!("owner.rs");
+    let method = |name: &str| {
+        let opening = format!("\n    fn {name}(");
+        let from = source.find(&opening).expect("the method");
+        let to = source[from..].find("\n    }\n").expect("the method's end");
+        &source[from..from + to]
+    };
+    let count = |text: &str, call: &str| text.matches(call).count();
+    let (receive, look) = (method("receive_batch"), method("look"));
+    let groups = [receive, look, method("take_aged")];
+    let groups = groups.map(|body| count(body, "self.take_group("));
+    for (call, within) in [
+        (
+            "self.checks.push(",
+            count(method("push_places"), "self.checks.push("),
+        ),
+        (
+            "self.push_places(",
+            count(method("accept_data"), "self.push_places("),
+        ),
+        (
+            "self.accept_data(",
+            count(method("take_group"), "self.accept_data("),
+        ),
+        ("self.take_aged(", count(receive, "self.take_aged(")),
+        ("self.take_group(", groups.iter().sum()),
+    ] {
+        assert_eq!(
+            count(source, call),
+            within,
+            "`{call}` outside the two loops"
+        );
+    }
+    for body in [receive, look] {
+        assert!(body.ends_with("\n        self.checks.publish();"));
+    }
+}

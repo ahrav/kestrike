@@ -108,6 +108,7 @@ fn control(named: &str, signs: &[&str], kernel: impl FnOnce()) {
 #[derive(Clone, Copy)]
 enum Publish {
     Production,
+    OnceABurst,
     AheadOfTheWrite,
 }
 
@@ -143,8 +144,15 @@ fn ring_kernel(publish: Publish) {
                             Loom::idle();
                         }
                     }
+                    Publish::OnceABurst => {
+                        while let Err(full) = producer.write(value) {
+                            value = full;
+                            Loom::idle();
+                        }
+                    }
                 }
             }
+            producer.publish();
         });
         for pushed in VALUES {
             let popped = loop {
@@ -162,6 +170,11 @@ fn ring_kernel(publish: Publish) {
 #[test]
 fn a_pop_returns_each_pushed_value_whole_and_in_push_order() {
     ring_kernel(Publish::Production);
+}
+
+#[test]
+fn a_burst_cut_by_a_full_ring_reaches_the_pop_whole_and_in_write_order() {
+    ring_kernel(Publish::OnceABurst);
 }
 
 #[test]
@@ -232,6 +245,7 @@ fn checker_kernel(owner: Owner, rekeys: bool) -> Arc<Counts> {
         let header = packet.datagram.first_chunk().expect("a whole header");
         let job = Job::new(7, PEER, 1, ENDPOINT, header, &hold);
         assert!(checker.push(hold, job).is_ok());
+        checker.publish();
         if matches!(owner, Owner::GivesThePacketBack) {
             drop(checker.out[0].take());
         }
@@ -309,4 +323,62 @@ fn a_verdict_of_a_job_pushed_under_the_old_epoch_is_counted_in_no_schedule() {
 #[should_panic(expected = "a job of an old epoch counted")]
 fn negative_control_an_owner_that_counts_by_the_pass_alone_counts_a_job_of_the_old_epoch() {
     checker_kernel(Owner::CountsByThePassAlone, true);
+}
+
+#[derive(Clone, Copy)]
+enum Stop {
+    Production,
+    AheadOfThePublish,
+}
+
+fn end_kernel(stop: Stop) {
+    let datagram = sealed(&keyed(&KEY, 1), 1, &body(16));
+    model(move || {
+        let ring = keyed(&KEY, 1);
+        let packets: [Arc<Packet>; 2] = std::array::from_fn(|_| {
+            Arc::new(Packet {
+                datagram: datagram.clone(),
+                custody: loom::cell::UnsafeCell::new(()),
+            })
+        });
+        let (mut checker, worker) =
+            Checker::<PacketHold, u32, Loom>::threaded(2, &ring).expect("two slots");
+        let shared = Arc::clone(&worker.shared);
+        let read = packets.clone();
+        let checking = thread::spawn(move || {
+            let checked = |keys: &_, job: &Job<u32>| {
+                // SAFETY: `read` keeps each packet's immutable bytes alive throughout `pass`.
+                read[job.place as usize]
+                    .custody
+                    .with(|_| unsafe { pass(keys, job) })
+            };
+            worker.run(checked, Empty);
+        });
+        for (place, packet) in (0..).zip(&packets) {
+            let hold = PacketHold(Arc::clone(packet));
+            let header = packet.datagram.first_chunk().expect("a whole header");
+            let job = Job::new(place, PEER, 1, ENDPOINT, header, &hold);
+            assert!(checker.push(hold, job).is_ok());
+        }
+        if matches!(stop, Stop::AheadOfThePublish) {
+            shared.stop.store(1, Ordering::Release);
+        }
+        let rest = checker.end();
+        let rest: Vec<_> = rest.iter().map(|v| (v.place, v.passed)).collect();
+        assert_eq!(rest, [(0, true), (1, true)]);
+        checking.join().unwrap();
+    });
+}
+
+#[test]
+fn an_end_behind_a_burst_returns_each_job_s_verdict_in_every_schedule() {
+    end_kernel(Stop::Production);
+}
+
+#[test]
+#[should_panic(expected = "a job written ahead of the stop without its verdict")]
+fn negative_control_a_stop_stored_ahead_of_the_burst_s_publish_ends_the_thread_with_jobs_out() {
+    let signs = ["the body-check thread ended with a job out"];
+    let named = "a job written ahead of the stop without its verdict";
+    control(named, &signs, || end_kernel(Stop::AheadOfThePublish));
 }

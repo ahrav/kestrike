@@ -32,6 +32,7 @@ fn a_push_goes_to_the_checker_that_owes_the_fewer_bytes_and_each_place_comes_bac
                 assert_eq!(set.owes(), [8392]);
             }
         }
+        set.publish();
         assert_eq!((set.out(), set.owed()), (4, 8192 + 200 + 4096));
         let mut places = Vec::new();
         within("four verdicts", || {
@@ -71,11 +72,13 @@ fn two_inline_checkers_share_the_bytes_by_what_each_owes() {
         assert_eq!(set.owes(), owes, "behind place {place}");
     }
     let refused = refused.expect("both checkers of one slot hold a job");
+    set.publish();
     assert_eq!(set.check_here(&refused).map(|here| here.place), Some(2));
     assert_eq!(set.take().map(|verdict| verdict.place), Some(0));
     let (lease, hold) = packet(&pool, &sealed(&ring, 1, &body(2048)));
     let pushed = job(3, 1, &lease, &hold);
     assert!(set.push(hold, pushed).is_ok());
+    set.publish();
     assert_eq!(set.owes(), [2048, 100], "the first checker owed nothing");
     assert_eq!(set.take().map(|verdict| verdict.place), Some(1));
     assert_eq!(set.take().map(|verdict| verdict.place), Some(3));
