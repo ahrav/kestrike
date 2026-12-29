@@ -807,9 +807,14 @@ impl Fleet<'_> {
     /// status in the cell, and the turn that takes it hands it on where that turn built no status of the volume
     /// under a greater incarnation: it then reaches the agent behind the newer run's status of the earlier
     /// turn, and the agent drops it as a predecessor's late one, by the incarnation order of `host::agent`.
-    /// The take is of one status a cell: the
+    /// This take is of one status a cell, where the
     /// product's cell holds a second slot, for a final status that follows its incarnation's statuses, and the
-    /// agent's caller takes twice a turn, which the fleet does not model.
+    /// agent's caller takes twice a turn, the first slot's status ahead of the second's. With both slots of a
+    /// cell filled and no marker of a hand-over, this take leaves the second slot's status for the next turn.
+    /// With the marker set the turn takes two, [`Fleet::handed_over`] the first slot's status as the
+    /// hand-over's and this take the second slot's, which the merge of [`Fleet::statuses`] hands on ahead of
+    /// the first at equal incarnations, the reverse of the product's order. No flow of the fleet fills both
+    /// slots of a cell.
     pub(super) fn announced(&self, member: usize, built: &[Status]) -> Vec<Status> {
         let supervisors = self.supervisors.borrow();
         let own = supervisors.iter().filter(|((of, _), _)| *of == member);
