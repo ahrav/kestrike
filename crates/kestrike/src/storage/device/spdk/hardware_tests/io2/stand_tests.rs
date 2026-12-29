@@ -1063,7 +1063,7 @@ fn the_stand_keeps_what_the_bench_left_of_its_drivers() {
     assert_eq!(volume.draw(), Err(unproven));
 }
 
-/// The sessions a draw left in the stand reach its rigs in their order, one rig's untaken session the next rig, and a rig behind the last finds none. The reports of the drivers the stand started reach each rig and the bench, and what either adds stands in the stand behind it. The stand's I/O figures stand behind a rig and a bench that write none, and reach the bench. The serial, the run, the cycle, the bytes and the depth of a rig and of the bench are the stand's.
+/// The sessions a draw left in the stand reach its rigs in their order, one rig's untaken session the next rig, and a rig behind the last finds none. The reports of the drivers the stand started reach each rig and the bench, and what either adds stands in the stand behind it. The stand's I/O figures stand behind a rig and a bench that write none, and reach the bench. The serial, the run, the cycle, the bytes and the depth of a rig and of the bench are the stand's. A stand that an unproven stop left refuses the rig ahead of every take: no closure runs, and its sessions and reports stay where they were.
 #[test]
 fn the_stand_s_sessions_and_reports_pass_through_its_rigs_and_its_bench() {
     let (plan, dir) = (plan(), Dir::new());
@@ -1126,6 +1126,15 @@ fn the_stand_s_sessions_and_reports_pass_through_its_rigs_and_its_bench() {
     });
     let all: Vec<_> = (1..=5).map(report).collect();
     assert_eq!((&held, &volume.started), (&all, &all));
+    volume.unstopped = true;
+    volume.drawn.push_back(Err(Refused::new("kept")));
+    let mut ran = false;
+    let refused = volume.rigged(|_| ran = true);
+    let unproven = Cut::unproven("a driver's stop is unproven");
+    assert_eq!((refused, ran), (Err(unproven), false), "no closure runs");
+    let queued: Vec<_> = volume.drawn.drain(..).map(Result::err).collect();
+    assert_eq!(queued, [Some(Refused::new("kept"))]);
+    assert_eq!(volume.started, all, "the reports stay");
 }
 
 /// A stand that an unproven driver stop left refuses its draw and every stretch of the capture tenure, and hands the cell's bench the same state, so the five phases start no driver over the arena either; the state stands behind both.
