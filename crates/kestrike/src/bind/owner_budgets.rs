@@ -82,8 +82,7 @@ const TABLE_POLL: Duration = Duration::from_millis(5);
 /// The length in bytes of one 2 MiB hugepage.
 const HUGEPAGE: u64 = 2 << 20;
 
-/// Each owner needs one processor for its thread and one per checking thread.
-pub const OWNER_PROCESSORS: usize = 1 + CHECKERS;
+pub const OWNER_PROCESSORS: usize = 2 + CHECKERS;
 
 const CHECKERS: usize = AttachShape::body_checkers(DeviceKind::Nvme);
 
@@ -284,10 +283,8 @@ pub enum Short {
         standing: Vec<(String, u64)>,
         bytes: u64,
     },
-    /// The owners take `asked` processors, `cores` of them below `spdk_sys::RTE_MAX_LCORE`, and `free` of
-    /// the `permitted` processors are free.
     Processors {
-        asked: usize,
+        owner: u8,
         permitted: usize,
         free: usize,
         cores: usize,
@@ -402,7 +399,7 @@ impl Display for BudgetsRefusal {
                     write!(f, " this start's {owners} owners {bytes} bytes each")
                 }
                 Short::Processors {
-                    asked,
+                    owner,
                     permitted,
                     free,
                     cores,
@@ -411,11 +408,11 @@ impl Display for BudgetsRefusal {
                     let limit = spdk_sys::RTE_MAX_LCORE;
                     write!(
                         f,
-                        "this start's {owners} owners take {asked} processors, {OWNER_PROCESSORS} an owner \
-                         for its thread and its {CHECKERS} checking threads; the host's running owners leave \
-                         {free} of this start's {permitted} permitted processors free, {cores} of them \
-                         below {limit}, the native environment's limit on a core's number, below which \
-                         each owner's thread takes its own;"
+                        "owner {owner} of this start's {owners} owners takes {OWNER_PROCESSORS} processors of its \
+                         share, for its thread, its recovery helpers and its {CHECKERS} checking threads; \
+                         the host's running owners leave {free} of the share's {permitted} permitted \
+                         processors free, {cores} of them below {limit}, the native environment's limit on \
+                         a core's number, below which the owner's thread takes its own;"
                     )?;
                     for (name, processor) in standing {
                         match processor {
@@ -566,43 +563,46 @@ impl OwnerBudgets {
                 bytes,
             }));
         }
-        let permitted: BTreeSet<u32> = seating.permitted.iter().copied().collect();
-        let unnamed = |processors: &[Option<u32>]| -> (Vec<u32>, Vec<u32>) {
-            let free = permitted.iter().copied();
+        let shares = (0..owners).map(|index| share(seating.permitted, owners, index));
+        let shares: Vec<BTreeSet<u32>> = shares.map(|own| own.into_iter().collect()).collect();
+        let unnamed = |own: &BTreeSet<u32>, processors: &[Option<u32>]| {
+            let free = own.iter().copied();
             let free: Vec<u32> = free
                 .filter(|processor| !processors.contains(&Some(*processor)))
                 .collect();
             let cores = free.iter().copied();
             let cores = cores.filter(|processor| *processor < spdk_sys::RTE_MAX_LCORE);
-            (cores.collect(), free)
+            (cores.collect::<Vec<u32>>(), free)
         };
-        let unseated = |standing: &[(String, u64)], processors: &[Option<u32>]| {
-            let (cores, free) = unnamed(processors);
+        let unseated = |owner: u8, standing: &[(String, u64)], processors: &[Option<u32>]| {
+            let own = &shares[usize::from(owner)];
+            let (cores, free) = unnamed(own, processors);
             let names = standing.iter().map(|(name, _)| name.clone());
             Short::Processors {
-                asked: usize::from(owners) * OWNER_PROCESSORS,
-                permitted: permitted.len(),
+                owner,
+                permitted: own.len(),
                 free: free.len(),
                 cores: cores.len(),
                 standing: names.zip(processors.iter().copied()).collect(),
             }
         };
-        let (cores, free) = unnamed(&processors);
-        let asked = usize::from(owners) * OWNER_PROCESSORS;
-        if (owners > 1 && free.len() < asked) || cores.len() < usize::from(owners) {
-            return Err(short(unseated(&standing, &processors)));
+        for (index, own) in (0..owners).zip(&shares) {
+            let (cores, free) = unnamed(own, &processors);
+            if (owners > 1 && free.len() < OWNER_PROCESSORS) || cores.is_empty() {
+                return Err(short(unseated(index, &standing, &processors)));
+            }
         }
         let arena = seating.arena.div_ceil(HUGEPAGE);
         let mut asked: BTreeMap<u32, u64> = BTreeMap::new();
-        for index in 0..owners {
-            let (cores, free) = unnamed(&processors);
+        for (index, own) in (0..owners).zip(&shares) {
+            let (cores, free) = unnamed(own, &processors);
             let left = |node: u32| {
                 let taken = asked.get(&node).copied().unwrap_or(0);
                 free_pages(host, node).map(|free| free.saturating_sub(taken))
             };
-            let sets = (&permitted, free.as_slice(), cores.as_slice());
+            let sets = (own, free.as_slice(), cores.as_slice());
             let Some(seat) = seat(host, seating, sets, &standing, &processors, &left) else {
-                return Err(short(unseated(&standing, &processors)));
+                return Err(short(unseated(index, &standing, &processors)));
             };
             let node = seat.node.unwrap_or(0);
             let sum = asked.get(&node).copied().unwrap_or(0).saturating_add(arena);
@@ -740,6 +740,13 @@ impl OwnerBudgets {
             bytes,
         })
     }
+}
+
+pub fn share(permitted: &[u32], owners: u8, index: u8) -> Vec<u32> {
+    let permitted: BTreeSet<u32> = permitted.iter().copied().collect();
+    let own = permitted.into_iter().skip(usize::from(index));
+    let step = usize::from(owners.max(1));
+    own.step_by(step).filter(|_| index < owners).collect()
 }
 
 fn memory(host: &Host) -> Result<u64, BudgetsRefusal> {

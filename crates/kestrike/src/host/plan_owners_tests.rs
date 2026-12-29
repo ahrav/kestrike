@@ -59,6 +59,11 @@ fn one_owner_plans_through_the_owner_s_entry_the_whole_plan_of_a_start() {
             "a plan of one owner that takes a range, a directory `owner.0` or a divided share differs here"
         );
         assert_eq!((owner.range(), owner.spdk().slice), (None, None));
+        assert_eq!(
+            owner.permitted(&[5, 3, 4]),
+            [5, 3, 4],
+            "one owner keeps the whole set"
+        );
         assert_eq!(owner.owner.endpoint, 7);
         let second = Plan::of_owner(&config, cpus(), device.as_ref(), 1).map(drop);
         let none = "owner 1 is none of the 1 owners, or its endpoint number passes 32 bits";
@@ -80,6 +85,16 @@ fn owner_k_of_n_plans_range_k_of_n_under_the_range_s_name_at_the_endpoint_plus_k
             assert_eq!(plan.range(), Split::new(owners, index));
             assert_eq!(plan.spdk().slice, Some(slice), "{index} of {owners}");
             assert_eq!(plan.owner.endpoint, 7 + u32::from(index));
+            let process: Vec<u32> = (10..22).collect();
+            let own = plan.permitted(&process);
+            let (first, step) = (10 + u32::from(index), u32::from(owners));
+            assert_eq!(own.len(), 12 / usize::from(owners), "{index} of {owners}");
+            assert!(
+                own.iter()
+                    .zip(0..)
+                    .all(|(cpu, at)| *cpu == first + at * step),
+                "{own:?}"
+            );
             let name = format!("{DRIVE}{owners}{index}");
             assert_eq!(vetted(&plan, &name), Ok(()), "{name}");
             assert!(

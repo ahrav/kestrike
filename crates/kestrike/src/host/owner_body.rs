@@ -17,9 +17,9 @@
 //! - OWN-STOP: [`Held::stop`] is [`Start::stop`].
 //! - SERIAL: the thread holds the [`Owner::serial`] guard during [`Owner::register`], and from
 //!   [`Owner::watchdog`] until the registration's undo returns.
-//! - PROOF-OF-ITS-TENURE: the undo uses [`Tenure::proof`]. When that is `None` and the registration counts a
-//!   device, the thread waits [`Owner::patience`] for a proof on [`Start::proof`]. With no proof the undo
-//!   refuses and the arena stays mapped.
+//! - PROOF-OF-ITS-TENURE: the undo uses [`Tenure::proof`]. When that is `None` and the registration still
+//!   holds a lease of the range, the thread waits [`Owner::patience`] for a proof on [`Start::proof`]. With
+//!   no proof the undo refuses and the arena stays mapped.
 //! - KEPT-COUNTED: [`Entry::kept`] sums the bytes that each end of the range left mapped. [`Owner::place`]
 //!   receives that sum. [`Ending::last`] is `true` when [`Owner::room`] refuses an end's bytes.
 
@@ -36,7 +36,9 @@ use crate::failover::report::Ended;
 use crate::native::{
     ArenaRegistration, DeviceStopped, RegistrationError, RegistrationStep, Watchdog,
 };
-use crate::storage::{BufferArena, DRAIN_BOUND_US, FormatId, Platform, Released, Storage, contain};
+use crate::storage::{
+    BufferArena, DRAIN_BOUND_US, FormatId, PROOF_BOUND_US, Platform, Released, Storage, contain,
+};
 
 /// Bytes that one range's ends left mapped in this process.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -156,6 +158,8 @@ pub struct Tenure<C, R> {
     pub proof: Option<DeviceStopped>,
 }
 
+pub(crate) const PATIENCE_US: u64 = PROOF_BOUND_US + DRAIN_BOUND_US;
+
 pub trait Owner: Sync {
     type Platform: Platform;
     type Seat: Send;
@@ -194,7 +198,7 @@ pub trait Owner: Sync {
     fn watchdog(&self) -> Result<Watchdog, Self::Refusal>;
 
     fn patience(&self) -> Duration {
-        Duration::from_micros(3 * DRAIN_BOUND_US)
+        Duration::from_micros(PATIENCE_US)
     }
 
     fn room(&self, place: &mut Self::Place, kept: Kept) -> bool;
@@ -373,7 +377,7 @@ fn locked<O: Owner>(owner: &O, lock: &OwnerLock, seat: O::Seat, told: &Told<'_>,
                 }
             };
             dropped(client, &mut ran.end);
-            let leased = registration.devices() > 0;
+            let leased = registration.range_leased();
             let proof = match proof {
                 None if leased => told.proof.recv_timeout(owner.patience()).ok(),
                 proof => proof,
