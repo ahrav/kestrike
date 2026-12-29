@@ -11,7 +11,7 @@
 //!   whose own path or whose `keys` path names a staging name of the record writer, an entry of the owner's
 //!   state directory ([`entry`]) in any ASCII case, or any name of the state directory that is not plain
 //!   ASCII or ends in a period or a space, whether an entry of the owner's spells so or not, and the same
-//!   names in every other directory that holds the owner lock's file, a regular file under the lock's name,
+//!   names in every other directory that holds the owner lock's file, an entry under the lock's name,
 //!   which is another configuration's state
 //!   directory, where that configuration's owner and its supervisor write those entries, and a path at or
 //!   below such a directory's store directory, which that configuration's reset empties; the lock's own
@@ -226,14 +226,14 @@ enum Unplaced {
     /// or a space, which a directory that folds names by case or drops such an ending could resolve to an
     /// entry the owner uses there.
     Spelling(Place),
-    /// The file stands in another configuration's state directory, a directory that holds a regular file
+    /// The file stands in another configuration's state directory, a directory that holds an entry
     /// under the owner lock's name, under a name that [`Unplaced::Entry`] or [`Unplaced::Spelling`] refuses
     /// in the configuration's own: that directory's owner and its supervisor write the owner's entries
     /// there. Or it stands at or below that directory's store directory, whose files that configuration's
     /// reset removes.
     Elsewhere(Place),
     /// The file's name is the owner lock's name, in any ASCII case, outside the configuration's own state
-    /// directory, whether an entry stands under it or not. A regular file under that name tells a state
+    /// directory, whether an entry stands under it or not. An entry under that name tells a state
     /// directory, so a file admitted under it would make its own directory read as one, to this
     /// configuration's next admission and to every other configuration's. A key file that stands under
     /// the name is refused with one that does not, and is admitted under another name.
@@ -297,13 +297,13 @@ impl fmt::Display for Unplaced {
             Self::Elsewhere(place) => {
                 write!(
                     f,
-                    "the directory of {place} holds a regular file under the owner lock's name, {LOCK_NAME:?}, which tells another owner's state directory, and the file's name is one that owner uses there or one that is not plain ASCII or ends in a period or a space; or the path of {place} stands at or below the store directory beside such a file"
+                    "the directory of {place} holds an entry under the owner lock's name, {LOCK_NAME:?}, which tells another owner's state directory, and the file's name is one that owner uses there or one that is not plain ASCII or ends in a period or a space; or the path of {place} stands at or below the store directory beside such an entry"
                 )
             }
             Self::LockName(place) => {
                 write!(
                     f,
-                    "the name of {place} is the owner lock's name, {LOCK_NAME:?}, which tells a state directory wherever a regular file stands under it, so no file of a configuration carries it"
+                    "the name of {place} is the owner lock's name, {LOCK_NAME:?}, which tells a state directory wherever an entry stands under it, so no file of a configuration carries it"
                 )
             }
             Self::Keys(refusal) => write!(f, "the clients' keys are refused: {refusal:?}"),
@@ -358,9 +358,9 @@ fn held(dir: &Path) -> io::Result<(HeldDirectory, Identity)> {
     Ok((held, (meta.dev(), meta.ino())))
 }
 
-/// Whether `dir` holds the owner lock's file, which tells a configuration's state directory: a regular file
-/// under the lock's name, looked up through the held descriptor with no link followed. An entry of another
-/// kind under the name, a directory or a link among them, is no lock's file. The look names no path, so
+/// Whether `dir` holds the owner lock's file, which tells a configuration's state directory: an entry of any
+/// kind under the lock's name, looked up through the held descriptor with no link followed. A directory, a
+/// link and what a mount over the name shows tell one as a regular file does. The look names no path, so
 /// a directory whose own path fits a path's limit is read whatever the lock's name adds to that path.
 ///
 /// # Errors
@@ -369,7 +369,7 @@ fn held(dir: &Path) -> io::Result<(HeldDirectory, Identity)> {
 /// lock's file stands, so each caller refuses its place on it.
 fn locked(dir: &HeldDirectory) -> io::Result<bool> {
     match dir.link_metadata(OsStr::new(LOCK_NAME)) {
-        Ok(lock) => Ok(lock.is_file()),
+        Ok(_) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error),
     }
@@ -481,7 +481,7 @@ fn removed_entry(path: &Path, places: &Places) -> io::Result<Option<PathBuf>> {
 /// directory was made.
 /// Another configuration's store directory is told by its name beside that configuration's lock file. The
 /// lock's own name, in any ASCII case, is refused in every directory but the state directory, where it is an
-/// entry of the owner's: a regular file under it tells a state directory, so a file admitted under it would
+/// entry of the owner's: an entry under it tells a state directory, so a file admitted under it would
 /// tell its own directory as one. The look for another configuration's lock file is made only for a name
 /// that its answer can refuse.
 fn placed(
@@ -516,7 +516,7 @@ fn placed(
     }
     let unread = |dir: &Path| Unplaced::Above(place, dir.to_path_buf());
     let read = |dir: &Path| identity(dir).map_err(|_| unread(dir));
-    // A regular file under the lock's name tells a state directory, so a file of the configuration under
+    // An entry under the lock's name tells a state directory, so a file of the configuration under
     // that name outside its own state directory would tell its own directory as one.
     let (parent, within) = held(&above).map_err(|_| unread(&above))?;
     let own = within == state;
