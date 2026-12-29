@@ -2250,9 +2250,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
         ),
         (above, queue, step, ahead)
     );
-    assert_eq!(volume.limits.queue_blocks, queue);
+    let sent = volume.limits.queue_blocks;
+    assert_eq!((queue, sent), (8, 32));
     page.states(&format!(
-        "An EBS volume holds {} and {queue} over such a region, with the step and the margin of an NVMe device, \
+        "An EBS volume holds {} and {sent} over such a region, with the step and the margin of an NVMe device, \
          and {above} and {queue} over a smaller one of {} blocks or more.",
         grouped(volume.limits.uncertified),
         grouped(threshold)
@@ -2338,11 +2339,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     page.states(&format!(
         "at most {} on an NVMe device, {} fills where a block holds 22, {} on a rotating disk, {} fills, and \
-         {queue} blocks on an EBS volume",
+         {sent} blocks on an EBS volume, {} fills",
         row.limits.queue_blocks,
         grouped(fills),
         grouped(turning.limits.queue_blocks as u64),
-        grouped(gathered)
+        grouped(gathered),
+        22 * sent
     ));
     // The figures of the runs behind the row of an NVMe device stand as those runs read them.
     page.states(

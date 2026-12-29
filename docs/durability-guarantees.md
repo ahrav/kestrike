@@ -567,12 +567,12 @@ A power cut, a crash and a host loss find in the unflushed tail the acknowledged
 block that is not yet durable, the open block included. A full block seals at once, also while an earlier
 block's write is out, so blocks gather behind a slow write until the queue is full, and the next record is then
 refused (`queue_blocks` of `SuffixLimits` in `crates/kestrike/src/storage/recovery/suffix.rs`). The queue holds
-8 blocks on an EBS volume, 1,100 on a rotating disk whose delta region holds 8,192 blocks or more and 256 where it holds 1,024 or more, and 128 on an
-NVMe device whose delta region holds 8,192 blocks or more, with 8 in a smaller region (`suffix_queue` in
+32 blocks on an EBS volume whose delta region holds 8,192 blocks or more, 1,100 on a rotating disk whose delta region holds 8,192 blocks or more and 256 where it holds 1,024 or more, and 128 on an
+NVMe device whose delta region holds 8,192 blocks or more, with 8 on a volume and an NVMe device in a smaller region (`suffix_queue` in
 `crates/kestrike/src/storage/device/shape.rs`, `suffix_bounds` in `crates/kestrike/src/host/plan.rs`). A block holds about 41 publications of one
 extent, or 22 or 23 fills that each evict an object. So a cut takes at the most about 330 publications or 180
-evicting fills from 8 blocks, 5,200 or 2,900 from 128, 10,500 or 5,800 from 256 and 45,000 or 25,000 from 1,100. On an NVMe device one command carries up to 16 of the blocks that wait (`suffix_run` in
-`crates/kestrike/src/storage/device/shape.rs`) and waits for no further block. At 87,700 evicting fills a second some 4,000 blocks a second are sealed, so 16 a command
+evicting fills from 8 blocks, 1,300 or 700 from 32, 5,200 or 2,900 from 128, 10,500 or 5,800 from 256 and 45,000 or 25,000 from 1,100. On an EBS volume and an NVMe device one command carries up to 16 of the blocks that wait (`suffix_run` in
+`crates/kestrike/src/storage/device/shape.rs`) and waits for no further block. On an NVMe device, at 87,700 evicting fills a second some 4,000 blocks a second are sealed, so 16 a command
 carry them while a write ends within about 4 ms, and a record that is not durable is then the flush interval and two writes old at the most: the write that was out when its
 block sealed, and its own command's. Under longer writes the 128 blocks fill in about 32 ms, and the bound is the queue of 128 blocks, as with one block a command. A record there is as old as the rest of its block,
 the writes and the read-back ahead of it and what the block waits for its share of the recovery's I/O. A fill that such a tail holds is absent at the recovery. Where it replaced an earlier version of its key that no INVALIDATE
