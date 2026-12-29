@@ -90,7 +90,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use spdk_sys as sys;
 
 use super::burst::{Health, Port, PortCounts, Prepared, TxBurst, Unproven};
-use super::env::{Environment, capture, echo};
+use super::env::{Environment, Registrations, capture, echo};
 use super::handoff::Handoff;
 use super::mempool::PacketMempool;
 use super::pci::Function;
@@ -361,7 +361,8 @@ pub struct EnaPort<'e> {
     /// The writer lent to the port for the driver's reset log by the bring-up that attached it
     /// ([`replay_to`](Self::replay_to)); `None` where that bring-up lent none.
     lines: Option<&'e Handoff>,
-    _env: PhantomData<&'e Environment>,
+    shared: Option<&'e Registrations>,
+    _thread: PhantomData<*mut ()>,
 }
 
 impl fmt::Debug for EnaPort<'_> {
@@ -381,9 +382,8 @@ fn native(step: &'static str, rc: c_int) -> Result<(), PortError> {
     }
 }
 
-/// The placement the driver's probe logged, when exactly one probe reported
-/// low-latency placement and its entry size with the default two
-/// descriptors ahead of the header.
+/// `llq` returns `Some` only when all placement policies are `Low latency` and the count of parsed,
+/// identical entry sizes matches the nonzero policy count.
 pub(crate) fn llq(log: &str) -> Option<Llq> {
     let placements: Vec<&str> = log
         .lines()
@@ -392,13 +392,21 @@ pub(crate) fn llq(log: &str) -> Option<Llq> {
                 .map(|(_, policy)| policy.trim())
         })
         .collect();
-    if placements != ["Low latency"] || log.contains("performing fallback") {
+    let low = placements.iter().all(|policy| *policy == "Low latency");
+    if placements.is_empty() || !low || log.contains("performing fallback") {
         return None;
     }
-    let entry = log.lines().find_map(|line| {
-        let (_, size) = line.split_once("LLQ entry size ")?;
-        size.trim().strip_suffix('B')?.parse::<u16>().ok()
-    })?;
+    let entries: Vec<u16> = log
+        .lines()
+        .filter_map(|line| {
+            let (_, size) = line.split_once("LLQ entry size ")?;
+            size.trim().strip_suffix('B')?.parse::<u16>().ok()
+        })
+        .collect();
+    let entry = *entries.first()?;
+    if entries.len() != placements.len() || entries.iter().any(|other| *other != entry) {
+        return None;
+    }
     Some(Llq {
         entry,
         push: entry.checked_sub(LLQ_DESCRIPTORS)?,
@@ -702,12 +710,45 @@ impl<'e> EnaPort<'e> {
         supervisor: Arc<dyn Supervisor>,
         read: &mut PortReading,
     ) -> Result<Self, PortError> {
+        let (shared, probe) = (env.registrations(), env.probe_log());
+        Self::attach_in(
+            shared,
+            probe,
+            registration,
+            host,
+            bdf,
+            config,
+            supervisor,
+            read,
+        )
+    }
+
+    /// [`attach`](Self::attach) on a thread that holds the environment's [`Registrations`] and `probe`, the
+    /// environment's probe log.
+    ///
+    /// # Errors
+    ///
+    /// As for [`attach`](Self::attach).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the attach's arguments and the two parts of the environment that a second thread borrows"
+    )]
+    pub fn attach_in(
+        shared: &'e Registrations,
+        probe: &str,
+        registration: &mut ArenaRegistration<'_>,
+        host: &Host,
+        bdf: &str,
+        config: EnaConfig,
+        supervisor: Arc<dyn Supervisor>,
+        read: &mut PortReading,
+    ) -> Result<Self, PortError> {
         let address = PortClaim::take(bdf).ok_or(PortError::State)?;
         let at = port_at(bdf);
         *read = PortReading::of(&at);
         let (id, info, mac) = at?;
         qualify(&info, driver(&info), mac, config.mac)?;
-        let llq = llq(env.probe_log()).ok_or(PortError::Llq)?;
+        let llq = llq(probe).ok_or(PortError::Llq)?;
         let pci = Function::open(host, bdf).map_err(|e| PortError::Pci(e.kind()))?;
         let flr = pci.flr();
         let port = Self {
@@ -743,7 +784,8 @@ impl<'e> EnaPort<'e> {
             supervisor,
             driver: Driver::Native,
             lines: None,
-            _env: PhantomData,
+            shared: Some(shared),
+            _thread: PhantomData,
         };
         port.leased_behind(registration, Self::configure, |port| {
             // SAFETY: the callback only stores to the leaked flag, which outlives every delivery.
@@ -785,6 +827,7 @@ impl<'e> EnaPort<'e> {
         conf.txmode.offloads = TX_OFFLOADS;
         let id = self.id;
         let (mut rx, mut tx, mut mtu) = (self.report.rx_ring, TX_RING, 0);
+        let table = self.shared.map(Registrations::table);
         // SAFETY: the port is stopped, and every argument is valid for its call.
         unsafe {
             native("configure", sys::rte_eth_dev_configure(id, 1, 1, &conf))?;
@@ -795,6 +838,7 @@ impl<'e> EnaPort<'e> {
                 sys::rte_eth_dev_adjust_nb_rx_tx_desc(id, &mut rx, &mut tx),
             )?;
         }
+        drop(table);
         if mtu != MTU {
             return Err(PortError::Capability("mtu"));
         }
@@ -861,6 +905,7 @@ impl<'e> EnaPort<'e> {
         // SAFETY: reads the calling thread's socket.
         let socket = unsafe { sys::rte_socket_id() };
         let (rx_ring, tx_ring) = (self.report.rx_ring, self.report.tx_ring);
+        let table = self.shared.map(Registrations::table);
         // SAFETY: the port is configured and stopped and holds its lease; the receive pool is the one `start` was given, which teardown releases only after this port's stop proof.
         unsafe {
             native(
@@ -873,6 +918,7 @@ impl<'e> EnaPort<'e> {
             )?;
             native("start", sys::rte_eth_dev_start(id))?;
         }
+        drop(table);
         self.state = State::Started;
         self.seen = self.read_causes().ok_or(PortError::Counters)?;
         // The first service after a start reads the reset-cause counters against this baseline; receives may reach the new ring at once.
@@ -989,6 +1035,7 @@ impl<'e> EnaPort<'e> {
         if self.state != State::Stopped || !undone.undid(self.registration) {
             return Err(Unclosed::Refused(Box::new(self)));
         }
+        let table = self.shared.map(Registrations::table);
         let status = match &self.driver {
             // The unregistration's status is dropped. The pinned ethdev
             // library fails it for an ID that names no port, which the close
@@ -1015,6 +1062,7 @@ impl<'e> EnaPort<'e> {
             #[cfg(test)]
             Driver::Scripted { close, .. } => close(),
         };
+        drop(table);
         native("close", status).map_err(Unclosed::Failed)
     }
 }
@@ -1256,12 +1304,14 @@ impl EnaPort<'_> {
         self.state = State::Restarting;
         // The allowance IDs are one initialization's: they are let go ahead of the reset, so a reset that fails leaves none of them either.
         self.allowance_ids.set([None; ALLOWANCES.len()]);
+        let table = self.shared.map(Registrations::table);
         let (rc, log) = match &mut self.driver {
             // SAFETY: the port is stopped and its function was reset, so no stale queue survives re-initialization.
             Driver::Native => capture(|| unsafe { sys::rte_eth_dev_reset(self.id) }),
             #[cfg(test)]
             Driver::Scripted { reset, .. } => reset(),
         };
+        drop(table);
         self.replay(&log);
         native("reset", rc)?;
         if llq(&log) != Some(self.report.llq) {
@@ -1320,6 +1370,7 @@ impl EnaPort<'_> {
     ///
     /// The caller must have cleared bus mastering, read the clear back and then read the function with no request pending, as a `set_bus_master(false)` that returned `Ok` has.
     unsafe fn stop_driver(&mut self) -> c_int {
+        let _table = self.shared.map(Registrations::table);
         match &mut self.driver {
             // SAFETY: bus mastering is off and the function has no request pending, as the caller guarantees, so the driver's queue release recycles memory that the device can no longer reach and that no read of the device's still waits on.
             Driver::Native => unsafe { sys::rte_eth_dev_stop(self.id) },
@@ -1389,7 +1440,8 @@ impl EnaPort<'_> {
                 close: Box::new(|| 0),
             },
             lines: None,
-            _env: PhantomData,
+            shared: None,
+            _thread: PhantomData,
         }
     }
 
@@ -1454,6 +1506,27 @@ impl EnaPort<'_> {
     /// Makes the next stop run `stall` after it clears bus mastering and before it reads the clear back.
     pub(crate) fn stall_before_proof(&self, stall: impl FnOnce() + Send + 'static) {
         self.pci.stall_before_readback(stall);
+    }
+}
+
+#[cfg(test)]
+impl<'e> EnaPort<'e> {
+    pub(crate) fn sharing(mut self, shared: &'e Registrations) -> Self {
+        self.shared = Some(shared);
+        self
+    }
+
+    pub(crate) fn reinitializing(
+        mut self,
+        attached: Llq,
+        reinitialize: impl FnMut() -> (c_int, String) + 'static,
+    ) -> Self {
+        let Driver::Scripted { reset, .. } = &mut self.driver else {
+            unreachable!("a detached port's driver is scripted");
+        };
+        *reset = Box::new(reinitialize);
+        self.report.llq = attached;
+        self
     }
 }
 
