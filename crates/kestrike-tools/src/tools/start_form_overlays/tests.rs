@@ -514,6 +514,50 @@ fn a_build_that_fails_by_no_error_in_a_laid_file_gets_no_verdict_with_its_cause(
     assert_eq!(fixture.left(), (Vec::new(), 1));
 }
 
+/// A row whose build's messages do not read gets `no verdict` with the messages' path and the
+/// read's error, whatever the build's exit. Behind an error in a laid file, a check that took a
+/// failed read for no message would name a build that failed with no compiler error; behind a
+/// build that ended well it would print a pass; and at the supervisor's limit the limit's line
+/// still follows the read's. The stand-in for Cargo removes the file its standard output goes to,
+/// and the expected path is the working directory it recorded.
+#[test]
+fn a_build_whose_messages_were_not_read_gets_no_verdict_whatever_its_exit() {
+    let Some(fixture) = Fixture::admitted() else {
+        return;
+    };
+    let rows = [fixture.row("one")];
+    let unread = |plan: &str| {
+        fixture.plan("one", &format!("rm ../messages.json\n{plan}"));
+        let found = fixture.run(&rows);
+        let cwd = fixture.recorded("cargo.cwd");
+        let tree = cwd.lines().last().expect("the build started");
+        let directory = tree
+            .strip_suffix("/tree")
+            .expect("it started in a start tree");
+        let line = format!("one: no verdict: {directory}/messages.json: NotFound\n");
+        (found, line)
+    };
+    let laid = message(
+        "E0599",
+        "no method named ring",
+        Some(("src/kind/measure.rs", 4)),
+        None,
+    );
+    let (found, line) = unread(&failing(&[laid]));
+    assert_eq!(found, (NO_VERDICT, line, String::new()), "a failed build");
+    let (found, line) = unread("");
+    assert_eq!(found, (NO_VERDICT, line, String::new()), "a good build");
+    fs::write(fixture.root.join("bin/tools.exit"), "124").unwrap();
+    let (found, line) = unread("");
+    let limit = format!("one: no verdict: the build passed its limit of {LIMIT}\n");
+    assert_eq!(
+        found,
+        (NO_VERDICT, format!("{line}{limit}"), String::new()),
+        "a build at its limit"
+    );
+    assert_eq!(fixture.left(), (Vec::new(), 1));
+}
+
 /// A file under a laid path that is changed and not committed, or that Git does not track,
 /// refuses its row ahead of the worktree: the tool lays `HEAD`'s blobs, so a pass would be read
 /// for other bytes than the working files hold. So does a changed `Cargo.lock` for a row that

@@ -293,6 +293,9 @@ fn waited(supervisor: &mut Child, interrupt: &Interrupt) -> io::Result<ExitStatu
 /// standard output goes to `messages.json` and its standard error to `cargo.log`, both in the
 /// row's directory. `cargo` is the environment of [`pinned`]. A build that the supervisor stopped
 /// at its limit always gets the limit's line, behind each error the compiler had reported by then.
+/// A row whose messages do not read gets no verdict with the messages' path and the error's kind,
+/// whatever the supervisor's exit, and the limit's line behind it at the limit: no row is judged on
+/// messages that were not read.
 fn compiled(
     run: &Run<'_>,
     row: &Row<'_>,
@@ -320,11 +323,25 @@ fn compiled(
     });
     drop((taken, kept));
     let ended = started.and_then(|mut supervisor| waited(&mut supervisor, run.interrupt));
-    let read = fs::read(&messages).unwrap_or_default();
-    let found = faults(row, &String::from_utf8_lossy(&read));
     let limit = || format!("no verdict: the build passed its limit of {}", run.limit);
     let timed_out =
         matches!(&ended, Ok(ended) if ended.code() == Some(i32::from(lane_supervise::TIMED_OUT)));
+    let read = match (fs::read(&messages), &ended) {
+        (Ok(read), _) => read,
+        // A supervisor that gave no exit keeps its own line, and no message is judged for it.
+        (Err(_), Err(_)) => Vec::new(),
+        (Err(error), Ok(_)) => {
+            let mut lines = vec![format!("no verdict: {}", unread(&messages, &error))];
+            if timed_out {
+                lines.push(limit());
+            }
+            return Outcome::Lines {
+                broken: false,
+                lines,
+            };
+        }
+    };
+    let found = faults(row, &String::from_utf8_lossy(&read));
     if found.is_empty() {
         return match ended {
             Ok(ended) if ended.success() => Outcome::Compiles,

@@ -4709,7 +4709,8 @@ image as `lane-supervise --drain 30m cargo check --locked -p kestrike --lib --pr
 the check, run with `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR` at the tree's own `target` and
 `CARGO_RESOLVER_LOCKFILE_PATH` at the tree's own `Cargo.lock`, as the cell's recipe exports the three
 for its builds. The tool reads
-Cargo's JSON messages and no word of Cargo's text. The children's environment is the one
+Cargo's JSON messages and no word of Cargo's text, and a row whose messages it could not read gets no
+verdict, whatever the build's exit. The children's environment is the one
 `environment.rs` of the tool `baseline-executor` builds, with its refusals of a build variable of the
 caller's and of a Git older than 2.32.
 
@@ -4724,6 +4725,7 @@ One line a row goes to standard output, in the table's order, and each notice to
 | An error in a file that is not laid | `ROW: no verdict: an error outside the laid files: FILE:LINE: ERROR`, or `ROW: no verdict: an error with no place: ERROR` | 3 |
 | The build passed its limit | `ROW: no verdict: the build passed its limit of 30m`, behind a line for each error the compiler had reported by then; an error in a laid file among them makes the row broken | 3, or 1 |
 | The build failed with no compiler error | `ROW: no verdict: the build failed with no compiler error, Cargo's exit N`, behind the last 40 lines of Cargo's standard error | 3 |
+| The build's messages do not read | `ROW: no verdict: PATH: KIND`, with `PATH` the row's `messages.json` and `KIND` the read's error, whatever the build's exit; the limit's line follows it where the build passed its limit | 3 |
 | Cargo adds or moves a package in the lock it adapts | `ROW: no verdict: Cargo adds or moves the package NAME VERSION in the lock it adapts from HEAD's` | 3 |
 | The lay's own refusal | `ROW: no verdict: the lay failed: WORDS` | 3 |
 | A change under a path the row reads is not committed | `ROW: no verdict: PATH is changed and not committed` | 3 |
@@ -4825,7 +4827,8 @@ The cases of `cargo test -p kestrike-tools --lib -- tools::start_form_overlays::
 `checked` of `check.rs`, which takes its rows as a value, over a scratch checkout of two commits with
 stand-ins for Cargo and for the supervisor: a pass with what the build is started with and what the
 start tree holds, a start commit the checkout lacks, each cause of no verdict of a failed build and a
-limit behind an error, a
+limit behind an error, messages that were not read behind a failed build, behind a good one and at the
+limit, a
 change that is not committed, an index mark and a status that Git warned beside, the exchanged file's
 name at `HEAD`, a macro's call site and two primary spans beside a row
 with no verdict in both orders, the lock, each refused lay, each scratch directory the tool refuses, a
