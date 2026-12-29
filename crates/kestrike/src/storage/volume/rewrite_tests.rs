@@ -103,7 +103,7 @@ impl Ends {
     }
 }
 
-fn poll(dev: &mut Device<'_, '_>, now: u64, ends: &mut Ends) {
+pub(super) fn poll(dev: &mut Device<'_, '_>, now: u64, ends: &mut Ends) {
     let mut out = Vec::with_capacity(16);
     dev.control.tick(64);
     let _ = dev.volume.poll_storage(now, &mut out);
