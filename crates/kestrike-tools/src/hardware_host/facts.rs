@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use crate::cpuinfo::{cpu_features, cpu_identity, cpu_model};
 use crate::fixtures::close;
 use crate::json::{Integer, Object, Value};
-use crate::ownership::{Opened, open_regular, status};
+use crate::ownership::{Opened, ignored, open_regular, status};
 use crate::paths;
 use crate::python::{iterated, truthy, type_name};
 use crate::text::{Text, newlines};
@@ -260,18 +260,39 @@ enum Unread {
     TooLong,
 }
 
-/// The module's one reader, from which [`read`] and [`read_within`] answer. `Ok(None)` is a path
-/// that [`Opened::Absent`] reports and whose lookup does not end in `ELOOP`, so a caller tells an
-/// absent file from one it could not read: the kernel gives `ELOOP` for a chain of links past its
-/// bound as for a link to itself, and such a chain can end at a file.
+/// The module's one reader, from which [`read`] and [`read_within`] answer. `Ok(None)` is an
+/// absent path: one that holds a NUL byte, which names no file, or one whose lookup fails with
+/// an error that [`ignored`] takes and that is not `ELOOP`. The kernel gives `ELOOP` for a chain
+/// of links past its bound as for a link to itself, and such a chain can end at a file, so that
+/// lookup read no file and its path is unread, as a path is whose lookup fails otherwise. The
+/// reader's one lookup decides, by its errno alone: a path whose status it finds goes on to
+/// [`open_regular`], and every answer of the opener but an open file is then an unread path,
+/// its absent answer included. So a caller tells an absent file from one the reader could not
+/// read by what that lookup found, which says nothing of the path at a later time.
 fn text_within(path: &Path, most: usize) -> Result<Option<Text>, Unread> {
+    text_looked(path, most, |path| fs::metadata(path).map(drop))
+}
+
+/// [`text_within`] with `lookup` as its one lookup of the path's pure form.
+fn text_looked(
+    path: &Path,
+    most: usize,
+    lookup: impl FnOnce(&Path) -> io::Result<()>,
+) -> Result<Option<Text>, Unread> {
     let pure = paths::pure_bytes(path.as_os_str().as_bytes());
     let pure = Path::new(OsStr::from_bytes(&pure));
-    let looped = |error: io::Error| error.raw_os_error() == Some(libc::ELOOP);
-    let file = match open_regular(pure) {
-        Ok(Opened::File(file)) => file,
-        Ok(Opened::Absent) if !fs::metadata(pure).is_err_and(looped) => return Ok(None),
-        Ok(Opened::Absent | Opened::Other) | Err(_) => return Err(Unread::Failed),
+    if pure.as_os_str().as_bytes().contains(&0) {
+        return Ok(None);
+    }
+    match lookup(pure) {
+        Ok(()) => {}
+        Err(error) if ignored(&error) && error.raw_os_error() != Some(libc::ELOOP) => {
+            return Ok(None);
+        }
+        Err(_) => return Err(Unread::Failed),
+    }
+    let Ok(Opened::File(file)) = open_regular(pure) else {
+        return Err(Unread::Failed);
     };
     let past = u64::try_from(most).unwrap_or(u64::MAX).saturating_add(1);
     let mut bytes = Vec::new();

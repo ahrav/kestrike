@@ -7,6 +7,7 @@
 //! decides in the same change and names them there with its reason; the repository's history keeps
 //! the rows.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, OpenOptions};
@@ -16,7 +17,9 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
-use super::{FactsError, Kernel, device_identities, host_facts, read, read_within, word};
+use super::{
+    FactsError, Kernel, Unread, device_identities, host_facts, read, read_within, text_looked, word,
+};
 use crate::cpuinfo::cpu_model;
 use crate::hardware_host::registry::recording;
 use crate::hardware_host::within::{fifo, partner, released};
@@ -913,6 +916,67 @@ fn a_noiommu_parameter_that_stands_unread_makes_vfio_unreadable() {
         }
     }
     assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// The reader's one lookup of a path decides between an absent path and one it did not read,
+/// and no later state of the path does. Each row hands the reader a lookup's answer that the
+/// path itself would not give. For a regular file that holds `Y`, a lookup that ends in `ELOOP`
+/// makes the path unread, and the file is not opened: a reader that looks again, finds the file
+/// and answers absent, or reads it, fails this row. For a link to itself, a lookup that finds a
+/// status makes the path unread and not absent: a reader that takes the opener's own lookup for
+/// the absence fails this row. For the same file, a lookup that finds no entry makes the path
+/// absent, and a lookup that finds a status reads its `Y`. Each read makes the one lookup. The
+/// rows show what the reader does with one lookup's answer, and nothing of the path at a later
+/// time.
+#[test]
+fn the_reader_s_one_lookup_decides_between_an_absent_path_and_an_unread_one() {
+    let tree = Scratch::new("host-lookup");
+    let held = tree.0.join("held");
+    fs::write(&held, "Y").expect("the file is written");
+    let looped = tree.0.join("looped");
+    symlink(&looped, &looped).expect("the link is made");
+    let looks = Cell::new(0);
+    let read = |path: &Path, errno: Option<i32>| {
+        let lookup = |_: &Path| {
+            looks.set(looks.get() + 1);
+            errno.map_or(Ok(()), |errno| Err(io::Error::from_raw_os_error(errno)))
+        };
+        match text_looked(path, 8, lookup) {
+            Ok(text) => Ok(text.map(|text| text.to_string())),
+            Err(Unread::Failed) => Err("unread"),
+            Err(Unread::TooLong) => Err("too long"),
+        }
+    };
+    let rows = [
+        (
+            "ELOOP for a regular file",
+            &held,
+            Some(libc::ELOOP),
+            Err("unread"),
+        ),
+        (
+            "a status for a link to itself",
+            &looped,
+            None,
+            Err("unread"),
+        ),
+        (
+            "ENOENT for a regular file",
+            &held,
+            Some(libc::ENOENT),
+            Ok(None),
+        ),
+        (
+            "a status for a regular file",
+            &held,
+            None,
+            Ok(Some("Y".to_owned())),
+        ),
+    ];
+    for (at, (what, path, errno, expected)) in rows.into_iter().enumerate() {
+        assert_eq!(read(path, errno), expected, "{what}");
+        assert_eq!(looks.get(), at + 1, "{what}: one lookup a read");
+    }
 }
 
 /// Each padded root holds enough `/.` components to exceed `PATH_MAX`, so the kernel refuses every
