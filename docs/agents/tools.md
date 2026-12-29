@@ -5484,7 +5484,8 @@ without words prints the rows, the states, the words of a void pair and of a ref
 - `half` and `ninety` hold the workload's rate to that share of the ceiling within 1 percent, and the mix at
   `saturation` to 1.10 of it beside an unpaced raw side. A raw side of `half` or `ninety` that left out a burst
   of its own is refused as `unlike`: the cache side counts its whole phase. The burst is read from `settled` and,
-  where that is null, from a `load_ahead_s` above 0 of a rung.
+  where that is null, from a `load_ahead_s` above 0 of a rung. A `settled` that is neither an object nor null is
+  refused as `unread`.
 - Name the series of two builds in one call to see a change: each row then holds both, the first named ahead.
   The loads of one build also belong in one call, since a paced row takes its `limit` from the saturation's.
 - `ratio` compares the cache with the raw side of its own pair, and `share` with the ceiling. Read the states:

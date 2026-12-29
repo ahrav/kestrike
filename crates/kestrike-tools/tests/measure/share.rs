@@ -1774,6 +1774,27 @@ fn a_raw_side_is_held_to_what_fio_offered_and_to_a_condition_it_made_itself() {
         _ => text,
     };
     judged(&edited("hit", "half", short));
+    macro_rules! settled_as {
+        ($form:literal) => {
+            |name, text| match name {
+                "raw-3" => swapped(
+                    raw_settled_null(text),
+                    "\"settled\": null",
+                    concat!("\"settled\": ", $form),
+                ),
+                _ => text,
+            }
+        };
+    }
+    let forms: [Edit; 3] = [
+        settled_as!("\"none\""),
+        settled_as!("[]"),
+        settled_as!("20"),
+    ];
+    for form in forms {
+        let reasons = ["raw-3 holds another form of settled"];
+        refused("unread", &reasons, &edited("hit", "half", form));
+    }
     let ahead: Edit = |name, text| match name {
         "raw-3" => swapped(
             raw_settled_null(text),

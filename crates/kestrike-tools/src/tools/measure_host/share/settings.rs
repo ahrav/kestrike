@@ -246,10 +246,14 @@ pub(super) fn left_out(
 ) -> Result<Option<(&'static str, String)>, String> {
     let count = |value: &Value| matches!(value, Value::Integer(_));
     let part = |name: &str| stated(record, &format!("{settled}.{name}"), count);
-    Ok(match record.at(settled)? {
-        Value::Null => None,
-        _ => Some((BURST, burst(&part("burst_s")?, &part("burst_bytes")?))),
-    })
+    match record.at(settled)? {
+        Value::Null => Ok(None),
+        Value::Object(_) => {
+            let burst = burst(&part("burst_s")?, &part("burst_bytes")?);
+            Ok(Some((BURST, burst)))
+        }
+        _ => Err(format!("{} holds another form of {settled}", record.name)),
+    }
 }
 
 pub(super) fn burst(seconds: &str, bytes: &str) -> String {
