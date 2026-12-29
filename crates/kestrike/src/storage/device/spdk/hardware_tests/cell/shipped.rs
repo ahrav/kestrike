@@ -1,6 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::num::{NonZeroU16, NonZeroU32};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -10,7 +11,10 @@ use super::binding::detached;
 use super::cap::Capped;
 use super::clocked::Provider;
 use super::device::{no_iommu_allowed, noted};
+use super::loads::Flags;
+use super::memory::{Far, Memory, Rings, TX_RING};
 use super::owner::Cut;
+use super::peer::Wire;
 use crate::bind::{FreshRecords, Metadata, NvmeBinding, identity_reach};
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
@@ -66,6 +70,7 @@ const TRIES: NonZeroU32 = NonZeroU32::new(3).unwrap();
 const PORTS: (u16, u16) = (4000, 4100);
 const LINES: usize = 64;
 const TIMES: usize = 1 << 16;
+const TAKEN: Duration = Duration::from_secs(1);
 
 #[derive(Clone)]
 pub(super) struct Behind {
@@ -185,14 +190,6 @@ impl Seats {
             peers: Vec::new(),
         }
     }
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct Wire {
-    pub endpoint: u32,
-    pub peers: [(u32, [u8; 32]); 2],
-    pub epoch: u32,
-    pub config: OwnerConfig,
 }
 
 pub(super) const PRINCIPALS: [u32; 2] = [1, 2];
@@ -353,7 +350,27 @@ pub(super) struct Control {
     pub stop: AtomicBool,
     pub kill: AtomicBool,
     pub phase: AtomicU32,
+    pub taken: AtomicU32,
     pub journal: AtomicBool,
+}
+
+impl Flags for Control {
+    fn live(&self) -> bool {
+        self.live.load(Ordering::Acquire)
+    }
+
+    /// Returns once the owner's hook has closed the phase before `index` and opened `index`.
+    fn phase(&self, index: u32) {
+        self.phase.store(index, Ordering::Release);
+        let asked = std::time::Instant::now();
+        while self.taken.load(Ordering::Acquire) != index && asked.elapsed() < TAKEN {
+            std::thread::yield_now();
+        }
+    }
+
+    fn stop(&self) {
+        self.stop.store(true, Ordering::Release);
+    }
 }
 
 pub(super) trait Device<'a, P: Platform> {
@@ -410,6 +427,7 @@ pub(super) struct Report {
     pub generator_ppm: u64,
     pub totals: serde_json::Value,
     pub owner_refused: Vec<serde_json::Value>,
+    pub thread: Vec<serde_json::Value>,
     pub drive_seconds: Vec<serde_json::Value>,
     pub journal_from: &'static str,
     pub journal: Vec<serde_json::Value>,
@@ -843,6 +861,8 @@ where
     let began = monotonic_ns();
     let work = Cell::new(Work::default());
     let heavy = Cell::new(0_u64);
+    let spans = RefCell::new(Vec::<[u64; 4]>::new());
+    let mut span = [0_u64; 4];
     let live_us = Cell::new(None::<u64>);
     let opening = Cell::new("refused");
     let checkers = Cell::new(0_usize);
@@ -891,9 +911,10 @@ where
                     counted.worked += 1;
                     counted.busy_ns += done.saturating_sub(mark);
                 }
-                let asked = control.phase.load(Ordering::Relaxed);
+                let asked = control.phase.load(Ordering::Acquire);
                 if asked != phase {
                     let from = monotonic_ns();
+                    let spent = [counted.busy_ns, heavy.get(), counted.worked, done];
                     let after = refusals(owner);
                     let (open, logged) = journal(owner, duties.open());
                     control.journal.store(open, Ordering::Release);
@@ -905,11 +926,16 @@ where
                         let stated = ended.iter().map(|second| second.stated());
                         placed(at, stated.collect(), &mut seconds.borrow_mut());
                         placed(at, since(&before, &after), &mut refused.borrow_mut());
+                        let mut spans = spans.borrow_mut();
+                        spans.resize(at, [0; 4]);
+                        spans.push(std::array::from_fn(|at| spent[at].saturating_sub(span[at])));
                     }
+                    span = spent;
                     if asked != 0 {
                         super::seconds::begin();
                     }
                     (phase, before, journal_began) = (asked, after, logged);
+                    control.taken.store(asked, Ordering::Release);
                     heavy.set(heavy.get() + monotonic_ns().saturating_sub(from));
                 }
                 if now.saturating_sub(told) >= 1_000_000 {
@@ -994,7 +1020,17 @@ where
     }
     let stopped = stopped.take().unwrap_or(Ok(()));
     let mut work = work.get();
-    work.own_ns = heavy.get() + work.worked.saturating_mul(reading_ns());
+    let reading = reading_ns();
+    let thread = (spans.take().into_iter()).map(|[busy, heavy, worked, wall]| {
+        let made = heavy + worked.saturating_mul(reading);
+        serde_json::json!({
+            "busy_ns": busy.saturating_sub(made),
+            "made_ns": made,
+            "wall_ns": wall,
+        })
+    });
+    let thread = thread.collect();
+    work.own_ns = heavy.get() + work.worked.saturating_mul(reading);
     work.busy_ns = work.busy_ns.saturating_sub(work.own_ns);
     let timed = store.timed();
     let ran = shaped
@@ -1036,6 +1072,7 @@ where
         generator_ppm: work.generator_ppm(),
         totals: totals.take(),
         owner_refused: refused.take(),
+        thread,
         drive_seconds: seconds.take(),
         journal_from: "the owner",
         journal: journals.take(),
@@ -1045,14 +1082,36 @@ where
     Ok(Life { report, transport })
 }
 
-pub(super) trait Card {
-    type Transport<'a>: Datagrams<'a>;
+pub(super) struct Card {
+    rings: Arc<Rings>,
+    wires: SyncSender<Wire>,
+}
 
-    fn open<'a>(&mut self, rx_ring: u32, batch: usize) -> Self::Transport<'a>;
+impl Card {
+    /// The card's stand-in, the peer's end of its rings, and the wire that the owner's start sends once.
+    pub(super) fn laid(plan: &Plan) -> (Self, Far, Receiver<Wire>) {
+        let rings = Rings::new(plan.rx_ring(), TX_RING);
+        let (wires, wired) = sync_channel(1);
+        let far = Far::over(Arc::clone(&rings));
+        (Self { rings, wires }, far, wired)
+    }
 
-    fn moved(&self) -> u64;
+    pub(super) fn open<'a>(&self, wire: Wire) -> Result<Memory<'a>, String> {
+        let sent = self.wires.try_send(wire);
+        sent.map_err(|_| "the peer took no wire".to_owned())?;
+        Ok(Memory::over(Arc::clone(&self.rings)))
+    }
 
-    fn close<'a>(&mut self, transport: Option<Self::Transport<'a>>) -> Result<(), String>;
+    pub(super) fn moved(&self) -> u64 {
+        self.rings.moved()
+    }
+
+    pub(super) fn close(transport: Option<Memory<'_>>) -> Result<(), String> {
+        transport.map_or_else(
+            || Err("the owner kept its transport".to_owned()),
+            Memory::stop,
+        )
+    }
 }
 
 pub(super) struct Custody<'e, 'l> {
@@ -1239,11 +1298,11 @@ fn released(arena: BufferArena<LinuxPlatform>) -> Result<(), String> {
     }
 }
 
-pub(super) fn drive<C: Card>(
+pub(super) fn drive(
     custody: &Custody<'_, '_>,
     plan: &Plan,
     (store, marks): (&Behind, &Marks),
-    card: &mut C,
+    card: &Card,
     control: &Control,
     incarnation: u64,
 ) -> Driven {
@@ -1263,11 +1322,11 @@ pub(super) fn drive<C: Card>(
     }
 }
 
-fn driven<C: Card>(
+fn driven(
     custody: &Custody<'_, '_>,
     plan: &Plan,
     (store, marks): (&Behind, &Marks),
-    card: &mut C,
+    card: &Card,
     (control, incarnation): (&Control, u64),
     (started, unstopped): (&mut Vec<DmaReport>, &mut bool),
 ) -> Result<Report, String> {
@@ -1317,7 +1376,7 @@ fn driven<C: Card>(
             refused: None,
             unstopped: false,
         });
-        let transport = card.open(plan.rx_ring(), plan.batch());
+        let opened = plan.wire(&storage).and_then(|wire| card.open(wire));
         let unstopped = || false;
         let mut clocks = || -> Result<Box<dyn PhysicalClock>, String> {
             match custody.clock {
@@ -1328,6 +1387,7 @@ fn driven<C: Card>(
             }
         };
         let lived = view.and_then(|view| {
+            let transport = opened?;
             let moved = || card.moved();
             life(Parts {
                 plan,
@@ -1355,7 +1415,7 @@ fn driven<C: Card>(
             })
         });
         let lived =
-            lived.and_then(|lived: Life<_>| card.close(lived.transport).map(|()| lived.report));
+            lived.and_then(|lived: Life<_>| Card::close(lived.transport).map(|()| lived.report));
         (lived, device.into_inner())
     };
     started.append(&mut drive.started);

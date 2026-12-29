@@ -3924,7 +3924,7 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
                     drop(cycle.take());
                     #[cfg(test)]
                     if let Some(turned) = turned {
-                        return super::counted::ran(turned, bench, &plan, var);
+                        return super::counted::ran(turned, bench, (&plan, tape), var);
                     }
                     let ran = gated_pooled(
                         bench.under(budget).bounded(),

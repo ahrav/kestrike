@@ -1,14 +1,16 @@
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
 
 use super::cap::Capped;
+use super::counted::beside;
+use super::loads::{Ask, Load, Pace, Tenure};
+use super::ops::{BLOCK, BLOCKS, Class, Compare, Op, Pool, Request};
 use super::owner::{CellRig, Cut};
 use super::shipped::{
-    Behind, Control, Device, LEFT_OUT, Life, Marks, OWNER_CODE, Parts, Plan, Seats, Sizes, life,
+    Behind, Card, Control, Device, Marks, Parts, Plan, Report, Seats, Sizes, life,
 };
 use super::sim::Sim;
+use super::timed::Row;
 use crate::bind::authority_tests::{Setup, owner_records, owner_setup};
 use crate::bind::{DeviceKind, NvmeBinding, OwnerLock, identity_reach};
 use crate::failover::admission::AdmissionError;
@@ -16,8 +18,6 @@ use crate::failover::attachments::InstanceId;
 use crate::failover::records::Reach;
 use crate::failover::restart::LocalSource;
 use crate::host::fencer::Kept;
-use crate::net::MAX_DATAGRAM;
-use crate::net::link::{Faults, LinkEnd, Net, network};
 use crate::storage::device::connect::{Compared, ConnectError, FreshAdmission, SingleConnected};
 use crate::storage::device::sim::{Media, SimDisk};
 use crate::storage::owner_fixture::TestPlatform;
@@ -163,14 +163,12 @@ fn ground(kind: DeviceKind, store_ms: u64) -> Ground {
     }
 }
 
-type Wired<'a> = (LinkEnd<'a>, Rc<RefCell<Net<'a>>>);
-
-fn lived<'a>(
+fn lived(
     ground: &mut Ground,
     incarnation: u64,
-    serve: Duration,
-    peer: &mut dyn FnMut(&Wired<'_>, u64),
-) -> Life<()> {
+    load: &mut Load,
+    asks: &[Ask<'_>],
+) -> Tenure<Report> {
     let storage = ground
         .plan
         .storage(TestPlatform::heap(4096))
@@ -194,79 +192,110 @@ fn lived<'a>(
         platform: &storage.platform,
         connects: 0,
     });
-    let (near, owner_end, net) = network(64, MAX_DATAGRAM, 21, [Faults::default(); 2]);
-    let wired = (near, Rc::clone(&net));
+    let (card, far, wires) = Card::laid(&ground.plan);
     let control = Control::default();
-    let carried = || net.borrow().carried();
+    let moved = || card.moved();
     let mut clocks = || Ok(ScriptedClock::trusted());
-    let (began, over) = (Instant::now(), std::sync::atomic::AtomicBool::new(false));
-    let _ = &mut *peer;
-    let _ = &wired;
-    let lived = std::thread::scope(|threads| {
-        threads.spawn(|| {
-            let ended =
-                || over.load(Ordering::Acquire) || began.elapsed() > Duration::from_secs(60);
-            while !control.live.load(Ordering::Acquire) && !ended() {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            let live = Instant::now();
-            while live.elapsed() < serve && !ended() {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            control.stop.store(true, Ordering::Release);
-        });
-        let lived = life(Parts {
-            plan: &ground.plan,
-            storage: &storage,
-            arena: &arena,
-            view: &view,
-            fencing: &fencing,
-            budget: &mut budget,
-            device: &device,
-            transport: owner_end,
-            moved: &carried,
-            store: ground.store.clone(),
-            marks: ground.marks.clone(),
-            local: owner_records(&ground.setup),
-            clocks: &mut clocks,
-            platform: TestPlatform::heap(4096),
-            control: &control,
-            incarnation,
-        });
-        over.store(true, Ordering::Release);
-        lived
-    });
-    let lived = lived.expect("a life over the simulated drive");
-    assert_eq!(device.borrow().connects, 1, "{:?}", lived.report);
-    Life {
-        report: lived.report,
-        transport: lived.transport.map(drop),
-    }
+    let tenure = beside(
+        &control,
+        (far, wires),
+        (load, asks),
+        ground.plan.seats(),
+        || {
+            let wire = ground.plan.wire(&storage)?;
+            let lived = life(Parts {
+                plan: &ground.plan,
+                storage: &storage,
+                arena: &arena,
+                view: &view,
+                fencing: &fencing,
+                budget: &mut budget,
+                device: &device,
+                transport: card.open(wire)?,
+                moved: &moved,
+                store: ground.store.clone(),
+                marks: ground.marks.clone(),
+                local: owner_records(&ground.setup),
+                clocks: &mut clocks,
+                platform: TestPlatform::heap(4096),
+                control: &control,
+                incarnation,
+            })?;
+            Card::close(lived.transport)?;
+            Ok(lived.report)
+        },
+    );
+    let tenure = tenure.expect("the load's thread returns");
+    assert_eq!(device.borrow().connects, 1, "{:?}", tenure.report);
+    tenure
 }
 
+const KEYS: u64 = 8;
+const CLASSES: [Class; 2] = [
+    Class {
+        metadata: 64,
+        body: 4_096,
+    },
+    Class {
+        metadata: 64,
+        body: 200_000,
+    },
+];
+
+fn load() -> Load {
+    let rows = |op| {
+        let row = |key| Row {
+            offset_us: None,
+            request: Request {
+                op,
+                key,
+                version: 1,
+                class: (key % 2) as usize,
+            },
+        };
+        (0..KEYS).map(row).collect::<Vec<_>>()
+    };
+    let pool = Pool::drawn(7, 200_064, BLOCKS * BLOCK * 64).expect("a pool");
+    let (laid, asked) = (rows(Op::Fill), rows(Op::Get));
+    Load::new(&laid, &asked, CLASSES.to_vec(), pool, Compare::Whole).expect("a load")
+}
+
+/// The load compares each body with the bytes it drew, so the warm life's hits show that the first life's stop left
+/// every object readable.
 #[test]
-fn a_simulated_drive_opens_fresh_under_the_product_s_plan_stops_clean_and_opens_warm() {
+fn a_life_on_a_simulated_drive_stores_fills_serves_them_stops_clean_and_serves_them_warm() {
     let kind = DeviceKind::Nvme;
     let _supplied = crate::storage::device::assume_supplies(kind);
-    let mut ground = ground(kind, 0);
-    let first = lived(&mut ground, 1, Duration::from_millis(300), &mut |_, _| {});
-    let report = &first.report;
-    assert_eq!(
-        (report.owner_code, report.card, report.network),
-        (OWNER_CODE, LEFT_OUT, LEFT_OUT)
-    );
-    assert_eq!(
-        (report.start, report.closed_cleanly, &report.stopped),
-        ("fresh", true, &Ok(())),
-        "{report:?}"
-    );
-    assert!(report.work.turns > 0 && report.selected, "{report:?}");
-    eprintln!("{}", serde_json::to_string(report).unwrap());
-    let second = lived(&mut ground, 2, Duration::from_millis(300), &mut |_, _| {});
-    let report = &second.report;
-    assert_eq!(
-        (report.start, report.closed_cleanly, &report.stopped),
-        ("warm", true, &Ok(())),
-        "{report:?}"
-    );
+    let (mut ground, mut load) = (ground(kind, 0), load());
+    let hits = Ask::Hits {
+        pace: Pace::Closed,
+        sends: KEYS,
+    };
+    let lives = [("fresh", &[Ask::Standing, hits][..]), ("warm", &[hits][..])];
+    for (incarnation, (start, asks)) in (1..).zip(lives) {
+        let tenure = lived(&mut ground, incarnation, &mut load, asks);
+        assert_eq!(
+            (tenure.cut.as_ref(), tenure.phases.len()),
+            (None, asks.len()),
+            "{:?}",
+            tenure.report
+        );
+        for phase in &tenure.phases {
+            let counts = (phase.offered, phase.ended, phase.missed, phase.unlike);
+            assert_eq!(counts, (KEYS, KEYS, 0, 0), "{start}: {}", phase.name);
+        }
+        let report = tenure.report.expect("the owner's report");
+        assert_eq!(
+            (report.start, report.closed_cleanly, report.selected),
+            (start, true, true),
+            "{report:?}"
+        );
+        let phased = [
+            &report.thread,
+            &report.owner_refused,
+            &report.drive_seconds,
+            &report.journal,
+        ];
+        assert_eq!(phased.map(Vec::len), [asks.len(); 4], "{report:?}");
+    }
 }

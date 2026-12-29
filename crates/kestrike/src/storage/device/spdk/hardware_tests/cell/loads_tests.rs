@@ -464,7 +464,7 @@ fn report() -> Value {
         "start": "cold",
         "plan": {"gets": 64, "puts": 8, "marks": {"low_units": 100}},
         "ran": {"gets": 64, "puts": 8, "marks": {"low_units": 100}},
-        "drive_seconds": [1.5, 2.25],
+        "drive_seconds": [[[8, 9984, 0, 3244032]], []],
         "owner_refused": [{"journal": 2}, {}],
     })
 }
@@ -492,8 +492,11 @@ fn the_record_joins_the_owner_s_report_and_fails_on_a_part_it_could_not_read() {
         (&made["generator"]["share_ppm"], &made["exit"]),
         (&json!(0), &json!(0))
     );
-    assert_eq!(made["phases"][0]["drive_seconds"], 1.5);
-    assert_eq!(made["phases"][1]["drive_seconds"], 2.25);
+    assert_eq!(
+        made["phases"][0]["drive_seconds"],
+        json!([[8, 9984, 0, 3244032]])
+    );
+    assert_eq!(made["phases"][1]["drive_seconds"], json!([]));
     assert_eq!(made["phases"][1]["stated_rate"], 1_000);
     assert_eq!(made["phases"][1]["pace"], "half");
     assert_eq!(made.get("drive_seconds"), None);
@@ -532,8 +535,8 @@ fn the_record_joins_the_owner_s_report_and_fails_on_a_part_it_could_not_read() {
         &|report| report["owner_refused"] = json!([{}]),
         &|report| report["owner_refused"] = json!([{}, 3]),
         &|report| report["owner_refused"] = json!([{"journal": null}, {}]),
-        &|report| report["drive_seconds"] = json!([1.5]),
-        &|report| report["drive_seconds"] = json!([1.5, null]),
+        &|report| report["drive_seconds"] = json!([[]]),
+        &|report| report["drive_seconds"] = json!([[], 1.5]),
         &|report| report["store_ms"] = Value::Null,
         &|report| report["owner_code"] = json!("of the cell"),
         &|report| report["card"] = Value::Null,

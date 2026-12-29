@@ -797,9 +797,10 @@ pub(super) fn record(
         entries.ok_or_else(|| format!("the owner's report states no {name} for each phase"))
     };
     let (seconds, refused) = (phased("drive_seconds")?, phased("owner_refused")?);
-    if !seconds.iter().all(Value::is_number) || !stated.get("store_ms").is_some_and(Value::is_u64) {
+    if !seconds.iter().all(Value::is_array) || !stated.get("store_ms").is_some_and(Value::is_u64) {
         return Err(
-            "the owner's report states no number at store_ms or in drive_seconds".to_owned(),
+            "the owner's report states no number at store_ms or no list in drive_seconds"
+                .to_owned(),
         );
     }
     if !refused.iter().all(Value::is_object) {
