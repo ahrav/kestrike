@@ -1162,6 +1162,10 @@ pub(crate) fn staged_record(name: &[u8]) -> Option<&[u8]> {
     bind::staged_record(name)
 }
 
+pub(crate) fn swept(name: &[u8]) -> bool {
+    bind::swept_name(name)
+}
+
 pub(crate) fn install_refused(error: &io::Error) -> bool {
     bind::Unconfirmed::of(error) == Some(bind::Unconfirmed::Installed)
 }
