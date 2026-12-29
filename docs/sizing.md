@@ -1338,14 +1338,9 @@ slot carries a journal of 8,526 blocks a second for a table of 968,000 slots
 and of 39,849 for one of 207,080: a quarter of the region of 16,387 blocks at
 each of the two pressed rates, over the 23,611 and the 5,052 units of the
 slot. The walk of the slots and the store's calls come on top of the units,
-so an owner carries fewer
-(`Plan::pressed_blocks_a_second` in `crates/kestrike/src/host/plan.rs`). On
-a simulated volume whose owner turns each 100 microseconds, so that the walk
-of 968,000 slots takes 2.36 s, the journal took 2,440 blocks a second for a
-minute with no fill refused, beside a store of 4 and of 20 ms a call. At
-2,600 blocks a second it refused 2 and 4 fills in 100 for want of capacity,
-and at 3,000 a third of them. With the pass at its paced rate alone it
-refused 36 in 100 at 2,440 blocks a second. A
+so an owner carries fewer: the entry below on the journal's region holds what
+a simulated owner took
+(`Plan::pressed_blocks_a_second` in `crates/kestrike/src/host/plan.rs`). A
 tenure publishes a checkpoint ahead of the end that comes first, while PUTs
 go on. A tenure that opens with its capacity more than 128 blocks under its
 last block, because its predecessor's roll took a checkpoint that far
@@ -1550,6 +1545,39 @@ behind such a write:
   failed with none of its bytes sent, and a removal that needs a record is
   refused, each ahead of its acknowledgment. The cure is a shorter pass or
   fewer keys.
+  **What the journal's region of an `ebs` owner carries.** The region is 16,384
+  blocks, and a checkpoint pass gives back only the blocks written ahead of its
+  begin, so the region has to hold the blocks of two passes. A pass writes and
+  reads back one unit for each 41 objects, so its length follows the objects
+  that the volume holds. A simulated owner took these rates for a minute with no
+  fill refused, one run each, beside a store of 20 ms a call:
+
+  | Objects the volume holds | Blocks a second | Its pass, walk to publication |
+  | --- | --- | --- |
+  | 1.0 million | 5,000, the most that the simulated device writes | 1.4 s |
+  | 1.5 million | 4,200 | 1.9 s |
+  | 2.0 million | 3,340 | 2.4 s |
+  | 3.0 million | 2,350 | 3.4 s |
+  | 4.4 million | 1,650 | 4.9 s |
+
+  A pass on a device can take longer. On one volume that took 2,755 MB of fills
+  a second beside it, a pass over 1.53 million objects took 2.42 s. Two such
+  passes fit the region up to 3,380 blocks a second, and at 3,080 the least room
+  read was 471 to 1,650 blocks. Those are times seen on one volume. The journal
+  of an `ebs` owner sends one block a command, and no run on a device took more
+  than 3,400 blocks a second.
+
+  At a moderate rate a block carries one to five records, and a fill that evicts
+  writes two: 8,000 large PUTs a second over a full table asked for 3,500 blocks
+  a second on a device. Past the rate that the region carries it fills, and every
+  PUT is refused until a pass gives blocks back. A refused PUT ends
+  `ObjectPressure`, as it does where the table is full, and nothing acknowledged
+  is lost: the caller sends it again. An owner of a build ahead of this one,
+  whose pass keeps one share throughout, refused every PUT for 0.6 to 1.1
+  seconds at a time, again every 6 to 8 seconds, from some 3,000 PUTs a second
+  at about a million objects and from between 400 and 2,000 at 1.5 million.
+  Those are device readings of one run each and no bound.
+
   On the plan's simulated device, with the pass's unit lengthened so that a
   pressed pass took 9.6 s and 29.9 s, an owner of 32,633 members under 3,500
   and under 4,500 changes of cached keys a second was acknowledged 0.9986
