@@ -3739,6 +3739,42 @@ impl Gate {
         matches!(beside, Pairs::Withdrawn(_)).then_some(Reason::Withdrawal)
     }
 
+    fn pair_hold(&self, observation: &Observation<'_>) -> Option<Reason> {
+        let started = self.wave.as_ref().filter(|started| !started.finished())?;
+        #[cfg(test)]
+        {
+            use super::tests::{Plant, replaces};
+            let held = || self.pair_hold(observation).is_some();
+            if replaces(Plant::PairsUnread, held) || replaces(Plant::PairHoldUnread, held) {
+                return None;
+            }
+        }
+        let made = |row: &&Admitted| {
+            row.of(started.release.id)
+                && match row.progress {
+                    Progress::Unverified => !row.unsent,
+                    Progress::Verified { .. } => true,
+                    _ => false,
+                }
+        };
+        let restarted: BTreeSet<Host> = (self.actions.iter().filter(made))
+            .map(|row| row.action.host)
+            .collect();
+        if restarted.is_empty() {
+            return None;
+        }
+        let flying: BTreeSet<Host> = (self.in_flight())
+            .flat_map(|action| [Some(action.host), target(action)])
+            .flatten()
+            .collect();
+        let paired = |record: &&ShardRecord| {
+            let stands = |standby: Host| standby != record.owner && restarted.contains(&standby);
+            record.standby.is_some_and(stands) && !flying.contains(&record.owner)
+        };
+        (observation.records().filter(paired))
+            .find_map(|record| owner_serving(record, observation).err())
+    }
+
     /// Whether an unverified transfer of the gate moves `shard` from the owner and tenure of `before` to `record`'s
     /// owner before a grading tick observes a takeover by the transfer target ([`Latched::Taken`]). The admission
     /// tenure limits each transfer to explaining one owner change. `record` must match the admission generation.
@@ -3808,7 +3844,7 @@ impl Gate {
             (inputs.designating, Reason::Enrolling),
         ];
         let first = holds.into_iter().find(|(holds, _)| *holds);
-        first.map(|(_, reason)| reason)
+        (first.map(|(_, reason)| reason)).or_else(|| self.pair_hold(observation))
     }
 
     fn decide(
@@ -5626,14 +5662,17 @@ fn standby_writes(
     })
 }
 
-fn owner_ready(record: &ShardRecord, observation: &Observation<'_>) -> Result<(), Reason> {
+fn owner_serving<'a>(
+    record: &ShardRecord,
+    observation: &Observation<'a>,
+) -> Result<&'a VolumeEntry, Reason> {
     let report = observation.report(record.owner).ok_or(Reason::Stale)?;
-    let Some(entry) = owner_entry(report, record) else {
-        return Err(Reason::OwnerNotServing);
-    };
-    if !usable(entry) {
-        return Err(Reason::OwnerNotServing);
-    }
+    let entry = owner_entry(report, record).filter(|entry| usable(entry));
+    entry.ok_or(Reason::OwnerNotServing)
+}
+
+fn owner_ready(record: &ShardRecord, observation: &Observation<'_>) -> Result<(), Reason> {
+    let entry = owner_serving(record, observation)?;
     if entry.roll_due == Some(true) || entry.roll_active == Some(true) {
         return Err(Reason::Roll);
     }

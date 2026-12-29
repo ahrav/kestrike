@@ -69,7 +69,8 @@ fn an_omitted_member_s_restart_on_a_host_of_another_color_leaves_it_owed() {
     assert_eq!(gate.members(), Some(members.clone()));
     world.retired.push(host(3));
     let (retired, _) = run(&mut gate, &mut world, Vec::new(), 3);
-    assert_eq!(retired, [HELD; 3]);
+    assert_eq!(world.records[&shard(3)].standby, Some(host(1)));
+    assert_eq!(retired, [(State::Held, Some(Reason::Stale)); 3]);
     assert_eq!(gate.members(), Some(members));
 }
 
