@@ -74,7 +74,7 @@ A run prints the line only where all six hold, each read of the fill span alone:
 
 ### The gaps of the fill span
 
-Fills move the log, so the hit span's ceiling of 100 ms on a gap is not proven here. The fill span measures each gap in its place. The watch reads the age of the last record view once in each serving turn, and it sees by it the turn that adopted each view. A gap counts from the view ahead of a naming to the view behind it, and to the next one where that view came back in the very turn behind the naming. By the order of the duties' turn the Publish was adopted behind the first of these views, and the next pass started ahead of the last. At the start commit a gap also goes on until the policy's time ceiling has passed. By the periods and the store's deadlines alone, such a gap comes to about 100 ms at the start commit and 110 ms in the head's tree. The file store enforces no deadline, so the count measures each gap and assumes neither figure: a store call that stalls inside a gap makes the gap longer and the share smaller, and a view that failed ends no gap. `RECORD` states the share that the count leaves (`in_flight_percent`), the time counted (`idle_us`), the gaps (`gaps`) and the longest one (`longest_gap_us`).
+Fills move the log, so the hit span's ceiling of 100 ms on a gap is not proven here. The fill span measures each gap in its place. The watch reads the age of the last record view once in each serving turn, and it sees by it the turn that adopted each view. A gap counts from the view ahead of a naming to the view behind it, and to the next one where that view came back in the very turn behind the naming. By the order of the duties' turn the Publish was adopted behind the first of these views, and the next pass started ahead of the last. At the start commit a gap also goes on until the policy's time ceiling has passed. By the periods and the store's deadlines alone, such a gap comes to about 100 ms at the start commit and 110 ms in the head's tree. The file store enforces no deadline, so the count measures each gap and assumes neither figure: a store call that stalls inside a gap makes the gap longer and the share smaller, and a view that failed ends no gap. `RECORD` states the share that the count leaves (`in_flight_percent`), the time counted (`idle_us`), the gaps (`gaps`) and the longest one (`longest_gap_us`). The count rests on the order of the duties' turn as read at both trees; a candidate whose tree changes that order is read anew before its run.
 
 ### The suffix log under load
 
@@ -143,12 +143,13 @@ They read the same in the `RECORD` of every run of the fill row. A run whose `RE
 | Later turns of a sample | 1,024 |
 | Fills planned | the population and the steady rows whose key lies outside it |
 
-`step` and `uncertified` each stand far below the 15,000 blocks or so that the span writes, so no one reservation covers the tenure.
+`step` and `uncertified` each stand far below the 15,000 blocks or so that the span writes, so no one reservation covers the tenure. All six come from the gated owner's bounds, which the fixture writes out, and the tenure hands them to its duties unchanged. The plan of a shipped owner has 256, 256 and 128 blocks for `uncertified`, `step` and `margin`.
 
 ### What the fill row does not hold
 
 - The tenure opened cold and its fills are recorded in an open log. So the charge for superseded units that a tenure's first recorded fill takes is 0 there, and a met fill row is no evidence on that charge.
 - The row holds nothing that the owner does behind its acknowledgment of a fill. A step of the log runs on the lane's thread and holds the capture mutex for up to three closures, none with a store call. A fill that meets it is refused and does not wait, and a refused fill enters no percentile. The journal tenure's rows measure a fill's publication with a pass in flight on an owner with no duties and no lane. This row measures it on an owner whose duties and lane run. A change that touches the lane or the duties on a fill's path still supplies the fuller composition, as the kind's sealed file asks.
+- The log's `uncertified`, `step` and `margin` are the fixture's, a quarter of the plan's. They refuse a fill sooner and bring a step of the log four times as often as an owner under the plan.
 
 ### The limit of the fill row
 
