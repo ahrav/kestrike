@@ -464,6 +464,14 @@ pub struct AttachFacts {
     pub read_share: ReadShare,
 }
 
+impl AttachFacts {
+    pub fn part_grant(&self) -> Option<(u32, u32)> {
+        super::shape::AttachShape::part_bytes(self.kind)?;
+        let queue = self.identify.queue()?;
+        Some((queue.part, queue.commands))
+    }
+}
+
 /// `ReadShare` determines whether fill writes may borrow idle read slots.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadShare {

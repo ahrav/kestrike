@@ -3104,29 +3104,29 @@ fn an_nvme_connect_asks_1024_queue_entries_and_the_attach_states_what_the_contro
         (
             3,
             4096,
-            272,
-            272,
-            204,
-            65_536,
-            "hdd: 47 commands of four parts and one of sixteen are 204, which 272 entries hold",
-        ),
-        (
-            3,
             256,
-            272,
             256,
             192,
             65_536,
-            "hdd: the attach's 8 commands take 7 x 4 + 16 parts, 44, which 192 hold",
+            "hdd: the row's 47 commands of four parts and one long write of four are 192: 256 entries",
+        ),
+        (
+            3,
+            256,
+            256,
+            256,
+            192,
+            65_536,
+            "hdd: a controller that grants 256 entries holds the attach's 7 x 4 + 4 parts and more",
         ),
         (
             3,
             24,
-            272,
+            256,
             24,
             18,
             262_144,
-            "hdd: a queue of 24 holds 18, under the 44 parts, so each command stays one transfer",
+            "hdd: a queue of 24 holds 18, under the 32 parts, so each command stays one transfer",
         ),
     ];
     for (case, row) in rows.into_iter().enumerate() {
@@ -3167,6 +3167,9 @@ fn an_nvme_connect_asks_1024_queue_entries_and_the_attach_states_what_the_contro
         };
         let stated = disk.attach_facts().unwrap().identify.queue();
         assert_eq!(stated, Some(granted), "{why}");
+        let said = disk.attach_facts().unwrap().part_grant();
+        let owed = (row == 3).then_some((part, commands));
+        assert_eq!(said, owed, "{why}: the kind that sends parts says its part");
         assert_eq!(
             disk.geometry().queue_depth,
             CONFIG.queue_depth,
