@@ -1,0 +1,15 @@
+diff --git a/crates/kestrike/src/storage/device/spdk/certify.rs b/crates/kestrike/src/storage/device/spdk/certify.rs
+index 9821a1e045..fbdd900b3c 100644
+--- a/crates/kestrike/src/storage/device/spdk/certify.rs
++++ b/crates/kestrike/src/storage/device/spdk/certify.rs
+@@ -31,7 +31,9 @@ pub(super) fn takes(record: Record) -> bool {
+ #[inline(always)]
+ pub(super) fn stage(record: Record, status: u16) -> Option<Record> {
+     match record {
+-        Record::Accepted { token } => Some(Record::Staged { token, status }),
++        Record::Accepted { token } | Record::Staged { token, .. } => {
++            Some(Record::Staged { token, status })
++        }
+         _ => None,
+     }
+ }

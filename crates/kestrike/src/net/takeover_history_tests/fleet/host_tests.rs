@@ -17970,7 +17970,6 @@ fn a_get_whose_owner_withdraws_behind_its_data_settles_at_the_drop_with_the_page
 #[test]
 fn a_sweep_before_a_volume_loss_sends_a_get_of_an_unread_object_again_and_stalls_past_its_bound() {
     use super::super::{Answer, Event};
-    use super::volumes::Device;
     use crate::net::fetch::Decider;
     const AT: usize = 1;
     const LOST: &str = "unanswered";
@@ -17978,29 +17977,30 @@ fn a_sweep_before_a_volume_loss_sends_a_get_of_an_unread_object_again_and_stalls
     const SENT_US: u64 = ROUND_US;
     const DATA_US: u64 = 3 * ROUND_US;
     let config = Config::lost_alone(10);
-    let (filled_at_boot, beside) = (9, 10);
+    let (filled_at_boot, beside, seeded) = (9, 10, 6);
     type Arm = (
         &'static [(u8, u64)],
         Option<u8>,
-        [&'static [&'static str]; 2],
+        [&'static [&'static str]; 3],
         bool,
     );
-    let arms: [Arm; 7] = [
-        (&[], None, [&[HIT], &[HIT]], false),
-        (&[], Some(9), [&[], &[HIT]], true),
-        (&[(9, SENT_US)], None, [&[LOST, HIT], &[HIT]], false),
-        (&[(9, DATA_US)], None, [&[HIT], &[HIT]], false),
+    let arms: [Arm; 8] = [
+        (&[], None, [&[HIT], &[HIT], &[HIT]], false),
+        (&[], Some(9), [&[], &[HIT], &[HIT]], true),
+        (&[(6, 0)], None, [&[HIT], &[HIT], &[LOST]], false),
+        (&[(9, SENT_US)], None, [&[LOST, HIT], &[HIT], &[HIT]], false),
+        (&[(9, DATA_US)], None, [&[HIT], &[HIT], &[HIT]], false),
         (
             &[(9, 0); 3],
             None,
-            [&[LOST, LOST, LOST, HIT], &[HIT]],
+            [&[LOST, LOST, LOST, HIT], &[HIT], &[HIT]],
             false,
         ),
-        (&[(9, 0); 4], None, [&[LOST; 4], &[HIT]], true),
+        (&[(9, 0); 4], None, [&[LOST; 4], &[HIT], &[HIT]], true),
         (
             &[(9, 0), (10, 0), (9, 0), (10, 0)],
             None,
-            [&[LOST, LOST, HIT], &[LOST, LOST]],
+            [&[LOST, LOST, HIT], &[LOST, LOST], &[HIT]],
             true,
         ),
     ];
@@ -18020,7 +18020,7 @@ fn a_sweep_before_a_volume_loss_sends_a_get_of_an_unread_object_again_and_stalls
                     .any(|of| of.answered() == Some((tenure, n)))
             };
             assert!(
-                read(6) && !read(filled_at_boot) && !read(beside),
+                read(seeded) && !read(filled_at_boot) && !read(beside),
                 "premise: the tenure read a seeded object and neither published one"
             );
             let frames = serving.owner.report().get_frames;
@@ -18043,7 +18043,7 @@ fn a_sweep_before_a_volume_loss_sends_a_get_of_an_unread_object_again_and_stalls
             let events = fleet.cells[AT].world.events.len();
             fleet.sweep_waits = waits.to_vec();
             fleet.refuse_sweep = refused;
-            let failed = fleet.fail_volume(live, slots, AT, Device::Lost);
+            let ended = lose_volume_at(fleet, live, slots, AT);
             fleet.refuse_sweep = None;
             let world = &fleet.cells[AT].world;
             let joined = &world.events[events..];
@@ -18059,22 +18059,200 @@ fn a_sweep_before_a_volume_loss_sends_a_get_of_an_unread_object_again_and_stalls
                 });
                 kinds.collect()
             };
-            assert_eq!([of(filled_at_boot), of(beside)], rows, "{arm}");
-            let dropped = joined
-                .iter()
-                .any(|event| matches!(event, Event::VolumeLost));
-            assert_eq!(dropped, !stalls, "{arm}");
-            match (stalls, failed) {
-                (false, Ok(())) => world.damage_outside_reads(),
-                (true, Err(Stopped::Stalled(stall))) => {
-                    assert_eq!(stall.waited, "an answered GET ahead of the volume's loss");
-                }
-                (_, failed) => panic!("{arm}: {failed:?}"),
-            }
+            assert_eq!([filled_at_boot, beside, seeded].map(of), rows, "{arm}");
+            let stalled = Err("an answered GET ahead of the volume's loss");
+            assert_eq!(ended, if stalls { stalled } else { Ok(()) }, "{arm}");
             Ok(())
         });
         ran.unwrap_or_else(|stopped| panic!("{arm}: {stopped:?}"));
     }
+}
+
+fn lose_volume_at<'w>(
+    fleet: &mut Fleet<'_>,
+    live: &mut Live<'w>,
+    slots: &mut Slots<'w>,
+    at: usize,
+) -> Result<(), &'static str> {
+    use super::super::Event;
+    let failed = fleet.fail_volume(live, slots, at, super::volumes::Device::Lost);
+    let world = &fleet.cells[at].world;
+    let lost = |event: &Event| matches!(event, Event::VolumeLost);
+    let recorded = world.events.iter().any(lost);
+    match failed {
+        Ok(()) => {
+            assert!(recorded, "a volume lost with no row of its loss");
+            world.damage_outside_reads();
+            Ok(())
+        }
+        Err(Stopped::Stalled(stall)) => {
+            assert!(!recorded, "a stalled loss in the history");
+            assert_eq!(stall.shard, Some(fleet.cells[at].placement.shard.get()));
+            Err(stall.waited)
+        }
+        Err(stopped) => panic!("{stopped:?}"),
+    }
+}
+
+fn read_by(fleet: &Fleet<'_>, at: usize, tenure: Tenure) -> BTreeSet<u8> {
+    let answered = fleet.cells[at].world.events.iter();
+    let answered = answered.filter_map(super::super::Event::answered);
+    let own = answered.filter(|&(by, _)| by == tenure);
+    own.map(|(_, n)| n).collect()
+}
+
+fn listed(fleet: &Fleet<'_>, at: usize) -> BTreeSet<u8> {
+    let objects = fleet.cells[at].world.objects.iter();
+    objects.map(|object| object.n).collect()
+}
+
+#[test]
+fn a_tenure_that_leaves_during_the_sweep_loses_its_volume_only_where_it_read_every_object() {
+    use super::handoff_faults::HandoffFault;
+    const AT: usize = 1;
+    let config = Config::lost_alone(10);
+    let fill = config.shape.objects + 1;
+    for (read, lost) in [(true, Ok(())), (false, Err(super::volumes::UNREAD_AT_LOSS))] {
+        let ran = settled_fleet(&config, |fleet, live, slots| {
+            let tenure = live[AT].as_ref().expect("the boot tenure").tenure;
+            if read {
+                fleet.send(live, AT, fill, Purpose::Sweep);
+                fleet.drain(live)?;
+            }
+            let (all, before) = (listed(fleet, AT), read_by(fleet, AT, tenure));
+            let unread: Vec<u8> = all.difference(&before).copied().collect();
+            let left: &[u8] = if read { &[] } else { &[fill] };
+            assert_eq!(unread, left, "premise: what the tenure has not read");
+            let host = fleet.topology.members[fleet.cells[AT].holder].host;
+            let shard = fleet.cells[AT].placement.shard;
+            let mut hook = fleet.waves.fault.borrow_mut();
+            hook.armed = Some((HandoffFault::TargetDies, AT, shard, host, host));
+            hook.crashed = true;
+            drop(hook);
+            let ended = lose_volume_at(fleet, live, slots, AT);
+            assert!(
+                fleet.waves.fault.borrow().dropped,
+                "premise: a turn of the sweep dropped the tenure"
+            );
+            fleet.waves.fault.borrow_mut().armed = None;
+            assert_eq!(read_by(fleet, AT, tenure), before, "premise: no later read");
+            assert_eq!(ended, lost, "read ahead: {read}");
+            Ok(())
+        });
+        ran.unwrap_or_else(|stopped| panic!("read ahead: {read}: {stopped:?}"));
+    }
+}
+
+#[test]
+fn a_volume_loss_behind_a_restart_goes_on_only_where_the_tenure_ahead_read_every_object() {
+    const AT: usize = 1;
+    let config = Config::lost_alone(10);
+    let fill = config.shape.objects + 1;
+    for (read, lost) in [(true, Ok(())), (false, Err(super::volumes::UNREAD_AT_LOSS))] {
+        let ran = settled_fleet(&config, |fleet, live, slots| {
+            let ahead = live[AT].as_ref().expect("the boot tenure").tenure;
+            if read {
+                fleet.send(live, AT, fill, Purpose::Sweep);
+                fleet.drain(live)?;
+            }
+            fleet.kill(live, AT)?;
+            fleet.run_hosts(live, slots)?;
+            let tenure = live[AT].as_ref().expect("the restart's tenure").tenure;
+            assert!(tenure > ahead, "premise: a later tenure serves");
+            let all = listed(fleet, AT);
+            assert_eq!(read_by(fleet, AT, ahead).contains(&fill), read);
+            let ended = lose_volume_at(fleet, live, slots, AT);
+            assert_eq!(
+                read_by(fleet, AT, tenure),
+                all,
+                "the sweep of the last tenure"
+            );
+            assert_eq!(ended, lost, "read ahead: {read}");
+            Ok(())
+        });
+        ran.unwrap_or_else(|stopped| panic!("read ahead: {read}: {stopped:?}"));
+    }
+}
+
+#[test]
+fn a_tenure_with_no_answered_read_is_asked_each_object_once_and_loses_its_volume() {
+    use super::super::{Answer, Event};
+    const AT: usize = 1;
+    let config = Config::lost_alone(10);
+    let fill = config.shape.objects + 1;
+    let ran = settled_fleet(&config, |fleet, live, slots| {
+        fleet.send(live, AT, fill, Purpose::Sweep);
+        fleet.drain(live)?;
+        let all = listed(fleet, AT);
+        let unanswered: Vec<(u8, u64)> = all.iter().map(|&n| (n, 0)).collect();
+        fleet.sweep_waits = unanswered.clone();
+        fleet.kill(live, AT)?;
+        fleet.run_hosts(live, slots)?;
+        assert_eq!(fleet.sweep_waits, [], "the restart's sweep took each wait");
+        let tenure = live[AT].as_ref().expect("the restart's tenure").tenure;
+        let none = BTreeSet::new();
+        assert_eq!(
+            read_by(fleet, AT, tenure),
+            none,
+            "premise: no answered read"
+        );
+        let events = fleet.cells[AT].world.events.len();
+        fleet.sweep_waits = unanswered;
+        assert_eq!(lose_volume_at(fleet, live, slots, AT), Ok(()));
+        let asked = fleet.cells[AT].world.events[events..].iter();
+        let mut asked: Vec<u8> = asked
+            .filter_map(|event| match event {
+                Event::Read {
+                    n,
+                    tenure: of,
+                    answer: Answer::Unanswered(_),
+                    ..
+                } if *of == tenure => Some(*n),
+                _ => None,
+            })
+            .collect();
+        asked.sort_unstable();
+        assert_eq!(asked, Vec::from_iter(all), "each listed object once");
+        assert_eq!(read_by(fleet, AT, tenure), none);
+        Ok(())
+    });
+    ran.expect("a run inside the limits");
+}
+
+#[test]
+fn a_sweep_takes_a_turn_ahead_of_asking_again_for_an_object_whose_get_the_client_refused() {
+    use super::super::{Answer, Event};
+    use crate::failover::route::{FrameKind, HighWater, HolderFrame};
+    const AT: usize = 1;
+    let config = Config::lost_alone(10);
+    let fill = config.shape.objects + 1;
+    let ran = settled_fleet(&config, |fleet, live, slots| {
+        let tenure = live[AT].as_ref().expect("the boot tenure").tenure;
+        assert!(!read_by(fleet, AT, tenure).contains(&fill));
+        let world = &fleet.cells[AT].world;
+        let Some(HighWater::Bound(bound)) = world.routes.route(world.shard) else {
+            panic!("premise: the route binds the tenure");
+        };
+        let unbound = HolderFrame {
+            tenure: bound,
+            kind: FrameKind::Invalid,
+        };
+        let route = world.routes.observe(world.shard, unbound);
+        assert_eq!(route, Some(HighWater::Candidate(bound)));
+        let events = world.events.len();
+        fleet.unsessioned = Some((AT, fleet.round - fleet.host_start));
+        assert_eq!(lose_volume_at(fleet, live, slots, AT), Ok(()));
+        let reads = fleet.cells[AT].world.events[events..].iter();
+        let reads: Vec<(u8, bool)> = reads
+            .filter_map(|event| match event {
+                Event::Read { n, answer, .. } => Some((*n, matches!(answer, Answer::Hit(..)))),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reads, [(fill, true)], "the client refused every other GET");
+        Ok(())
+    });
+    ran.expect("a run inside the limits");
 }
 
 /// A drawn link delay counts only when it held its own rounds and the run sent a message under a delay: one count of
@@ -18680,13 +18858,13 @@ fn a_duty_store_fault_excuses_the_view_floor_on(config: &Config) {
     let at = 3;
     let shard = fleet.cells[at].placement.shard;
     fleet.round = fleet.host_start + 50;
+    let live: Live<'_> = (0..fleet.cells.len()).map(|_| None).collect();
     let episode = super::Episode {
         dropped: false,
-        before: vec![fleet.sample(at)],
+        before: vec![fleet.sample(&live, at)],
         due: Vec::new(),
     };
     fleet.round = fleet.host_start + 350;
-    let live: Live<'_> = (0..fleet.cells.len()).map(|_| None).collect();
     let served = [(shard, true)];
     let judged = |fleet: &mut Fleet, windows: Vec<Window>| {
         fleet.faults.windows = windows;

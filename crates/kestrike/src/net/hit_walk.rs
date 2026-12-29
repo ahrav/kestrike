@@ -7,6 +7,21 @@ use super::datagram::PeerId;
 use super::frame::DATA_DIGEST_LEN;
 use super::walk::{Session, Walks};
 use crate::storage::{Crc32c, HitChunk, HitFold, HitNote, HitResult, HitTaker, ReadOp};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+#[derive(Debug, Default)]
+pub(crate) struct Hashed {
+    tag: AtomicU64,
+    crc: AtomicU64,
+}
+
+impl Hashed {
+    pub(crate) fn read(&self) -> (u64, u64) {
+        let (tag, crc) = (&self.tag, &self.crc);
+        (tag.load(Ordering::Relaxed), crc.load(Ordering::Relaxed))
+    }
+}
 
 pub(super) const FRAGMENTS: usize = 32;
 const SESSION: u64 = 1 << 63;
@@ -125,6 +140,8 @@ pub(crate) struct ThreadWalk {
     walks: Walks,
     job: u64,
     start: u64,
+    bare: u64,
+    told: Arc<Hashed>,
 }
 
 impl ThreadWalk {
@@ -134,7 +151,20 @@ impl ThreadWalk {
             walks: Walks::new(crc, 1, FRAGMENTS),
             job: 0,
             start: 0,
+            bare: 0,
+            told: Arc::default(),
         }
+    }
+
+    pub(crate) fn told(&self) -> Arc<Hashed> {
+        Arc::clone(&self.told)
+    }
+
+    fn tell(&self) {
+        let (tag, crc) = self.walks.hashed();
+        self.told.tag.store(tag, Ordering::Relaxed);
+        let crc = crc.saturating_add(self.bare);
+        self.told.crc.store(crc, Ordering::Relaxed);
     }
 }
 
@@ -146,8 +176,14 @@ pub(crate) struct Keyed<'k, K> {
 impl<K: DataKeys> HitFold for Keyed<'_, K> {
     fn fold(&mut self, chunk: HitChunk<'_>, result: &mut HitResult) -> u32 {
         let Self { walk, keys } = self;
+        let last = chunk.part + 1 == chunk.parts;
         let Some(note) = chunk.note else {
-            return walk.crc.checksum(chunk.bytes);
+            let sum = walk.crc.checksum(chunk.bytes);
+            walk.bare = walk.bare.saturating_add(chunk.bytes.len() as u64);
+            if last {
+                walk.tell();
+            }
+            return sum;
         };
         let named = Named::of(note);
         if chunk.part == 0 {
@@ -171,7 +207,7 @@ impl<K: DataKeys> HitFold for Keyed<'_, K> {
             walk.walks
                 .fold(op, chunk.at, chunk.bytes, &mut running, None);
         }
-        if chunk.part + 1 == chunk.parts {
+        if last {
             let range = walk.start..chunk.at + chunk.bytes.len() as u64;
             if let Some((peer, nonces)) = session {
                 keys.with_data_hash((peer, named.epoch), named.endpoint, nonces, |hash| {
@@ -186,6 +222,7 @@ impl<K: DataKeys> HitFold for Keyed<'_, K> {
                 taken.body_crcs,
                 taken.digests,
             );
+            walk.tell();
         }
         running.finish()
     }
@@ -215,6 +252,10 @@ impl Hits {
             taker,
             walk: ThreadWalk::new(crc),
         }
+    }
+
+    pub(crate) fn hashed(&self) -> Arc<Hashed> {
+        self.walk.told()
     }
 }
 

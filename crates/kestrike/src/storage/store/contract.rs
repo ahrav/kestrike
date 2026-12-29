@@ -125,6 +125,40 @@ pub enum ReadFailure {
 /// call.
 pub const AT_ONCE: usize = 16;
 
+/// For a class with call deadlines, [`Ask`] selects the deadline of the last write in [`Store::write_asked`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ask {
+    Short,
+    /// The rest of the class's full deadline, counted from the start of the last short ask that ended in
+    /// silence. With nothing left the class sends no request and returns [`Refusal::Unsent`].
+    Rest,
+    /// The deadline of [`Store::write`].
+    Full,
+}
+
+/// The pace of an asked write's reply, as the class observed it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pace {
+    /// The reply came in under half the class's short deadline.
+    Brisk,
+    /// The reply arrived at or after half the class's short deadline, or a write outside an [`Ask::Short`] ask
+    /// ended without a reply.
+    Slow,
+    /// An [`Ask::Short`] write ended at the short deadline with no reply, after a request byte may have left. Its
+    /// outcome is [`Outcome::Unknown`]: the write may have committed and may still commit.
+    Silent,
+}
+
+/// A class counts a call that took longer than this many microseconds in [`CallTimes::slow`].
+pub const SLOW_CALL_US: u64 = 150_000;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CallTimes {
+    /// Counts calls whose duration exceeds [`SLOW_CALL_US`].
+    pub slow: u64,
+    pub longest_us: u64,
+}
+
 /// What tells one store instance from each other store that exists beside it: the value [`Store::instance`]
 /// returns. The client copies it into each read and refuses an exact-version write of a read whose copy differs
 /// from its store's. No check tells a directory's value from a namespace of the same sixteen bytes.
@@ -187,6 +221,24 @@ pub trait Store {
             .iter()
             .map(|(key, write)| self.write(key, write))
             .collect()
+    }
+
+    /// Issues `writes` as one call and returns the outcomes in input order with the [`Pace`] of the last write.
+    /// The last write runs under the deadline `ask` selects, and every other write under the class's full
+    /// deadline. The call returns once each write has ended. Each element gets one attempt under
+    /// [`Store::write`]'s contract. For a class with no call deadline, the default reports [`Pace::Brisk`].
+    fn write_asked(&mut self, writes: &[(Key, Write)], _ask: Ask) -> (Vec<Outcome>, Pace) {
+        let outcomes = match writes {
+            [(key, write)] => vec![self.write(key, write)],
+            writes => self.write_all(writes),
+        };
+        (outcomes, Pace::Brisk)
+    }
+
+    /// [`Store::call_times`] returns `Some` with the class's timing measurements when the class tracks call
+    /// durations, and `None` otherwise.
+    fn call_times(&self) -> Option<CallTimes> {
+        None
     }
 
     fn pause(&mut self, _us: u64) -> Option<u64> {
