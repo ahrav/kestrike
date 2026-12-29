@@ -746,7 +746,8 @@ where
 }
 
 /// One incarnation over `world` that publishes to `link`, through [`incarnate`], with the recovery helpers and
-/// the store lane inline. The caller's stop takes a driver, or a transport alone, as stopped and refuses every
+/// the store lane inline. The caller's stop takes a driver, a transport alone or the custody of a refused connect
+/// as stopped and refuses every
 /// other custody; where the case sets `unproven` it refuses every custody. Every incarnation that ended is
 /// held to [`paired`]. Every run is
 /// held to [`one_line`] unless its case planted a second write of the open's line. The rule reads what the
