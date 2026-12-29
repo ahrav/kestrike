@@ -760,7 +760,12 @@ fn fence_refusing_an_undecodable_misplaced_or_oversized_page_writes_nothing() {
     let mut sibling = entry(0, 1, 1);
     sibling.0[31] ^= 1;
     let oversized = super::encode_entries(&[entry(0, 1, 1), sibling]);
-    let held = super::encode_entries(&[entry(0, 1, 1)]);
+    // The one entry of the rows that the fence alone refuses lies on page 0 of two pages and of `AT_ONCE + 1`,
+    // since it lies on page 0 of their product: under the wide record below those pages are well formed as well,
+    // and their fence is what refuses them.
+    let both = NonZeroU16::new(2 * (AT_ONCE as u16 + 1)).unwrap();
+    let planted_entry = (super::key_on(0, both, 0), entry(0, 1, 1).1);
+    let held = super::encode_entries(&[planted_entry]);
     let lower = earlier().get();
     let odd = session_of(record().generation.get() as u32, 1);
     let seal = session_of(record().generation.get() as u32, 0);
@@ -807,7 +812,7 @@ fn fence_refusing_an_undecodable_misplaced_or_oversized_page_writes_nothing() {
                 (stored.fence, stored.entries),
                 (later().get(), planted.entries)
             );
-            assert!(covers(&fencing, entry(0, 1, 1)), "the sealed page's entry");
+            assert!(covers(&fencing, planted_entry), "the sealed page's entry");
             continue;
         }
         let malformed = Err(Withdraw::Malformed { page: 0 });
