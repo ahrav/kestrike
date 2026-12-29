@@ -841,7 +841,7 @@ fn a_slot_a_that_records_no_root_block_length_reads_invalid_and_slot_b_still_rea
         sequence: 3,
         index: 0,
     };
-    for unit in [4608u32, 20_480] {
+    for unit in [4608u32, 36_864] {
         let layout = Layout {
             unit,
             metadata_units: 16,
@@ -853,11 +853,122 @@ fn a_slot_a_that_records_no_root_block_length_reads_invalid_and_slot_b_still_rea
             Ok((FORMAT, 7, 3)),
             "premise: the block of {unit} bytes is whole over its own length"
         );
-        let read = slots(&root_area(&[(0, &slot_a)]));
+        let held = slot_a.len().min(ROOT_AREA);
+        let read = slots(&root_area(&[(0, &slot_a[..held])]));
         assert_eq!(
             (read.a, read.b),
             (SLOT_INVALID, [None; 4]),
             "a slot A whole over {unit} bytes"
         );
+        assert_eq!(
+            read.to_string(),
+            format!("slot A at 0 not whole (invalid); {NO_SLOT_B}"),
+            "a slot A whole over {unit} bytes"
+        );
     }
+}
+
+/// The block lengths above 16,384 bytes that the root area holds whole from byte 0.
+const LONGER: [usize; 4] = [20_480, 24_576, 28_672, 32_768];
+const NO_SLOT_B: &str = "no slot B: no block from 4096 to 16384 records its offset as its unit";
+
+/// Slot A's golden root in a block of `len` bytes over a sixteen-unit prefix, at encoding version `0x8004`.
+fn longer_slot_a(len: usize) -> Vec<u8> {
+    let layout = Layout {
+        unit: u32::try_from(len).expect("a root unit"),
+        metadata_units: 16,
+    };
+    let mut slot_a = vec![0xA5; len];
+    encode(
+        Crc32c::detect(),
+        layout,
+        FORMAT,
+        &golden(9..9),
+        Slot::A,
+        &mut slot_a,
+    );
+    slot_a
+}
+
+/// For lengths in `LONGER`, the reader verifies slot A over the unit recorded in its header.
+#[test]
+fn a_slot_a_whole_over_20480_to_32768_bytes_reads_whole_and_its_line_names_its_unit() {
+    for len in LONGER {
+        let slot_a = longer_slot_a(len);
+        let read = slots(&root_area(&[(0, &slot_a)]));
+        assert_eq!(
+            (read.a, read.b),
+            (SLOT_WHOLE, [None; 4]),
+            "a slot A whole over {len} bytes"
+        );
+        assert!(read.whole(), "a slot A whole over {len} bytes");
+        assert_eq!(
+            read.to_string(),
+            format!(
+                "slot A at 0 whole block format 1112131415161718191a1b1c1d1e1f20 generation 7 sequence 3 \
+                 unit {len}; {NO_SLOT_B}"
+            )
+        );
+
+        let mut previous = slot_a.clone();
+        previous[8..10].copy_from_slice(&0x8003u16.to_le_bytes());
+        reseal(&mut previous);
+        let read = slots(&root_area(&[(0, &previous)]));
+        assert_eq!(
+            (read.a, read.b),
+            (Err(Undecodable::Foreign { version: 0x8003 }), [None; 4]),
+            "a slot A of another version whole over {len} bytes"
+        );
+        assert!(
+            !read.whole(),
+            "a slot A of another version over {len} bytes"
+        );
+        assert_eq!(
+            read.to_string(),
+            format!(
+                "slot A at 0 version 0x8003 of another encoding, crc holds over {len} bytes; {NO_SLOT_B}"
+            )
+        );
+    }
+}
+
+/// The reader checks slot A's checksum over the full recorded length.
+#[test]
+fn a_slot_a_of_20480_to_32768_bytes_with_one_byte_changed_reads_not_whole_with_its_length() {
+    for len in LONGER {
+        for at in [64, 4096, 16_384, len - 1] {
+            let mut slot_a = longer_slot_a(len);
+            slot_a[at] ^= 1;
+            let read = slots(&root_area(&[(0, &slot_a)]));
+            assert_eq!(
+                (read.a, read.b),
+                (SLOT_INVALID, [None; 4]),
+                "a slot A of {len} bytes with byte {at} changed"
+            );
+            assert!(!read.whole(), "a slot A of {len} bytes, byte {at}");
+            assert_eq!(
+                read.to_string(),
+                format!("slot A at 0 not whole (invalid) over {len} bytes; {NO_SLOT_B}"),
+                "a slot A of {len} bytes with byte {at} changed"
+            );
+        }
+    }
+}
+
+/// Slot A's 20,480-byte checksum span includes the candidate slot B offset of 16,384.
+#[test]
+fn a_whole_longer_slot_a_leaves_slot_b_to_each_block_that_records_its_offset() {
+    let mut area = root_area(&[(0, &longer_slot_a(20_480))]);
+    area[16_384..].copy_from_slice(KIB16);
+    reseal(&mut area[..20_480]);
+    let read = slots(&area);
+    assert_eq!(
+        (read.a, read.b),
+        (SLOT_WHOLE, [None, None, None, Some(SLOT_WHOLE)])
+    );
+    assert_eq!(
+        read.to_string(),
+        "slot A at 0 whole block format 1112131415161718191a1b1c1d1e1f20 generation 7 sequence 3 unit 20480; \
+         slot B at 16384 whole block format 1112131415161718191a1b1c1d1e1f20 generation 7 sequence 3"
+    );
 }
