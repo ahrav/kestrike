@@ -116,16 +116,19 @@ the most, and a start with more is refused at its driver's stage.
 An owner whose configuration states its volume's rates gives a session more
 slots than these pools take
 ([Under a stated rate](sizing.md#under-a-stated-rate)): 80 for an io2 volume
-on a driver that keeps 192 commands, 64 of them a client's gets. Those are the
-counts of an owner with one client or two; an owner with more divides its gets
-and its puts among them, and five clients get 31 slots each, 25 of them for
-gets ([What a client reaches](sizing.md#what-a-client-reaches)). A client
-uses what it asks with `--slots`, up to the owner's count, and each slot it asks takes 16 receive
+on a driver that keeps 192 commands, 64 of them a client's gets. A client
+uses what it asks with `--slots`, and each slot it asks takes 16 receive
 buffers, whatever the owner offers. So `--slots 80` takes 1,280, which
 `--pool packet-receive:1880x16384` holds beside the 600 of `--reserve`, and
 not an 81st slot: 30,801,920 bytes of receive buffers where the pools above
 hold 16,777,216. A client that keeps `--slots 2` under such an owner holds
 2 requests in flight, whatever the owner's table.
+
+Those 80 are the slots of an owner with one client or two. An owner with more
+divides its gets and its puts among them: five clients get 31 slots each, 25
+of them for gets ([What a client reaches](sizing.md#what-a-client-reaches)).
+A client that asks more slots than the owner gives holds the owner's count in
+flight, and its receive buffers stay sized by what it asked.
 
 A pool's buffer length is a power of two of at least 4,096 bytes that divides
 the page size. A start refuses any other length ahead of its first stage.

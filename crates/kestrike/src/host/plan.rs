@@ -176,7 +176,7 @@ use super::incarnation::Serving;
 use super::inputs::Inputs;
 use super::lane::Plane;
 use super::supervise::{SPACED_NAME, spaced_of};
-use crate::bind::{DeviceKind, NvmeBinding, identity_reach};
+use crate::bind::{NvmeBinding, identity_reach};
 use crate::failover::bounds::Bounds;
 use crate::failover::identity::Split;
 use crate::failover::planned::Deadline;
@@ -763,16 +763,13 @@ impl Requests {
 }
 
 /// The client-count refusal ends with the configuration keys that set the counts.
-fn counts_follow(kind: DeviceKind) -> &'static str {
-    match kind {
-        DeviceKind::Ebs => {
-            "the configuration's `client.<n>` lines are the clients, and on `ebs` its `volume_iops` and \
-             `volume_bytes_per_sec` set the GETs and the large PUTs"
-        }
-        DeviceKind::Nvme | DeviceKind::Hdd => {
-            "the configuration's `client.<n>` lines are the clients, and the GETs and the PUTs are those of \
-             the device's kind, which no key sets"
-        }
+fn counts_follow(rated: bool) -> &'static str {
+    if rated {
+        "the configuration's `client.<n>` lines are the clients, and on `ebs` its `volume_iops` and \
+         `volume_bytes_per_sec` set the GETs and the large PUTs"
+    } else {
+        "the configuration's `client.<n>` lines are the clients, and the GETs and the PUTs are those of the \
+         device's kind, which no key sets"
     }
 }
 
@@ -1206,8 +1203,10 @@ impl Plan {
         let shaped = AttachShape::derive(Some(kind), &driver, CHUNK, &grant)
             .map_err(|refusal| refused(&RATE)(shape_words(&refusal, &driver)))?;
         let shape = shaped.shape;
-        let requests = Requests::of(&shaped, config.clients.len())
-            .map_err(|words| refused(&CLIENTS)(format!("{words}; {}", counts_follow(kind))))?;
+        let requests = Requests::of(&shaped, config.clients.len()).map_err(|words| {
+            let follow = counts_follow(AttachShape::follows_stated_rate(kind));
+            refused(&CLIENTS)(format!("{words}; {follow}"))
+        })?;
         let walk_slots = AttachShape::walk_slots(kind);
         let pass = AttachShape::pass_share(kind);
         let payload_parts = mapped.map_or(1, |entry| AttachShape::payload_parts(entry.kind));

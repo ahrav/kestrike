@@ -654,6 +654,10 @@ impl AttachShape {
         }
     }
 
+    pub(crate) const fn follows_stated_rate(kind: DeviceKind) -> bool {
+        matches!(Self::facts(kind).follows, Follows::Stated)
+    }
+
     /// When `facts.bodies_out` is `Some`, `asked` requests `facts.queue` slots per driver queue pair.
     pub(crate) const fn asked(kind: DeviceKind) -> u32 {
         let facts = Self::facts(kind);
