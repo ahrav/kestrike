@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 86 |
+| Revision | 87 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -281,6 +281,15 @@ the device acceptance record, so no hold stands on that record's refusal.
   volume stands on the kernel's driver until its bind. Make that bind first, as
   [the bind at boot](RB-bind-volume.md#the-bind-at-boot) states, and suspect the device only where `driver`
   recurs behind it.
+  `ready` beside such a record on such a host takes no bind first, because there the two labels show
+  different things of the owner's attach: `driver` is a refusal ahead of any device command, on one of three
+  conditions (`restart::Driver`), and two of the three are what a reboot leaves and that bind ends, a record
+  of an earlier boot, in whose place the bind puts one of the running boot, and a controller on the kernel's
+  driver, which the bind moves to `vfio-pci`, while `ready` names no cause and stands behind a start that met
+  none of the three (`restart::Check::Ready`), where the owner's driver had connected the controller or the
+  attach had refused for a cause of another kind, so the label shows no state that a bind ends: that hold
+  goes by the read below, to an escalation or to the device's route, and to no bind on `{oncall}`'s
+  judgement alone.
   `driver` or `ready` recurs on every rerun beside a shard record of shared reach: the label alone proves
   neither a fault of the device nor a cause on the host, and two causes on the holding host are no fault of
   the device. Ahead of a provider case make one read on the holding host,
