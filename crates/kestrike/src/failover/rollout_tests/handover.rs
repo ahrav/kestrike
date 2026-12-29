@@ -590,7 +590,14 @@ fn a_restored_replaced_restart_spaces_no_copy_of_its_own_retry() {
     fixture.later(1);
     fixture.entry(1).exit = exit(parent.id, resumed());
     tick(&mut earlier, &mut fixture, Vec::new());
-    fixture.later(20_000);
+    fixture.later(19_998);
+    let inside = tick(&mut earlier, &mut fixture, Vec::new());
+    assert_eq!(
+        (inside.state, inside.reason, inside.admitted.len()),
+        (State::Verifying, Some(Reason::Spacing), 0),
+        "behind the retry's backoff, the retry waits out the last 1 us of host 1's spacing"
+    );
+    fixture.later(2);
     let retry = tick(&mut earlier, &mut fixture, Vec::new()).admitted[0];
     assert_eq!((retry.retry, retry.shard), (1, parent.shard));
     assert_eq!(earlier.handover().replaced(), [parent]);
