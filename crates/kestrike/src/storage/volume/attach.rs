@@ -125,6 +125,7 @@ pub(super) struct Plan {
     one_copy: bool,
     counts: bool,
     small_join: Option<u32>,
+    lends_large: bool,
     order: super::write::ReadOrder,
     following: Option<super::following::Following>,
     /// `Lending::bytes` and `Lending::new` use the same pair: total fill records across all index shards, then piece count.
@@ -415,6 +416,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) rewrites: super::rewrite::Rewrites,
     pub(super) fill_waits: bool,
     pub(super) small_join: Option<u32>,
+    pub(super) lends_large: bool,
     pub(super) order: super::write::ReadOrder,
     /// Write commands charged against the write share, the unclaimed metadata slots and the lent read slots: each from before its driver call to its applied terminal, a definite refusal, or the proven stop that fails a submit whose driver call unwound.
     pub(super) write_held: u32,
@@ -631,6 +633,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 one_copy,
                 counts,
                 small_join,
+                lends_large,
                 order,
                 following,
                 lending,
@@ -765,6 +768,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 super::touches::Touches::new(composed.slot_count, bytes)
             }),
             small_join,
+            lends_large,
             order,
             write_held: 0,
             open_writes: u32::MAX,
@@ -1039,9 +1043,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let maintenance = pooled.pool(PoolKind::Maintenance).buffer_len;
         let run_units = (maintenance.min(geometry.max_transfer()) as usize / UNIT_LEN).max(1);
         let unit_copy = run_units * UNIT_LEN;
+        let lends_large = AttachShape::facts(facts.kind).lends_large;
         let lending = (
             composed.fill_records,
-            super::write::Lending::pieces(write_max, chunk_len, write_join),
+            super::write::Lending::pieces(write_max, chunk_len, write_join == 0 || lends_large),
         );
         // Saturating, so a sum past `usize` meets the envelope check, which refuses it.
         let arrays = [
@@ -1160,6 +1165,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             one_copy: AttachShape::facts(facts.kind).one_copy,
             counts,
             small_join: AttachShape::facts(facts.kind).small_join,
+            lends_large,
             order: super::write::ReadOrder::of(facts),
             following: super::following::Following::on(facts, read.limit()),
             lending,
