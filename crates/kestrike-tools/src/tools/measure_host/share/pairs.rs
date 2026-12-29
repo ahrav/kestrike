@@ -74,7 +74,7 @@ fn extent(record: &Doc) -> Result<[u64; 2], String> {
     Ok([record.number(begin)?, record.number(end)?])
 }
 
-fn off_time(side: &Side, began: u64) -> Option<String> {
+pub(super) fn off_time(side: &Side, began: u64) -> Option<String> {
     let behind = began.checked_sub(side.released_us);
     let own = !behind.is_some_and(|us| us <= OPENED_US);
     let own = own.then(|| {

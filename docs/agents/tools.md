@@ -5132,7 +5132,8 @@ without words prints the rows, the states, the words of a void pair and of a ref
   tail is then that of a drive at a lower load than the raw side carried. Rates keep their verdicts.
 - A cache side is held to the first begin and the last end of any owner, `extent` of its record. A record without
   that member is held to the owners' shared windows, which are the same instants for one owner and hide a part of
-  the run for several. A raw side is held to its own start, `fio_start_us`; no record states its end.
+  the run for several. A raw side is held to its own start, `fio_start_us`, and the
+  ceiling's raw point to its own as well; no record states the end of either.
 - A failed request is one of 1,000 requests, and a miss with its fill is one request. A hit series counts hits
   alone, so a cache that misses reads lower in the rate and in `delivered`.
 - Over several drives a latency reads `met` against the quickest drive's raw figure and `missed` against the

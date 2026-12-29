@@ -1,5 +1,5 @@
 use super::super::unit::{Refusal, refusal};
-use super::pairs::{cut, unread};
+use super::pairs::{cut, off_time, unread};
 use super::series::{Doc, Load, Metric, Series, Side};
 use super::settings::{self, Settings};
 use crate::measure::workload::Workload;
@@ -181,7 +181,12 @@ impl Series {
             }
             return Ok(ceiling);
         };
-        if let Some(why) = cut(point).map_err(unread)?.or_else(|| late(point)) {
+        let mut why = cut(point).map_err(unread)?;
+        if why.is_none() {
+            let began = point.record.number("fio_start_us").map_err(unread)?;
+            why = off_time(point, began);
+        }
+        if let Some(why) = why {
             return Err(refused(&format!("its raw point: {why}")));
         }
         made_when_stated(point)?;

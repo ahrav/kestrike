@@ -348,7 +348,9 @@ impl Case {
                 )
             };
             let point = made.point_share.map(|share| {
-                let record = file("ceiling-point", made.point(share, &sizes, false)).1;
+                let began = format!("\"fio_start_us\": {}, \"length\"", start(0) + 60_000_900);
+                let record = swapped(made.point(share, &sizes, false), "\"length\"", &began);
+                let record = file("ceiling-point", record).1;
                 side(0, record, file("ceiling-state", state(0)).1, "")
             });
             let paced = made.load != "saturation";
@@ -2036,6 +2038,49 @@ fn a_whole_pair_that_lacks_a_figure_is_unread_beside_another_pair_s_void_too() {
         &["cache-5 lacks the member", "p99"],
         &edited("hit", "half", lacking),
     );
+}
+
+#[test]
+fn a_ceiling_s_point_is_held_to_the_start_that_its_own_record_states() {
+    let began: Edit = |name, text| match name {
+        "ceiling-point" => swapped(
+            text,
+            "\"fio_start_us\": 61000900",
+            "\"fio_start_us\": 71000000",
+        ),
+        _ => text,
+    };
+    judged(&two("hit", "half", began));
+    let ahead: Edit = |name, text| match name {
+        "ceiling-point" => swapped(
+            text,
+            "\"fio_start_us\": 61000900",
+            "\"fio_start_us\": 60999999",
+        ),
+        _ => text,
+    };
+    let behind: Edit = |name, text| match name {
+        "ceiling-point" => swapped(
+            text,
+            "\"fio_start_us\": 61000900",
+            "\"fio_start_us\": 71000001",
+        ),
+        _ => text,
+    };
+    for (began, edit) in [(60_999_999, ahead), (71_000_001, behind)] {
+        let why = format!("its raw point: it began at {began} by its record");
+        refused(
+            "ceiling",
+            &[&why, "stands at 61000000"],
+            &two("hit", "half", edit),
+        );
+    }
+    let unstated: Edit = |name, text| match name {
+        "ceiling-point" => swapped(text, "\"fio_start_us\": 61000900, ", ""),
+        _ => text,
+    };
+    let reasons = ["ceiling-point lacks the member fio_start_us"];
+    refused("unread", &reasons, &two("hit", "half", unstated));
 }
 
 #[test]
