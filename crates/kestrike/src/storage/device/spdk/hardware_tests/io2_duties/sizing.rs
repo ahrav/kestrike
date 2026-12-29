@@ -53,9 +53,9 @@ fn low_units(retired_units: u64) -> u64 {
     RESERVE_UNITS + 2 * retired_units
 }
 
-/// The largest metadata and the largest body of the shape's classes, which two classes can hold.
-fn caps(shape: &Shape) -> (usize, usize) {
-    let largest = |bytes: fn(&Class) -> usize| shape.classes.iter().map(bytes).max().unwrap_or(0);
+/// The largest metadata and the largest body of `classes`, which two of them can hold.
+pub(super) fn caps(classes: &[Class]) -> (usize, usize) {
+    let largest = |bytes: fn(&Class) -> usize| classes.iter().map(bytes).max().unwrap_or(0);
     (largest(|class| class.metadata), largest(|class| class.body))
 }
 
@@ -80,7 +80,7 @@ fn charges(shape: &Shape) -> Result<Charges, String> {
     let object = |bytes: usize| ObjectGeometry::new(bytes as u64, &record);
     let classes = (shape.classes.iter()).map(|class| Some(object(class.staged())?.total_units()));
     let classes = classes.collect::<Option<Vec<_>>>();
-    let (metadata, body) = caps(shape);
+    let (metadata, body) = caps(&shape.classes);
     let capped = object(metadata.saturating_add(body));
     let (Some(classes), Some(capped)) = (classes, capped) else {
         return Err("classes: an object past the object limit".to_owned());
@@ -323,7 +323,7 @@ impl Plan {
         volume.read_ahead = values.read_ahead;
         volume.metadata_commands = values.metadata_commands;
         let concurrency = shape.concurrency as usize;
-        let (metadata_cap, body_cap) = caps(shape);
+        let (metadata_cap, body_cap) = caps(&shape.classes);
         let config = StorageConfig {
             page_size: 4096,
             engine_budget: ENGINE_BUDGET,
