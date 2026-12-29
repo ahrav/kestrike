@@ -1,5 +1,6 @@
 //! The cases start the lane in the checkout under the stand-ins of [`Lane`], and each asserts the
-//! exit and the evidence of a lane that fails ahead of the lock check behind the dispatch.
+//! exit and the evidence of a lane that fails ahead of the lock check behind the dispatch. The case of
+//! the mount check runs that function of the lane script alone.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -322,9 +323,9 @@ fn unrun(reason: &str) {
     eprintln!("not run: {reason}");
 }
 
-/// `unmounted` of the lane script stands ahead of each removal of a tree that a mount can stand in.
-/// It ends the lane for a mount below the tree, also where an older mount goes while it reads the
-/// list, and for a list it cannot read.
+/// `unmounted` of the lane script guards the removal of the trees it is given. It ends the lane for a
+/// mount below a tree, also where an older mount goes while it reads the list, and for a list it
+/// cannot read.
 #[test]
 fn the_lane_s_mount_check_misses_no_mount_that_stands_and_refuses_a_list_it_cannot_read() {
     let lane = Lane::new();

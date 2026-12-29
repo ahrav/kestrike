@@ -807,9 +807,9 @@ fn each_device_job_empties_its_workspace_ahead_of_its_checkouts() {
             "{name}: the step removed a file outside the workspace"
         );
         let mounted = lane.path(&format!("{name}-mounted"));
-        directory(&mounted.join("held"), 0o700);
-        fs::write(mounted.join("kept"), "").expect("a file beside the mount point");
         let held = mounted.join("held");
+        directory(&held, 0o700);
+        fs::write(mounted.join("kept"), "").expect("a file beside the mount point");
         let probe = lane.run(lane.under_mounts(&held, &["-c".as_ref(), "true".as_ref()]));
         if probe.code != Some(0) {
             eprintln!(
