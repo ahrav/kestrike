@@ -3229,6 +3229,8 @@ fn with_net(scratch: &Top) -> PathBuf {
             fs::copy(entry.path(), net.join(entry.file_name())).expect("the file is copied");
         }
     }
+    let root = "crates/kestrike/src/mod.rs";
+    fs::copy(top().join(root), scratch.scratch.0.join(root)).expect("the root is copied");
     // The catalog cites tests that this module below a directory of `net` keeps.
     let kept = "takeover_history_tests/preserve_replay.rs";
     fs::create_dir(net.join("takeover_history_tests")).expect("the directory is made");
@@ -10872,4 +10874,699 @@ fn a_catalog_that_cites_no_test_of_host_is_a_problem() {
         rule(&scratch, super::host_cited),
         ["no test of host in failover_unit is cited by a record of the workspace job"]
     );
+}
+
+/// The definition of the wrapping macro that the check holds, in the text of the cache crate's `mod.rs`.
+const WRAPPER: &str = "#[cfg(test)]\nmacro_rules! test_module {\n    ($visibility:vis mod $name:ident;) => {\n        unit_test! { #[cfg(any())] fn dropped() {} $visibility mod $name; }\n    };\n}\n";
+
+const NET_ROOT: &str = "#[cfg(test)]\nmacro_rules! unit_test {\n    ($($test:tt)*) => { $crate::net_unit_test! { $($test)* } };\n}\n";
+
+/// `net_library_of` gives the problems that [`super::net_library`] finds in a cache crate of `files`
+/// alone, each named below the crate's `src`, and the prefixes of the tests that it takes for the
+/// library target's.
+fn net_library_of(files: &[(&str, &str)]) -> (Vec<String>, Vec<String>) {
+    let found = super::net_library(&crate_of(files).loaded()).expect("the rule reads its inputs");
+    let found = found.unwrap_or_else(|problem| panic!("{problem}"));
+    (shown(&found.problems), found.kept.into_iter().collect())
+}
+
+/// `crate_of` returns a checkout whose cache crate holds `files` alone.
+fn crate_of(files: &[(&str, &str)]) -> Top {
+    let scratch = Top::new();
+    let crates = scratch.scratch.0.join("crates");
+    fs::remove_file(&crates).expect("the link is removed");
+    for (file, text) in files {
+        put(&crates.join("kestrike/src"), file, text.as_bytes());
+    }
+    scratch
+}
+
+#[test]
+fn the_cache_crate_defines_the_wrapping_macro_once_in_the_form_the_check_holds() {
+    let source = top().join(super::SOURCE);
+    assert!(super::wrapper_held(&source).expect("the sources read"));
+}
+
+/// The simulation worker's root passes the tokens of each root macro through, once, so a wrapped module
+/// compiles in the worker's target whichever unit target keeps its tests. A root macro there that drops its
+/// tokens takes that tree's wrapped modules out of the worker, and the worker still builds.
+#[test]
+fn the_worker_s_root_passes_each_root_macro_s_tokens_through() {
+    let root = top().join(super::SOURCE).join("worker.rs");
+    let text = fs::read_to_string(root).expect("the root reads");
+    for tree in ["library", "net", "failover", "storage", "cell", "command"] {
+        let head = format!("macro_rules! {tree}_unit_test {{\n");
+        let passed = format!("{head}    ($($test:tt)*) => {{ $($test)* }};\n}}\n");
+        assert_eq!(text.matches(&head).count(), 1, "{tree}");
+        assert_eq!(text.matches(&passed).count(), 1, "{tree}");
+    }
+}
+
+/// A source that the walk cannot read, or whose tokens it cannot read, may define the macro a second time, so
+/// the definition is held only where each `.rs` file below the sources reads.
+#[test]
+fn a_source_that_does_not_read_leaves_the_wrapping_macro_unheld() {
+    let deep = format!("// test_module\n{}{}\n", "(".repeat(129), ")".repeat(129));
+    let rows: [(&[u8], bool); 4] = [
+        (b"", true),
+        (b"// test_module\n", true),
+        (b"// A byte that is no UTF-8: \xff\n", false),
+        (deep.as_bytes(), false),
+    ];
+    for (bytes, held) in rows {
+        let scratch = crate_of(&[("mod.rs", WRAPPER)]);
+        let source = scratch.scratch.0.join(super::SOURCE);
+        put(&source, "beside.rs", bytes);
+        let found = super::wrapper_held(&source).expect("the sources list");
+        assert_eq!(found, held, "{}", String::from_utf8_lossy(bytes));
+    }
+}
+
+/// Below the `unit_test!` of `net` a wrapped module has the standing of its plain declaration: no
+/// problem, and its tests stay outside the library's target.
+#[test]
+fn a_wrapped_declaration_stands_as_the_plain_one_does() {
+    let gates = [
+        "#[cfg(test)]",
+        "#[cfg(all(test, target_os = \"linux\", target_pointer_width = \"64\"))]",
+    ];
+    for gate in gates {
+        for visible in ["", "pub ", "pub(crate) ", "pub(in crate::net) "] {
+            for declared in [
+                format!("{visible}mod probe;"),
+                format!("test_module! {{ {visible}mod probe; }}"),
+            ] {
+                let root = format!("{NET_ROOT}{gate}\n{declared}\n");
+                let files = [
+                    ("mod.rs", WRAPPER),
+                    ("net/mod.rs", &root),
+                    ("net/probe.rs", ""),
+                ];
+                assert_eq!(
+                    net_library_of(&files),
+                    (vec![], vec![]),
+                    "{gate} {declared}"
+                );
+            }
+        }
+    }
+}
+
+/// Each row breaks one thing that the check holds a wrap to: the macro's one definition, or the one
+/// form of a call. A rule that trusts the macro's name passes every row but the last.
+#[test]
+fn a_wrap_outside_the_form_the_check_holds_is_an_unread_macro_call() {
+    const CALL: &str = "#[cfg(test)]\ntest_module! { mod probe; }\n";
+    let one_target = WRAPPER.replace("unit_test! {", "$crate::library_unit_test! {");
+    let no_cfg = WRAPPER.replace("#[cfg(test)]\n", "");
+    let wider_cfg = WRAPPER.replace("cfg(test)", "cfg(any(test, feature = \"measure\"))");
+    let twice = format!("{WRAPPER}{WRAPPER}");
+    let stacked = format!("#[allow(unused_macros)]\n{WRAPPER}");
+    let nested = format!("#[cfg(test)]\nmod inner {{\n{WRAPPER}}}\n");
+    let gated = format!("#![cfg(test)]\n{WRAPPER}");
+    let other_rules = "mod inner {\n    macro_rules! test_module { () => {}; }\n}\n";
+    let elsewhere = "// test_module! stands in another file.\n";
+    let definitions = [
+        ("", ""),
+        (elsewhere, WRAPPER),
+        (WRAPPER, WRAPPER),
+        (WRAPPER, other_rules),
+        (&twice, ""),
+        (&one_target, ""),
+        (&no_cfg, ""),
+        (&wider_cfg, ""),
+        (&stacked, ""),
+        (&nested, ""),
+        (&gated, ""),
+    ];
+    let calls = [
+        "test_module! { mod probe; }\n",
+        "#[cfg(any(test, feature = \"measure\"))]\ntest_module! { mod probe; }\n",
+        "#[cfg(all(test, loom))]\ntest_module! { mod probe; }\n",
+        "#[cfg(all(test, not(loom), target_os = \"linux\", target_pointer_width = \"64\"))]\ntest_module! { mod probe; }\n",
+        "#[cfg(all(test, target_arch = \"aarch64\", target_os = \"linux\", not(miri), not(loom)))]\ntest_module! { mod probe; }\n",
+        "#[cfg(all(test, loom, target_os = \"linux\", target_pointer_width = \"64\"))]\ntest_module! { mod probe; }\n",
+        "#[cfg(all(target_os = \"linux\", target_pointer_width = \"64\"))]\ntest_module! { mod probe; }\n",
+        "#[allow(dead_code)]\n#[cfg(test)]\ntest_module! { mod probe; }\n",
+        "/// A line.\n#[cfg(test)]\ntest_module! { mod probe; }\n",
+        "#[cfg(test)]\n/// A line.\ntest_module! { mod probe; }\n",
+        "#[cfg(test)]\ntest_module! { #[path = \"probe.rs\"] mod probe; }\n",
+        "#[cfg(test)]\ntest_module! { mod probe; mod other; }\n",
+        "#[cfg(test)]\ntest_module! { mod probe {} }\n",
+        "#[cfg(test)]\ntest_module! {mod probe;}\n",
+        "#[cfg(test)]\ntest_module! {\n    mod probe;\n}\n",
+        "#[cfg(test)]\ntest_module! { mod /* c */ probe; }\n",
+        "#[cfg(test)]\ntest_module!( mod probe; );\n",
+        "#[cfg(test)]\ncrate::test_module! { mod probe; }\n",
+        "#[cfg(test)]\nother_module! { mod probe; }\n",
+    ];
+    let rows = definitions.map(|(root, probe)| (root, probe, CALL));
+    for (root, probe, call) in rows
+        .into_iter()
+        .chain(calls.map(|call| (WRAPPER, "", call)))
+    {
+        let net = format!("{NET_ROOT}{call}");
+        let files = [
+            ("mod.rs", root),
+            ("net/mod.rs", &net),
+            ("net/probe.rs", probe),
+        ];
+        let name = if call.contains("other_module") {
+            "other_module"
+        } else {
+            "test_module"
+        };
+        let problem = format!(
+            "{}mod.rs calls the macro {name}{}",
+            super::NET,
+            super::MACRO_CALL
+        );
+        assert_eq!(
+            net_library_of(&files),
+            (vec![problem], vec![]),
+            "{root}{probe}{call}"
+        );
+    }
+}
+
+/// The check counts the definitions of the wrapping macro over the `.rs` files below the crate's `src`. A
+/// source that the crate loads from elsewhere can hold a second one, which shadows the first at a call. So the
+/// check refuses a tree with such a load, in the crate's root, beside the four trees or in one, and names the
+/// file. The loads that the crate has, of `.rs` files below its `src`, draw no problem.
+#[test]
+fn a_source_that_can_define_the_wrapping_macro_out_of_the_check_s_sight_is_a_problem() {
+    const OTHER: &str = "macro_rules! test_module { ($($any:tt)*) => {}; }\n";
+    let net = format!("{NET_ROOT}#[cfg(test)]\ntest_module! {{ mod probe; }}\n");
+    let found = |file: &str, text: &str, linked: bool| {
+        let held = |own: &str| if file == own { text } else { "" };
+        let scratch = crate_of(&[
+            ("mod.rs", &format!("{WRAPPER}{}", held("mod.rs"))),
+            ("beside.rs", held("beside.rs")),
+            ("deep/inner.rs", held("deep/inner.rs")),
+            ("net/mod.rs", &net),
+            ("net/probe.rs", ""),
+            ("net/held.rs", held("net/held.rs")),
+            ("defs.inc", OTHER),
+            ("../outside/mod.rs", OTHER),
+        ]);
+        if linked {
+            let link = scratch.scratch.0.join("crates/kestrike/src/linked");
+            symlink("../outside", link).expect("the link is made");
+        }
+        rule(&scratch, super::outside_keepers)
+    };
+    let refused = |file: &str, words: &str| {
+        [format!(
+            "crates/kestrike/src/{file}{words}{}",
+            super::UNCOUNTED
+        )]
+    };
+    let loads = [
+        "#[macro_use]\n#[path = \"DIR/defs.inc\"]\nmod defs;\n",
+        "#[macro_use]\n#[path /* a */ = \"DIR/defs.inc\"]\nmod defs;\n",
+        "#[cfg_attr(test, macro_use, path = \"DIR/defs.inc\")]\nmod defs;\n",
+        "#[macro_use]\n#[path = \"DIR/../outside/mod.rs\"]\nmod defs;\n",
+        "#[macro_use]\n#[path = concat!(\"DIR/defs\", \".inc\")]\nmod defs;\n",
+        "#[macro_use]\n#[path = \"DIR/../outside\"]\nmod held {\n    #[macro_use]\n    #[path = \"mod.rs\"]\n    mod defs;\n}\n",
+        "include!(\"DIR/defs.inc\");\n",
+        "::core::include!(\"DIR/../outside/mod.rs\");\n",
+        "include!(concat!(env!(\"OUT_DIR\"), \"/defs.rs\"));\n",
+        "use core::include as load;\nload!(\"DIR/defs.inc\");\n",
+        "macro_rules! load { () => { include!(\"DIR/defs.inc\"); }; }\nload! {}\n",
+        "macro_rules! load { () => { include!(\"../defs.rs\"); }; }\n",
+    ];
+    let walked = [
+        "",
+        "::core::include!(\"DIR/mod.rs\");\n",
+        "#[path = \"DIR/deep/inner.rs\"]\nmod held;\n",
+        "macro_rules! load { () => { include!(\"inner.rs\"); }; }\n",
+        "// include!(\"defs.inc\");\nconst A: &str = \"#[path = \\\"defs.inc\\\"]\";\n",
+    ];
+    for file in ["mod.rs", "beside.rs", "deep/inner.rs", "net/held.rs"] {
+        let up = if file.contains('/') { "../" } else { "" };
+        let away = " loads a source that is no .rs file below the crate's src";
+        for text in loads.map(|text| text.replace("DIR/", up)) {
+            assert_eq!(
+                found(file, &text, false),
+                refused(file, away),
+                "{file}: {text}"
+            );
+        }
+        for text in walked.map(|text| text.replace("DIR/", up)) {
+            assert_eq!(found(file, &text, false), [""; 0], "{file}: {text}");
+        }
+    }
+    let link = " is a link to a directory";
+    assert_eq!(found("mod.rs", "", true), refused("linked", link));
+}
+
+/// A keeper of `net` below a wrap loses its tests: the library's target drops the module, and the
+/// target that compiles it drops the tests. Every target compiles all the same.
+#[test]
+fn a_keeper_of_net_at_or_below_a_wrapped_link_is_a_problem_and_keeps_no_test() {
+    let keeper = format!("#[cfg(test)]\n{KEEPER}");
+    let inline = "#[cfg(test)]\nmod inner {\n    #[cfg(test)]\n    LINK\n}\n";
+    let rows = [
+        ("#[cfg(test)]\nLINK\n", "net/probe.rs", "net::probe::"),
+        (
+            "#[cfg(test)]\nLINK\n",
+            "net/probe/deep.rs",
+            "net::probe::deep::",
+        ),
+        (inline, "net/inner/probe.rs", "net::inner::probe::"),
+    ];
+    for (declared, file, prefix) in rows {
+        let read = |link: &str| {
+            let root = format!("{NET_ROOT}{}", declared.replace("LINK", link));
+            let between = ("net/probe.rs", "mod deep;\n");
+            net_library_of(&[
+                ("mod.rs", WRAPPER),
+                ("net/mod.rs", &root),
+                between,
+                (file, &keeper),
+            ])
+        };
+        assert_eq!(
+            read("mod probe;"),
+            (vec![], vec![prefix.to_owned()]),
+            "{file}"
+        );
+        let problem = format!(
+            "{}mod.rs declares the keeper probe{}",
+            super::NET,
+            super::WRAPPED
+        );
+        assert_eq!(
+            read("test_module! { mod probe; }"),
+            (vec![problem], vec![]),
+            "{file}"
+        );
+    }
+}
+
+fn wrap_in(path: &Path, name: &str) {
+    let plain = format!("\nmod {name};\n");
+    replace_in(path, &plain, &format!("\ntest_module! {{ mod {name}; }}\n"));
+}
+
+/// `with_storage` holds no `mod.rs` of the cache crate, so the case writes the one it judges by.
+#[test]
+fn a_keeper_of_storage_at_or_below_a_wrapped_link_is_a_problem() {
+    let scratch = Top::new();
+    let storage = with_storage(&scratch);
+    fs::write(storage.with_file_name("mod.rs"), WRAPPER).expect("the root is written");
+    assert_eq!(rule(&scratch, super::storage_unit_cited), [""; 0]);
+    wrap_in(&storage.join("mod.rs"), "lookup_tests");
+    let link = format!("mod.rs declares the keeper lookup_tests{}", super::WRAPPED);
+    assert_eq!(
+        rule(&scratch, super::storage_unit_cited),
+        [unmounted_in("storage", "lookup_tests.rs", &link)]
+    );
+
+    let scratch = Top::new();
+    let storage = with_storage(&scratch);
+    fs::write(storage.with_file_name("mod.rs"), WRAPPER).expect("the root is written");
+    let gate = "#[cfg(any(test, feature = \"measure\"))]\nmod hardware_tests;\n";
+    let wrapped = "#[cfg(test)]\ntest_module! { mod hardware_tests; }\n";
+    replace_in(&storage.join("device/spdk/mod.rs"), gate, wrapped);
+    let link = format!(
+        "device/spdk/mod.rs declares the keeper hardware_tests{}",
+        super::WRAPPED
+    );
+    let expected: Vec<String> = ["batch", "cell", "gated"]
+        .map(|tree| {
+            format!(
+                "the tree {SHOWN_TREES}/{tree}/mod.rs has no mount this check reads: crates/kestrike/src/storage/{link}"
+            )
+        })
+        .to_vec();
+    assert_eq!(rule(&scratch, super::cell_unit_cited), expected);
+}
+
+/// A keeper whose own chain stands plain is mounted once more below another declaration. While that one is
+/// plain, both mounts list its tests in the library's target; a wrap there drops the second. The walk below a
+/// wrap follows a file, an inline module and a `#[path]`, whatever `cfg` stands on the way, and ends on a
+/// cycle; a wrap with no keeper below it draws no problem.
+#[test]
+fn a_keeper_mounted_again_below_a_wrap_is_a_problem() {
+    const AGAIN: &str = "crates/kestrike/src/storage/mod.rs declares the ";
+    let twin = "#[path = \"lookup_tests.rs\"]\nmod twin;\n";
+    let kept = format!("{AGAIN}keeper again{}", super::WRAPPED);
+    let below = "crates/kestrike/src/storage/again.rs calls the macro mounts";
+    let open = [super::UNFOLLOWED, below, super::MACRO_MOUNT].concat();
+    let excluded = "#[cfg(not(target_os = \"linux\"))]\n";
+    let inline = "mod held {\n    #[path = \"../../lookup_tests.rs\"]\n    mod twin;\n}\n";
+    let rows = [
+        (twin.to_owned(), Some(kept.clone())),
+        (
+            format!("#[cfg(all(test, loom))]\n{twin}"),
+            Some(kept.clone()),
+        ),
+        (format!("{excluded}{twin}"), Some(kept.clone())),
+        (inline.to_owned(), Some(kept.clone())),
+        ("mod between;\n".to_owned(), Some(kept)),
+        ("#[path = \"childless.rs\"]\nmod twin;\n".to_owned(), None),
+        ("#[path = \"again.rs\"]\nmod twin;\n".to_owned(), None),
+        (
+            "macro_rules! quiet { () => {}; }\nquiet! {}\ncrate::mounts! {}\n".to_owned(),
+            Some(format!("{AGAIN}module again{open}")),
+        ),
+        (
+            "macro_rules! pass { ($($t:tt)*) => { $($t)* }; }\npass! { crate::mounts! {} }\n"
+                .to_owned(),
+            Some(format!("{AGAIN}module again{open}").replace("mounts", "pass")),
+        ),
+    ];
+    let own = "macro_rules! mounts { () => {}; }\n";
+    let hidden = [
+        format!("{own}crate::mounts! {{}}\n"),
+        format!("mounts! {{}}\n{own}"),
+        format!("mod inner {{ {own} }}\nmounts! {{}}\n"),
+        format!("fn inner() {{ {own} }}\nmounts! {{}}\n"),
+        format!("#[cfg(any())]\n/// A.\n{own}mounts! {{}}\n"),
+        format!("{own}#[macro_use]\nmod inner {{}}\nmounts! {{}}\n"),
+        format!("{own}#[path = \"childless.rs\"]\nmod twin;\nmounts! {{}}\n"),
+        "mod inner { crate::mounts! {} }\n".to_owned(),
+        "macro_rules! mounts { () => { crate::other! {} }; }\nmounts! {}\n".to_owned(),
+    ];
+    let refused = Some(format!("{AGAIN}module again{open}"));
+    let listed = Some(format!("{AGAIN}module again{open}").replace("mounts", "thread_local"));
+    let beside = format!("{own}mounts! {{}}\n#[cfg(test)]\ntest_module! {{ mod childless; }}\n");
+    let rows = rows
+        .into_iter()
+        .chain(hidden.map(|text| (text, refused.clone())))
+        .chain([("thread_local! { mod twin; }\n".to_owned(), listed)])
+        .chain([(beside, None)]);
+    let rows: Vec<_> = rows
+        .chain([(format!("{own}mounts! {{}}\n"), None)])
+        .collect();
+    let scratch = Top::new();
+    let storage = with_storage(&scratch);
+    fs::write(storage.with_file_name("mod.rs"), WRAPPER).expect("the root is written");
+    put(&storage, "childless.rs", b"const A: u8 = 0;\n");
+    put(&storage, "again/childless.rs", b"const A: u8 = 0;\n");
+    put(
+        &storage,
+        "again/between.rs",
+        twin.replace("lookup", "../lookup").as_bytes(),
+    );
+    append_to(&storage.join("mod.rs"), "\n#[cfg(test)]\nmod again;\n");
+    // A `..` behind an inline module reads from the directory of the file that holds it.
+    let write = |text: &str| {
+        let [alone, directory] = ["again.rs", "again/mod.rs"].map(|file| storage.join(file));
+        let (file, other) = match text == inline {
+            true => (directory, alone),
+            false => (alone, directory),
+        };
+        fs::write(file, text).expect("the file is written");
+        let _ = fs::remove_file(other);
+    };
+    let found = || {
+        let rules: [super::Rule; 2] = [super::storage_unit_cited, super::outside_keepers];
+        rules.map(|judge| rule(&scratch, judge)).concat()
+    };
+    for (text, _) in &rows {
+        write(text);
+        assert_eq!(found(), [""; 0], "plain: {text}");
+    }
+    wrap_in(&storage.join("mod.rs"), "again");
+    for (text, problem) in &rows {
+        write(text);
+        assert_eq!(found(), Vec::from_iter(problem.clone()), "wrapped: {text}");
+    }
+
+    // A file that its name mounts loads from the directory of its stem, and one that a `#[path]` mounts from its own.
+    write("");
+    let holder = "#[cfg(test)]\ntest_module! { mod lookup_tests; }\n";
+    put(&storage, "holder.rs", holder.as_bytes());
+    put(&storage, "holder/lookup_tests.rs", b"");
+    append_to(&storage.join("mod.rs"), "\n#[cfg(test)]\nmod holder;\n");
+    assert_eq!(found(), [""; 0]);
+    let inner = "mod inner {\n    #[cfg(test)]\n    test_module! { mod arena_tests; }\n}\n";
+    let moved = format!("#[path = \"device\"]\n{inner}");
+    put(&storage, "holder.rs", moved.as_bytes());
+    let declares = "crates/kestrike/src/storage/holder.rs declares the keeper ";
+    let problem = |name: &str| [format!("{declares}{name}{}", super::WRAPPED)];
+    assert_eq!(found(), problem("arena_tests"));
+    put(&storage, "holder.rs", holder.as_bytes());
+    let mounted = "\n#[cfg(test)]\n#[path = \"holder.rs\"]\nmod mounted;\n";
+    append_to(&storage.join("mod.rs"), mounted);
+    assert_eq!(found(), problem("lookup_tests"));
+    let moved = "#[cfg(test)]\ntest_module! { mod arena_tests; }\n";
+    put(&storage, "device/holder.rs", moved.as_bytes());
+    let through = mounted.replace("holder.rs", "device/holder.rs");
+    replace_in(&storage.join("mod.rs"), mounted, &through);
+    let below = problem("arena_tests").map(|text| text.replace("/holder.rs", "/device/holder.rs"));
+    assert_eq!(found(), [below, problem("lookup_tests")].concat());
+
+    let cell = format!("#[path = \"{CELL_TREES}/cell/mod.rs\"]\nmod twin;\n");
+    put(&storage, "again.rs", cell.as_bytes());
+    let tree = format!("the tree {SHOWN_TREES}/cell/mod.rs is mounted again where ");
+    let problem = format!("{tree}{AGAIN}keeper again{}", super::WRAPPED);
+    assert_eq!(rule(&scratch, super::cell_unit_cited), [problem]);
+}
+
+/// The same second mount in `net`, of a keeper whose file name holds the word `path`, and below a wrap that
+/// stands beside the four trees, in the crate's `mod.rs` or in a file that can be a root. Below such a wrap
+/// a listed item macro is an unread call once a file ends its exemption.
+#[test]
+fn a_keeper_of_net_mounted_again_below_a_wrap_is_a_problem() {
+    let keeper = format!("{KEEPER}unit_test! {{ fn case() {{}} }}\n");
+    let twin = "#[path = \"path_tests.rs\"]\nmod twin;\n";
+    let net = |link: &str| {
+        let root = format!("{NET_ROOT}#[cfg(test)]\nmod path_tests;\n#[cfg(test)]\n{link}\n");
+        let files = [
+            ("mod.rs", WRAPPER),
+            ("net/mod.rs", &*root),
+            ("net/path_tests.rs", &*keeper),
+            ("net/again.rs", twin),
+        ];
+        net_library_of(&files).0
+    };
+    let kept = |parent: &str| {
+        let parent = format!("crates/kestrike/src/{parent}");
+        format!("{parent} declares the keeper again{}", super::WRAPPED)
+    };
+    let plain = net("mod again;");
+    assert!(!plain.contains(&kept("net/mod.rs")), "{plain:?}");
+    let wrapped = net("test_module! { mod again; }");
+    assert_eq!(wrapped, [plain, vec![kept("net/mod.rs")]].concat());
+
+    let root = format!("{WRAPPER}#[cfg(test)]\nLINK\n");
+    let beside = |link: &str| {
+        let twin = "#[path = \"net/path_tests.rs\"]\nmod twin;\n";
+        let root = root.replace("LINK", link);
+        let files = [
+            ("mod.rs", &*root),
+            ("again.rs", twin),
+            ("net/path_tests.rs", &*keeper),
+        ];
+        rule(&crate_of(&files), super::outside_keepers)
+    };
+    assert_eq!(beside("mod again;"), [""; 0]);
+    assert_eq!(beside("test_module! { mod again; }"), [kept("mod.rs")]);
+    let call = root
+        .replace(WRAPPER, "")
+        .replace("LINK", "test_module! { mod again; }");
+    let twin = ("again.rs", "#[path = \"net/path_tests.rs\"]\nmod twin;\n");
+    let scratch = crate_of(&[("mod.rs", WRAPPER), ("root.rs", &*call), twin]);
+    let source = scratch.scratch.0.join(super::SOURCE);
+    put(&source, "net/path_tests.rs", keeper.as_bytes());
+    assert_eq!(rule(&scratch, super::outside_keepers), [kept("root.rs")]);
+
+    let listed = |ender: &str| {
+        let root = root.replace("LINK", "test_module! { mod again; }");
+        let call = "thread_local! { static A: u8 = 0; }\n";
+        let files = [("mod.rs", &*root), ("again.rs", call), ("ender.rs", ender)];
+        rule(&crate_of(&files), super::outside_keepers)
+    };
+    assert_eq!(listed(""), [""; 0]);
+    let below = "crates/kestrike/src/again.rs calls the macro thread_local";
+    let open = [super::UNFOLLOWED, below, super::MACRO_MOUNT].concat();
+    let unread = format!("crates/kestrike/src/mod.rs declares the module again{open}");
+    assert_eq!(
+        listed("macro_rules! thread_local { () => {}; }\n"),
+        [unread]
+    );
+}
+
+/// The crate's `mod.rs` holds the link above every chain of a tree. A test-only wrap of it beside a plain
+/// twin for the other builds leaves each target but one without the tree's keepers, so the rule of each of
+/// the four trees refuses it. The plain forms that the crate has there stay lawful, each under its own `cfg`.
+/// In an inline module of that file the same wrap is a second mount of the whole tree beside its link, and the
+/// rule on the files beside the trees refuses it, also where the module stands in no ordinary build.
+#[test]
+fn a_wrap_of_a_tree_s_own_link_in_the_crate_s_root_is_a_problem() {
+    const LINUX: &str = "#[cfg(all(target_os = \"linux\", target_pointer_width = \"64\"))]\n";
+    let (split, alone) = (Top::new(), Top::new());
+    let source = with_module(&split, "failover").with_file_name("");
+    fs::remove_file(source.join("storage")).expect("the link is removed");
+    copy_tree(
+        &top().join("crates/kestrike/src/storage"),
+        &source.join("storage"),
+    );
+    with_net(&alone);
+    let trees: [(&str, &str, &Top, super::Rule); 4] = [
+        ("storage", "", &split, super::storage_unit_cited),
+        ("failover", "", &split, super::failover_unit_cited),
+        ("host", LINUX, &split, super::host_cited),
+        ("net", LINUX, &alone, super::net_unit_cited),
+    ];
+    let actual = fs::read_to_string(top().join("crates/kestrike/src/mod.rs")).expect("it reads");
+    for (tree, gate, scratch, judge) in trees {
+        let root = scratch.scratch.0.join("crates/kestrike/src/mod.rs");
+        let found = |link: &str| {
+            fs::write(&root, format!("{WRAPPER}{link}")).expect("the root is written");
+            rule(scratch, judge)
+        };
+        let plain = format!("\n{gate}pub mod {tree};\n");
+        assert_eq!(actual.matches(&plain).count(), 1, "{tree}");
+        assert_eq!(found(&plain), [""; 0], "{tree}");
+        let shown = format!("crates/kestrike/src/mod.rs declares the keeper {tree}");
+        let twin = format!("#[cfg(not(test))]\npub mod {tree};\n");
+        let wrapped = format!("{shown}{}", super::WRAPPED);
+        for line in super::WRAPPER_LINES {
+            let wrap = format!("{twin}#[{line}]\ntest_module! {{ pub mod {tree}; }}\n");
+            assert_eq!(found(&wrap), [&*wrapped], "{tree} under {line}");
+        }
+        assert_eq!(rule(scratch, super::outside_keepers), [""; 0], "{tree}");
+        if tree == "storage" {
+            assert_eq!(rule(scratch, super::cell_unit_cited), [""; 0]);
+        }
+        let unread = format!("{shown}{}", super::UNREAD_LINE);
+        assert_eq!(found(&twin), [unread], "{tree}");
+        for gate in ["cfg(test)", "cfg(all(test, loom))"] {
+            let beside = |link: &str| {
+                let held = format!("mod held {{\n    #[cfg(test)]\n    {link}\n}}\n");
+                let own = found(&format!("{plain}#[{gate}]\n#[path = \".\"]\n{held}"));
+                [own, rule(scratch, super::outside_keepers)].concat()
+            };
+            assert_eq!(beside(&format!("pub mod {tree};")), [""; 0], "{tree}");
+            let wrap = format!("test_module! {{ pub mod {tree}; }}");
+            assert_eq!(beside(&wrap), [&*wrapped], "{tree} under {gate}");
+        }
+    }
+}
+
+/// The library's target and `cell_unit` both build a module below a command keeper, wrapped or plain.
+#[test]
+fn a_wrap_below_the_unit_test_of_a_command_module_is_a_problem() {
+    let scratch = Top::new();
+    let storage = with_storage(&scratch);
+    fs::write(storage.with_file_name("mod.rs"), WRAPPER).expect("the root is written");
+    let keeper = "cell/plan_tests/composed/measure.rs";
+    append_to(
+        &storage.join(CELL_TREES).join(keeper),
+        "\n#[cfg(test)]\ntest_module! { mod stray_tests; }\n",
+    );
+    assert_eq!(
+        rule(&scratch, super::cell_unit_cited),
+        [format!(
+            "the unit_test! of {SHOWN_TREES}/{keeper}{}",
+            super::CALL_BELOW
+        )]
+    );
+}
+
+/// Above a tree's `unit_test!` the wrap hands its module to the library's target.
+#[test]
+fn a_wrap_above_the_unit_test_of_a_tree_is_a_problem() {
+    let root = format!("#[cfg(test)]\ntest_module! {{ mod probe; }}\n{NET_ROOT}");
+    let files = [
+        ("mod.rs", WRAPPER),
+        ("net/mod.rs", &root),
+        ("net/probe.rs", ""),
+    ];
+    let behind = format!(
+        "the unit_test! of crates/kestrike/src/net/mod.rs{}",
+        super::BEHIND_TEST
+    );
+    let kept = vec!["net::probe::".to_owned()];
+    assert_eq!(net_library_of(&files), (vec![behind], kept));
+}
+
+/// A test that names a root macro itself goes to that root's target, whatever the `unit_test!` in scope
+/// says, so below a wrap no target may keep it. An import under another name and a file of another suffix
+/// hide no such name, and a comment and a string hold none.
+#[test]
+fn a_test_handed_to_a_root_macro_by_name_is_a_problem() {
+    const CALL: &str = "crate::library_unit_test! { fn direct() {} }\n";
+    let quoted = "super::a! { fn renamed() {} }\n// library_unit_test!\nconst A: &str = \"library_unit_test\";\n";
+    let root = format!("{NET_ROOT}#[cfg(test)]\ntest_module! {{ mod probe; }}\n");
+    let root = root.replace("$crate::", "$crate /* A note. */ :: ");
+    let renamed = format!("{root}pub(crate) use unit_test as a;\n");
+    let rows = [
+        ("net/probe.rs", CALL),
+        ("net/cases.inc", CALL),
+        ("net/probe.rs", "use crate::{net_unit_test as a};\n"),
+        ("net/mod.rs", &renamed),
+    ];
+    for (file, text) in rows {
+        let (net, probe) = (("net/mod.rs", &*root), ("net/probe.rs", quoted));
+        let files = [("mod.rs", WRAPPER), net, probe, (file, text)];
+        let problem = format!("crates/kestrike/src/{file}{}", super::DIRECT);
+        assert_eq!(net_library_of(&files), (vec![problem], vec![]), "{text}");
+    }
+}
+
+/// A macro of another name whose body names a root macro through `$crate` hands a test past the `unit_test!`
+/// in scope, from a file of a tree as from one beside the trees. The body of a `unit_test!` definition, a
+/// comment and a string hand none on.
+#[test]
+fn a_root_macro_in_the_body_of_another_macro_is_a_problem() {
+    let hands = |root: &str| {
+        let body = format!("$crate::{root}_unit_test! {{ $($test)* }}");
+        format!(
+            "\nmacro_rules! hand {{\n    ($($test:tt)*) => {{ {body} }};\n}}\nhand! {{ fn case() {{}} }}\n"
+        )
+    };
+    let probe = "net/probe.rs";
+    let links = ["mod probe;", "test_module! { mod probe; }"];
+    let found = |link: &str, text: &str| {
+        let root = format!("{NET_ROOT}#[cfg(test)]\n{link}\n");
+        net_library_of(&[("mod.rs", WRAPPER), ("net/mod.rs", &root), (probe, text)]).0
+    };
+    let problem = |file: &str| format!("crates/kestrike/src/{file}{}", super::FORWARDED);
+    for name in ["library", "net", "failover", "storage", "cell", "command"] {
+        let text = hands(name);
+        for link in links {
+            let found = found(link, &text);
+            assert_eq!(found.first(), Some(&problem(probe)), "{name}: {link}");
+        }
+        let scratch = crate_of(&[("beside.rs", &text)]);
+        let beside = problem("beside.rs");
+        assert_eq!(rule(&scratch, super::outside_keepers), [beside], "{name}");
+    }
+    let quoted = "// $crate::library_unit_test!\nconst A: &str = \"$crate::library_unit_test!\";\n";
+    for link in links {
+        assert_eq!(found(link, quoted), [""; 0], "{link}");
+    }
+
+    let scratch = Top::new();
+    let kept = "storage/lookup_tests.rs";
+    let file = with_storage(&scratch).join("lookup_tests.rs");
+    append_to(&file, &hands("storage"));
+    let found = rule(&scratch, super::storage_unit_cited);
+    assert_eq!(found, [problem(kept)]);
+}
+
+/// The crate's roots define the root macros by name. No other file may name one so, whatever it quotes and
+/// wherever it stands. A text of no tokens names none, and a file too deep or too long to read is a fault.
+#[test]
+fn a_root_macro_named_outside_the_four_trees_is_a_problem() {
+    assert_eq!(rule(&Top::new(), super::outside_keepers), [""; 0]);
+    let named = "/*\n::core::include!(\"mod.rs\");\n*/\nuse crate::net_unit_test as a;\n";
+    let files = ["beside.rs", "cases.inc", "mod.rs", "sim/lib.rs"];
+    let scratch = crate_of(&files.map(|file| (file, named)));
+    let source = scratch.scratch.0.join("crates/kestrike/src");
+    put(&source, "notes.txt", b"A note on 'net_unit_test'.\n");
+    let problems = files.map(|file| format!("crates/kestrike/src/{file}{}", super::DIRECT));
+    assert_eq!(rule(&scratch, super::outside_keepers), problems);
+    let deep = format!("{named}{}{}", "(".repeat(129), ")".repeat(129));
+    let read = |file| super::outside_keepers(&crate_of(&[(file, &deep)]).loaded());
+    let faults = ["beside.rs", "cases.inc"].map(read);
+    assert!(faults.iter().all(Result::is_err));
+    let over = fs::File::create(source.join("over.inc")).expect("the file is made");
+    over.set_len(268_435_457).expect("the length is set");
+    assert!(super::outside_keepers(&scratch.loaded()).is_err());
 }

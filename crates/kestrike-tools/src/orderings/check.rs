@@ -80,7 +80,8 @@ use super::check_guard::{self, Guard};
 use super::sites::{self, Kind, Op, Pin, Strength, body_open, is_rust_space, line_of};
 use super::sources::{
     INCLUDE, PackageWalk, Reader, References, Unread, confined_text, include_defects,
-    message_literals, mod_keywords, module_file, path_attributes, references, scope_files, stem,
+    message_literals, mod_keywords, module_file_under, path_attributes, references, scope_files,
+    stem,
 };
 use crate::classes::{bounded_iter, compiled};
 use crate::genmc::transcription::normalized_text;
@@ -435,6 +436,7 @@ pub type Models = BTreeMap<Text, (String, String)>;
 struct Reading<'r> {
     root: &'r Path,
     read: Reader<'r>,
+    wraps: bool,
     models: &'r RefCell<Models>,
 }
 
@@ -706,9 +708,9 @@ fn check_failure(
             let held = reading.models.borrow().get(*test).cloned();
             let found = match held {
                 Some(held) => Some(Ok(Some(held))),
-                None => {
-                    lookup_name(test).map(|test| module_file(&test, reading.root, reading.read))
-                }
+                None => lookup_name(test).map(|test| {
+                    module_file_under(&test, reading.root, reading.read, Some(reading.wraps))
+                }),
             };
             let source = match found {
                 Some(Ok(source)) => source,
@@ -1622,7 +1624,12 @@ fn judged(
         });
     }
 
-    let reading = Reading { root, read, models };
+    let reading = Reading {
+        root,
+        read,
+        wraps: scope.wraps(),
+        models,
+    };
     let mut ids = BTreeSet::new();
     let mut dispositions = Object::new();
     for row in &rows {
