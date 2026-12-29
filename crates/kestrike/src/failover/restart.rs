@@ -154,9 +154,7 @@
 //!   - the fresh-host attach to the retained volume, while a recorded registration of another host holds, or a
 //!     replacement on control-plane evidence of actual volume loss.
 //!
-//!   A [`Check::Unheld`] refusal recurs on every rerun while its Report does, and a takeover's Report #1 with nobody
-//!   holding refuses `Holder(Unresolved)`, a designated fresh host's included, so no automatic step ends it: the
-//!   volume and its evidence stay retained and the shard unavailable until an operator acts or the volume is lost. A
+//!   A
 //!   [`Check::Coverage`] refusal of a page cap below the encoded empty page recurs the same way: every rerun that
 //!   passes step 1 and the local record's step refuses it again ahead of its device, and every takeover of the
 //!   record refuses it at its step 1 with no write, until an operator rewrites the record. A
