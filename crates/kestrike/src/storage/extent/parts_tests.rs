@@ -248,6 +248,43 @@ fn two_records_in_a_row_take_two_parts_where_the_first_leaf_holds_one_part_s_run
 }
 
 #[test]
+fn a_window_s_turn_names_a_part_on_several_parts_whose_runs_are_short() {
+    let mut tables = Tables::new(UNITS, 4096);
+    assert_eq!(tables.parted(1).turn_part(0), None, "one part by best fit");
+    let mut ordered = tables.parted(1);
+    ordered.place_in_order(1);
+    assert_eq!(ordered.turn_part(0), None, "one part in address order");
+    assert_eq!(tables.parted(8).turn_part(0), None, "runs of 256 units");
+    let free = [
+        (100, 59),
+        (EDGE + 100, 30),
+        (EDGE + 300, 45),
+        (EDGE + 500, 45),
+        (2 * STRIDE, 1),
+    ];
+    tables.parted(8);
+    let mut allocator = tables.restored(&held_around(UNITS, &free));
+    let turns = [0, 1, 7, 9].map(|from| allocator.turn_part(from));
+    assert_eq!(turns, [Some(0), Some(1), Some(7), Some(1)]);
+    allocator.record_out(EDGE);
+    assert_eq!(allocator.turn_part(1), Some(2), "part 1 has a record out");
+    let range = |part: u64| {
+        (
+            part_begin(UNITS, METADATA_UNITS, 8, part),
+            part_begin(UNITS, METADATA_UNITS, 8, part + 1),
+        )
+    };
+    assert_eq!(allocator.part_longest(0), (range(0), Some((100, 59))));
+    assert_eq!(
+        allocator.part_longest(1),
+        (range(1), Some((EDGE + 300, 45)))
+    );
+    assert_eq!(allocator.part_longest(2), (range(2), Some((2 * STRIDE, 1))));
+    assert_eq!(allocator.part_longest(3), (range(3), None));
+    allocator.check(METADATA_UNITS);
+}
+
+#[test]
 fn a_lookup_whose_work_ends_takes_the_run_of_the_first_leaf() {
     let free = [(100, 10), (200, 11), (300, 12), (EDGE + 100, 13)];
     for (slots, start) in [(4096, EDGE + 100), (256, 100)] {

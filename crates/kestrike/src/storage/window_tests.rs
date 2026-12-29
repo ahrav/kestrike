@@ -1961,18 +1961,16 @@ fn a_window_s_span_holds_the_positions_beside_its_run_inside_the_run_s_part() {
 /// all read; the positions across the edge hold objects of part 1 that no one read. The window takes the eight
 /// read objects, and the run it makes is the part's last 69 units.
 ///
-/// An object of 63 units then takes that run, and part 2's first two objects return: 14 free units from the
-/// part's first unit 3,276,784, the longest run. The one position beside them inside part 2 is the part's first
-/// 63 units, which hold seven more objects; the positions that begin below the edge hold seven objects of part 1
-/// each and stand lower. The window takes part 2's seven, and its run is that part's first 63 units.
+/// Freeing part 1's first two objects creates a 14-unit run starting at EDGE.
 #[test]
 fn a_kept_run_beside_a_part_s_edge_is_made_inside_that_part() {
     const EDGE: u64 = 1_638_384;
-    const NEXT: u64 = 3_276_784;
+    const NEXT: u64 = EDGE;
+    const FAR: u64 = 8_191_984;
     let (units, keys) = (12_582_912, 1_797_557);
     let storage = shaped_volume(units, keys, 0, 8);
     let work = || WorkBudget::new(1 << 20);
-    let (mut last, mut first) = (Vec::new(), Vec::new());
+    let (mut last, mut first, mut far) = (Vec::new(), Vec::new(), Vec::new());
     for n in 0..keys {
         let body = Some(7 * IO_UNIT - 300);
         let mut claim = storage.reserve(Some(0), body, &mut work()).unwrap();
@@ -1982,6 +1980,9 @@ fn a_kept_run_beside_a_part_s_edge_is_made_inside_that_part() {
         }
         if (NEXT..NEXT + 63).contains(&start) {
             first.push((start, n));
+        }
+        if (FAR..FAR + 21).contains(&start) {
+            far.push((start, n));
         }
         claim.mark_written();
         let completed = claim.complete(numbered(n), u64::MAX, &mut work());
@@ -2026,21 +2027,28 @@ fn a_kept_run_beside_a_part_s_edge_is_made_inside_that_part() {
     first.sort_unstable();
     let starts: Vec<u64> = first.iter().map(|object| object.0).collect();
     let expected: Vec<u64> = (0..9).map(|k| NEXT + 7 * k).collect();
-    assert_eq!(starts, expected, "premise: part 2's first nine objects");
-    for object in &first[..2] {
+    assert_eq!(starts, expected, "premise: part 1's first nine objects");
+    for object in first[..2].iter().chain(&far) {
         invalidate(&storage, &numbered(object.1)).unwrap();
     }
     let _ = storage.certify(&mut work()).unwrap();
     storage.service(&mut work()).unwrap();
-    assert_eq!(runs(&storage), (832 - 63 + 14, 14, 0));
+    far.sort_unstable();
+    let starts: Vec<u64> = far.iter().map(|object| object.0).collect();
+    assert_eq!(
+        starts,
+        [FAR, FAR + 7, FAR + 14],
+        "premise: part 5's first objects"
+    );
+    assert_eq!(runs(&storage), (832 - 63 + 14 + 21, 21, 0));
     refuse_the_largest(&storage);
     assert_eq!(evicted_by(&storage, 600), 7);
     let seven: Vec<usize> = first[2..].iter().map(|object| object.1).collect();
     assert!(
         seven.iter().all(&mut gone),
-        "the victims are part 2's objects"
+        "the victims are part 1's objects"
     );
-    assert_eq!(runs(&storage), (783 + 49, 63, 0));
+    assert_eq!(runs(&storage), (804 + 49, 63, 0));
 }
 
 /// A volume of eight parts with an index of nine entries: nine runs of 300 units stand in the index, and the
@@ -2068,6 +2076,9 @@ fn a_window_whose_position_is_free_already_ends_its_step() {
         for _ in 0..27 {
             let reserved = tables.extents().reserve(80, 0, 1 << 12, &mut generous());
             reserved.unwrap();
+        }
+        for part in 1..8 {
+            tables.extents().record_out(part * 1_638_400);
         }
         let extents = tables.extents();
         let read = (
