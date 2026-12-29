@@ -974,6 +974,10 @@ impl<P: Platform> Storage<P> {
         self.maintain.runs.waiters.store(waiting, Ordering::Relaxed);
     }
 
+    pub(crate) fn names_runs(&self, names: bool) {
+        self.maintain.window().names_runs(names);
+    }
+
     pub fn maintain_due(&self) -> MaintainDue {
         let Some(pool) = self.live_pool() else {
             return MaintainDue::Now;

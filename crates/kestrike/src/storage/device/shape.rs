@@ -907,6 +907,13 @@ impl AttachShape {
         }
     }
 
+    pub(crate) const fn names_runs(kind: DeviceKind) -> bool {
+        match kind {
+            DeviceKind::Ebs => true,
+            DeviceKind::Nvme | DeviceKind::Hdd => false,
+        }
+    }
+
     /// `suffix_retry_ns` sets the retry delay after the recovery share refuses a sealed journal block or staging finds
     /// no buffer.
     pub(crate) const fn suffix_retry_ns(kind: DeviceKind) -> u64 {
