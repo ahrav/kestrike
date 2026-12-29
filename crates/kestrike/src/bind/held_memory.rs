@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use super::held_directory::HeldDirectory;
 use super::local_fs;
-use super::lock::OwnerLock;
+use super::lock::{OwnerLock, alone_on};
 
 const PREFIX: &str = "kestrike-held-";
 
@@ -446,7 +446,9 @@ fn started(pool: &Path, owner: &str) -> io::Result<HeldMemory> {
     }
     let start = HeldMemory::opened(owner, &at, name)?;
     let living = start.0.held.readable()?;
-    living.try_lock()?;
+    if !alone_on(&living, 0)? {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
     living.set_permissions(Permissions::from_mode(0o700 | LOCKED))?;
     *start
         .0
@@ -643,7 +645,7 @@ impl HeldMemory {
     fn shown_ended(&self) -> io::Result<File> {
         let living = self.0.held.readable()?;
         let locks = living.metadata()?.mode() & LOCKED != 0;
-        let free = living.try_lock().is_ok();
+        let free = matches!(alone_on(&living, 0), Ok(true));
         if free && (locks || self.0.held.names_where(|_| true)?.is_empty()) {
             return Ok(living);
         }
