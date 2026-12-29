@@ -36,6 +36,8 @@ pub(crate) const FORM: u64 = 1;
 pub(crate) const SCOPE_FORM: u64 = 1;
 pub(crate) const AUTHORIZATION_FORM: u64 = 1;
 const DELTA_UNITS: u64 = 32;
+/// A cold open reads the delta region twice, one command at a time, ahead of its RESET. An `st1` volume answers those reads at 21 MB/s, so 65,539 blocks take 26 s.
+const SURVEY_WAIT: Duration = Duration::from_secs(60);
 pub(crate) const EVENTS: usize = 16;
 const GUARD_LIMIT: usize = 1 << 26;
 pub(crate) const ENGINE_BUDGET: usize = 1 << 28;
@@ -1323,7 +1325,7 @@ fn cold<'s, 'a, R: CellRig<'a>>(
     let wait = super::binding::generation_wait(&authority);
     let mut volume = rig.try_attach(storage, authority)?;
     let mut out = Vec::with_capacity(super::binding::events(&volume));
-    let opened = waited_behind::<R, _>(wait, || {
+    let opened = waited_behind::<R, _>(wait + SURVEY_WAIT, || {
         if let Some(failure) = rig.read_failure() {
             return Some(Err(failure));
         }
