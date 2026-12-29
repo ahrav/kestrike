@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 93 |
+| Revision | 94 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it: the new host takes standby roles as shards need them and owns a shard only behind a takeover or a handoff. So the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md); a shard of single reach has none, and [step I1 of RB-blocker](RB-blocker.md#step-i1-read-the-owners-instance) takes it) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -218,7 +218,11 @@
   this directory: the directory's host numbers run out, and this runbook holds no step that frees one. The count
   2,560 is assumed. It is the bound less the host numbers that a fleet adds in 90 days where it lists 512 hosts
   and replaces each once in 30 days: 4,096 less three times 512. A fleet that adds more host numbers in 30 days
-  opens the escalation from the bound less three times that number. Second, hand
+  opens the escalation from the bound less three times that number. No program takes a retired host out of
+  the directory, so the zone's or the fleet's new directory is planned in the quarter in which the count
+  passes the mark: a new run of the loop compares its first file with none and admits any file of its
+  zone that passes the directory file's checks, and `check` and `install` refuse a candidate that leaves out a host of the
+  file they compare it with (`Departed`). Second, hand
   the host directory of that published version, which lists the new host with its heartbeat key and its probe key,
   to every running host agent of the zone and to the new host's agent: `TBD - BLOCKS EXECUTION` (the composition
   that ships a host agent hands the directory in with the records of each sync; an agent fetches none). Third,
@@ -395,7 +399,10 @@
   records, and a fence of the owner that the loop started before the wait ended shows only in the volume record, as an
   ended entry or a mark of the owner. With no record naming the old host owner, and the owner's latest entry on each
   such volume record a live attach with no ended entry and no mark, set the old host `retired` as
-  [editing the directory file](README.md#editing-the-directory-file) states.
+  [editing the directory file](README.md#editing-the-directory-file) states. `install` keeps a copy of the
+  former file at each edit and removes none: behind the edit, remove the kept copies of `{directory_file}`
+  that are older than a quarter, a span this runbook assumes, but for each one whose digest a repair may still name, the copy of the
+  content that the running loop last admitted among them.
 - **Expected invariant:** the old host reads `Lost`; no shard is left without an owner, and no later read of a shard
   record names the old host owner. Its processes stay stopped: started again while a shard record still names the
   host standby, their takeover on a nomination refuses `Unfenced` where the owner's latest entry on the active
