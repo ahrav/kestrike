@@ -163,7 +163,7 @@ fn room_refuses_each_cap_and_each_partner_in_flight() {
     let flight = |hosts: &[u64], transfers| Flight {
         hosts: hosts.iter().copied().map(host).collect(),
         transfers,
-        rolls: 0,
+        rolls: Vec::new(),
     };
     let cases = [
         (flight(&[4], 0), host(2), false, 1, Err(Reason::HostCap)),
