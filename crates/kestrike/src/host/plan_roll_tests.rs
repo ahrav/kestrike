@@ -56,6 +56,7 @@ fn object(n: u64, version: u64) -> Vec<u8> {
 enum Cut {
     Never,
     BehindTheResumedPass,
+    WhileABlockIsSealedAtTheRoll,
     Published(usize),
     At(u64),
 }
@@ -71,6 +72,8 @@ struct Left {
     refused: u32,
     sent: u64,
     cut: Option<Volume>,
+    durable_at_the_cut: u64,
+    block_of: BTreeMap<u64, u64>,
     under_the_bound_at_the_open: Option<u64>,
     above_the_cut_at_each_start: Vec<u64>,
     members: u64,
@@ -151,6 +154,7 @@ fn stream_of(
     let mut members = 0_u64;
     let (mut changes, mut started, mut cut_volume) = (0_u32, Vec::new(), None::<Volume>);
     let mut published_behind_resume = 0_u32;
+    let (mut durable_at_the_cut, mut block_of) = (0_u64, BTreeMap::new());
     let mut first_start_us = None::<u64>;
     let (mut refused, mut ahead) = (0_u32, 0_u32);
     let (mut under, mut above) = (None, Vec::new());
@@ -186,9 +190,17 @@ fn stream_of(
         let ended = match cut {
             Cut::Published(count) => published.len() >= count,
             Cut::At(us) => round.now >= us,
-            Cut::Never | Cut::BehindTheResumedPass => false,
+            Cut::Never | Cut::BehindTheResumedPass | Cut::WhileABlockIsSealedAtTheRoll => false,
         };
         if ended {
+            round.stop.store(true, Ordering::Relaxed);
+            return;
+        }
+        let ends = round.storage.with_suffix(|log| (log.head(), log.durable()));
+        let (head, durable) = ends.unwrap_or((0, 0));
+        if cut == Cut::WhileABlockIsSealedAtTheRoll && !started.is_empty() && head > durable {
+            round.control.cut(7);
+            (cut_volume, durable_at_the_cut) = (Some(volume.copied()), durable);
             round.stop.store(true, Ordering::Relaxed);
             return;
         }
@@ -230,6 +242,7 @@ fn stream_of(
             sent += 1;
             if outcome == UploadOutcome::Published {
                 published.insert(n, version);
+                block_of.insert(n, head);
                 published_behind_resume += u32::from(resumed);
             } else {
                 refused += 1;
@@ -249,6 +262,8 @@ fn stream_of(
         refused,
         sent,
         cut: cut_volume,
+        durable_at_the_cut,
+        block_of,
         under_the_bound_at_the_open: under,
         above_the_cut_at_each_start: above,
         members,
@@ -385,6 +400,51 @@ fn a_power_cut_behind_the_resumed_roll_s_publication_restarts_warm_on_every_publ
 }
 
 const LEAST_US: u64 = 50_000_000;
+
+#[test]
+fn a_power_cut_at_a_roll_while_a_block_is_sealed_keeps_every_put_of_a_durable_block_and_answers_the_rest_by_an_older_version()
+ {
+    let (plan, bytes, volume) = standby_named();
+    let fresh = (Role::Fresh, &volume);
+    let cut_at = (Cut::WhileABlockIsSealedAtTheRoll, true);
+    let left = stream(&plan, bytes, fresh, (0, SLOW_DEVICE_ROUNDS), cut_at);
+    let cut = left.cut.expect("the power was cut behind the roll's start");
+    let wanted: Vec<(u64, u64)> = left.last_published_version.into_iter().collect();
+    let (mut fetch, mut served) = (None, Vec::new());
+    let script = &mut |round: &mut Round<'_, '_>| {
+        let Some(&(n, _)) = wanted.get(served.len()) else {
+            round.stop.store(true, Ordering::Relaxed);
+            return;
+        };
+        served.extend(get(&mut round.clients[0], &mut fetch, key(n), round.now));
+    };
+    let restart = (Role::Restart, &cut);
+    let (exit, warm) = tenure_by_margin(&plan, bytes, restart, 1, script);
+    assert_eq!((exit, warm), (Exit::Stopped, true));
+    let durable = |n: &u64| left.block_of[n] < left.durable_at_the_cut;
+    let (kept, young): (Vec<_>, Vec<_>) =
+        (wanted.iter().zip(&served)).partition(|((n, _), _)| durable(n));
+    assert!(
+        kept.len() > 900 && !young.is_empty(),
+        "premise: the cut finds PUTs of durable blocks and PUTs of the blocks behind them: {} and {}",
+        kept.len(),
+        young.len()
+    );
+    for ((n, version), read) in kept {
+        let last = (Fetched::Complete, object(*n, *version));
+        assert!(
+            *read == last,
+            "key {n}: the PUT of a durable block is not served"
+        );
+    }
+    for ((n, version), read) in young {
+        let older = (0..=*version).any(|at| *read == (Fetched::Complete, object(*n, at)));
+        assert!(
+            older || read.0 == Fetched::Missing,
+            "key {n}: a PUT behind the durable blocks answers by none of its versions"
+        );
+    }
+}
 
 fn no_standby_named() -> (Plan, u64, Volume) {
     let config = Config {
