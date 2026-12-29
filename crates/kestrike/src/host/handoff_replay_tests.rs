@@ -7,8 +7,8 @@ use std::rc::Rc;
 use serde_json::{Value, json};
 
 use super::{
-    Answer, Due, HELD_TURNS, LARGE_FILL, LARGE_FILLED, Plant, holding, probed, record_of,
-    requested, transfer_request, warm, with_cell, with_plant,
+    Answer, Built, Due, HELD_TURNS, LARGE_FILL, LARGE_FILLED, Plant, TestDuties, holding,
+    pass_idle, probed, record_of, requested_with, transfer_request, warm, with_cell, with_plant,
 };
 use crate::bind::fixture::ReplayScratch;
 use crate::failover::records::{Host, ShardRecord};
@@ -29,6 +29,21 @@ const ANSWERS: [Answer; 3] = [
     Answer::Unknown { commit: true },
     Answer::Unknown { commit: false },
 ];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Road {
+    OwnPass,
+    Standing,
+}
+
+fn at_open(duties: &TestDuties<'_>) -> bool {
+    duties.open() == super::super::Open::Opened
+}
+
+fn published(duties: &TestDuties<'_>) -> bool {
+    let passes = duties.capture.as_ref().map(|capture| capture.published);
+    at_open(duties) && pass_idle(duties) && passes.is_some_and(|passes| passes > 0)
+}
 
 fn var<'a>(state: &'a Value, name: &str) -> &'a Value {
     &state[format!("coreCase::tenure::{name}")]
@@ -79,7 +94,7 @@ struct Samples {
     submitted: Option<(Host, bool, ShardRecord)>,
 }
 
-fn replay(json: &str, answer: Answer) -> Result<usize, String> {
+fn replay(json: &str, answer: Answer, road: Road) -> Result<usize, String> {
     let (reply, commits) = match answer {
         Answer::Commit => ("transferReply", true),
         Answer::Unknown { commit } => ("transferTimeout", commit),
@@ -137,15 +152,26 @@ fn replay(json: &str, answer: Answer) -> Result<usize, String> {
                 }
             },
             || {
-                let at_open: Due = |duties| duties.open() == super::super::Open::Opened;
-                with_cell(&LARGE_FILL, Some((at_open, 40)), || {
-                    requested(
+                let due: Due = match road {
+                    Road::OwnPass => at_open,
+                    Road::Standing => published,
+                };
+                with_cell(&LARGE_FILL, Some((due, 40)), || {
+                    requested_with(
                         (warm(), transfer_request, |_| {
                             LARGE_FILLED.get() == Some(true)
                         }),
                         answer,
+                        Built::BOTH,
                         super::super::roll_tests::deadline(),
                         |_| {},
+                        |duties| {
+                            let duties = duties.as_mut().unwrap();
+                            let owes = road == Road::Standing && !published(duties);
+                            if owes && at_open(duties) && pass_idle(duties) {
+                                duties.owe_publication();
+                            }
+                        },
                     )
                 })
             },
@@ -166,22 +192,26 @@ fn replay(json: &str, answer: Answer) -> Result<usize, String> {
         Ok(())
     };
     compare(0, "init", "active", initial)?;
-    compare(
-        1,
-        "planDrain",
-        "draining",
-        saw.fills.ok_or("state 1: fills never stopped")?,
-    )?;
-    let published = saw.mutations.ok_or("state 2: mutations never stopped")?;
+    let fills = saw.fills.ok_or("state 1: fills never stopped")?;
+    compare(1, "planDrain", "draining", fills)?;
+    let mutations = saw.mutations.ok_or("state 2: mutations never stopped")?;
     let (certified, settled) = saw
         .certified
         .ok_or("state 2: no certify after mutation stop")?;
+    let named = |record: &ShardRecord| (record.checkpoint, record.cut);
+    let own = certified.ancestry.as_slice().last();
+    let own = own.ok_or("state 2: no suffix of the tenure")?;
+    let taken = match road {
+        Road::OwnPass => named(&fills) == named(&initial),
+        Road::Standing => named(&fills) == named(&certified) && own.certified > certified.cut,
+    };
     if !settled
+        || !taken
         || certified.cut <= initial.cut
-        || certified.checkpoint == initial.checkpoint
-        || (certified.checkpoint, certified.cut) != (published.checkpoint, published.cut)
+        || certified.checkpoint.map(|named| named.session) != Some(own.session)
+        || named(&certified) != named(&mutations)
     {
-        return Err("state 2: certify did not settle the drain's published cut".into());
+        return Err("state 2: certify did not settle the exit's cut".into());
     }
     let (target, closed, outstanding) = saw
         .submitted
@@ -249,15 +279,20 @@ fn replay(json: &str, answer: Answer) -> Result<usize, String> {
 #[test]
 fn planned_handoff_replays_through_the_transfer_reply() {
     for ((name, json), answer) in TRACES.into_iter().zip(ANSWERS) {
-        replay(json, answer).unwrap_or_else(|error| panic!("{name}: {error}"));
+        for road in [Road::OwnPass, Road::Standing] {
+            replay(json, answer, road).unwrap_or_else(|error| panic!("{name}, {road:?}: {error}"));
+        }
     }
 }
 
 #[test]
 fn a_transfer_submitted_while_serving_disagrees_at_submission() {
     let (_, json) = TRACES[0];
-    let failed = with_plant(Plant::EmitAfterTransfer, || replay(json, ANSWERS[0])).unwrap_err();
-    assert_eq!(failed, "state 2: no withdrawn transfer outstanding");
+    for road in [Road::OwnPass, Road::Standing] {
+        let planted = || replay(json, ANSWERS[0], road);
+        let failed = with_plant(Plant::EmitAfterTransfer, planted).unwrap_err();
+        assert_eq!(failed, "state 2: no withdrawn transfer outstanding");
+    }
 }
 
 #[test]
@@ -290,7 +325,7 @@ fn an_altered_handoff_trace_fails_at_the_state_and_the_component_it_changes() {
         let (fixture, json) = TRACES[at];
         let altered = edited(json, |trace| set(trace, i, name, field, value));
         assert_eq!(
-            replay(&altered, ANSWERS[at]).unwrap_err(),
+            replay(&altered, ANSWERS[at], Road::OwnPass).unwrap_err(),
             error,
             "{fixture}"
         );
@@ -309,7 +344,8 @@ fn generated_handoff_traces_replay() {
             generated, committed,
             "{name}: the committed trace differs from the model's"
         );
-        actions += replay(&generated, answer).unwrap_or_else(|error| panic!("{name}: {error}"));
+        actions += replay(&generated, answer, Road::OwnPass)
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
     }
     println!(
         "core replay: traces={} actions={actions} agreement=all",

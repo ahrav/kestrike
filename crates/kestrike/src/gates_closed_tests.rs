@@ -3524,8 +3524,8 @@ fn each_planted_opening_fails_its_own_clause() {
         ),
         (
             SERVING,
-            "#[cfg(kestrike_lab)]\npub struct LabStop {\n    /// Its drop tries to put back the action the install replaced.\n    _serving: Serving,\n}",
-            "forward! {\n    #[cfg(kestrike_lab)]\n    pub struct LabStop {\n        _serving: Serving,\n    }\n}",
+            "#[cfg(kestrike_lab)]\npub struct LabStop {\n    /// The guard's [`StopWord`], which reserves one table entry until drop.\n    word: StopWord,\n    /// Its drop tries to put back the action the install replaced.\n    _serving: Serving,\n}",
+            "forward! {\n    #[cfg(kestrike_lab)]\n    pub struct LabStop {\n        word: StopWord,\n        _serving: Serving,\n    }\n}",
             "clause 7: crates/kestrike/src/net/serving.rs: struct LabStop stands inside a macro's input, where no attribute is read as applied",
         ),
         (
@@ -5825,13 +5825,18 @@ fn the_lab_door_and_the_withheld_attach_name_no_canary_and_the_test_attach_stays
         }
     }
     let untested = without(&files[DISK], excludes_non_test);
-    let submits: Vec<&[&str]> = (untested.windows(14))
+    let submits: Vec<&[&str]> = (untested.windows(16))
         .filter(|window| window[..4] == ["self", ".", "submit", "("])
         .collect();
-    assert_eq!(submits.len(), 2, "the read's and the write's submit");
+    let kinds: Vec<&[&str]> = submits.iter().map(|submit| &submit[4..7]).collect();
+    assert_eq!(
+        kinds,
+        [["Data", "::", "Read"], ["Data", "::", "Write"]],
+        "the read's submit and the write's"
+    );
     for submit in submits {
         assert_eq!(
-            submit[5..],
+            submit[7..],
             [
                 ",", "token", ",", "device", ",", "memory", ",", "false", ")"
             ],

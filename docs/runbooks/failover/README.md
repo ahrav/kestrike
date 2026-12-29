@@ -704,7 +704,7 @@ first publish the document of a lower format stands, so read `format` first
 and take the next tick's document for a field of `part`. From
 `"format": 13` on the document names the schema of its `part` as
 `status_schema`, and a count of `part.receipts` is read by that schema:
-under schema 11 a held receipt counts under `held` alone, and under an
+under schema 11 or 12 a held receipt counts under `held` alone, and under an
 earlier schema under its phase as well. A document of a lower format names
 no schema: record `status_schema` as unread and read the schema as
 [the reconciler guide](../../agents/reconciler.md#the-sealed-statuss-schema)
@@ -1258,8 +1258,11 @@ edit takes with `flock --nonblock`, and `{hold_file}`, a file the operator
 file names on each reconciler host for the unit `kestrike-reconciler` of
 that host, which is the lock and the record of the unit's holds as
 [RB-store-degraded step R1](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore)
-states them), tools (`{report_viewer}`) and
-the waits, wave values and controller commands each runbook names.
+states them), tools (`{report_viewer}` and `{aws_cli}`) and
+the waits, wave values and controller commands each runbook names, among the
+waits `{evidence_store_wait}`, a time the operator file gives, which bounds in
+sum the operations in `{evidence_store}` that one step makes under
+`{directory_lock}`.
 [RB-store-degraded step R1](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore)
 and
 [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service)
@@ -1267,10 +1270,11 @@ list the processes that have a lock's file open with `lsof`, a program that
 no command of this tree installs: the operator brings it to each reconciler
 host. A read step
 runs under a read-only role. A runbook that needs a value the operator file
-does not hold stops at that step. For each role slot of RB-activation's step
-13, the operator file that
-`bash scripts/tool.sh activation-records check --operator FILE` reads holds
-a member under the slot's name: the persons who may sign for the slot, by the
+does not hold stops at that step. A runbook that asks the operator file to state
+a property of `{evidence_store}` says what follows where the file does not state
+it. For each role slot of RB-activation's step 13, the operator file that
+`bash scripts/tool.sh activation-records check --operator FILE` reads holds a
+member under the slot's name: the persons who may sign for the slot, by the
 names they sign with. The tool's help (`-h`) states that member's form.
 
 Three rules hold for every runbook:
@@ -1347,6 +1351,7 @@ step that needs one stops.
 | `{host_change_record}` | The site's record of the changes made on `{reconciler_host}`: each mount and each unmount there, and each first start of the unit `kestrike-reconciler` for a zone, with its time. A step that reads it names a span of time and what that span must not hold. The reading meets the step's condition only where the record covers the whole span and no entry of the span names what the step rules out. A record that does not cover the span, and a site that keeps no such record, leave the condition open, and the step takes its stop. | site |
 | `{store_read_role}`, `{ec2_read_role}` | The read-only roles for the store and for EC2. | site |
 | `{store_read_profile}`, `{ec2_read_profile}` | The AWS CLI profiles that reach those roles, the value of `--profile`. | site |
+| `{aws_cli}` | The absolute path of the AWS CLI that the site installed. A step that names it compares it with the file that `PATH` resolves for `aws`. | site |
 | `{evidence_store}` | Where evidence is recorded. Step C1 of [RB-route-recovery](RB-route-recovery.md) keeps a record there only where the operator file states the store's search by key, its three writes, its record version and its refusals, as that runbook's row Required access names them. | site |
 | `{report_viewer}` | The tool that shows an operator a host report. | site |
 | `{instance_control}` | The instance control of a host or of a zone, which a stop of a host's instance, the start of a stopped owner's instance and a zone's return use. | site |
@@ -1359,6 +1364,7 @@ step that needs one stops.
 | `{disk_name}`, `{disk_serial}`, `{disk_controller}` | For the bind of an instance's NVMe disk: the name that the operator gives the disk (`--volume`), the serial that the disk's controller reports (`--serial`), and the controller's name under `/sys/class/nvme`. | run |
 | `{soak_executable}` | The absolute path of the `kestrike-soak` executable of the build whose declared format set step 11 of [RB-activation](RB-activation.md) reads. | run |
 | `{bind_wait}`, `{control_plane_wait}`, `{detach_wait}`, `{diagnosis_wait}`, `{recovery_wait}`, `{replacement_wait}`, `{restart_wait}`, `{stale_wait}`, `{store_wait}`, `{warm_up_wait}` | A wait: how long a step that names it waits, and for `{bind_wait}` the bound on each read that RB-bind-volume makes by it as well. A site sets `{bind_wait}` by the rule that the Deviation of [RB-bind-volume](RB-bind-volume.md)'s step 3 states for the largest process table of its hosts. | site |
+| `{evidence_store_wait}` | A time the operator file gives, which bounds in sum the operations in `{evidence_store}` that one step makes under `{directory_lock}`. | site |
 | `{answer_wait}` | The bound on one answer in step C1 of [RB-route-recovery](RB-route-recovery.md): how long each read, question, search, write and send waits for its answer, and the interval at which a joining handler reads the record. | site |
 | `{completion_wait}` | How long one handler's naming stands in step C1 of RB-route-recovery, and the most a joining handler waits on other handlers' namings. It is set at or above the bound of the host reads and of the read of the deployment's records and five times `{answer_wait}` together. | site |
 | `{bypass_review_wait}` | The time within which `{approver}` reviews what `{oncall}` executed in [RB-emergency-stop](RB-emergency-stop.md), whose steps 1 and 2 one person may run under EMERGENCY-BYPASS. | site |

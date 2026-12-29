@@ -1,0 +1,137 @@
+eal: hold each page at its frame ahead of the read of that frame
+
+In PA mode a page's IOVA is the address of its frame. alloc_seg maps a
+page, faults it in and reads the frame once from the page map
+(lib/eal/linux/eal_memalloc.c lines 625 to 658 of the pinned commit), and
+the segment table gives that IOVA to every driver from then on. Nothing
+holds the page at the frame. The kernel moves a huge page in use where a
+driver asks for the contiguous memory area the page lies in, and where a
+page is taken offline softly; the process goes on and is not told, and a
+device goes on reading and writing the old frame.
+
+The patch gives the application one place to hold a page.
+eal_memalloc_set_page_hold takes two functions. alloc_seg calls the first
+for each page it maps, behind the page's fault and ahead of
+rte_mem_virt2iova, so the frame is read once and behind the hold; a hold
+that returns nonzero fails the allocation as a failed map does. The check
+of IOVA contiguity that follows an allocation (eal_memalloc_is_contig,
+lib/eal/common/eal_common_memalloc.c lines 100 and 105, called from
+lib/eal/common/malloc_heap.c line 325) reads the frames again and so reads
+them behind the hold as well. free_seg calls the second function behind
+the page's unmap, and alloc_seg calls it for a page that it held and then
+gives up. An application that sets no function changes nothing.
+
+The library's own event for new memory cannot carry the hold. malloc_heap.c
+allocates the pages (line 314), checks their contiguity on the frames read
+so far (line 325) and gives the RTE_MEM_EVENT_ALLOC notice only behind both
+(line 423). A long-term pin moves a page that lies in a contiguous memory
+area out of it, so a pin taken in the event changes a frame behind the
+check that passed on it: an allocation asked as IOVA-contiguous across
+pages, as rte_memzone_reserve_aligned with RTE_MEMZONE_IOVA_CONTIG makes
+it, then spans frames that are no longer adjacent, and the event returns
+nothing, so it cannot refuse the allocation. It would also have to write
+the segment's IOVA in the library's table from outside the library.
+
+The setter is declared in the library's private eal_memalloc.h, so no
+installed header changes. Its symbol in librte_eal.a is what tells an
+install with this patch from one without it.
+
+diff --git a/dpdk/lib/eal/common/eal_memalloc.h b/dpdk/lib/eal/common/eal_memalloc.h
+--- a/dpdk/lib/eal/common/eal_memalloc.h
++++ b/dpdk/lib/eal/common/eal_memalloc.h
+@@ -75,6 +75,22 @@ eal_memalloc_mem_alloc_validator_unregister(const char *name, int socket_id);
+ int
+ eal_memalloc_mem_alloc_validate(int socket_id, size_t new_len);
+ 
++/*
++ * Set the functions that hold a page at its frame and that end the hold.
++ *
++ * alloc_seg() calls `hold` for each page it maps, behind the page's fault
++ * and ahead of the read of the page's IOVA, and fails the allocation where
++ * `hold` returns nonzero. free_seg() calls `release` behind the page's unmap,
++ * and alloc_seg() calls it for a page that it held and then gives up. Both
++ * run with the memory hotplug lock held for writing, on the thread that
++ * grows or shrinks the heap.
++ *
++ * Call it ahead of rte_eal_init(), with both functions or with two NULLs.
++ */
++void
++eal_memalloc_set_page_hold(int (*hold)(void *addr, size_t len),
++		void (*release)(void *addr, size_t len));
++
+ /* returns fd or -errno */
+ int
+ eal_memalloc_get_seg_fd(int list_idx, int seg_idx);
+diff --git a/dpdk/lib/eal/linux/eal_memalloc.c b/dpdk/lib/eal/linux/eal_memalloc.c
+--- a/dpdk/lib/eal/linux/eal_memalloc.c
++++ b/dpdk/lib/eal/linux/eal_memalloc.c
+@@ -527,6 +527,23 @@ page_fault(void *addr)
+ 	*(volatile int *)addr = *(volatile int *)addr;
+ }
+ 
++/*
++ * The application's hold of a page at its frame and the end of that hold,
++ * NULL where the application set none. A page's IOVA in PA mode is its
++ * frame's address, read once, and the kernel may move a page that nothing
++ * holds, so the hold stands ahead of that read.
++ */
++static int (*page_hold)(void *addr, size_t len);
++static void (*page_release)(void *addr, size_t len);
++
++void
++eal_memalloc_set_page_hold(int (*hold)(void *addr, size_t len),
++		void (*release)(void *addr, size_t len))
++{
++	page_hold = hold;
++	page_release = release;
++}
++
+ static int
+ alloc_seg(struct rte_memseg *ms, void *addr, int socket_id,
+ 		struct hugepage_info *hi, unsigned int list_idx,
+@@ -542,6 +559,8 @@ alloc_seg(struct rte_memseg *ms, void *addr, int socket_id,
+ 	int ret = 0;
+ 	int fd;
+ 	bool dirty;
++	/* read behind the SIGBUS jump of this function */
++	volatile bool held = false;
+ 	size_t alloc_sz;
+ 	int flags;
+ 	void *new_addr;
+@@ -655,6 +674,16 @@ alloc_seg(struct rte_memseg *ms, void *addr, int socket_id,
+ 	/* enforce page fault and ensure that page is accessible to us */
+ 	page_fault(addr);
+ 
++	/* the page stays at its frame from here until its release */
++	if (page_hold != NULL) {
++		if (page_hold(addr, alloc_sz) != 0) {
++			EAL_LOG(ERR, "%s(): the page hold refused the page at %p",
++				__func__, addr);
++			goto mapped;
++		}
++		held = true;
++	}
++
+ 	iova = rte_mem_virt2iova(addr);
+ 	if (iova == RTE_BAD_PHYS_ADDR) {
+ 		EAL_LOG(DEBUG, "%s(): can't get IOVA addr",
+@@ -733,6 +762,8 @@ alloc_seg(struct rte_memseg *ms, void *addr, int socket_id,
+ 
+ mapped:
+ 	munmap(addr, alloc_sz);
++	if (held && page_release != NULL)
++		page_release(addr, alloc_sz);
+ unmapped:
+ 	huge_recover_sigbus();
+ 	flags = EAL_RESERVE_FORCE_ADDRESS;
+@@ -793,6 +824,10 @@ free_seg(struct rte_memseg *ms, struct hugepage_info *hi,
+ 		return -1;
+ 	}
+ 
++	/* the page left this process's memory, so its hold ends */
++	if (page_release != NULL)
++		page_release(ms->addr, ms->len);
++
+ 	eal_mem_set_dump(ms->addr, ms->len, false);
+ 
+ 	/* if we're using anonymous hugepages, nothing to be done */
