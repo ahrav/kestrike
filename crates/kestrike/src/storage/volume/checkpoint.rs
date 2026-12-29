@@ -423,6 +423,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// staged suffix block write is dropped with no result, so its block stays outstanding in the log, which then
     /// refuses appends once the stall bound passes.
     pub(super) fn fail_unmapped_unit(&mut self) {
+        self.metadata.unit_owed = false;
         let unwound = std::mem::take(&mut self.metadata.unit_unwound);
         if unwound {
             self.journal_words.stray();
@@ -549,6 +550,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let staging = now.filter(|&now| {
             !fatal && !shut && self.metadata.commands[JOURNAL].is_none() && log.ready(now)
         });
+        // While `unit_owed` is set, the next eligible journal staging attempt yields so the checkpoint-unit command
+        // can retry acquiring a maintenance buffer.
+        let staging = staging.filter(|_| !std::mem::take(&mut self.metadata.unit_owed));
         if let Some(now) = staging {
             let buffer = (self.metadata_authorized(MetadataKind::CheckpointUnit))
                 .then(|| self.arena.acquire(PoolKind::Maintenance).ok())
@@ -639,10 +643,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // `range` spans exactly the checked unit ranges.
         let len = count * UNIT_LEN as u32;
         let range = DeviceRange::new(start.start(), len).map_err(|_| UnitRefused::Range)?;
-        let mut buffer = self
-            .arena
-            .acquire(PoolKind::Maintenance)
-            .map_err(|_| UnitRefused::Buffer)?;
+        let buffer = self.arena.acquire(PoolKind::Maintenance);
+        self.metadata.unit_owed = buffer.is_err();
+        let mut buffer = buffer.map_err(|_| UnitRefused::Buffer)?;
         let target = match staging {
             Staging::Write(units) => {
                 let (into, _) = buffer.bytes_mut()[..len as usize].as_chunks_mut::<UNIT_LEN>();

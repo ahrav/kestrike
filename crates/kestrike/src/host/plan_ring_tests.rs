@@ -1212,7 +1212,11 @@ fn a_power_cut_on_each_side_of_a_turned_tenure_s_publish_keeps_the_invalidate_it
         assert_eq!((left.rolls, &left.exits.1), (0, &Exit::Stopped), "{left:?}");
         let gone = left.wanted.iter().filter(|(_, version)| version.is_none());
         assert!(gone.count() >= 1 && left.wanted.len() == 8, "{left:?}");
-        assert!(left.installed >= 7, "the restart loads warm: {left:?}");
+        let present = left.wanted.iter().filter(|(_, version)| version.is_some());
+        assert!(
+            left.installed as usize >= present.count(),
+            "the restart loads warm with each key the tenure left: {left:?}"
+        );
         let expected = served_as_wanted(&left.wanted);
         for (at, (read, expected)) in left.read.iter().zip(&expected).enumerate() {
             assert!(

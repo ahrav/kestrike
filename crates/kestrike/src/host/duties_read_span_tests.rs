@@ -254,7 +254,7 @@ fn a_restart_with_no_fault_reads_each_unit_once_and_each_block_from_the_tail_to_
     ];
     assert_eq!(
         parts,
-        [2, 2, 11, 5, 4],
+        [2, 2, 12, 5, 4],
         "the roots, the slot's units, the suffix's blocks and one payload unit an object, each read once, and the \
          blocks from the tail to the recorded end, each read once more"
     );

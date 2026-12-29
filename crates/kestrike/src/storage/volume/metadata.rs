@@ -199,6 +199,7 @@ pub(super) struct Metadata<'a> {
     /// `submit` raises this flag before the driver call of a checkpoint-unit command and lowers it after, so an
     /// unwound call leaves it raised.
     pub(super) unit_unwound: bool,
+    pub(super) unit_owed: bool,
     /// `delta` holds the last suffix block write's LSN and whether its terminal was `Written`, which persists the
     /// block. The `Target::Delta(lsn)` refusal branch records `Some((lsn, false))` and leaves the block queued for
     /// retry.
@@ -654,6 +655,7 @@ impl<'a> Metadata<'a> {
                 again: false,
             }),
             unit_unwound: false,
+            unit_owed: false,
             delta: None,
             delta_shut: false,
             delta_retry: (0, 0),
