@@ -47,6 +47,7 @@ use std::path::Path;
 
 use super::aside::ESCALATE;
 use super::behind_open::Opened;
+use super::binder::Trusted;
 use super::canonical_number;
 use super::eni::{
     Eni, NetState, format_mac, is_eni_id, next_hop, parse_cidr, parse_mac, unicast, valid_eni_ipv4,
@@ -2341,10 +2342,12 @@ impl Mappings {
     /// [`EniBinding::eni`], `line` or `key` for a line
     /// without `=` or with an unknown key, or `device` when no device is
     /// recorded.
+    #[cfg(any(test, feature = "measure"))]
     pub fn read(path: &Path) -> Result<Self, MappingsError> {
         Self::read_regular(path)
     }
 
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn read_regular(path: &Path) -> Result<Self, MappingsError> {
         Self::read_digested(path).map(|(record, _)| record)
     }
@@ -2356,6 +2359,7 @@ impl Mappings {
     /// # Errors
     ///
     /// The errors of [`read`](Self::read).
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn read_digested(path: &Path) -> Result<(Self, String), MappingsError> {
         let bytes = Self::read_bytes(path, MAPPINGS_BYTES, |_| true).map_err(MappingsError::Io)?;
         Self::decoded(bytes)
@@ -2391,6 +2395,33 @@ impl Mappings {
     ) -> Result<Self, MappingsError> {
         let pin = directory.pinned(name).map_err(MappingsError::Io)?;
         Self::read_pinned(name, &pin, accept)
+    }
+
+    /// `ruled_in` uses the held directory's owner to construct the trust rule for `mappings`.
+    ///
+    /// # Errors
+    ///
+    /// `ruled_in` returns `MappingsError::Io` before opening `mappings` if `directory.metadata()` or
+    /// `Trusted::read(owner)` fails.
+    pub(crate) fn ruled_in(
+        directory: &HeldDirectory,
+        state_dir: &Path,
+    ) -> Result<Self, MappingsError> {
+        let trusted = Trusted::of_held(directory).map_err(MappingsError::Io)?;
+        let name = OsStr::new(MAPPINGS_NAME);
+        trusted.ruled(&state_dir.join(name), |rule| {
+            Self::read_in_where(directory, name, rule)
+        })
+    }
+
+    /// Each call reads `mappings` from the directory that `state_dir` identifies at open time.
+    ///
+    /// # Errors
+    ///
+    /// `ruled_at` returns `MappingsError::Io` wrapping `ENOTDIR` when `state_dir` resolves to a non-directory.
+    pub fn ruled_at(state_dir: &Path) -> Result<Self, MappingsError> {
+        let directory = HeldDirectory::open(state_dir).map_err(MappingsError::Io)?;
+        Self::ruled_in(&directory, state_dir)
     }
 
     pub(crate) fn read_pinned(
