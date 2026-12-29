@@ -737,6 +737,10 @@ impl<'a> Aheads<'a> {
         self.iter().filter_map(|ahead| ahead.token)
     }
 
+    pub(super) fn command_of(&self, token: CommandToken) -> Option<Command> {
+        (self.iter().find(|ahead| ahead.token == Some(token))).map(|ahead| ahead.command)
+    }
+
     /// The command ahead whose outstanding token is `token`.
     pub(super) fn find(&mut self, token: CommandToken) -> Option<&mut Ahead<'a>> {
         self.iter_mut().find(|ahead| ahead.token == Some(token))

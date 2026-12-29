@@ -1,0 +1,287 @@
+use std::collections::BTreeSet;
+
+use super::super::device::Operation;
+use super::super::device::sim::{Captured, Fault, SimControl};
+use super::super::failed_read_leaves_tests::{UNRECOVERED, held, reads, run};
+use super::super::hit_tests::published;
+use super::super::lease::ExtentLease;
+use super::super::maintain_tests::{generous, watermarks};
+use super::super::owner::Storage;
+use super::super::publish_tests::{TRIES, budget, key};
+use super::super::test_platform::TestPlatform;
+use super::super::volume_fixture::{Device, arena, device_byte, settle};
+use super::super::writable_tests::{bytes, wide_config, wide_from};
+use super::touches::{BLOCK, PAGE_TOUCHES, Touches};
+use super::{ReadCount, ReadStatus};
+use crate::bind::DeviceKind;
+
+pub(super) const THREE_UNITS: usize = 9_000;
+
+pub(super) fn storage() -> Storage<TestPlatform> {
+    let mut config = wide_config(8, 128);
+    config.volume.maintenance = Some(watermarks(64, 1));
+    wide_from(2, &config)
+}
+
+pub(super) fn publish<'s>(
+    storage: &'s Storage<TestPlatform>,
+    dev: &mut Device<'s, '_>,
+    n: u8,
+    len: usize,
+) -> ExtentLease<'s, TestPlatform> {
+    for _ in 0..2 {
+        let _ = storage.maintain(&mut generous());
+    }
+    published(storage, dev, &key(n), 0, &bytes(len, u64::from(n)))
+}
+
+pub(super) fn first_byte(
+    storage: &Storage<TestPlatform>,
+    lease: &ExtentLease<'_, TestPlatform>,
+) -> u64 {
+    let slot = lease.id().slot_index();
+    device_byte(
+        storage,
+        storage.live_pool().unwrap().records()[slot].locator(),
+    ) as u64
+}
+
+fn crossed_by_start(control: &SimControl) -> Vec<(u64, u64)> {
+    let capture = control.capture();
+    assert!(!capture.overflow);
+    (capture.events.iter())
+        .filter_map(|event| match *event {
+            Captured::Submitted {
+                operation: Operation::Read,
+                device,
+                ..
+            } => {
+                let blocks: BTreeSet<u64> = (device.start()..device.end())
+                    .step_by(512)
+                    .map(|byte| byte / BLOCK)
+                    .collect();
+                Some((device.start(), blocks.len() as u64))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+pub(super) fn count(dev: &Device<'_, '_>, lease: &ExtentLease<'_, TestPlatform>) -> u16 {
+    let touches = dev.volume.touches.as_ref().expect("a kind that counts");
+    touches.count(lease.id().slot_index())
+}
+
+#[test]
+fn a_read_command_counts_each_block_its_range_crosses_and_a_repeat_counts_again() {
+    let storage = storage();
+    let buffers = arena();
+    let _kind = held(DeviceKind::Nvme);
+    let mut dev = Device::new(&storage, &buffers);
+    let leases: Vec<_> = (1..=7)
+        .map(|n| publish(&storage, &mut dev, n, THREE_UNITS))
+        .collect();
+    dev.control.clear_capture();
+    for (at, lease) in leases.iter().enumerate() {
+        for _ in 0..=at {
+            assert_eq!(dev.read(lease), bytes(THREE_UNITS, at as u64 + 1));
+        }
+    }
+    let commands = crossed_by_start(&dev.control);
+    assert_eq!(commands.len(), 28, "one command a reading");
+    let mut widths = BTreeSet::new();
+    for (at, lease) in leases.iter().enumerate() {
+        let start = first_byte(&storage, lease);
+        let own: Vec<u64> = (commands.iter())
+            .filter(|(first, _)| *first == start)
+            .map(|(_, blocks)| *blocks)
+            .collect();
+        assert_eq!(own.len(), at + 1, "object {at}: its readings");
+        widths.insert(own[0]);
+        assert_eq!(
+            u64::from(count(&dev, lease)),
+            own.iter().sum::<u64>(),
+            "object {at}"
+        );
+    }
+    assert_eq!(
+        widths,
+        BTreeSet::from([1, 2]),
+        "premise: one object lies in one block and one lies across two"
+    );
+    let total: u64 = commands.iter().map(|(_, blocks)| *blocks).sum();
+    let report = dev.volume.read_count().expect("nvme counts");
+    assert_eq!(
+        (report.blocks, report.stretch, report.earlier),
+        (total, total, Some(0))
+    );
+    drop(leases);
+    settle(&mut dev.volume, &dev.control);
+}
+
+#[test]
+fn the_volume_s_second_read_of_a_failed_command_counts_into_the_object_s_slot() {
+    let storage = storage();
+    let buffers = arena();
+    let _kind = held(DeviceKind::Nvme);
+    let mut dev = Device::new(&storage, &buffers);
+    let lease = publish(&storage, &mut dev, 1, 3_000);
+    let from = reads(&dev.control).len();
+    dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
+    let ends = run(&mut dev, from, |at| {
+        (at == 0).then_some(Fault::Status(UNRECOVERED))
+    });
+    assert_eq!(ends, [ReadStatus::DeviceError]);
+    assert_eq!(
+        reads(&dev.control).len() - from,
+        2,
+        "premise: a second read"
+    );
+    assert_eq!(
+        count(&dev, &lease),
+        2,
+        "the failed command and the second read, one block each"
+    );
+    assert_eq!(dev.volume.read_count().map(|report| report.blocks), Some(2));
+    drop(lease);
+    settle(&mut dev.volume, &dev.control);
+}
+
+#[test]
+fn a_volume_on_ebs_or_hdd_keeps_no_count() {
+    for kind in [DeviceKind::Ebs, DeviceKind::Hdd] {
+        let storage = storage();
+        let buffers = arena();
+        let _kind = held(kind);
+        let mut dev = Device::new(&storage, &buffers);
+        let lease = publish(&storage, &mut dev, 1, 3_000);
+        assert_eq!(dev.read(&lease), bytes(3_000, 1));
+        assert_eq!(dev.volume.read_count(), None, "{kind}");
+        assert!(dev.volume.touches.is_none(), "{kind}");
+        drop(lease);
+        settle(&mut dev.volume, &dev.control);
+    }
+}
+
+#[test]
+fn a_fill_that_lays_a_slot_anew_begins_its_count_at_zero() {
+    let storage = storage();
+    let buffers = arena();
+    let _kind = held(DeviceKind::Nvme);
+    let mut dev = Device::new(&storage, &buffers);
+    let first = publish(&storage, &mut dev, 1, 3_000);
+    for _ in 0..3 {
+        assert_eq!(dev.read(&first), bytes(3_000, 1));
+    }
+    assert_eq!(count(&dev, &first), 3);
+    let slot = first.id().slot_index();
+    drop(first);
+    storage
+        .invalidate(&key(1), TRIES, &mut budget())
+        .expect("an acknowledged invalidation");
+    settle(&mut dev.volume, &dev.control);
+    let mut next = None;
+    for n in 2..=8 {
+        let lease = publish(&storage, &mut dev, n, 3_000);
+        if lease.id().slot_index() == slot {
+            next = Some(lease);
+            break;
+        }
+    }
+    let next = next.expect("premise: a later fill takes the slot");
+    assert_eq!(count(&dev, &next), 0);
+    drop(next);
+    settle(&mut dev.volume, &dev.control);
+}
+
+fn readings_to_bar(touches: &mut Touches, slot: usize, units: u32, session: u64) -> u32 {
+    (1..=10_000)
+        .find(|_| touches.read(Some((slot, units)), session, 0, 4_096))
+        .expect("a slot reaches its bar")
+}
+
+#[test]
+fn the_first_bars_of_a_tenure_s_slots_are_spread_over_one_bar_and_move_with_the_session() {
+    const SLOTS: usize = 4_096;
+    let bar = PAGE_TOUCHES;
+    let spread = |session: u64| -> Vec<u32> {
+        let mut touches = Touches::new(SLOTS, 1 << 30);
+        (0..SLOTS)
+            .map(|slot| readings_to_bar(&mut touches, slot, 1, session))
+            .collect()
+    };
+    let first = spread(7 << 32 | 1);
+    assert!(
+        first.iter().all(|readings| (1..=bar).contains(readings)),
+        "every first bar lies within one bar"
+    );
+    for readings in 1..=bar {
+        let share = first.iter().filter(|found| **found == readings).count();
+        let even = SLOTS / bar as usize;
+        assert!(
+            (even / 2..=even * 2).contains(&share),
+            "{share} slots fall due at reading {readings}, {even} if spread evenly"
+        );
+    }
+    let second = spread(7 << 32 | 2);
+    let moved = (first.iter().zip(&second)).filter(|(a, b)| a != b).count();
+    assert!(
+        moved * 2 > SLOTS,
+        "{moved} of {SLOTS} slots draw another bar under the next session"
+    );
+}
+
+#[test]
+fn a_slot_laid_anew_counts_from_zero_and_a_longer_extent_has_a_higher_bar() {
+    let mut touches = Touches::new(2, 1 << 30);
+    let session = 9 << 32 | 4;
+    let early = readings_to_bar(&mut touches, 0, 1, session);
+    touches.laid(0);
+    assert_eq!(touches.count(0), 0);
+    assert_eq!(
+        readings_to_bar(&mut touches, 0, 1, session),
+        early,
+        "the draw of a slot under one session stands"
+    );
+    let mut many = Touches::new(1, 1 << 30);
+    let mut few = Touches::new(1, 1 << 30);
+    let long = readings_to_bar(&mut many, 0, 16, session);
+    let short = readings_to_bar(&mut few, 0, 1, session);
+    assert!(
+        long > short && long <= 16 * PAGE_TOUCHES,
+        "{long} readings for 16 units, {short} for one"
+    );
+}
+
+#[test]
+fn a_tenure_that_loaded_its_objects_reports_its_earlier_touches_as_unknown() {
+    let mut touches = Touches::new(4, 1 << 30);
+    touches.read(Some((1, 1)), 3, 8 * BLOCK, 4_096);
+    let cold = touches.report();
+    assert_eq!((cold.blocks, cold.earlier), (1, Some(0)));
+    touches.loaded();
+    assert_eq!(
+        touches.report(),
+        ReadCount {
+            earlier: None,
+            ..cold
+        }
+    );
+}
+
+#[test]
+fn the_stretch_figure_is_the_most_that_one_16_gib_stretch_took() {
+    let mut touches = Touches::new(4, 3 << 34);
+    let stretch = 1u64 << 34;
+    for _ in 0..5 {
+        touches.read(None, 3, stretch + 4_096, 4_096);
+    }
+    touches.read(None, 3, 0, 4_096);
+    touches.read(None, 3, 2 * stretch - 4_096, 8_192);
+    let report = touches.report();
+    assert_eq!(
+        (report.blocks, report.stretch),
+        (8, 7),
+        "five in the second stretch, one in the first, and two blocks of a command across the edge in the stretch of its first byte"
+    );
+}
