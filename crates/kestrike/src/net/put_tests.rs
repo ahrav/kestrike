@@ -2227,6 +2227,7 @@ fn a_configuration_over_the_put_caps_refuses_start() {
             OwnerConfig {
                 put: PutConfig {
                     publish_work: 0,
+                    ahead: 0,
                     ..PUTLESS.put
                 },
                 ..PUTLESS
@@ -6214,6 +6215,7 @@ fn a_publish_allowance_below_one_publication_ends_contended() {
     let config = OwnerConfig {
         put: PutConfig {
             publish_work: 1,
+            ahead: 0,
             ..OWNER.put
         },
         ..OWNER
