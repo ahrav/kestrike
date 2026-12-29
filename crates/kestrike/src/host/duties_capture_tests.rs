@@ -3,13 +3,13 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
 pub(crate) use super::capture::KEYED_ALONE;
-use super::capture::{ADMIT_ARENA, ADMIT_SIDE_LIST, Pass, STALE_EPOCH, Unit};
+use super::capture::{ADMIT_ARENA, ADMIT_SIDE_LIST, Pass, STALE_EPOCH, TELLS_THE_BUILD_S, Unit};
 use super::step_tests::{STEP_US, fill, step_duties_on, tick_fills};
 use super::tests::{
     Filling, fill_bytes_until, fill_step, log_open, periods, records, rewrite, unnamed_volume,
 };
 use super::view_tests::{Events, Listing};
-use super::{CaptureRefusal, Duties, Open, Uncaptured};
+use super::{CaptureRefusal, Duties, NamedVersion, Open, Uncaptured};
 use crate::failover::fresh::tests as fresh_tests;
 pub(super) use crate::failover::fresh::tests::shard_now as shard_record;
 use crate::failover::records::{
@@ -3226,7 +3226,11 @@ fn a_cold_tenures_view_of_a_publish_its_settling_confirm_fenced_out_stops_the_op
         );
         assert_eq!(
             settled,
-            Some(((vec![own, fenced], false), vec![fenced.slot], Some(own))),
+            Some((
+                (vec![(own, Some(3)), (fenced, Some(3))], false),
+                vec![fenced.slot],
+                Some(own)
+            )),
             "premise: the settling Confirm of the first checkpoint won, the set quarantined the parked Publish's \
              slot, and the duties still keep its name"
         );
@@ -3591,6 +3595,109 @@ fn a_removal_after_a_unit_write_with_the_suffix_closed_is_refused_and_the_pass_p
     });
 }
 
+fn told_over(
+    volume: (Shared, Media),
+    (publishes, keyed): (u64, u64),
+) -> (Vec<NamedVersion>, (Shared, Media)) {
+    staged_over(volume, |mut stage| {
+        let mut duties = capture_duties(&stage);
+        let store = stage.store.clone();
+        let (mut told, mut changed) = (Vec::<NamedVersion>::new(), 0);
+        let ended = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                KEYED_ALONE.set(published(&duties) < keyed);
+                let exit = duties.turn(owner, now);
+                let pass = &duties.capture.as_ref().unwrap().pass;
+                let (settled, idle) = (
+                    !matches!(pass, Pass::Publishing { .. }),
+                    matches!(pass, Pass::Idle),
+                );
+                if let Some(named) = duties.named_version(owner) {
+                    let stored = shard_record(&store).checkpoint;
+                    assert!(
+                        !settled || Some(named.named) == stored,
+                        "{named} {stored:?}"
+                    );
+                    if told.last().is_none_or(|last| !last.covers(&named)) {
+                        told.push(named);
+                    }
+                }
+                ended.set(published(&duties) == publishes && idle);
+                if !ended.get() {
+                    change_behind(&duties, owner, &mut changed);
+                }
+                exit
+            },
+        );
+        KEYED_ALONE.set(false);
+        assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(published(&duties), publishes);
+        (told, (store, stage.media.clone()))
+    })
+}
+
+#[test]
+fn control_an_owner_that_tells_its_build_s_version_names_another_than_the_slot_s() {
+    TELLS_THE_BUILD_S.set(true);
+    let (told, _) = told_over(warm_volume_certified(0), (1, 1));
+    TELLS_THE_BUILD_S.set(false);
+    let told: Vec<Option<u32>> = told.iter().map(|named| named.version).collect();
+    assert_eq!(
+        told,
+        [Some(3), Some(3)],
+        "a line told the version that the build writes for a slot whose unit 0 states another"
+    );
+}
+
+#[test]
+fn an_owner_tells_the_version_of_the_checkpoint_its_record_names_at_its_open_and_at_each_change() {
+    let words = |told: &[NamedVersion]| -> Vec<(Option<u32>, bool)> {
+        (told.iter())
+            .map(|named| (named.version, named.published))
+            .collect()
+    };
+    let (first, (store, media)) = told_over(warm_volume_certified(0), (1, 0));
+    assert_eq!(words(&first), [(Some(0), false), (Some(3), true)]);
+    let (older, newest) = (first[0].named, first[1].named);
+    assert_ne!(older.slot, newest.slot);
+    let at = layout().prefix_unit(older.slot, 0).unwrap() as usize * IO_UNIT;
+    crate::storage::later_unit_0(
+        shard(),
+        (older.session, older.capture),
+        &mut media.borrow_mut()[at..at + IO_UNIT],
+    );
+    let (second, _) = told_over((store, media), (3, 1));
+    let expected = [(Some(3), false), (Some(2), true), (Some(3), true)];
+    assert_eq!(words(&second), expected, "{second:?}");
+    assert_eq!(second[0].named, newest);
+    assert_eq!(second[1].named.session, second[2].named.session);
+    let line = NamedVersion {
+        named: NamedCheckpoint {
+            slot: 2,
+            session: 4_294_967_300,
+            capture: 7,
+            units: 12,
+        },
+        version: Some(3),
+        published: true,
+    };
+    let text = "checkpoint: slot 2 session 4294967300 capture 7 units 12 version 3 published";
+    assert_eq!(line.to_string(), text);
+    let unread = NamedVersion {
+        version: None,
+        published: false,
+        ..line
+    };
+    let text = "checkpoint: slot 2 session 4294967300 capture 7 units 12 version unread opened, none published yet";
+    assert_eq!(unread.to_string(), text);
+}
+
 /// A first Publish in a fresh tenure whose write commits but whose reply is lost: the open runs again from the next
 /// view, its Confirm settles the set and the suffix opens over the published checkpoint, so a later FILL publishes.
 #[test]
@@ -3618,6 +3725,7 @@ fn a_first_publish_that_commits_with_a_lost_reply_still_opens_the_suffix() {
         let mut opened_after = None;
         let (mut early, mut confirmed) = (None, None);
         let (mut refused_at, mut opened_at) = (None, None);
+        let mut told = None;
         let ended = Cell::new(false);
         let (served, _) = stage.serve_until(
             |_, _, stop| {
@@ -3648,6 +3756,9 @@ fn a_first_publish_that_commits_with_a_lost_reply_still_opens_the_suffix() {
                 refusal = refusal.or(capture.refusal);
                 if refusal.is_some() {
                     refused_at.get_or_insert(now);
+                }
+                if refusal.is_some() && told.is_none() {
+                    told = duties.named_version(owner);
                 }
                 if refusal.is_some() && log_open(storage) && opened_after.is_none() {
                     opened_after = Some((capture.published, shard_record(&store).checkpoint));
@@ -3680,6 +3791,8 @@ fn a_first_publish_that_commits_with_a_lost_reply_still_opens_the_suffix() {
             Some((1, proved)),
             "the suffix opened over the lost reply's checkpoint, which the Confirm counted as published"
         );
+        let told = told.map(|told| (told.named, told.version, told.published));
+        assert_eq!(told, proved.map(|named| (named, Some(3), true)));
         let waited_us = opened_at.unwrap() - refused_at.unwrap();
         assert!(
             10 * waited_us < VIEW_US,
@@ -4923,7 +5036,8 @@ fn a_cold_tenures_retry_view_of_a_higher_capture_in_its_own_slot_stops_the_open(
                     let own = shard_record(&store)
                         .checkpoint
                         .expect("premise: the acknowledged Publish named its checkpoint");
-                    assert_eq!(duties.wrote, [own], "premise: the tenure's one Publish");
+                    let wrote = [(own, Some(3))];
+                    assert_eq!(duties.wrote, wrote, "premise: the tenure's one Publish");
                     assert!(
                         duties.unsettled.is_none(),
                         "premise: no Publish is unsettled"
@@ -5072,7 +5186,8 @@ fn a_cold_tenures_view_behind_a_failed_step_of_a_checkpoint_it_never_published_s
                         "premise: the step's first shard write took the arm"
                     );
                     let own = before.checkpoint.expect("premise: the tenure published");
-                    assert_eq!(duties.wrote, [own], "premise: the tenure's own checkpoint");
+                    let wrote = [(own, Some(3))];
+                    assert_eq!(duties.wrote, wrote, "premise: the tenure's own checkpoint");
                     let session = owner.tenure().get();
                     let certified = |record: &ShardRecord| {
                         let chain = record.ancestry.as_slice().to_vec();

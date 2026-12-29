@@ -34,12 +34,13 @@ use kestrike::bind::{
     Custody, DeviceKind, Host, Metadata, NvmeBinding, OwnerBudgets, OwnerLock, Seating,
 };
 use kestrike::failover::assignment::Content;
-use kestrike::failover::records::{CoveragePage, Namespace, VolumeId};
+use kestrike::failover::records::{CoveragePage, NamedCheckpoint, Namespace, VolumeId};
 use kestrike::failover::report::Ended as Label;
 use kestrike::failover::restart::Check;
 use kestrike::failover::retire::Target;
 use kestrike::host::config::Config;
 use kestrike::host::cycle::CycleEnd;
+use kestrike::host::duties::NamedVersion;
 use kestrike::host::lab::LabStop;
 use kestrike::host::link::Incarnation;
 use kestrike::host::plan::{self, Plan};
@@ -58,7 +59,7 @@ use kestrike::storage::{BufferConfigError, CpuSet, OsCode, Region, RetainedMappi
 
 use super::exits::{ENDS, End, LABELS, usage, word};
 use super::hold::{Parked, Unproven, in_reach};
-use super::lines::{Lines, kept_panic, panicked, quiet_panics};
+use super::lines::{Lines, kept_panic, panicked, quiet_panics, tell};
 use super::start::{
     Seated, Start, Words, cleaned, closed, finished, guarded, left, mapped, on, permits_format,
 };
@@ -3005,6 +3006,65 @@ fn panicking() {
     let head = "kestrike-owner: run: a stop stayed unproven; ";
     let tail = "; the process keeps its custody: the host's IOMMU contains its devices, so end the process\n";
     assert!(named(&kept, head, tail), "{kept}");
+}
+
+#[test]
+fn a_checkpoint_line_that_standard_output_refuses_is_offered_until_it_is_taken_and_once_for_each_version()
+ {
+    let named = |capture: u32, version: u32| NamedVersion {
+        named: NamedCheckpoint {
+            slot: 1,
+            session: 4_294_967_298,
+            capture,
+            units: 9,
+        },
+        version: Some(version),
+        published: true,
+    };
+    let (out, err) = (Kept::default(), Kept::default());
+    let behind = Behind {
+        out: out.clone(),
+        watched: err.clone(),
+        fails: false,
+    };
+    let lines = patient(behind, err.clone()).expect("the handoffs");
+    let (mut taken, filling) = (0, Instant::now());
+    while taken < 17 {
+        assert!(filling.elapsed() < WAIT, "the handoff took {taken} lines");
+        if (&lines.out).write(b"open\n").is_ok() {
+            taken += 1;
+        } else {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    let mut told = None;
+    tell(&lines.out, &mut told, Some(named(1, 4)));
+    assert_eq!(told, None, "a full queue took the line");
+    lines.say("the reader goes on");
+    let waiting = Instant::now();
+    while told.is_none() {
+        assert!(waiting.elapsed() < WAIT, "the line was never taken");
+        std::thread::sleep(Duration::from_millis(5));
+        tell(&lines.out, &mut told, Some(named(2, 4)));
+    }
+    for later in [
+        Some(named(3, 4)),
+        None,
+        Some(named(4, 3)),
+        Some(named(5, 3)),
+    ] {
+        tell(&lines.out, &mut told, later);
+    }
+    lines.finish();
+    let written = out.text();
+    let said: Vec<&str> = written.lines().filter(|line| *line != "open").collect();
+    let line = |capture: u32, version: u32| {
+        format!(
+            "kestrike-owner: run: checkpoint: slot 1 session 4294967298 capture {capture} units 9 version \
+             {version} published"
+        )
+    };
+    assert_eq!(said, [line(2, 4), line(4, 3)]);
 }
 
 /// The panic a process kept is named where a line of the run is written ([`panicking`]): by the run's end,
