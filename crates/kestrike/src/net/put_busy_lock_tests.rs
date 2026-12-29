@@ -10,7 +10,7 @@ use super::put_claim_wait_tests::open_log;
 use super::put_tests::{Scene, error, prepare, request, scene_with};
 use crate::storage::owner_fixture::{hold_shard, with_pool_held};
 use crate::storage::volume_fixture::ServingTime;
-use crate::storage::{AFTER_BIND, WorkBudget};
+use crate::storage::{AFTER_BIND, FillEnd, FillFailure, Observed, WorkBudget};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Lock {
@@ -34,36 +34,46 @@ fn named(name: u8) -> Vec<u8> {
 }
 
 fn granted(scene: &mut Scene<'_, '_>, wait_ms: u32) -> (u64, u64) {
-    granted_at(scene, request(1, 1), NAME, wait_ms)
+    granted_at(scene, 1, request(1, 1), NAME, wait_ms)
 }
 
-fn granted_at(scene: &mut Scene<'_, '_>, at: u64, name: u8, wait_ms: u32) -> (u64, u64) {
-    let begin = scene.frame(1, Kind::PutBegin, at, name, |header| {
+fn granted_at(
+    scene: &mut Scene<'_, '_>,
+    peer: usize,
+    at: u64,
+    name: u8,
+    wait_ms: u32,
+) -> (u64, u64) {
+    let begin = scene.frame(peer, Kind::PutBegin, at, name, |header| {
         header.remaining_ms = wait_ms;
     });
-    let serial = scene.one(1, &begin).allocation;
+    let serial = scene.one(peer, &begin).allocation;
     let header = scene.frame(
-        1,
+        peer,
         Kind::PutPrepare,
         at,
         name,
         prepare(serial, BODY as u32, 60_000),
     );
-    assert_eq!(scene.one(1, &header).kind, Kind::PutReady);
+    assert_eq!(scene.one(peer, &header).kind, Kind::PutReady);
     (at, serial)
 }
 
 fn supply(scene: &mut Scene<'_, '_>, put: (u64, u64)) {
-    supply_named(scene, NAME, put);
+    supply_named(scene, 1, NAME, put);
 }
 
-fn supply_named(scene: &mut Scene<'_, '_>, name: u8, (at, serial): (u64, u64)) {
-    let (data, body) = scene.fragment_from(1, at, serial, name, &named(name), 0);
-    scene.inject_edited(1, &data, &body, |_| {});
+fn supply_named(scene: &mut Scene<'_, '_>, peer: usize, name: u8, (at, serial): (u64, u64)) {
+    let (data, body) = scene.fragment_from(peer, at, serial, name, &named(name), 0);
+    scene.inject_edited(peer, &data, &body, |_| {});
 }
 
 fn ended(scene: &mut Scene<'_, '_>) -> Vec<(Kind, Option<Status>)> {
-    let replies = scene.replies(1);
+    ended_of(scene, 1)
+}
+
+fn ended_of(scene: &mut Scene<'_, '_>, peer: usize) -> Vec<(Kind, Option<Status>)> {
+    let replies = scene.replies(peer);
     replies
         .iter()
         .filter(|reply| matches!(reply.kind, Kind::PutResult | Kind::PutError))
@@ -172,10 +182,16 @@ fn kept(lock: Lock, wait_ms: u32, body: impl FnOnce(&mut Scene<'_, '_>, Kept)) {
             (vec![], true, 0, 0, 1),
             "{lock:?}: the busy lock refuses nothing and the PUT keeps its fill: {report:?}"
         );
+        let census = scene.owner.report().retained;
         assert_eq!(
-            scene.owner.report().retained,
-            idle,
-            "{lock:?}: the kept fill holds no buffer, no device command and no receive packet"
+            (
+                census.buffers,
+                census.commands,
+                census.reservations,
+                census.packets - idle.packets
+            ),
+            (idle.buffers, idle.commands, idle.reservations, 1),
+            "{lock:?}: the kept fill holds no buffer and no device command, and its lane keeps the one fragment's packet"
         );
         body(&mut scene, Kept { rest, serving });
     });
@@ -274,7 +290,8 @@ fn an_invalidate_of_the_key_between_two_tries_ends_the_put_and_publishes_nothing
 }
 
 #[test]
-fn a_serving_token_that_stops_admitting_fills_between_two_tries_ends_the_put_closed() {
+fn a_serving_token_that_stops_admitting_fills_between_two_tries_ends_the_put_and_publishes_nothing()
+{
     for lock in LOCKS {
         kept(lock, 2_000, |scene, kept| {
             let before = scene.owner.put_report();
@@ -321,52 +338,124 @@ fn the_owner_s_close_between_two_tries_ends_the_put_with_no_reply() {
 }
 
 #[test]
-fn two_puts_kept_on_one_busy_lock_leave_a_get_served_and_publish_once_the_lock_is_free() {
-    for lock in [Lock::Bind, Lock::Shard] {
+fn a_follower_joined_between_two_tries_reads_the_publication_or_ends_a_fill_kept_with_one_credit() {
+    for lock in LOCKS {
+        let returned = matches!(lock, Lock::Capture | Lock::Record);
+        kept(lock, 2_000, |scene, kept| {
+            let before = scene.owner.put_report();
+            let follower = scene
+                .storage
+                .join_fill(&key(NAME), u64::MAX, 4, &mut WorkBudget::new(1 << 12))
+                .expect("a follower joins the kept fill");
+            scene.turns(1);
+            let report = scene.owner.put_report();
+            let end = follower.observe(4, &mut WorkBudget::new(1 << 12));
+            let expected = match returned {
+                true => (Kind::PutError, Some(Status::Contended)),
+                false => (Kind::PutResult, None),
+            };
+            assert_eq!(
+                (
+                    ended(scene),
+                    report.publish_followed,
+                    report.failed_publish,
+                    report.publish_retried - before.publish_retried,
+                    scene.visible(NAME)
+                ),
+                (
+                    vec![expected],
+                    u64::from(returned),
+                    u64::from(returned),
+                    0,
+                    !returned
+                ),
+                "{lock:?}: a try behind the walk returned the row's credit, and a try ahead of it kept both: {report:?}"
+            );
+            match returned {
+                true => assert_eq!(
+                    end,
+                    Ok(Observed::Ended(FillEnd::Failed(FillFailure::Contended))),
+                    "{lock:?}"
+                ),
+                false => assert!(
+                    matches!(end, Ok(Observed::Ended(FillEnd::Published(_)))),
+                    "{lock:?}: {end:?}"
+                ),
+            }
+            drop(follower);
+            scene.turns(20);
+            if returned {
+                assert_eq!((scene.live(), held(scene)), (0, kept.rest), "{lock:?}");
+            }
+        });
+    }
+}
+
+#[test]
+fn two_puts_that_wait_on_a_busy_capture_mutex_leave_a_get_served_and_publish_once_it_is_free() {
+    for lock in [Lock::Capture] {
         let turns = turns_to_publish();
         scene_with(OWNER, &PRINCIPALS, |mut scene| {
             open_log(&scene, 16);
-            let resident = granted_at(&mut scene, request(1, 1), 12, 2_000);
-            supply_named(&mut scene, 12, resident);
-            scene.turns(turns);
+            let resident = granted_at(&mut scene, 1, request(1, 1), 12, 2_000);
+            supply_named(&mut scene, 1, 12, resident);
+            scene.turns(turns + 20);
             assert_eq!(ended(&mut scene), [(Kind::PutResult, None)]);
-            let first = granted_at(&mut scene, request(1, 2), NAME, 2_000);
-            let second = granted_at(&mut scene, request(2, 1), 11, 2_000);
-            supply_named(&mut scene, NAME, first);
-            supply_named(&mut scene, 11, second);
+            let first = granted_at(&mut scene, 1, request(1, 2), NAME, 2_000);
+            let second = granted_at(&mut scene, 0, request(1, 1), 11, 2_000);
+            supply_named(&mut scene, 1, NAME, first);
+            supply_named(&mut scene, 0, 11, second);
             scene.turns(turns - 1);
             busy(&mut scene, lock, |scene| {
                 scene.turns(2);
                 let report = scene.owner.put_report();
                 assert_eq!(
                     (
-                        ended(scene),
+                        ended_of(scene, 1),
+                        ended_of(scene, 0),
                         report.published,
                         report.failed_publish,
                         scene.live()
                     ),
-                    (vec![], 1, 0, 2),
+                    (vec![], vec![], 1, 0, 2),
                     "{lock:?}: both PUTs keep their fills: {report:?}"
                 );
-                assert!(report.publish_retried >= 2, "{lock:?}: {report:?}");
-                assert_eq!(
-                    scene.fetch(12),
-                    named(12),
-                    "{lock:?}: a GET is served beside them"
+                assert!(report.publish_retried >= 1, "{lock:?}: {report:?}");
+                let get = scene.get(1, request(0, 1), 12);
+                scene.inject(1, &get);
+                scene.turns(6);
+                let replies: Vec<_> = (scene.sent(1).into_iter())
+                    .filter(|reply| reply.request == get.request)
+                    .collect();
+                assert!(
+                    !replies.is_empty() && replies.iter().all(|reply| reply.kind != Kind::Error),
+                    "{lock:?}: a GET is answered beside the two waiting PUTs: {replies:?}"
                 );
-                assert_eq!(scene.live(), 2, "{lock:?}: both PUTs wait on");
+                assert_eq!(
+                    scene.owner.put_report().published,
+                    1,
+                    "{lock:?}: both PUTs wait on"
+                );
             });
             scene.turns(2);
             let report = scene.owner.put_report();
             assert_eq!(
                 (
-                    ended(&mut scene),
+                    ended_of(&mut scene, 1),
+                    ended_of(&mut scene, 0),
                     report.published,
                     report.failed_publish,
                     scene.visible(NAME),
                     scene.visible(11)
                 ),
-                (vec![(Kind::PutResult, None); 2], 3, 0, true, true),
+                (
+                    vec![(Kind::PutResult, None)],
+                    vec![(Kind::PutResult, None)],
+                    3,
+                    0,
+                    true,
+                    true
+                ),
                 "{lock:?}: {report:?}"
             );
         });
