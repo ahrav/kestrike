@@ -1,0 +1,385 @@
+//! The cluster's logical clients: one request driver each, whose endpoint
+//! `i` is owner `i`, turned by the cluster's controller.
+//!
+//! A logical client holds no engine of its own. Its driver opens every
+//! session, routes each key by the key function the run declares and ends
+//! every operation once; the partitions submit, cancel and collect through
+//! this module, and one candidate for each client turns its driver.
+//!
+//! - A HANDLE STAYS BESIDE ITS DRIVER: a [`Handle`] names the logical
+//!   client whose driver issued it. A driver reads another driver's handle
+//!   as one of its own, so every call here that takes a handle also takes
+//!   the client it is used for and refuses a handle of another client.
+//! - A TERMINAL IS TAKEN IN THE TURN THAT WROTE IT and kept here until a
+//!   partition collects it, so a driver's entry is free again as soon as
+//!   its engine request retires, whenever the collection is selected.
+//! - What an engine handed a get that did not complete is read from the
+//!   driver's record of its own takes, which the clients arm for their
+//!   life: a terminal other than `Complete` carries none of those bytes.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use crate::sim::choice::Candidate;
+use crate::storage::CacheVersion;
+
+use super::super::super::client::SessionState;
+use super::super::super::driver::{
+    self, Driver, Exposed, OperationId, Refused, Submit, Taken, Terminal,
+};
+use super::super::super::link::Net;
+use super::super::super::owner_tests::Mux;
+use super::super::{LINK_TURN_US, WAIT_US};
+use super::{CLIENT_POLL, CLIENTS, candidate};
+
+/// One operation of a logical client: the client whose driver issued it and
+/// the driver's own handle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Handle {
+    client: usize,
+    id: OperationId,
+}
+
+/// A collected operation: its terminal and, for a get whose steps took a
+/// fragment, what its endpoint's engine handed it.
+pub(super) struct Decided {
+    pub(super) terminal: Terminal,
+    pub(super) exposed: Option<Exposed>,
+}
+
+/// What the cluster's controller asks of the logical clients, with their
+/// drivers' lifetimes erased as [`Cell`](super::Cell) erases a partition's.
+pub(super) trait Logical {
+    /// Pushes the turn candidate of each client whose driver has work at
+    /// `now`: a datagram or a returned transmit reference on one of its
+    /// links, or a time its last turn named.
+    fn runnable(&self, now: u64, out: &mut Vec<Candidate>);
+    /// The earliest time past `now` that a driver's last turn named.
+    fn next_due(&self, now: u64) -> Option<u64>;
+    /// Turns `client`'s driver at `now` and takes each terminal the turn
+    /// wrote; the datagrams the turn's receive took off the client's links,
+    /// and above bit 32 the datagrams its sends put on them.
+    fn turn(&mut self, client: usize, now: u64) -> u64;
+}
+
+/// A world of stand-in partitions holds no logical client.
+impl Logical for () {
+    fn runnable(&self, _: u64, _: &mut Vec<Candidate>) {}
+
+    fn next_due(&self, _: u64) -> Option<u64> {
+        None
+    }
+
+    fn turn(&mut self, client: usize, _: u64) -> u64 {
+        unreachable!("a world with no logical client proposes no turn of client {client}")
+    }
+}
+
+/// The two logical clients of one cluster world.
+pub(super) struct Clients<'m> {
+    drivers: [Driver<'m, Mux<'m>>; CLIENTS],
+    /// Each client's link to each owner, in owner order.
+    nets: [Vec<Rc<RefCell<Net<'m>>>>; CLIENTS],
+    /// The time each driver's last turn named for its next; 0, which is at
+    /// once, before the first turn.
+    due: [Option<u64>; CLIENTS],
+    /// The time of each driver's last turn.
+    turned: [Option<u64>; CLIENTS],
+    /// The operations each driver holds with no terminal taken, in submit
+    /// order.
+    pending: [Vec<OperationId>; CLIENTS],
+    /// The terminals taken from the drivers that no partition has
+    /// collected, in the order the turns wrote them.
+    decided: Vec<(Handle, Terminal)>,
+    /// The record of the engines' fragments, armed while the clients live
+    /// unless a control planted its absence.
+    _exposing: Option<driver::Exposing>,
+}
+
+thread_local! {
+    /// A negative control's planted defect: the clients arm no record of
+    /// the engines' fragments, so no GET's exposed bytes reach the checker.
+    static UNARMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The planted defect of [`unarmed`], taken out again where this drops.
+pub(super) struct Unarmed;
+
+impl Drop for Unarmed {
+    fn drop(&mut self) {
+        UNARMED.set(false);
+    }
+}
+
+/// Plants, for the clients built on this thread while the returned guard
+/// lives, clients that arm no record of the engines' fragments.
+pub(super) fn unarmed() -> Unarmed {
+    UNARMED.set(true);
+    Unarmed
+}
+
+impl<'m> Clients<'m> {
+    /// The clients over `drivers`, whose links to the owners are `nets`.
+    /// They arm the driver's record of the fragments its gets take, for
+    /// their life.
+    pub(super) fn new(
+        drivers: [Driver<'m, Mux<'m>>; CLIENTS],
+        nets: [Vec<Rc<RefCell<Net<'m>>>>; CLIENTS],
+    ) -> Self {
+        Self {
+            drivers,
+            nets,
+            due: [Some(0); CLIENTS],
+            turned: [None; CLIENTS],
+            pending: [Vec::new(), Vec::new()],
+            decided: Vec::new(),
+            _exposing: (!UNARMED.get()).then(driver::expose),
+        }
+    }
+
+    /// Submits `submit` to `client`'s driver at `now` and turns the driver
+    /// there: the driver names a turn at once behind a submit, and its
+    /// caller takes that turn as it returns from the call, so an engine
+    /// admits the operation at the time of its submit, where its session
+    /// and its room allow, and a later turn sends its first frame.
+    pub(super) fn submit(
+        &mut self,
+        client: usize,
+        submit: Submit,
+        now: u64,
+    ) -> Result<Handle, Refused> {
+        let id = self.drivers[client].submit(submit, now)?;
+        self.pending[client].push(id);
+        self.called(client, now);
+        Ok(Handle { client, id })
+    }
+
+    /// Cancels `handle` at `client`'s driver at `now` and turns the driver
+    /// there, as behind a submit, so the cancel takes effect at its own
+    /// time; false, with no turn, for a handle another client's driver
+    /// issued, which reaches no driver, and for an operation that has its
+    /// terminal or was cancelled before.
+    pub(super) fn cancel(&mut self, client: usize, handle: Handle, now: u64) -> bool {
+        let cancelled = handle.client == client && self.drivers[client].cancel(handle.id);
+        if cancelled {
+            self.called(client, now);
+        }
+        cancelled
+    }
+
+    /// The turn of `client`'s driver right behind a submit or a cancel at
+    /// `now`. The call gave the driver work, so this turn counts as the
+    /// first of its instant, whatever turn stood there before it.
+    fn called(&mut self, client: usize, now: u64) {
+        self.turned[client] = None;
+        self.turn(client, now);
+    }
+
+    /// Whether `client`'s operation `handle` has a terminal no partition
+    /// collected; false for a handle another client's driver issued.
+    pub(super) fn decided(&self, client: usize, handle: Handle) -> bool {
+        handle.client == client && self.decided.iter().any(|(held, _)| *held == handle)
+    }
+
+    /// Collects the terminal of `client`'s operation `handle` with what an
+    /// engine handed it; `None` while it has none, and for a handle another
+    /// client's driver issued.
+    pub(super) fn collect(&mut self, client: usize, handle: Handle) -> Option<Decided> {
+        if handle.client != client {
+            return None;
+        }
+        let at = self.decided.iter().position(|(held, _)| *held == handle)?;
+        let (_, terminal) = self.decided.remove(at);
+        let exposed = driver::take_exposed(&terminal);
+        Some(Decided { terminal, exposed })
+    }
+
+    /// Whether `client`'s collected operation `handle` has left its
+    /// driver's table, which it does once its engine request retired.
+    pub(super) fn retired(&self, client: usize, handle: Handle) -> bool {
+        handle.client == client && self.drivers[client].retired(handle.id)
+    }
+
+    /// Whether `client`'s session with `owner` is active.
+    pub(super) fn active(&self, client: usize, owner: u8) -> bool {
+        let engine = self.drivers[client].client_of(usize::from(owner));
+        engine.state() == SessionState::Active
+    }
+
+    /// Whether client 0's engine at `owner` holds no live upload and no
+    /// source slot that holds a piece or a device reference.
+    pub(super) fn reclaimed(&self, owner: u8) -> bool {
+        let engine = self.drivers[0].client_of(usize::from(owner));
+        let idle = |slot: &crate::net::upload::SourceSlot<'_>| {
+            slot.piece().is_none() && !slot.device_held()
+        };
+        engine.live_uploads() == 0 && engine.sources().iter().all(idle)
+    }
+
+    /// The leak plant: begins an upload of `key` at client 0's engine of
+    /// owner 0, under the driver, cancels it before any frame of it left,
+    /// so the engine decides it not started, and never retires it. Whether
+    /// the engine took the upload; one it refuses plants nothing.
+    pub(super) fn leak(&mut self, key: [u8; 32], now: u64) -> bool {
+        let engine = self.drivers[0].client_mut();
+        let Ok(id) = engine.put(key, CacheVersion(0), now, WAIT_US) else {
+            return false;
+        };
+        engine.cancel(id);
+        true
+    }
+
+    /// The datagrams the links have delivered toward `client`, and the
+    /// datagrams they have carried. Inside a turn of the client's driver no
+    /// owner sends, so what the links carry there the driver sent.
+    fn traffic(&self, client: usize) -> (u64, u64) {
+        self.nets[client]
+            .iter()
+            .fold((0, 0), |(delivered, carried), net| {
+                let net = net.borrow();
+                (delivered + net.report(0).delivered, carried + net.carried())
+            })
+    }
+
+    /// Turns `client`'s driver at `now`, takes each terminal the turn wrote
+    /// and keeps the time the driver named for its next turn. A driver
+    /// that names its turn's own time has work that no datagram brings, a
+    /// frame to send or a request to retire, and its caller turns it again
+    /// at once. A second turn of one instant that names that instant again
+    /// found what the first left, and no link moves inside an instant, so
+    /// its next turn is due at the links' next turn, when a link can have
+    /// returned a reference or delivered a reply.
+    fn turn(&mut self, client: usize, now: u64) -> u64 {
+        let (delivered, carried) = self.traffic(client);
+        let again = self.turned[client].replace(now) == Some(now);
+        let driver = &mut self.drivers[client];
+        let named = driver.turn(now);
+        self.due[client] = match named {
+            Some(due) if due <= now && again => Some((now / LINK_TURN_US + 1) * LINK_TURN_US),
+            named => named,
+        };
+        let decided = &mut self.decided;
+        self.pending[client].retain(|&id| match driver.take(id) {
+            Taken::Pending => true,
+            Taken::Done(terminal) => {
+                decided.push((Handle { client, id }, terminal));
+                false
+            }
+            Taken::Gone => unreachable!("only this module takes a terminal of its drivers"),
+        });
+        let (received, sent) = self.traffic(client);
+        (received - delivered) | (sent - carried) << 32
+    }
+}
+
+impl Logical for Rc<RefCell<Clients<'_>>> {
+    fn runnable(&self, now: u64, out: &mut Vec<Candidate>) {
+        let clients = self.borrow();
+        for client in 0..CLIENTS {
+            let inbound = clients.nets[client].iter().any(|net| {
+                let net = net.borrow();
+                net.receivable(0) > 0 || net.reclaimable(0) > 0
+            });
+            if inbound || clients.due[client].is_some_and(|due| due <= now) {
+                out.push(candidate(CLIENT_POLL, 0, client, 0, 0, 0));
+            }
+        }
+    }
+
+    fn next_due(&self, now: u64) -> Option<u64> {
+        let due = self.borrow().due;
+        due.into_iter().flatten().filter(|&due| due > now).min()
+    }
+
+    fn turn(&mut self, client: usize, now: u64) -> u64 {
+        self.borrow_mut().turn(client, now)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::net::driver::{KEY_NUMBER_BASE, Request};
+    use crate::net::geometry::FRAGMENT_LEN;
+    use crate::net::owner_tests::{OWNER, PRINCIPALS, key};
+    use crate::net::put_tests::{TWO_CELLS, stands_drawn, two_cells};
+    use crate::sim::choice::Chooser;
+
+    use super::*;
+
+    /// A get of the key that both drivers route to cell 0, submitted at
+    /// `now` with the cluster's wait.
+    fn get(now: u64) -> Submit {
+        Submit {
+            key: key(KEY_NUMBER_BASE),
+            request: Request::Get,
+            intended_us: now,
+            attempted_us: now,
+            deadline_us: now + WAIT_US,
+            buffer: vec![0; FRAGMENT_LEN as usize].into(),
+        }
+    }
+
+    /// A handle stays beside the driver that issued it. Both drivers give
+    /// their first operation one id, so a driver handed the other's handle
+    /// would read it as its own operation: here client 0 is handed client
+    /// 1's handle, the cancel, the collection and the two reads refuse it,
+    /// and client 0's own get stands uncancelled behind them, as its own
+    /// cancel then shows. Clients that passed the handle's id on to
+    /// `client`'s driver would cancel client 0's get at the first call.
+    #[test]
+    fn a_handle_of_another_clients_driver_reaches_no_driver() {
+        let draws = Rc::new(RefCell::new(Chooser::record(1, &[])));
+        let cells = two_cells(&draws);
+        stands_drawn(
+            cells,
+            (OWNER, &PRINCIPALS),
+            TWO_CELLS,
+            |mut stands, drivers| {
+                let nets = [0, 1].map(|client| -> Vec<_> {
+                    (stands.iter())
+                        .map(|stand| Rc::clone(&stand.nets[client]))
+                        .collect()
+                });
+                let mut clients = Clients::new(drivers, nets);
+                let mut turn = 0;
+                while !(clients.active(0, 0) && clients.active(1, 0)) {
+                    assert!(turn < 5_000, "both clients hold a session with owner 0");
+                    let now = turn * LINK_TURN_US;
+                    for stand in &mut stands {
+                        stand
+                            .nets
+                            .iter()
+                            .for_each(|net| net.borrow_mut().advance(turn));
+                        stand.control.tick(64);
+                        stand.owner.poll(now);
+                    }
+                    clients.turn(0, now);
+                    clients.turn(1, now);
+                    turn += 1;
+                }
+                let now = turn * LINK_TURN_US;
+                let own = clients
+                    .submit(0, get(now), now)
+                    .expect("client 0's table takes a get");
+                let other = clients
+                    .submit(1, get(now), now)
+                    .expect("client 1's table takes a get");
+                assert_eq!(
+                    own.id, other.id,
+                    "each driver numbers its first operation alike"
+                );
+                assert!(!clients.cancel(0, other, now));
+                assert!(!clients.decided(0, other) && !clients.retired(0, other));
+                assert!(clients.collect(0, other).is_none());
+                assert!(
+                    clients.cancel(0, own, now),
+                    "client 0's get stood uncancelled"
+                );
+                assert!(
+                    clients.cancel(1, other, now),
+                    "client 1's get stood uncancelled"
+                );
+            },
+        );
+    }
+}
