@@ -1809,10 +1809,10 @@ place of what `jq` prints. Go on from part 4 only where its first line reads, be
 `zone <number>; ` for `{zone_name}`'s number,
 `no directory file stands at`, names `{directory_file}` and lists the candidate whole. Hold every value to the approved
 file, since no later version sets right a host's instance or a host listed `retired`. Hold the SHA-256 of the second
-line to the digest of the approved file that `{approver}` recorded with the approval: the two are the same bytes, so a
-row lost on the way, a shard's among them, shows there, where the first line lacks its phrase and says nothing. A
-shard that no row lists gets no standby, no takeover, no status row and no alarm. Parts 4 and 5 take
-`--retire <host>` for each host that the file lists `retired`, and no `--lost`.
+line to the one that `sha256sum` prints for the file that `{approver}` approved: the two are the same bytes, so a row
+lost on the way, a shard's among them, shows there, where the first line lacks its phrase and says nothing. A shard
+that no row lists gets no standby, no takeover, no status row and no alarm. Parts 4 and 5 take `--retire <host>` for
+each host that the file lists `retired`, and no `--lost`.
 
 A first file is compared with nothing, so a host's row with a wrong instance goes in at exit 0. The loop binds and
 attaches nothing for that row, and each shard that the host owns stays without a standby. So read the instances at
@@ -1822,10 +1822,37 @@ prints one line for each instance of the zone. Hold each host that the candidate
 to its line: the line of its `instance` reads `running`, carries the name of that host's machine, and shows one
 partition for all hosts that share a `partition` and another for every other. On a read that fails, on an `instance`
 with no line and on a value that differs, put no file in place and return the approved file to `{approver}`.
+A wrong value found behind the unit's start has
+[a road of its own](#a-first-file-with-a-wrong-value-that-no-edit-changes).
 
 The edit ends at the `installed` line, exit 0, and a `sha256sum` of `{directory_file}`, read as `{reconciler_user}`,
 that prints the digest of that line. Then remove `$new` and run part 6. The first admission is a reading of its own,
 behind the unit's start, by the step that starts the unit.
+
+### A first file with a wrong value that no edit changes
+
+A running loop refuses an edit that changes a listed host's `instance` or `zone`, that takes a listed host out, or that
+sets a `retired` host to another state: part 4 ends at exit 2 with a line that holds `refused by succession`. Where the
+wrong value went in with the zone's first file, the right file goes in as a first file again, behind a stop of the
+unit. `{oncall}` runs this and `{approver}` approves it. Take it only where `{host_change_record}` names one install
+for this zone, the first file's, and `directory_held` of the unit's own document reads the version and the SHA-256 of
+that install. In every other case escalate.
+
+1. Stop the unit (`sudo systemctl stop kestrike-reconciler`) and read `ActiveState=inactive`. The zone has no loop until
+   step 4, so a shard whose owner fails meanwhile waits for it.
+2. Run part 1. Then put the wrong file aside, under a name that is free:
+   `sudo -u {reconciler_user} mv -n -T -- {directory_file} {directory_file}.first`. Go on only where `{directory_file}`
+   is gone, and write the new name and its SHA-256 into `{host_change_record}`.
+3. Go by [the first file's rule](#the-zones-first-file) with the right file, whose `version` is one above the wrong
+   file's. Its condition on `status.json` is unmet here, since the first run wrote one, and this section stands in its
+   place. Run no `init`: the state directory keeps its watermark.
+4. Start the unit (`sudo systemctl start kestrike-reconciler`). The road ends at the journal's line
+   ``directory file <path>: admitted version <n> as this run's first directory`` under the start's `InvocationID` and
+   at a document whose `run.invocation` is that ID. Until the new run publishes, `status.json` is the first run's.
+
+A loop that acts on its plan can have attached a volume to the machine that the wrong row named, where that host's
+reports state no instance. The new run detaches it and ends its attach entry: in simulated zones inside 320 and 910
+seconds. Where such an attachment or a live entry stands half an hour behind the start, escalate.
 
 ### Where the file stands
 
