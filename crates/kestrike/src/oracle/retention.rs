@@ -14,8 +14,10 @@
 //! entry is restored in the activated tenure from that cut unless a damage
 //! row recorded before the tenure's first answered lookup names one of its units, the
 //! whole volume, or a journal block that a refusal of the tenure's load of the
-//! cut names ([`refusals`]); an eviction of it recorded in that tenure before any
-//! restore is a stale refusal standing in for a recorded eviction. A restore
+//! cut names ([`refusals`]); an eviction of it in that tenure that may have
+//! taken effect ahead of the tenure's first
+//! restore is a stale refusal standing in for a recorded eviction
+//! ([`refuses_at_recovery`]). A restore
 //! needs its entry captured in the cut it names, whether or not that cut
 //! recorded any capture or a cut record names it; the key model judges its
 //! coverage. Effects are judged from live rows, as the key search reads
@@ -2818,6 +2820,16 @@ fn judge_cold_start(
     ))
 }
 
+/// Whether `row`, a row of the activated tenure, may be the recovery's
+/// refusal of the entry it names: a logical eviction invoked ahead of the
+/// response at `first_restore` of the tenure's first restore from the cut,
+/// or in a tenure that restored nothing from it. One that overlaps the
+/// restore may have taken effect ahead of it. One invoked behind it is late
+/// in every order.
+fn refuses_at_recovery(row: &Row, first_restore: Option<Ordinal>) -> bool {
+    row.is_logical_eviction() && first_restore.is_none_or(|first| row.interval().0 <= first.0)
+}
+
 /// Judges `owed`, what `activation`'s tenure owes each entry its cut
 /// captured ([`classes`]), against the tenure's rows. Each entry of the
 /// retained set is restored from the cut, or its loss is accounted to damage
@@ -2857,11 +2869,7 @@ fn judge_cut(
         if !restores.iter().any(named) && !damaged {
             let stale = in_tenure(ActionKind::Evict)
                 .chain(in_tenure(ActionKind::VisibilityEnded))
-                .any(|row| {
-                    row.is_logical_eviction()
-                        && named(&row)
-                        && first_restore.is_none_or(|first| row.responded < Some(first))
-                });
+                .any(|row| named(&row) && refuses_at_recovery(row, first_restore));
             return Err(fail(
                 entry.op,
                 if stale {
@@ -2949,9 +2957,7 @@ fn judge_live_only(
         return Err(shown(restore));
     }
     let first_restore = restores.iter().filter_map(|row| row.responded).min();
-    let refusal = |row: &Row| {
-        row.is_logical_eviction() && first_restore.is_none_or(|first| row.interval().0 <= first.0)
-    };
+    let refusal = |row: &Row| refuses_at_recovery(row, first_restore);
     let covers = |invalidation: &Row, end: &Row, entry: &Row| {
         (publications(live, log, entry).into_iter())
             .filter(|&(published, segment)| {

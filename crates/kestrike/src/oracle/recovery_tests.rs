@@ -2050,6 +2050,67 @@ fn a_removal_in_the_activated_tenure_shows_a_held_live_only_entry() {
     assert_eq!(failed(&both), first(&both, ActionKind::Expire));
 }
 
+/// A required entry that T1 omits beside an eviction of it. The eviction
+/// reads as the recovery's stale refusal where it may have taken effect
+/// ahead of T1's first restore from the cut, as it does for a live-only
+/// entry, and the loss is the plain one where it was invoked behind that
+/// restore.
+///
+/// The first eviction waits for no fill, so it took effect ahead of B's
+/// fill, which stays current behind it and ended ahead of the restore of C.
+/// The second overlaps the restore with nothing to place it. Both close
+/// behind the restore.
+#[test]
+fn an_eviction_across_the_first_restore_is_the_recoverys_refusal() {
+    use super::outcome::VisibilityCause;
+    use super::tenure_golden::{CUT, T1};
+    let stale = "a recovery-time stale refusal stood in for a recorded eviction";
+    let lost = "a retained entry outside every damage set was lost on host loss";
+    for ended in [false, true] {
+        let begin = |s: &mut Script| {
+            if ended {
+                s.begin_ended(K, A, VisibilityCause::Eviction)
+            } else {
+                s.begin_evict(K, A)
+            }
+        };
+        let across = |filled: bool| {
+            move |s: &mut Script| {
+                let eviction = begin(s);
+                if filled {
+                    s.fill(K, B, BODY);
+                }
+                restore_c(s);
+                s.close(eviction, None);
+            }
+        };
+        let behind = |s: &mut Script| {
+            restore_c(s);
+            let eviction = begin(s);
+            s.close(eviction, None);
+        };
+        let cases: [(&str, Step<'_>, &str); 3] = [
+            ("forced ahead of the restore", &across(true), stale),
+            ("across the restore", &across(false), stale),
+            ("behind the restore", &behind, lost),
+        ];
+        for (case, successor, text) in cases {
+            let mut s = Script::new();
+            attempt(&mut s, 1, None);
+            s.publish(J, C, BODY);
+            let captured = s.captured(RECOVERED, (K, A), CUT, (0, 1));
+            s.captured(RECOVERED, (J, C), CUT, (0, 2));
+            s.activate(RECOVERED, Some(T1), Some(CUT));
+            successor(&mut s);
+            let failed = match check(&s.finish()) {
+                Verdict::Violation(failed) => Some((failed.rule.text(), failed.op)),
+                _ => None,
+            };
+            assert_eq!(failed, Some((text, captured)), "{case}, ended {ended}");
+        }
+    }
+}
+
 /// A visibility end by collision collateral or by the end of a grace, read
 /// for each cause alike.
 ///
