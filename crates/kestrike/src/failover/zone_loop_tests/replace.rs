@@ -5278,6 +5278,8 @@ enum Between {
     Unsighted,
     /// A listing the source refuses, behind a row of the debt's volume that reads in use with no instance.
     Unreadable,
+    /// A listing the source refuses, behind a row of the debt's volume that holds no attachment entry.
+    NoEntry,
 }
 
 /// Surveys `one_slot_recorded`'s zone, its first replacement requested and its attachment gone from the listing,
@@ -5330,6 +5332,7 @@ fn refused_between(between: Between) -> (Cell, Host, Vec<(u32, Option<Host>)>) {
         }
         Between::Unsighted => Some(Vec::new()),
         Between::Unreadable => Some(on(first, "")),
+        Between::NoEntry => Some(vec![(first, Vec::new())]),
     };
     let again = sightings
         .clone()
@@ -5385,10 +5388,12 @@ fn a_refused_listing_that_sights_the_instance_between_two_that_omit_it_starts_th
 }
 
 /// A refused listing that showed no attachment of the debt's volume to its debtor leaves the pair as it stood,
-/// so the second of two whole listings a settle time apart that omit the instance ends the debt. The rows fail,
-/// in their order, under a loop that starts the pair again for a sighting of the volume on another instance,
-/// for a sighting of its debtor's instance on another volume, for the volume in one row of a reply and the
-/// instance in another, for any refused listing, and for an entry that holds no readable instance.
+/// so the second of two whole listings a settle time apart that omit the instance ends the debt. The first five
+/// rows fail, in their order, under a loop that starts the pair again for a sighting of the volume on another
+/// instance, for a sighting of its debtor's instance on another volume, for the volume in one row of a reply and
+/// the instance in another, for any refused listing, and for an entry that holds no readable instance. The last
+/// row fails under a loop that reads a sighting of the volume with no attachment entry as an absence, where the
+/// debt ends at the reply that comes again at the settle time.
 #[test]
 fn a_refused_listing_without_a_sighting_of_the_instance_leaves_the_pair_of_omitting_listings_as_it_stands()
  {
@@ -5398,6 +5403,7 @@ fn a_refused_listing_without_a_sighting_of_the_instance_leaves_the_pair_of_omitt
         Between::Crossed,
         Between::Unsighted,
         Between::Unreadable,
+        Between::NoEntry,
     ] {
         let (_, owner, second) = refused_between(between);
         let free = [(1, Some(owner)), (3, Some(owner))];
