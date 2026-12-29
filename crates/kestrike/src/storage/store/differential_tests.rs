@@ -1,6 +1,6 @@
 //! The differential store answers a page's reads and writes as a store that keeps the page in one record, holds
-//! every acknowledged commit against delayed, parked and repeated writes of two writers, and commits a page's
-//! change for the write units of its tail.
+//! every acknowledged commit against delayed, parked and repeated writes of two writers, commits a page's change
+//! for the write units of its tail, and carries a tenure's acknowledged entries through its successor's fence.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -11,7 +11,7 @@ use super::differential::{Differential, Shape};
 use super::sim::{Arm, MemLog, Shared};
 use super::{Client, Instance, Item, Key, Outcome, Refusal, Store, Unavailable, Version, Write};
 use crate::failover::records::{CoveragePage, Namespace, Record, ShardRecord};
-use crate::storage::page_coverage::{ENTRY_LEN, Fencing, Interval, Progress, page_len};
+use crate::storage::page_coverage::{Coverage, ENTRY_LEN, Fencing, Interval, Progress, page_len};
 use crate::storage::seeded::SplitMix64;
 use crate::storage::store_tests::{page, record, shard};
 use crate::storage::{CacheVersion, session_at};
@@ -491,4 +491,104 @@ fn two_tenures_leave_the_pages_a_store_of_one_record_a_page_holds() {
     assert_eq!(joined(&under), pages(&plain));
     assert_eq!(by_parts.coverage(), by_whole.coverage());
     assert!(pages(&plain).iter().all(|page| page.fence == second.get()));
+}
+
+/// A tenure fences four pages and covers entries through a differential store whose writes are delayed,
+/// reordered, parked, repeated, timed out, failed and throttled, and a successor then fences the pages through a
+/// store with no fault while the first tenure's parked writes still stand. The parked writes are released behind
+/// the successor's fence. The successor's coverage and the pages as the store then holds them cover every entry
+/// the first tenure acknowledged, the pages keep the successor's fence, and the first tenure acknowledges nothing
+/// more. A store that joined a tail to a base the tail does not name would show a page without an acknowledged
+/// entry or under the first tenure's fence. A fold's close is not held by this case: the fold rule sends the
+/// successor's fence write to the base wherever the first tenure's last write went there.
+#[test]
+fn a_successor_s_fence_carries_every_acknowledged_entry_past_its_predecessor_s_parked_writes() {
+    let shard = ShardRecord {
+        pages: NonZeroU16::new(4).unwrap(),
+        page_cap: NonZeroU32::new(page_len(60) as u32).unwrap(),
+        ..record()
+    };
+    let keys: Vec<Key> = (0..4).map(|at| Key::Page(shard.shard, at)).collect();
+    let (first, second) = (session_at(3, 0), session_at(3, 1));
+    let mut rng = SplitMix64::new(0x1207_0006);
+    let mut acknowledged = 0;
+    for case in 0..200 {
+        let under = Shared::new();
+        let plain = Differential::over(under.clone(), page_shape());
+        (Client::open(plain, MemLog::default()).unwrap())
+            .create_shard(shard)
+            .unwrap();
+        let faulted = Faulted {
+            store: under.clone(),
+            rng: SplitMix64::new(rng.next_u64()),
+        };
+        let store = Differential::over(faulted, page_shape());
+        let mut old = Client::open(store, MemLog::default()).unwrap();
+        let mut by_old = Fencing::new(&shard, &first, 2).unwrap();
+        let fenced = (0..64).any(|_| by_old.fence_all(&mut old) == Ok(Progress::Done));
+        let pool: Vec<[u8; 32]> = (0..24)
+            .map(|_| bytes(&mut rng, 32).try_into().unwrap())
+            .collect();
+        let entry = |rng: &mut SplitMix64| {
+            let low = rng.below(64);
+            let high = CacheVersion(low + rng.below(3));
+            let interval = Interval::new(CacheVersion(low), high).unwrap();
+            (pool[rng.below(24) as usize], interval)
+        };
+        let mut held = Vec::new();
+        let covers = if fenced { 80 } else { 0 };
+        for _ in 0..covers {
+            let entry = entry(&mut rng);
+            match by_old.cover_page(&mut old, &[entry]) {
+                Ok(Progress::Done) => held.push(entry),
+                Ok(Progress::Unresolved) => {}
+                Err(_) => break,
+            }
+            if rng.below(16) == 0 {
+                drop(under.release());
+            }
+        }
+        acknowledged += held.len();
+
+        let store = Differential::over(under.clone(), page_shape());
+        let mut new = Client::open(store, MemLog::default()).unwrap();
+        let mut by_new = Fencing::new(&shard, &second, 2).unwrap();
+        assert_eq!(
+            by_new.fence_all(&mut new),
+            Ok(Progress::Done),
+            "case {case}"
+        );
+        drop(under.release());
+        for _ in 0..8 {
+            let late = by_old.cover_page(&mut old, &[entry(&mut rng)]);
+            assert_ne!(late, Ok(Progress::Done), "case {case}: behind the fence");
+        }
+        drop(under.release());
+        let read = Differential::over(under.clone(), page_shape()).read_all(&keys);
+        let pages: Vec<CoveragePage> = (read.into_iter())
+            .map(|item| CoveragePage::decode(&item.unwrap().unwrap().value).unwrap())
+            .collect();
+        assert!(
+            pages.iter().all(|page| page.fence == second.get()),
+            "case {case}"
+        );
+        let stored = Coverage::of_pages(shard.pages, &pages);
+        let carried = by_new.coverage().expect("the successor fenced every page");
+        for (key, interval) in held {
+            for version in [interval.low(), interval.high()] {
+                assert!(
+                    carried.covers(&key, version),
+                    "case {case}: {key:?} {version:?}"
+                );
+                assert!(
+                    stored.covers(&key, version),
+                    "case {case}: {key:?} {version:?}"
+                );
+            }
+        }
+    }
+    assert!(
+        acknowledged > 4_000,
+        "the cases acknowledge entries: {acknowledged}"
+    );
 }
