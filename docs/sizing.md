@@ -1782,12 +1782,14 @@ behind such a write:
   | 3.0 million | 2,350 | 3.4 s |
   | 4.4 million | 1,650 | 4.9 s |
 
-  A pass on a device can take longer. On one volume that took 2,755 MB of fills
-  a second beside it, a pass over 1.53 million objects took 2.42 s. Two such
-  passes fit the region up to 3,380 blocks a second, and at 3,080 the least room
-  read was 471 to 1,650 blocks. Those are times seen on one volume. The journal
-  of an `ebs` owner sends one block a command, and no run on a device took more
-  than 3,400 blocks a second.
+  A pass on a device can take longer. On one volume that took 2,809 MB of fills
+  a second beside the pass, two thirds of its rate, a pass over 1.53 million
+  objects took 2.57 s, and the edge there is about 3,000 blocks a second: in ten
+  minutes at 3,036 in the mean the journal had no room for 1,613 tries beside
+  24.7 million PUTs that it took. At half of its rate, 18.7 million PUTs in ten
+  minutes, none was refused. Those are one run each on one volume.
+  The journal of an `ebs` owner sends one block a command, and no run on a
+  device took more than 3,400 blocks a second.
 
   At a moderate rate a block carries one to five records, and a fill that evicts
   writes two: 8,000 large PUTs a second over a full table asked for 3,500 blocks
@@ -1799,6 +1801,16 @@ behind such a write:
   seconds at a time, again every 6 to 8 seconds, from some 3,000 PUTs a second
   at about a million objects and from between 400 and 2,000 at 1.5 million.
   Those are device readings of one run each and no bound.
+
+  **A volume that clients drive to its full rate for minutes holds single
+  commands back, and longer under a deeper table.** An `ebs` owner that states
+  16,000 operations a second keeps up to 96 commands in flight. On such a
+  volume with two hosts attached, a read's 99th percentile at the full rate was
+  2.1 milliseconds with 16 commands in flight, 11 with 24, 28 with 48 and 52
+  with 96, and the volume carried the same rate each time. At nine tenths of
+  the rate it was 2 milliseconds with 24, 32 and 96. Where the tail of a hit
+  counts, plan a volume's load at nine tenths of its stated rate or less. These
+  are times seen on one volume, in raw commands, and no bound.
 
   On the plan's simulated device, with the pass's unit lengthened so that a
   pressed pass took 9.6 s and 29.9 s, an owner of 32,633 members under 3,500
