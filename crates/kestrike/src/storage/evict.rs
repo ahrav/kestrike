@@ -107,7 +107,7 @@ use super::remove::RemoveError;
 use super::slot::Record;
 use super::tables::{SlotIndex, SlotState, Tables};
 use super::window::{PASS, Stepped};
-use super::word::{self, ABANDONED, ANCHORED, RESERVED, STATE, VISITED, WRITE_MARKS};
+use super::word::{self, ABANDONED, ANCHORED, EVICTED, RESERVED, STATE, VISITED, WRITE_MARKS};
 use crate::index::HASH_CHARGE;
 
 /// Shard-gate attempts one commit makes.
@@ -1833,7 +1833,7 @@ fn apply_mark(tables: &mut Tables<'_>, live: &Pool) -> bool {
         );
     let units = tables.held_units(slot);
     let mut queue = tables.queue();
-    let detached = if in_flight {
+    let detached = if in_flight && slot_word & EVICTED == 0 {
         queue.mark_evicted(slot, units)
     } else {
         queue.detach(slot)

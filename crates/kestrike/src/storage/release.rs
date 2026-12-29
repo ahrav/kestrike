@@ -1499,6 +1499,11 @@ impl Walk<'_, '_> {
                     }
                 }
                 self.tables.mark_waiting(slot);
+                // The queue counts the retired slot's held units in flight while the slot awaits its suffix block.
+                if sighted & EVICTED == 0 {
+                    let units = self.tables.held_units(slot);
+                    self.tables.queue().mark_evicted(slot, units);
+                }
             }
             return;
         }
