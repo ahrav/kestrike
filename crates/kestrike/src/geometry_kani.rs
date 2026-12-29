@@ -91,7 +91,9 @@ mod verification {
         let geometry = geometry.unwrap_or_else(|_| unreachable!("asserted admitted"));
         let bytes: u64 = kani::any();
         kani::assume(bytes < 1 << 24);
-        let quotient = bytes / u64::from(span);
+        let offset = u64::from(span) + bytes;
+        let quotient = geometry.buffers(0, offset..offset + 1).start - 1;
+        assert_eq!(quotient, bytes / u64::from(span));
         assert_eq!(
             geometry.buffers(0, bytes..bytes + 1),
             quotient..quotient + 1
