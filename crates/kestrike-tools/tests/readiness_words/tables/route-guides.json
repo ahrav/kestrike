@@ -3692,7 +3692,7 @@
   {"case": "the_committed_standby_capacity_guide_ties_a_lost_host_to_answered_report_reads_and_ends_the_wait",
    "document": "crates/kestrike-reconciler/src/sources.rs",
    "region": [],
-   "count": {"impl ReportSource for NoReports {\n    fn latest(&mut self, _: Host) -> Result<Option<Vec<u8>>, Unreachable> {\n        Err(Unreachable)\n    }\n}": 1}},
+   "count": {"impl ReportSource for NoReports {\n    fn latest(&mut self, hosts: &[Host]) -> Vec<Result<Option<Vec<u8>>, Unreachable>> {\n        hosts.iter().map(|_| Err(Unreachable)).collect()\n    }\n}": 1}},
   {"case": "the_committed_standby_capacity_guide_ties_a_lost_host_to_answered_report_reads_and_ends_the_wait",
    "document": "crates/kestrike-reconciler/src/run.rs",
    "region": [],
