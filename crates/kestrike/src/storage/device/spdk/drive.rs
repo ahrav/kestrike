@@ -40,7 +40,7 @@ use crate::storage::device::DeviceAcceptance;
 /// The bound of a range's stop, in microseconds of the clock that [`Drive::turn`] receives.
 pub const DRAIN_BOUND_US: u64 = 30_000_000;
 
-type Left = Mutex<Option<(u64, DeviceLease)>>;
+type Kept = Mutex<Vec<(u64, DeviceLease)>>;
 
 #[derive(Debug)]
 pub struct Shared {
@@ -48,8 +48,7 @@ pub struct Shared {
     disabled: AtomicBool,
     /// One word a range: its [`SeatPhase`] in the low three bits and the count of its lends above them.
     phases: Box<[AtomicU64]>,
-    /// Each range retains its driver's `DeviceLease` after the driver drops.
-    leases: Box<[Left]>,
+    leases: Box<[Kept]>,
 }
 
 impl Shared {
@@ -148,8 +147,9 @@ impl Holder for Lent {
     }
 
     fn left(&self, lease: DeviceLease) {
-        let slot = &self.shared.leases[self.range];
-        *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some((self.tenure, lease));
+        let kept = &self.shared.leases[self.range];
+        let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.push((self.tenure, lease));
     }
 }
 
@@ -194,15 +194,19 @@ pub(super) unsafe fn poll_out<N: Native>(
         if unsafe { slots.staging() }.out(pair) == 0 {
             continue;
         }
+        // SAFETY: no native call is in progress, and the caller alone uses the cell.
+        unsafe { slots.staging() }.poll(Some(pair));
         // SAFETY: the caller alone polls the pair, and its callbacks reach the cell alone.
         let rc = unsafe { N::process_completions(handle.as_ptr(), depth) };
         // SAFETY: `ctrlr` remains attached during the flag read.
         let failed = rc >= 0 && unsafe { N::is_failed(ctrlr.as_ptr()) };
-        if !certify::certifies(rc, failed) {
+        // SAFETY: the poll returned, so no callback runs.
+        let staging = unsafe { slots.staging() };
+        staging.poll(None);
+        if !certify::certifies(rc, failed) || staging.crossed != 0 {
             return Err((rc < 0).then_some(-rc));
         }
-        // SAFETY: the poll returned, so no callback runs.
-        unsafe { slots.staging() }.certify();
+        staging.certify();
     }
     Ok(())
 }
@@ -528,11 +532,13 @@ impl<'l, N: Native> Drive<'l, N> {
     }
 
     pub fn ended_proof(&mut self, range: usize) -> Option<DeviceStopped> {
-        let slot = self.shared.leases.get(range)?;
-        let ended =
-            self.disk.state == State::Stopped || self.shared.phase(range) == SeatPhase::Free;
-        let left = slot.lock().unwrap_or_else(PoisonError::into_inner);
-        let (tenure, lease) = ended.then_some(left)?.take()?;
+        let kept = self.shared.leases.get(range)?;
+        let word = self.shared.phases[range].load(Ordering::Acquire);
+        let ended = self.disk.state == State::Stopped || word & 7 == SeatPhase::Free as u64;
+        let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
+        let proven = |(tenure, _): &(u64, DeviceLease)| ended || *tenure < word >> 3;
+        let at = kept.iter().position(proven)?;
+        let (tenure, lease) = kept.swap_remove(at);
         Some(lease.drained(RangeTenure { range, tenure }))
     }
 }

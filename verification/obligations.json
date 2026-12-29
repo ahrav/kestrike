@@ -26279,6 +26279,70 @@
       "reference": "the shard record, the volume state and both commit counts read from the simulated store before the step"
     },
     {
+      "id": "several-owners-give-one-figure-over-their-shared-window",
+      "property": "several-owners-give-one-figure-over-their-shared-window",
+      "transition": "the measuring build's module siblings beside the measuring cell, over the cell's simulated device and no drive: one to four owners in one process, each on a thread of its own with a simulated device, an arena, a state directory and a tape reader of its own, each running the cell's load, steady and saturation phases through the cell's gate, whose release the module's own peer gives; all owners read one counting clock that steps once every running owner has read it since its last step; an owner that starts 50 ms late and pauses at its first 400 clock readings; an owner whose session store refuses its open, one given a processor past the affinity mask, and one whose samples text is bounded two lines behind its steady phase's opening line; samples texts that the cell's own writer forms for two owners whose steady phases run from 1 s to 11 s and from 3 s to 12 s; a table of pairs read from a file by the subcommand's command; no drive, no queue pair and no native call",
+      "invariant": "a phase word is released to an owner once every owner has said as many words, so each owner begins its steady phase at or behind the latest load end and its saturation at or behind the latest steady end; a phase's window runs from its owners' latest begin plus the lead that is left out to their earliest end, a row counts where its end lies in it, and each owner's count, rate and nearest-rank p50, p90 and p99 and the owners' sum are read over that one window: 24 and 12 hits give 4 and 2 a second and 36 hits give 6 a second over six seconds; a record holds each owner's range by name, base and length, its processor, its thread time and its figures beside what the run states, and names no network; it is refused by the owner's name where an owner lacks a phase, and by the phase where the owners share no window; a thread time that one owner lacks leaves the sum without one; ranges that share a byte, an empty range, two ranges of one name and a count of ranges outside one to four are refused ahead of any thread; a phase whose tape rows hold a fill leaves out 15 s and any other 5 s; an owner that fails its start or is cut in a phase voids the run by its index, its range and its cut, and its waiting siblings end at their next phase word; a share is the exponential of the mean of the pairs' log ratios between one-sided 95 percent bounds by Student's t, and a pair whose raw figures part by more than 5 percent is void and adds to no share; the count is where one owner more adds under 3 percent to the hits of both small sizes by the pairs' mean, a count above one beats one owner by its lower bound at both sizes and holds each of twelve rows against one owner, and a share that is missing or void gives no verdict; LIMITS: the simulated device and a counting clock stand in for the drive and CLOCK_MONOTONIC; the cases hold no owner on a queue pair of a shared controller, no raw arm and no row of a drive, and at this head no command of the binary starts the owners: its subcommand judges a table of pairs alone; the twelve rows and the 3 percent are working values of the rule, and a row of a drive is a measurement and no proof",
+      "job": "workspace",
+      "tests": [
+        "storage::device::spdk::hardware_tests::siblings::window_tests::two_shifted_owners_sum_over_the_window_both_share",
+        "storage::device::spdk::hardware_tests::siblings::window_tests::each_owner_and_their_sum_read_the_same_six_seconds",
+        "storage::device::spdk::hardware_tests::siblings::window_tests::a_row_counts_where_its_end_lies_in_the_window_by_its_outcome",
+        "storage::device::spdk::hardware_tests::siblings::window_tests::owners_that_share_no_reading_have_no_window",
+        "storage::device::spdk::hardware_tests::siblings::window_tests::a_line_that_is_no_row_is_refused_by_its_number",
+        "storage::device::spdk::hardware_tests::siblings::record_tests::a_record_holds_each_owner_s_part_over_the_shared_window_and_their_sum",
+        "storage::device::spdk::hardware_tests::siblings::record_tests::an_owner_without_its_phase_voids_the_record_by_name",
+        "storage::device::spdk::hardware_tests::siblings::record_tests::a_thread_time_that_one_owner_lacks_leaves_the_sum_without_one",
+        "storage::device::spdk::hardware_tests::siblings::record_tests::a_record_refuses_owners_that_share_no_window_and_rows_it_cannot_read",
+        "storage::device::spdk::hardware_tests::siblings::record_tests::a_phase_whose_rows_hold_a_fill_leaves_out_fifteen_seconds",
+        "storage::device::spdk::hardware_tests::siblings::refusals_tests::ranges_that_touch_are_refused_ahead_of_any_thread",
+        "storage::device::spdk::hardware_tests::siblings::refusals_tests::an_owner_that_fails_its_start_voids_the_run_by_name",
+        "storage::device::spdk::hardware_tests::siblings::refusals_tests::an_owner_stopped_in_a_phase_voids_the_run_by_name",
+        "storage::device::spdk::hardware_tests::siblings::owners_tests::every_owner_begins_a_phase_behind_the_last_owner_s_end_of_the_phase_before",
+        "storage::device::spdk::hardware_tests::siblings::owners_tests::one_to_four_owners_give_one_record_whose_sum_is_its_owners",
+        "storage::device::spdk::hardware_tests::siblings::pairs_tests::a_share_is_the_mean_log_ratio_between_its_two_t_bounds",
+        "storage::device::spdk::hardware_tests::siblings::pairs_tests::a_share_past_the_table_takes_its_last_and_widest_quantile",
+        "storage::device::spdk::hardware_tests::siblings::pairs_tests::a_pair_whose_raw_runs_part_by_more_than_five_percent_is_void",
+        "storage::device::spdk::hardware_tests::siblings::count_tests::the_count_is_where_one_owner_more_adds_under_three_percent",
+        "storage::device::spdk::hardware_tests::siblings::count_tests::a_miss_of_the_bar_stays_a_miss_beside_the_count",
+        "storage::device::spdk::hardware_tests::siblings::count_tests::a_count_with_a_row_worse_than_one_owner_s_does_not_land",
+        "storage::device::spdk::hardware_tests::siblings::count_tests::a_missing_arm_and_a_void_one_give_no_verdict",
+        "storage::device::spdk::hardware_tests::siblings::count_tests::the_owners_places_are_held_to_the_drive_s_reads_in_flight",
+        "storage::device::spdk::hardware_tests::siblings::judge_tests::a_table_of_pairs_gives_each_share_of_raw_its_voids_and_the_count",
+        "storage::device::spdk::hardware_tests::siblings::judge_tests::a_row_read_once_has_no_share_and_the_count_waits_for_it",
+        "storage::device::spdk::hardware_tests::siblings::judge_tests::a_table_outside_its_form_is_refused_by_its_member",
+        "storage::device::spdk::hardware_tests::siblings::judge_tests::the_command_exits_by_what_its_output_took",
+        "storage::device::spdk::hardware_tests::siblings::judge_tests::the_entry_takes_the_one_word_siblings"
+      ],
+      "controls": [
+        {
+          "test": "storage::device::spdk::hardware_tests::siblings::window_tests::negative_control_a_sum_over_each_owner_s_own_window_holds_rows_outside_the_shared_one",
+          "violation": "the sum holds rows outside the shared window"
+        },
+        {
+          "test": "storage::device::spdk::hardware_tests::siblings::record_tests::negative_control_a_missing_owner_that_reads_as_zero_gives_a_sum",
+          "violation": "a missing owner read as zero"
+        },
+        {
+          "test": "storage::device::spdk::hardware_tests::siblings::owners_tests::negative_control_owners_run_apart_begin_their_steady_phase_ahead_of_a_sibling_s_load",
+          "violation": "an owner began a phase ahead of a sibling's end of the phase before"
+        },
+        {
+          "test": "storage::device::spdk::hardware_tests::siblings::count_tests::negative_control_a_count_taken_because_it_meets_the_bar",
+          "violation": "the count is the least that meets the bar"
+        },
+        {
+          "test": "storage::device::spdk::hardware_tests::siblings::count_tests::negative_control_a_count_that_lands_with_its_worse_row_unread",
+          "violation": "the count lands with a row worse than one owner's"
+        },
+        {
+          "test": "storage::device::spdk::hardware_tests::siblings::count_tests::negative_control_a_void_arm_read_as_a_pass",
+          "violation": "a void arm read as a pass"
+        }
+      ],
+      "reference": "times, counts, rates and ranks worked by hand from the rows the cases lay: an owner's hit every 250 ms from 1 s and a sibling's every 500 ms from 3 s give 24 and 12 rows between 5 s and 11 s; the samples texts come from the cell's own writer, so the reader is held to the form the cell writes; the 0.95 quantiles of Student's t for 1, 2, 19, 39 and 40 degrees of freedom from the standard table, 6.314, 2.920, 1.729, 1.685 and 1.684, with the bounds of two and three log ratios worked from them; the count's tables written out by hand as shares with their bounds, and the figures of the judged table chosen so that each share is a quotient of two of them; the phases' begins and ends that the cell's samples hold for each simulated owner; each control runs its case's assertion over the form the case refuses: a sum over each owner's own window, a part of no rows in a missing owner's place, two owners run one behind the other with no shared gate, the least count that meets the bar, a table whose worse row passes, and a table with no arm void"
+    },
+    {
       "id": "shaper-equal-shares-under-the-qualified-premises",
       "property": "u10-p-shaper-qualified-claim",
       "transition": "two real shapers stepped at equal control periods by literal counts: shaped from measured egresses of 10 and 2 GB/s, nine further shared rises, three held steps, and a rise that takes the lower rate below the floor",

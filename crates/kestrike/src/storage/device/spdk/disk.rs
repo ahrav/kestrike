@@ -2827,7 +2827,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         memory: DmaRange,
         canary: bool,
     ) -> Result<(), SubmitRefusal> {
-        if self.state != State::Running {
+        if self.holder.loss_seen().is_some() || self.state != State::Running {
             return Err(self.gone_refusal());
         }
         if self.medium_withheld {
@@ -2861,7 +2861,10 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
 
     #[cold]
     #[inline(never)]
-    fn gone_refusal(&self) -> SubmitRefusal {
+    fn gone_refusal(&mut self) -> SubmitRefusal {
+        if let Some(event) = self.holder.loss_seen() {
+            self.failed(event, None);
+        }
         let code = match self.state {
             State::Gone(code) => code,
             _ => None,
@@ -3109,14 +3112,8 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
         command: ReservationCommand,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
-        if self.state != State::Running {
-            return Err(refusal(
-                RefusalReason::DeviceGone,
-                match self.state {
-                    State::Gone(code) => code,
-                    _ => None,
-                },
-            ));
+        if self.holder.loss_seen().is_some() || self.state != State::Running {
+            return Err(self.gone_refusal());
         }
         if self.authority.as_ref().is_some_and(|a| match command {
             ReservationCommand::Report { .. } => false,
@@ -3285,12 +3282,14 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
             let limit = u32::try_from(sink.remaining())
                 .unwrap_or(u32::MAX)
                 .min(self.limits.depth);
+            self.staging().poll(Some(pair));
             // SAFETY: the qpair is live and polled only on this thread; callbacks reach only the staging cell.
             let rc = unsafe { N::process_completions(self.pairs[pair].as_ptr(), limit) };
+            self.staging().poll(None);
             // SAFETY: reads the controller's failure flag, which only a successful poll consults.
             let failed = rc >= 0 && unsafe { N::is_failed(self.ctrlr.as_ptr()) };
             self.latch_staged_event();
-            let healthy = certify::certifies(rc, failed);
+            let healthy = certify::certifies(rc, failed) && self.staging().crossed == 0;
             if healthy {
                 self.staging().certify();
             } else {

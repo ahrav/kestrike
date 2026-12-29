@@ -1423,3 +1423,169 @@ fn the_loop_lends_each_range_once_and_returns_behind_the_controller_s_proven_sto
     assert_eq!(drive.turn(clock.get()), Turn::Stopped);
     assert!(drive.detach(&Unregistered::scripted()).is_ok());
 }
+
+/// Returns each proof to the registration it names and answers how many came.
+fn returned(
+    drive: &mut Lender,
+    range: usize,
+    registrations: &mut [&mut ArenaRegistration<'static>],
+) -> usize {
+    let mut proofs = 0;
+    while let Some(proof) = drive.ended_proof(range) {
+        let named = proof.device().registration();
+        let own = registrations.iter_mut().find(|own| own.id() == named);
+        let own = own.expect("a proof names the registration that leased its driver");
+        own.device_stopped(proof).unwrap();
+        proofs += 1;
+    }
+    proofs
+}
+
+#[test]
+fn each_dropped_tenure_s_lease_comes_back_as_a_proof_where_the_next_tenure_is_lent_ahead_of_it() {
+    let mut drive = lender("two-drops");
+    let (first, sibling) = (owner(&mut drive, 0), owner(&mut drive, 1));
+    let first_registration = first.registration;
+    drop(first.disk);
+    assert_eq!(drive.turn(0), Turn::Lending);
+    let second = owner(&mut drive, 0);
+    let second_registration = second.registration;
+    drop(second.disk);
+    assert_eq!(drive.turn(1), Turn::Lending);
+    assert_eq!(
+        drive.shared.phase(0),
+        SeatPhase::Free,
+        "premise: the holder drained both tenures"
+    );
+    let proofs = returned(
+        &mut drive,
+        0,
+        &mut [&mut *first_registration, &mut *second_registration],
+    );
+    assert_eq!(
+        (
+            proofs,
+            first_registration.devices(),
+            second_registration.devices()
+        ),
+        (2, 0, 0),
+        "each dropped driver's lease returns to its own registration"
+    );
+    assert_eq!(sibling.phase(), SeatPhase::Lent);
+    assert_eq!(controller_calls(), 0, "{:?}", calls());
+}
+
+#[test]
+fn a_stopped_driver_dropped_beside_its_range_s_next_tenure_gives_its_proof_while_that_tenure_serves()
+ {
+    let mut drive = lender("dropped-beside");
+    let mut old = owner(&mut drive, 0);
+    assert_eq!(old.submit(true, 0, 0), Ok(()));
+    assert_eq!(old.disk.quiesce(), QuiesceStatus::Stopped);
+    assert_eq!(drive.turn(0), Turn::Lending);
+    let mut next = owner(&mut drive, 0);
+    assert_eq!(next.submit(true, 0, 0), Ok(()));
+    let old_registration = old.registration;
+    drop(old.disk);
+    assert_eq!(next.phase(), SeatPhase::Lent);
+    let proofs = returned(&mut drive, 0, &mut [&mut *old_registration]);
+    assert_eq!(
+        (proofs, old_registration.devices()),
+        (1, 0),
+        "the drained tenure's proof waits for no later tenure's end"
+    );
+    assert_eq!(next.registration.devices(), 1);
+    assert_eq!(next.pick(4), [(0, 0)], "the next tenure serves on");
+    assert!(
+        drive.ended_proof(0).is_none(),
+        "the serving tenure's lease stays with its driver"
+    );
+}
+
+#[test]
+fn a_callback_of_another_pair_inside_a_stop_s_poll_certifies_nothing_and_closes_the_drive() {
+    for dropped in [false, true] {
+        let mut drive = lender(&format!("crossed-{dropped}"));
+        let mut stopping = owner(&mut drive, 0);
+        stall();
+        assert_eq!(stopping.submit(true, 0, 0), Ok(()));
+        assert_eq!(stopping.submit(false, 1, 5), Ok(()));
+        assert!(stopping.pick(4).is_empty());
+        assert_eq!(
+            pairs_of(Call::Submit, 0),
+            [0, 1],
+            "premise: the write is out on the first pair and the read on the second"
+        );
+        SCRIPT.with_borrow_mut(|script| {
+            script.finished.clear();
+            script.queued.retain(|&submission| submission != 1);
+            script.replay.push_back((1, Some(0)));
+        });
+        let from = calls().len();
+        let Owner {
+            mut disk, pages, ..
+        } = stopping;
+        match dropped {
+            false => {
+                assert_eq!(
+                    disk.quiesce(),
+                    QuiesceStatus::Pending,
+                    "the stop certifies no callback of another pair"
+                );
+                assert!(disk.stop_proof().is_none());
+            }
+            true => drop(disk),
+        }
+        assert_eq!(drive.turn(0), Turn::Closing, "dropped {dropped}");
+        assert_eq!(
+            pairs_of(Call::Poll, from),
+            [0],
+            "dropped {dropped}: the first pair's poll ran both callbacks"
+        );
+        assert_eq!(
+            drive.shared.phase(0),
+            SeatPhase::Quiet,
+            "dropped {dropped}: the range is not free"
+        );
+        assert!(
+            drive.ended_proof(0).is_none(),
+            "dropped {dropped}: no proof ahead of the controller's disable"
+        );
+        assert_eq!(
+            drive.lend(0, HeadSlots::Zeros).err(),
+            Some(LendRefusal::Closed),
+            "dropped {dropped}"
+        );
+        drop(pages);
+    }
+}
+
+#[test]
+fn a_driver_refuses_a_submit_behind_its_sibling_s_loss_with_no_pick_between() {
+    let mut drive = lender("loss-ahead-of-a-submit");
+    let (mut seeing, mut sibling) = (owner(&mut drive, 0), owner(&mut drive, 1));
+    SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-libc::ENXIO));
+    assert_eq!(seeing.submit(true, 0, 0), Err(RefusalReason::DeviceGone));
+    assert!(
+        sibling.disk.lost(),
+        "premise: the sibling reads the flag with no pick"
+    );
+    let from = calls().len();
+    for (write, token) in [(true, 0), (false, 1)] {
+        assert_eq!(
+            sibling.submit(write, token, token),
+            Err(RefusalReason::DeviceGone),
+            "a driver that reads lost takes no command: write {write}"
+        );
+    }
+    assert_eq!(calls().len(), from, "a refused submit makes no native call");
+    assert_eq!(
+        sibling.disk.controller_event(),
+        Some(ControllerEvent::Reset)
+    );
+    assert_eq!(sibling.disk.witness().accepted, 0);
+    assert_eq!(drive.turn(0), Turn::Closing);
+}
+
+#[path = "drive_acts_tests.rs"]
+mod acts;
