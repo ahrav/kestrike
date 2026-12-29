@@ -678,6 +678,14 @@ impl AttachShape {
         }
     }
 
+    /// The result bounds the layout's delta-block count.
+    pub(crate) const fn delta_region(kind: DeviceKind) -> u64 {
+        match kind {
+            DeviceKind::Nvme | DeviceKind::Hdd => 65_536,
+            DeviceKind::Ebs => 16_384,
+        }
+    }
+
     /// Maintenance keeps one object slot free for each `free_slot_share` slots on a device of `kind`.
     pub(crate) const fn free_slot_share(kind: DeviceKind) -> usize {
         match kind {

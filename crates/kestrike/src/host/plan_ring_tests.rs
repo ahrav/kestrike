@@ -6,8 +6,8 @@ use std::sync::atomic::Ordering;
 
 use super::{
     DeviceKind, LAB, Plan, Round, Stepping, Volume, configured, created, first_generation,
-    fresh_tests, media, nvme_facts, opened, planned_on, shared_table, single, single_reach_served,
-    single_reach_serving, volume_record,
+    fresh_tests, laid, media, nvme_facts, opened, planned_on, recorded_on, shared_table, single,
+    single_reach_served, single_reach_serving, volume_record,
 };
 use crate::failover::records::{Namespace, Reach, Record, ShardRecord, VolumeRecord, delta_blocks};
 use crate::host::config::Config;
@@ -225,7 +225,13 @@ struct Kept {
     capture: u32,
 }
 
-fn kept_through_the_ring(payload: u64, keys: u64, total: u64, work: usize) -> Kept {
+fn kept_through_the_ring(
+    payload: u64,
+    keys: u64,
+    total: u64,
+    work: usize,
+    recorded: Option<u64>,
+) -> Kept {
     use super::{MAINTAIN_TIMES, domain, get, put_for};
     use crate::net::{Outcome as Fetched, UploadOutcome};
     use crate::storage::IO_UNIT;
@@ -238,10 +244,14 @@ fn kept_through_the_ring(payload: u64, keys: u64, total: u64, work: usize) -> Ke
         volume_bytes,
         ..configured()
     };
-    let probe = planned_on(&sized(1 << 30), DeviceKind::Nvme).expect("the keys plan");
+    let plan_of = |config: &Config| match recorded {
+        Some(most) => recorded_on(config, Some(DeviceKind::Nvme), &laid(keys, most)),
+        None => planned_on(config, DeviceKind::Nvme),
+    };
+    let probe = plan_of(&sized(1 << 30)).expect("the keys plan");
     let prefix = probe.layout().units;
     let config = sized((prefix + payload) * IO_UNIT as u64);
-    let plan = planned_on(&config, DeviceKind::Nvme).expect("the sizing plans");
+    let plan = plan_of(&config).expect("the sizing plans");
     let record = VolumeRecord {
         layout: plan.layout(),
         ..volume_record()
@@ -308,14 +318,25 @@ fn kept_through_the_ring(payload: u64, keys: u64, total: u64, work: usize) -> Ke
 
 #[test]
 fn an_owner_of_single_reach_that_evicts_through_four_regions_keeps_the_keys_it_published_last() {
-    let kept = kept_through_the_ring(32_768, 65_536, 65_536, 4);
-    assert_eq!(kept.region, 16_387);
+    four_regions(None, 65_539);
+}
+
+#[test]
+fn an_owner_over_a_volume_record_of_16384_delta_blocks_evicts_through_four_of_its_regions_and_keeps_the_keys_it_published_last()
+ {
+    four_regions(Some(16_384), 16_387);
+}
+
+fn four_regions(recorded: Option<u64>, region: u64) {
+    let fills = 4 * (region - 3);
+    let kept = kept_through_the_ring(32_768, 65_536, fills, 4, recorded);
+    assert_eq!(kept.region, region);
     assert_eq!(
         (kept.published, kept.rolls, &kept.exit),
-        (65_536, 0, &Exit::Stopped),
+        (fills, 0, &Exit::Stopped),
         "{kept:?}"
     );
-    assert!(kept.cut > 2 * 16_387 && kept.capture >= 4, "{kept:?}");
+    assert!(kept.cut > 2 * region && kept.capture >= 4, "{kept:?}");
     assert!(kept.members >= 32_000, "premise: {kept:?}");
     let refused: u64 = kept.refused.values().sum();
     assert!(

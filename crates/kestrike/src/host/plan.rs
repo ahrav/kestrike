@@ -249,6 +249,7 @@ const SUFFIX_REGION: u64 = 2 * (SUFFIX.step + SUFFIX.margin) + SUFFIX.limits.unc
 /// block is sealed at the poll behind its first record, so one client's changes behind the suffix's opening take
 /// a block each.
 const CHANGES_A_KEY: u64 = 4;
+/// [`Plan::recorded`] accepts `JOURNAL_MAX` when that delta-block limit reproduces the recorded layout.
 const JOURNAL_MAX: u64 = 16_384;
 /// The layout reserves capacity for `SPARE` objects beyond `keys_max`.
 const SPARE: u32 = 64;
@@ -492,10 +493,10 @@ pub(crate) fn recovery_cpus_below(limit: u32) -> Result<(CpuSet, u32), String> {
 
 /// The volume record's layout for `keys` keys whose largest object holds `largest` bytes: [`SLOTS`] checkpoint
 /// slots for the entry cap and, beyond them, a delta block for each of [`CHANGES_A_KEY`] changes a key, held
-/// between [`JOURNAL_MIN`] and [`JOURNAL_MAX`], rounded up to the root's unit. The rounding adds three blocks for
+/// between [`JOURNAL_MIN`] and `most`, rounded up to the root's unit. The rounding adds three blocks for
 /// every sizing: the slots end one unit past a multiple of the root's four, and the blocks asked are a multiple
 /// of four.
-fn layout(keys: u64, largest: u64, spare: u32) -> Result<Layout, String> {
+fn layout(keys: u64, largest: u64, spare: u32, most: u64) -> Result<Layout, String> {
     let extents = largest.div_ceil(EXTENT_PAYLOAD);
     let cap = (keys.checked_add(u64::from(spare)))
         .and_then(|objects| objects.checked_mul(extents))
@@ -503,7 +504,9 @@ fn layout(keys: u64, largest: u64, spare: u32) -> Result<Layout, String> {
     let entries = u32::try_from(cap).map_err(|_| "the entry cap passes its type")?;
     let floor = prefix_floor(SLOTS, cap).ok_or("the entry cap has no prefix floor")?;
     let slot = u32::try_from(slot_units(cap)).map_err(|_| "the slot's units pass their type")?;
-    let journal = (keys.saturating_mul(CHANGES_A_KEY)).clamp(JOURNAL_MIN, JOURNAL_MAX);
+    let journal = (keys.saturating_mul(CHANGES_A_KEY))
+        .min(most)
+        .max(JOURNAL_MIN);
     let units = (floor.checked_add(journal))
         .and_then(|units| units.checked_next_multiple_of(MAX_ROOT_UNIT / IO_UNIT as u64))
         .ok_or("the metadata prefix passes its type")?;
@@ -945,14 +948,23 @@ pub struct Plan {
     suffix: SuffixBounds,
     /// The slots one walk turn of a capture pass visits.
     walk_slots: u32,
+    /// The tuple stores delta-block limits: the selected limit first, then the limits the device kind admits for
+    /// volume records.
+    region: (u64, [u64; 2]),
 }
 
 impl Plan {
-    fn free(config: &Config, kind: crate::bind::DeviceKind) -> Option<u32> {
+    /// `laid` returns `None` if `object_bytes` exceeds `OBJECT_LIMIT`, conversion to `usize` fails, adding
+    /// `METADATA_CAP` overflows, or `layout` rejects `most` or another layout argument.
+    fn laid(config: &Config, most: u64) -> Option<Layout> {
         let largest = (usize::try_from(config.object_bytes).ok())
             .filter(|_| config.object_bytes <= OBJECT_LIMIT)?
             .checked_add(METADATA_CAP)?;
-        let layout = layout(config.keys_max, largest as u64, SPARE).ok()?;
+        layout(config.keys_max, largest as u64, SPARE, most).ok()
+    }
+
+    fn free(config: &Config, kind: crate::bind::DeviceKind) -> Option<u32> {
+        let layout = Self::laid(config, AttachShape::delta_region(kind))?;
         let keys = usize::try_from(config.keys_max).ok()?;
         let share = AttachShape::free_slot_share(kind);
         u32::try_from(free_slots(layout.entries as usize, keys, share)?).ok()
@@ -967,6 +979,36 @@ impl Plan {
             return Err(refused(&STATED)(RATE_WAITS.to_owned()));
         }
         Self::of(config, recovery, mapped)
+    }
+
+    /// Returns the plan of `config` for a volume whose record holds the layout `recorded`. The plan uses the
+    /// delta-block limit under which `config` lays out `recorded`.
+    ///
+    /// # Errors
+    ///
+    /// `recorded` refuses explicit volume rate limits and propagates errors from `regioned`. It returns a
+    /// refusal under the entry cap's two keys when no delta-block limit the device kind admits lays out
+    /// `recorded` for `config`.
+    pub fn recorded(
+        config: &Config,
+        recovery: CpuSet,
+        mapped: Option<&NvmeBinding>,
+        recorded: &Layout,
+    ) -> Result<Self, Refused> {
+        if config.volume_iops.is_some() || config.volume_bytes_per_sec.is_some() {
+            return Err(refused(&STATED)(RATE_WAITS.to_owned()));
+        }
+        let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
+        let admitted = [AttachShape::delta_region(kind), JOURNAL_MAX];
+        let stated = (admitted.into_iter())
+            .find(|most| Self::laid(config, *most).as_ref() == Some(recorded));
+        match stated {
+            Some(most) => Self::regioned(config, recovery, mapped, most),
+            None => {
+                let plan = Self::regioned(config, recovery, mapped, admitted[0])?;
+                Err(refused(&ENTRIES)(plan.unplanned(recorded)))
+            }
+        }
     }
 
     /// The plan of `config`, whose recovery helpers run on `recovery`.
@@ -1006,6 +1048,16 @@ impl Plan {
         config: &Config,
         recovery: CpuSet,
         mapped: Option<&NvmeBinding>,
+    ) -> Result<Self, Refused> {
+        let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
+        Self::regioned(config, recovery, mapped, AttachShape::delta_region(kind))
+    }
+
+    fn regioned(
+        config: &Config,
+        recovery: CpuSet,
+        mapped: Option<&NvmeBinding>,
+        most: u64,
     ) -> Result<Self, Refused> {
         let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
         let flush_ns = AttachShape::suffix_flush_ns(kind);
@@ -1055,7 +1107,8 @@ impl Plan {
             ))
         })?;
         let caps = owner(config.endpoint, &requests, AttachShape::batch(kind));
-        let layout = layout(config.keys_max, largest as u64, SPARE).map_err(refused(&ENTRIES))?;
+        let layout =
+            layout(config.keys_max, largest as u64, SPARE, most).map_err(refused(&ENTRIES))?;
         let region = crate::failover::records::delta_blocks(&layout);
         let suffix = suffix_bounds(flush_ns, kept, region);
         let keys = usize::try_from(config.keys_max)
@@ -1205,6 +1258,7 @@ impl Plan {
             budgets,
             suffix,
             walk_slots,
+            region: (most, [AttachShape::delta_region(kind), JOURNAL_MAX]),
         };
         let arena = (planned.arena().validate())
             .map_err(|error| reservations(format!("arena config: {error:?}")))?;
@@ -1479,30 +1533,47 @@ impl Plan {
             ));
         }
         if volume.layout != self.layout {
-            let (recorded, planned) = (volume.layout, self.layout);
-            let way = match self.keys_of(&recorded) {
-                Some(keys) => format!("a `keys_max` of {keys} plans the recorded layout"),
-                None => format!(
-                    "no `keys_max` plans the recorded layout at this `object_bytes`; its delta region holds {} \
-                     blocks",
-                    crate::failover::records::delta_blocks(&recorded)
-                ),
-            };
-            return Err(format!(
-                "the volume record holds another layout than the plan's: {recorded:?} against {planned:?}; {way}"
-            ));
+            return Err(self.unplanned(&volume.layout));
         }
         Ok(())
     }
 
-    /// Returns the `keys_max` whose layout at this plan's largest object equals `recorded`, or `None`.
-    fn keys_of(&self, recorded: &Layout) -> Option<u64> {
+    fn unplanned(&self, recorded: &Layout) -> String {
+        let planned = self.layout;
+        let blocks = delta_blocks(recorded);
+        let (made, _) = self.region;
+        let way = match self.keys_of(recorded) {
+            Some((keys, most)) if most == made => {
+                format!("a `keys_max` of {keys} plans the recorded layout")
+            }
+            Some((keys, most)) => format!(
+                "a `keys_max` of {keys} plans the recorded layout under a delta region of up to {most} blocks, \
+                 which this plan's device kind admits beside this plan's {made}: a start that plans by its \
+                 volume's record (`Plan::recorded`) plans it"
+            ),
+            None => format!(
+                "no `keys_max` plans the recorded layout at this `object_bytes`; its delta region holds {blocks} \
+                 blocks"
+            ),
+        };
+        format!(
+            "the volume record holds another layout than the plan's: {recorded:?} against {planned:?}; {way}"
+        )
+    }
+
+    /// Returns the `keys_max` whose layout at this plan's largest object equals `recorded` under an admitted
+    /// delta-block limit, together with the matching limit, or `None` if neither limit reproduces `recorded`.
+    fn keys_of(&self, recorded: &Layout) -> Option<(u64, u64)> {
         let largest = (self.storage.body_cap()).checked_add(self.storage.metadata_cap())? as u64;
         let objects = u64::from(recorded.entries) / largest.div_ceil(EXTENT_PAYLOAD).max(1);
         let keys = objects
             .checked_sub(u64::from(SPARE))
             .filter(|keys| *keys > 0)?;
-        (layout(keys, largest, SPARE).ok()? == *recorded).then_some(keys)
+        let lays = |most: &u64| layout(keys, largest, SPARE, *most).ok().as_ref() == Some(recorded);
+        let (made, admitted) = self.region;
+        ([made].into_iter().chain(admitted))
+            .find(lays)
+            .map(|most| (keys, most))
     }
 }
 
