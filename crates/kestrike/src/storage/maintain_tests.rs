@@ -5092,3 +5092,30 @@ fn the_first_round_behind_a_start_with_no_mark_loses_304_reads_of_a_set_of_1_200
         tally.missed
     );
 }
+
+#[test]
+fn free_units_over_the_low_mark_beside_both_wanted_runs_leave_a_pool_of_small_members_at_rest() {
+    let read = DomainReport {
+        members: 7_432,
+        charge_units: 63,
+        used_units: 7_432,
+        low_units: 758,
+        min_free_slots: 0,
+        free_units: 806,
+        placeable_units: 126,
+        longest_run: 63,
+        kept_run: 63,
+        runs_free: 2,
+        runs_out: 0,
+        runs_wanted: 2,
+        ..ready(6).domain_report().unwrap()
+    };
+    assert!(
+        !read.runs_short(),
+        "premise: both wanted runs stand free: {read:?}"
+    );
+    assert!(
+        !read.short(),
+        "806 units stand free over a mark of 758 and both runs stand, so no one-unit member leaves: {read:?}"
+    );
+}
