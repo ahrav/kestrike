@@ -2402,6 +2402,7 @@ fn a_path_write_that_clears_a_leftover_returns_while_standard_error_takes_no_byt
 #[test]
 fn a_path_write_whose_clearing_fails_returns_the_unlink_s_error_and_the_next_write_clears() {
     use super::record_step::{RecordStep, SCRIPT, Script, Scripted};
+    let _live = Live::enter();
     let dir = scratch("clear-unlink");
     let (path, staging) = (dir.join("record"), dir.join("record.tmp"));
     Mappings::write_bytes(&path, b"the earlier record").unwrap();

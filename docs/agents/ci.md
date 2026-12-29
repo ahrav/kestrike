@@ -97,6 +97,13 @@ Pull requests and pushes to `main` run, in dependency order:
    runs of 2026-12-28, where the test process itself read
    2,972 to 3,441 MiB in seven runs; the entry of 2026-12-23 under
    "Judges and receipts" in `docs/DECISIONS.md` holds the measurement.
+   The reading of 2026-12-22 was taken ahead of `opt-level = 2` for the
+   tools crate in the dev profile: the launcher passes its build no
+   profile value, so the fresh build compiles the tools crate at that
+   level. One reading at each level, 4,732 MiB at level 0 and 5,098 MiB
+   at level 2, stands with its frame in the entry of 2026-12-27 on the
+   dev profile's level for the tools crate, under "Tooling" in
+   `docs/DECISIONS.md`.
    A test executable of the `kestrike` crate fixes glibc's trim
    threshold at 128 KiB at its start where `PEAK_RSS_OWN` and
    `PEAK_RSS_RUNNER` are set, the process that `PEAK_RSS_RUNNER` names
@@ -3253,7 +3260,12 @@ The warm-recovery measurement frame lives in `verification/measurement/`:
 frame and statistics versions by SHA-256, and `revisions.json`, which logs
 each version's digest. Changing a record's bytes takes a new version and a new
 log entry, and a new frame or statistics version also re-pins
-`verification/measurement/sizing.json`. CI runs
+`verification/measurement/sizing.json`. For a campaign that names a target and
+whose own policy pin names a version above `LAST_TARGETLESS` of
+`crates/kestrike-tools/src/measurement_frame/vocabulary.rs`, the judge also
+reads `claimed-improvement.json` of `verification/measurement/` at the measured
+commit: one JSON object of exactly the members `class`, `field` and `stratum`,
+each a nonempty text, the stratum one of the hit gate's phases or `all`. CI runs
 `bash scripts/tool.sh measurement-frame check --base REV` with REV the pull
 request's base commit, the previous main commit for a push
 to main, and `origin/main` for scheduled and manual runs; it refuses a log
@@ -7808,19 +7820,32 @@ without the attribute takes its old name in that file. The scan evaluates no
 `cfg` and does not read one that stands on an enclosing module. A function in a
 macro's input counts as declared. A macro template's function is compared under
 its written name, such as `$name`, in the file that holds the template, and no
-call of the macro is followed.
+call of the macro is followed. `ignore-existing` and the report of a new
+ignored test read an ignore attribute ahead of a template's function under the
+same written name.
 
 A loss is seen only where the merge base that the scan compares holds the case.
 The hook compares with the old remote tip, or with the merge base with
 `origin/main` for a new ref or a tip that this clone lacks. So a merge can
-bring a case from another branch, drop its attribute, and pass the hook. After
-such a merge, scan against the branch that held the case:
-`bash scripts/tool.sh scan-weakened-tests --base origin/main` where that branch
-is `main`. The CI step scans a pull request from its base branch, for a branch
-of this repository and only while `agent-checks` is enabled.
+bring a case from another branch, drop its attribute, and pass the hook. A
+rebase passes it the same way: a branch that is rebased onto a commit holding
+a case the old remote tip lacks, and pushed again, can drop that case's
+attribute. After either, scan against the commit that held the case, named by
+its id: `bash scripts/tool.sh scan-weakened-tests --base HEAD^2` where the
+merge is the head, and `--base` with the full id of the commit rebased onto
+after a rebase. `origin/main` can stand behind the local `main` that was
+merged, and a scan from it then misses the loss.
+
+The CI step scans a pull request where four conditions hold. The pull
+request's branch is of this repository, which the `if` of the
+`comment-policy` job requires. `agent-checks` is enabled. A run started: the
+workflow's `pull_request` trigger lists no activity types, so GitHub starts
+one when the pull request is opened or reopened or its branch takes a push,
+and none when its base branch changes. Each earlier step of the job passed,
+since the step carries no `if`.
 
 A pushed ref with no comparison base prints that its scan was skipped. The CI
-step still scans its pull request under the same two conditions.
+step still scans its pull request under the same four conditions.
 
 ### The landed format table
 
