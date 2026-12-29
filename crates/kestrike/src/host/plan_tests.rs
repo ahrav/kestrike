@@ -4810,6 +4810,9 @@ mod flush;
 #[path = "plan_ring_tests.rs"]
 mod ring;
 
+#[path = "plan_age_tests.rs"]
+mod age;
+
 #[path = "plan_small_first_tests.rs"]
 mod small_first;
 
