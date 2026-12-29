@@ -1571,6 +1571,68 @@ fn a_request_of_several_commands_counts_as_many_against_a_queue() {
 }
 
 #[test]
+fn processors_on_one_device_queue_share_its_entries() {
+    for (cpus, queues, held) in [("0,2", [0, 0], 3), ("0-1", [0, 1], 6)] {
+        let cell = Cell::new("measure-raw-shared-queue");
+        cell.fact(0, "device/sqsize", "3\n");
+        let shape = "--load random-read --size 4096 --depth 4 --queues 2";
+        let line = format!("{} --cpus {cpus} --limit-s 600 {shape}", cell.drive(0));
+        cell.run(Word::Point, &line).expect("the point is taken");
+        let record = cell.record();
+        let map = items(of(&record, "drives.0.processor_queues")).iter();
+        let map = map.map(|pair| items(pair)[1].clone());
+        assert_eq!(map.collect::<Vec<_>>(), queues.map(Value::Integer));
+        assert_eq!(*of(&record, "rungs.0.asked_in_flight"), Value::Integer(8));
+        for member in ["device_in_flight", "device_commands"] {
+            let counted = of(&record, &format!("rungs.0.{member}"));
+            assert_eq!(*counted, Value::Integer(held), "{member} on {cpus}");
+        }
+    }
+}
+
+#[test]
+fn a_limit_under_the_least_seconds_of_sustained_s_overwrites_writes_no_drive() {
+    let run = |limit: u64| {
+        let cell = Cell::new("measure-raw-least");
+        let drive = cell.drive(0);
+        let line = format!("{drive} --condition sustained --cpus 0-1 --limit-s {limit}");
+        let made = cell.run(Word::Condition, &line);
+        assert_eq!(made.is_err(), cell.starts() == 0, "{made:?}");
+        assert_eq!(made.is_err(), !cell.at("asked").exists(), "{made:?}");
+        assert_eq!(made.is_err(), !cell.at("record").exists(), "{made:?}");
+        made
+    };
+    run(450).expect("six runs of 75 s");
+    assert_eq!(
+        run(449).expect_err("a second short of six runs"),
+        "--limit-s 449 ends the command ahead of the 450 s that the overwrites of sustained run \
+         at the least"
+    );
+}
+
+#[test]
+fn a_point_behind_overwrites_that_settled_runs_past_the_end_of_their_time() {
+    let mut cell = Cell::new("measure-raw-settled-end");
+    cell.host.overwrites = Limits {
+        runs_least: 5,
+        most: Duration::from_secs(3),
+    };
+    cell.write("behavior", "[ \"$count\" = 8 ] && sleep 4\n");
+    let line = format!(
+        "{} --condition sustained --span 4194304 {COMMON} {POINT}",
+        cell.drive(0)
+    );
+    cell.run(Word::Point, &line)
+        .expect("the point runs 4 s, past the 3 s of the overwrites");
+    let record = cell.record();
+    let step = of(&record, "condition.steps.2");
+    assert_eq!(*of(step, "step"), text("overwrite"));
+    assert_eq!(*of(step, "settled"), Value::Bool(true));
+    assert_eq!(cell.starts(), 8);
+    assert_eq!(items(of(&record, "rungs")).len(), 1);
+}
+
+#[test]
 fn a_sweep_s_deepest_rung_fits_the_memory_that_is_available() {
     let run = |kib: u64| {
         let cell = Cell::new("measure-raw-memory");
@@ -1840,14 +1902,27 @@ fn a_sustained_sweep_overwrites_ahead_of_each_load_until_the_drive_settles() {
 
     fs::remove_file(cell.at("record")).expect("the record goes");
     fs::remove_file(cell.at("starts")).expect("the count goes");
-    cell.write("behavior", "[ \"$count\" = 4 ] && exec sleep 60\n");
+    let stalls = "[ \"$count\" = 3 ] && sleep 3\n[ \"$count\" = 4 ] && exec sleep 60\n";
+    cell.write("behavior", stalls);
     cell.host.overwrites.most = Duration::from_secs(5);
     let refusal = cell
         .run(Word::Sweep, &line)
         .expect_err("a run past the phase");
-    assert!(refusal.contains("and was killed"), "{refusal}");
+    assert_eq!(
+        refusal,
+        "a drive has not settled in the 5 s that its overwrites may take: fio ran past them and \
+         was killed"
+    );
     let record = cell.record();
     assert_eq!(*of(&record, "condition.steps.2.runs"), Value::Integer(1));
+    let took = match of(&record, "condition.steps.2.seconds") {
+        Value::Decimal(seconds) => seconds.parse::<f64>().expect("seconds"),
+        other => panic!("{other:?}"),
+    };
+    assert!(
+        (5.0..8.0).contains(&took),
+        "the 5 s end 5 s behind the first run's start, not behind the second's: {took}"
+    );
     fs::remove_file(cell.at("record")).expect("the record goes");
     fs::remove_file(cell.at("starts")).expect("the count goes");
     cell.host.overwrites.most = Duration::from_secs(60);

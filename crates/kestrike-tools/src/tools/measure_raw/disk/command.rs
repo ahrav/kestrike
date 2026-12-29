@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use super::super::NAME;
 use super::super::bounded::{unfinished, within};
+use super::super::image::IMAGE_MAX_BYTES;
 use super::super::run::{RELEASE, helped, said};
 use super::asked::{self, Asked, Condition, DEPTH_MAX, MIB, Point, SIZE_LEAST, Word, processors};
 use super::climb::{Bound, climbed, reaches, rises};
@@ -33,7 +34,6 @@ const WORKLOAD_MAX_BYTES: u64 = 1 << 20;
 /// The limit is 511 segments of 8 jobs each.
 const FIO_JOBS_MAX: u64 = 4_088;
 const FILES_BESIDE: u64 = 32;
-const IMAGE_MAX_BYTES: u64 = 1 << 30;
 const SLACK: Duration = Duration::from_secs(30);
 const RELEASE_WITHIN: Duration = Duration::from_secs(10);
 const RUNG_S: (u64, u64) = (2, 10);
@@ -214,6 +214,14 @@ impl Command<'_> {
             Condition::Sustained => self.overwriting(),
             _ => 1,
         };
+        let least = (self.host.overwrites.runs_least as u64).saturating_mul(OVERWRITE_S);
+        if self.asked.condition == Condition::Sustained && self.asked.limit.as_secs() < least {
+            return Err(format!(
+                "--limit-s {} ends the command ahead of the {least} s that the overwrites of \
+                 sustained run at the least",
+                self.asked.limit.as_secs()
+            ));
+        }
         let shared = (1..=over).map(|times| times * queues);
         let shared = shared.filter(|shared| shared % over == 0).min();
         self.unit = MIB * shared.unwrap_or(queues);
@@ -357,10 +365,18 @@ impl Command<'_> {
             .spawn()
             .map_err(|error| format!("fio does not start: {error}"))?;
         let left = self.left();
-        let limit = own.map_or(left, |own| own.min(left));
+        let phase = self.cutoff.get();
+        let phase = phase.map(|cutoff| cutoff.saturating_duration_since(Instant::now()));
+        let limit = own.into_iter().chain(phase).min();
+        let limit = limit.map_or(left, |limit| limit.min(left));
         match process::captured_from(&mut child, limit, &INTERRUPT) {
             Ok(Ok(Some(output))) => Ok(output),
             Ok(Ok(None)) if limit == left => Err(format!("{} and killed fio", self.reached())),
+            Ok(Ok(None)) if Some(limit) == phase => Err(format!(
+                "a drive has not settled in the {} s that its overwrites may take: fio ran past \
+                 them and was killed",
+                self.host.overwrites.most.as_secs()
+            )),
             Ok(Ok(None)) => Err(format!("fio ran past {} s and was killed", limit.as_secs())),
             Ok(Err(error)) => {
                 let end = match child.kill().and_then(|()| child.wait()) {
@@ -398,10 +414,7 @@ impl Command<'_> {
             return foreign("between two runs of fio".to_owned());
         }
         let (reaped, begun) = (own()?, Instant::now());
-        let phase = self.cutoff.get();
-        let phase = phase.map(|cutoff| cutoff.saturating_duration_since(Instant::now()));
-        let limits = own_s.map(|own| own + SLACK).into_iter().chain(phase);
-        let output = self.ended(&arguments, limits.min())?;
+        let output = self.ended(&arguments, own_s.map(|own| own + SLACK))?;
         let elapsed = (self.host.clock)(begun, own_s.unwrap_or_default());
         let (spent, after) = (own()?, self.counts()?);
         if !output.status.success() {

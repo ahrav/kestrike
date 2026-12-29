@@ -356,7 +356,8 @@ does not fit ahead of the end of a queue's part, so a part too short to keep suc
                   five minutes or more, and window_s of the record states how many seconds, so a
                   rate that still falls by 2 percent a run passes.
                   The record holds the rate of each run. A drive that has not settled 5,400 s behind
-                  the first start ends the command with exit 1.
+                  the first start ends the command with exit 1. A --limit-s under the 1,800 s is
+                  refused ahead of the first write.
 Reads come first. Ahead of each load that writes, fresh is made again, and under sustained the
 overwrites run again until five runs settle. The condition is the drive's state ahead of the first
 climb of a load; each later climb finds what the climbs before it wrote. Each rung writes in order
@@ -375,7 +376,9 @@ doublings run again, at most twice in a climb. Each side of these tests is one r
 drive whose rungs repeat less closely than 2 percent moves a climb's end.
 At depth 256, which cannot double, the climb tries depth 128 on as many queues and goes on from it
 where it holds the rate, else on twice the queues. It ends as unsettled where the repeat stands 2
-percent or more above that rung too.
+percent or more above that rung too. Behind a repeat at depth 256 the step to depth 128 on as many
+queues runs once for each count of queues: a climb that comes back to depth 256 on the same count
+goes on at twice the queues.
 Some drives serve even and odd device queues from two halves, and the processor picks the queue.
 Where the doubled count's processors stand on queues of one parity, or on no queue more than ahead
 of it, the count is doubled again ahead of the climb's end: until they stand on both parities and on

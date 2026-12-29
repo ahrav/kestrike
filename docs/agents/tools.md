@@ -4938,7 +4938,8 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
   record of a point reads `as-found`, and no ceiling and no share is read from such a record.
   `fresh` rests on a discard that the kernel accepted, which is no proof that the device freed its
   blocks. Under `sustained` the starts of the last five runs of overwrites span five minutes or
-  more, and `window_s` states how many seconds.
+  more, and `window_s` states how many seconds. A `--limit-s` under the 1,800 s that those
+  overwrites run at the least is refused ahead of the first write.
 - The command refuses a drive that another program used while fio ran or between two of its runs.
   The check sees the kernel's counts of completed requests and flushes, and the requests in flight
   at its end. fio's own count holds what it read and wrote on every disk, so foreign reads up to
@@ -4962,8 +4963,9 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
   rates, the counts and the percentiles of each size with depth levels: fio states the levels of
   each queue, and their mean over the queues, weighted by the requests that each issued, is this
   command's. A rung of N queues ran on the first N of its drive's `processor_queues`, which pairs
-  each processor with its device queue, each over `region_bytes`. `queue_entries` of a drive are
-  the entries of one device queue.
+  each processor with its device queue. Each queue ran over `region_bytes`; where each size has a
+  job of its own, a job ran over its queue's part in whole requests of its size, and `region_bytes`
+  is the least of these regions. `queue_entries` of a drive are the entries of one device queue.
   `device_commands` is the commands that the device queues of the rung hold together, one fewer
   than its entries for each. `device_in_flight` is a bound worked out from these and no reading. It
   counts whole requests: commands of one request more can be at the device, and it can be 0 while

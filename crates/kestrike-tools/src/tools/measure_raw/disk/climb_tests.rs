@@ -53,9 +53,13 @@ fn queues_of_one_half_end_the_climb_only_behind_two_doublings_that_raise_nothing
 }
 
 fn drawn(rates: &[u64]) -> (Bound, Vec<(u64, u64)>, usize) {
+    drawn_on(2, rates)
+}
+
+fn drawn_on(queues_max: u64, rates: &[u64]) -> (Bound, Vec<(u64, u64)>, usize) {
     let (mut left, mut rungs) = (rates.iter(), Vec::new());
     let bound = climbed(
-        2,
+        queues_max,
         |_, _| true,
         |_, _| true,
         |depth, queues| {
@@ -196,6 +200,31 @@ fn two_repeats_leave_a_climb_its_step_to_half_the_greatest_depth() {
     });
     assert_eq!(bound, Bound::Drive);
     assert_eq!(rungs.last(), Some(&(128, 1)));
+}
+
+#[test]
+fn the_step_to_half_the_greatest_depth_runs_once_for_each_count_of_queues() {
+    let deeper = (0..=8).map(|double| 100_u64 << double);
+    let behind = [
+        25_600, 25_600, 25_600, 26_200, 25_600, 25_600, 25_600, 25_600, 25_600, 25_600,
+    ];
+    let rates: Vec<u64> = deeper.chain(behind).collect();
+    let (bound, rungs, left) = drawn_on(4, &rates);
+    assert_eq!((bound, left), (Bound::Drive, 0));
+    let ends = [
+        (256, 1),
+        (256, 2),
+        (256, 1),
+        (128, 1),
+        (256, 1),
+        (256, 2),
+        (256, 1),
+        (128, 2),
+        (256, 2),
+        (128, 4),
+        (128, 2),
+    ];
+    assert_eq!(rungs[8..], ends);
 }
 
 #[test]
