@@ -4344,6 +4344,9 @@ mod flush;
 #[path = "plan_ring_tests.rs"]
 mod ring;
 
+#[path = "plan_shared_tails_tests.rs"]
+mod shared_tails;
+
 #[path = "plan_small_first_tests.rs"]
 mod small_first;
 
@@ -9725,13 +9728,14 @@ fn a_warm_attach_past_the_default_s_keys_fits_the_plan_s_allowance_beside_the_st
  {
     let bytes = 64_u64 << 30;
     let rows = [
-        (None, 100_000_u64, 1_u64 << 30, false),
-        (None, 1_880_000, 1 << 30, true),
-        (None, 2_050_000, 1 << 30, true),
-        (Some(DeviceKind::Nvme), 2_050_000, 1 << 30, true),
-        (None, 8_000_000, 2 << 30, true),
+        (None, 100_000_u64, 1_u64 << 30, (false, false)),
+        (None, 1_880_000, 1 << 30, (true, false)),
+        (None, 2_050_000, 1 << 30, (true, false)),
+        (Some(DeviceKind::Nvme), 2_050_000, 1 << 30, (true, false)),
+        (None, 8_000_000, 2 << 30, (true, false)),
+        (None, 8_000_000, 4 << 30, (true, true)),
     ];
-    for (kind, keys, engine, past) in rows {
+    for (kind, keys, engine, (past, shared)) in rows {
         let config = Config {
             volume_bytes: bytes,
             keys_max: keys,
@@ -9740,7 +9744,9 @@ fn a_warm_attach_past_the_default_s_keys_fits_the_plan_s_allowance_beside_the_st
             ..configured()
         };
         let entry = kind.map(mapped);
-        let plan = Plan::of(&config, cpus(), entry.as_ref()).expect("the sizing plans");
+        let region = AttachShape::delta_region(kind.unwrap_or(AttachShape::UNMAPPED));
+        let plan = Plan::regioned(&config, cpus(), entry.as_ref(), region, shared);
+        let plan = plan.expect("the sizing plans");
         let layout = plan.layout();
         let journal = four_suffixes(delta_blocks(&layout));
         let arena = arena_of(&plan);
@@ -9789,10 +9795,10 @@ fn a_warm_attach_past_the_default_s_keys_fits_the_plan_s_allowance_beside_the_st
             let beside = beside_the_attach(&plan, &storage, &arena, (device(), TICK));
             (full, cold, beside)
         };
-        let allowance = plan.allowance();
+        let (allowance, coverage) = (plan.allowance(), BUDGET / COVERAGE_SHARE);
         assert!(
-            full + beside <= allowance,
-            "{kind:?} {keys}: {full} + {beside} of {allowance}"
+            full + beside + coverage <= allowance,
+            "{kind:?} {keys}: {full} + {beside} and the {coverage} of a shard's coverage, of {allowance}"
         );
         assert_eq!(
             BUDGET < full + beside,
