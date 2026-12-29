@@ -1140,7 +1140,8 @@ impl Plan {
         let Some(range) = range else {
             return Err(refused(&OWNERS)(format!(
                 "the mapped entry names no drive that splits into {owners} ranges: a drive of several owners \
-                 is named `vol-` and 15 digits, and its count is 2 to 4"
+                 is named `vol-` and 15 digits, and its count is 2 to {}",
+                Split::MOST
             )));
         };
         Self::takes_stated(&own, Some(&range))?;

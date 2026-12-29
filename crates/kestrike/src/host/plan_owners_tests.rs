@@ -74,7 +74,7 @@ fn one_owner_plans_through_the_owner_s_entry_the_whole_plan_of_a_start() {
 #[test]
 fn owner_k_of_n_plans_range_k_of_n_under_the_range_s_name_at_the_endpoint_plus_k() {
     let drive = entry(DeviceKind::Nvme, DRIVE);
-    for (owners, whole) in [(2u8, 2_619u64), (3, 1_746), (4, 1_309)] {
+    for (owners, whole) in [(2u8, 2_619u64), (3, 1_746), (4, 1_309), (8, 654)] {
         let config = shared_by(owners);
         for index in 0..owners {
             let plan = Plan::of_owner(&config, cpus(), Some(&drive), index).expect("a range plans");
@@ -85,10 +85,10 @@ fn owner_k_of_n_plans_range_k_of_n_under_the_range_s_name_at_the_endpoint_plus_k
             assert_eq!(plan.range(), Split::new(owners, index));
             assert_eq!(plan.spdk().slice, Some(slice), "{index} of {owners}");
             assert_eq!(plan.owner.endpoint, 7 + u32::from(index));
-            let process: Vec<u32> = (10..22).collect();
+            let process: Vec<u32> = (10..34).collect();
             let own = plan.permitted(&process);
             let (first, step) = (10 + u32::from(index), u32::from(owners));
-            assert_eq!(own.len(), 12 / usize::from(owners), "{index} of {owners}");
+            assert_eq!(own.len(), 24 / usize::from(owners), "{index} of {owners}");
             assert!(
                 own.iter()
                     .zip(0..)
@@ -115,7 +115,7 @@ fn a_count_above_the_kind_s_most_is_refused_by_the_key_the_kind_and_both_numbers
     let most = [
         (DeviceKind::Ebs, 1u8),
         (DeviceKind::Hdd, 1),
-        (DeviceKind::Nvme, 4),
+        (DeviceKind::Nvme, 8),
     ];
     for (kind, most) in most {
         assert_eq!(AttachShape::owners_most(kind), most, "{kind}");
@@ -145,8 +145,8 @@ fn a_count_above_the_kind_s_most_is_refused_by_the_key_the_kind_and_both_numbers
     let words = "2 owners pass the 1 that share one device of kind `ebs`";
     assert_eq!(shared, Err(by_owners(words)));
     let range = entry(DeviceKind::Nvme, "vol-0123456789abcde21");
-    let ranged = Plan::of_range(&shared_by(5), cpus(), &range).map(drop);
-    let words = "5 owners pass the 4 that share one device of kind `nvme`";
+    let ranged = Plan::of_range(&shared_by(9), cpus(), &range).map(drop);
+    let words = "9 owners pass the 8 that share one device of kind `nvme`";
     assert_eq!(ranged, Err(by_owners(words)));
     for count in 2..=AttachShape::owners_most(DeviceKind::Nvme) {
         assert!(Split::new(count, count - 1).is_some(), "{count} ranges");
@@ -189,7 +189,7 @@ fn a_plan_of_a_whole_device_refuses_several_owners_and_a_range_refuses_another_c
     }
     assert_eq!(Plan::of_range(&several, cpus(), &range).map(drop), Ok(()));
     let unsplit = "the mapped entry names no drive that splits into 2 ranges: a drive of several owners is \
-                   named `vol-` and 15 digits, and its count is 2 to 4";
+                   named `vol-` and 15 digits, and its count is 2 to 8";
     for name in ["vol-0a", "vol-0123456789abcde21", "vol-0123456789abcd"] {
         let named = entry(DeviceKind::Nvme, name);
         let refused = Plan::of_owner(&several, cpus(), Some(&named), 0).map(drop);
@@ -218,7 +218,7 @@ fn the_recovery_share_of_n_owners_is_n_times_the_kind_s_and_each_owner_s_part_is
     let volume = entry(DeviceKind::Ebs, "vol-0a");
     let shared = Plan::of_owner(&configured(), cpus(), Some(&volume), 0).expect("a volume plans");
     assert_eq!(share(&shared), of(64 << 20, 1));
-    for owners in 2..=4u8 {
+    for owners in 2..=8u8 {
         for index in 0..owners {
             let plan = Plan::of_owner(&shared_by(owners), cpus(), Some(&drive), index);
             let host = share(&plan.expect("a range plans"));
@@ -237,7 +237,12 @@ fn the_get_bytes_of_n_owners_are_the_drive_s_7_300_000_over_n() {
     let drive = entry(DeviceKind::Nvme, DRIVE);
     let one = Plan::of_owner(&configured(), cpus(), Some(&drive), 0).expect("one owner plans");
     assert_eq!(one.shaped().get_bytes, Some(7_300_000));
-    for (owners, part) in [(2_u8, 3_650_000_u64), (3, 2_433_333), (4, 1_825_000)] {
+    for (owners, part) in [
+        (2_u8, 3_650_000_u64),
+        (3, 2_433_333),
+        (4, 1_825_000),
+        (8, 912_500),
+    ] {
         for index in 0..owners {
             let plan = Plan::of_owner(&shared_by(owners), cpus(), Some(&drive), index);
             let plan = plan.expect("a range plans");
