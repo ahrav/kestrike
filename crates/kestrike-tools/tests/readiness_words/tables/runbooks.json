@@ -4923,7 +4923,7 @@
    "region": [{"flat": true}],
    "order": ["if host.driver(&binding.bdf).as_deref() != Some(crate::bind::VFIO) { return Err(SpdkAttachError::KernelBinding); }",
              "None => DeviceClaim::acquire_marked(host, binding, recorded)?.lock,",
-             "if mark.is_some_and(|recorded| host.instance_mark(&nvme.bdf) != Some(recorded)) { return Err(SpdkAttachError::Identity(IdentityPart::Instance)); }"]},
+             "if mark.is_some_and(|recorded| host.instance_mark(bdf) != Some(recorded)) { return Err(SpdkAttachError::Identity(IdentityPart::Instance)); }"]},
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
    "document": "docs/runbooks/failover/RB-bind-volume.md",
    "region": [{"flat": true}, {"after": "### Step 3:"}, {"before": "## What a miss costs"}],

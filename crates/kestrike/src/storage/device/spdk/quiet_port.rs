@@ -6,17 +6,26 @@ use super::quiet::{Config, OnHost, nothing_pending, quiet_command};
 use crate::bind::Kernel;
 use crate::native::{Command, DeviceFile, Unopened};
 
+/// `DEV_CTL` corresponds to `ENA_REGS_DEV_CTL_OFF` in `ena_regs_defs.h`.
 const DEV_CTL: u64 = 0x54;
+/// `ENA_REGS_DEV_CTL_DEV_RESET_MASK`, line 101. The reset reason field in bits 28 to 31 stays 0, which is `ENA_REGS_RESET_NORMAL` of line 9.
 pub(super) const DEV_RESET: u32 = 0x1;
 const CONTROLLER_NUMBERS: u32 = 0x00ff_ffff;
 const LEAST_CONTROLLER: u32 = 1;
+/// `ENA_REGS_CAPS_RESET_TIMEOUT_MASK`, line 83.
 const RESET_TIMEOUT: u32 = 0x3e;
+/// `ENA_REGS_CAPS_RESET_TIMEOUT_SHIFT`, line 82.
 const RESET_TIMEOUT_SHIFT: u32 = 1;
+/// `wait_for_reset_state` in `ena_com.c` (line 1000) interprets the reset timeout field in 100 ms units.
 const TIMEOUT_UNIT: Duration = Duration::from_millis(100);
+/// `ENA_REGS_CAPS_DMA_ADDR_WIDTH_MASK`, line 85.
 const ADDRESS_WIDTH: u32 = 0xff00;
+/// `ENA_REGS_CAPS_DMA_ADDR_WIDTH_SHIFT`, line 84.
 const ADDRESS_WIDTH_SHIFT: u32 = 8;
 const WIDTHS: std::ops::RangeInclusive<u32> = 32..=48;
+/// `ENA_REGS_DEV_STS_READY_MASK`, line 114.
 const READY: u32 = 0x1;
+/// `ENA_REGS_DEV_STS_RESET_IN_PROGRESS_MASK`, line 119.
 const RESET_IN_PROGRESS: u32 = 0x8;
 
 const READS: u32 = 200;
