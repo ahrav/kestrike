@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 97 |
+| Revision | 98 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -298,7 +298,10 @@
     any other day, and from that start, in a zone whose status the evaluator accepted before, `status-late` and `status-absent` are the
     two rows of the status that fire, 20 s and
     60 s behind the last status that reader accepted
-    ([the sealed status's schema](../../agents/reconciler.md#the-sealed-statuss-schema)). An evaluator that holds both
+    ([the sealed status's schema](../../agents/reconciler.md#the-sealed-statuss-schema)). A reader of the running schema
+    refuses a status as well, as `Flag`, where the status carries a label that the reader's own contract lacks, such as
+    a gate reason appended at an unchanged schema: the same two rows then fire behind the tick that first sealed the
+    label, inside a run and with no start ahead of them. An evaluator that holds both
     readers raises the same two rows from the earlier reader's catalog behind every change of the schema, a return among
     them, while the reader of the running schema accepts each status: the ticket alone tells no missing reader from a
     kept earlier one. The record of the status reader entry that covers the running file
