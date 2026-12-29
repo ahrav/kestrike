@@ -281,8 +281,8 @@ fn judged(text: &str) -> String {
 /// span asks the storage for the pass in the second call alone: inside the span it asked no more often than there were
 /// serving turns.
 ///
-/// At both ends of the span the owner's report holds the one figure that the form names. It is none where the tree's owner
-/// has classes, since no fill of the load was small to it, and null where it has not.
+/// At both ends of the span the owner's report holds the figures that the form names and no other. The start commit's are
+/// null, all of them, and this tree's none. No fill was refused for its class, since none was small to this tree's owner.
 #[test]
 fn a_span_over_passes_back_to_back_prints_the_hit_row_with_its_bound_and_its_counts() {
     let tape = gets(20_000, (0..550).map(|nth| nth * 37 % (KEYS + 20)));
@@ -331,6 +331,8 @@ fn a_span_over_passes_back_to_back_prints_the_hit_row_with_its_bound_and_its_cou
         let names: Vec<&String> = figures.as_object().unwrap().keys().collect();
         assert_eq!(names, host_form::REPORTED);
         assert_eq!(figures["refused_class"], json!(small_puts.map(|_| 0)));
+        let nulls = names.iter().filter(|name| figures[name.as_str()].is_null());
+        assert_eq!(nulls.count(), small_puts.map_or(names.len(), |_| 0));
     }
     let sampled = phase(text, "steady");
     let count = rows.len() as u64;

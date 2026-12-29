@@ -176,7 +176,8 @@ fn a_span_of_fills_states_no_bound_and_prints_no_row() {
 /// - a cut, whose text `RECORD` states;
 /// - a pass that started inside the load;
 /// - a request that was refused or that failed, a get and a fill alike;
-/// - a report that counts one more fill refused for its class at the end of the span than at its opening;
+/// - a report that counts one more fill refused for its class at the end of the span than at its opening, or one more that
+///   came ahead of the owner's start;
 /// - reads that bound no share, whose reason `RECORD` states;
 /// - a storage that showed a pass in flight for a microsecond less than 95 percent of the span;
 /// - a judge that printed no line of the row, or two.
@@ -230,6 +231,12 @@ fn a_span_that_a_condition_fails_prints_no_line_and_its_record_keeps_the_counts(
         ),
         (
             ended(|span| span.reported[1] = json!({"refused_class": 5})),
+            &one,
+            "requests",
+            None,
+        ),
+        (
+            ended(|span| span.reported[1]["reserve_refused_bootstrapping"] = json!(1)),
             &one,
             "requests",
             None,

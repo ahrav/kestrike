@@ -167,15 +167,37 @@ pub(super) fn classes(put: &mut PutConfig, small: u32) -> [Option<u64>; 3] {
     [small, small, Some(u64::from(BOUNDS.limits.rest_ns))]
 }
 
-/// The figures of the owner's report that `RECORD` states, by name: `refused_class`, the fills that the owner refused for
-/// their class since it started. Both forms name the same ones.
-pub(super) const REPORTED: &[&str] = &["refused_class"];
+/// The figures of the owner's report that `RECORD` states, by name and each as [`PutReport`](crate::net::PutReport) holds
+/// it. All are counted from the owner's start but for `room_waiters` and `record_waiters`, the fills that wait now, and
+/// `lends`, whether a fill of one extent takes the device's buffers by reference. Both forms name the same ones.
+pub(super) const REPORTED: &[&str] = &[
+    "failed_publish",
+    "failed_receive",
+    "lends",
+    "record_waiters",
+    "record_waits",
+    "refused_class",
+    "reserve_refused_bootstrapping",
+    "room_waiters",
+    "room_waits",
+];
 
 /// The figures of [`REPORTED`] as the owner's report holds them. One that the start commit's report lacks is null there.
 pub(super) fn reported<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     owner: &Owner<'_, 'a, '_, P, D, T>,
 ) -> Value {
-    json!({"refused_class": owner.put_report().refused_class})
+    let puts = owner.put_report();
+    json!({
+        "failed_publish": puts.failed_publish,
+        "failed_receive": puts.failed_receive,
+        "lends": puts.lends,
+        "record_waiters": puts.record_waiters,
+        "record_waits": puts.record_waits,
+        "refused_class": puts.refused_class,
+        "reserve_refused_bootstrapping": puts.reserve_refused_bootstrapping,
+        "room_waiters": puts.room_waiters,
+        "room_waits": puts.room_waits,
+    })
 }
 
 mod classed_tests {

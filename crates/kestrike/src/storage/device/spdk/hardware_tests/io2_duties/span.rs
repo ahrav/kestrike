@@ -102,11 +102,12 @@ impl Spanned {
         }
     }
 
-    /// Whether the owner's two reports void the span: one more fill was refused for its class at the span's end than ahead
-    /// of its opening. A tree whose report lacks the count voids nothing by it.
+    /// Whether the owner's two reports void the span: one more fill was refused at the span's end than ahead of its opening,
+    /// for its class or since the owner still started. A tree whose report lacks a count voids nothing by it.
     fn reported_void(&self) -> bool {
-        let [opening, end] = (self.reported.each_ref()).map(|figures| &figures["refused_class"]);
-        opening != end
+        let [opening, end] = &self.reported;
+        let voids = ["refused_class", "reserve_refused_bootstrapping"];
+        voids.iter().any(|name| opening[name] != end[name])
     }
 
     /// The lines that the span prints of `judged`, the lines of the judge's run over its samples file in a run of `kind`:
@@ -142,11 +143,15 @@ impl Spanned {
         Ok([line, beside])
     }
 
-    /// The span's member of `RECORD`: its row's id with whether the row was printed and the word of why not, its samples
-    /// file's digest with the phase that holds the span, the digest of the judge's whole output, the judge's name of the
+    /// The span's member of `RECORD`: its row's id with whether the row was printed and the word of why not, the digest of
+    /// its samples file with the phase that holds the span, the digest of the judge's whole output, the judge's name of the
     /// measure whose line was relayed with that line, its share with what bounds it, its requests by their ends, and the
-    /// owner's report at both of its ends. It holds no line under the judge's own id, which is a sealed row's. `judged` is what the judge's run gave, its lines or
-    /// the text of its refusal, where it ran. The counts stand here whatever kept the row back.
+    /// owner's report at both of its ends. It holds no line under the judge's own id, which is a sealed row's. `judged` is
+    /// what the judge's run gave, its lines or the text of its refusal, where it ran. The counts stand here whatever kept
+    /// the row back.
+    ///
+    /// `samples_sha256` is stated as the caller hands it. The caller takes it from the copy that the judge read, and nothing
+    /// here compares the two.
     pub(super) fn json(
         &self,
         kind: &str,

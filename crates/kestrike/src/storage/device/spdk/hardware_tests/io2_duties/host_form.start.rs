@@ -171,9 +171,20 @@ pub(super) fn classes(put: &mut PutConfig, small: u32) -> [Option<u64>; 3] {
 }
 
 /// The figures of the owner's report that `RECORD` states, by name, as the other form names them.
-pub(super) const REPORTED: &[&str] = &["refused_class"];
+pub(super) const REPORTED: &[&str] = &[
+    "failed_publish",
+    "failed_receive",
+    "lends",
+    "record_waiters",
+    "record_waits",
+    "refused_class",
+    "reserve_refused_bootstrapping",
+    "room_waiters",
+    "room_waits",
+];
 
-/// The figures of [`REPORTED`], each null: this owner refuses no fill for a class.
+/// The figures of [`REPORTED`], each null: this tree is the baseline's, whose record states none of them, also the three
+/// that this owner's report holds.
 pub(super) fn reported<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     owner: &Owner<'_, 'a, '_, P, D, T>,
 ) -> Value {
