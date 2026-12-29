@@ -642,6 +642,13 @@ pub(crate) fn carried(
         .map(|read| read.plan(&base.run, base.bytes, u64::MAX).shape.concurrency)
         .map(|width| cut.map_or(width, |(puts, _)| puts))
         .map_err(|error| format!("{}: {error}", Reader::name("WORKLOAD")))?;
+    let puts = sizing::puts_in_flight(width).map_err(|why| {
+        format!(
+            "{}: a PUT width of {width} (rates.concurrency): {why}; this command launches nothing and \
+             binds no device",
+            Reader::name("WORKLOAD")
+        )
+    })?;
     if let Some(short) = (shape.classes.iter()).find(|class| class.staged() < VERSION_BYTES) {
         return Err(format!(
             "the sizing: a class of {} bytes; a gated class holds at least {VERSION_BYTES}",
@@ -653,7 +660,7 @@ pub(crate) fn carried(
         .ok_or("the sizing: the stream's refills pass u64")?;
     let wide = Wide {
         shape: &shape,
-        width,
+        width: puts,
         cut: cut.map(|(_, fills)| fills),
     };
     let sized = sizing::sized(&wide, pattern, &wide.bounds())
@@ -668,7 +675,7 @@ pub(crate) fn carried(
             Reader::name("WORKLOAD")
         )
     })?;
-    Ok((pattern, width))
+    Ok((pattern, puts))
 }
 
 fn owner_command(var: Var<'_>) -> i32 {
@@ -958,6 +965,9 @@ pub(crate) fn served(
         Ok(watch) => watch,
         Err(why) => return usage(&why),
     };
+    if let Err(why) = clock::ahead(clock.source()) {
+        return usage(&why);
+    }
     if let Err(why) = Armed::lodged(&base.state, base, ordinal, crash) {
         return usage(&why);
     }
@@ -1406,6 +1416,7 @@ pub(super) fn connecting(
             "write_join": values.write_join,
         },
         "sizing": "carried",
+        "fills_in_flight": sizing::put_cap(shape),
         "log_blocks": sized.map(|sized| delta_blocks(&sized.layout)),
     });
     Some(line.to_string())

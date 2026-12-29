@@ -5,6 +5,9 @@ macro_rules! unit_test {
     ($($test:tt)*) => { $crate::cell_unit_test! { $($test)* } };
 }
 
+pub(super) mod arrival;
+#[cfg(test)]
+mod arrival_tests;
 pub(super) mod binding;
 #[cfg(test)]
 mod binding_tests;
@@ -38,6 +41,9 @@ mod holds_tests;
 pub(super) mod inputs;
 #[cfg(test)]
 mod inputs_tests;
+pub(super) mod journal;
+#[cfg(test)]
+mod journal_tests;
 pub(super) mod json;
 pub(super) mod ledger;
 #[cfg(test)]
@@ -72,6 +78,9 @@ pub(super) mod rules;
 mod rules_tests;
 pub(super) mod said;
 pub(super) mod samples;
+pub(super) mod seconds;
+#[cfg(test)]
+mod seconds_tests;
 pub(super) mod shape;
 #[cfg(test)]
 mod shape_tests;
