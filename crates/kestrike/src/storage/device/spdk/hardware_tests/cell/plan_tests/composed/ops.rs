@@ -530,9 +530,10 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
             return false;
         }
         let key = flight.request.key;
+        let kept = |id: u64| self.turn.as_ref().is_some_and(|turn| turn.kept(id));
         let begun = |held: &&Flight| {
             let write = matches!(held.word, Word::Fill | Word::Replace);
-            let live = !held.invalidated && !self.again.contains(&held.id);
+            let live = !held.invalidated && !self.again.contains(&held.id) && !kept(held.id);
             write && live && held.request.key == key
         };
         let mut writes = self.flights.iter().filter(begun);

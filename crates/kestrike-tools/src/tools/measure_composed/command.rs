@@ -59,9 +59,9 @@ refill_cap_s from its command, and other opens than 0, 0, 0, 1 and 2 for the fiv
 that the samples file ends elsewhere than at the end of the phase's last row in the two files, or for the
 saturation at the later of that end and saturation_s from its begin, and a row of either file of another size
 than that of the class the tape draws for its key. It refuses a phase or a phase of fills that counts more
-evictions, summed from the load on, than the fills and replaces that the run started up to that phase, a
-restarted fill among them; behind the restart the sum of evictions begins again, and behind the second zeroing
-both sums do. It then holds the rows of the two files to the tape of the
+evictions, summed from the load on, than the fills and replaces that the run issued up to that phase, where a
+fill that started again counts once; behind the restart the sum of evictions begins again, and behind the
+second zeroing both sums do. It then holds the rows of the two files to the tape of the
 workload file and the seed, by the rules of measure-judge samples: load and refill hold one fill of each key
 of the population in the tape's order; steady holds each of its open rows once, started in the tape's order,
 as a get of the samples file or as an invalidate or a replace of the composed file by the word the tape gives
@@ -92,7 +92,8 @@ the phase behind it, one whose fill_bytes lies outside the least and the most by
 acknowledged fills holds among the fills it issued, which take the classes of the tape's load rows in their
 order from the first, and one that names another cause than reserve CleanReserve
 (no clean reserve), reserve PayloadFull (no payload), reserve ObjectSlotsFull (no slot), reserve
-RetiredPressure (retired pressure) and unrepeated (the second ask of the fill passed).
+RetiredPressure (retired pressure), unrepeated (the second ask of the fill passed) and the two causes of a run
+under the planned turn, run wait and begin FillSlotsFull.
 A run is void where load, steady and saturation together evicted nothing, where a phase of fills evicted
 nothing, where steady acknowledged no replace while replace_share is above 0, and where steady acknowledged no
 invalidation of a held key while invalidate_share is above 0. Both judge and record refuse a void run: they
@@ -108,9 +109,9 @@ outside 1 to 3600 or above the whole seconds of a phase of fills, or one beside 
 rates.concurrency plus retired_units beside a phase of fills or than 0 beside none, a min_free_slots other than
 spare_slots plus 1, or other retired_units, reserve_units, low_units or attach_budget_bytes than the composed
 file's run line, one whose full.span_bytes is another count than sizes.volume_gib in bytes, one whose
-full.commands state read commands for a phase that issued no get or no write command for a phase that
-acknowledged a fill or a replace, and one in which a member it reads is missing, of another form or named
-twice. Each of these bounds refuses a count that no run writes, and a count inside them is printed as the files
+full.commands state read commands for a phase that issued no get, fewer read commands than a phase's hits, or
+no write command for a phase that acknowledged a fill or a replace, and one in which a member it reads is
+missing, of another form or named twice. Each of these bounds refuses a count that no run writes, and a count inside them is printed as the files
 state it. It refuses a run in which gets
 ended mismatched, with their count. It then prints one line, a JSON object of the members form (1), kind, run,
 seed, workload_sha256, commit, executable_sha256, shape, shape_selected, shape_run, shape_product, compare,
@@ -473,6 +474,40 @@ fn held(workload: &[u8], samples: &mut [u8], composed: &[u8], short: bool) -> Re
                 PRESSURES.join(", ")
             ));
         }
+    }
+    let (mut issued, mut evicted) = (0u128, 0u128);
+    for phase in &third.phases {
+        match phase.name {
+            PhaseName::Restart => evicted = 0,
+            PhaseName::Refill => (issued, evicted) = (0, 0),
+            _ => {}
+        }
+        let own = [phase.issued[1], phase.issued[3]];
+        let own = (phase.name.word(), own, phase.evicted);
+        let behind = third
+            .fills
+            .iter()
+            .filter(|fills| fills.name.behind() == phase.name);
+        let behind = behind.map(|fills| (fills.name.word(), [fills.issued, 0], fills.evicted));
+        for (word, writes, gone) in std::iter::once(own).chain(behind) {
+            issued += writes.iter().map(|&count| u128::from(count)).sum::<u128>();
+            evicted += u128::from(gone);
+            if evicted > issued {
+                return stated(&format!(
+                    "counts more evictions through phase {word} than the fills and replaces that the run issued since its volume was zeroed"
+                ));
+            }
+        }
+    }
+    if sampled.phases().len() != sampled_phases {
+        return Err(
+            "the samples file holds other phases than the composed file's sampled phases"
+                .to_owned(),
+        );
+    }
+    on_tape(&read, &member, &sampled, &third)?;
+    for fills in &third.fills {
+        let word = fills.name.word();
         let population = read.population_objects();
         let cycles = fills.issued.checked_div(population).unwrap_or(0);
         let rest = fills.issued.checked_rem(population).unwrap_or(0);
@@ -495,40 +530,6 @@ fn held(workload: &[u8], samples: &mut [u8], composed: &[u8], short: bool) -> Re
             ));
         }
     }
-    let (mut started, mut evicted) = (0u128, 0u128);
-    for phase in &third.phases {
-        match phase.name {
-            PhaseName::Restart => evicted = 0,
-            PhaseName::Refill => (started, evicted) = (0, 0),
-            _ => {}
-        }
-        let own = [phase.issued[1], phase.issued[3], phase.restarted];
-        let own = (phase.name.word(), own, phase.evicted);
-        let behind = third
-            .fills
-            .iter()
-            .filter(|fills| fills.name.behind() == phase.name);
-        let behind = behind.map(|fills| {
-            let writes = [fills.issued, 0, fills.restarted];
-            (fills.name.word(), writes, fills.evicted)
-        });
-        for (word, writes, gone) in std::iter::once(own).chain(behind) {
-            started += writes.iter().map(|&count| u128::from(count)).sum::<u128>();
-            evicted += u128::from(gone);
-            if evicted > started {
-                return stated(&format!(
-                    "counts more evictions through phase {word} than the fills and replaces that the run started since its volume was zeroed"
-                ));
-            }
-        }
-    }
-    if sampled.phases().len() != sampled_phases {
-        return Err(
-            "the samples file holds other phases than the composed file's sampled phases"
-                .to_owned(),
-        );
-    }
-    on_tape(&read, &member, &sampled, &third)?;
     for phase in &third.phases {
         let held = sampled.phase(phase.name);
         let (from, seconds) = match phase.name {
@@ -931,12 +932,12 @@ pub fn recorded(
         "the record's full.commands names other phases than the composed file's phase lines"
             .to_owned()
     };
-    let commanded = |word: &str, gets: u64, written: u64| {
+    let commanded = |word: &str, [gets, hits]: [u64; 2], written: u64| {
         let found = full.commands.iter().find(|(phase, _)| *phase == word);
         let [reads, writes] = found.map(|(_, counts)| *counts).ok_or_else(unnamed)?;
-        match (gets == 0 && reads > 0) || (written > 0 && writes == 0) {
+        match (gets == 0 && reads > 0) || reads < hits || (written > 0 && writes == 0) {
             true => Err(format!(
-                "the record's full.commands state read commands for phase {word}, which issued no get, or no write command beside the fills and replaces that it acknowledged"
+                "the record's full.commands state a count that phase {word} rules out: a read command where it issued no get, fewer read commands than its hits, or no write command where it acknowledged a fill or a replace"
             )),
             false => Ok([reads, writes]),
         }
@@ -957,7 +958,7 @@ pub fn recorded(
             word,
             [phase.open, phase.evicted, phase.ended[3][ACKED], phase.held],
             &phase.causes,
-            commanded(word, phase.issued[0], written)?,
+            commanded(word, [phase.issued[0], phase.ended[0][0]], written)?,
             [
                 summed(Op::Get, Outcome::Hit)?,
                 summed(Op::Fill, Outcome::Acked)?,
@@ -970,7 +971,7 @@ pub fn recorded(
                 fills.name.word(),
                 [0, fills.evicted, 0, 0],
                 &fills.causes,
-                commanded(fills.name.word(), 0, fills.acked)?,
+                commanded(fills.name.word(), [0, 0], fills.acked)?,
                 [0, fills.fill_bytes],
                 fills.elapsed_us,
             ));

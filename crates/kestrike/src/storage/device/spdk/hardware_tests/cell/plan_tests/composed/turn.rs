@@ -140,4 +140,8 @@ impl Shipped {
     pub(super) fn still(&mut self, id: u64, until_us: u64) {
         self.waiting.push((id, until_us));
     }
+
+    pub(super) fn kept(&self, id: u64) -> bool {
+        self.waiting.iter().any(|&(waiting, _)| waiting == id)
+    }
 }

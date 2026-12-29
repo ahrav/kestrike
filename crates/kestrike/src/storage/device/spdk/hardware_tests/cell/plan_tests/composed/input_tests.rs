@@ -1,7 +1,9 @@
 use super::cell::inputs::Workload;
 use super::cell::ops::Op;
+use super::cell::phases::End;
 use super::cell::tools::sha256_of;
 use super::input::{Composed, MEMBER, Member, split};
+use super::measure::tenured_to;
 use super::tape::Taped;
 use crate::storage::layout::ObjectGeometry;
 
@@ -143,6 +145,28 @@ fn a_composed_file_names_its_own_digest_and_its_tape_s_new_keys_size_the_plan() 
     let plan = composed.workload.plan("run", 1 << 30, u64::MAX);
     let sized = composed.sized(&plan, &tape).unwrap();
     assert_eq!((plan.shape.keys, sized.shape.keys), (8, 11));
+    let tenured = |end: End, tape: &Taped| {
+        let sized = tenured_to(&composed, &plan, tape, end);
+        sized.map(|plan| plan.shape.keys)
+    };
+    assert_eq!(
+        [End::Refill, End::Saturation].map(|end| tenured(end, &tape)),
+        [Ok(11), Ok(10)],
+        "the get of the third new key is open row 16, which the restart alone replays"
+    );
+    let late = TAPE.replacen(
+        "[2833333,\"replace\",1,1,19]",
+        "[2833333,\"replace\",1,1,20]",
+        1,
+    );
+    assert_ne!(late, TAPE, "the last open row is a replace");
+    let late = Taped::read(&late, Some(composed.workload.tape_rows())).unwrap();
+    let refused = "the tape: open row 17 holds a replace at version 20, and the tape's writer gives that row's replace version 19";
+    assert_eq!(
+        tenured(End::Saturation, &late),
+        Err(refused.to_owned()),
+        "a run that ends behind its saturation holds the rows behind steady's to the tape's writer as well"
+    );
     let moved = |from: &str, to: &str| {
         let text = TAPE.replacen(from, to, 1);
         assert_ne!(text, TAPE, "{from}");

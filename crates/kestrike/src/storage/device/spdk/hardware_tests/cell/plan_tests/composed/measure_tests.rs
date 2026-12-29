@@ -436,9 +436,9 @@ fn the_input_check_of_the_command_counts_the_keys_that_its_run_can_issue() {
     let short = [("CLASS", "characterization"), ("ENDS", "saturation")];
 
     assert_eq!(
-        check(320, "0", &[]),
+        check(328, "0", &[]),
         Ok(()),
-        "a miss share of 0: the tape holds no new key, so the count is the population's 320"
+        "a miss share of 0: the tape holds no new key, so the count is the population's 328, the most this plan holds"
     );
     refused(
         check(320, "0.125", &[]),

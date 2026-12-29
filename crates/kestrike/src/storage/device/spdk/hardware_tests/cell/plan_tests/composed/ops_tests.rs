@@ -673,7 +673,7 @@ fn a_hit_is_right_at_the_key_s_version_at_its_start_at_one_acknowledged_in_its_f
     let (hit, later) = (Answer::Later(1, Hit), Answer::Later(3, Outcome::Acked));
     let invalidate = |key: u64| row(Op::Invalidate, key, 1);
     type Sequence<'s> = (&'s str, &'s [Row], &'s [Answer], &'s [u64], &'s [Outcome]);
-    let sequences: [Sequence<'_>; 13] = [
+    let sequences: [Sequence<'_>; 20] = [
         (
             "a replace at 6 acknowledged over one at 13: a hit of 13 and then one of 6",
             &[fill(0, 13), fill(0, 6), get(0), get(0)],
@@ -763,6 +763,55 @@ fn a_hit_is_right_at_the_key_s_version_at_its_start_at_one_acknowledged_in_its_f
             &[fill(0, 8), invalidate(0), get(0)],
             &[Answer::Later(1, Outcome::Acked), acked, hit],
             &[8],
+            &[Mismatched],
+        ),
+        (
+            "a get that starts at version 9, in flight while replaces at 11 and then at 13 are acknowledged, returns 11",
+            &[fill(0, 9), get(0), fill(0, 11), fill(0, 13)],
+            &[acked, Answer::Later(3, Hit), acked, acked],
+            &[11],
+            &[Hit],
+        ),
+        (
+            "a replace at 8 in flight at the get's start that ends in error ahead of the get's end, and the get returns 8",
+            &[fill(0, 8), get(0)],
+            &[Answer::Later(1, Outcome::Error), Answer::Later(3, Hit)],
+            &[8],
+            &[Mismatched],
+        ),
+        (
+            "a replace at 8 that starts behind the get and is in flight at its end, and the get returns 8",
+            &[get(0), fill(0, 8)],
+            &[Answer::Later(2, Hit), Answer::Later(5, Outcome::Acked)],
+            &[8],
+            &[Hit],
+        ),
+        (
+            "a replace of key 1 at 8 acknowledged while a get of key 0 is in flight, and the get returns 8",
+            &[get(0), fill(1, 8)],
+            &[Answer::Later(3, Hit)],
+            &[8],
+            &[Mismatched],
+        ),
+        (
+            "a replace of key 1 at 8 in flight at the end of a get of key 0 that returns 8",
+            &[get(0), fill(2, 1), fill(1, 8)],
+            &[Answer::Later(2, Hit)],
+            &[8],
+            &[Mismatched],
+        ),
+        (
+            "a get that starts at version 9, in flight while an invalidation of its key is acknowledged, returns 9",
+            &[fill(0, 9), get(0), invalidate(0)],
+            &[acked, Answer::Later(3, Hit), acked],
+            &[9],
+            &[Hit],
+        ),
+        (
+            "the same get returns 4",
+            &[fill(0, 9), get(0), invalidate(0)],
+            &[acked, Answer::Later(3, Hit), acked],
+            &[4],
             &[Mismatched],
         ),
     ];

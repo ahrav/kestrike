@@ -52,6 +52,8 @@ struct Played {
     kept: Vec<(u64, u64)>,
     unbegun: Option<Unbegun>,
     log: Vec<String>,
+    reports: Option<u64>,
+    hits: Vec<(u64, u64)>,
 }
 
 impl Played {
@@ -73,6 +75,8 @@ impl Played {
 impl Ops for Played {
     fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
         self.log.push(format!("start {}", request.key));
+        let reported = self.reports.filter(|_| request.op == Op::Get);
+        self.hits.extend(reported.map(|version| (id, version)));
         match self.next(request.key) {
             Play::Now(outcome) => Some(outcome),
             Play::Later(settles, outcome) => {
@@ -104,6 +108,10 @@ impl Reporting for Played {
 
     fn unbegun(&mut self) -> Option<Unbegun> {
         self.unbegun.take()
+    }
+
+    fn hit_versions(&mut self) -> Vec<(u64, u64)> {
+        std::mem::take(&mut self.hits)
     }
 
     fn claim(&mut self, id: u64) -> Option<Claimed> {
@@ -284,6 +292,37 @@ fn a_wait_ends_refused_under_its_own_cause_at_the_plan_s_run_wait_and_a_fill_pas
         assert_eq!(driven.ended.len(), 3, "keys 3 and 4 end");
         assert_eq!(driven.turn(5_600, &[request(Op::Fill, 6)]), [None]);
         assert_eq!(driven.ops.tally.refused.get("puts"), Some(&1));
+    });
+}
+
+#[test]
+fn a_hit_at_the_version_of_a_replace_whose_claim_still_waits_ends_mismatched_and_one_behind_its_claim_is_a_hit()
+ {
+    let replace = Request {
+        version: 8,
+        ..request(Op::Fill, 1)
+    };
+    let hit = Play::Now(Outcome::Hit);
+    let plays: [(u64, &[Play]); 1] = [(1, &[Play::Kept, hit, Play::Later(9, Outcome::Acked), hit])];
+    driven(Some(TURN), &plays, |driven| {
+        driven.ops.ops.reports = Some(8);
+        driven.turn(200, &[]);
+        let get = request(Op::Get, 1);
+        assert_eq!(
+            driven.turn(300, &[replace, get]),
+            [None, Some(Outcome::Mismatched)],
+            "the replace at 8 keeps its claim and waits, and the key holds version 1"
+        );
+        assert_eq!(
+            driven.turn(400, &[get]),
+            [Some(Outcome::Hit)],
+            "the turn's claim begins the replace, which is then in flight"
+        );
+        assert_eq!(
+            driven.ops.ops.log,
+            ["start 1", "start 1", "claim 1", "start 1"]
+        );
+        assert_eq!(driven.ended, [], "the replace has not ended");
     });
 }
 

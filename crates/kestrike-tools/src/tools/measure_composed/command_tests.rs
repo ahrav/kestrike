@@ -1472,8 +1472,7 @@ fn plain_record() -> String {
 }
 
 #[test]
-fn more_evictions_than_the_fills_and_replaces_started_since_the_zeroing_are_refused_by_both_words()
-{
+fn more_evictions_than_the_fills_and_replaces_issued_since_the_zeroing_are_refused_by_both_words() {
     let evicting = |whole: &Files, line: usize, from: u64, to: u64| Files {
         composed: lined(
             &whole.composed,
@@ -1486,7 +1485,7 @@ fn more_evictions_than_the_fills_and_replaces_started_since_the_zeroing_are_refu
     };
     let refused = |phase: &str| {
         format!(
-            "the composed file counts more evictions through phase {phase} than the fills and replaces that the run started since its volume was zeroed"
+            "the composed file counts more evictions through phase {phase} than the fills and replaces that the run issued since its volume was zeroed"
         )
     };
     let held =
@@ -1503,7 +1502,7 @@ fn more_evictions_than_the_fills_and_replaces_started_since_the_zeroing_are_refu
     held(&whole, &record, (10, "steady"), [0, 12]);
     held(&whole, &record, (20, "restart"), [0, 23]);
     held(&whole, &record, (21, "refill"), [0, 8]);
-    held(&with_both(), RECORD, (3, "fills-load"), [880, 970]);
+    held(&with_both(), RECORD, (3, "fills-load"), [880, 908]);
 }
 
 #[test]
@@ -1523,37 +1522,42 @@ fn a_row_that_starts_at_or_behind_its_phase_s_cutoff_is_refused_by_both_words() 
         ..files()
     };
     assert!(saturating(7_860_499).judged(None).is_ok());
-    let at = saturating(7_860_500);
-    assert_eq!(at.refusal(), cutoff("saturation"));
-    assert_eq!(at.recorded(&plain_record()), Err(cutoff("saturation")));
+    for start in [7_860_500, 7_860_501] {
+        let at = saturating(start);
+        assert_eq!(at.refusal(), cutoff("saturation"), "{start}");
+        assert_eq!(at.recorded(&plain_record()), Err(cutoff("saturation")));
+    }
 
     let two = two_seconds(&files());
     let restarting = |start: u64| {
+        let end = start.max(9_871_750);
         let composed = changed(
             &two.composed,
             "[9705083,9706000,9708250,\"replace\",2,4096,\"refused\"]",
-            &format!("[9705083,{start},9871750,\"replace\",2,4096,\"refused\"]"),
+            &format!("[9705083,{start},{end},\"replace\",2,4096,\"refused\"]"),
         );
         Files {
             composed: lined(
                 &composed,
                 19,
                 "\"elapsed_us\":1837000",
-                "\"elapsed_us\":2000500",
+                &format!("\"elapsed_us\":{}", end - 7_871_250),
             ),
             samples: changed(
                 &two.samples,
                 "{\"phase\":\"restart\",\"end_us\":9708250}",
-                "{\"phase\":\"restart\",\"end_us\":9871750}",
+                &format!("{{\"phase\":\"restart\",\"end_us\":{end}}}"),
             ),
             workload: two.workload.clone(),
         }
     };
     let ahead = restarting(9_871_749).judged(None);
     assert!(ahead.is_ok(), "{ahead:?}");
-    let at = restarting(9_871_750);
-    assert_eq!(at.refusal(), cutoff("restart"));
-    assert_eq!(at.recorded(&plain_record()), Err(cutoff("restart")));
+    for start in [9_871_750, 9_871_751] {
+        let at = restarting(start);
+        assert_eq!(at.refusal(), cutoff("restart"), "{start}");
+        assert_eq!(at.recorded(&plain_record()), Err(cutoff("restart")));
+    }
 }
 
 #[test]
@@ -1585,6 +1589,10 @@ fn a_phase_of_fills_is_held_to_one_second_and_to_the_span_between_its_neighbours
             assert_eq!(other.refusal(), refused(phase), "{outside}");
             assert_eq!(other.recorded(RECORD), Err(refused(phase)), "{outside}");
         }
+        let second = lasting(stated, 1_000_000);
+        assert!(second.judged(None).is_ok(), "{phase}: one second");
+        let asked = changed(RECORD, "\"fills_s\":120,", "\"fills_s\":1,");
+        assert!(second.recorded(&asked).is_ok(), "{phase}: one second");
     }
 }
 
@@ -1594,6 +1602,7 @@ fn the_record_s_fills_s_spare_slots_and_span_are_held_to_the_workload_and_the_fi
     let settings = "the record's full.settings state another end, other phases of fills, a fills_s above the seconds of a phase of fills, or other units than the workload and the composed file hold";
     for (from, to) in [
         ("\"fills_s\":120,", "\"fills_s\":121,"),
+        ("\"fills_s\":120,", "\"fills_s\":0,"),
         (
             "\"spare_slots\":152,\"min_free_slots\":153",
             "\"spare_slots\":64,\"min_free_slots\":65",
@@ -1601,6 +1610,17 @@ fn the_record_s_fills_s_spare_slots_and_span_are_held_to_the_workload_and_the_fi
     ] {
         let stated = both.recorded(&changed(RECORD, from, to));
         assert_eq!(stated, Err(settings.to_owned()), "{to}");
+    }
+    for lasted in ["\"elapsed_us\":120004512,", "\"elapsed_us\":120001250,"] {
+        let shorter = Files {
+            composed: changed(&both.composed, lasted, "\"elapsed_us\":119999999,"),
+            ..spaced()
+        };
+        assert!(shorter.judged(None).is_ok(), "{lasted}");
+        let stated = shorter.recorded(RECORD);
+        assert_eq!(stated, Err(settings.to_owned()), "{lasted}");
+        let asked = changed(RECORD, "\"fills_s\":120,", "\"fills_s\":119,");
+        assert!(shorter.recorded(&asked).is_ok(), "{lasted}: 119 s");
     }
     let spared = changed(
         &plain_record(),
@@ -1625,7 +1645,7 @@ fn the_record_s_command_counts_are_held_to_what_each_phase_issued_and_acknowledg
     let both = with_both();
     let refused = |phase: &str| {
         format!(
-            "the record's full.commands state read commands for phase {phase}, which issued no get, or no write command beside the fills and replaces that it acknowledged"
+            "the record's full.commands state a count that phase {phase} rules out: a read command where it issued no get, fewer read commands than its hits, or no write command where it acknowledged a fill or a replace"
         )
     };
     for (phase, counts, [reads, writes]) in [
@@ -1634,8 +1654,12 @@ fn the_record_s_command_counts_are_held_to_what_each_phase_issued_and_acknowledg
         ("fills-load", [0, 1806], [1, 1806]),
         ("fills-load", [0, 1806], [0, 0]),
         ("steady", [5, 14], [5, 0]),
+        ("steady", [5, 14], [1, 14]),
         ("saturation", [212, 2], [212, 0]),
+        ("saturation", [212, 2], [210, 2]),
         ("fills-reads", [0, 500], [1, 500]),
+        ("restart", [10, 0], [7, 0]),
+        ("restart", [10, 0], [0, 0]),
         ("refill", [0, 16], [1, 16]),
     ] {
         let held = |[reads, writes]: [u64; 2]| {
@@ -1645,11 +1669,19 @@ fn the_record_s_command_counts_are_held_to_what_each_phase_issued_and_acknowledg
         assert_eq!(both.recorded(&stated), Err(refused(phase)), "{stated}");
     }
     let unwritten = "\"restart\":{\"reads\":10,\"writes\":0}";
-    assert_eq!(RECORD.matches(unwritten).count(), 1);
-    let unread = changed(RECORD, unwritten, "\"restart\":{\"reads\":0,\"writes\":0}");
+    let least = changed(RECORD, unwritten, "\"restart\":{\"reads\":8,\"writes\":0}");
     assert!(
-        both.recorded(&unread).is_ok(),
-        "the restart acknowledged no fill and no replace, and the record holds no hit to a read command"
+        both.recorded(&least).is_ok(),
+        "the restart holds 8 hits and acknowledged no fill and no replace"
+    );
+    let least = changed(
+        RECORD,
+        "\"steady\":{\"reads\":5,",
+        "\"steady\":{\"reads\":2,",
+    );
+    assert!(
+        both.recorded(&least).is_ok(),
+        "steady holds 2 hits and 3 misses"
     );
 }
 
