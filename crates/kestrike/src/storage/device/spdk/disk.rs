@@ -1609,8 +1609,8 @@ fn off_grain(facts: &AttachFacts, base: u64) -> Option<u64> {
 fn parts_of(kind: DeviceKind, boundary: u32, limits: &Limits) -> Option<(u32, u32)> {
     let part =
         AttachShape::part_bytes(kind).filter(|&part| boundary == 0 && part < limits.transfer)?;
-    let long = limits.transfer.checked_mul(LONG_PARTS)?;
-    let records = super::super::parts::of_table(limits.depth, limits.transfer, long, part)?;
+    let each = super::super::parts::count(limits.transfer, part);
+    let records = super::super::parts::of_table(limits.depth, each, LONG_PARTS)?;
     Some((part, records))
 }
 
@@ -1623,9 +1623,8 @@ fn parted(kind: DeviceKind, boundary: u32, limits: &Limits) -> (u32, u32) {
 fn asked_entries(kind: DeviceKind) -> Option<u32> {
     let row = AttachShape::queue_entries(kind);
     let parts = AttachShape::part_bytes(kind).and_then(|part| {
-        let transfer = AttachShape::expected_grant(kind);
-        let long = transfer.checked_mul(LONG_PARTS)?;
-        super::super::parts::of_table(AttachShape::asked(kind), transfer, long, part)
+        let each = super::super::parts::count(AttachShape::expected_grant(kind), part);
+        super::super::parts::of_table(AttachShape::asked(kind), each, LONG_PARTS)
     });
     match parts {
         Some(parts) => Some(row.unwrap_or(0).max(super::limits::entries_for(parts))),
@@ -3071,7 +3070,10 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         if !within(registered, memory) {
             return Err(refusal(RefusalReason::InvalidRange, None));
         }
-        let one = self.part;
+        let one = match device.byte_len() > limits.transfer {
+            true => limits.transfer,
+            false => self.part,
+        };
         let parts = super::super::parts::count(device.byte_len(), one);
         let Some(pair) = self.staging().long_pair(parts) else {
             return Err(refusal(RefusalReason::QueueFull, None));

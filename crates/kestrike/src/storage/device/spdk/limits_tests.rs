@@ -185,6 +185,7 @@ fn the_entries_asked_for_a_count_of_commands_leave_a_pair_that_many_behind_its_c
     let by_hand = [
         (1, 2),
         (3, 4),
+        (192, 256),
         (204, 272),
         (236, 315),
         (384, 512),
