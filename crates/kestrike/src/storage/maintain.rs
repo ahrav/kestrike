@@ -149,7 +149,7 @@ use super::prefetch::hint_read;
 use super::probe::{self, Primitive};
 use super::recovery::LSN_SHIFT;
 use super::release::{ServiceError, certify_minimum};
-use super::runs::Reading;
+use super::runs::{Reading, RunWords};
 use super::volume::VolumeWatermarks;
 use super::window::{Stepped, Window};
 use crate::index::ShardIndex;
@@ -255,11 +255,7 @@ pub(super) struct MaintainCursor {
     /// The expiry sweep's hand: the slot, in the high half, and the incarnation of the member that stood behind
     /// the sweep's last victim, or [`NO_HAND`].
     pub(super) expiry_hand: AtomicU64,
-    pub(super) run_waiters: std::sync::atomic::AtomicU32,
-    awaited_us: AtomicU64,
-    refused_run: AtomicU64,
-    pub(super) runs_pressed: std::sync::atomic::AtomicBool,
-    runs_taken: AtomicU64,
+    pub(super) runs: RunWords,
     window: std::sync::Mutex<Window>,
     /// The inputs as the last open call left them; [`Storage::maintain_due`] compares them.
     seen: Seen,
@@ -294,11 +290,7 @@ impl MaintainCursor {
             refused: AtomicU64::new(0),
             hand_backs: AtomicU64::new(0),
             expiry_hand: AtomicU64::new(NO_HAND),
-            run_waiters: std::sync::atomic::AtomicU32::new(0),
-            awaited_us: AtomicU64::new(0),
-            refused_run: AtomicU64::new(0),
-            runs_pressed: std::sync::atomic::AtomicBool::new(false),
-            runs_taken: AtomicU64::new(0),
+            runs: RunWords::none(),
             window: std::sync::Mutex::new(Window::idle()),
             seen: Seen::none(),
         }
@@ -310,7 +302,7 @@ impl MaintainCursor {
 
     pub(super) fn take_runs(&self, kept: u64, units: u64, extents: u64) {
         if kept != 0 && 2 * units > kept {
-            self.runs_taken.fetch_add(extents, Ordering::Relaxed);
+            self.runs.taken.fetch_add(extents, Ordering::Relaxed);
         }
     }
 
@@ -972,10 +964,14 @@ impl<P: Platform> Storage<P> {
 
     pub fn await_runs(&self, waiting: u32, refused: u64, now_us: u64) {
         self.maintain
+            .runs
             .refused_run
             .fetch_max(refused, Ordering::Relaxed);
-        self.maintain.awaited_us.store(now_us, Ordering::Relaxed);
-        self.maintain.run_waiters.store(waiting, Ordering::Relaxed);
+        self.maintain
+            .runs
+            .awaited_us
+            .store(now_us, Ordering::Relaxed);
+        self.maintain.runs.waiters.store(waiting, Ordering::Relaxed);
     }
 
     pub fn maintain_due(&self) -> MaintainDue {
@@ -1737,7 +1733,7 @@ impl<P: Platform> Storage<P> {
         let sweep = self.sweep();
         let ordered = tables.places() != 0;
         let late_units = tables.late_units();
-        let refused = self.maintain.refused_run.swap(0, Ordering::Relaxed);
+        let refused = self.maintain.runs.refused_run.swap(0, Ordering::Relaxed);
         (self.pool.telemetry()).keep_run(tables, refused.min(charge_units));
         let kept_run = self.pool.telemetry().kept_run();
         let charge = charge_units.max(1);
@@ -1750,9 +1746,9 @@ impl<P: Platform> Storage<P> {
             }
         };
         let longest_run = tables.longest_part_run();
-        let taken = self.maintain.runs_taken.load(Ordering::Relaxed);
+        let taken = self.maintain.runs.taken.load(Ordering::Relaxed);
         let most = marks.low_units.min(marks.retired_units) / charge.min(kept_run.max(1));
-        let waiting = u64::from(self.maintain.run_waiters.load(Ordering::Relaxed));
+        let waiting = u64::from(self.maintain.runs.waiters.load(Ordering::Relaxed));
         let waiting = waiting.max(u64::from(refused != 0));
         let tail = self.pool.suffix_tail.load(Ordering::Acquire);
         let certified = self.maintain.seen.under.load(Ordering::Relaxed);
@@ -1766,7 +1762,7 @@ impl<P: Platform> Storage<P> {
             free: runs_free,
             waiting,
             most,
-            now_us: self.maintain.awaited_us.load(Ordering::Relaxed),
+            now_us: self.maintain.runs.awaited_us.load(Ordering::Relaxed),
         };
         let (runs_out, runs_wanted) = {
             let mut window = self.maintain.window();
@@ -1777,7 +1773,7 @@ impl<P: Platform> Storage<P> {
             }
         };
         let pressed = runs_wanted > 1 && 2 * runs_free < runs_wanted;
-        (self.maintain.runs_pressed).store(pressed, Ordering::Relaxed);
+        (self.maintain.runs.pressed).store(pressed, Ordering::Relaxed);
         let unfit_units = match !ordered && self.maintain.fits() {
             true => tables.short_units(late_units),
             false => 0,
