@@ -1,11 +1,11 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value, json};
 
 use super::loads::{
     Answer, Ask, Beside, End, Flags, LAY_ROUNDS, Life, Load, Pace, Peer, Planned, ROW, Said,
-    Stated, Tenure, Times, Told, Waits, alike, clock, record, tenure,
+    Stated, TOP_UP, Tenure, Times, Told, Waits, alike, clock, record, tenure,
 };
 use super::ops::{BLOCK, BLOCKS, Class, Compare, Op, Pool, Request, key_bytes};
 use super::owner_tests::Scratch;
@@ -121,6 +121,8 @@ pub(super) struct Flagged {
     pub(super) live: AtomicBool,
     pub(super) stop: AtomicBool,
     phases: Mutex<Vec<u32>>,
+    looks: AtomicUsize,
+    evicts_at: usize,
 }
 
 impl Flags for Flagged {
@@ -134,6 +136,10 @@ impl Flags for Flagged {
 
     fn stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
+    }
+
+    fn evicts(&self) -> bool {
+        self.looks.fetch_add(1, Ordering::SeqCst) >= self.evicts_at
     }
 }
 
@@ -159,7 +165,16 @@ fn ran_beside(
     peer: &mut impl Peer,
     beside: Beside<'_>,
 ) -> (Tenure<&'static str>, Vec<u32>, bool) {
-    let flags = Flagged::default();
+    ran_under(&Flagged::default(), load, asks, peer, beside)
+}
+
+fn ran_under(
+    flags: &Flagged,
+    load: &mut Load,
+    asks: &[Ask<'_>],
+    peer: &mut impl Peer,
+    beside: Beside<'_>,
+) -> (Tenure<&'static str>, Vec<u32>, bool) {
     let life = || {
         flags.live.store(true, Ordering::SeqCst);
         while !flags.stop.load(Ordering::SeqCst) {
@@ -171,7 +186,7 @@ fn ran_beside(
         clock: &clock,
         wait_ns: 10_000_000_000,
     };
-    let tenure = tenure(&flags, life, peer, load, asks, &waits, beside);
+    let tenure = tenure(flags, life, peer, load, asks, &waits, beside);
     let phases = flags.phases.lock().expect("the phases").clone();
     (tenure, phases, flags.stop.load(Ordering::SeqCst))
 }
@@ -906,6 +921,94 @@ fn told() -> Told {
         evicted: 0,
         index: 1,
     }
+}
+
+#[test]
+fn a_full_load_plans_a_fill_behind_each_get_and_counts_a_miss_whose_fill_another_get_s_fill_spared()
+{
+    let rows = [
+        given(0, Op::Get, 1, 1),
+        given(5, Op::Get, 1, 1),
+        given(10, Op::Get, 2, 1),
+    ];
+    let steady = Ask::Given {
+        name: "steady",
+        sends: &rows,
+        flood: false,
+    };
+    let hits = Ask::Hits {
+        pace: Pace::Closed,
+        sends: 2,
+    };
+    let mut load = load(4, Compare::Whole).filling(9);
+    let unsent = |send: &Planned| Answer {
+        sent: 0,
+        first_data: 0,
+        end: 0,
+        end_kind: End::Unsent,
+        ..answered(send, 0, 0)
+    };
+    let mut peer = Scripted::new(|round, index, send: &Planned| match (round, index) {
+        (1, 0 | 2) => ended(send, End::Miss),
+        (1, 1) => answered(send, 60, 40_000),
+        (1.., _) if send.behind => unsent(send),
+        _ => answered(send, 0, 40_000),
+    });
+    let (mut tenure, ..) = ran(&mut load, &[Ask::Standing, steady, hits], &mut peer);
+    assert_eq!(tenure.cut, None);
+    for sends in &peer.offered[1..] {
+        for pair in sends.as_chunks::<2>().0 {
+            let [get, fill] = pair;
+            assert_eq!(
+                (get.op, fill.op, get.behind, fill.behind),
+                (Op::Get, Op::Fill, false, true)
+            );
+            assert_eq!((get.key, get.at, get.body), (fill.key, fill.at, fill.body));
+        }
+    }
+    assert_eq!([peer.offered[1].len(), peer.offered[2].len()], [6, 4]);
+    let steady = &mut tenure.phases[1];
+    let counts = (
+        steady.offered,
+        steady.missed,
+        steady.standing_missed,
+        steady.fills_offered,
+    );
+    assert_eq!(counts, (4, 2, 2, 1));
+    let stated = steady.json(told());
+    assert_eq!(
+        (&stated["fills_spared"], &stated["topped_up"]),
+        (&json!(1), &json!(0))
+    );
+}
+
+#[test]
+fn a_full_lay_goes_on_with_new_keys_until_the_owner_evicts_and_fails_where_it_never_does() {
+    let lay = |evicts_at: usize| {
+        let flags = Flagged {
+            evicts_at,
+            ..Flagged::default()
+        };
+        let mut load = load(300, Compare::Whole).filling(1_000);
+        let mut peer = Scripted::new(|_, _, send: &Planned| answered(send, 0, 40_000));
+        let (mut tenure, ..) = ran_under(&flags, &mut load, &[Ask::Standing], &mut peer, beside());
+        let keys: Vec<Vec<[u8; 32]>> = (peer.offered.iter())
+            .map(|round| round.iter().map(|send| send.key).collect())
+            .collect();
+        assert!(!load.evicting(), "no refill stands ahead of the gets");
+        let topped = tenure.phases[0].json(told())["topped_up"].clone();
+        (tenure.cut, keys, topped)
+    };
+    let (cut, keys, topped) = lay(1);
+    assert_eq!((cut, topped), (None, json!(TOP_UP)));
+    let further: Vec<[u8; 32]> = (1_000..1_000 + TOP_UP).map(key_bytes).collect();
+    assert_eq!((keys.len(), keys[0].len()), (2, 300));
+    assert_eq!(keys[1], further);
+    let (cut, keys, _) = lay(0);
+    assert_eq!((cut, keys.len()), (None, 1));
+    let (cut, keys, _) = lay(usize::MAX);
+    let never = "lay: the owner evicted nothing behind 512 further new keys";
+    assert_eq!((cut.as_deref(), keys.len()), (Some(never), 3));
 }
 
 #[test]

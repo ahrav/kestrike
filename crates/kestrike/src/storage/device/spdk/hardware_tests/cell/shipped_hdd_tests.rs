@@ -603,7 +603,7 @@ fn a_tape_plays_on_an_hdd_volume_and_each_answer_is_a_row_of_the_samples() {
             ceiling: 2,
             flood: false,
         };
-        let sections = Sections::of(&tape, 2, plays).expect("the sections");
+        let sections = Sections::of(&tape, 2, plays, false).expect("the sections");
         let named = sections.asks();
         let asks: Vec<Ask<'_>> = named.iter().map(|&(_, ask)| ask).collect();
         let pool = Pool::drawn(11, LARGE.staged(), 4 * BLOCKS * BLOCK).expect("a pool");
@@ -628,4 +628,136 @@ fn a_tape_plays_on_an_hdd_volume_and_each_answer_is_a_row_of_the_samples() {
         let ran = if lived.cut.is_some() { 2 } else { behind.len() };
         assert_eq!(listed(samples.text()), owed.take(ran).collect::<Vec<_>>());
     }
+}
+
+/// The volume holds at most `keys_max` objects, and the owner evicts the oldest first.
+const FULL: u64 = 1_200;
+const ASKED: u64 = 8;
+
+/// The open section asks the [`ASKED`] oldest keys, the youngest, and the oldest again, 50 ms apart.
+fn full_tape(keys: u64) -> Tape {
+    let head = TAPE.lines().next().expect("the tape's head");
+    let load: String = (0..keys)
+        .map(|key| format!("[null,\"fill\",{key},1,1]\n"))
+        .collect();
+    let (old, young) = (0..ASKED, keys - ASKED..keys);
+    let asked = old.clone().chain(young).chain(old).enumerate();
+    let open: String = asked
+        .map(|(at, key)| format!("[{},\"get\",{key},1,1]\n", at * 50_000))
+        .collect();
+    let gets: String = (0..keys)
+        .map(|at| format!("[null,\"get\",{},1,1]\n", keys - 1 - at % ASKED))
+        .collect();
+    let text = format!(
+        "{head}\n{{\"section\":\"load\",\"rows\":{keys}}}\n{load}{{\"section\":\"open\",\"rows\":{},\"rate\":20}}\n{open}{{\"section\":\"saturation\",\"rows\":{keys}}}\n{gets}",
+        3 * ASKED
+    );
+    Tape::parse(&text).expect("the tape")
+}
+
+fn filled(keys: u64) -> (Lived, Vec<(String, Vec<String>)>) {
+    let tape = full_tape(keys);
+    let plays = Plays {
+        ceiling: 4,
+        flood: false,
+    };
+    let sections = Sections::of(&tape, 2, plays, true).expect("the sections");
+    let named = sections.asks();
+    let asks: Vec<Ask<'_>> = named.iter().map(|&(_, ask)| ask).collect();
+    let pool = Pool::drawn(11, LARGE.staged(), 4 * BLOCKS * BLOCK).expect("a pool");
+    let (laid, asked) = (tape.load(), tape.saturation());
+    let load = Load::new(
+        laid,
+        asked,
+        vec![SMALL, LARGE],
+        pool,
+        Compare::Whole,
+        late_ns(KIND),
+    );
+    let mut load = load.expect("a load").filling(keys);
+    let lived = lived(&mut ground(NARROW), &mut load, &asks, (&[], false));
+    assert!(timely(lived.cut.as_deref()), "{:?}", lived.cut);
+    let to = (tape.header(), "one", FILE_LIMIT);
+    let samples = samples(to, &named, load.classes(), &lived.rounds).expect("the samples");
+    (lived, listed(samples.text()))
+}
+
+#[test]
+fn a_full_volume_s_tape_misses_each_evicted_key_once_and_fills_it_behind_the_miss() {
+    let (lived, listed) = filled(FULL);
+    let rows = |ops: &dyn Fn(&str) -> bool, at: usize| -> Vec<&String> {
+        listed[at].1.iter().filter(|row| ops(row)).collect()
+    };
+    let acked = rows(&|row| row.ends_with("acked"), 0).len() as u64;
+    assert_eq!((listed[0].0.as_str(), acked), ("load", FULL));
+    let steady: Vec<String> = [("fill", "acked"), ("get", "hit"), ("get", "miss")]
+        .into_iter()
+        .flat_map(|(op, end)| {
+            let old = (0..ASKED).map(move |key| (op, key, end));
+            let young = (FULL - ASKED..FULL).map(move |key| (op, key, end));
+            let young = young.filter(move |_| (op, end) == ("get", "hit"));
+            old.chain(young)
+        })
+        .map(|(op, key, end)| format!("{op} {key} 253824 {end}"))
+        .collect();
+    let sorted = |mut rows: Vec<String>| {
+        rows.sort();
+        rows
+    };
+    assert_eq!(
+        (listed[1].0.as_str(), &listed[1].1),
+        ("steady", &sorted(steady))
+    );
+
+    let steady = &lived.phases[1];
+    let counts = (
+        steady.missed,
+        steady.standing_missed,
+        steady.fills_offered,
+        steady.spared,
+    );
+    assert_eq!(counts, (ASKED, ASKED, ASKED, 0));
+    let evicted: Vec<u64> = lived
+        .report
+        .evicted
+        .iter()
+        .filter_map(serde_json::Value::as_u64)
+        .collect();
+    let held = NARROW.keys_max;
+    assert_eq!(lived.phases[0].topped, 0, "the lay's own fills evict");
+    assert!(evicted[0] >= FULL - held, "{evicted:?}");
+    assert!(
+        evicted[0] + evicted[1] >= FULL + ASKED - held,
+        "{evicted:?}"
+    );
+    if lived.cut.is_none() {
+        let asked: Vec<String> = (0..10)
+            .map(|at| format!("get {} 253824 hit", FULL - 1 - at % ASKED))
+            .collect();
+        assert_eq!(
+            (listed[2].0.as_str(), &listed[2].1),
+            ("saturation", &sorted(asked))
+        );
+    }
+}
+
+/// 600 objects fit the volume, so the tape alone evicts nothing.
+#[test]
+fn a_full_volume_s_lay_goes_on_past_a_tape_that_fits_until_the_owner_evicts() {
+    let (lived, listed) = filled(600);
+    let lay = &lived.phases[0];
+    let evicted = lived.report.evicted[0].as_u64().expect("a count");
+    assert!(lay.topped > 0 && evicted > 0, "{} {evicted}", lay.topped);
+    let rests = (NARROW.volume_bytes / 4096).div_ceil(63);
+    assert!(
+        600 + lay.topped - evicted <= rests,
+        "{} {evicted}",
+        lay.topped
+    );
+    let acked = listed[0]
+        .1
+        .iter()
+        .filter(|row| row.ends_with("acked"))
+        .count() as u64;
+    assert_eq!(acked, 600 + lay.topped);
 }

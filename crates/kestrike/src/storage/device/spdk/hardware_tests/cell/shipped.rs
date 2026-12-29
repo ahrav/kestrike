@@ -358,6 +358,8 @@ pub(super) struct Control {
     pub phase: AtomicU32,
     pub taken: AtomicU32,
     pub journal: AtomicBool,
+    pub looks: AtomicBool,
+    pub evicts: AtomicBool,
 }
 
 impl Flags for Control {
@@ -376,6 +378,15 @@ impl Flags for Control {
 
     fn stop(&self) {
         self.stop.store(true, Ordering::Release);
+    }
+
+    fn evicts(&self) -> bool {
+        self.looks.store(true, Ordering::Release);
+        let asked = std::time::Instant::now();
+        while self.looks.load(Ordering::Acquire) && asked.elapsed() < TAKEN {
+            std::thread::yield_now();
+        }
+        self.evicts.load(Ordering::Acquire)
     }
 }
 
@@ -1044,6 +1055,11 @@ where
                     looked = now;
                     let (open, _) = journal(owner, duties.open());
                     control.journal.store(open, Ordering::Release);
+                }
+                if control.looks.load(Ordering::Acquire) {
+                    let evicts = owner.report().maintenance_evicted > 0;
+                    control.evicts.store(evicts, Ordering::Release);
+                    control.looks.store(false, Ordering::Release);
                 }
                 let stopping = control.stop.load(Ordering::Acquire);
                 if stopping || now.saturating_sub(told) >= 1_000_000 {

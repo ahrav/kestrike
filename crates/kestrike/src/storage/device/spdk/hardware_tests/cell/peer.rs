@@ -426,6 +426,8 @@ pub(super) struct Phase {
     published: usize,
     pub(super) closed: bool,
     waiting: [VecDeque<usize>; 3],
+    /// Offer threads share this map. Each key maps to `u64::MAX` during a claimed fill and to `answer.end` after `End::Stored`. Other fill outcomes remove the entry.
+    filled: Arc<Mutex<HashMap<[u8; 32], u64>>>,
 }
 
 impl Phase {
@@ -455,15 +457,15 @@ impl Phase {
         Ok(now)
     }
 
-    /// A fill behind a get of its key starts behind the get's miss, waits while the get has no answer, and stays unsent behind any other answer.
+    /// A fill with `behind` waits until the preceding get has an answer. It then starts, or stays unsent where `answer` stored `End::Unsent` for it.
     fn stand(&self, at: usize) -> Stand {
         if !self.send(at).behind {
             return Stand::Start;
         }
         match at.checked_sub(1).and_then(|get| self.answers[get]) {
             None => Stand::Wait,
-            Some(get) if get.end_kind.missed() => Stand::Start,
-            Some(_) => Stand::Leave,
+            Some(_) if self.left_out(at) => Stand::Leave,
+            Some(_) => Stand::Start,
         }
     }
 
@@ -508,8 +510,29 @@ impl Phase {
         Ok(admitted)
     }
 
-    pub(super) fn answer(&mut self, send: usize, answer: Answer) {
-        self.answers[send] = Some(answer);
+    /// A missed get claims its key in `filled` for the fill behind it when the key is absent or its entry is below `answer.sent`. Otherwise, the get marks that fill `End::Unsent`.
+    pub(super) fn answer(&mut self, at: usize, answer: Answer) {
+        self.answers[at] = Some(answer);
+        let (send, fill) = (self.send(at), at + 1);
+        if send.behind {
+            let mut filled = self.filled.lock().unwrap_or_else(PoisonError::into_inner);
+            match answer.end_kind {
+                End::Stored => filled.insert(send.key, answer.end),
+                _ => filled.remove(&send.key),
+            };
+        } else if fill < self.len() && self.send(fill).behind {
+            let claims = answer.end_kind.missed() && {
+                let mut filled = self.filled.lock().unwrap_or_else(PoisonError::into_inner);
+                let free = (filled.get(&send.key)).is_none_or(|&end| end < answer.sent);
+                if free {
+                    filled.insert(send.key, u64::MAX);
+                }
+                free
+            };
+            if !claims {
+                self.answers[fill] = Some(UNSENT);
+            }
+        }
     }
 
     /// Hands on the answers that stand in the sends' order, and returns whether every send has one.
@@ -1035,17 +1058,20 @@ impl Turn<'_, '_> {
             0 => 0,
             ready => flight.last_data.saturating_sub(ready),
         };
-        phase.answers[flight.send] = Some(Answer {
-            sent: flight.sent,
-            first_data: flight.first_data,
-            end: match end_kind {
-                End::Unanswered => 0,
-                _ => session.client.transport().took.get(),
+        phase.answer(
+            flight.send,
+            Answer {
+                sent: flight.sent,
+                first_data: flight.first_data,
+                end: match end_kind {
+                    End::Unanswered => 0,
+                    _ => session.client.transport().took.get(),
+                },
+                own,
+                copied: flight.op == Op::Fill,
+                end_kind,
             },
-            own,
-            copied: flight.op == Op::Fill,
-            end_kind,
-        });
+        );
         session.held[flight.kind] -= 1;
         if let Some(id) = flight.id
             && !session.client.retire(id)
@@ -1094,6 +1120,7 @@ impl loads::Peer for Peer<'_> {
         }
         let closed = sends.last().is_none_or(|last| last.at == 0);
         let sends: Arc<[Planned]> = sends.into();
+        let filled = Arc::default();
         let mut phases: Vec<_> = (mine.into_iter())
             .map(|mine| Phase {
                 begin: 0,
@@ -1104,6 +1131,7 @@ impl loads::Peer for Peer<'_> {
                 closed,
                 waiting: Default::default(),
                 sends: Arc::clone(&sends),
+                filled: Arc::clone(&filled),
             })
             .collect();
         let mut mails: Vec<_> = (self.threads.iter())

@@ -3110,8 +3110,10 @@ pub(crate) fn checked_over(
         .ok_or("the clock")?;
     let bytes =
         regular(&inputs.workload).map_err(|error| unread("WORKLOAD", &inputs.workload, &error))?;
-    let workload =
-        Workload::parse(&bytes).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
+    let named = |error: String| format!("KESTRIKE_CELL_WORKLOAD: {error}");
+    let plain = binding::composed(var, &bytes).map_err(named)?;
+    let text = plain.as_deref().map_or(&bytes[..], str::as_bytes);
+    let workload = Workload::parse(text).map_err(named)?;
     let seeded = workload.seeds.contains(&inputs.seed);
     Reader::held(
         "SEED",
@@ -3121,6 +3123,7 @@ pub(crate) fn checked_over(
     )?;
     let mut plan = workload.plan(&inputs.run, inputs.bytes, limit_us);
     plan.shape.cpus = Some(cpus);
+    plan.full = plain.is_some();
     let volume = workload.volume_bytes();
     let rule = format!("the workload's volume size, {volume} bytes");
     Reader::held("BYTES", inputs.bytes, &rule, inputs.bytes == volume)?;
@@ -3206,6 +3209,7 @@ pub(crate) fn checked_over(
     // The judge is handed the sealed copy's path, so it reads the bytes this preflight read.
     let inputs = Inputs {
         targets: targets.as_ref().map(Pinned::path),
+        composed: plan.full,
         ..inputs
     };
     let executable_sha256 =

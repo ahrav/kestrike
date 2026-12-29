@@ -91,6 +91,12 @@ const BESIDE: &str = "BESIDE_RELEASE";
 const PLAYS: &str = "PLAYS";
 const PEER: &str = "PEER";
 
+/// The words of `var` send the run to the product's owner over the workload's tape.
+pub(super) fn plays(var: Var<'_>) -> bool {
+    let named = var(&Reader::name(OWNER));
+    named.is_some_and(|word| word == PRODUCT) && var(&Reader::name(PLAYS)).is_some()
+}
+
 pub(super) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
     let word =
         |name: &str| var(&Reader::name(name)).map(|word| word.to_string_lossy().into_owned());
@@ -470,7 +476,7 @@ fn turn(
         .ok_or("the load: no memory for the bodies")?;
     let sections = turned
         .plays
-        .map(|plays| Sections::of(tape, phases.saturation_s, plays));
+        .map(|plays| Sections::of(tape, phases.saturation_s, plays, phases.full));
     let sections = sections.transpose()?;
     let gets: Vec<_> = match sections {
         Some(_) => tape.saturation().to_vec(),
@@ -491,6 +497,10 @@ fn turn(
         Some(keys) => load.youngest(keys)?,
         None => load,
     };
+    if phases.full {
+        let above = tape.open().iter().map(|row| row.request.key).max();
+        load = load.filling(above.map_or(0, |key| key.saturating_add(1)));
+    }
     let sends = turned.sends;
     let pace = Pace::Closed;
     let mut fresh = vec![Ask::Standing];
@@ -648,6 +658,13 @@ pub(crate) fn ran(
     var: Var<'_>,
 ) -> Option<Ran> {
     let turned = asked(var).transpose()?;
+    let turned = turned.map(|turned| match phases.full {
+        true => Turned {
+            said: turned.said.of(Life::Full),
+            ..turned
+        },
+        false => turned,
+    });
     let lived = turned.and_then(|turned| {
         let lives = turn(&turned, bench, (phases, tape, step), var)?;
         Ok((turned, lives))

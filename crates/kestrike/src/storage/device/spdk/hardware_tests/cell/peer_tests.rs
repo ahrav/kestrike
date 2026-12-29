@@ -17,7 +17,7 @@ use crate::storage::owner_fixture::{Device, SimControl, SimDisk, TestPlatform, a
 use crate::storage::store::Client as StoreClient;
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store_tests::seeded_under;
-use crate::storage::{Crc32c, EngineBudget, PoolKind};
+use crate::storage::{CpuSet, Crc32c, EngineBudget, PoolKind};
 
 const PATIENCE: Duration = Duration::from_secs(30);
 const CLASSES: [Class; 2] = [
@@ -142,6 +142,7 @@ struct Asked {
     fenced: bool,
     stranger: bool,
     form: Form,
+    split: bool,
 }
 
 const PLAIN: Asked = Asked {
@@ -149,6 +150,7 @@ const PLAIN: Asked = Asked {
     fenced: true,
     stranger: false,
     form: Form::Client,
+    split: false,
 };
 
 /// Runs `body` under each form of the peers.
@@ -159,6 +161,9 @@ fn each(asked: Asked, body: impl Fn(Scene<'_, '_, '_, '_>)) {
 }
 
 fn scene<R>(asked: Asked, body: impl FnOnce(Scene<'_, '_, '_, '_>) -> R) -> R {
+    let permitted = CpuSet::current().expect("the permitted processors");
+    let cpus = permitted.cpus().take(if asked.split { 2 } else { 0 });
+    let cpus: Vec<usize> = cpus.collect();
     let bodies = bodies();
     let (storage, buffers) = (storage(8), arena(8));
     let packets = packet_arena(asked.rings.0 + 48, 16384);
@@ -215,7 +220,7 @@ fn scene<R>(asked: Asked, body: impl FnOnce(Scene<'_, '_, '_, '_>) -> R) -> R {
             },
             bodies: &bodies,
             classes: &CLASSES,
-            cpus: Vec::new(),
+            cpus,
             form: asked.form,
         };
         body(Scene {
@@ -347,6 +352,38 @@ fn a_fill_behind_a_get_begins_behind_the_get_s_miss_and_is_left_out_behind_a_hit
             assert_eq!((again[1].end_kind, again[1].sent), (End::Unsent, 0));
         }
     });
+}
+
+#[test]
+fn two_gets_that_miss_one_key_send_one_fill() {
+    let asked = || {
+        let fill = Planned {
+            behind: true,
+            ..send(Op::Fill, 9, 0)
+        };
+        [send(Op::Get, 9, 0), fill]
+    };
+    for split in [false, true] {
+        each(Asked { split, ..PLAIN }, |mut scene| {
+            ready(&mut scene);
+            let sends = [asked(), asked()].concat();
+            scene.peer.offer(&sends).expect("the peer takes the phase");
+            let begun = Instant::now();
+            while split && scene.peer.most().0 < 2 {
+                assert!(begun.elapsed() < PATIENCE, "each thread holds its get");
+                std::thread::yield_now();
+            }
+            let mut answers = Vec::new();
+            scene.turn_until(|scene| scene.peer.take(&mut answers).expect("the peer stands"));
+            let ends: Vec<End> = answers.iter().map(|answer| answer.end_kind).collect();
+            assert_eq!([ends[0], ends[2]], [End::Miss; 2]);
+            let fills = [ends[1], ends[3]];
+            assert!(
+                fills == [End::Stored, End::Unsent] || fills == [End::Unsent, End::Stored],
+                "{split} {fills:?}"
+            );
+        });
+    }
 }
 
 #[test]

@@ -46,7 +46,7 @@ pub(super) struct Sections {
 }
 
 impl Sections {
-    pub(super) fn of(tape: &Tape, seconds: u64, plays: Plays) -> Result<Self, String> {
+    pub(super) fn of(tape: &Tape, seconds: u64, plays: Plays, full: bool) -> Result<Self, String> {
         let Plays { ceiling, flood } = plays;
         let laid = tape.load().len() as u64;
         let mut steady = Vec::new();
@@ -55,14 +55,16 @@ impl Sections {
         let rows = rows.ok_or("the tape's sections: the open rows pass usize")?;
         steady.try_reserve_exact(rows).map_err(short)?;
         let mut filled = BTreeSet::new();
-        let (mut left_out, asks_laid) = (0, tape.open().iter().any(|row| row.request.key < laid));
+        let asks_laid = tape.open().iter().any(|row| row.request.key < laid);
+        let behind_each_get = full && asks_laid;
+        let mut left_out = 0;
         for row in tape.open() {
             match asks_laid {
                 true => steady.push(*row),
                 false => left_out += 1,
             }
             let Request { op, key, class, .. } = row.request;
-            if op == Op::Get && key >= laid && filled.insert(key) {
+            if !behind_each_get && op == Op::Get && key >= laid && filled.insert(key) {
                 let request = Request {
                     op: Op::Fill,
                     key,
@@ -147,6 +149,10 @@ impl<F: Flags> Flags for Marked<'_, F> {
 
     fn stop(&self) {
         self.flags.stop();
+    }
+
+    fn evicts(&self) -> bool {
+        self.flags.evicts()
     }
 }
 

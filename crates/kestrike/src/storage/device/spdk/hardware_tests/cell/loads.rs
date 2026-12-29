@@ -21,6 +21,8 @@ const FLOOD_HEAD_NS: u64 = 8_000_000_000;
 pub(super) const MIX: u64 = 20;
 /// A lay or a refill offers a refused fill again in at most `LAY_ROUNDS` rounds.
 pub(super) const LAY_ROUNDS: usize = 8;
+/// The lay of a full volume sends `TOP_UP` new keys between two looks at the owner's evictions.
+pub(super) const TOP_UP: u64 = 256;
 /// One phase holds at most `SENDS_MOST` sends.
 pub(super) const SENDS_MOST: u64 = 1 << 28;
 const TENTH_NS: u128 = 10_000_000_000;
@@ -240,6 +242,7 @@ pub(super) struct Load {
     planned: u64,
     evicting: bool,
     late_ns: u64,
+    full: bool,
 }
 
 fn coprime(mut left: u64, mut right: u64) -> bool {
@@ -316,7 +319,24 @@ impl Load {
             planned: 0,
             evicting: false,
             late_ns,
+            full: false,
         })
+    }
+
+    /// A load of a full volume. Each get plans a fill of its key behind it, and the lay goes on with new keys from
+    /// `above` until the owner evicts.
+    pub(super) fn filling(self, above: u64) -> Self {
+        Self {
+            fresh: self.fresh.max(above),
+            full: true,
+            ..self
+        }
+    }
+
+    fn top_up(&mut self) -> Option<Vec<Planned>> {
+        let sends = (0..TOP_UP).map(|_| self.new_key(0)).collect();
+        self.evicting = false;
+        sends
     }
 
     pub(super) fn youngest(mut self, keys: u64) -> Result<Self, String> {
@@ -428,7 +448,13 @@ impl Load {
             );
         }
         let total = lead.and_then(|lead| lead.checked_add(counted));
-        let total = total.filter(|&total| counted > 0 && total <= SENDS_MOST);
+        let behind = u64::from(self.full && ask != Ask::Standing) + 1;
+        let total = total.filter(|&total| {
+            counted > 0
+                && total
+                    .checked_mul(behind)
+                    .is_some_and(|sends| sends <= SENDS_MOST)
+        });
         let (Some(lead), Some(total)) = (lead, total) else {
             return Err(format!(
                 "the load: a phase of {name} counts no send or holds more than {SENDS_MOST}"
@@ -442,7 +468,9 @@ impl Load {
         }
         let mut sends: Vec<Planned> = Vec::new();
         let short = |_| format!("the load: no memory for the {total} sends of {name}");
-        sends.try_reserve_exact(total as usize).map_err(short)?;
+        sends
+            .try_reserve_exact((total * behind) as usize)
+            .map_err(short)?;
         if ask == Ask::Standing {
             let next = self.version.checked_add(1);
             self.version = next.ok_or("the load: the standing keys' versions are spent")?;
@@ -479,6 +507,13 @@ impl Load {
             let asked = |get: &Planned| get.op == Op::Get && (get.at, get.key) == (at, send.key);
             send.behind = send.op == Op::Fill && sends.last().is_some_and(asked);
             sends.push(send);
+            if self.full && send.op == Op::Get {
+                sends.push(Planned {
+                    op: Op::Fill,
+                    behind: true,
+                    ..send
+                });
+            }
         }
         Ok(Phase {
             name,
@@ -610,6 +645,9 @@ pub(super) struct Stated {
     pub(super) ended: u64,
     pub(super) missed: u64,
     pub(super) standing_missed: u64,
+    full: bool,
+    pub(super) spared: u64,
+    pub(super) topped: u64,
     pub(super) refused: BTreeMap<u8, u64>,
     pub(super) late_ns: u64,
     pub(super) late: u64,
@@ -686,6 +724,9 @@ impl Stated {
             ended: 0,
             missed: 0,
             standing_missed: 0,
+            full: false,
+            spared: 0,
+            topped: 0,
             refused: BTreeMap::new(),
             late: 0,
             flood: [(0, 0); 2],
@@ -712,6 +753,13 @@ impl Stated {
     pub(super) fn keeping(self) -> Self {
         Self {
             keeps: true,
+            ..self
+        }
+    }
+
+    fn of(self, load: &Load) -> Self {
+        Self {
+            full: load.full,
             ..self
         }
     }
@@ -766,9 +814,11 @@ impl Stated {
             let asked = (index.checked_sub(1)).filter(|_| send.behind);
             let asked = asked.map(|get| answers[get]);
             if answer.end_kind == End::Unsent {
-                if began || asked.is_none_or(|get| get.end_kind.missed()) {
+                let missed = asked.is_some_and(|get| get.end_kind.missed());
+                if began || asked.is_none() || missed && !self.full {
                     self.fail(|| format!("the peer left send {index} out"));
                 }
+                self.spared += u64::from(missed);
                 continue;
             }
             let release = match asked {
@@ -918,6 +968,10 @@ impl Stated {
             "in_flight_most": {"gets": self.most.0, "puts": self.most.1, "small_puts": self.most.2},
             "failed": self.failed,
         });
+        if self.full {
+            stated["fills_spared"] = json!(self.spared);
+            stated["topped_up"] = json!(self.topped);
+        }
         if let Some((rate, _)) = self.pace.even() {
             stated["stated_rate"] = json!(rate);
         }
@@ -968,6 +1022,7 @@ pub(super) const CONDITIONED: &str = "once, at the begin of the boot";
 pub(super) enum Life {
     Asked,
     Fresh,
+    Full,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1162,6 +1217,7 @@ pub(super) trait Flags: Sync {
     fn live(&self) -> bool;
     fn phase(&self, index: u32);
     fn stop(&self);
+    fn evicts(&self) -> bool;
 }
 
 pub(super) trait Peer {
@@ -1282,7 +1338,7 @@ fn one(
         gate.map_err(|cut| format!("{name}: the gate: {}", cut.what))?;
     }
     let index = u32::try_from(phases.len() + 1).map_err(|_| "the load: phases past u32")?;
-    let mut stated = Stated::new(name, pace, load.classes().len(), load.late_ns);
+    let mut stated = Stated::new(name, pace, load.classes().len(), load.late_ns).of(load);
     if beside.answers.is_some() {
         stated = stated.keeping();
     }
@@ -1299,7 +1355,18 @@ fn one(
             return Ok(());
         }
         let again = ask == Ask::Standing;
-        rounds((&mut *peer, ended, waits), &mut stated, counted, again)
+        rounds((&mut *peer, ended, waits), &mut stated, counted, again)?;
+        while again && load.full && stated.failed.is_none() && !flags.evicts() {
+            if stated.topped >= (load.standing.len() as u64).max(TOP_UP) {
+                let sent = stated.topped;
+                stated.fail(|| format!("the owner evicted nothing behind {sent} further new keys"));
+                break;
+            }
+            let further = load.top_up().ok_or("the load: no new key is left")?;
+            stated.topped += further.len() as u64;
+            rounds((&mut *peer, ended, waits), &mut stated, (further, 0), true)?;
+        }
+        Ok(())
     })();
     flags.phase(0);
     stated.most = peer.most();

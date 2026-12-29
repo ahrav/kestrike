@@ -85,6 +85,7 @@ pub(crate) fn planned(large: usize) -> Plan {
         limit_us: u64::MAX,
         samples_limit: FILE_LIMIT,
         fills: None,
+        full: false,
     }
 }
 
