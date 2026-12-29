@@ -78,7 +78,7 @@ use std::sync::Arc;
 use kestrike::bind::supervise::frames;
 use kestrike::bind::{
     BootMarkRefusal, DEVICE_LOCKS, FreshRecords, Host, Mappings, Metadata, NodePages, NvmeBinding,
-    OwnerBudgets, OwnerLock, Seat, Seating, mappings_path,
+    OwnerBudgets, OwnerLock, Seat, Seating,
 };
 use kestrike::failover::assignment::Content;
 use kestrike::failover::attachments::InstanceId;
@@ -289,7 +289,7 @@ pub(crate) fn on(
         entered: &|config, owner, (budgets, arena), (mut permitted, standing)| {
             permitted.insert(standing as usize);
             let permitted: Vec<u32> = permitted.cpus().map(|cpu| cpu as u32).collect();
-            let mapped = Mappings::read(&mappings_path(&config.state)).ok();
+            let mapped = Mappings::ruled_at(&config.state).ok();
             let controller = mapped.and_then(|mappings| mappings.nvme);
             let controller = controller.map(|nvme| nvme.bdf);
             let seating = Seating {
@@ -313,7 +313,7 @@ pub(crate) fn on(
 }
 
 pub(crate) fn mapped(state: &Path) -> Result<NvmeBinding, String> {
-    let mappings = Mappings::read(&mappings_path(state));
+    let mappings = Mappings::ruled_at(state);
     let mappings = mappings.map_err(|error| format!("the mappings: {error:?}"))?;
     (mappings.nvme).ok_or_else(|| "the mappings record no volume".to_owned())
 }

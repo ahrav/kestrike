@@ -1159,9 +1159,21 @@ impl crate::storage::store::Store for Moving {
 fn a_lineage_restart_hands_the_host_the_read_of_its_last_tenure_check() {
     use crate::failover::restart::tests as restart_tests;
     use crate::failover::takeover::tests as takeover_tests;
-    use crate::host::recover_tests::{Identity, driver, reached_over, restarted_over};
-    let run = |at: usize| {
-        let store = restart_tests::store(restart_tests::shard_record(4), takeover_tests::with_c());
+    use crate::host::recover_tests::{Identity, driver, ended, reached_over, restarted_over};
+    let unserved = restart_tests::shard_record(4);
+    let named = NamedCheckpoint {
+        slot: 1,
+        session: crate::net::ownership::session_of(unserved.generation.get() as u32, 4),
+        capture: 3,
+        units: 2,
+    };
+    let served = ShardRecord {
+        checkpoint: Some(named),
+        cut: 5,
+        ..unserved
+    };
+    let run = |record: ShardRecord, at: usize| {
+        let store = restart_tests::store(record, takeover_tests::with_c());
         let registry = crate::host::fencer_tests::shared_table(vec![
             crate::failover::fresh::tests::registrant(restart_tests::own(), 1, false),
             crate::failover::fresh::tests::registrant(takeover_tests::c_pair(), 2, true),
@@ -1181,26 +1193,51 @@ fn a_lineage_restart_hands_the_host_the_read_of_its_last_tenure_check() {
             Box::new(crate::storage::gate_fixture::ZeroClock),
             &mut { crate::failover::report::RecoveryStatus::NO_ATTEMPT },
         );
-        let tenure = crate::host::recover_tests::tenure(recovery);
-        assert!(tenure.lineage(), "at {at}");
-        let named = tenure.named().cloned().expect("the restart's read");
-        let carried = (named.version(), *named.value());
+        let carried = match recovery {
+            crate::host::recover::Recovery::Tenure(tenure) => {
+                assert!(tenure.lineage(), "at {at}");
+                let named = tenure.named().cloned().expect("the restart's read");
+                Ok((named.version(), *named.value()))
+            }
+            held => Err(ended(held).0),
+        };
         (reads.get(), carried, shard_now(&store), commits(&store))
     };
-    let (reads, carried, stored, plain) = run(0);
-    assert_eq!(carried, stored);
-    let (again, carried, stored, moved) = run(reads);
+    let (reads, carried, stored, plain) = run(served, 0);
+    assert_eq!(carried, Ok(stored));
+    let (again, carried, stored, moved) = run(served, reads);
     assert_eq!((again, moved), (reads, plain + 1));
     assert_eq!(
-        carried, stored,
+        carried,
+        Ok(stored),
         "the tenure carries the read behind the move, one version past the bump's commit"
     );
-    let planted = restart_tests::with_plant(restart_tests::Plant::NoFinalReread, || run(reads - 1));
+    let planted = restart_tests::with_plant(restart_tests::Plant::NoFinalReread, || {
+        run(served, reads - 1)
+    });
     let (_, carried, stored, _) = planted;
+    let carried = carried.unwrap();
     assert_eq!(
         (carried.1, carried.0.next()),
         (stored.1, Some(stored.0)),
         "negative control: a lineage arm with no final read carries the bump's read, one version behind"
+    );
+
+    let (reads, carried, stored, closed) = run(unserved, 0);
+    assert_eq!(
+        (carried, closed),
+        (Ok(stored), plain + 1),
+        "over a record with no checkpoint the tenure carries the read of its close"
+    );
+    let bumped = Target {
+        attempts: unserved.attempts + 1,
+        ..Target::of(&unserved)
+    };
+    let (_, carried, _, moved) = run(unserved, reads);
+    assert_eq!(
+        (carried, moved),
+        (Err(Exit::Held { recovery: bumped }), closed),
+        "a move behind the bump refuses the close, and the arm holds with no tenure"
     );
 }
 

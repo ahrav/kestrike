@@ -1151,6 +1151,21 @@ impl Environment {
     /// [`initialize`](Self::initialize) with a valid configuration returns
     /// `AlreadyInitialized`.
     ///
+    /// THE STOP OF A FUNCTION THAT LEASED NO REGISTRATION IS THE CALLER'S TO
+    /// PROVE: this call reads the count of live registrations and nothing of
+    /// a device. A registration's undo proves the stop of each device that
+    /// leased it. A function the environment was allowed that leased none,
+    /// as each allowed function of a caller that registered nothing, can
+    /// stand enabled by the initialization's probe, and the finalizers give
+    /// back the libraries' memory and end the pins of a ring this
+    /// environment made. So the caller shows each such function stopped
+    /// ahead of this call. The bring-up does at
+    /// [`ReleaseStage::PortStop`](super::bringup::ReleaseStage::PortStop),
+    /// by its stop of the functions the environment was allowed. The
+    /// acceptance mode of `kestrike-soak` states at its step
+    /// (`soak::acceptance::opened`) why its one allowed function stands
+    /// unopened wherever it finishes with nothing registered.
+    ///
     /// # Errors
     ///
     /// - [`Unfinished::Registered`] while a registration made through the
@@ -1160,7 +1175,7 @@ impl Environment {
     /// - [`Unfinished::Contained`] when the watchdog expired after the timer
     ///   finalizer: found before the environment finalizer, only the timer
     ///   finalizer ran; found once the environment finalizer returned, both
-    ///   ran.
+    ///   ran, and a ring this environment made stands with its pins.
     pub fn finish(self, watchdog: &Watchdog) -> Result<(), Unfinished> {
         self.finish_with(
             watchdog,
@@ -1197,8 +1212,13 @@ impl Environment {
             }));
         }
         finalize(Finalizer::Environment);
-        // WHO LAID THE RING ENDS IT: the ring this environment's initialization made ends here, behind the environment's finalizer, which the caller reached behind its devices' proven stop. A ring that stood at that initialization is its maker's to end.
+        // WHO LAID THE RING ENDS IT: the ring this environment's initialization made ends here, behind the environment's finalizer, which the caller reached behind its devices' proven stop. A ring that stood at that initialization is its maker's to end. The deadline is asked ahead of the ring as ahead of the environment: behind an expiry the supervisor was asked to contain, and the pins stand with the pages they hold.
         if self.ring {
+            if watchdog.due() {
+                return Err(Unfinished::Contained(Contained {
+                    _owner_thread: PhantomData,
+                }));
+            }
             finalize(Finalizer::Ring);
         }
         // `Ok` lets the caller go on to its later teardown steps, which an
@@ -1327,18 +1347,32 @@ mod tests {
 
     /// A watchdog that expires while the environment finalizer runs has
     /// expired after the timers were finalized, so the finish ends contained,
-    /// with both finalizers run.
+    /// with both finalizers run. A ring the environment's initialization made
+    /// then stands: the finish asks the deadline ahead of the ring's end, so
+    /// no pin is given back behind the word that the supervisor was asked to
+    /// contain. The same environment under a deadline with time left ends its
+    /// ring behind the environment's finalizer.
+    ///
+    /// The case rejects a finish that ends the ring behind the environment's
+    /// finalizer whatever the deadline reads.
     #[test]
     fn an_expiry_inside_the_environment_finalizer_ends_contained() {
-        let (outcome, calls) = finish(
-            Environment::detached(),
-            Expiry::During(Finalizer::Environment),
-        );
-        assert_eq!(calls, [Finalizer::Timers, Finalizer::Environment]);
-        assert!(
-            matches!(outcome, Err(Unfinished::Contained(_))),
-            "a watchdog expired after the timer finalizer leaves only Contained: {outcome:?}"
-        );
+        let made = || Environment {
+            ring: true,
+            ..Environment::detached()
+        };
+        let down = [Finalizer::Timers, Finalizer::Environment];
+        for env in [Environment::detached(), made()] {
+            let (outcome, calls) = finish(env, Expiry::During(Finalizer::Environment));
+            assert_eq!(calls, down);
+            assert!(
+                matches!(outcome, Err(Unfinished::Contained(_))),
+                "a watchdog expired after the timer finalizer leaves only Contained: {outcome:?}"
+            );
+        }
+        let (outcome, calls) = finish(made(), Expiry::Never);
+        assert!(outcome.is_ok(), "{outcome:?}");
+        assert_eq!(calls, [down[0], down[1], Finalizer::Ring]);
     }
 
     #[test]

@@ -4,6 +4,15 @@
 //! teardown watchdog. The mode returns a judgment only where each of the three ended inside its deadline. A native
 //! call that has not returned when its deadline passes, and a phase that returns past it, end in the watchdog
 //! supervisor's containment, which parks the process with the custody it still holds.
+//!
+//! The mode holds its DMA policy to the host's posture behind its device claim and ahead of its arena
+//! ([`posture_admitted`]). Where the registration's rule admits neither address mode for what the host shows under
+//! the policy, the mode ends there with an error that names the policy and the reading and gives the cause and the
+//! remedy in the words of the registration's mode refusal. The same check holds
+//! FRAME-HELD to that reading: under a policy that allows a host with no IOMMU, a host whose kernel may move a
+//! huge page ends there on the registration's own line for it. A mode that ends at the check has built no arena,
+//! and the environment is not initialized with the volume's address. The registration keeps its own check of the
+//! address mode the environment chose.
 
 use std::fmt::Display;
 use std::os::fd::AsFd;
@@ -12,7 +21,7 @@ use std::time::Duration;
 
 use super::SMOKE;
 use super::bound::{
-    Recorded, SPDK, core_below, frames_held, inspection_arena, owner_lock, recorded,
+    Recorded, SPDK, core_below, inspection_arena, owner_lock, posture_admitted, recorded,
     registration_refusal, release, started_within, startup_notice, torn_down,
 };
 use super::held::{POOL, Start, Unadmitted, admitted};
@@ -20,8 +29,8 @@ use super::inputs::{Given, InForce};
 use super::output::{Sink, Threaded, sink};
 use crate::bind::{DeviceLock, Host, NvmeBinding, OwnerLock, format_pci};
 use crate::native::{
-    ArenaRegistration, Disarm, DmaObserved, EnvConfig, Environment, NativeDma, Reserved, Watchdog,
-    pci_address, write_signals_blocked,
+    ArenaRegistration, Disarm, DmaObserved, DmaPolicy, EnvConfig, Environment, NativeDma, Reserved,
+    Watchdog, pci_address, write_signals_blocked,
 };
 use crate::net::serving::Serving;
 use crate::storage::device::connect::{
@@ -289,7 +298,16 @@ pub fn device_acceptance(mappings: &Path, allow_no_iommu: Given<bool>) -> Result
         allow_no_iommu,
         || owner_lock(mappings),
         |lock, provenance, device, out| {
-            opened(&host, lock, provenance, device, allow_no_iommu.value, out)
+            let observed = || DmaObserved::read(&NativeDma);
+            opened(
+                &host,
+                lock,
+                provenance,
+                device,
+                allow_no_iommu.value,
+                observed,
+                out,
+            )
         },
     )
 }
@@ -322,58 +340,75 @@ pub(super) fn environment<T, E: std::fmt::Debug>(
         .map_err(|error| format!("environment: {error:?}"))
 }
 
+/// The mode's step over the bound device: the device claim, the environment, the registration, the attach
+/// with its print and its stop ([`step`]), then the environment's finish and the arena's release.
+///
+/// THE FINISH FOLLOWS NO OPEN FUNCTION, which is the caller's duty at [`Environment::finish`]: the environment is
+/// allowed one function, the volume's controller. Its native initialization starts the EAL, whose bus probe maps
+/// a function only for a driver that is registered with the bus by then, and registers the NVMe driver with the
+/// bus behind that probe (`rte_eal_init` ahead of `pci_env_init` in `spdk_env_init` of the pinned install). The
+/// probe that maps the controller and turns its bus mastering on runs in the driver's own enumeration, which the
+/// step's attach starts, over the registration ([`attach`]). So where the registration refused, no call of this
+/// process has opened the controller, and the finish there follows no stop. Behind a registration the finish
+/// stands behind that registration's undo, which refuses while a leased device has not proved its stop, and
+/// each error of the step skips the finish and the release.
 pub(super) fn opened(
     host: &Host,
     lock: &OwnerLock,
     provenance: Provenance<'_>,
     device: Named<'_>,
     allow_no_iommu: bool,
+    observed: impl FnOnce() -> DmaObserved,
     out: &mut dyn Sink,
 ) -> Result<Judged, Unjudged> {
     let claim = match claimed(host, provenance, device, out) {
         Ok(claim) => claim,
         Err(ended) => return ended,
     };
-    let pool = Path::new(POOL);
-    let files = allow_no_iommu.then(|| lock.held_start(pool));
-    let files = files.transpose().map_err(|error| {
-        let pool = pool.display();
-        format!("held memory: the state directory's name under the hugepage pool {pool}: {error}")
-    })?;
-    let mut start = match admitted(host, lock, pool, files, 1) {
-        Ok(start) => start,
-        Err(Unadmitted::Refused(refusal)) => return Err(Unjudged::Held(refusal.to_string())),
-        Err(Unadmitted::Error(error)) => return Err(error.into()),
-    };
+    let mut start = None;
     let judged = inspected(
         host,
         lock,
         provenance,
         (device, claim),
-        allow_no_iommu,
+        (allow_no_iommu, observed),
         out,
         &mut start,
     );
-    match (judged, start.ended()) {
+    let ended = start.as_mut().map_or(Ok(()), Start::ended);
+    match (judged, ended) {
         (judged, Ok(())) => judged,
         (Ok(_), Err(error)) => Err(error.into()),
         (Err(unjudged), Err(error)) => Err(unjudged.behind(Err(error))),
     }
 }
 
-fn inspected(
+fn inspected<'l>(
     host: &Host,
-    lock: &OwnerLock,
+    lock: &'l OwnerLock,
     provenance: Provenance<'_>,
     (device, claim): (Named<'_>, DeviceClaim),
-    allow_no_iommu: bool,
+    (allow_no_iommu, observed): (bool, impl FnOnce() -> DmaObserved),
     out: &mut dyn Sink,
-    start: &mut Start<'_>,
+    start: &mut Option<Start<'l>>,
 ) -> Result<Judged, Unjudged> {
     let allowed = [pci_address(&device.entry().bdf).ok_or("the volume's PCI address")?];
     let core = core_below(spdk_sys::RTE_MAX_LCORE)?;
     let limits = limits()?;
-    frames_held(DmaObserved::read(&NativeDma), allow_no_iommu)?;
+    // The policy and FRAME-HELD are held to the posture ahead of the arena and the environment: a start that ends
+    // here has built no arena, and the environment is not initialized with the volume's address.
+    posture_admitted(observed, DmaPolicy { allow_no_iommu })?;
+    let pool = Path::new(POOL);
+    let files = allow_no_iommu.then(|| lock.held_start(pool));
+    let files = files.transpose().map_err(|error| {
+        let pool = pool.display();
+        format!("held memory: the state directory's name under the hugepage pool {pool}: {error}")
+    })?;
+    let start = match admitted(host, lock, pool, files, 1) {
+        Ok(admitted) => start.insert(admitted),
+        Err(Unadmitted::Refused(refusal)) => return Err(Unjudged::Held(refusal.to_string())),
+        Err(Unadmitted::Error(error)) => return Err(error.into()),
+    };
     let arena = inspection_arena(LinuxPlatform, limits, start.files())?;
     let config = EnvConfig {
         core,

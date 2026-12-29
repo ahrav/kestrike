@@ -571,6 +571,11 @@ fn negative_control_a_killed_start_s_directory_removed_behind_the_next_start_is_
 fn the_acceptance_mode_ends_a_start_under_a_mark_with_no_record_at_status_1_with_no_byte_of_output()
 {
     use super::super::acceptance::{exit_status, opened};
+    let iommu = crate::native::DmaObserved {
+        guest_iommu: Some(true),
+        vfio_no_iommu: Some(false),
+        movable: None,
+    };
     for (function, allow_no_iommu) in [(0, false), (1, true)] {
         let rig = Rig::new(&format!("0000:6a:1a.{function}"));
         fs::write(rig.setup.state.join(BOOT_MARK_NAME), &rig.boot).unwrap();
@@ -581,7 +586,15 @@ fn the_acceptance_mode_ends_a_start_under_a_mark_with_no_record_at_status_1_with
         let device = Named::of(&rig.nvme).unwrap();
         let (host, lock) = (rig.setup.host(), &rig.setup.lock);
         let mut out = Vec::new();
-        let ended = opened(host, lock, provenance, device, allow_no_iommu, &mut out);
+        let ended = opened(
+            host,
+            lock,
+            provenance,
+            device,
+            allow_no_iommu,
+            || iommu,
+            &mut out,
+        );
         let (status, line) = exit_status(ended);
         let line = line.unwrap_or_default();
         let opening = "kestrike-soak: held memory: the mark of the boot stands, and held-memory names no \
@@ -881,14 +894,16 @@ fn the_registration_s_no_iommu_permission_comes_from_a_start_that_holds_files_an
             include_str!("bound.rs"),
             "\nimpl<'l, N: Native> Attaching<'l, LinuxPlatform, N> for Shipped<'l, '_, N> {",
             "ArenaRegistration::register(env,arena,self.policy())",
+            0,
         ),
         (
             include_str!("acceptance.rs"),
-            "\nfn inspected(",
+            "\nfn inspected<",
             "ArenaRegistration::register(&env,&arena,start.policy())",
+            1,
         ),
     ];
-    for (source, head, registers) in rows {
+    for (source, head, registers, written) in rows {
         let text = &source[source.find(head).unwrap()..];
         let body = tokens(&text[..text.find("\n}\n").unwrap()]).concat();
         assert_eq!(
@@ -897,9 +912,10 @@ fn the_registration_s_no_iommu_permission_comes_from_a_start_that_holds_files_an
                 body.matches(registers).count(),
                 body.matches("DmaPolicy{").count()
             ),
-            (1, 1, 0),
+            (1, 1, written),
             "{head}: (the registrations in the body; those that take the start's policy; the policies \
-             the body writes out)"
+             the body writes out, which is the one that the acceptance mode hands its posture's check \
+             ahead of the start's admission)"
         );
     }
 }
@@ -936,31 +952,39 @@ fn both_soak_sources_lay_the_mark_ahead_of_the_native_environment_s_start() {
     let rows = [
         (
             include_str!("bound.rs"),
-            "\nfn bound_run<",
-            "steps.held.as_deref_mut().map(Start::mark)",
-            "Environment::initialize_reserved(",
+            "\npub(super) fn bound_run<",
+            [
+                "posture_admitted(observed,policy)?;",
+                "admitted(&Host::system(),lock,pool,files,LEAST_ARENA_PAGES)",
+                "steps.held.as_deref_mut().map(Start::mark)",
+                "Environment::initialize_reserved(",
+            ],
         ),
         (
             include_str!("acceptance.rs"),
-            "\nfn inspected(",
-            "start.mark()",
-            "Environment::initialize_held(",
+            "\nfn inspected<",
+            [
+                "posture_admitted(observed,DmaPolicy{allow_no_iommu})?;",
+                "admitted(host,lock,pool,files,1)",
+                "start.mark()",
+                "Environment::initialize_held(",
+            ],
         ),
     ];
-    for (source, head, marks, starts) in rows {
+    for (source, head, calls) in rows {
         let text = &source[source.find(head).unwrap()..];
         let body = tokens(&text[..text.find("\n}\n").unwrap()]).concat();
-        let ahead = body.find(marks) < body.find(starts);
+        let counts = calls.map(|call| body.matches(call).count());
+        let places = calls.map(|call| body.find(call));
+        let ordered = places.windows(2).all(|pair| pair[0] < pair[1]);
         assert_eq!(
-            (
-                body.matches(marks).count(),
-                body.matches(starts).count(),
-                ahead
-            ),
-            (1, 1, true),
-            "{head}: (the calls that lay the mark; the starts of the environment; whether the mark's \
-             call stands ahead). A body that starts the environment first lets the library open the \
-             allowed functions on a state directory that no mark names"
+            (counts, ordered),
+            ([1; 4], true),
+            "{head}: (the calls of the posture's check, of the held memory's admission, of the mark's \
+             lay and of the environment's start; whether they stand in that order). A body that admits \
+             its held memory ahead of the check makes the start's directory under the pool on a host \
+             whose posture it then refuses, and a body that starts the environment ahead of the mark \
+             lets the library open the allowed functions on a state directory that no mark names"
         );
     }
 }

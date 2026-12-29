@@ -261,6 +261,6 @@ pub use table::{
     Quiesced, ReadDone, Refusal, Rejected, Stale, TableError, TableReport, Terminal,
 };
 pub(crate) use table::{
-    BorrowUntilDrop, check_geometry, check_reserve, reservation_slot_bytes, slot_of,
+    BorrowUntilDrop, Listing, check_geometry, check_reserve, reservation_slot_bytes, slot_of,
 };
 pub use torn_write::TornWriteFields;
