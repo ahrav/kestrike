@@ -1021,6 +1021,7 @@ impl Stated {
             passes,
             drain,
             commands,
+            stands,
             index,
         } = told;
         let asked = self.hits_asked;
@@ -1042,6 +1043,7 @@ impl Stated {
             "passes": passes,
             "drain": drain,
             "commands": commands,
+            "set_read": stands,
             "refused": refused,
             "owner_refused": owner_refused,
             "hashed": {"owner": {"tag": tag, "crc": crc}, "asked": {"tag": asked, "crc": asked}},
@@ -1093,6 +1095,8 @@ pub(super) struct Told {
     pub(super) passes: Value,
     pub(super) drain: Value,
     pub(super) commands: Value,
+    /// How the laid set stood at the phase's end: in the order of the lay until the owner evicts.
+    pub(super) stands: &'static str,
     pub(super) index: usize,
 }
 
@@ -1285,9 +1289,15 @@ pub(super) fn record(
         full(phases, &evicted);
     }
     let mut evicted_so_far = 0_u64;
+    let warm = stated.get("start").and_then(Value::as_str) == Some("warm");
+    let mut stands = Vec::new();
     for (phase, &evicted) in phases.iter_mut().zip(&evicted) {
         evicted_so_far = evicted_so_far.saturating_add(evicted);
         phase.lost(evicted_so_far);
+        stands.push(match warm || evicted_so_far > 0 {
+            true => "as the owner left it",
+            false => "as laid",
+        });
     }
     for (phase, &counted) in phases.iter_mut().zip(&turned_away) {
         let (client, given_up) = (phase.turned_away, phase.unanswered);
@@ -1322,6 +1332,7 @@ pub(super) fn record(
         passes: passes[at].clone(),
         drain: drains.get(at).cloned().unwrap_or_default(),
         commands: commands[at].clone(),
+        stands: stands[at],
         index: at + 1,
     });
     let phases: Vec<Value> = (phases.iter_mut().zip(told))
@@ -1331,6 +1342,7 @@ pub(super) fn record(
     let beside = said.beside_release.clone();
     let own = [
         ("selected", json!(selected)),
+        ("volume_full", json!(evicted_so_far > 0)),
         ("phases", json!(phases)),
         ("drive_seconds", json!(drive_seconds)),
         ("generator", super::record::Shipped::generator()),

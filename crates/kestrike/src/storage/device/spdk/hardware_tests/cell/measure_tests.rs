@@ -1467,7 +1467,21 @@ fn a_run_of_the_shipped_owner_ends_by_its_lives_words_and_the_old_cell_takes_no_
         (end.record.get("clock"), end.record.get("clock_cause")),
         (Some(&null), Some(&null))
     );
+    let full = |lives: &[Option<bool>]| {
+        let lives: Vec<serde_json::Value> = (lives.iter())
+            .map(|full| {
+                let mut life = life(peer(), "segment", &open);
+                life["volume_full"] = serde_json::json!(full);
+                life
+            })
+            .collect();
+        ends(null.clone(), Some(&lives)).record["volume_full"].clone()
+    };
+    assert_eq!(full(&[Some(false), Some(false)]), false);
+    assert_eq!(full(&[Some(true), Some(false)]), true);
+    assert_eq!(full(&[Some(true), None]), null);
     let unlived = ends(null.clone(), Some(&[]));
+    assert_eq!(unlived.record["volume_full"], null);
     assert_eq!(
         (unlived.exit, &unlived.record["cut"]),
         (1, &"generator".into())

@@ -50,6 +50,7 @@ pub(crate) struct Shipped {
     store: Value,
     late_ns: Value,
     gets_left_out: Value,
+    volume_full: Value,
     phases: Vec<Value>,
 }
 
@@ -83,6 +84,8 @@ impl Shipped {
         let late = bounds
             .next()
             .filter(|first| bounds.all(|bound| bound == *first));
+        let full: Option<Vec<bool>> = lives.iter().map(|life| life["volume_full"].as_bool()).collect();
+        let full = full.filter(|full| !full.is_empty()).map(|full| full.contains(&true));
         let kept = |life: &Value| -> Vec<Value> {
             let phases = life["phases"].as_array().into_iter().flatten();
             let kept = phases.map(|phase| {
@@ -91,6 +94,7 @@ impl Shipped {
                     "phase": phase["phase"],
                     "evicted": phase["evicted"],
                     "standing_missed": phase["standing_missed"],
+                    "set_read": phase["set_read"],
                 })
             });
             kept.collect()
@@ -103,6 +107,7 @@ impl Shipped {
             store: (lives.last()).map_or(Value::Null, |life| life["store"].clone()),
             late_ns: late.cloned().unwrap_or_default(),
             gets_left_out: agreed("gets_left_out"),
+            volume_full: full.map_or(Value::Null, Value::from),
         }
     }
 }
@@ -548,6 +553,7 @@ fn ended_with(
         record["store"] = shipped.store;
         record["late_ns"] = shipped.late_ns;
         record["owner_phases"] = json!(shipped.phases);
+        record["volume_full"] = shipped.volume_full;
         if !shipped.gets_left_out.is_null() {
             record["gets_left_out"] = shipped.gets_left_out;
         }

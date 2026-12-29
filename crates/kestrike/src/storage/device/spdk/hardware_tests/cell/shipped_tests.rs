@@ -400,13 +400,14 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
         ("owner_record", "cell-shipped".into()),
         ("late_ns", 1_000.into()),
         ("gets_left_out", 7.into()),
+        ("volume_full", false.into()),
         (
             "owner_phases",
             serde_json::json!([
-                {"life": 1, "phase": "lay", "evicted": 0, "standing_missed": 0},
-                {"life": 1, "phase": "hits", "evicted": 0, "standing_missed": 0},
-                {"life": 2, "phase": "hits", "evicted": 0, "standing_missed": 0},
-                {"life": 3, "phase": "hits", "evicted": 0, "standing_missed": 0},
+                {"life": 1, "phase": "lay", "evicted": 0, "standing_missed": 0, "set_read": "as laid"},
+                {"life": 1, "phase": "hits", "evicted": 0, "standing_missed": 0, "set_read": "as laid"},
+                {"life": 2, "phase": "hits", "evicted": 0, "standing_missed": 0, "set_read": "as the owner left it"},
+                {"life": 3, "phase": "hits", "evicted": 0, "standing_missed": 0, "set_read": "as the owner left it"},
             ]),
         ),
     ];

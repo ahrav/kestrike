@@ -940,6 +940,7 @@ fn told() -> Told {
         passes: json!({}),
         drain: Value::Null,
         commands: json!({}),
+        stands: "as laid",
         index: 1,
     }
 }
@@ -1208,6 +1209,22 @@ fn the_life_behind_a_stop_asks_each_key_that_the_first_one_answered_and_one_gone
     for evicted in [[1, 0], [0, 1]] {
         assert_eq!(judged(evicted), Value::Null);
     }
+}
+
+#[test]
+fn the_laid_set_is_read_as_laid_until_the_owner_evicts_or_starts_warm_and_evictions_alone_make_a_volume_full() {
+    let read = |evicted: Value, start: &str| {
+        let edit = |report: &mut Value| report["start"] = json!(start);
+        let made = judged(Life::Asked, evicted, None, &edit).unwrap();
+        let read = [0, 1].map(|at| made["phases"][at]["set_read"].clone());
+        (read, made["volume_full"].clone())
+    };
+    let (laid, left) = (json!("as laid"), json!("as the owner left it"));
+    let both = |one: &Value| [one.clone(), one.clone()];
+    assert_eq!(read(json!([0, 0]), "fresh"), (both(&laid), json!(false)));
+    assert_eq!(read(json!([0, 2]), "fresh"), ([laid, left.clone()], json!(true)));
+    assert_eq!(read(json!([2, 0]), "fresh"), (both(&left), json!(true)));
+    assert_eq!(read(json!([0, 0]), "warm"), (both(&left), json!(false)));
 }
 
 #[test]
