@@ -95,6 +95,8 @@ thread_local! {
     /// Whether the harness publishes one fresh FILL in the tenure after a resume, before it stops the tenure.
     static FILL_AFTER_RESUME: Cell<bool> = const { Cell::new(false) };
     static SERVES_ON: Cell<bool> = const { Cell::new(false) };
+    /// After a resume, the harness sends the owner one GET at a time in `GETS_ON` order before stopping the tenure.
+    static GETS_ON: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
     static READS_LESS: Cell<u32> = const { Cell::new(0) };
     /// On its first served round, each harness tenure queues the reading held here once on its volume clock.
     static CLOCK_READS: Cell<Option<crate::storage::portable::Reading>> = const { Cell::new(None) };
@@ -589,6 +591,10 @@ struct Requested {
     session_kept: bool,
     /// The outcome of the FILL the harness published after the resume: `Some(true)` once it published.
     filled: Option<bool>,
+    /// The resumed owner's answer to each GET of [`GETS_ON`], in order: the key, the outcome and the bytes surfaced.
+    served_on: Vec<(u8, crate::net::Outcome, Vec<u8>)>,
+    /// The record the store held at the end of the turn that resumed the tenure.
+    resumed_on: Option<ShardRecord>,
 }
 
 /// The request a tenure receives once its open settles, sealed for the tenure the record then names.
@@ -744,6 +750,7 @@ fn requested_with(
                 stage.registry.clone(),
             );
             let (received_at, resumed_at) = (Cell::new(None::<u64>), Cell::new(None::<u64>));
+            let resumed_on = Cell::new(None::<ShardRecord>);
             let sessions = Cell::new((None::<u64>, None::<u64>));
             let filled = Cell::new(None::<bool>);
             let mut filling: super::tests::Filling<'_> = None;
@@ -752,6 +759,8 @@ fn requested_with(
             GATED_TURNS.set(0);
             let volume_clock = stage.clock.clone();
             let mut clocked = None;
+            let keys_on = GETS_ON.with(|keys| keys.borrow().clone());
+            let mut gets_on = super::capture_tests::GetRun::new(&keys_on);
             let (served, _) = stage.serve_until(
                 |rounds, turn, stop| {
                     let reads = CLOCK_READS.with(Cell::get);
@@ -759,10 +768,13 @@ fn requested_with(
                         volume_clock.queue(&[reading]);
                     }
                     clocked = reads;
+                    let asks_on =
+                        super::roll_tests::resumed_reason().is_some() && !keys_on.is_empty();
                     if super::roll_tests::resumed_reason().is_some() {
                         resumed_for.set(resumed_for.get() + 1);
                         let fills = FILL_AFTER_RESUME.with(Cell::get) && filled.get().is_none();
-                        if resumed_for.get() > 8 && !fills && !SERVES_ON.get() {
+                        let asks = asks_on && !(live.borrow().is_empty() && gets_on.turn(rounds));
+                        if resumed_for.get() > 8 && !fills && !asks && !SERVES_ON.get() {
                             stop.store(true, std::sync::atomic::Ordering::Release);
                         }
                     }
@@ -808,7 +820,7 @@ fn requested_with(
                         true
                     });
                     let active = rounds.client.borrow().state() == crate::net::SessionState::Active;
-                    if active && live.borrow().len() < 2 {
+                    if active && live.borrow().len() < 2 && !asks_on {
                         let n = (turn % 4) as u8 + 1;
                         if let Ok(id) = rounds.try_get(n) {
                             live.borrow_mut().push((id, turn));
@@ -913,6 +925,7 @@ fn requested_with(
                     sessions.set((sessions.get().0, owner.session_epoch(crate::net::PeerId(0))));
                     if super::roll_tests::resumed_reason().is_some() && resumed_at.get().is_none() {
                         resumed_at.set(Some(now));
+                        resumed_on.set(Some(record_of(&probing.1)));
                         // The outage ends with the resume: the store answers again, and each held completion lands.
                         VOLUME_DOWN.with(|cell| cell.set(false));
                         if DOWN.with(|cell| cell.replace(false)) {
@@ -1023,6 +1036,8 @@ fn requested_with(
                     first.is_some() && first == last
                 },
                 filled: filled.get(),
+                served_on: gets_on.done,
+                resumed_on: resumed_on.get(),
             }
         },
     )
