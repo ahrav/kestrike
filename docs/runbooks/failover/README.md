@@ -925,8 +925,8 @@ event: seq 3 attach host 12 era 8 instance none
 The commands below read the store. Enter
 the commands whole, then type or paste the key on one line where they wait.
 The commands hold each value of the operator file once: ahead of entering
-them, replace `{store_read_profile}` and `{region}` in the request, and
-`{store_table}` on the line of its own above it, between the quotes. The
+them, replace `{store_read_profile}` in the request, and `{region}` and
+`{store_table}` on the line of their own above it, between the quotes. The
 request and the check of the reply's first field both read the table's name
 from that line.
 The commands read the key in their own subshell, into a name they unset there
@@ -940,7 +940,10 @@ lines is. Behind the key check the commands print `pk:` and the
 key they read, and a decoded record opens with the decoder's `key:` line.
 Compare both lines with the key entered: a reading whose `pk:` line or
 `key:` line names another key is a reading of that other key, and the record
-of the key entered stays unread. A key
+of the key entered stays unread. Behind the `pk:` line the commands print
+`table:` and `region:`, the table's name and the Region that the request
+names: record both lines with the decode, since the lines under them are a
+reading of that store and of no other. A key
 that the store client writes holds no newline (`fn text` above), so a listed
 key that spans lines, like any key the decoder refuses, is no record the
 reconciler reads: record it as listed and escalate it to the runbook's
@@ -949,8 +952,8 @@ escalation owner.
 ```bash
 (
   shopt -u nocasematch
-  unset -n LC_ALL pk probe refusal expected reply row ver val fields s table &&
-  unset -v LC_ALL pk probe refusal expected reply row ver val fields s table &&
+  unset -n LC_ALL pk probe refusal expected reply row ver val fields s region table &&
+  unset -v LC_ALL pk probe refusal expected reply row ver val fields s region table &&
     export LC_ALL=C && IFS= read -r pk || { echo 'key refused'; exit 2; }
   probe=0; refusal=$(printf x | kestrike-record "$pk" 2>&1) || probe=$?
   expected="kestrike-record: the 1 bytes do not decode as the record of $pk"
@@ -961,9 +964,10 @@ escalation owner.
   [ "$probe" = 1 ] || { refusal=${refusal%%$'\n'*}
     printf '%s\n' "$refusal" >&2; echo "$probe"; exit 2; }
   echo "pk: $pk"
-  table='{store_table}'
+  region='{region}' table='{store_table}'
+  echo "table: $table"; echo "region: $region"
   reply=$(AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb \
-      get-item --profile {store_read_profile} --region {region} --table-name "$table" \
+      get-item --profile {store_read_profile} --region "$region" --table-name "$table" \
       --consistent-read --return-consumed-capacity TOTAL --key "{\"pk\":{\"S\":\"$pk\"}}" \
       --query '[ConsumedCapacity.TableName, Item.pk.S, Item.ver.N, Item.val.B, Item.wid.B]' \
       --output text && echo .) ||
@@ -989,7 +993,8 @@ escalation owner.
 )
 ```
 
-The commands print `pk:` and the key they read, then `ver:`, then the
+The commands print `pk:` and the key they read, then `table:` and `region:`,
+the table's name and the Region that the request names, then `ver:`, then the
 decoder's `key:` line, its `format:` line,
 the format version the value carries, and labeled lines for the record's fields, each
 under its name: volumes and instances by their IDs, hosts by their fleet
