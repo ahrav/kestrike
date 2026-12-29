@@ -311,6 +311,16 @@ unsafe impl<D: Disk> Disk for Spent<D> {
         // SAFETY: the caller satisfies `submit_write`'s preconditions for the unchanged arguments.
         unsafe { self.0.submit_write(token, device, memory) }
     }
+    unsafe fn submit_write_list(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        pieces: &[DmaRange],
+    ) -> Result<(), SubmitRefusal> {
+        self.live("submit_write_list");
+        // SAFETY: the caller satisfies `submit_write_list`'s preconditions for the unchanged arguments.
+        unsafe { self.0.submit_write_list(token, device, pieces) }
+    }
     fn reservation_limits(&self) -> Option<ReservationLimits> {
         self.live("reservation_limits");
         self.0.reservation_limits()
@@ -369,6 +379,10 @@ unsafe impl<D: Disk> Disk for Spent<D> {
         self.live("attach_facts");
         self.0.attach_facts()
     }
+    fn write_lane(&mut self, lane: Option<(u32, u64)>) {
+        self.live("write_lane");
+        self.0.write_lane(lane);
+    }
 }
 
 #[test]
@@ -388,9 +402,31 @@ fn the_spent_wrapper_forwards_its_simulated_device_s_loss_and_word() {
 /// bytes the plan allocated, so the whole of the table's metadata stands ahead of the move; the table holds
 /// both reservation buffers, and returns them to the arena as it drops, as a plan does that drops unassembled.
 /// An assembly that read its driver again,
-/// or that allocated the records, the free list or the completion scratch, fails here.
+/// or that allocated the records, the free list or the completion scratch, fails here. The wrapper defines each
+/// method the `Disk` trait declares, by the two sources' texts, so no call of the spent driver passes the
+/// wrapper's check through a default of the trait.
 #[test]
 fn the_table_s_assembly_calls_no_method_of_its_driver_and_allocates_nothing() {
+    // The names of the `fn` and `unsafe fn` items that open a line four blanks deep between the one `open` line
+    // and the next line that holds a closing brace alone.
+    let methods = |source: &'static str, open: &str| {
+        assert_eq!(source.matches(open).count(), 1, "{open:?}");
+        let from = source.find(open).unwrap() + open.len();
+        let block = &source[from..from + source[from..].find("\n}\n").unwrap()];
+        let items = block.lines().filter_map(|line| line.strip_prefix("    "));
+        let items = items.map(|item| item.strip_prefix("unsafe ").unwrap_or(item));
+        let named = items.filter_map(|item| item.strip_prefix("fn "));
+        let names = named.filter_map(|rest| rest.split_once('('));
+        let mut names: Vec<&str> = names.map(|(name, _)| name).collect();
+        names.sort_unstable();
+        names
+    };
+    let declared = methods(include_str!("disk.rs"), "\npub unsafe trait Disk {\n");
+    let wrapped = "\nunsafe impl<D: Disk> Disk for Spent<D> {\n";
+    let wrapped = methods(include_str!("table_charge_tests.rs"), wrapped);
+    let defaulted = declared.contains(&"write_lane");
+    assert!(defaulted, "premise: the trait is read to its last method");
+    assert_eq!(wrapped, declared, "the wrapper's methods, then the trait's");
     let arena = arena();
     let unassembled = Spent(Reserving::default(), false);
     let plan = CommandTable::<Spent<Reserving>>::planned(
