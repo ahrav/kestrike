@@ -17,7 +17,7 @@ const BODY: u32 = 241_664;
 const WRITE_FAULT: u16 = (2 << 9) | (0x80 << 1);
 const READ_ERROR: u16 = (2 << 9) | (0x81 << 1);
 const TOKEN: CommandToken = CommandToken::from_raw(7);
-const ENTRIES: u32 = 272;
+const ENTRIES: u32 = 256;
 
 fn backing() -> Vec<u8> {
     vec![0; 5 * TRANSFER as usize]
@@ -65,16 +65,6 @@ fn sent(from: usize) -> Vec<(bool, u64, u32, usize, i32)> {
             })
             .collect()
     })
-}
-
-fn parts(write: bool, start: u64, len: u32, base: usize) -> Vec<(bool, u64, u32, usize, i32)> {
-    (0..len.div_ceil(PART))
-        .map(|part| {
-            let sectors = SECTORS.min((len - part * PART) / 512);
-            let lba = start / 512 + u64::from(part * SECTORS);
-            (write, lba, sectors, base + (part * PART) as usize, 0)
-        })
-        .collect()
 }
 
 fn range(start: u64, len: u32, bytes: &mut [u8]) -> (DeviceRange, DmaRange) {
@@ -142,24 +132,30 @@ fn a_read_of_241_664_bytes_goes_out_as_four_reads_and_ends_once_behind_the_last_
 }
 
 #[test]
-fn a_write_of_four_transfers_goes_out_as_sixteen_parts_in_address_order_and_ends_once_behind_the_last()
+fn a_write_of_four_transfers_goes_out_as_four_parts_of_one_transfer_in_address_order_and_ends_once_behind_the_last()
  {
     let mut bytes = backing();
     let base = bytes.as_ptr().addr();
     let mut disk = hdd("whole", 8, &mut bytes);
     assert_eq!(disk.long_write(), 4 * TRANSFER);
-    let start = 8 * u64::from(TRANSFER);
-    let command = range(start, 4 * TRANSFER, &mut bytes);
+    let command = range(8 * u64::from(TRANSFER), 4 * TRANSFER, &mut bytes);
     assert_eq!(write(&mut disk, command), Ok(()));
-    let sent = sent(0);
-    assert_eq!(sent.len(), 16);
-    assert_eq!(sent[15], (true, 6016, 128, base + 983_040, 0), "by hand");
-    assert_eq!(sent, parts(true, start, 4 * TRANSFER, base));
-    for ended in 1..16 {
-        assert_eq!(pick(&mut disk, 1), [], "{ended} of sixteen parts ended");
+    let expected = [
+        (true, 4096, 512, base, 0),
+        (true, 4608, 512, base + 262_144, 0),
+        (true, 5120, 512, base + 524_288, 0),
+        (true, 5632, 512, base + 786_432, 0),
+    ];
+    assert_eq!(
+        sent(0),
+        expected,
+        "one native write a transfer, on one qpair"
+    );
+    for ended in 1..4 {
+        assert_eq!(pick(&mut disk, 1), [], "{ended} of four parts ended");
     }
     let done = pick(&mut disk, 1);
-    assert_eq!(done.len(), 1, "one completion behind the sixteenth part");
+    assert_eq!(done.len(), 1, "one completion behind the fourth part");
     assert_eq!(done[0].token, TOKEN);
     let whole = done[0].status.classify(4 * TRANSFER);
     assert_eq!(whole, Classification::Success);
@@ -244,7 +240,7 @@ fn a_refused_first_part_refuses_the_command_and_one_past_the_table_s_parts_is_re
     assert_eq!(single, Ok(()));
     let before = sent(0).len();
     let second = reason(write(&mut disk, command));
-    assert_eq!(second, full, "a table of one command has sixteen records");
+    assert_eq!(second, full, "a table of one command has four records");
     assert_eq!(sent(before), [], "a command with no room sends no part");
     assert_eq!(pick(&mut disk, 1).len(), 1, "premise: the single one ended");
     assert_eq!(write(&mut disk, command), Ok(()));
@@ -313,7 +309,10 @@ fn a_full_table_of_commands_of_one_transfer_and_one_log_command_of_1_mib_is_take
         offset += len;
     }
     let natives = SCRIPT.with_borrow(|script| script.submits.len());
-    assert_eq!(natives, 204, "47 commands of four parts and one of sixteen");
+    assert_eq!(
+        natives, 192,
+        "47 commands of four parts and the long one of four"
+    );
     let done: Vec<Completion> = (0..8).flat_map(|_| pick(&mut disk, usize::MAX)).collect();
     let mut tokens: Vec<u64> = done.iter().map(|end| end.token.raw()).collect();
     tokens.sort_unstable();
@@ -370,11 +369,15 @@ fn an_hdd_whose_queue_is_short_of_the_table_s_parts_sends_one_command_each_and_a
  {
     let mut bytes = backing();
     let base = bytes.as_ptr().addr();
-    let mut disk = hdd_over("short", limits(48, 256), &mut bytes);
+    let mut disk = hdd_over("short", limits(48, 248), &mut bytes);
     let body = range(0, BODY, &mut bytes);
     assert_eq!(read(&mut disk, body), Ok(()));
     let whole = [(false, 0, 472, base, 0)];
-    assert_eq!(sent(0), whole, "192 commands are twelve short of 204");
+    assert_eq!(
+        sent(0),
+        whole,
+        "248 entries hold 186 commands, six short of 192"
+    );
     assert_eq!(pick(&mut disk, 1).len(), 1);
     assert_eq!(disk.long_write(), 4 * TRANSFER);
     let long = range(0, 4 * TRANSFER, &mut bytes);
@@ -430,6 +433,6 @@ fn only_an_hdd_namespace_with_no_boundary_takes_a_write_above_one_transfer_and_n
     assert_eq!(
         parted.long_write(),
         4 * TRANSFER,
-        "24 records, sixteen parts"
+        "12 records hold the four parts"
     );
 }

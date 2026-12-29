@@ -423,7 +423,7 @@ fn the_simulated_device_takes_a_full_table_in_parts_with_one_long_write_and_refu
     }
     assert_eq!(
         control.pending(),
-        92,
-        "19 commands of four parts, one of sixteen"
+        80,
+        "19 commands of four parts and one long write of four transfers"
     );
 }

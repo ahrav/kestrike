@@ -46,9 +46,9 @@ pub(crate) fn count(len: u32, transfer: u32) -> u32 {
     len.div_ceil(transfer)
 }
 
-pub(crate) fn of_table(commands: u32, transfer: u32, long: u32, part: u32) -> Option<u32> {
+pub(crate) fn of_table(commands: u32, each: u32, long: u32) -> Option<u32> {
     let rest = commands.checked_sub(1)?;
-    (rest.checked_mul(count(transfer, part))?).checked_add(count(long, part))
+    rest.checked_mul(each)?.checked_add(long.max(each))
 }
 
 impl Parts {
