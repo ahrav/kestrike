@@ -681,7 +681,7 @@ fn staged_on<D: crate::storage::Disk, C, R>(
     let clock_reads = Rc::new(Cell::new(0));
     let serving = Counted(serving, Rc::clone(&clock_reads));
     let (mut tenure, control) = recover(&arena, &lent, Box::new(serving));
-    tenure.capturing(CAPTURES.get());
+    tenure.capturing(CAPTURES.get().then_some(u64::MAX));
     let mut renewal = records.as_mut().map(crate::host::renewal::Renewal::new);
     let given = tenure.warm().map(crate::storage::WarmSource::named);
     let storage = make();
@@ -992,9 +992,11 @@ fn the_recovery_line_is_written_once_after_the_first_safe_hit() {
             ("slot-superseded", warm.slot_superseded),
             ("slot-withheld", warm.slot_withheld),
         ];
+        let failed = ["failed-reads", "0", "failed-read-units", "-"].map(str::to_owned);
         let expected: Vec<String> = counts
             .iter()
             .flat_map(|(label, count)| [(*label).to_owned(), count.to_string()])
+            .chain(failed)
             .collect();
         assert_eq!(fields[HEAD + PHASE * phases.len()..], expected[..]);
         assert_eq!((warm.installed, warm.omitted), (4, 0));

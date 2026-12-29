@@ -876,6 +876,8 @@ fn a_payload_unit_that_fails_every_write_is_handed_out_again_and_fails_each_fill
             reads: false,
             writes: true,
             times: u64::MAX,
+            bad: Bad::Failed,
+            least: 1,
         }));
         let mut told = Told::default();
         for seed in SEEDS {
