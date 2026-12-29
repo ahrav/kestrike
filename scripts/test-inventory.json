@@ -1432,6 +1432,7 @@
             "failover::report::alarm_tests::a_where_filter_ends_a_run_and_a_guard_skips_its_record",
             "failover::report::alarm_tests::an_above_row_fires_once_beside_a_tenure_no_session_activated",
             "failover::report::alarm_tests::an_ended_firing_fires_again_only_behind_its_row_s_count_of_clear_reports",
+            "failover::report::alarm_tests::a_run_of_statuses_goes_on_over_another_boot_of_its_writer",
             "failover::report::alarm_tests::an_ended_registrant_fires_at_its_window_and_a_withdrawn_entry_ends_the_run",
             "failover::report::alarm_tests::an_incomplete_tick_fires_on_a_proven_count_and_holds_the_rest",
             "failover::report::alarm_tests::an_omitted_entry_or_zone_follows_the_missing_policy",

@@ -4763,7 +4763,10 @@ later run, read no `status.json`. The
 columns read this way:
 
 - **Fires when** and **In a row**: the row fires once the field meets the
-  condition on that many accepted statuses in a row. The firing ends at
+  condition on that many accepted statuses in a row. The statuses are those
+  of one writer host for the zone, and a new run goes on with them: a
+  restart of the service, which gives the writer another boot, ends no run
+  of statuses and no firing. The firing ends at
   the first accepted status on which the condition does not hold, and the
   row can fire again from there; `again after 30 clear` ends the firing
   only at the thirtieth such status in a row, and `again after 36 clear`

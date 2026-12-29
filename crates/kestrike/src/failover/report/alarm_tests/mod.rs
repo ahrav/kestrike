@@ -5224,6 +5224,26 @@ fn an_ended_firing_fires_again_only_behind_its_row_s_count_of_clear_reports() {
 }
 
 #[test]
+fn a_run_of_statuses_goes_on_over_another_boot_of_its_writer() {
+    let blocked = |tick: u64| {
+        let mut part = part(1, tick);
+        part.classes[controls::slot(CLASSES, Class::Blocked)] = 1;
+        (part.flags.store, part.flags.volumes) = (true, true);
+        part
+    };
+    let row = record_row("shard-blocked", "status");
+    assert_eq!(row["window"]["reports"], 3);
+    for first in [2, 3] {
+        let boots = |last: u64| {
+            let ahead = (1..=first).map(blocked).collect();
+            [ahead, (first + 1..=last).map(blocked).collect()]
+        };
+        assert_eq!(fired_on_boots("shard-blocked", &boots(3)), 1, "{first}");
+        assert_eq!(fired_on_boots("shard-blocked", &boots(6)), 1, "{first}");
+    }
+}
+
+#[test]
 fn a_row_of_again_0_fires_on_each_rise_and_one_without_it_on_the_first_of_a_run() {
     let catalog = catalog();
     let counts = [0, 1, 2, 2, 3, 3];
