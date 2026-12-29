@@ -1048,7 +1048,13 @@ them.
   change that ships the owner process and its supervisor names the command, the order of standbys and owners, the
   hold that keeps the supervisor from running a stopped incarnation again, and the wait after the last stop that
   covers a write still in flight, whose outcome is unknown (`Outcome::Unknown`, `storage/store/contract.rs`). For
-  a planned reuse, bind the name only after that wait.
+  a planned reuse, bind the name only after that wait. It is two minutes at the least. The kernel of
+  a stopped process goes on sending what the process had written to its connection, so a small write that a broken
+  path held back can arrive once the path is whole, and the restored table takes it where the record's version
+  still matches. With `net.ipv4.tcp_orphan_retries` at 0, its default, Linux 6.12 repeats such bytes for 102
+  seconds at the most (`tcp_write_timeout` in its `net/ipv4/tcp_timer.c`); a trial saw them arrive 55 seconds after
+  the SIGKILL of their writer. No figure here bounds the time between the store's receipt of a request and its
+  effect. A restore to a new table name needs no such wait.
 - **Expected invariant:** from the last stop on, no listed process runs. After a rebind, a process started later
   opens the restored table's `TableId` and withdraws under `Namespace` at its first shard-record read. After a
   table went back in place a later process opens the same `TableId`, so there the hold is the only closure. This
