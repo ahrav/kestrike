@@ -6400,6 +6400,7 @@
             "net::put_tests::owner_turns_stay_within_their_command_copy_verification_maintenance_and_wake_allowances",
             "net::put_tests::session_replacement_retires_put_evidence",
             "net::put_tests::stale_frames_of_a_released_upload_reach_no_successor_on_the_same_wire_slot",
+            "net::put_tests::suffix_log::a_get_joined_to_a_put_refused_under_a_log_at_its_bound_reads_object_pressure_as_the_put_does",
             "net::put_tests::suffix_log::a_get_joined_to_a_put_refused_under_a_log_that_never_opened_reads_contended_as_the_put_does",
             "net::put_tests::suffix_log::a_log_that_fills_behind_the_reservation_still_refuses_the_publication_with_object_pressure",
             "net::put_tests::suffix_log::a_placement_of_several_extents_is_refused_ahead_of_its_shard_hold",

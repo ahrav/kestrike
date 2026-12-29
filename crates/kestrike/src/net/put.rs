@@ -3233,7 +3233,7 @@ fn begin_version(header: &Header) -> CacheVersion {
     CacheVersion(header.offset)
 }
 
-/// The status a refused publication ends its PUT with. A record the suffix log did not take reads by the log's state, as the reservation reads it ([`ReserveRefusal::status`]): `Contended` under a required log that never opened, which the log's open clears, and `ObjectPressure` otherwise. The status alone follows the cause: what the refusal does with the fill's payload and the PUT's grant is the same for every cause.
+/// The status a refused publication ends its PUT with. A record the suffix log refused reads by the log's state, as the journal's room reads a shortage at a reservation ([`ReserveRefusal::status`]) and not as the shard hold of several extents reads the log's ends: `Contended` under a required log that never opened, which the log's open clears, and `ObjectPressure` for `Room`, the fallback for every other refusal, that of an opened log with room, as for a stalled block, and a failed allocation of the record's entry among them, and no reading that the journal lacked space. The status alone follows the cause: what the refusal does with the fill's payload and the PUT's grant is the same for every cause.
 fn publish_status(error: FillPublishError) -> Status {
     match error {
         FillPublishError::Expired => Status::Expired,

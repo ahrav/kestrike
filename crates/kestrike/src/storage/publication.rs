@@ -135,6 +135,9 @@ impl From<FillReserveError> for FillPublishError {
             FillReserveError::Corrupt => Self::Corrupt,
             FillReserveError::IndexFull => Self::IndexFull,
             // The suffix log's answers to a PUT's reservation: a publication's own refusal by the log is `History`.
+            // The revalidation that converts here yields neither, as `check` of `writable.rs` shows, which returns
+            // `Closed`, `Bootstrapping`, `BudgetExhausted`, `Corrupt` and `Superseded` alone, so this `Room` reads
+            // no log.
             FillReserveError::HistoryUnready | FillReserveError::HistoryFull => {
                 Self::History(SuffixShort::Room)
             }

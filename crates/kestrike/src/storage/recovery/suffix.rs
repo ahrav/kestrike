@@ -125,11 +125,13 @@ pub struct SuffixBacklog {
     pub age_ns: Option<u64>,
 }
 
-/// How a tenure's suffix log is short for a record it does not take, as the journal's room at a PUT's reservation and
-/// a publication the log refuses read it ([`SuffixLog::short`]).
+/// How a tenure's suffix log stands behind a record it does not take, as the journal's room reads a shortage at a
+/// PUT's reservation and as a publication the log refuses reads it ([`SuffixLog::short`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SuffixShort {
-    /// Every other state: an open log short of room for the record, and a log closed behind its open.
+    /// The fallback for every refusal that is not the unopened log's: an open log short of room for the record, an
+    /// open log with room that refuses for a full queue, a stalled block or the record's body, and a log closed
+    /// behind its open. It is no reading that the journal lacked space.
     Room,
     /// The tenure requires the log and it never opened; its open clears the state.
     Unopened,
