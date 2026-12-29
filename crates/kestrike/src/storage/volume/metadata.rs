@@ -1299,6 +1299,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         match result {
             Ok(token) => {
                 map_token(&mut self.tokens, token, Owner::Metadata(cell as u32));
+                #[cfg(kestrike_lab)]
+                if matches!(target, Target::Delta(_)) {
+                    lab_journal::sent();
+                }
                 if bootstrap {
                     command.stamp = Sample::NONE;
                 }
@@ -1667,6 +1671,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let turn = command.turn;
         match (terminal, target) {
             (ended, Target::Delta(lsn)) => {
+                #[cfg(kestrike_lab)]
+                lab_journal::ended(recorded.range.byte_len());
                 // Under the persistence profile a `Written` terminal of the qualified range is the block's
                 // persistence.
                 let again = match &ended {
@@ -2569,4 +2575,45 @@ pub(crate) enum Forwarded {
 #[cfg(test)]
 thread_local! {
     pub(crate) static PLANT: std::cell::Cell<Option<Plant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Times each journal write from its submission to its terminal and prints the running counts once a second.
+#[cfg(kestrike_lab)]
+mod lab_journal {
+    use std::cell::Cell;
+    use std::time::Instant;
+
+    const PAST_US: [u64; 8] = [250, 500, 670, 1_000, 1_500, 2_000, 5_000, 20_000];
+
+    thread_local! {
+        static SENT: Cell<Option<Instant>> = const { Cell::new(None) };
+        static PRINTED: Cell<Option<Instant>> = const { Cell::new(None) };
+        static SEEN: Cell<(u64, u64, u64, [u64; 8])> = const { Cell::new((0, 0, 0, [0; 8])) };
+    }
+
+    pub(super) fn sent() {
+        SENT.set(Some(Instant::now()));
+    }
+
+    pub(super) fn ended(bytes: u32) {
+        let now = Instant::now();
+        let Some(sent) = SENT.take() else { return };
+        let us = u64::try_from(now.duration_since(sent).as_micros()).unwrap_or(u64::MAX);
+        let (count, sum, most, mut past) = SEEN.get();
+        for (seen, bound) in past.iter_mut().zip(PAST_US) {
+            *seen += u64::from(us > bound);
+        }
+        let seen = (count + 1, sum + u64::from(bytes), most.max(us), past);
+        SEEN.set(seen);
+        if PRINTED
+            .get()
+            .is_none_or(|at| now.duration_since(at).as_millis() >= 1_000)
+        {
+            PRINTED.set(Some(now));
+            let (count, bytes, most, past) = seen;
+            eprintln!(
+                "pair journal: writes={count} bytes={bytes} greatest_us={most} past_us={PAST_US:?} counts={past:?}"
+            );
+        }
+    }
 }
