@@ -3518,6 +3518,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let waiting = self.waits_for_runs();
         let refused = self.put.take_refused_run();
         self.volume.storage().await_runs(waiting, refused, now_us);
+        self.volume.names_runs();
         let maintained = self.volume.storage().maintain(&mut work);
         #[cfg(test)]
         {
