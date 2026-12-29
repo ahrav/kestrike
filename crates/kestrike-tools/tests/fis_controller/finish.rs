@@ -467,10 +467,19 @@ fn a_case_whose_transcript_the_lane_did_not_read_is_inconclusive_and_not_called_
 /// event and an exit of 101, neither `end` nor `summary`, and the receipt holds the lane's
 /// sentence on the append, under a supervisor that exited 2. No transcript was read, the verdict
 /// is INCONCLUSIVE, and the reason says that the test's result was not read: a controller that
-/// takes a result for unread only beside the exit event says that the test passed. An entry of a
-/// case that did not start holds no exit, and its receipt keeps the words of a passing test.
+/// takes a result for unread only beside the exit event says that the test passed. So does the
+/// reason of every other receipt that holds an entry with no summary line, or no entry: an entry
+/// with no exit and no summary, of a case that did not start or whose supervision failed behind
+/// its start; an exit of 101 or of 0 beside a summary of no line; an entry with a passing line
+/// beside one with none; and no case at all. A controller that calls a receipt passing
+/// wherever it finds no failed line, no death and no exit without a summary gives each of
+/// those the words of a passing test. The entry of an exit of 0 beside a passing line keeps
+/// those words.
 #[test]
 fn a_case_whose_exit_event_the_lane_could_not_append_is_not_called_passing() {
+    let unstarted = "the case's lane receipt is uncredited and its test's result was not read: \
+                     case lacks inputs ['KESTRIKE_MAPPINGS']";
+    let lacks = r#""case lacks inputs ['KESTRIKE_MAPPINGS']""#;
     let rows = [
         (
             r#"[{"id": "case", "start": {"kind": "start"}, "exit": 101}]"#,
@@ -479,9 +488,36 @@ fn a_case_whose_exit_event_the_lane_could_not_append_is_not_called_passing() {
             "the case's lane receipt is uncredited and its test's result was not read: the \
              observer's log cannot be appended: no room",
         ),
+        (r#"[{"id": "case"}]"#, lacks, 1, unstarted),
         (
-            r#"[{"id": "case"}]"#,
-            r#""case lacks inputs ['KESTRIKE_MAPPINGS']""#,
+            r#"[{"id": "case", "start": {"kind": "start"}, "ready": null, "seconds": 0.5}]"#,
+            lacks,
+            2,
+            unstarted,
+        ),
+        (
+            r#"[{"id": "case", "exit": 101, "summary": []}]"#,
+            lacks,
+            1,
+            unstarted,
+        ),
+        (
+            r#"[{"id": "case", "exit": 0, "summary": []}]"#,
+            lacks,
+            1,
+            unstarted,
+        ),
+        (
+            r#"[{"id": "case", "exit": 0, "summary": ["test result: ok. 1 passed; 0 failed"]},
+            {"id": "next", "exit": 0, "summary": []}]"#,
+            lacks,
+            1,
+            unstarted,
+        ),
+        ("[]", lacks, 1, unstarted),
+        (
+            r#"[{"id": "case", "exit": 0, "summary": ["test result: ok. 1 passed; 0 failed"]}]"#,
+            lacks,
             1,
             "the case's lane receipt is uncredited with its test passing: case lacks inputs \
              ['KESTRIKE_MAPPINGS']",

@@ -48,8 +48,14 @@ struct Reading {
     /// exit event and records it as `end`, then reads the two transcripts for the summary. So
     /// such an entry is of a case whose transcript the lane could not read, or whose exit event
     /// it could not append, which ends the case ahead of that read: no summary line says
-    /// whether that case's test failed. An entry of a case that did not start holds no `exit`.
+    /// whether that case's test failed, and the lane's declared kill of such a case keeps the
+    /// words of an unread result.
     unread: bool,
+    /// The receipt holds an entry, and every entry holds a summary with a line: the one
+    /// receipt with no failed line that is called a passing test. A summary line alone says
+    /// how a case's test ended, so an entry with none, whatever else it holds, and a receipt
+    /// with no entry show no pass. Whether a line is a passing one is not read here.
+    passed: bool,
     /// An entry is of a case the lane killed as its role declares, by [`killed_as_declared`].
     killed: bool,
     /// The first negative `exit` among the entries, a death by a signal. The lane's own declared
@@ -245,12 +251,12 @@ impl<C: Case> Episode<'_, C> {
                 self.disprove(record, reason)?;
             } else {
                 let first = reading.first_failure.as_ref();
-                let result = if reading.unread {
-                    "and its test's result was not read: "
-                } else if reading.killed {
+                let result = if reading.killed && !reading.unread {
                     "and the lane killed its case as declared: "
-                } else {
+                } else if reading.passed {
                     "with its test passing: "
+                } else {
+                    "and its test's result was not read: "
                 };
                 let reason = text!(
                     "the case's lane receipt is uncredited ",
@@ -520,6 +526,8 @@ fn read_receipt(
         entries.any(|entry| matches!(entry, Value::Object(entry) if held(entry)))
     };
     let (unread, killed) = (holds(&unread), holds(&declared));
+    let lined = |entry: &Object| matches!(entry.get("summary"), Some(Value::Array(lines)) if !lines.is_empty());
+    let passed = !cases.is_empty() && !holds(&|entry| !lined(entry));
     let first_failure = hardware.remove("first_failure");
     let manifest_sha256 = hardware.remove("manifest_sha256");
     Some(Reading {
@@ -527,6 +535,7 @@ fn read_receipt(
         credited,
         failed,
         unread,
+        passed,
         killed,
         died,
         first_failure,
