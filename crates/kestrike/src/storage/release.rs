@@ -66,8 +66,9 @@
 //! fall from its head to its tail. A call whose `Walk::under` passed the
 //! block of the order's first slot, or that finds admission closed, gives
 //! back from the order's head ahead of its walk: it takes each first slot
-//! out, visits and returns the ones the waiting set marked, leaves the others
-//! to the walk, and stops at the first slot that still waits. A call whose
+//! out by a visit, which returns the slot or, where a right or an anchor
+//! holds it, leaves it to the walk, and stops at the first slot that still
+//! waits. So the funds of a call bound the slots it takes out. A call whose
 //! funds end ahead of a due slot walks no position, so no walk returns a
 //! slot that still stands in the order.
 //! [`Storage::service_minimum`], the call controls and each pass's two
@@ -254,7 +255,8 @@ pub struct ServiceReport {
     /// the table's end: every retired slot among them outside the waiting
     /// set was visited, and the cursor rests `covered` positions on. At
     /// most the slot count; a pass that covered every position visited
-    /// each retired slot outside the waiting set once.
+    /// each retired slot outside the waiting set once, beside the slots it
+    /// took from the order.
     pub covered: usize,
     /// The park pass's cursor as the call found it.
     pub park_first: usize,
@@ -1614,11 +1616,11 @@ impl Funds for PassCohort<'_, '_, '_, '_> {
 }
 
 impl PassCohort<'_, '_, '_, '_> {
-    /// Gives back from the order's head: takes out each first slot whose block lies below the call's bound, or
-    /// every slot once admission is closed, and stops at the first that still waits. A slot the waiting set marked
-    /// is visited as a member of the pass is, its bundle and its return work funded ahead of it, and the visit
-    /// returns it; a slot the set did not mark leaves the order alone, and the walk visits it in its turn. Each
-    /// look at a first slot is one probe. Returns `false` when the funds ended ahead of a slot that is due.
+    /// Takes slots from the order's head while the head's journal block lies below the call's bound; closed
+    /// admission makes every ordered slot eligible. Each look at the head costs one probe. `give_back` requires
+    /// room for a slot's bundle and its return work before it takes the slot from the order, and then visits
+    /// it: the visit returns a slot with no right and no anchor, and a slot with a right or an anchor stays
+    /// retired for the walk. Returns `false` when the funds end in front of an eligible slot.
     #[inline(never)]
     fn give_back(&mut self) -> bool {
         while let Some(slot) = self.walk.tables.ordered() {
@@ -1629,20 +1631,18 @@ impl PassCohort<'_, '_, '_, '_> {
             if !reusable(0, position, self.walk.under, self.walk.closed) {
                 return true;
             }
-            let marked = self.walk.tables.waits(slot);
-            if marked && self.room < SERVICE_PER_SLOT + self.walk.work(Pass::Retired, slot) {
+            if self.room < SERVICE_PER_SLOT + self.walk.work(Pass::Retired, slot) {
                 return false;
             }
+            // `taken` counts the slots that the waiting set marked: the call's report subtracts it from that set.
+            self.walk.taken += usize::from(self.walk.tables.waits(slot));
             self.walk.tables.unorder(slot);
-            if marked {
-                self.walk.taken += 1;
-                self.room -= SERVICE_PER_SLOT;
-                let sighted = self.records[slot].ident.load(Ordering::Acquire);
-                (self.tally.room, self.tally.probes) = (self.room, self.probes);
-                self.walk
-                    .visit(Pass::Retired, slot, self.records, sighted, None, self.tally);
-                self.room = self.tally.room;
-            }
+            self.room -= SERVICE_PER_SLOT;
+            let sighted = self.records[slot].ident.load(Ordering::Acquire);
+            (self.tally.room, self.tally.probes) = (self.room, self.probes);
+            self.walk
+                .visit(Pass::Retired, slot, self.records, sighted, None, self.tally);
+            self.room = self.tally.room;
         }
         true
     }
@@ -2330,6 +2330,45 @@ mod tests {
         assert_eq!(finalize(&mut storage), Ok(Finalization::Drained));
     }
 
+    /// 1,000 retired slots stand in the order, each due and none marked by a walk, as behind fills that each evict
+    /// many small objects. A slot leaves the order in the call that gives it back, so the steps of a call bound the
+    /// slots it touches. The form that takes an unmarked slot out for its look alone takes out 610 in a call of 613
+    /// steps and gives none of them back, some 160 microseconds of unlinks. Calls of the least allowance empty the
+    /// order and give back every slot and unit.
+    #[test]
+    fn a_due_slot_that_no_walk_marked_leaves_the_order_in_the_call_that_gives_it_back() {
+        const DUE: usize = 1_000;
+        let storage = storage_with(DUE + 8, DUE);
+        let before = partition(&storage);
+        waiting_for_blocks(&storage, 0, DUE);
+        certify_to(&storage, DUE as u64);
+        let call = storage.service(&mut WorkBudget::new(613)).unwrap();
+        let taken = DUE - order_of(&storage).len();
+        assert!(
+            0 < taken && taken < DUE,
+            "premise: the call ends on its funds with {taken} slots out of the order: {call:?}"
+        );
+        assert_eq!(
+            (call.serviced, call.visited),
+            (taken, taken),
+            "the slots given back and visited in the call that took {taken} out of the order: {call:?}"
+        );
+        let least = storage.service_minimum();
+        let calls = (1..=DUE).find(|_| {
+            storage.service(&mut WorkBudget::new(least)).unwrap();
+            order_of(&storage).is_empty()
+        });
+        assert!(
+            calls.is_some_and(|calls| calls <= DUE - taken),
+            "a call of {least} steps gives back one slot at the least: {calls:?}"
+        );
+        assert_eq!(
+            partition(&storage),
+            before,
+            "every slot and unit is free again"
+        );
+    }
+
     /// 1,700 retired slots wait, slot `n` for block `n`, in the order of those blocks. With the durable prefix and
     /// the certified end at block 18, one call gives back the 18 slots below it: it visits 18 slots, looks at 19
     /// heads of the order, the last being the first that still waits, and leaves 1,682 waiting. A pass that
@@ -2599,13 +2638,18 @@ mod tests {
                 let idle = parks == 0 && waits.iter().all(|wait| wait.marked && !wait.due(end));
                 let looked =
                     parks + (waits.iter().filter(|wait| !wait.marked || wait.due(end))).count();
+                // The call takes a leased slot that is due from the order by a visit, and its walk visits the slot
+                // again.
+                let twice = (waits.iter())
+                    .filter(|wait| wait.ordered && wait.lease.is_some() && wait.due(end))
+                    .count();
                 let returns = (waits
                     .iter()
                     .filter(|wait| wait.lease.is_none() && wait.due(end)))
                 .count();
                 let report = storage.service(&mut whole()).unwrap();
                 assert_eq!(report.serviced, returns + parks, "{at}: {report:?}");
-                assert_eq!(report.visited, looked, "{at}: {report:?}");
+                assert_eq!(report.visited, looked + twice, "{at}: {report:?}");
                 if idle {
                     assert_eq!(report.probes, 0, "{at}: {report:?}");
                     assert_eq!(report.awaiting_journal, waits.len(), "{at}: {report:?}");
