@@ -17,7 +17,9 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use super::super::AbortOnUnwind;
-use super::binding::{self, Binder, Host, Manifest, OwnerLock, Recorded, Resolved, Unbound};
+use super::binding::{
+    self, Binder, Host, JudgedDir, Manifest, OwnerLock, Recorded, Resolved, Unbound,
+};
 pub(crate) use super::binding::{cleared, stale_step};
 use super::clocked::{Clocks, Provider};
 use super::device::{
@@ -137,6 +139,21 @@ fn shown(root: &Path, own: libc::c_long, path: &Path, limit: usize) -> Option<Ve
     shown_where(root, own, path, limit, |_| true)
 }
 
+/// `shown_below` reads the regular file `name` of the held directory `dir` through the descriptor it opens below `dir`, and judges that descriptor as [`shown`] judges the one it opens at a path: the file is regular and shares `root`'s mount.
+fn shown_below(
+    (root, own): (&Path, libc::c_long),
+    dir: &JudgedDir,
+    name: &str,
+    limit: usize,
+) -> Option<Vec<u8>> {
+    let base = base(root, own)?;
+    let file = dir.file(name.as_ref()).ok()?;
+    if !file.metadata().ok()?.is_file() || mount(&file)?.0 != base {
+        return None;
+    }
+    within(file, limit)
+}
+
 fn shown_where(
     root: &Path,
     own: libc::c_long,
@@ -162,6 +179,16 @@ thread_local! {
     /// the name.
     pub(crate) static DIRECTORY_JUDGED: std::cell::RefCell<Option<Judged>> =
         const { std::cell::RefCell::new(None) };
+    /// `hugepages_pooled` runs the callback stored in `COUNT_READ` behind its read of each count, with the count's
+    /// name as its refusal gives it: the point at which a case puts another directory at a size's name between
+    /// the two counts of that size.
+    pub(crate) static COUNT_READ: std::cell::RefCell<Option<Judged>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// `judged_directory` judges `dir` as [`sys_directory`] does and holds the judged directory by a descriptor of its own, below which a caller lists it and looks its entries up.
+fn judged_directory(sys: &Path, dir: &Path) -> io::Result<JudgedDir> {
+    JudgedDir::held(&sys_directory(sys, dir)?)
 }
 
 fn sys_directory(sys: &Path, dir: &Path) -> io::Result<File> {
@@ -366,7 +393,7 @@ const OVERCOMMIT: &str = "sys/vm/nr_overcommit_hugepages";
 const HUGEPAGE_SIZES: &str = "kernel/mm/hugepages";
 const OUTSIDE_POOL: [&str; 2] = ["nr_overcommit_hugepages", "surplus_hugepages"];
 
-/// `hugepages_pooled` returns `Ok` where every hugepage of the host stands in a reserved pool: the overcommit setting reads 0, and each size's overcommit and surplus counts read 0. An owner with no IOMMU behind its volume starts only on such a host: a killed owner's hugepages then return to a pool and to no other use, which bounds what its controller can still write between the kill and the close of its device file to memory that one later owner maps. A count above 0, a count that cannot be read and a host that lists no size are refused, each by its name. The sizes are listed and their counts are read below the directory of sizes that was judged, by the path that names its open handle, so a name that leads to another directory behind the judgment changes neither.
+/// `hugepages_pooled` returns `Ok` where every hugepage of the host stands in a reserved pool: the overcommit setting reads 0, and each size's overcommit and surplus counts read 0. An owner with no IOMMU behind its volume starts only on such a host: a killed owner's hugepages then return to a pool and to no other use, which bounds what its controller can still write between the kill and the close of its device file to memory that one later owner maps. A count above 0, a count that cannot be read and a host that lists no size are refused, each by its name. The sizes are listed through the descriptor of the directory of sizes that was judged. Each size's directory is pinned once below that descriptor, with no link followed at its name, and both of its counts are opened below that one pin, so the two counts of a size are one directory's, and no read resolves a name of the judged directory again; the two counts are two reads and no one reading of the pair.
 pub(crate) fn hugepages_pooled(host: &Host) -> Result<(), String> {
     let (sys, proc) = (host.sys(), host.proc());
     let refused = |name: &dyn std::fmt::Display, read: Option<u64>| match read {
@@ -374,28 +401,34 @@ pub(crate) fn hugepages_pooled(host: &Host) -> Result<(), String> {
         Some(count) => Err(format!("hugepages: {name} reads {count}, above 0")),
         None => Err(format!("hugepages: {name} cannot be read as a count")),
     };
-    let counted = |root: &Path, own: libc::c_long, path: &Path| -> Option<u64> {
-        let bytes = shown(root, own, path, ATTRIBUTE_BYTES)?;
-        std::str::from_utf8(&bytes).ok()?.trim().parse().ok()
-    };
-    let setting = counted(proc, libc::PROC_SUPER_MAGIC, &proc.join(OVERCOMMIT));
-    refused(&OVERCOMMIT, setting)?;
+    let counted =
+        |bytes: Vec<u8>| -> Option<u64> { std::str::from_utf8(&bytes).ok()?.trim().parse().ok() };
+    let overcommit = shown(
+        proc,
+        libc::PROC_SUPER_MAGIC,
+        &proc.join(OVERCOMMIT),
+        ATTRIBUTE_BYTES,
+    );
+    refused(&OVERCOMMIT, overcommit.and_then(counted))?;
     let unlisted = || format!("hugepages: {HUGEPAGE_SIZES} cannot be listed");
-    let judged = sys_directory(sys, &sys.join(HUGEPAGE_SIZES)).map_err(|_| unlisted())?;
-    let sizes = Listing::anchored(&judged);
-    let listed = fs::read_dir(&sizes).and_then(Iterator::collect::<io::Result<Vec<_>>>);
-    let mut names: Vec<_> = match listed {
-        Ok(entries) => entries.iter().map(fs::DirEntry::file_name).collect(),
-        Err(_) => return Err(unlisted()),
-    };
+    let sizes = judged_directory(sys, &sys.join(HUGEPAGE_SIZES)).map_err(|_| unlisted())?;
+    let mut names = sizes.names().map_err(|_| unlisted())?;
     names.sort();
     if names.is_empty() {
         return Err(format!("hugepages: {HUGEPAGE_SIZES} lists no size"));
     }
     for size in names {
+        // One pin of the size's directory carries both of its counts.
+        let held = sizes.child(&size).ok();
         for count in OUTSIDE_POOL {
-            let read = counted(sys, libc::SYSFS_MAGIC, &sizes.join(&size).join(count));
+            let root = (sys, libc::SYSFS_MAGIC);
+            let read = (held.as_ref())
+                .and_then(|held| shown_below(root, held, count, ATTRIBUTE_BYTES))
+                .and_then(counted);
             let named = format!("{}/{count}", size.to_string_lossy());
+            #[cfg(test)]
+            COUNT_READ
+                .with_borrow_mut(|hook| hook.iter_mut().for_each(|hook| hook(Path::new(&named))));
             refused(&named, read)?;
         }
     }
@@ -888,12 +921,13 @@ fn device_by(
     let named = host.sys().join("block").join(&namespace);
     if let Some((nvme, true)) = &held {
         same(nvme.serial())?;
-        let block = match sys_directory(host.sys(), &host.sys().join("block")) {
+        let block = match judged_directory(host.sys(), &host.sys().join("block")) {
             Ok(block) => block,
             Err(error) => return Err(format!("the block listing: {:?}", error.kind())),
         };
-        // The namespace is looked up below the `block` directory that was judged, and its own link is not followed.
-        match fs::symlink_metadata(Listing::anchored(&block).join(&namespace)) {
+        // The namespace is looked up below the descriptor of the `block` directory that was judged, and its own
+        // link is not followed, so `NotFound` means that the judged directory holds no such entry.
+        match block.entry(namespace.as_ref()) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Ok(_) => {
                 return Err(format!(

@@ -1,28 +1,39 @@
-//! The cell's start under a stop mark of this boot: the proof of a quiet controller ahead of the environment, the mark's lift by that proof alone, and the host's hugepage counts.
+//! The cell's start under a stop mark of this boot: the proof of a quiet controller ahead of the environment, the mark's lift by that proof alone, the host's hugepage counts, and a reuse's look-up for a live node.
 //!
-//! The cases run the start path's own function, `unmarked`, with the read a start makes of the mark, [`proved`], over the scripted controller of the proof's own cases, and with the environment's start behind [`pooled`], on a host rooted in a scratch directory; one case of the hugepage counts calls their read, `hugepages_pooled`, by itself. They hold six obligations:
+//! The cases run the start path's own function, `unmarked`, with the read a start makes of the mark, [`proved`], over the scripted controller of the proof's own cases, and with the environment's start behind [`pooled`], on a host rooted in a scratch directory; two cases of the hugepage counts call their read, `hugepages_pooled`, by itself, and one case runs a reuse's probe under a cover of the descriptors' directory. They hold seven obligations:
 //!
 //! - ADMITTED-BEHIND-THE-PROOF: a start under a mark of this boot starts its environment only behind the proof's whole order, with the mark removed by the proof's last step and the lock of the controller's address given back.
 //! - REFUSED-WITH-THE-MARK: each refusal, of a step of the proof, of a competing lock or of a hugepage count, leaves the mark with its bytes and starts no environment, in a line that names what refused and ends with the standing words on the reboot.
 //! - COMPETING-LOCK: a second incarnation, which holds the owner lock, and a bind, which holds the lock of the controller's address, each keep the proof from its first call of the controller.
 //! - IDENTITY: a function at the recorded address whose PCI pair is not the record's, or cannot be read, is refused ahead of any call of it, with the mark kept.
-//! - HUGEPAGE-COUNTS: a count of hugepages outside a reserved pool that reads above 0, or reads as no count, refuses the proof, and refuses the environment of a start on a host with no IOMMU, which writes no mark. The sizes and their counts are those of the directory of sizes that was judged. A directory of sizes that cannot be listed refuses as a count does.
+//! - HUGEPAGE-COUNTS: a count of hugepages outside a reserved pool that reads above 0, or reads as no count, refuses the proof, and refuses the environment of a start on a host with no IOMMU, which writes no mark. The sizes and their counts are those of the directory of sizes that was judged, and both counts of a size are those of one directory. A directory of sizes that cannot be listed refuses as a count does.
 //! - STANDING-READS: every other reading of the mark is as it was: no mark and another boot's mark pass with the mark untouched, a malformed mark refuses, and nothing but the proof's certificate reaches the removal of a mark of this boot.
+//! - JUDGED-LOOK-UP: a reuse looks for a live node of its name through the descriptor of the `block` directory that was judged, so a cover of the descriptors' directory behind the judgment leaves the node found.
 
 use std::cell::Cell;
 use std::fs;
-use std::os::unix::fs::DirBuilderExt;
+use std::io;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{DirBuilderExt, symlink};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use super::super::super::super::quiet::tests::{CALLS, DISABLED, Double, LEFT, ORDER, Scene};
+use super::super::binding_tests::on_driver;
 use super::super::device::{pooled, unmarked};
-use super::super::measure::{DIRECTORY_JUDGED, UNSTOPPED, Untenured, hugepages_pooled};
+use super::super::measure::{
+    COUNT_READ, DIRECTORY_JUDGED, UNSTOPPED, Untenured, device as probed, hugepages_pooled,
+};
 use super::super::measure_steps_tests::{freed, made_host};
+use super::super::measure_tests::inputs;
 use super::super::owner::Refused;
 use super::super::owner_tests::Scratch;
 use super::proof::proved;
 use super::{Check, Host, OwnerLock, Record, Recorded, quiet, spawn_quiet};
 use crate::bind;
+use crate::bind::configfs_pin_tests::{NO_MOUNT, in_a_copy_by, mount_code, own_user_namespace};
+use crate::bind::fixture::{not_run, run_body};
 use crate::native::Unopened;
 
 /// The line of a refused start under a mark of this boot, around what refused.
@@ -502,6 +513,40 @@ fn the_hugepage_counts_are_those_of_the_directory_of_sizes_that_was_judged() {
     assert_eq!(pooled, Err(surplus.to_owned()));
 }
 
+/// HUGEPAGE-COUNTS: both counts of a size are those of one directory. Behind the read of a size's first count a second directory takes the size's name in the judged directory. The first holds an overcommit count of 0 and a surplus count of 1, and the second holds the two the other way round. The read refuses by the surplus count of the directory whose overcommit count it read. A read that looks the size's name up again for its second count reads 0 twice and admits the host.
+#[test]
+fn both_counts_of_a_hugepage_size_are_those_of_one_directory() {
+    let _quiet = spawn_quiet();
+    let place = Place::new();
+    let sizes = place.host.sys().join("kernel/mm/hugepages");
+    let size = sizes.join("hugepages-2048kB");
+    fs::write(size.join("surplus_hugepages"), "1\n").unwrap();
+    let (planted, aside) = (
+        sizes.with_extension("planted"),
+        sizes.with_extension("aside"),
+    );
+    fs::create_dir(&planted).unwrap();
+    fs::write(planted.join("nr_overcommit_hugepages"), "1\n").unwrap();
+    fs::write(planted.join("surplus_hugepages"), "0\n").unwrap();
+    let swap = {
+        let size = size.clone();
+        move |read: &Path| {
+            let first = Path::new("hugepages-2048kB/nr_overcommit_hugepages");
+            if read == first && planted.exists() {
+                fs::rename(&size, &aside).unwrap();
+                fs::rename(&planted, &size).unwrap();
+            }
+        }
+    };
+    COUNT_READ.set(Some(Box::new(swap)));
+    let pooled = hugepages_pooled(&place.host);
+    COUNT_READ.set(None);
+    let named = fs::read_to_string(size.join("nr_overcommit_hugepages")).unwrap();
+    assert_eq!(named, "1\n", "the swap ran");
+    let surplus = "hugepages: hugepages-2048kB/surplus_hugepages reads 1, above 0";
+    assert_eq!(pooled, Err(surplus.to_owned()));
+}
+
 #[test]
 fn a_start_with_no_iommu_is_refused_ahead_of_its_environment_where_the_kernel_can_move_a_huge_page()
 {
@@ -628,4 +673,79 @@ fn the_removal_of_a_mark_of_this_boot_takes_the_certificate_by_value_from_the_pr
     let device = include_str!("../device.rs");
     let first = "|held, boot| quiet(&Host::system(), binding, held, boot),";
     assert_eq!(device.matches(first).count(), 1, "the volume's read");
+}
+
+const COVERED: &str = "storage::device::spdk::hardware_tests::cell::binding::quiet_tests::a_reuse_finds_its_live_node_under_a_cover_of_the_descriptors_directory";
+const COVERED_DEADLINE: Duration = Duration::from_secs(60);
+
+/// The copy's run of the case of the covered descriptors' directory, in a user and mount namespace of its own. It returns 0 behind its assertions, and the code of the namespace or of the mount where this host refuses it.
+fn reused_under_covered_descriptors(scratch: &Scratch) -> i32 {
+    if let Err(refused) = own_user_namespace(libc::CLONE_NEWNS) {
+        return refused;
+    }
+    let _quiet = spawn_quiet();
+    let state = scratch.path().join("state");
+    fs::create_dir(&state).unwrap();
+    let inputs = inputs(&state);
+    let mappings = Record::sample();
+    mappings.write(&scratch.held_at(&state));
+    let pair = mappings.pair();
+    let host = made_host(scratch.path(), pair.0, pair.1);
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let (nvme, _) = mappings.standing(Check::Current).unwrap();
+    on_driver(&host, nvme.bdf(), "vfio-pci");
+    let listing = host.sys().join("block");
+    fs::write(listing.join("nvme1n1"), "").unwrap();
+    let decoy = scratch.path().join("decoy");
+    fs::create_dir(&decoy).unwrap();
+    let descriptors = Path::new("/proc/thread-self/fd");
+    let covered = Rc::new(Cell::new(None));
+    let cover = {
+        let (listing, covered) = (listing.clone(), Rc::clone(&covered));
+        move |judged: &Path| {
+            if judged != listing || covered.get().is_some() {
+                return;
+            }
+            let mounted = mount_code(Path::new("none"), descriptors, c"tmpfs", 0);
+            if mounted.is_ok() {
+                for descriptor in 0..256 {
+                    symlink(&decoy, descriptors.join(descriptor.to_string())).unwrap();
+                }
+            }
+            covered.set(Some(mounted));
+        }
+    };
+    DIRECTORY_JUDGED.set(Some(Box::new(cover)));
+    let reused = probed(&inputs.base(), &host, &lock);
+    DIRECTORY_JUDGED.set(None);
+    match covered.get() {
+        Some(Ok(())) => {}
+        Some(Err(refused)) => return refused,
+        None => panic!("premise: the reuse judges the block directory"),
+    }
+    let held = fs::File::open(&listing).unwrap();
+    let named = descriptors.join(held.as_raw_fd().to_string());
+    let missed = fs::symlink_metadata(named.join("nvme1n1")).map(drop);
+    assert_eq!(
+        missed.map_err(|error| error.kind()),
+        Err(io::ErrorKind::NotFound),
+        "premise: under the cover a look-up below a descriptor's name finds no node"
+    );
+    let live = "nvme1n1 is a live node beside the bound volume";
+    assert_eq!(reused.map(|device| device.step), Err(live.to_owned()));
+    0
+}
+
+/// JUDGED-LOOK-UP: a reuse looks for a live node of its name through the descriptor of the `block` directory that was judged. The judged directory holds the node. Behind the judgment a mount covers the calling thread's `/proc/thread-self/fd`, and a link at each descriptor number leads to an empty directory, so a look-up below a descriptor's name finds no node, which the case checks as its premise. The reuse is refused by the live node. A look-up below the descriptor's name reads no node there and does not refuse by it. The case runs in a one-case child, whose copy makes a user and mount namespace of its own; where the host refuses the mount there, the case is not run, and where it refuses the user namespace, the copies' helper fails the case, as it fails every case of the tree that mounts.
+#[test]
+fn a_reuse_finds_its_live_node_under_a_cover_of_the_descriptors_directory() {
+    run_body(COVERED, COVERED_DEADLINE, || {
+        let scratch = Scratch::new();
+        let until = Instant::now() + COVERED_DEADLINE / 2;
+        match in_a_copy_by(until, || reused_under_covered_descriptors(&scratch)) {
+            0 => {}
+            NO_MOUNT => not_run("this host refuses a mount in a user and mount namespace"),
+            code => panic!("the copy under the cover ended with {code}"),
+        }
+    });
 }

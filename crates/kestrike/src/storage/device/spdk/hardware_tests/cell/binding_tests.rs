@@ -1648,6 +1648,7 @@ const RECORD: &str = "record";
 const TENURE: &str = "tenure";
 const PEAK: &str = "peak";
 const DEVICE: &str = "device";
+const JUDGED: &str = "judged";
 const FORMAT_ID: &str = "format-id";
 const PATCHES: &str = "patches";
 const BUDGET: &str = "budget";
@@ -1781,7 +1782,7 @@ const FIXTURE_START: &str = concat!(
 );
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach, the settled try of the capture mutex, the wait of an authority's generation and the reading of an authority's warm source, none of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`; `patches` covers the native library's two patch sets, which the start form states as the word `start-form`; `budget` covers the attach budget of the kind `nvme`, which the start form gives as the storage's budget for every kind; `clock` covers the measure's clock word, the shipped provider's open, the clock report's reading, an open's label and the selected attach shape, which the start form answers with the scripted word, an error, `unread`, `shared` and no selection; `quiet` covers the read of the stop mark ahead of an environment, which the head form takes from `binding/proof.rs` beside the `mod` line of its cases' file `binding/quiet_tests.rs`, and which the start form holds as the standing read; `bounded` covers the measure command's draw and its limits, the look of a turn at the serving window and the record's member `serving`, which the head form takes from `binding/bounded.rs` and which the start form holds as the fixture's draw and limits and two functions that return `None`.
-const REPLACEMENTS: [(&str, &str, &str); 82] = [
+const REPLACEMENTS: [(&str, &str, &str); 88] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -2977,6 +2978,72 @@ const REPLACEMENTS: [(&str, &str, &str); 82] = [
         DEVICE,
         "        self.0.anchored()\n",
         "        descriptor_path(&self.0)\n",
+    ),
+    (
+        JUDGED,
+        concat!(
+            "Each read names its entry below that descriptor in the call that opens it, so no read resolves a path to the directory, the descriptor's own name under `/proc/thread-self/fd` among them.\n",
+            "#[derive(Debug)]\n",
+            "pub(crate) struct JudgedDir(bind::Held",
+            "Directory);\n",
+        ),
+        concat!(
+            "The start commit's bind holds no held directory, so each read resolves its entry below the descriptor's name under `/proc/thread-self/fd`, which the kernel resolves at each use.\n",
+            "#[derive(Debug)]\n",
+            "pub(crate) struct JudgedDir(File);\n",
+        ),
+    ),
+    (
+        JUDGED,
+        concat!(
+            "        bind::Held",
+            "Directory::duplicate(std::os::fd::AsFd::as_fd(judged)).map(Self)\n",
+        ),
+        "        judged.try_clone().map(Self)\n",
+    ),
+    (
+        JUDGED,
+        "        self.0.names()\n",
+        concat!(
+            "        let listed = fs::read_dir(descriptor_path(&self.0))?;\n",
+            "        listed\n",
+            "            .map(|entry| entry.map(|entry| entry.file_name()))\n",
+            "            .collect()\n",
+        ),
+    ),
+    (
+        JUDGED,
+        concat!(
+            "    /// `child` propagates the lookup's error, returns `InvalidData` where the entry stands on another mount than this directory or the kernel reports no mount for either, and returns `ENOTDIR` where the entry is no directory.\n",
+            "    pub(crate) fn child(&self, name: &std::ffi::OsStr) -> io::Result<Self> {\n",
+            "        Self::held(&self.0.placed(name)?)\n",
+        ),
+        concat!(
+            "    /// `child` propagates the open's error, `ENOTDIR` where the entry is no directory among them. It reads no mount: the caller judges the mount of each file it opens below the child.\n",
+            "    pub(crate) fn child(&self, name: &std::ffi::OsStr) -> io::Result<Self> {\n",
+            "        let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;\n",
+            "        let below = descriptor_path(&self.0).join(name);\n",
+            "        (OpenOptions::new().read(true).custom_flags(flags))\n",
+            "            .open(below)\n",
+            "            .map(Self)\n",
+        ),
+    ),
+    (
+        JUDGED,
+        concat!(
+            "        let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK;\n",
+            "        self.0.entry(name, flags, 0)\n",
+        ),
+        concat!(
+            "        let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;\n",
+            "        let below = descriptor_path(&self.0).join(name);\n",
+            "        (OpenOptions::new().read(true).custom_flags(flags)).open(below)\n",
+        ),
+    ),
+    (
+        JUDGED,
+        "        self.0.link_metadata(name)\n",
+        "        fs::symlink_metadata(descriptor_path(&self.0).join(name))\n",
     ),
     (
         FORMAT_ID,

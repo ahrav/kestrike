@@ -2184,6 +2184,54 @@ impl DeviceDir {
     }
 }
 
+/// A directory that the measure judged, held by a descriptor of its own. The start commit's bind holds no held directory, so each read resolves its entry below the descriptor's name under `/proc/thread-self/fd`, which the kernel resolves at each use.
+#[derive(Debug)]
+pub(crate) struct JudgedDir(File);
+
+impl JudgedDir {
+    /// `held` holds the directory that `judged` is open on.
+    ///
+    /// # Errors
+    ///
+    /// `held` propagates the duplication's error.
+    pub(crate) fn held(judged: &File) -> io::Result<Self> {
+        judged.try_clone().map(Self)
+    }
+
+    /// `names` lists the directory's entries, `.` and `..` apart, in the kernel's order.
+    pub(crate) fn names(&self) -> io::Result<Vec<std::ffi::OsString>> {
+        let listed = fs::read_dir(descriptor_path(&self.0))?;
+        listed
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect()
+    }
+
+    /// `child` holds the directory at `name`, with no link followed at the name.
+    ///
+    /// # Errors
+    ///
+    /// `child` propagates the open's error, `ENOTDIR` where the entry is no directory among them. It reads no mount: the caller judges the mount of each file it opens below the child.
+    pub(crate) fn child(&self, name: &std::ffi::OsStr) -> io::Result<Self> {
+        let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
+        let below = descriptor_path(&self.0).join(name);
+        (OpenOptions::new().read(true).custom_flags(flags))
+            .open(below)
+            .map(Self)
+    }
+
+    /// `file` opens the entry at `name` for reading, with no link followed at the name and with no wait for a FIFO's writer. The caller judges the opened file's type and mount.
+    pub(crate) fn file(&self, name: &std::ffi::OsStr) -> io::Result<File> {
+        let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
+        let below = descriptor_path(&self.0).join(name);
+        (OpenOptions::new().read(true).custom_flags(flags)).open(below)
+    }
+
+    /// `entry` reads the metadata of the entry at `name` itself, which for a link is the link's own, and answers `NotFound` where its lookup finds no entry of the name.
+    pub(crate) fn entry(&self, name: &std::ffi::OsStr) -> io::Result<fs::Metadata> {
+        fs::symlink_metadata(descriptor_path(&self.0).join(name))
+    }
+}
+
 pub(crate) const FORMAT_IDS: bool = false;
 
 pub(crate) fn format_id<P: crate::storage::Platform, D: crate::storage::Disk>(

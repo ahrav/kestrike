@@ -2083,6 +2083,46 @@ impl DeviceDir {
     }
 }
 
+/// A directory that the measure judged, held by a descriptor of its own. Each read names its entry below that descriptor in the call that opens it, so no read resolves a path to the directory, the descriptor's own name under `/proc/thread-self/fd` among them.
+#[derive(Debug)]
+pub(crate) struct JudgedDir(bind::HeldDirectory);
+
+impl JudgedDir {
+    /// `held` holds the directory that `judged` is open on.
+    ///
+    /// # Errors
+    ///
+    /// `held` propagates the duplication's error.
+    pub(crate) fn held(judged: &File) -> io::Result<Self> {
+        bind::HeldDirectory::duplicate(std::os::fd::AsFd::as_fd(judged)).map(Self)
+    }
+
+    /// `names` lists the directory's entries, `.` and `..` apart, in the kernel's order.
+    pub(crate) fn names(&self) -> io::Result<Vec<std::ffi::OsString>> {
+        self.0.names()
+    }
+
+    /// `child` holds the directory at `name`, with no link followed at the name.
+    ///
+    /// # Errors
+    ///
+    /// `child` propagates the lookup's error, returns `InvalidData` where the entry stands on another mount than this directory or the kernel reports no mount for either, and returns `ENOTDIR` where the entry is no directory.
+    pub(crate) fn child(&self, name: &std::ffi::OsStr) -> io::Result<Self> {
+        Self::held(&self.0.placed(name)?)
+    }
+
+    /// `file` opens the entry at `name` for reading, with no link followed at the name and with no wait for a FIFO's writer. The caller judges the opened file's type and mount.
+    pub(crate) fn file(&self, name: &std::ffi::OsStr) -> io::Result<File> {
+        let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK;
+        self.0.entry(name, flags, 0)
+    }
+
+    /// `entry` reads the metadata of the entry at `name` itself, which for a link is the link's own, and answers `NotFound` where its lookup finds no entry of the name.
+    pub(crate) fn entry(&self, name: &std::ffi::OsStr) -> io::Result<fs::Metadata> {
+        self.0.link_metadata(name)
+    }
+}
+
 pub(crate) const FORMAT_IDS: bool = true;
 
 pub(crate) fn format_id<P: crate::storage::Platform, D: crate::storage::Disk>(
