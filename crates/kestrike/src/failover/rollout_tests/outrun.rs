@@ -1,6 +1,7 @@
 use super::gate::{admitted_pairs, solo};
 use super::*;
 use crate::failover::report::Ended;
+use crate::failover::zone_loop::directory::MAX_HOSTS;
 use crate::storage::LoadRefusal;
 
 fn unattended(gate: &mut Gate, world: &mut World, commands: Vec<Command>) -> TickOutcome {
@@ -171,5 +172,17 @@ fn a_restart_that_ended_so_is_delivered_by_no_later_gate() {
         let view = world.observation();
         assert_eq!(gate.deliverable(action.id, &view), Err(Reason::Unknown));
         assert_eq!(gate.deliverable(next.id, &view), Ok(()));
+    }
+}
+
+#[test]
+fn a_release_restarts_a_shard_whose_owner_moved_on_more_often_than_a_gate_holds_rows() {
+    let (mut world, mut gate, first) = admitted();
+    for move_on in 1..=MAX_HOSTS as u32 + 1 {
+        moves_on(&mut world, 1, Some(Ended::Rerun));
+        let read = unattended(&mut gate, &mut world, Vec::new());
+        assert_eq!(admitted_pairs(&read), [(1, 1)], "move {move_on}");
+        let attempts = read.admitted[0].shard.2;
+        assert_eq!(attempts, first.shard.2 + move_on, "move {move_on}");
     }
 }
