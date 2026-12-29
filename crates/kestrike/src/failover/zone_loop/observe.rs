@@ -1319,7 +1319,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let held = held_restart(&record, held, live);
         let kept = self.reports.unformatted(record.owner);
         let unformatted =
-            live.contains(&record.owner) && kept.contains(&(record.shard, record.active));
+            live.contains(&record.owner) && kept.contains(&(record.shard, record.active)) && active.live(record.owner).is_some();
         let judgement = VolumeJudgement {
             health: None,
             others: 0,
