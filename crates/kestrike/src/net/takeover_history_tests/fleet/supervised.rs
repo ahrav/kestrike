@@ -802,8 +802,12 @@ impl Fleet<'_> {
     /// greater incarnation, the take drops the one the cell holds. The ends of `begin` ahead of the
     /// publication, a refused time namespace, an unwound reading of the start's clock and a `Starting` status
     /// the cell took on no try, publish no status of their run, and the fleet runs none of them. A status the
-    /// link side took
-    /// ahead of the turn had left the cell, and the agent receives it. The take is of one status a cell: the
+    /// link side took ahead of the turn had left the cell, and the agent receives it. The drop is of the turn
+    /// whose take succeeds. A take the cell refuses, held by its publishing side at that instant, leaves the
+    /// status in the cell, and the turn that takes it hands it on where that turn built no status of the volume
+    /// under a greater incarnation: it then reaches the agent behind the newer run's status of the earlier
+    /// turn, and the agent drops it as a predecessor's late one, by the incarnation order of `host::agent`.
+    /// The take is of one status a cell: the
     /// product's cell holds a second slot, for a final status that follows its incarnation's statuses, and the
     /// agent's caller takes twice a turn, which the fleet does not model.
     pub(super) fn announced(&self, member: usize, built: &[Status]) -> Vec<Status> {
