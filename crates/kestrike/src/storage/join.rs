@@ -1061,7 +1061,7 @@ impl<'s, P: Platform> FillFollower<'s, P> {
         }
         // The lease is granted, so the read earns its hit; `held` owns the
         // right that keeps the word on the version's incarnation.
-        counters.visit();
+        counters.visit(version.id().slot_index());
         // The right is counted, so the follower's interest ends here.
         let follower = ManuallyDrop::new(self);
         probe::note(Primitive::Rmw);
