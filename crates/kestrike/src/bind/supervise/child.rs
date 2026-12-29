@@ -43,6 +43,7 @@ use super::super::tool::nonblocking;
 use super::frames::{self, Next};
 use crate::failover::report::{Ended, Phase, Withdrawal};
 use crate::host::link::{Incarnation, LinkError, Status};
+use crate::host::supervise::{SPACED_NAME, SPACED_WORDS};
 
 /// The status a forked child that reads another parent than its starter ends with, ahead of its exec.
 const ORPHANED: libc::c_int = 127;
@@ -101,7 +102,7 @@ pub(super) enum Launch {
 pub(super) fn launch(
     program: &Path,
     words: &dyn Fn(RawFd) -> Vec<OsString>,
-    incarnation: Incarnation,
+    (incarnation, spaced): (Incarnation, bool),
     carried: Option<Ended>,
 ) -> Launch {
     let piped = io::pipe().and_then(|(out, theirs)| {
@@ -121,6 +122,7 @@ pub(super) fn launch(
     let words = words(number);
     let mut command = Command::new(program);
     command.args(&words).stdin(Stdio::null()).stdout(theirs);
+    command.env(SPACED_NAME, SPACED_WORDS[usize::from(!spaced)]);
     let starter = std::process::id();
     let term = crate::net::serving::only(libc::SIGTERM);
     // A control plants a launch whose hook leaves the request out.

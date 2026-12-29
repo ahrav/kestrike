@@ -170,6 +170,10 @@ const _: () = assert!(super::duties::VIEW_US <= STALE_US);
 const _: () = assert!(crate::failover::zone_loop::config::OWNER_REPORT_US == RESTART_GRACE_US);
 const _: () = assert!(crate::failover::zone_loop::config::REPORT_PERIOD_FLOOR_US == STALE_US);
 const _: () = assert!(2 * crate::storage::page_coverage::FENCE_SPAN_US <= RESTART_GRACE_US);
+const _: () = assert!(
+    crate::failover::fresh::SETTLE_SPAN_US + crate::storage::page_coverage::FENCE_SPAN_US
+        <= RESTART_GRACE_US
+);
 const _: () = assert!(crate::storage::page_coverage::FENCE_LIMIT_US == PROGRESS_US);
 /// The detector's self-suspicion threshold, 3.
 pub const SELF_SUSPECT: usize = 3;
@@ -1018,8 +1022,16 @@ impl Agent {
                     .filter(|status| self.began_short(status))
                     .filter(unlatched)
             };
+            let waits = |left: &&Left| {
+                let refused = |other: &Left| {
+                    other.volume == left.volume && matches!(other.kept, Stays::Refused(..))
+                };
+                matches!(left.kept, Stays::Final(..)) && self.left.iter().any(refused)
+            };
             let finals = |first: bool| {
-                (self.left.iter().filter_map(Left::last)).filter(move |last| listed(last) == first)
+                (self.left.iter().filter(|left| !waits(left)))
+                    .filter_map(Left::last)
+                    .filter(move |last| listed(last) == first)
             };
             let unkept = |status: &&Status| {
                 !(finals(true).chain(finals(false))).any(|last| last.volume == status.volume)
@@ -1101,7 +1113,7 @@ impl Agent {
                         entry.volume == left.volume
                             && match &left.kept {
                                 Stays::Exit(exit) => entry.ended_exit == Some(*exit),
-                                Stays::Final(..) => true,
+                                Stays::Final(..) => entry.tenure.is_none(),
                                 Stays::Refused(last, _) => entry.tenure == last.tenure,
                             }
                     };
@@ -1529,9 +1541,10 @@ impl Agent {
 
     fn leave(&mut self, status: &Status, now: u64) {
         let own = Self::own_entry(status);
-        let last = |left: &Left| left.volume == status.volume && left.last().is_some();
+        let held =
+            |left: &Left| left.volume == status.volume && matches!(left.kept, Stays::Final(..));
         if Self::held_short(status) {
-            (self.left).retain(|left| !last(left));
+            (self.left).retain(|left| !held(left));
             if own.is_some_and(|entry| Self::stamped(status, entry).encode().is_ok()) {
                 self.left.push(Left {
                     volume: status.volume,
@@ -1542,7 +1555,6 @@ impl Agent {
                 });
             }
         } else if status.tenure.is_some() {
-            let held = |left: &Left| last(left) && matches!(left.kept, Stays::Final(..));
             (self.left).retain(|left| !held(left));
         }
         let Some((entry, exit)) = own.and_then(|entry| Some((entry, entry.exit?))) else {

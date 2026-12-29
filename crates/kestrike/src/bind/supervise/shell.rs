@@ -362,6 +362,7 @@ pub fn supervise(supervision: Supervision<'_>) -> Result<Stopped, Failed> {
         read_us: 0,
         child: None,
         wake: None,
+        spaced: false,
         forward: false,
         last: None,
         sealer: None,
@@ -411,6 +412,8 @@ struct Shell<'s> {
     child: Option<Child>,
     /// The time of the tick the core asked for.
     wake: Option<u64>,
+    /// [`Core::spaced`] at the last tick the shell gave the core, for the start that tick asked for.
+    spaced: bool,
     /// Whether the core's forwarded stop has yet to reach the child.
     forward: bool,
     /// The exit code of the volume's last end under this supervisor, once a child ended with one.
@@ -555,7 +558,7 @@ impl Shell<'_> {
             self.turn();
         }
         let words = |status: RawFd| (self.program.words)(incarnation, ended, unsettled, status);
-        match launch(self.program.path, &words, incarnation, ended) {
+        match launch(self.program.path, &words, (incarnation, self.spaced), ended) {
             Launch::Started(child) => {
                 let at_us = self.now_us();
                 let started = leader_start_tick(Path::new("/proc"), child.pid);
@@ -605,6 +608,7 @@ impl Shell<'_> {
         };
         if due {
             self.wake = None;
+            self.spaced = self.core.spaced(now_us);
             if let Some(output) = self.core.step(Event::Tick { now_us }) {
                 return Ok(Some(output));
             }
