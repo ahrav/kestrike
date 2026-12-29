@@ -15,8 +15,6 @@
 //! - HEAD-ONCE: [`Drive::over`] reads the drive's first two root slots through the holder's driver while no
 //!   range is lent, and the holder keeps that reading. The kept reading changes only when the first range's
 //!   driver reports the format of the roots it wrote or loaded there ([`SpdkDisk::head_formatted`]).
-//! - HEAD-FIRST: the holder lends a range above the first only while the kept reading is
-//!   [`HeadSlots::Roots`].
 
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
@@ -286,10 +284,9 @@ pub enum LendRefusal {
     Closed,
     /// The device lock gave no share.
     Lock(std::io::ErrorKind),
-    /// [`Drive::over`] failed to obtain a reading of the drive's first two root slots, or the caller asked
-    /// for a range above the first while the kept reading differed from [`HeadSlots::Roots`] (HEAD-FIRST).
+    /// [`Drive::over`] could not read the drive's first two root slots, or [`Drive::waits`] holds the range back.
     Head,
-    /// HEAD-FIRST refuses a range above the first after a tenure of the first range ended with no report.
+    /// `First` withholds ranges above the first if the first range's tenure ends without a root-format report.
     First,
 }
 
@@ -308,7 +305,8 @@ pub struct HeadRead<'r, 'a, 'b> {
 fn read_head<N: Native>(
     disk: &mut SpdkDisk<'_, N>,
     head: HeadRead<'_, '_, '_>,
-) -> Option<HeadSlots> {
+    ranges: &[(String, Slice)],
+) -> Option<(HeadSlots, Vec<bool>)> {
     const UNIT: u32 = 4096;
     let HeadRead {
         registration,
@@ -322,32 +320,41 @@ fn read_head<N: Native>(
     let buffer = ManuallyDrop::new(buffer);
     let facts = disk.facts.clone();
     let mut late = false;
-    let slots = HeadSlots::read(&facts, units, |unit| {
-        let start = unit.checked_mul(u64::from(UNIT)).filter(|_| !late);
-        let device = start.and_then(|start| DeviceRange::new(start, UNIT).ok());
-        let device = device.ok_or(())?;
-        // SAFETY: the buffer is exclusive to this read from the submit to its terminal. The loop below picks
-        // that terminal before the bytes are read, and a late read keeps the buffer out of its pool.
-        unsafe { disk.submit(Data::Read, HEAD, device, memory, true) }.map_err(drop)?;
-        let (began, mut out) = (Instant::now(), Vec::with_capacity(1));
-        while out.is_empty() {
-            if disk.state != State::Running || began.elapsed() > bound {
-                late = true;
-                return Err(());
+    let mut slots = |base: u64| {
+        HeadSlots::read(&facts, units, |unit| {
+            let start = unit.checked_mul(u64::from(UNIT)).filter(|_| !late);
+            let start = start.and_then(|start| start.checked_add(base));
+            let device = start.and_then(|start| DeviceRange::new(start, UNIT).ok());
+            let device = device.ok_or(())?;
+            // SAFETY: the buffer is exclusive to this read from the submit to its terminal. The loop below picks
+            // that terminal before the bytes are read, and a late read keeps the buffer out of its pool.
+            unsafe { disk.submit(Data::Read, HEAD, device, memory, true) }.map_err(drop)?;
+            let (began, mut out) = (Instant::now(), Vec::with_capacity(1));
+            while out.is_empty() {
+                if disk.state != State::Running || began.elapsed() > bound {
+                    late = true;
+                    return Err(());
+                }
+                disk.pick_completions(&mut CompletionSink::new(&mut out, 1));
             }
-            disk.pick_completions(&mut CompletionSink::new(&mut out, 1));
-        }
-        let read = out[0].status.classify(UNIT) == Classification::Success;
-        read.then(|| buffer.bytes()[..UNIT as usize].to_vec())
-            .ok_or(())
-    });
+            let read = out[0].status.classify(UNIT) == Classification::Success;
+            read.then(|| buffer.bytes()[..UNIT as usize].to_vec())
+                .ok_or(())
+        })
+    };
+    let first = slots(0);
+    let rooted = |slots| matches!(slots, HeadSlots::Roots(..));
+    let own = |(_, slice): &(String, Slice)| {
+        slice.base > 0 && !rooted(first) && rooted(slots(slice.base))
+    };
+    let own = ranges.iter().map(own).collect();
     if late {
         disk.state = State::Gone(None);
         disk.loss.latch();
         return None;
     }
     drop(ManuallyDrop::into_inner(buffer));
-    Some(slots)
+    Some((first, own))
 }
 
 /// What [`Drive::turn`] left.
@@ -369,6 +376,7 @@ pub enum Turn {
 struct Range {
     name: String,
     slice: Slice,
+    own: bool,
     slots: Slots,
     since: Option<u64>,
 }
@@ -506,14 +514,15 @@ impl<'l, N: Native> Drive<'l, N> {
             Ok(split) => split,
             Err(refusal) => return Err((refusal, Box::new(disk))),
         };
-        let Some(head) = read_head(&mut disk, head) else {
+        let Some((head, own)) = read_head(&mut disk, head, &ranges) else {
             return Err((LendRefusal::Head, Box::new(disk)));
         };
         let limits = disk.limits.over(config.queue_depth, per as u32);
-        let ranges: Box<[Range]> = (ranges.into_iter())
-            .map(|(name, slice)| Range {
+        let ranges: Box<[Range]> = (ranges.into_iter().zip(own))
+            .map(|((name, slice), own)| Range {
                 name,
                 slice,
+                own,
                 slots: Slots::over(limits.depth, per as u32, limits.commands),
                 since: None,
             })
@@ -587,7 +596,11 @@ impl<'l, N: Native> Drive<'l, N> {
         let (Some(held), Some(device)) = (self.ranges.get(range), &self.disk.device) else {
             return Err(LendRefusal::Taken);
         };
-        let head = self.head();
+        let head = match self.head() {
+            head @ HeadSlots::Roots(..) => head,
+            _ if held.own => HeadSlots::Own,
+            head => head,
+        };
         if self.waits(range) {
             let first = self.shared.phases[0].load(Ordering::Acquire);
             let over = first >> 3 > 0 && first & 7 == SeatPhase::Free as u64;
@@ -636,7 +649,8 @@ impl<'l, N: Native> Drive<'l, N> {
     }
 
     pub fn waits(&self, range: usize) -> bool {
-        range > 0 && !matches!(self.head(), HeadSlots::Roots(..))
+        let own = self.ranges.get(range).is_some_and(|held| held.own);
+        range > 0 && !own && !matches!(self.head(), HeadSlots::Roots(..))
     }
 
     pub fn head(&self) -> HeadSlots {

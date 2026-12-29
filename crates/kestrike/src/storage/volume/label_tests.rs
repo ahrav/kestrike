@@ -1083,11 +1083,12 @@ fn a_later_range_s_plan_gives_no_inputs_that_open_unformatted_over_another_drive
     use crate::failover::records::LabelState::{Committed, Pending};
     let foreign = HeadSlots::Roots(OTHER, None);
     for first in [None, Some(Pending), Some(Committed)] {
-        for slots in [HeadSlots::Zeros, HeadSlots::Other, foreign] {
+        for slots in [HeadSlots::Zeros, HeadSlots::Other, HeadSlots::Own, foreign] {
             let what = format!("{slots:?} under the first range's label {first:?}");
             let head = match crate::host::ranges::tests::given(slots, FIRST, first) {
                 Err(refused) => {
-                    assert_ne!(slots, foreign, "{what}: {refused}");
+                    let refuses = matches!(slots, HeadSlots::Zeros | HeadSlots::Other);
+                    assert!(refuses, "{what}: {refused}");
                     continue;
                 }
                 Ok(head) => head,
@@ -1100,6 +1101,33 @@ fn a_later_range_s_plan_gives_no_inputs_that_open_unformatted_over_another_drive
                     (MetadataOutcome::OtherDevice, 0),
                     "{what}: a first start under {label:?}"
                 );
+                assert!(*store.borrow() == before, "{what}: the media unchanged");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_range_lent_by_its_own_roots_opens_under_their_id_alone() {
+    use crate::failover::records::LabelState::{Committed, Pending};
+    for first in [None, Some(Pending), Some(Committed)] {
+        let head = crate::host::ranges::tests::given(HeadSlots::Own, FIRST, first);
+        let head = head.expect("the plan's inputs over the range's own roots");
+        for (label, opens) in [
+            (Labeled::Committed(FORMAT), true),
+            (Labeled::Committed(OTHER), false),
+            (Labeled::Pending(OTHER), false),
+            (Labeled::Unlabeled, false),
+        ] {
+            let store = rooted(FORMAT, below());
+            let before = store.borrow().clone();
+            let (outcome, written) = opened_under(&store, label, head);
+            let what = format!("{label:?} under the first range's label {first:?}");
+            if opens {
+                assert_eq!(outcome, MetadataOutcome::Open, "{what}");
+            } else {
+                let other = (MetadataOutcome::OtherDevice, 0);
+                assert_eq!((outcome, written), other, "{what}");
                 assert!(*store.borrow() == before, "{what}: the media unchanged");
             }
         }
