@@ -2120,6 +2120,10 @@ fn open_flushing(storage: &Storage<TestPlatform>) {
         flush_ns: 10,
         ..SUFFIX_LIMITS
     };
+    open_under(storage, limits);
+}
+
+fn open_under(storage: &Storage<TestPlatform>, limits: SuffixLimits) {
     let own = Suffix {
         session: predecessor_session().get(),
         start: 0,
@@ -8221,6 +8225,22 @@ fn of_hdd() -> super::super::super::volume_fixture::OfKind {
     })
 }
 
+/// Holds this thread's logs to fewer blocks a command, until it drops.
+struct HeldRun;
+
+impl HeldRun {
+    fn of(blocks: usize) -> Self {
+        SuffixLog::hold_runs(blocks);
+        Self
+    }
+}
+
+impl Drop for HeldRun {
+    fn drop(&mut self) {
+        SuffixLog::hold_runs(0);
+    }
+}
+
 fn of_ebs() -> super::super::super::volume_fixture::OfKind {
     super::super::super::volume_fixture::OfKind::hold(|facts| {
         facts.kind = crate::bind::DeviceKind::Ebs;
@@ -8952,10 +8972,15 @@ struct InFlightRow {
 /// the command in flight. The device's reset ends the command with the blocks of `landed` on the medium, bit `n`
 /// for the command's block `n`. Then the owner restarts on its own record (`restart`), or a successor takes the
 /// shard over, and loads warm.
+///
+/// With `invalidated` the writer sends two blocks a command, so the first two of the four are durable. The fourth fill's
+/// block stands open when they leave, and the command behind them takes it along with the third block. An INVALIDATE of
+/// the fourth fill is acknowledged by its coverage page while that command is out, and the block of its REMOVE is lost.
 fn in_flight_row(
     kind: crate::bind::DeviceKind,
     landed: u8,
     restart: bool,
+    invalidated: bool,
 ) -> Result<InFlightRow, String> {
     use super::super::super::publication_tests::{DEADLINE, filled};
     use super::super::super::publish_tests::{TRIES, budget};
@@ -8966,6 +8991,14 @@ fn in_flight_row(
     let storage = storage(1);
     let buffers = run_arena();
     let mut dev = tenure(&storage, &buffers, 16);
+    if invalidated {
+        // The log of a volume rests no block.
+        let limits = SuffixLimits {
+            rest_ns: 0,
+            ..SUFFIX_LIMITS
+        };
+        open_under(&storage, limits);
+    }
     let media = dev.control.shared_media();
     let session = predecessor_session().get();
     let own = Suffix {
@@ -9013,20 +9046,23 @@ fn in_flight_row(
         storage: &'s Storage<TestPlatform>,
         dev: &mut Device<'s, '_>,
         fills: &[u8],
+        open: Option<u8>,
     ) -> Result<(), String> {
         let written: Vec<_> = (fills.iter())
             .map(|&n| filled(storage, dev, &key(n), &[n; 40]))
             .collect();
-        for fill in written {
+        for (fill, &n) in written.into_iter().zip(fills) {
             fill.publish(&mut dev.volume, DEADLINE, TRIES, &mut budget())
                 .map_err(|refused| format!("a fill is refused: {refused:?}"))?;
-            storage
-                .with_suffix(|log| log.seal())
-                .expect("the capture mutex");
+            if open != Some(n) {
+                storage
+                    .with_suffix(|log| log.seal())
+                    .expect("the capture mutex");
+            }
         }
         Ok(())
     }
-    seal_fills(&storage, &mut dev, &picked[..1])?;
+    seal_fills(&storage, &mut dev, &picked[..1], None)?;
     settle(&storage, &mut dev.volume, &dev.control);
     if log_ends(&storage) != (cut + 1, cut + 1) {
         return Err("the first fill's block is not durable".to_owned());
@@ -9035,8 +9071,15 @@ fn in_flight_row(
     let span =
         (DELTA + first) as usize * IO_UNIT..(DELTA + first) as usize * IO_UNIT + BLOCKS * IO_UNIT;
     let before = media.borrow()[span.clone()].to_vec();
-    seal_fills(&storage, &mut dev, &picked[1..])?;
-    let Some(token) = first_write(&mut dev, first) else {
+    let open = invalidated.then_some(picked[BLOCKS]);
+    seal_fills(&storage, &mut dev, &picked[1..], open)?;
+    let ahead = if invalidated { 2 } else { 0 };
+    let _run = invalidated.then(|| HeldRun::of(2));
+    if ahead > 0 && first_write(&mut dev, first).is_none() {
+        return Err("the first two blocks were not staged".to_owned());
+    }
+    let out = first + ahead as u64;
+    let Some(token) = first_write(&mut dev, out) else {
         return Err("no command from the durable end was staged".to_owned());
     };
     dev.control.fault(token, Fault::DropCompletion);
@@ -9045,23 +9088,31 @@ fn in_flight_row(
     }
     let commands = delta_commands(&dev.control);
     let ends = log_ends(&storage);
-    if commands.last() != Some(&(DELTA + first, BLOCKS as u32)) || ends != (first + 4, first) {
+    if commands.last() != Some(&(DELTA + out, (BLOCKS - ahead) as u32)) || ends != (first + 4, out)
+    {
         return Err(format!(
             "the blocks went as {commands:?} and the log's ends read {ends:?}"
         ));
     }
+    if let Some(n) = open {
+        let removed = storage.invalidate(&key(n), 4, &mut WorkBudget::new(1 << 20));
+        if removed.map(|end| end.removed.is_some()) != Ok(true) {
+            return Err("the INVALIDATE found no member".to_owned());
+        }
+        super::sim_tests::acknowledged_invalidation(&records, key(n));
+    }
     {
         let mut media = media.borrow_mut();
-        for at in 0..BLOCKS {
+        for at in ahead..BLOCKS {
             let unit = span.start + at * IO_UNIT..span.start + (at + 1) * IO_UNIT;
             let named = super::super::super::recovery::delta::command(
                 first + at as u64,
                 &media[unit.clone()],
             );
-            if named != first {
+            if named != out {
                 return Err(format!("block {at} names the command at LSN {named}"));
             }
-            if landed >> at & 1 == 0 {
+            if landed >> (at - ahead) & 1 == 0 {
                 let old = at * IO_UNIT..(at + 1) * IO_UNIT;
                 media[unit].copy_from_slice(&before[old]);
             }
@@ -9146,7 +9197,7 @@ fn a_journal_command_in_flight_at_its_owner_s_end_reads_as_the_tail_at_its_first
         for restart in [true, false] {
             for landed in 0..16_u8 {
                 let named = format!("{kind}, restart {restart}, landed {landed:#06b}");
-                let row = in_flight_row(kind, landed, restart)
+                let row = in_flight_row(kind, landed, restart, false)
                     .unwrap_or_else(|premise| panic!("premise, {named}: {premise}"));
                 let hole = landed.trailing_ones() as usize;
                 let behind = u64::from((landed >> hole).count_ones());
@@ -9160,6 +9211,31 @@ fn a_journal_command_in_flight_at_its_owner_s_end_reads_as_the_tail_at_its_first
                      from the hole on miss, {named}: {row:?}"
                 );
             }
+        }
+    }
+}
+
+/// The volume's command carries a sealed block and the open block that waited behind the command ahead of it. Where both
+/// blocks landed, the start's replay reads the fourth fill's INSERT and no REMOVE of it, and the coverage page alone keeps
+/// the version out.
+#[test]
+fn no_landing_of_a_command_that_took_the_open_block_along_brings_back_the_fill_an_acknowledged_invalidate_named_to_the_owner_or_to_a_successor()
+ {
+    use crate::bind::DeviceKind::Ebs;
+    for restart in [true, false] {
+        for landed in 0..4_u8 {
+            let named = format!("restart {restart}, landed {landed:#04b}");
+            let row = in_flight_row(Ebs, landed, restart, true)
+                .unwrap_or_else(|premise| panic!("premise, {named}: {premise}"));
+            assert_eq!(row.outcome, MetadataOutcome::Open, "{named}: {row:?}");
+            let behind = u64::from(landed == 0b10);
+            assert_eq!(row.report, (0, 1, behind), "{named}: {row:?}");
+            let third = usize::from(landed & 1);
+            assert_eq!(
+                row.answered,
+                Some((1, vec![1, 1, third, 0], 1)),
+                "{named}: {row:?}"
+            );
         }
     }
 }
