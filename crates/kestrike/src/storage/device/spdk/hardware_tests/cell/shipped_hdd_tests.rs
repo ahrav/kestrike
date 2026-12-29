@@ -269,6 +269,7 @@ fn lived(
             config: plan.product().spdk(),
             platform: &storage.platform,
             connects: 0,
+            turns: Vec::new(),
         },
         volume: Volume {
             stalls: stalls.to_vec(),

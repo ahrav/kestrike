@@ -32,6 +32,7 @@ pub(crate) const OWNER: &str = "OWNER";
 pub(crate) const PRODUCT: &str = "product";
 pub(crate) const STORE: &str = "STORE_MS";
 pub(crate) const SENDS: &str = "SENDS";
+const LISTING: &str = "LISTING_MS";
 const TURN_CPU: &str = "TURN_CPU";
 const WAIT_NS: u64 = 600_000_000_000;
 const LAY: &str = "lay";
@@ -41,6 +42,7 @@ const BESIDE_A_PEER: usize = 2;
 /// The words of a run of the shipped owner beside those of the measure command.
 pub(crate) struct Turned {
     store_ms: u64,
+    listing_ms: u64,
     sends: u64,
     asks: Vec<Ask<'static>>,
     young_keys: Option<u64>,
@@ -211,6 +213,10 @@ pub(super) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
     };
     Ok(Some(Turned {
         store_ms: count(STORE)?.unwrap_or(STORE_MS),
+        listing_ms: match count(LISTING)?.unwrap_or(0) {
+            ms @ 0..=1_000 => ms,
+            _ => return Err(refused(LISTING, "a count of 0 to 1000")),
+        },
         sends: count(SENDS)?.unwrap_or(20_000),
         asks: Ask::named(var)?,
         young_keys: count(YOUNG)?,
@@ -593,6 +599,7 @@ fn turn(
     };
     let state = lock.directory().anchored();
     let plan = Plan::of(&sizes, &mapped, (&state, instance), seats, turned.store_ms)?;
+    let plan = plan.listing(turned.listing_ms)?;
     let store = Behind::new(turned.store_ms);
     let clock = Provider::named(var)?;
     let marks = Marks::laid(&state).map_err(|error| format!("the watermark's file: {error}"))?;

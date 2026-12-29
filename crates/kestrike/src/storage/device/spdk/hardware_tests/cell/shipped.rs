@@ -7,7 +7,7 @@
 //!   states [`START_ORDER`].
 
 use std::cell::{Cell, RefCell};
-use std::num::{NonZeroU16, NonZeroU32};
+use std::num::{NonZeroU16, NonZeroU32, NonZeroU64};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -43,7 +43,9 @@ use crate::failover::report::RecoveryStatus;
 use crate::failover::restart::LocalSource;
 pub(super) use crate::host::config::ENGINE_BYTES;
 use crate::host::config::{Client as Peer, Config};
-use crate::host::duties::{Open, PassAt, Passes, Periods, STATUS_US};
+use crate::host::duties::{
+    LISTING_DEADLINE_US, LISTING_US, Open, PassAt, Passes, Periods, STATUS_US,
+};
 use crate::host::fencer::{Admit, Admitted, Connect, Connected, Kept};
 use crate::host::incarnation::{
     Announce, Composition, Device as Fenced, Ending, Held, Opening, Serving, Single, Stopped,
@@ -91,6 +93,8 @@ const LINES: usize = 64;
 const TIMES: usize = 1 << 16;
 const TAKEN: Duration = Duration::from_secs(1);
 const LOOK_US: u64 = 1_000;
+const VIEW_US: u64 = 150_000;
+const LISTED_US: u64 = 1_000_000;
 pub(super) const KILLED: &str = "the cell ends this life with a fault";
 
 #[derive(Clone)]
@@ -172,15 +176,27 @@ impl Marks {
     }
 }
 
+/// The calls of the lane's listing: their count, and the monotonic begin and end of each of the first [`LINES`].
+type Calls = Arc<Mutex<(u64, Vec<[u64; 2]>)>>;
+
 pub(super) struct Listing {
     volume: VolumeId,
     attachment: InstanceId,
+    ms: u64,
+    calls: Calls,
 }
 
 impl ControlPlane for Listing {
     fn attachments(&mut self, volume: &VolumeId) -> Result<Vec<String>, Unlisted> {
         if *volume != self.volume {
             return Err(Unlisted);
+        }
+        let began = monotonic_ns();
+        std::thread::sleep(Duration::from_millis(self.ms));
+        let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        calls.0 += 1;
+        if calls.1.len() < LINES {
+            calls.1.push([began, monotonic_ns()]);
         }
         Ok(vec![self.attachment.as_str().to_owned()])
     }
@@ -232,6 +248,8 @@ pub(super) struct Plan {
     mapped: NvmeBinding,
     seats: Seats,
     store_ms: u64,
+    /// What each listing waits, in milliseconds, and the listing period in microseconds.
+    listing: (u64, u64),
 }
 
 impl Plan {
@@ -254,7 +272,7 @@ impl Plan {
         let bounds = Bounds::new(8, retries, 10_000_000, 100_000, report_period_us, 1_000)
             .map_err(|refusal| format!("bounds: {refusal:?}"))?;
         let call = store_ms.saturating_mul(1_000).saturating_add(5_000);
-        let periods = Periods::new(&bounds, 150_000, 1_000_000, (call, call))
+        let periods = Periods::new(&bounds, VIEW_US, LISTED_US, (call, call))
             .map_err(|refusal| format!("periods: {refusal:?}"))?;
         let address = |last: u8| {
             std::net::SocketAddrV4::new(std::net::Ipv4Addr::new(10, 0, 0, last), PORTS.1)
@@ -310,7 +328,28 @@ impl Plan {
             mapped: mapped.clone(),
             seats,
             store_ms,
+            listing: (0, LISTED_US),
         })
+    }
+
+    /// The plan of an owner whose lane waits `ms` for each listing of the volume's attachments and lists at the
+    /// product's period. With 0 the listing answers at once, and the plan keeps its shorter period.
+    ///
+    /// The view period grows where the listing's deadline asks it, and the suffix steps keep theirs.
+    pub(super) fn listing(mut self, ms: u64) -> Result<Self, String> {
+        let Some(step) = NonZeroU64::new(VIEW_US).filter(|_| ms > 0) else {
+            return Ok(self);
+        };
+        let store = self.config.periods.store_deadline_us();
+        let deadline = ms.saturating_mul(1_000).saturating_add(5_000);
+        let deadline = deadline.min(LISTING_DEADLINE_US);
+        let least = store.saturating_mul(2).saturating_add(deadline.max(store));
+        let view = VIEW_US.max(least.saturating_add(1));
+        let periods = Periods::new(&self.config.bounds, view, LISTING_US, (store, deadline));
+        let periods = periods.map_err(|refusal| format!("the listing's periods: {refusal:?}"))?;
+        self.config.periods = periods.with_step(step);
+        self.listing = (ms, LISTING_US);
+        Ok(self)
     }
 
     pub(super) fn product(&self) -> &Product {
@@ -478,6 +517,8 @@ pub(super) struct Report {
     pub network: &'static str,
     pub store_ms: u64,
     pub store: serde_json::Value,
+    pub listing_ms: u64,
+    pub listings: serde_json::Value,
     pub clock: &'static str,
     pub start_order: &'static str,
     pub start: &'static str,
@@ -1228,11 +1269,14 @@ where
         .collect();
     let link = Link::default();
     let unbound = |_: Host| None::<InstanceId>;
-    let listed = || Listing {
+    let listed = |ms: u64, calls: &Calls| Listing {
         volume,
         attachment: holder.instance,
+        ms,
+        calls: Arc::clone(calls),
     };
-    let (mut listing, mut refusals_of_fresh) = (listed(), Refusals::default());
+    let calls = Calls::default();
+    let (mut listing, mut refusals_of_fresh) = (listed(0, &Calls::default()), Refusals::default());
     let mut recovery = RecoveryStatus::NO_ATTEMPT;
     let mut boot = BootClock::default();
     let last = Cell::new(0_u64);
@@ -1329,7 +1373,11 @@ where
         budget,
         serving: Serving {
             status_us: Some(STATUS_US),
-            ..product.serving(Plane(Box::new(listed())), plan.config.periods, hosted)
+            ..product.serving(
+                Plane(Box::new(listed(plan.listing.0, &calls))),
+                plan.config.periods,
+                hosted,
+            )
         },
         stop: &control.stop,
         witness_us: &mut witness_us,
@@ -1621,6 +1669,7 @@ where
     let mut lines = opens.0;
     lines.extend(record.0);
     lines.extend(sink.0);
+    let listings = calls.lock().unwrap_or_else(PoisonError::into_inner).clone();
     let seats = &plan.seats;
     let (backing, page) = (
         product.backing()?,
@@ -1642,6 +1691,12 @@ where
             "calls": timed.map_or(0, |(calls, ..)| calls),
             "p50_us": timed.map_or(0, |(_, p50, _)| p50),
             "least_us": timed.map_or(0, |(.., least)| least),
+        }),
+        listing_ms: plan.listing.0,
+        listings: serde_json::json!({
+            "every_ms": plan.listing.1 / 1_000,
+            "calls": listings.0,
+            "spans_ns": listings.1,
         }),
         clock: "the caller's",
         start_order: START_ORDER,
