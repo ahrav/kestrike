@@ -280,6 +280,28 @@ fn a_lane_refuses_a_command_of_no_lane_and_of_another_lane() {
 }
 
 #[test]
+fn a_lane_finds_its_stand_ins_and_the_shell_s_programs_and_no_other_tool_of_the_host() {
+    let lane = Lane::new();
+    let mut command = lane.command("bash");
+    command.args([
+        "-c",
+        "compgen -c | sort -u | while read -r name; do type -P \"$name\" || :; done",
+    ]);
+    let step = lane.run(command);
+    assert_eq!((step.code, step.stderr.as_str()), (Some(0), ""), "{step:?}");
+    let found: Vec<&Path> = step.stdout.lines().map(Path::new).collect();
+    for name in ["bin/cargo", "bin/rustc", "shell/git", "shell/sed"] {
+        assert!(
+            found.contains(&lane.path(name).as_path()),
+            "{name}: {found:?}"
+        );
+    }
+    for path in found {
+        assert!(path.starts_with(lane.dir()), "{}", path.display());
+    }
+}
+
+#[test]
 fn led_by_refuses_a_directory_whose_name_holds_a_colon() {
     let led = led_by(Path::new("/scratch/bin"));
     assert!(led.as_encoded_bytes().starts_with(b"/scratch/bin:"));
