@@ -17,7 +17,7 @@ use super::{
     Cause, DataplaneConfig, Held, Native, ReleaseReport, ReleaseStage, Slot, Stages, Start,
     StartError, behind, in_time,
 };
-use crate::bind::{BootMark, BootMarkRefusal, HeldRanges, Mappings, OwnerLock};
+use crate::bind::{BootMark, BootMarkRefusal, HeldRanges, HeldStart, Mappings, OwnerLock};
 use crate::host::owners::Ran;
 use crate::host::several::{self, Admitted, Closed};
 use crate::native::dataplane::DataplaneError;
@@ -78,6 +78,10 @@ pub struct SeveralEnded<R, E> {
     pub unlifted: Option<BootMarkRefusal>,
 }
 
+pub(crate) fn library(held: Option<&HeldRanges>) -> Option<Arc<HeldStart>> {
+    held.map(|ranges| Arc::clone(ranges.start()))
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is one of the caller's own resources, which the stages borrow for the call"
@@ -106,7 +110,7 @@ where
         return unstarted(StartError::Unheld);
     }
     let mut stages = Native {
-        held: held.map(|ranges| Arc::clone(ranges.start())),
+        held: library(held),
         ..Native::default()
     };
     run(
