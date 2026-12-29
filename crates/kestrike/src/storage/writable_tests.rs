@@ -1647,7 +1647,7 @@ fn received_records_read_back_equal_at_unit_window_and_buffer_boundaries() {
 
 /// The payload offset where the first chunk of a `len`-byte payload ends: the first record window less the header.
 /// Later chunks end at that offset plus `n * CHUNK`, up to the payload's length. A segment holds two windows, so the chunk ends at odd `n` are segment ends.
-fn first_chunk_end(len: usize) -> usize {
+pub(super) fn first_chunk_end(len: usize) -> usize {
     (CHUNK - header_bytes(len as u64, CHUNK)) as usize
 }
 
@@ -1788,7 +1788,7 @@ fn verified_inputs_store_the_record_the_encoder_builds_wherever_chunk_ends_fall(
 
 type Place = fn(usize) -> usize;
 
-fn cut(len: usize, first: usize) -> Vec<std::ops::Range<usize>> {
+pub(super) fn cut(len: usize, first: usize) -> Vec<std::ops::Range<usize>> {
     let mut fragments = Vec::new();
     let mut at = 0;
     while at < len {
@@ -3201,7 +3201,7 @@ pub(super) fn lend_frames<'s, 'a>(
 }
 
 /// PUT DATA frames reserve `IO_UNIT` bytes before each payload fragment. The first frame of a multi-frame record also reserves space for the record header.
-fn frames<'a>(
+pub(super) fn frames<'a>(
     buffers: &'a super::device::BufferArena<TestPlatform>,
     payload: &[u8],
     first: usize,
