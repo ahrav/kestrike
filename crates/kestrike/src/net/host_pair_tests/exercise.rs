@@ -122,9 +122,11 @@
 //! its words and binds the volume inside itself, so it is given no mappings file. The volume is one whose
 //! data may be lost, and `scripts/bind-holders.sh` showed no process that holds it right ahead of the
 //! case's start. Each case runs on a host that carries no other measured owner, no client of another
-//! run, no other job and no process whose memory matters, and behind it that host is restored by a boot,
-//! as the profiles' texts state: no time and no rate taken on that host between a case's end and the next
-//! boot is counted.
+//! run, no other job and no process whose memory matters. Behind a kill on a host with no IOMMU the mark
+//! of the boot and the pool's files are left, and that host is restored as the profiles' texts state: by
+//! the owner's next start under the mark, which proves its devices quiet and lifts the mark, or, where
+//! that start is refused, by what the hold-device runbook asks. No time and no rate taken on that host
+//! between a case's end and that restoration is counted.
 //!
 //! - `KESTRIKE_OWNER_BINARY` is the path of the lab build of the owner program, which the workspace
 //!   lane's step `lab-owner` makes on the host. It names the program that issues the words. The process
