@@ -120,7 +120,11 @@ pub(super) fn named_under(owner: &Path) -> io::Result<Option<u64>> {
         let mut highest = None;
         for name in entered.table.names_where(beside)? {
             let text = match entered.table.regular(&name, false) {
-                Ok(file) => Host::fitting(&file, HELD_BYTES)?,
+                Ok(file) => match Host::fitting(&file, HELD_BYTES) {
+                    // The scan counts an entry containing invalid UTF-8 as an entry without a held-directory reference.
+                    Err(other) if other.kind() == io::ErrorKind::InvalidData => None,
+                    read => read?,
+                },
                 Err(gone) if gone.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(error),
             };
