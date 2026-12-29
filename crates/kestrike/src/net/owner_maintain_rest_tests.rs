@@ -9,10 +9,13 @@
 //! published object, lets the object expire inside a rest and reads it with a GET: the GET is refused, the turns
 //! that serve it make no maintenance call, and a lookup after them still answers `Expired`.
 //!
-//! The wake test turns one scene of a wire PUT in three arms. A fill's departed record stays until a maintenance
-//! call finds no follower observing it, and the call of the fill's last turn finds a parked GET still observing.
-//! A wake pass in which a parked GET leaves its fill clears the rest deadline, so the maintenance call of that
-//! pass's own turn frees the record.
+//! The wake test turns one scene of a wire PUT in two arms. A fill's departed record stays until a maintenance
+//! call finds no follower observing it, and behind a fill that ended without publishing the call of the fill's
+//! last turn finds a parked GET still observing. A wake pass in which a parked GET leaves its fill clears the rest
+//! deadline, so the maintenance call of that pass's own turn frees the record. The scene ends its fill by the
+//! uploader's CANCEL: a fill that publishes departs at the head of its last turn (`Owner::publish_ended`, ahead of
+//! the wake pass), so its follower leaves in that turn, whose own maintenance call frees the record with no rest
+//! between the two.
 
 use std::cell::Cell;
 
@@ -196,14 +199,14 @@ struct Observed {
 }
 
 /// One scene of a wire PUT whose fill ends while the maintenance stage rests. Peer 1's upload reaches READY, and
-/// where `followed` one GET of its key from peer 0 parks behind it. The fill then publishes its one fragment where
-/// `publishes`, and otherwise ends by its uploader's CANCEL. The fill's last turn releases the PUT, which ends the
-/// rest, and its maintenance call finds no more work and rests again: that call frees an unfollowed fill's record
-/// and keeps a followed one, which the parked GET still observes. The next turn takes the follower out, and a
-/// BEGIN of the key arrives one turn later at wire slot 0, which peer 1's upload at slot 1 leaves free inside
-/// `OWNER`'s session cap of two slots, since the owner refuses a slot at or above the cap `InvalidRequest` ahead
-/// of any read of the fill records. The scene's audit holds every turn to one maintenance call at most.
-fn fill_ends(followed: bool, publishes: bool) -> Observed {
+/// where `followed` one GET of its key from peer 0 parks behind it. The fill then ends by its uploader's CANCEL.
+/// The fill's last turn releases the PUT, which ends the rest, and its maintenance call finds no more work and
+/// rests again: that call frees an unfollowed fill's record and keeps a followed one, which the parked GET still
+/// observes. The next turn takes the follower out, and a BEGIN of the key arrives one turn later at wire slot 0,
+/// which peer 1's upload at slot 1 leaves free inside `OWNER`'s session cap of two slots, since the owner refuses
+/// a slot at or above the cap `InvalidRequest` ahead of any read of the fill records. The scene's audit holds
+/// every turn to one maintenance call at most.
+fn fill_ends(followed: bool) -> Observed {
     let mut observed = None;
     scene(&PRINCIPALS, |mut scene| {
         let counted = Cell::new(scene.owner.report().maintained);
@@ -224,15 +227,10 @@ fn fill_ends(followed: bool, publishes: bool) -> Observed {
             assert_eq!(scene.owner.parked_count(), 1, "the GET parked");
         }
         rested(&mut scene);
-        if publishes {
-            let (header, body) = scene.fragment(at, serial, &object, 0);
-            scene.inject_edited(1, &header, &body, |_| {});
-        } else {
-            let stop = scene.frame(1, Kind::PutCancel, at, UPLOADED, cancel(serial));
-            scene.inject(1, &stop);
-        }
-        // The fill's last turn is the CANCEL's own, or the turn behind the fragment's, where its write's end publishes.
-        scene.turns(1 + u64::from(publishes));
+        let stop = scene.frame(1, Kind::PutCancel, at, UPLOADED, cancel(serial));
+        scene.inject(1, &stop);
+        // The fill's last turn is the CANCEL's own.
+        scene.turns(1);
         assert_eq!(
             scene.owner.maintain_rest_until_us(),
             Some((scene.turn - 1) * TURN_US + MAINTAIN_REST_US),
@@ -274,20 +272,15 @@ fn fill_ends(followed: bool, publishes: bool) -> Observed {
 
 /// A wake pass in which a parked GET leaves its fill clears the rest deadline, so that turn's own maintenance
 /// call frees the fill's departed record. With no GET parked, the turn behind a cancelled fill makes no call, its
-/// record already free, and a BEGIN of the key is admitted. With one GET parked, the turn of its wake makes one
-/// call and frees the record: behind a fill that ended by its uploader's CANCEL, where the visit ends the GET with
-/// the fill's `Missing`, and behind a fill that published, where the visit acquires the read. A record left
-/// through the rest refuses the BEGIN `InProgress` behind the cancelled fill. Behind the published fill the BEGIN
-/// is admitted either way, since a publication revokes its record's association.
+/// record already free, and a BEGIN of the key is admitted. With one GET parked behind a fill that ended by its
+/// uploader's CANCEL, the turn of its wake, where the visit ends the GET with the fill's `Missing`, makes one call
+/// and frees the record, and the BEGIN is admitted. A record left through the rest refuses that BEGIN
+/// `InProgress`.
 #[test]
 fn the_wake_that_takes_an_ended_fills_last_follower_ends_the_maintenance_rest() {
     let admitted = (Kind::PutAuthority, None);
     assert_eq!(
-        [
-            fill_ends(false, false),
-            fill_ends(true, false),
-            fill_ends(true, true)
-        ],
+        [fill_ends(false), fill_ends(true)],
         [
             Observed {
                 calls: 0,
@@ -301,13 +294,7 @@ fn the_wake_that_takes_an_ended_fills_last_follower_ends_the_maintenance_rest() 
                 freed: true,
                 begin: admitted
             },
-            Observed {
-                calls: 1,
-                left: Some(End::Woke),
-                freed: true,
-                begin: admitted
-            },
         ],
-        "an unfollowed cancelled fill, a followed cancelled fill and a followed published fill"
+        "an unfollowed cancelled fill and a followed cancelled fill"
     );
 }
