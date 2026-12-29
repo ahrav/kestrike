@@ -13,7 +13,7 @@ use super::binder::OPENED;
 use super::configfs_pin_tests::{NO_MOUNT, in_a_copy, mount_code, own_user_namespace};
 use super::fixture::{BDF, Fixture, not_run, run_body};
 use super::host::Host;
-use super::identity::{JUDGED, Mounts};
+use super::identity::{JUDGED, Mounts, TABLE_READ};
 
 const IDS: [&str; 2] = [
     "sys/devices/virtual/dmi/id/board_asset_tag",
@@ -76,6 +76,33 @@ fn the_instance_id_alone_is_the_text_its_mount_check_saw() {
         "the swap ran"
     );
     assert_eq!(shown, recorded);
+}
+
+/// `Host::contiguous_memory` reads the `meminfo` it pinned. A rename puts a second regular file at the name when the
+/// mount table is read, which is behind the pin and ahead of the path's judgment. The name then reads the second
+/// file's text, an area of 0, and the reading is the pinned file's 64 MiB. A reader that opens the name again behind
+/// its judgment returns 0.
+#[test]
+fn a_meminfo_replaced_behind_its_pin_is_not_the_text_read() {
+    let fixture = Fixture::new(512);
+    let entry = fixture.host.proc.join("meminfo");
+    fs::write(&entry, "CmaTotal: 65536 kB\n").unwrap();
+    let planted = entry.with_extension("planted");
+    fs::write(&planted, "CmaTotal: 0 kB\n").unwrap();
+    let swap = {
+        let entry = entry.clone();
+        move |_: &Path| {
+            if planted.exists() {
+                fs::rename(&planted, &entry).unwrap();
+            }
+        }
+    };
+    TABLE_READ.set(Some(Box::new(swap)));
+    let read = fixture.host.contiguous_memory();
+    TABLE_READ.set(None);
+    let named = fs::read_to_string(&entry).unwrap();
+    assert_eq!(named, "CmaTotal: 0 kB\n", "the swap ran");
+    assert_eq!(read.map_err(|error| error.kind()), Ok(67_108_864));
 }
 
 #[test]

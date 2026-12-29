@@ -152,8 +152,16 @@ fn shown_where(
     within(file, limit)
 }
 
-pub(crate) fn shown_directory(sys: &Path, dir: &Path) -> io::Result<()> {
-    sys_directory(sys, dir).map(drop)
+#[cfg(test)]
+type Judged = Box<dyn FnMut(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    /// `sys_directory` runs the callback stored in `DIRECTORY_JUDGED` with the path of each directory it has
+    /// judged, before it returns the directory's handle: the point at which a case puts another directory at
+    /// the name.
+    pub(crate) static DIRECTORY_JUDGED: std::cell::RefCell<Option<Judged>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 fn sys_directory(sys: &Path, dir: &Path) -> io::Result<File> {
@@ -161,7 +169,11 @@ fn sys_directory(sys: &Path, dir: &Path) -> io::Result<File> {
     let opened = (OpenOptions::new().read(true).custom_flags(flags)).open(dir)?;
     let found = base(sys, libc::SYSFS_MAGIC).zip(mount(&opened));
     match found.is_some_and(|(base, (id, _))| base == id) {
-        true => Ok(opened),
+        true => {
+            #[cfg(test)]
+            DIRECTORY_JUDGED.with_borrow_mut(|hook| hook.iter_mut().for_each(|hook| hook(dir)));
+            Ok(opened)
+        }
         false => Err(io::Error::other("the directory is on another mount")),
     }
 }
@@ -354,7 +366,7 @@ const OVERCOMMIT: &str = "sys/vm/nr_overcommit_hugepages";
 const HUGEPAGE_SIZES: &str = "kernel/mm/hugepages";
 const OUTSIDE_POOL: [&str; 2] = ["nr_overcommit_hugepages", "surplus_hugepages"];
 
-/// `hugepages_pooled` returns `Ok` where every hugepage of the host stands in a reserved pool: the overcommit setting reads 0, and each size's overcommit and surplus counts read 0. An owner with no IOMMU behind its volume starts only on such a host: a killed owner's hugepages then return to a pool and to no other use, which bounds what its controller can still write between the kill and the close of its device file to memory that one later owner maps. A count above 0, a count that cannot be read and a host that lists no size are refused, each by its name.
+/// `hugepages_pooled` returns `Ok` where every hugepage of the host stands in a reserved pool: the overcommit setting reads 0, and each size's overcommit and surplus counts read 0. An owner with no IOMMU behind its volume starts only on such a host: a killed owner's hugepages then return to a pool and to no other use, which bounds what its controller can still write between the kill and the close of its device file to memory that one later owner maps. A count above 0, a count that cannot be read and a host that lists no size are refused, each by its name. The sizes are listed and their counts are read below the directory of sizes that was judged, by the path that names its open handle, so a name that leads to another directory behind the judgment changes neither.
 pub(crate) fn hugepages_pooled(host: &Host) -> Result<(), String> {
     let (sys, proc) = (host.sys(), host.proc());
     let refused = |name: &dyn std::fmt::Display, read: Option<u64>| match read {
@@ -368,11 +380,13 @@ pub(crate) fn hugepages_pooled(host: &Host) -> Result<(), String> {
     };
     let setting = counted(proc, libc::PROC_SUPER_MAGIC, &proc.join(OVERCOMMIT));
     refused(&OVERCOMMIT, setting)?;
-    let sizes = sys.join(HUGEPAGE_SIZES);
-    let listed = shown_directory(sys, &sizes).and_then(|()| fs::read_dir(&sizes));
-    let mut names: Vec<_> = match listed.and_then(Iterator::collect::<io::Result<Vec<_>>>) {
+    let unlisted = || format!("hugepages: {HUGEPAGE_SIZES} cannot be listed");
+    let judged = sys_directory(sys, &sys.join(HUGEPAGE_SIZES)).map_err(|_| unlisted())?;
+    let sizes = Listing::anchored(&judged);
+    let listed = fs::read_dir(&sizes).and_then(Iterator::collect::<io::Result<Vec<_>>>);
+    let mut names: Vec<_> = match listed {
         Ok(entries) => entries.iter().map(fs::DirEntry::file_name).collect(),
-        Err(_) => return Err(format!("hugepages: {HUGEPAGE_SIZES} cannot be listed")),
+        Err(_) => return Err(unlisted()),
     };
     names.sort();
     if names.is_empty() {
@@ -874,10 +888,12 @@ fn device_by(
     let named = host.sys().join("block").join(&namespace);
     if let Some((nvme, true)) = &held {
         same(nvme.serial())?;
-        if let Err(error) = shown_directory(host.sys(), &host.sys().join("block")) {
-            return Err(format!("the block listing: {:?}", error.kind()));
-        }
-        match fs::symlink_metadata(&named) {
+        let block = match sys_directory(host.sys(), &host.sys().join("block")) {
+            Ok(block) => block,
+            Err(error) => return Err(format!("the block listing: {:?}", error.kind())),
+        };
+        // The namespace is looked up below the `block` directory that was judged, and its own link is not followed.
+        match fs::symlink_metadata(Listing::anchored(&block).join(&namespace)) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Ok(_) => {
                 return Err(format!(

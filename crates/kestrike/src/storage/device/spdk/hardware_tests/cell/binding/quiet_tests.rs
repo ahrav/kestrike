@@ -1,12 +1,12 @@
 //! The cell's start under a stop mark of this boot: the proof of a quiet controller ahead of the environment, the mark's lift by that proof alone, and the host's hugepage counts.
 //!
-//! The cases run the start path's own function, `unmarked`, with the read a start makes of the mark, [`proved`], over the scripted controller of the proof's own cases, and with the environment's start behind [`pooled`], on a host rooted in a scratch directory. They hold six obligations:
+//! The cases run the start path's own function, `unmarked`, with the read a start makes of the mark, [`proved`], over the scripted controller of the proof's own cases, and with the environment's start behind [`pooled`], on a host rooted in a scratch directory; one case of the hugepage counts calls their read, `hugepages_pooled`, by itself. They hold six obligations:
 //!
 //! - ADMITTED-BEHIND-THE-PROOF: a start under a mark of this boot starts its environment only behind the proof's whole order, with the mark removed by the proof's last step and the lock of the controller's address given back.
 //! - REFUSED-WITH-THE-MARK: each refusal, of a step of the proof, of a competing lock or of a hugepage count, leaves the mark with its bytes and starts no environment, in a line that names what refused and ends with the standing words on the reboot.
 //! - COMPETING-LOCK: a second incarnation, which holds the owner lock, and a bind, which holds the lock of the controller's address, each keep the proof from its first call of the controller.
 //! - IDENTITY: a function at the recorded address whose PCI pair is not the record's, or cannot be read, is refused ahead of any call of it, with the mark kept.
-//! - HUGEPAGE-COUNTS: a count of hugepages outside a reserved pool that reads above 0, or reads as no count, refuses the proof, and refuses the environment of a start on a host with no IOMMU, which writes no mark.
+//! - HUGEPAGE-COUNTS: a count of hugepages outside a reserved pool that reads above 0, or reads as no count, refuses the proof, and refuses the environment of a start on a host with no IOMMU, which writes no mark. The sizes and their counts are those of the directory of sizes that was judged.
 //! - STANDING-READS: every other reading of the mark is as it was: no mark and another boot's mark pass with the mark untouched, a malformed mark refuses, and nothing but the proof's certificate reaches the removal of a mark of this boot.
 
 use std::cell::Cell;
@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use super::super::super::super::quiet::tests::{CALLS, DISABLED, Double, LEFT, ORDER, Scene};
 use super::super::device::{pooled, unmarked};
-use super::super::measure::{UNSTOPPED, Untenured};
+use super::super::measure::{DIRECTORY_JUDGED, UNSTOPPED, Untenured, hugepages_pooled};
 use super::super::measure_steps_tests::{freed, made_host};
 use super::super::owner::Refused;
 use super::super::owner_tests::Scratch;
@@ -456,6 +456,42 @@ fn a_hugepage_count_above_0_refuses_the_environment_on_a_host_with_no_iommu_and_
     assert_eq!(behind, (Ok(()), 1, Some(CALLS)), "and behind the proof");
     let none = "hugepages: kernel/mm/hugepages lists no size".to_owned();
     assert_eq!(unlisted, (Err(Untenured::refused(none)), 0, None));
+}
+
+/// HUGEPAGE-COUNTS: the sizes and their counts are those of the directory that was judged. Behind the judgment a second directory takes the name of the directory of sizes; it lists another size alone, with both of its counts at 0. The read still refuses by the surplus count of the size that the judged directory holds. A read that lists the name again admits the host, and a read that takes the listing or the counts alone by the name refuses by a count that it cannot read.
+#[test]
+fn the_hugepage_counts_are_those_of_the_directory_of_sizes_that_was_judged() {
+    let _quiet = spawn_quiet();
+    let place = Place::new();
+    let sizes = place.host.sys().join("kernel/mm/hugepages");
+    fs::write(sizes.join("hugepages-2048kB/surplus_hugepages"), "1\n").unwrap();
+    let (planted, aside) = (
+        sizes.with_extension("planted"),
+        sizes.with_extension("aside"),
+    );
+    let other = planted.join("hugepages-1048576kB");
+    fs::create_dir_all(&other).unwrap();
+    for count in ["nr_overcommit_hugepages", "surplus_hugepages"] {
+        fs::write(other.join(count), "0\n").unwrap();
+    }
+    let swap = {
+        let sizes = sizes.clone();
+        move |judged: &Path| {
+            if judged == sizes && planted.exists() {
+                fs::rename(&sizes, &aside).unwrap();
+                fs::rename(&planted, &sizes).unwrap();
+            }
+        }
+    };
+    DIRECTORY_JUDGED.set(Some(Box::new(swap)));
+    let pooled = hugepages_pooled(&place.host);
+    DIRECTORY_JUDGED.set(None);
+    let named: Vec<_> = (fs::read_dir(&sizes).unwrap())
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(named, ["hugepages-1048576kB"], "the swap ran");
+    let surplus = "hugepages: hugepages-2048kB/surplus_hugepages reads 1, above 0";
+    assert_eq!(pooled, Err(surplus.to_owned()));
 }
 
 #[test]

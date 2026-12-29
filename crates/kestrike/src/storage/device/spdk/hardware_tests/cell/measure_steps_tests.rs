@@ -125,6 +125,46 @@ fn the_rule_under_a_mark_of_this_boot_refuses_every_step_but_the_reuse_by_the_ma
 /// The well-formed id of a later boot than the sample record's.
 const LATER: &str = "7a3b0c2d-0000-4000-8000-000000000002";
 
+/// A reuse looks for a live node of its name in the `block` directory that was judged. Behind the judgment a second, empty directory takes the name `block`. The judged directory holds the node, and the probe refuses by it; a probe that looks the name up again finds no node and answers the reuse.
+#[test]
+fn a_reuse_looks_for_a_live_node_in_the_block_directory_that_was_judged() {
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let inputs = inputs(&state);
+    let mappings = Record::sample();
+    mappings.write(&scratch.held_at(&state));
+    let pair = mappings.pair();
+    let host = made_host(scratch.path(), pair.0, pair.1);
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let (nvme, _) = mappings.standing(super::binding::Check::Current).unwrap();
+    super::binding_tests::on_driver(&host, nvme.bdf(), "vfio-pci");
+    let listing = host.sys().join("block");
+    std::fs::create_dir(listing.join("nvme1n1")).unwrap();
+    let (planted, aside) = (
+        listing.with_extension("planted"),
+        listing.with_extension("aside"),
+    );
+    std::fs::create_dir(&planted).unwrap();
+    let swap = {
+        let listing = listing.clone();
+        move |judged: &Path| {
+            if judged == listing && planted.exists() {
+                std::fs::rename(&listing, &aside).unwrap();
+                std::fs::rename(&planted, &listing).unwrap();
+            }
+        }
+    };
+    super::measure::DIRECTORY_JUDGED.set(Some(Box::new(swap)));
+    let reused = probed(&inputs.base(), &host, &lock);
+    super::measure::DIRECTORY_JUDGED.set(None);
+    let named = std::fs::read_dir(&listing).unwrap().count();
+    assert_eq!(named, 0, "the swap ran");
+    let live = "nvme1n1 is a live node beside the bound volume";
+    assert_eq!(reused.map(|device| device.step), Err(live.to_owned()));
+}
+
 #[test]
 fn a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this_boot() {
     let mut quiet = super::binding::spawn_quiet();

@@ -131,7 +131,9 @@ fn mounted(host: &Host, record: &str) {
 
 /// A read that gives no value refuses, and its refusal names the setting. In each row the file's own text, or its
 /// absence, reads as a closed road to a reader that takes a failed read as 0, that takes a cut text as whole, or
-/// that ignores the mount over the file.
+/// that ignores the mount over the file. A directory in the place of `meminfo` and a link there that leads to no
+/// file each refuse by their own cause: a reader that takes either for an absent file, or the directory for a
+/// malformed text, gives other words.
 #[test]
 fn a_reading_that_fails_is_malformed_or_stands_under_a_mount_is_refused_by_its_setting() {
     let area = "CmaTotal of /proc/meminfo gives no reading, since ";
@@ -139,8 +141,22 @@ fn a_reading_that_fails_is_malformed_or_stands_under_a_mount_is_refused_by_its_s
     let malformed = "its text is malformed or past its bound";
     let covered = "a mount covers its file, or that file or the mount table does not read whole";
     let absent = "its read failed: entity not found";
-    let rows: [(&str, &str, &str, Edit); 17] = [
+    let irregular = "its read failed: invalid input parameter";
+    let rows: [(&str, &str, &str, Edit); 19] = [
         ("no meminfo", area, absent, |host| unset(host, MEMINFO)),
+        ("a directory in meminfo's place", area, irregular, |host| {
+            unset(host, MEMINFO);
+            fs::create_dir(host.proc.join(MEMINFO)).unwrap();
+        }),
+        (
+            "a meminfo link that leads to no file",
+            area,
+            covered,
+            |host| {
+                unset(host, MEMINFO);
+                std::os::unix::fs::symlink("gone", host.proc.join(MEMINFO)).unwrap();
+            },
+        ),
         ("an empty meminfo", area, malformed, |host| {
             set(host, MEMINFO, "")
         }),

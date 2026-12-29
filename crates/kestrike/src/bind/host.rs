@@ -14,7 +14,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use super::eni::TABLE_LISTINGS;
-use super::held_directory::HeldDirectory;
+use super::held_directory::{HeldDirectory, reopened};
 #[cfg(test)]
 use super::identity::ControllerIdentity;
 use super::identity::{IDENTITIES, IdentityRow, Mounts};
@@ -1419,16 +1419,29 @@ impl Host {
     /// under a kernel built without them. The kernel writes `Hugepagesize` behind those lines, so a text that ends
     /// ahead of their place shows no absence.
     ///
+    /// The object read is the object judged. [`held`](Self::held) pins `meminfo` once and holds that pin to the
+    /// calling thread's mount table, and the text comes through a descriptor opened from the pin, so a name that
+    /// leads to another object behind the pin changes nothing of the reading. The reading is that object's text
+    /// at the read.
+    ///
     /// # Errors
     ///
-    /// `contiguous_memory` returns an error of kind `Other` where a mount covers `meminfo` or the mount table
-    /// cannot be read or fails its check. It propagates open and read errors of `meminfo`, and returns
-    /// `InvalidData` when the text exceeds [`STATUS_BYTES`] bytes, when it holds a line of the areas and no single
-    /// well-formed `CmaTotal` line, and when it holds neither a line of the areas nor a single well-formed
-    /// `Hugepagesize` line.
+    /// `contiguous_memory` returns an error of kind `Other` where a mount covers `meminfo`, where the mount table
+    /// cannot be read, fails its check or does not list the pin's mount, where the directory lists the name while
+    /// the name's lookup ends at no object, and where the open from the pin finds no entry. It returns `NotFound`
+    /// for an absent `meminfo`, `InvalidInput` for a directory, a FIFO or a device node in its place, and
+    /// `Interrupted` where a signal ends each attempt of the open from the pin; it propagates every other error
+    /// of the pin, of that open and of the read. It returns `InvalidData` where the file opened from the pin is
+    /// not at the pin's place or its place cannot be read, when the text exceeds [`STATUS_BYTES`] bytes or holds
+    /// bytes outside UTF-8, when it holds a line of the areas and no single well-formed `CmaTotal` line, and when
+    /// it holds neither a line of the areas nor a single well-formed `Hugepagesize` line.
     pub(crate) fn contiguous_memory(&self) -> io::Result<u64> {
-        self.kernel(&self.proc.join("meminfo"))?;
-        let text = self.meminfo()?;
+        let name = std::ffi::OsStr::new("meminfo");
+        let file = reopened(name, &self.held(&self.proc.join(name))?, false)?;
+        if !file.metadata()?.is_file() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let text = Self::meminfo_text(file)?;
         if text.lines().any(|line| line.starts_with("Cma")) {
             return Self::field_of(&text, "CmaTotal");
         }
@@ -1470,7 +1483,17 @@ impl Host {
     }
 
     fn meminfo(&self) -> io::Result<String> {
-        Self::fitting(Self::regular(&self.proc.join("meminfo"))?, STATUS_BYTES)?.ok_or_else(|| {
+        Self::meminfo_text(Self::regular(&self.proc.join("meminfo"))?)
+    }
+
+    /// The text of `meminfo` as `file`, an open descriptor of it, reads.
+    ///
+    /// # Errors
+    ///
+    /// `meminfo_text` propagates read errors and returns `InvalidData` for a text of more than [`STATUS_BYTES`]
+    /// bytes and for bytes outside UTF-8.
+    fn meminfo_text(file: File) -> io::Result<String> {
+        Self::fitting(file, STATUS_BYTES)?.ok_or_else(|| {
             let long = format!("meminfo holds more than {STATUS_BYTES} bytes");
             io::Error::new(io::ErrorKind::InvalidData, long)
         })
