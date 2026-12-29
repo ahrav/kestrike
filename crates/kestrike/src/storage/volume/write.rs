@@ -351,6 +351,7 @@ pub(super) struct Run<'a> {
     /// The run's first device byte and its length: the union of its members' ranges.
     pub(super) start: u64,
     pub(super) len: u32,
+    pub(super) small: bool,
     pub(super) members: Vec<Member>,
 }
 
@@ -362,6 +363,7 @@ impl Run<'_> {
             token: None,
             start: 0,
             len: 0,
+            small: false,
             members: Vec::with_capacity(members),
         }
     }
@@ -568,6 +570,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// Whether the volume joins payload segments into runs: `write_join` is nonzero.
     pub(crate) fn joins_writes(&self) -> bool {
         self.write_join > 0
+    }
+
+    fn class_join(&self, small: bool) -> u32 {
+        match (small, self.small_join) {
+            (true, Some(small)) => small.min(self.write_join),
+            _ => self.write_join,
+        }
     }
 
     /// The runs that wait for a flush, whichever call or turn added their members. A flush gives each run at most one submit attempt: the run goes out as one write command, waits behind a full table or device queue on a live device, or ends unwritten on a closed volume, a lost device or another refusal.
@@ -990,7 +999,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
-    /// The segment spans `min(remaining extent bytes, write_max)` bytes of `buffer`. An open run accepts it at either end when `run.token == record.authority` and the combined run fits within `write_join` bytes and `write_join / IO_UNIT` members.
+    /// The segment spans `min(remaining extent bytes, write_max)` bytes of `buffer`. An open run accepts it at either end when `run.token == record.authority` and the combined run fits within its bound in bytes and `write_join / IO_UNIT` members.
+    /// JOIN-CLASS: The bound is `small_join`, capped at `write_join`, while `run.small` is set and the segment's record is `PutClass::Small`; otherwise it is `write_join`. `run.small` is set while every member's record is `PutClass::Small`.
     /// A segment no open run accepts opens a run in an idle record.
     /// Opening a run requires write room and an idle record; joining an eligible open run succeeds when either is exhausted.
     /// Attach enforces `write_join <= write_max <= buffer_len`, so the receive buffer can hold the whole run after a front join.
@@ -1008,6 +1018,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return Err((buffer, Refusal::DeviceLost));
         }
         let room = self.write_room();
+        let small_join = self.class_join(true);
         let Some(record) = self.writes.get_mut(set.slot, set.generation) else {
             return Err((buffer, Refusal::Closed));
         };
@@ -1031,6 +1042,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return Err((buffer, refusal));
         }
         let (join, members) = (self.write_join, self.write_join as usize / IO_UNIT);
+        let small =
+            PutClass::of(u64::from(record.progress.len_units) * IO_UNIT as u64) == PutClass::Small;
+        let bound = |run: &Run<'_>| match run.small && small {
+            true => small_join,
+            false => join,
+        };
         let runs = &self.runs;
         let capacity = buffer.capacity();
         let joined = self.open_runs.iter().copied().find(|&index| {
@@ -1040,7 +1057,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             run.state == RunState::Open
                 && run.token == record.authority
                 && run.members.len() < members
-                && run.len + len <= join
+                && run.len + len <= bound(run)
                 && ((run.start + u64::from(run.len) == range.start() && held >= total)
                     || (range.end() == run.start && capacity >= total))
         });
@@ -1094,24 +1111,27 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 run.start = range.start();
             }
             run.len += len as u32;
+            run.small &= small;
             run.members.push(member);
             return Ok(());
         }
         if let Some(&index) = self.open_runs.back() {
             let run = &mut self.runs[index as usize];
-            let head = join.saturating_sub(run.len);
+            let bound = bound(run);
+            let head = bound.saturating_sub(run.len);
             if run.state == RunState::Open
                 && run.token == record.authority
                 && run.start + u64::from(run.len) == range.start()
                 && (1..len).contains(&head)
                 && let Some(held) = run.buffer.as_mut()
-                && held.capacity() >= join as usize
+                && held.capacity() >= bound as usize
             {
                 let (at, cut) = (run.len as usize, head as usize);
                 held.bytes_mut()[at..at + cut].copy_from_slice(&buffer.bytes()[..cut]);
                 buffer.bytes_mut().copy_within(cut..len as usize, 0);
                 let units = head / IO_UNIT as u32;
-                run.len = join;
+                run.len = bound;
+                run.small &= small;
                 run.members.push(Member { units, ..member });
                 record.progress.outstanding_commands += 1;
                 member.units -= units;
@@ -1137,6 +1157,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             token: record.authority,
             start: member.start,
             len: member.units * IO_UNIT as u32,
+            small,
             members: std::mem::take(&mut run.members),
         };
         run.members.push(member);
@@ -1189,7 +1210,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.flush_open_runs(true)
     }
 
-    /// A flush keeps the newest run open if its state is `RunState::Open`, it holds fewer than `write_join` bytes, and the device meets the hold threshold. With `hold_full` false, the device must have at least [`HOLD_WRITES`] outstanding writes. With `hold_full` true, the device must have at least one outstanding write, `adjoining` must be true, and [`write_room`](Self::write_room) must return zero. `write_held.saturating_sub(open_runs.len() as u32)` counts outstanding device writes.
+    /// A flush keeps the newest run open if its state is `RunState::Open`, it holds fewer bytes than its JOIN-CLASS bound, and the device meets the hold threshold. With `hold_full` false, the device must have at least [`HOLD_WRITES`] outstanding writes. With `hold_full` true, the device must have at least one outstanding write, `adjoining` must be true, and [`write_room`](Self::write_room) must return zero. `write_held.saturating_sub(open_runs.len() as u32)` counts outstanding device writes.
     fn held_run(&self) -> Option<u32> {
         let &index = self.open_runs.back()?;
         let run = &self.runs[index as usize];
@@ -1199,7 +1220,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         } else {
             at_device >= HOLD_WRITES
         };
-        (run.state == RunState::Open && run.len < self.write_join && stands).then_some(index)
+        let join = self.class_join(run.small);
+        (run.state == RunState::Open && run.len < join && stands).then_some(index)
     }
 
     /// [`flush_runs`](Self::flush_runs) calls `flush_open_runs` only when `open_runs` holds at least one run.
