@@ -1,7 +1,10 @@
-use super::super::sim_tests::{fill, range_records, regioned};
+use super::super::sim_tests::{fill, range_records, regioned, warm_device};
 use super::*;
 use crate::storage::recovery::CaptureEntry;
+use crate::storage::recovery::checkpoint_tests::canonical;
 use crate::storage::recovery::delta::{Identity, identity_of};
+use crate::storage::recovery::delta_replay::{PLANT, Plant};
+use crate::storage::recovery::session_at;
 use crate::storage::seeded::SplitMix64;
 use crate::storage::store::Key;
 
@@ -21,6 +24,9 @@ struct Reach {
     left_behind_the_cut: usize,
     refilled_behind_the_cut: usize,
     restored: usize,
+    standing_by_the_suffix: usize,
+    gone_within_the_suffix: usize,
+    differing: usize,
     twice: [Vec<Identity>; 2],
 }
 
@@ -136,6 +142,17 @@ fn judged(
     taken: &[Taken],
     reach: &mut Reach,
 ) -> Vec<Identity> {
+    let mut once: Vec<Identity> = Vec::new();
+    for record in range_records(&media.borrow(), session, start..end) {
+        if let Record::Insert(new) | Record::Replace { new, .. } = record {
+            let new = identity_of(&new);
+            assert!(
+                !once.contains(&new),
+                "{new:?} has two INSERTs in {start}..{end}"
+            );
+            once.push(new);
+        }
+    }
     let mut twice = Vec::new();
     for Taken { cut, entries } in taken {
         assert!((start..=end).contains(cut), "{start} <= {cut} <= {end}");
@@ -163,7 +180,42 @@ fn judged(
     twice
 }
 
-fn history(seed: u64, planted: Option<usize>, reach: &mut Reach) {
+fn standing(storage: &Storage<TestPlatform>) -> Vec<CaptureEntry> {
+    let counter = storage.start_capture(1024, true, 1024).unwrap();
+    let (mut entries, all) = (Vec::new(), storage.pool().records().len());
+    storage
+        .capture_visit(counter, all, |entry| entries.push(entry.clone()))
+        .unwrap();
+    canonical(entries)
+}
+
+fn reloaded(
+    (media, record): (
+        &super::super::super::super::device::sim::Media,
+        &ShardRecord,
+    ),
+    end: u64,
+    before: &[CaptureEntry],
+    reach: &mut Reach,
+) {
+    let last = record.ancestry.as_slice().last().expect("a suffix");
+    let (storage, buffers) = (storage(1), arena_with(4, 9));
+    let source = (record, layout(), session_at(3, record.attempts));
+    let dev = warm_device(&storage, &buffers, media, source, None, None).expect("the attach");
+    let opened = dev.volume.metadata_outcome() == MetadataOutcome::Open;
+    reach.differing += usize::from(!opened || standing(&storage) != before);
+    let known: Vec<Identity> = before.iter().map(identity_of).collect();
+    for record in range_records(&media.borrow(), last.session, record.cut..end) {
+        if let Record::Insert(new) | Record::Replace { new, .. } = record {
+            match known.contains(&identity_of(&new)) {
+                true => reach.standing_by_the_suffix += 1,
+                false => reach.gone_within_the_suffix += 1,
+            }
+        }
+    }
+}
+
+fn history(seed: u64, (planted, fold): (Option<usize>, Option<Plant>), reach: &mut Reach) {
     let mut rng = SplitMix64::new(seed);
     let _region = regioned(REGION);
     let storage = storage(1);
@@ -199,7 +251,7 @@ fn history(seed: u64, planted: Option<usize>, reach: &mut Reach) {
     }
     let mut card = Card::new(c_pair(), &a_holds_c_registered());
     let host = (c_host(), &mut card, &stored_c());
-    takeover(&records, &media, host, |storage, volume, control| {
+    let (end, before) = takeover(&records, &media, host, |storage, volume, control| {
         load(volume, control);
         assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
         live(storage, volume);
@@ -242,18 +294,23 @@ fn history(seed: u64, planted: Option<usize>, reach: &mut Reach) {
         reach.restored += entries.filter(|entry| entry.session == session).count();
         let found = judged(&media, (successor, start, end), &taken, reach);
         reach.twice[1].extend(found);
+        (end, standing(storage))
     });
+    let record = restart_tests::shard_now(&records);
+    PLANT.with(|armed| armed.set(fold));
+    reloaded((&media, &record), end, &before, reach);
+    PLANT.with(|armed| armed.set(None));
 }
 
-fn histories(planted: Option<usize>) -> Reach {
+fn histories(planted: Option<usize>, fold: Option<Plant>) -> Reach {
     let mut reach = Reach::default();
-    (0..HISTORIES).for_each(|seed| history(seed, planted, &mut reach));
+    (0..HISTORIES).for_each(|seed| history(seed, (planted, fold), &mut reach));
     reach
 }
 
 #[test]
 fn no_checkpoint_of_two_tenures_holds_an_identity_whose_insert_stands_at_or_above_its_cut() {
-    let reach = histories(None);
+    let reach = histories(None, None);
     assert_eq!(reach.twice, [Vec::new(), Vec::new()], "{reach:?}");
     let reached = [
         reach.behind_the_start,
@@ -269,11 +326,28 @@ fn no_checkpoint_of_two_tenures_holds_an_identity_whose_insert_stands_at_or_abov
 fn control_a_step_read_again_behind_the_seal_puts_an_insert_on_both_sides_of_the_cut_in_either_tenure()
  {
     for tenure in 0..2 {
-        let reach = histories(Some(tenure));
+        let reach = histories(Some(tenure), None);
         let twice = reach.twice.each_ref().map(Vec::len);
         assert!(
             twice[tenure] >= 40 && twice[1 - tenure] == 0,
             "control: a step read again behind the seal takes an entry whose INSERT lies above the cut into the checkpoint: tenure {tenure}, {twice:?}"
         );
     }
+}
+
+#[test]
+fn a_third_tenure_s_load_of_the_second_s_checkpoint_and_suffix_holds_what_the_second_held() {
+    let reach = histories(None, None);
+    assert_eq!(reach.differing, 0, "{reach:?}");
+    let reached = [reach.standing_by_the_suffix, reach.gone_within_the_suffix];
+    assert!(reached.iter().all(|&count| count >= 40), "{reached:?}");
+}
+
+#[test]
+fn control_a_load_that_excludes_nothing_differs_from_what_the_second_tenure_held() {
+    let reach = histories(None, Some(Plant::NoExclusion));
+    assert!(
+        reach.differing >= HISTORIES as usize / 2,
+        "control: a load that excludes nothing brings back what the suffix removed: {reach:?}"
+    );
 }

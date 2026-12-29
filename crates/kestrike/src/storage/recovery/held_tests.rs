@@ -545,3 +545,65 @@ fn an_owner_s_log_of_four_tenures_that_each_fill_every_slot_stays_below_the_boun
         assert_eq!((live, report), (today, listed.counted()), "{what}");
     }
 }
+
+#[test]
+fn an_identity_inserted_again_behind_its_remove_stands_again_unless_the_remove_named_a_checkpoint_entry()
+ {
+    let entry = CaptureEntry {
+        session: SESSION,
+        ..wide(3, 8, 1)
+    };
+    let (insert, gone) = (
+        || Record::Insert(entry.clone()),
+        || remove(&entry, Cause::Evict),
+    );
+    let layout = Layout {
+        units: FIRST_SLOT_UNIT + 256,
+        ..no_suffix()
+    };
+    let reader = (Crc32c::detect(), block(0).shard, READER);
+    let rows = [
+        (
+            vec![insert(), gone(), insert()],
+            vec![entry.clone()],
+            Fate::Superseded,
+        ),
+        (vec![insert(), gone(), insert(), gone()], vec![], Fate::Kept),
+        (vec![gone(), insert()], vec![], Fate::Excluded),
+    ];
+    for (records, stands, fate) in rows {
+        for apart in [false, true] {
+            let mut units: Vec<Box<[u8; UNIT_LEN]>> = Vec::new();
+            match apart {
+                true => (0..).zip(&records).for_each(|(at, record)| {
+                    units.extend(packed_at(block(at), [(at, record)]));
+                }),
+                false => units.extend(packed_at(block(0), (0..).zip(&records))),
+            }
+            let end = units.len() as u64;
+            let suffix = Suffix {
+                session: SESSION,
+                start: 0,
+                certified: end,
+                end,
+            };
+            let folded = super::delta_replay::patch(
+                BlockWrite::Atomic,
+                reader,
+                (&layout, &limits()),
+                0,
+                &[suffix],
+                |lsn, into| {
+                    into.copy_from_slice(&units[lsn as usize][..]);
+                    true
+                },
+            );
+            let (live, report, patch, _) = folded.expect("the limits are valid");
+            let what = format!("{records:?}, apart {apart}");
+            assert!(report.installable(), "{what}: {report:?}");
+            assert_eq!(live, stands, "{what}");
+            let found = patch.fate(&mut Seek::default(), &identity_of(&entry), &entry.extents);
+            assert_eq!(found, fate, "{what}");
+        }
+    }
+}
