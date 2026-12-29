@@ -2878,7 +2878,8 @@ struct Filled {
 
 /// A fresh tenure on the plan of an `ebs` volume publishes `members` objects of 1 KiB over four uploads at a time
 /// and stops. Its passes write and read back runs of `run` units.
-fn filled_fresh(members: u64, run: u32) -> Filled {
+/// `flush_ns` replaces the age at which the plan's log seals an open block.
+fn filled_fresh(members: u64, run: u32, flush_ns: Option<u32>) -> Filled {
     use std::cmp::Reverse;
     use std::collections::BinaryHeap;
 
@@ -2896,8 +2897,16 @@ fn filled_fresh(members: u64, run: u32) -> Filled {
     };
     let plan = planned(&config).expect("the sizing plans");
     let volume = Volume::fresh(&plan, config.volume_bytes);
+    let bounds = flush_ns.map(|flush_ns| super::SuffixBounds {
+        limits: crate::storage::checkpoint::SuffixLimits {
+            flush_ns,
+            ..plan.suffix.limits
+        },
+        ..plan.suffix
+    });
     let stepping = Stepping {
         pass_run: Some(run),
+        bounds,
         ..LAB
     };
     let mut jobs: BinaryHeap<Job> = (0..members).map(|n| Reverse((0, n, n, 0))).collect();
@@ -3060,7 +3069,9 @@ const EBS_REGION: u64 = 16_387;
 #[test]
 fn a_table_that_fills_starts_its_first_pass_with_half_its_region_left_and_its_second_where_it_has_doubled()
  {
-    let filled = filled_fresh(65_536, 8);
+    // At the plan's two milliseconds 65,536 fills take fewer blocks than half the region, so no pass would start.
+    // An age of one nanosecond seals a block a turn, and the case counts blocks.
+    let filled = filled_fresh(65_536, 8, Some(1));
     assert_eq!(delta_blocks(&filled.plan.layout()), EBS_REGION, "premise");
     let half = EBS_REGION - EBS_REGION / 2;
     let first = filled.cuts.first().copied().unwrap_or(u64::MAX);
@@ -3082,7 +3093,7 @@ fn a_table_that_fills_starts_its_first_pass_with_half_its_region_left_and_its_se
 
 #[test]
 fn a_restarted_tenure_whose_unit_commands_answer_4_7_ms_late_from_its_first_fill_refuses_no_fill() {
-    let filled = filled_fresh(65_536, 8);
+    let filled = filled_fresh(65_536, 8, None);
     let left = beside_late_units(&filled, 4_700, (400, 45));
     assert_eq!(
         (&left.exit, left.installed),
@@ -3140,8 +3151,9 @@ fn a_fresh_tenure_on_an_ebs_volume_at_30_000_fills_a_second_starts_its_first_pas
     assert_eq!(exit, Exit::Stopped);
     assert_eq!(
         (cuts.first(), refused),
-        (Some(&(EBS_REGION - EBS_REGION / 2)), 0),
-        "the open's pass ran with the log closed, so the first pass beside the fills cuts at block 8,194 and \
-         the log refuses no fill for its capacity: {cuts:?}"
+        (Some(&(EBS_REGION - EBS_REGION / 2 + 1)), 0),
+        "the open's pass ran with the log closed, so the first pass beside the fills starts where 8,194 blocks \
+         are sealed. Its cut seals the open block, which holds the records of less than two milliseconds, so it \
+         stands at 8,195, and the log refuses no fill for its capacity: {cuts:?}"
     );
 }

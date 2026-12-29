@@ -16,7 +16,6 @@ const SLOTS: u32 = 968_000;
 const UNITS: u32 = 23_611;
 const REGION: u64 = 16_387;
 const BLOCKS_A_SECOND: u64 = 2_440;
-const FILLS_A_BLOCK: u64 = 6;
 const SPAN_US: u64 = 60_000_000;
 
 type Steps = &'static [(u64, u64)];
@@ -112,7 +111,7 @@ fn turned(table: &Table, store_us: Steps, blocks_a_second: Steps) -> Turned {
     WHOLE_SLOT.set(Some((units, each)));
     let (mut open, mut rounds) = (false, 0_u64);
     let mut began = None::<(u64, u64)>;
-    let (mut offered, mut taken, mut capacity, mut other) = (0_u64, 0_u64, 0_u64, 0_u64);
+    let (mut taken, mut capacity, mut other) = (0_u64, 0_u64, 0_u64);
     let (mut blocks, mut least_left) = (0_u64, u64::MAX);
     let script = &mut |round: &mut Round<'_, '_>| {
         if round.stop.load(Ordering::Relaxed) {
@@ -135,13 +134,20 @@ fn turned(table: &Table, store_us: Steps, blocks_a_second: Steps) -> Turned {
         let elapsed = now - from;
         (blocks, least_left) = (head - first, least_left.min(left));
         STORE_US.set(Some(at(store_us, elapsed)));
-        while offered < sum(blocks_a_second, elapsed) {
-            offered += 1;
-            for _ in 0..FILLS_A_BLOCK {
-                match round.storage.probe_fill(now * 1_000) {
-                    Some(Ok(_)) => taken += 1,
-                    Some(Err(SuffixRefusal::Capacity)) => capacity += 1,
-                    Some(Err(_)) | None => other += 1,
+        while blocks < sum(blocks_a_second, elapsed) {
+            match round.storage.probe_fill(now * 1_000) {
+                Some(Ok(_)) => {
+                    taken += 1;
+                    let head = round.storage.with_suffix(|log| log.head());
+                    blocks = head.expect("the log took a record") - first;
+                }
+                Some(Err(SuffixRefusal::Capacity)) => {
+                    capacity += 1;
+                    break;
+                }
+                Some(Err(_)) | None => {
+                    other += 1;
+                    break;
                 }
             }
         }
@@ -200,17 +206,17 @@ fn an_owner_of_968_000_slots_that_states_no_rate_fills_2_440_journal_blocks_a_se
     });
     for (store_us, run) in runs {
         assert_eq!(run.exit, Exit::Stopped, "a store of {store_us} us: {run:?}");
-        let fills = SPAN_US / 1_000_000 * BLOCKS_A_SECOND * FILLS_A_BLOCK;
         assert!(
-            run.blocks >= SPAN_US / 1_000_000 * BLOCKS_A_SECOND - 16 && run.passes >= 8,
-            "premise, a store of {store_us} us: the journal took a block for each offer and turned its region \
-             under passes of the whole table: {run:?}"
+            run.blocks >= SPAN_US / 1_000_000 * BLOCKS_A_SECOND - 16
+                && run.taken >= 23 * run.blocks
+                && run.passes >= 8,
+            "premise, a store of {store_us} us: the journal sealed the blocks of the rate, each as full with 23 \
+             fills, and turned its region under passes of the whole table: {run:?}"
         );
         assert_eq!(
-            (run.capacity, run.other, run.taken),
-            (0, 0, fills),
-            "a store of {store_us} us: each fill's two records are taken and none is refused, by the capacity \
-             or otherwise: {run:?}"
+            (run.capacity, run.other),
+            (0, 0),
+            "a store of {store_us} us: no fill is refused, by the capacity or otherwise: {run:?}"
         );
     }
 }
@@ -244,8 +250,8 @@ fn an_owner_of_1_500_000_objects_starts_each_pass_at_half_its_region_under_3_500
              at the margin of 1,024, and one reckoned at its pressed share at some 7,300: {run:?}"
         );
         assert_eq!(
-            (run.capacity, run.other, run.taken),
-            (0, 0, sum(load, SPAN_US) * FILLS_A_BLOCK),
+            (run.capacity, run.other),
+            (0, 0),
             "{row}: no fill is refused. A walk of 410 slots a turn takes 0.4 s, the fixture's own: {run:?}"
         );
     }
