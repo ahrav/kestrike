@@ -124,6 +124,7 @@ fn started(volume: &Volume, mut start: Start) -> Ran {
     let release = match ended.device {
         Release::Driver(_) => "driver",
         Release::Unconnected => "unconnected",
+        Release::Refused => "refused",
         Release::Outstanding(table) => {
             drop(stop(table, &control));
             "table"

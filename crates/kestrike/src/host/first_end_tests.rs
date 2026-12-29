@@ -214,7 +214,7 @@ fn first_start(exits: Exits) -> Volume {
             assert_eq!(exits, Exits::Writing(Written::Outstanding));
             drop(stop(table, &control));
         }
-        Release::Unconnected => panic!("the first start connected"),
+        Release::Unconnected | Release::Refused => panic!("the first start connected"),
     }
     assert_eq!(
         (

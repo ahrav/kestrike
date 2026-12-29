@@ -110,6 +110,9 @@ mod drop_record;
 #[path = "incarnation_single_reach_tests.rs"]
 pub(crate) mod single_reach;
 
+#[path = "incarnation_refused_connect_tests.rs"]
+mod refused_connect;
+
 #[path = "incarnation_held_sequence_tests.rs"]
 mod held_sequence;
 
@@ -380,8 +383,8 @@ struct Drive<'d> {
     serving: Serving,
     budget: usize,
     log: MemLog,
-    /// Makes the caller's stop refuse every custody it is handed, the driver and a transport alone among them,
-    /// as a stop that is not proven.
+    /// Makes the caller's stop refuse every custody it is handed, the driver, a transport alone and the custody
+    /// of a refused connect among them, as a stop that is not proven.
     unproven: bool,
     /// Runs where [`incarnate`] takes a bring-up that ended short of `Live`, ahead of its fallback.
     short: Box<dyn FnMut()>,
@@ -599,6 +602,8 @@ enum Handed {
     Volume(Option<QuiesceProgress>, usize),
     Owner,
     Transport,
+    /// The transport alone, in the custody that says the connect ran and returned an attach error.
+    Refused,
     /// What a release that unwound left: whether the transport came with it, and the driver calls the device had
     /// counted at the stop.
     Unwound(bool, usize),
@@ -751,8 +756,10 @@ where
 }
 
 /// One incarnation over `world` that publishes to `link`, through [`incarnate`], with the recovery helpers and
-/// the store lane inline. The caller's stop takes a driver, or a transport alone, as stopped and refuses every
-/// other custody; where the case sets `unproven` it refuses every custody. Every incarnation that ended is
+/// the store lane inline. The caller's stop takes a driver, a transport alone or the custody of a refused connect
+/// as stopped and refuses every
+/// other custody but a fencer's table where the case sets `stops_table`, which it stops itself; where the case
+/// sets `unproven` it refuses every custody but that table. Every incarnation that ended is
 /// held to [`paired`]. Every run is
 /// held to [`one_line`] unless its case planted a second write of the open's line. The rule reads what the
 /// driver offered, so it holds a run over a writer that refuses as well; what such a writer took is its case's
@@ -1100,6 +1107,7 @@ fn incarnation_over(
             Held::Volume { kept, .. } => Handed::Volume(kept.1, device.driver_calls()),
             Held::Owner(_) => Handed::Owner,
             Held::Transport(_) => Handed::Transport,
+            Held::Refused(_) => Handed::Refused,
             Held::Unwound(transport) => Handed::Unwound(transport.is_some(), device.driver_calls()),
         }));
         match held {
@@ -1107,12 +1115,13 @@ fn incarnation_over(
                 drop(crate::host::fencer_tests::stop(table, &device));
                 Ok(())
             }
-            Held::Driver { .. } | Held::Transport(_) if !unproven => Ok(()),
+            Held::Driver { .. } | Held::Transport(_) | Held::Refused(_) if !unproven => Ok(()),
             Held::Driver { .. }
             | Held::Table { .. }
             | Held::Volume { .. }
             | Held::Owner(_)
             | Held::Transport(_)
+            | Held::Refused(_)
             | Held::Unwound(_) => Err(()),
         }
     };
@@ -3627,7 +3636,8 @@ fn a_restart_s_request_to_retire_ahead_of_its_tenure_publishes_nothing_behind_st
 
 /// An attach error that names no driver condition reaches the result as the refused open's cause with its exact
 /// text, where the restart's own check names only the ready step that failed behind it. The restart holds before
-/// its bump, and the connect left nothing to stop.
+/// its bump, through an exit that does not park, and the caller's stop runs once with the custody that says the
+/// connect ran and refused: the connect may have kept a controller, which the stop alone can settle or prove.
 #[test]
 fn a_refused_driver_attach_is_a_refused_open_whose_first_word_is_the_attach_error() {
     let (world, link) = (World::warm(false), Link::default());
@@ -3648,9 +3658,10 @@ fn a_refused_driver_attach_is_a_refused_open_whose_first_word_is_the_attach_erro
     assert_eq!(shard_now(&world.store).attempts, 4, "no bump");
     assert_eq!(
         (&ran.events[..], ending.stopped, ending.left),
-        (&["told"][..], Stopped::Nothing(()), None),
-        "a connect that attached nothing leaves nothing to stop"
+        (&["told", "stop"][..], Stopped::Custody(Ok(())), None),
+        "one stop behind the refused connect, and no park"
     );
+    assert_eq!(ran.custody, Some(Handed::Refused));
 }
 
 /// A refused volume attach reaches the result as the refused open's cause with its exact text, beside the fault
@@ -4754,7 +4765,8 @@ fn a_retired_role_hands_its_transport_to_the_stop_ahead_of_its_park() {
 
 /// A fresh acquisition that ends with a request to retire served no tenure and still publishes: its park
 /// publishes a parked status with the exit's label and no entry. The connect refuses here, so the acquisition
-/// retires behind its bump with no disk in custody, and its transport goes alone to the caller's stop.
+/// retires behind its bump with no disk in custody, and its transport goes to the caller's stop in the custody
+/// that says the connect ran and refused.
 #[test]
 fn a_fresh_acquisition_s_request_to_retire_parks_on_a_parked_status_with_its_label_and_no_entry() {
     let (world, link) = (World::fresh(), Link::default());
@@ -4765,7 +4777,7 @@ fn a_fresh_acquisition_s_request_to_retire_parks_on_a_parked_status_with_its_lab
     let ran = incarnation(&world, &link, drive);
     let ending = ran.ending.expect("a fresh role runs its sequence");
     assert!(matches!(ending.exit, Exit::Retire(_)), "{:?}", ending.exit);
-    assert_eq!(ran.custody, Some(Handed::Transport));
+    assert_eq!(ran.custody, Some(Handed::Refused));
     assert_eq!(ending.left, Some(Exit::Stopped));
     let parked = link.status.take().expect("the parked status");
     assert_eq!(
