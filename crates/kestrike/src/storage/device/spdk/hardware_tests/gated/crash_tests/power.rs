@@ -708,6 +708,25 @@ fn turned(
     super::last_turn(cycle, of, word, (None, &clock_us))
 }
 
+/// One fill can print both of its lines: where the owner acknowledges every act and the confirmed record of the
+/// hold stands, the fill's own output takes the `FILLED` line of the whole pattern and the `INSTANT` line, each
+/// whole and once, in either order, and the fill exits 0. A hold behind the held act's acknowledgment, as a
+/// suffix state's, gives such a fill. The connection acknowledges each act itself and its first call publishes
+/// the record.
+#[test]
+fn a_fill_that_sends_its_whole_pattern_beside_a_confirmed_hold_prints_filled_and_instant_and_exits_0()
+ {
+    let at = FILLS[0];
+    let (exit, out) = planted((at, true), (None, None), |(dir, base), _| {
+        let trip = trip_of((dir, base), (1, at.0));
+        state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
+    });
+    assert_eq!(exit, 0, "{out}");
+    let instant = "\nINSTANT segment-write\n";
+    assert_eq!(out.matches(instant).count(), 1, "{out}");
+    assert_filled(&out.replacen(instant, "", 1), ACTS as u64);
+}
+
 /// The fill takes a trip record only as a confirmed one: beside the mark of a pending publish, and beside that
 /// mark moved aside, a turn of its watcher that read the record prints no line and leaves the fill's word open,
 /// and the next turn prints the line once the entry is gone. The fill itself then exits 0 behind its cut.
