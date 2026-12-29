@@ -891,6 +891,34 @@ pub(crate) unsafe fn held_start(
     unsafe { Environment::held_with(&config(&[]), files, script, reservation, kept) }.map(drop)
 }
 
+const UNREADY: &str = "native::env::init_tests::a_start_over_named_files_that_a_refused_page_hold_left_unready_is_refused_and_not_handed_back";
+
+#[test]
+fn a_start_over_named_files_that_a_refused_page_hold_left_unready_is_refused_and_not_handed_back() {
+    crate::exact_child::run(UNREADY, std::time::Duration::from_secs(120), || {
+        let mut script = Script::healthy(CORE);
+        (script.posture, script.pin, script.unpinned) = (Some(true), Ok(true), Some(FULL));
+        let latch = Arc::clone(&script.latch);
+        let reservation = Reservation::of(&latch).expect("a fresh latch reserves");
+        let scratch = crate::bind::ScratchStart::new("env-unready");
+        let pool = EnvConfig {
+            hugepage_dir: scratch.pool(),
+            ..config(&ALLOWED)
+        };
+        let files = scratch.lock.held_start(scratch.pool()).unwrap();
+        let mut kept = String::new();
+        // SAFETY: The child's sole thread has exclusive access to the SPDK and DPDK log settings during installation.
+        let started =
+            unsafe { Environment::held_with(&pool, Some(&files), script, reservation, &mut kept) };
+        assert_eq!(
+            started.map(drop),
+            Err(EnvError::Pin(FULL)),
+            "a start that hands this environment back registers and attaches over timers that were never \
+             initialized"
+        );
+    });
+}
+
 const UNWOUND: &str = "native::env::init_tests::a_start_that_unwinds_ends_its_hold_and_a_full_buffer_s_refused_lines_are_counted";
 
 #[test]
