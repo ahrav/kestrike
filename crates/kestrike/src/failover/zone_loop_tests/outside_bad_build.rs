@@ -1172,7 +1172,7 @@ struct Person {
     ends_hosts: bool,
     stops_units: bool,
     ends_some: bool,
-    hands_back: bool,
+    hands_back: u64,
     served_counts: bool,
     replaced: BTreeSet<u64>,
     retired: BTreeSet<u64>,
@@ -1191,7 +1191,7 @@ impl Person {
             ends_hosts,
             stops_units: number_of("BAD_STOP_UNITS", 0) == 1,
             ends_some: number_of("BAD_END_SOME", 0) == 1,
-            hands_back: number_of("BAD_BY_HAND", 0) == 1,
+            hands_back: number_of("BAD_BY_HAND", 0),
             served_counts: number_of("BAD_SERVED_COUNTS", 0) == 1,
             replaced: BTreeSet::new(),
             retired: BTreeSet::new(),
@@ -1267,11 +1267,12 @@ impl Person {
             Step::Hold => {
                 day.hold(true);
                 self.note(day, "set the zone hold");
-                if self.hands_back {
+                if self.hands_back > 0 {
                     for record in day.records() {
                         let number = record.shard.get();
                         let dark = day.stories[&number].dark_since_us.is_some();
-                        if day.bad(number) && dark && !day.quiet(record.owner) {
+                        let named = dark || self.hands_back == 2;
+                        if day.bad(number) && named && !day.quiet(record.owner) {
                             day.hand_back(number);
                             self.note(
                                 day,
@@ -2021,4 +2022,27 @@ fn outside_a_build_whose_owners_end_reads_done_in_none_of_66_waves() {
     };
     let found = each_of_66(AGES_S, play, |end| *end == End::Done);
     assert!(found.is_empty(), "{} waves read Done", found.len());
+}
+
+#[test]
+fn outside_an_owner_whose_report_shows_a_roll_for_good_halts_the_wave_or_raises_its_alarm() {
+    let (end, alarm) = wave_of(Fault::Flag, 0);
+    assert!(matches!(end, End::Halted(_)) || alarm, "{end:?}");
+}
+
+fn comes_back(fault: Fault) {
+    let case = Case { fault, ..EIGHT };
+    let (_, told) = play(&case, 0, true, false, false);
+    println!("{:?} acts {:?}", told.end, told.acts);
+    assert!(matches!(told.back, Some(Ok(_))), "{:?}", told.back);
+}
+
+#[test]
+fn outside_a_rollback_brings_back_an_owner_whose_report_shows_a_roll_for_good() {
+    comes_back(Fault::Flag);
+}
+
+#[test]
+fn outside_a_rollback_brings_back_an_owner_whose_report_counts_no_read() {
+    comes_back(Fault::NoneServed);
 }
