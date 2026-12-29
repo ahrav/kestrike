@@ -297,13 +297,13 @@ start the records of 1,027 blocks a suffix and no coverage, and its
 allowance stood at 1,073,741,824 bytes for every sizing the absent
 `engine_bytes` admits.
 On a volume of 64 GiB with objects of 1,024 bytes the allowance is
-1,073,741,824 bytes at 4,096 keys and at 93,000, 1,418,056,909 at 1,000,000
-and 1,713,291,864 at 1,817,612, the most keys the absent `engine_bytes`
+1,073,741,824 bytes at 4,096 keys and at 93,000, 1,418,158,285 at 1,000,000
+and 1,713,393,240 at 1,817,612, the most keys the absent `engine_bytes`
 admits there.
 An owner of 93,000 keys or fewer asks what it asked under the earlier
 charge.
-28 owners of 1,000,000 keys ask 9,640,822,380 bytes more for their starts
-than under that charge, and 219 such owners 75,405,003,615.
+28 owners of 1,000,000 keys ask 9,643,660,908 bytes more for their starts
+than under that charge, and 219 such owners 75,427,204,959.
 
 An owner's process allocates a pass's memory and writes each page of it ahead
 of its read of its role, and a tenure keeps it from pass to pass: the copy in
@@ -1521,7 +1521,7 @@ every reach:
   ends, with the blocks that are sealed then. A command on an EBS volume does the same. A
   plan on a rotating disk whose delta region holds 1,024 blocks or more
   lets 256 sealed blocks await their write, where a plan on an EBS
-  volume lets 32. On the plan's
+  volume lets 8, and 32 where its region holds its row. On the plan's
   simulated disk, which answered each command in 3,356 microseconds, 7,150
   fills a second filled 306 blocks a second. With one block a command and
   the bounds of 8 and 64 blocks the journal made 294 commands a second and
@@ -2561,7 +2561,7 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   hosts in all, or 26 to keep a standby for each shard with one host lost.
   Where they have three colors, 23 hosts and 24 are enough. A host of 10
   roles takes 11 network
-  interfaces, 11 CPUs, 10 volume attachments, 30,554,691,440 bytes of memory
+  interfaces, 11 CPUs, 10 volume attachments, 30,555,705,200 bytes of memory
   and 210 hugepages of 2 MiB, beside what the native environment takes. The
   coverage of 10 owners adds at most 7,633,631,200 bytes where each shard's
   pages stand at the create's ceiling.

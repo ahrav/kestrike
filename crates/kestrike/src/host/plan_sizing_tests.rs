@@ -2300,10 +2300,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     page.states(&format!(
         "A plan on a rotating disk whose delta region holds {} blocks or more lets {} sealed blocks await their \
-         write, where a plan on an EBS volume lets {}",
+         write, where a plan on an EBS volume lets {queue}, and {sent} where its region holds its row",
         grouped(threshold),
-        hdd.limits.queue_blocks,
-        SUFFIX.limits.queue_blocks
+        hdd.limits.queue_blocks
     ));
     page.states(
         "On the plan's simulated disk, which answered each command in 3,356 microseconds, 7,150 fills a second \
