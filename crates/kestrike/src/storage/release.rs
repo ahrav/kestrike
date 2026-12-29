@@ -2706,6 +2706,35 @@ mod tests {
         assert_eq!((closed.serviced, partition(&storage)), (8, before));
     }
 
+    /// A dropped fill stands outside the order, where the walk returns it. Ahead of each call the same count of slots
+    /// retires, each with a block below the certified end. For each count from one to sixteen and each of five
+    /// allowances from the least, the calls return the fill within twenty-four calls.
+    #[test]
+    fn a_retired_slot_outside_the_order_returns_under_each_count_of_arrivals_a_call() {
+        const CALLS: usize = 24;
+        for arrive in 1..=16 {
+            for extra in [0, 8, 16, 24, 32] {
+                let storage = storage_with(CALLS * arrive + 9, CALLS * arrive + 1);
+                certify_to(&storage, 1);
+                let fill = medium(&storage);
+                let alone = SlotIndex(fill.id().slot_index());
+                drop(fill);
+                let allowance = storage.service_minimum() + extra;
+                let returned = (1..=CALLS).find(|_| {
+                    for _ in 0..arrive {
+                        waiting_for_blocks(&storage, 0, 1);
+                    }
+                    storage.service(&mut WorkBudget::new(allowance)).unwrap();
+                    storage.slot_state(alone).map(|state| state.0) == Some(SlotState::Free)
+                });
+                assert!(
+                    returned.is_some(),
+                    "{arrive} arrivals a call: the fill outside the order stands behind {CALLS} calls of {allowance} steps"
+                );
+            }
+        }
+    }
+
     struct Waits<L> {
         slot: usize,
         block: Option<u64>,
