@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
+pub(crate) use super::capture::KEYED_ALONE;
 use super::capture::{ADMIT_ARENA, ADMIT_SIDE_LIST, Pass, STALE_EPOCH, Unit};
 use super::tests::{
     Filling, fill_bytes_until, fill_step, log_open, periods, records, rewrite, unnamed_volume,

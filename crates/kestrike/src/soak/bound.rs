@@ -30,10 +30,10 @@ use crate::storage::device::connect::{self, Unready, file_size_signal_blocked, h
 use crate::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT, START_WAIT};
 use crate::storage::{
     AttachError, AttachShape, BufferArena, BufferConfig, Cleanup, ClockContract, ClockScale,
-    CpuSet, Disk, EngineBudget, FeedContract, Finalization, HugepageSize, IO_UNIT, LinuxPlatform,
-    Native, NodeMask, PhysicalClock, PlacementConfig, Platform, PoolKind, PoolSpec, RecordConfig,
-    Released, SegmentV2, ServingAuthority, Session, SpdkConfig, SpdkDisk, Storage, StorageConfig,
-    StoreLabel, TickConfig, ValidatedConfig, Volume, VolumeConfig, VolumeWatermarks, WorkBudget,
+    CpuSet, Disk, EngineBudget, FeedContract, HugepageSize, IO_UNIT, LinuxPlatform, Native,
+    NodeMask, PhysicalClock, PlacementConfig, Platform, PoolKind, PoolSpec, RecordConfig, Released,
+    SegmentV2, ServingAuthority, Session, SpdkConfig, SpdkDisk, Storage, StorageConfig, StoreLabel,
+    TickConfig, ValidatedConfig, Volume, VolumeConfig, VolumeWatermarks,
 };
 
 pub const SMOKE_BOUND: BoundConfig = BoundConfig {
@@ -245,6 +245,7 @@ pub(super) const fn spdk_for(shape: &AttachShape) -> SpdkConfig {
         queue_pairs: 1,
         timeout_io_us: 30_000_000,
         timeout_admin_us: 30_000_000,
+        slice: None,
     }
 }
 pub(super) fn recovery(core: u32) -> Result<crate::storage::RecoveryLimits, String> {
@@ -292,7 +293,6 @@ const CLOCK_READ_ATTEMPTS: u32 = 4;
 /// The widest suspend bracket a bounded-clock reading admits.
 const CLOCK_BRACKET_NS: u64 = 1_000_000;
 const METADATA_CAP: usize = 64;
-const DRAIN_PASSES: usize = 64;
 /// With `SMOKE.pressure` leases and `SHAPE.read_ops` live reads on one key, the next read needs one more object right.
 pub(super) const OBJECT_RIGHTS: usize = 13;
 const _: () = assert!(OBJECT_RIGHTS > SMOKE.pressure + SHAPE.read_ops as usize);
@@ -1731,7 +1731,7 @@ pub(super) const DRIVEN: &str = "{\"driven\": true}";
 /// Every failure after the controller attached, a refused sample of the controller and a
 /// mapping, verification or reservation-enable failure included, ends the run only after [`stop`] proved the
 /// controller disabled, because a read the volume issued and timed out may still write
-/// its buffer. The storage then drains to [`Finalization::Drained`], so an
+/// its buffer. The storage then drains to [`Finalization::Drained`](crate::storage::Finalization::Drained), so an
 /// obligation the soak left behind fails the run. The run's outcome comes
 /// back inside `Ok` with the watchdog whenever the stop was proved, so the
 /// caller finishes the environment after a failed run too; `Err` is a stop,
@@ -2032,29 +2032,7 @@ pub(super) fn soaked<'s, 'a, P: Platform, D: Disk, W: Write>(
 }
 
 pub(super) fn drain<P: Platform>(storage: &mut Storage<P>) -> Result<(), String> {
-    storage.close();
-    let mut last = None;
-    for _ in 0..DRAIN_PASSES {
-        let report = storage
-            .close_service(&mut WorkBudget::new(1 << 20))
-            .map_err(|error| format!("close service: {error:?}"))?;
-        if report.complete && report.blockers == Default::default() {
-            last = None;
-            break;
-        }
-        last = Some(report.blockers);
-    }
-    if let Some(blockers) = last {
-        return Err(format!("close service: {blockers:?}"));
-    }
-    loop {
-        match storage.finalize(&mut WorkBudget::new(1 << 20)) {
-            Ok(Finalization::Drained) => return Ok(()),
-            Ok(Finalization::Closing(progress)) if progress.retained == 0 => {}
-            Ok(outcome) => return Err(format!("finalize: {outcome:?}")),
-            Err(error) => return Err(format!("finalize: {error:?}")),
-        }
-    }
+    storage.close_out().map_err(|refusal| refusal.to_string())
 }
 
 #[cfg(test)]

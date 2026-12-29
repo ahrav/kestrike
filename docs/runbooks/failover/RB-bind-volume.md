@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 142 |
+| Revision | 143 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The entry conditions read that pair ahead of the stop of every service that opens the volume's namespace. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. The section A hold that RB-hold-device routed here serves a restart of the owner that holds behind a mappings record of another boot or instance or behind a controller off `vfio-pci`: for each it holds reads and an escalation, and it runs no bind and no release. |
@@ -3329,8 +3329,18 @@ with `--other-state-dir {other_state_dir}` for each other owner's state director
   where the option is absent, and it refuses a controller whose model or PCI pair is another than the kind's, so
   the serial of an EBS volume's controller does not bind under this kind.
 - `--volume` takes `{disk_name}`, a name that the operator gives the disk: `vol-` and 1 to 17 lowercase hexadecimal
-  digits. The provider gives an instance's disk no volume ID, so the name stands for no object of the provider. The
-  mappings record holds the name, and a soak names the volume of its shard record by it.
+  digits. A new name has exactly 15 digits. The name of a range of a disk is the disk's name and two digits behind
+  it, the count of the disk's ranges and the range's index: 17 digits, the most that a name holds. The bind of the
+  kind `nvme` refuses a name that reads as a range with `identity: volume-id`: 15 digits, then a count of 2 to 4 and
+  an index below the count. It holds no other name to a length. A disk that an earlier bind took under a name that
+  reads as a range is bound under a new name of 15 digits. A disk under a name of another length is not split into
+  ranges until it is bound under a new name of 15 digits, and a disk under a new name starts cold. The provider
+  gives an instance's disk no volume ID, so the name stands for no object of the provider. The mappings record
+  holds the name, and a soak names the volume of its shard record by it.
+- A disk that served whole and is then split has its root area zeroed first, its first 32,768 bytes, ahead of the
+  first start of a range. The whole disk's roots stand there. The first range reads them in its own two root slots
+  and each later range in the drive's first two, and each such start ends `other-device`. The zeroing ends the
+  whole disk's volume for good, and no program of this repository makes it.
 - The bind compares no name across state directories. Its read of each `--other-state-dir` compares device
   addresses: it refuses a device that another directory's record holds, and it reads no name there. Two disks
   bound under one name in two directories are told apart by their serials alone, so the operator keeps each name
@@ -4300,7 +4310,8 @@ statements, and what does not:
   or with a superblock whose defaults set either. No run recorded here shows what the options file holds on such
   a mount.
 - The bind of an instance's NVMe disk (its own section): the command ran 0 times, and no soak of such a disk is
-  recorded here. The two `cat` reads of that section ran once on one aarch64 host (Linux 6.12), as an unprivileged
+  recorded here. No run recorded here starts an owner on a range of a disk, so no run shows a split or what a name
+  of another length than 15 digits ends in. The two `cat` reads of that section ran once on one aarch64 host (Linux 6.12), as an unprivileged
   user, on the controller of an EBS volume: they printed the volume's serial, `Amazon Elastic Block Store` and
   the two halves of the pair `1d0f:8061`. They ran 0 times on an instance's NVMe disk, so no run shows the model and the pair that
   the section states for it; those are the identity row's values in the code.

@@ -104,6 +104,7 @@ impl Former {
             "first_publish": {"cause": "time-ceiling", "turn_us": 7},
             "seed": seed,
             "keys": KEYS,
+            "queue": null,
         });
         publish(&record_name("gated", 1), format!("{gated}\n"));
         Self {

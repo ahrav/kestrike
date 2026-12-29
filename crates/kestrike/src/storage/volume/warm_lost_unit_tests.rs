@@ -880,20 +880,12 @@ fn keyed_wide_checkpoint(pair: crate::index::KeyPair) -> Checkpointed {
 fn a_lost_data_unit_of_a_slot_that_states_the_hand_costs_its_rows_alone_and_its_lost_unit_0_holds_the_load()
  {
     use crate::storage::policy::PolicySlot;
-    use crate::storage::recovery::CutHand;
     use crate::storage::recovery::read_mark_tests::{encoded, third};
     let (k0, k1) = WIDE_HASH;
     let pair = crate::index::KeyPair::new(k0, k1);
-    let mut stated = 0;
     let ((store, entries, named, layout), changed) =
         encoded_wide_checkpoint(|checkpoint, entries| {
-            stated = entries[2 * ROWS].slot();
-            let hand = CutHand {
-                slot: stated as u32,
-                swept: true,
-            };
-            let parts = (Some(pair), Some(hand));
-            encoded(BlockWrite::Atomic, checkpoint, entries, parts)
+            encoded(BlockWrite::Atomic, checkpoint, entries, (Some(pair), true))
         });
     assert_eq!(
         changed,
@@ -912,8 +904,6 @@ fn a_lost_data_unit_of_a_slot_that_states_the_hand_costs_its_rows_alone_and_its_
         slots
     };
     let (every, marked) = (slots_of(false), slots_of(true));
-    let split = every.partition_point(|&slot| slot < stated);
-    let from_the_hand = [&every[split..], &every[..split]].concat();
     for (buffer_len, windows) in [(4096, 0), (16_384, 1)] {
         let storage = wide(|_| {});
         let retries = storage.metadata_retries as usize;
@@ -929,9 +919,11 @@ fn a_lost_data_unit_of_a_slot_that_states_the_hand_costs_its_rows_alone_and_its_
                 let mut order = access.tables().queue().members();
                 access.release();
                 order.reverse();
+                let split = every.partition_point(|&slot| slot < order[0]);
                 assert_eq!(
-                    order, from_the_hand,
-                    "the hand's own member is lost: the list starts at the next installed slot behind it"
+                    order,
+                    [&every[split..], &every[..split]].concat(),
+                    "the list holds each installed slot, in slot order from its first"
                 );
                 let visited =
                     |&slot: &usize| word::checked(pool.records()[slot].word()) & word::VISITED != 0;
