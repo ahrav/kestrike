@@ -2328,10 +2328,7 @@ pub(crate) fn node_of(processor: u32) -> Option<u32> {
 /// The platform of a storage on the memory node `node`: its mappings lie on the node they are bound to. A run
 /// whose processor names no node takes a heap that binds nothing.
 pub(crate) fn platform_on(node: Option<u32>) -> TestPlatform {
-    node.map_or_else(
-        || TestPlatform::heap(4096),
-        |_| TestPlatform::linux(),
-    )
+    node.map_or_else(|| TestPlatform::heap(4096), |_| TestPlatform::linux())
 }
 
 /// The storage poll of the host's plan for a volume of `kind`.
@@ -2488,7 +2485,10 @@ pub(crate) fn owner_turn(kind: &str) -> Option<OwnerTurn> {
 
 /// The turn of the plan of `rated`'s rates for a volume of `kind`, or of no rate.
 #[cfg(test)]
-pub(crate) fn owner_turn_rated(kind: &str, rated: Option<&Rated>) -> Result<Option<OwnerTurn>, String> {
+pub(crate) fn owner_turn_rated(
+    kind: &str,
+    rated: Option<&Rated>,
+) -> Result<Option<OwnerTurn>, String> {
     let Some(parsed) = DeviceKind::parse(kind) else {
         return Ok(None);
     };

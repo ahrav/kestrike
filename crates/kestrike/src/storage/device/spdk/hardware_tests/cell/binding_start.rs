@@ -2342,6 +2342,14 @@ pub(crate) fn owner_turn(_kind: &str) -> Option<OwnerTurn> {
     None
 }
 
+#[cfg(test)]
+pub(crate) fn owner_turn_rated(
+    _kind: &str,
+    _rated: Option<&Rated>,
+) -> Result<Option<OwnerTurn>, String> {
+    Ok(None)
+}
+
 pub(crate) fn claim<'s, 'a>(
     attempt: crate::storage::FillAttempt<'s, TestPlatform>,
     admitted: crate::storage::Admitted,
