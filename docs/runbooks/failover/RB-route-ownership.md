@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 38 |
+| Revision | 39 |
 | Status | DRAFT |
 | Outcome | The operator knows what the ownership alarm means and has opened the procedure its row of the decision table names, or has recorded an observation with no action. |
 | Applies to / excludes | Every alarm row whose `route` is `ownership` and whose `runbook` is this guide. The rows `retirement-requested`, `retirement-parked-fresh`, `fence-foreign`, `fence-overdue`, `shard-unserved`, `unknown-recovery-write`, `registrant-ended` and `quorum-unreachable` name their procedures directly ([RB-retirement](RB-retirement.md), the first four, the fence rows through its section [a fence stopped with no flip committed](RB-retirement.md#a-fence-stopped-with-no-flip-committed); [RB-shard-unserved](RB-shard-unserved.md), [RB-unknown-write](RB-unknown-write.md), [RB-attach-slots](RB-attach-slots.md), [RB-blocker](RB-blocker.md#a-lost-owner-whose-standby-cannot-gather-a-quorum)). |
@@ -336,7 +336,9 @@ that `fresh-refused` and `retirement-parked-fresh` read, as [RB-activation](RB-a
 ## The label `ended-registrant`
 
 `ended-registrant` is a label of `entries.registrants` in the report contract, a success label that the owner
-reads while it keeps serving. One reading is expected while a detached host's registration lapses. The row
+reads while it keeps serving. One reading is expected behind a host's detach; whether the detach ends that host's
+registration is the device's behavior, unread for a host that holds no reservation beside another attached host
+([the row REGISTRATION-END](../../storage-assumptions.md#the-assumptions)). The row
 `registrant-ended` (ticket) fires on a serving owner that reads it over 6 reports and names
 [RB-attach-slots](RB-attach-slots.md#stall-3-a-host-keeps-registering-after-its-attach-ended) directly;
 `registrant-foreign` is the other row on that field. The label's two producers are told apart by whether the active

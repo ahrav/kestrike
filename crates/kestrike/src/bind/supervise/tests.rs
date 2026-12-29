@@ -107,6 +107,7 @@ case $act in
         x=*) exit "${step#x=}" ;;
         i) idle ;;
         k) sh -c 'echo $$ > "$1"; exec sleep 90' keeper "$dir/keeper" > /dev/null 2>&1 & ;;
+        s) kill -KILL $$ ;;
       esac
     done ;;
 esac
@@ -582,7 +583,7 @@ fn the_shell_s_policy_states_the_two_bounds_and_sums_to_the_restart_grace() {
 }
 
 /// A child killed with `SIGKILL` is read through its descriptor as a death by signal 9 with no label, and
-/// behind the backoff one child starts with a greater incarnation and no label of a last end, while the
+/// behind the backoff one child starts with a greater incarnation, while the
 /// holder mark shows one child at a time and the first child reads as reaped when the shell asks for the
 /// second start's words. The stop then ends the second child, whose exit names its label, and the record's
 /// reader returns that start and that end as the newest. The first start's
@@ -608,7 +609,7 @@ fn a_killed_child_s_end_is_read_as_signal_9_and_one_child_starts_with_the_next_i
             assert!(first.incarnation < second.incarnation, "{starts:?}");
             assert_eq!(
                 (first.label.as_str(), second.label.as_str()),
-                ("none", "none")
+                ("none", "fault")
             );
             let record = stage.record();
             let [start, end, restart, stopped] = &record[..] else {
@@ -1100,15 +1101,95 @@ fn starts_that_make_no_child_behind_a_planned_end_double_their_backoff() {
 }
 
 #[test]
+fn the_start_behind_a_signal_takes_fault_and_one_behind_an_exit_with_no_label_takes_none() {
+    exact_child::run(
+        "bind::supervise::tests::the_start_behind_a_signal_takes_fault_and_one_behind_an_exit_with_no_label_takes_none",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-signal-label");
+            let (ended, said) = supervised(&stage, &["serve", "exit-7", "serve"], |stage| {
+                let began = until("the first start", || stage.starts().first().cloned());
+                kill(began.pid);
+                until("the third start", || stage.starts().get(2).cloned());
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
+            let starts = stage.starts();
+            let labels: Vec<&str> = starts.iter().map(|began| began.label.as_str()).collect();
+            assert_eq!(labels, ["none", "fault", "none"]);
+        },
+    );
+}
+
+fn asked_over(
+    name: &str,
+    acts: &[&str],
+    gone: usize,
+    exited: &dyn Fn(i32, Option<Ended>) -> Exited,
+) -> Vec<(Option<Ended>, bool)> {
+    let stage = Stage::new(name);
+    let program = stage.dir.join("sh");
+    std::os::unix::fs::symlink("/bin/sh", &program).unwrap();
+    let stop = AtomicBool::new(false);
+    let asked = RefCell::new(Vec::new());
+    let words = |incarnation: Incarnation, ended: Option<Ended>, unsettled: bool, status: RawFd| {
+        let mut asked = asked.borrow_mut();
+        let act = acts[asked.len()];
+        if asked.len() == gone {
+            fs::remove_file(&program).unwrap();
+        }
+        asked.push((ended, unsettled));
+        if asked.len() == acts.len() {
+            stop.store(true, Ordering::Release);
+        }
+        let mut frame = [0; STATUS_LEN];
+        let named = (
+            ShardGeneration::new(1).unwrap(),
+            ActivatedEpoch::new(2).unwrap(),
+        );
+        let serving = Status {
+            tenure: Some(named),
+            ..self::status(incarnation, Phase::Serving, ended)
+        };
+        assert_eq!(encode_status(&serving, &mut frame), Ok(STATUS_LEN));
+        let incarnation = incarnation.get().to_string();
+        fs::write(
+            stage.dir.join(format!("frame-{incarnation}-serving")),
+            frame,
+        )
+        .unwrap();
+        let dir = stage.dir.as_os_str().to_owned();
+        let words = ["-c", STUB, "stub"].map(OsString::from).into_iter();
+        let status = status.to_string();
+        let own = [incarnation.as_str(), word(ended), act, status.as_str()];
+        words.chain([dir]).chain(own.map(OsString::from)).collect()
+    };
+    let mut err = Vec::new();
+    let ended = supervise(Supervision {
+        state: &stage.state,
+        volume: VolumeId::new("vol-0a").unwrap(),
+        program: Program {
+            path: &program,
+            words: &words,
+            exited,
+        },
+        policy: policy(),
+        time: &Source::INITIAL,
+        cell: &StatusCell::default(),
+        stop: &stop,
+        err: &mut err,
+    });
+    assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+    assert_eq!(no_child_stands(&stage), Ok(()));
+    asked.into_inner()
+}
+
+#[test]
 fn each_start_s_words_take_the_core_s_label_and_its_unsettled_state() {
     exact_child::run(
         "bind::supervise::tests::each_start_s_words_take_the_core_s_label_and_its_unsettled_state",
         CHILD_DEADLINE,
         || {
-            let stage = Stage::new("supervise-unsettled");
-            let stop = AtomicBool::new(false);
-            let asked = RefCell::new(Vec::new());
-            let acts = ["exit-11", "exit-12", "exit-4", "exit-4"];
             let labelled = |code: i32, carried: Option<Ended>| {
                 let label = match code {
                     11 => Some(Ended::RoleChanged),
@@ -1121,44 +1202,36 @@ fn each_start_s_words_take_the_core_s_label_and_its_unsettled_state() {
                     planned: false,
                 }
             };
-            let words =
-                |incarnation: Incarnation, ended: Option<Ended>, unsettled: bool, status: RawFd| {
-                    let mut asked = asked.borrow_mut();
-                    asked.push((ended, unsettled));
-                    if asked.len() == acts.len() {
-                        stop.store(true, Ordering::Release);
-                    }
-                    let act = acts[asked.len().min(acts.len()) - 1];
-                    let dir = stage.dir.as_os_str().to_owned();
-                    let words = ["-c", STUB, "stub"].map(OsString::from).into_iter();
-                    let (incarnation, status) = (incarnation.get().to_string(), status.to_string());
-                    let own = [incarnation.as_str(), word(ended), act, status.as_str()];
-                    words.chain([dir]).chain(own.map(OsString::from)).collect()
-                };
-            let mut err = Vec::new();
-            let ended = supervise(Supervision {
-                state: &stage.state,
-                volume: VolumeId::new("vol-0a").unwrap(),
-                program: Program {
-                    path: Path::new("/bin/sh"),
-                    words: &words,
-                    exited: &labelled,
-                },
-                policy: policy(),
-                time: &Source::INITIAL,
-                cell: &StatusCell::default(),
-                stop: &stop,
-                err: &mut err,
-            });
-            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            let acts = ["exit-11", "exit-12", "exit-4", "exit-4"];
+            let asked = asked_over("supervise-unsettled", &acts, acts.len(), &labelled);
             let expected = [
                 (None, true),
                 (Some(Ended::RoleChanged), false),
                 (Some(Ended::Takeover), true),
                 (Some(Ended::Held), true),
             ];
-            assert_eq!(asked.into_inner(), expected);
-            assert_eq!(no_child_stands(&stage), Ok(()));
+            assert_eq!(asked, expected);
+        },
+    );
+}
+
+#[test]
+fn a_signal_s_label_stands_in_the_words_and_the_core_reads_no_label() {
+    exact_child::run(
+        "bind::supervise::tests::a_signal_s_label_stands_in_the_words_and_the_core_reads_no_label",
+        CHILD_DEADLINE,
+        || {
+            let fault = Some(Ended::Fault);
+            let kept = [(None, true), (fault, false), (fault, true), (fault, true)];
+            let acts = ["f=serving,s", "exit-1", "exit-1", "serve"];
+            let asked = asked_over("supervise-signal-kept", &acts, acts.len(), &exited);
+            assert_eq!(asked, kept, "a code that keeps the label of its start");
+            let asked = asked_over("supervise-signal-gone", &acts, 1, &exited);
+            assert_eq!(asked, kept, "a start that makes no child");
+            let acts = ["f=serving,s", "exit-7", "serve"];
+            let asked = asked_over("supervise-signal-over", &acts, acts.len(), &exited);
+            let over = [(None, true), (fault, false), (None, true)];
+            assert_eq!(asked, over, "a code with no label");
         },
     );
 }
@@ -2247,7 +2320,7 @@ fn a_child_a_signal_ends_behind_its_last_frame_opens_no_hand_over_and_the_cell_k
                 "end 2 exit=0 label=stopped",
             ];
             assert_eq!(stage.told(), told);
-            assert_eq!(stage.starts()[1].label, "none");
+            assert_eq!(stage.starts()[1].label, "fault");
         },
     );
 }

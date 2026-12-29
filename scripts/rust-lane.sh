@@ -402,6 +402,8 @@ MOUNT_CASE=(
   store::publish_tests::a_name_s_status_is_read_across_no_mount_point
   store::publish_tests::a_tree_removal_stops_at_a_mount_and_leaves_what_stands_behind_it
   campaign::seeds::fuzz::tests::a_start_makes_and_removes_no_run_directory_behind_a_mount
+  bind::boot_mark_tests::a_file_mounted_over_an_entry_refuses_the_start_as_an_entry_on_another_mount
+  bind::equated_names_tests::a_path_write_unlinks_an_empty_stage_only_where_the_listing_shows_its_exact_name
 )
 readonly MOUNT_CASE
 # QUINT_UNCHECKED is nonempty from the start of a Quint lane until `quint` has checked EVIDENCE. A nonempty
