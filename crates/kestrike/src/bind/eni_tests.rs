@@ -2177,6 +2177,197 @@ fn a_proxy_entry_that_arrives_during_a_read_s_wait_refuses_its_hop() {
     }
 }
 
+/// A kernel whose settled listing run holds its runs to the deadline the tool runner gives them: the runner's
+/// total (`LIMITS` in `tool.rs`) behind the run's start, on the fake kernel's clock. The run is the fake kernel's
+/// one answer, taken behind two runs that each last `run` on that clock, and it fails as `TimedOut` where one of
+/// the two ends past the deadline. `started` counts the settled listing runs started. Every other call a
+/// neighbor resolution makes is the fake kernel's own.
+struct Deadlined<'k> {
+    kernel: &'k FakeKernel,
+    run: std::rc::Rc<std::cell::Cell<Duration>>,
+    started: std::cell::Cell<usize>,
+}
+
+/// A settled listing run of [`Deadlined`]: the fake kernel's run, started or fed, with the deadline its start
+/// gave it.
+struct Bounded<'k, T: ?Sized> {
+    clock: &'k std::cell::Cell<std::time::Instant>,
+    run: &'k std::cell::Cell<Duration>,
+    deadline: std::time::Instant,
+    listed: Box<T>,
+}
+
+impl<'k> Started for Bounded<'k, dyn Started + 'k> {
+    fn feed<'s>(self: Box<Self>, input: &str) -> Box<dyn Fed + 's>
+    where
+        Self: 's,
+    {
+        let Bounded {
+            clock,
+            run,
+            deadline,
+            listed,
+        } = *self;
+        Box::new(Bounded {
+            clock,
+            run,
+            deadline,
+            listed: listed.feed(input),
+        })
+    }
+}
+
+impl<'k> Fed for Bounded<'k, dyn Fed + 'k> {
+    fn finish(self: Box<Self>) -> std::io::Result<String> {
+        for _ in 0..2 {
+            self.clock.set(self.clock.get() + self.run.get());
+            if self.clock.get() > self.deadline {
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+        }
+        self.listed.finish()
+    }
+}
+
+impl Kernel for Deadlined<'_> {
+    fn write(&self, _: &std::path::Path, _: &str) -> std::io::Result<()> {
+        unreachable!("a neighbor resolution of fresh hops writes nothing")
+    }
+
+    fn start<'k>(&'k self, program: &str, args: &[&str]) -> std::io::Result<Box<dyn Started + 'k>> {
+        self.kernel.start(program, args)
+    }
+
+    /// A settled listing run takes its deadline here, at its start.
+    fn start_settled_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+        census: Option<Box<Census<'k>>>,
+    ) -> std::io::Result<Box<dyn Started + 'k>> {
+        self.started.set(self.started.get() + 1);
+        Ok(Box::new(Bounded {
+            clock: &self.kernel.clock,
+            run: &self.run,
+            deadline: self.kernel.now() + tool::LIMITS.total,
+            listed: (self.kernel).start_settled_listing(program, args, census)?,
+        }))
+    }
+
+    fn solicit(&self, netdev: &str, hop: Ipv4Addr) -> std::io::Result<()> {
+        self.kernel.solicit(netdev, hop)
+    }
+
+    fn settle(&self, interval: Duration) {
+        self.kernel.settle(interval);
+    }
+
+    fn now(&self) -> std::time::Instant {
+        self.kernel.now()
+    }
+
+    fn open_group(&self, _: &std::path::Path) -> std::io::Result<fs::File> {
+        unreachable!("a neighbor resolution opens no group")
+    }
+
+    fn group_status(&self, _: &fs::File) -> std::io::Result<u32> {
+        unreachable!("a neighbor resolution queries no group")
+    }
+
+    fn open_device(&self, _: &std::path::Path, _: bool) -> std::io::Result<fs::File> {
+        unreachable!("a neighbor resolution opens no block device")
+    }
+
+    fn device_geometry(&self, _: &fs::File) -> std::io::Result<(u32, u64)> {
+        unreachable!("a neighbor resolution reads no block device")
+    }
+
+    fn block_size(&self, _: &fs::File) -> std::io::Result<u32> {
+        unreachable!("a neighbor resolution reads no block device")
+    }
+
+    fn set_block_size(&self, _: &fs::File, _: u32) -> std::io::Result<()> {
+        unreachable!("a neighbor resolution sets no block size")
+    }
+
+    fn sync_device(&self, _: &fs::File) -> std::io::Result<()> {
+        unreachable!("a neighbor resolution syncs no block device")
+    }
+}
+
+/// A read's wait for its instant ends ahead of its proxy listing's start, so the listing's runs keep the whole
+/// deadline they share. The hop's reachable entry arrives in the wait of a round's fourth read, which lasts
+/// 900 ms, and the two runs of that read's proxy listing then last 14.6 s each: 29.2 s, which lie inside the 30 s
+/// of a run's deadline where it is counted from a start behind the wait and 100 ms past it where it is counted
+/// from a start ahead of the wait. The read takes the listing and resolves the hop from its ordinary entry; a
+/// read that started its proxy listing ahead of its wait would be refused with `neighbors`. The second row is the
+/// kernel's control: runs of 15.1 s each pass the deadline wherever it is counted from, and the read is refused.
+/// Each resolution starts five settled listing runs: one for the read ahead of the solicitation, whose instant
+/// has come when it is asked, and one for each of the round's four reads.
+#[test]
+fn a_read_s_wait_ends_ahead_of_its_proxy_listing_s_start_so_its_runs_keep_their_whole_deadline() {
+    let hop = Ipv4Addr::new(10, 0, 1, 9);
+    for (run, answer) in [
+        (14_600, Ok(vec![(hop, [0x0a, 0, 0, 0, 1, 9])])),
+        (15_100, Err(EniError::Unverifiable("neighbors"))),
+    ] {
+        let (fixture, fake, eni) = resolving("");
+        let kernel = Deadlined {
+            kernel: &fake,
+            run: std::rc::Rc::default(),
+            started: std::cell::Cell::new(0),
+        };
+        let (root, lasting) = (fixture.root.clone(), std::rc::Rc::clone(&kernel.run));
+        let arrive: Box<dyn FnOnce()> = Box::new(move || {
+            let reachable = neighbor_entry("10.0.1.9", Some("0a:00:00:00:01:09"), "REACHABLE");
+            fs::write(root.join("neigh/ens6"), reachable).unwrap();
+            lasting.set(Duration::from_millis(run));
+        });
+        // The waits of the round's first three reads pass with no change, and the fourth's brings the
+        // hop's entry and the length of that read's proxy runs.
+        let idle = || -> Box<dyn FnOnce()> { Box::new(|| ()) };
+        (fake.on_settle.borrow_mut()).extend([idle(), idle(), idle(), arrive]);
+        assert_eq!(
+            fixture.host.next_hops(&kernel, &eni, &[hop]),
+            answer,
+            "proxy runs of {run} ms each behind a wait of 900 ms"
+        );
+        assert!(
+            fake.on_settle.borrow().is_empty(),
+            "premise: the entry arrived in the fourth read's wait"
+        );
+        assert_eq!(
+            kernel.started.get(),
+            5,
+            "the settled listing runs started, one a read: {run} ms"
+        );
+    }
+}
+
+/// A wait that ends ahead of a read's instant refuses the read with `neighbors` ahead of its proxy listing's
+/// start: the read starts no program and so feeds no listing. The read ahead of the solicitation, whose instant
+/// has come when it is asked, starts its two programs, and the round's first read, whose wait ends early, starts
+/// none. The hop's entry stands reachable from its solicitation on, so a read that went on behind such a wait
+/// would resolve the hop ahead of its instant, and one that started its proxy listing ahead of the wait would
+/// leave a third program started.
+#[test]
+fn a_wait_that_ends_ahead_of_a_read_s_instant_refuses_the_read_with_no_listing_started() {
+    let hop = Ipv4Addr::new(10, 0, 1, 9);
+    let (fixture, kernel, eni) = resolving("");
+    kernel.answers.borrow_mut().insert(hop, "0a:00:00:00:01:09");
+    kernel.settle_ends_early.set(true);
+    assert_eq!(
+        fixture.host.next_hops(&kernel, &eni, &[hop]),
+        Err(EniError::Unverifiable("neighbors"))
+    );
+    assert_eq!(*kernel.solicits.borrow(), ["10.0.1.9 dev ens6"]);
+    assert_eq!(
+        *kernel.starts.borrow(),
+        ["ip -4 -json -N -batch -"; 2],
+        "the programs the resolution started"
+    );
+}
+
 /// A proxy entry for a hop refuses it as `Neighbor`, alone or beside an
 /// ordinary entry in any state, with both tables left in place and nothing
 /// flushed or solicited. The kernel keeps proxy entries apart from the

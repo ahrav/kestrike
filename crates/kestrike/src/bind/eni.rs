@@ -247,7 +247,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::host::{Census, Host, Kernel, Started, SysfsKernel, batch, finish_at};
+use super::host::{Census, Host, Kernel, Started, SysfsKernel, batch};
 use super::identity::Mounts;
 use super::listing;
 use super::metadata::Metadata;
@@ -2168,9 +2168,13 @@ impl Host {
 /// `ip IP_NEIGHBORS` of its own as JSON and is read as members, in the
 /// closed form of [`listing`]: a name that holds a space or spells a word
 /// of the tool is one string of one member. `ip` lists proxy entries only
-/// for `neigh show proxy`, and that listing is read first, fed no earlier
-/// than `at` ([`finish_at`]), as a settled listing run
-/// ([`Kernel::start_settled_listing`]): the kernel answers a proxy
+/// for `neigh show proxy`, and that listing is read first, as a settled
+/// listing run ([`Kernel::start_settled_listing`]) that the read starts
+/// and feeds no earlier than `at`: the read waits for that instant ahead
+/// of the listing's start, so the listing's runs, which share the first
+/// run's deadline, keep the whole of it, and a wait that ends ahead of
+/// the instant refuses the read with no listing started. The kernel
+/// answers a proxy
 /// listing in several replies once it passes one reply's size, resumes
 /// within a bucket by a count of the entries it has passed and flags no
 /// such listing as interrupted, so an entry that leaves a bucket between
@@ -2229,8 +2233,17 @@ fn read_neighbors(
     let unreadable = || EniError::Unverifiable("neighbors");
     let proxies = batch([["neigh", "show", "proxy"]]).ok_or_else(unreadable)?;
     let entries = batch([["neigh", "show", "dev", netdev, "nud", "all"]]).ok_or_else(unreadable)?;
+    // The proxy listing's runs share the deadline of its first run, counted from that run's start,
+    // so the wait for the read's instant ends ahead of the start.
+    let wait = at.saturating_duration_since(kernel.now());
+    if !wait.is_zero() {
+        kernel.settle(wait);
+        if kernel.now() < at {
+            return Err(unreadable());
+        }
+    }
     let proxies = (kernel.start_settled_listing("ip", &IP_NEIGHBORS, None))
-        .and_then(|ip| finish_at(kernel, ip, &proxies, at))
+        .and_then(|ip| ip.feed(&proxies).finish())
         .map_err(|_| unreadable())?;
     let entries = kernel
         .list_at("ip", &IP_NEIGHBORS, &entries, at)
