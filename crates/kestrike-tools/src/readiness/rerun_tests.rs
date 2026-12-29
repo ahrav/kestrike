@@ -6,7 +6,11 @@
 //! the private steps by value. Four of them run [`rerun`], [`ended`] and [`judged_record`] under a
 //! limit on the requests that the calling thread makes of the test allocator, which no child
 //! shares: a record of the judge whose read or parse finds no room is the marked fault, and three
-//! recorded rows read as recorded under the same limit.
+//! recorded rows read as recorded under the same limit. Four more hold the rerun's reads of its
+//! judge's outputs: an error stream that no sentence quotes stays unread, standard output is read
+//! to its 73rd byte, an error stream that a sentence quotes is read whole and is the marked fault
+//! where it finds no room, and a fault of the conclusion goes ahead of a failed close. No case
+//! bounds the bytes of an error stream that is used.
 //!
 //! A case that needs a process setting of its own (a working directory, an environment, a umask, a
 //! file size limit or SIGCHLD's disposition) runs a role: one case of the test executable, started
@@ -1294,14 +1298,16 @@ fn a_failed_wait_kills_the_child_and_waits_for_it_again() {
     let mut ended_child = sleeping();
     ended_child.0.kill().expect("killed");
     let status = waited(ended_child.0.wait());
-    let Ok(Ran::Ended { code, image, said }) = reaped(&mut ended_child.0, status, &out, &err)
-    else {
-        panic!("an ended child's outputs are read");
+    let Ok(Ran::Ended { code, image }) = reaped(&mut ended_child.0, status, &out, &err) else {
+        panic!("an ended child's standard output is read");
     };
     assert_eq!(code, -libc::SIGKILL);
     assert_eq!(image.as_deref(), Some("ab".repeat(32).as_str()));
-    assert_eq!(said, b"the last line\n");
-    assert_eq!(offsets(&out, &err), [Some(72), Some(14)]);
+    assert_eq!(
+        offsets(&out, &err),
+        [Some(72), Some(0)],
+        "standard error is rewound and unread"
+    );
 }
 
 #[test]
@@ -1379,13 +1385,16 @@ fn both_outputs_are_rewound_ahead_of_either_read_and_standard_output_first() {
     let err = filled(&scratch.0, b"the last line\n");
     (&out).seek(SeekFrom::Start(1)).expect("the offset is set");
     let status = ended(&mut child);
-    let Ok(Ran::Ended { code, image, said }) = reaped(&mut child.0, status, &out, &err) else {
-        panic!("the control's outputs are read");
+    let Ok(Ran::Ended { code, image }) = reaped(&mut child.0, status, &out, &err) else {
+        panic!("the control's standard output is read");
     };
     assert_eq!(code, -libc::SIGKILL);
     assert_eq!(image.as_deref(), Some("ab".repeat(32).as_str()));
-    assert_eq!(said, b"the last line\n");
-    assert_eq!(offsets(&out, &err), [Some(72), Some(14)]);
+    assert_eq!(
+        offsets(&out, &err),
+        [Some(72), Some(0)],
+        "standard error is rewound and unread"
+    );
 }
 
 fn with_variable(name: &str, value: &Path) -> Environ {
@@ -2611,7 +2620,9 @@ fn a_failed_close_of_a_scratch_file_or_an_output_file_is_a_fault() {
 /// The stand-in prints the image digest. The third close creates the record exclusively, with a
 /// verdict that contradicts exit 0, and the fourth close replaces its bytes through the same
 /// descriptor, so the result holds the fourth close's record where the rerun reads the record after
-/// both closes.
+/// both closes. The third and the fourth call are the checked closes of the two output files. The
+/// reader of standard error's file, which the rerun holds across the fourth, is a descriptor of
+/// its own and no call of this callback.
 #[test]
 fn the_record_is_read_behind_the_close_of_both_output_files() {
     let image = "ab".repeat(32);
@@ -3245,7 +3256,7 @@ fn an_output_that_finds_no_room_is_the_marked_fault_behind_one_request() {
     let (outcome, refused) = crate::heap::limited(0, || crate::heap::refusals(|| read_all(&file)));
     assert!(outcome.is_err_and(|fault| fault.is_unfit()));
     assert_eq!(refused, 1, "refused requests");
-    let starved = unread(io::Error::from_raw_os_error(libc::ENOMEM));
+    let starved = unread(&io::Error::from_raw_os_error(libc::ENOMEM));
     assert_eq!(
         (
             starved.kind(),
@@ -3447,4 +3458,272 @@ fn judged_record_and_ended_return_the_marked_fault_of_a_record_that_finds_no_roo
     );
     wanted.insert("image_sha256", Value::Null);
     assert_eq!(read, Ok(Value::Object(wanted)));
+}
+
+/// One byte more than [`UNFIT_LIMIT`]: a read of a stream of this length asks for more than the
+/// limit in one request.
+const FLOOD: usize = UNFIT_LIMIT + 1;
+
+const IMAGE_LINE: &str =
+    "printf 'sha256 abababababababababababababababababababababababababababababababab\\n'";
+const LAST_LINE: &str = "printf 'the last line\\n' >&2";
+
+/// The stand-in's line that writes [`FLOOD`] zeros to its standard output.
+fn flood() -> String {
+    format!("/usr/bin/head -c {FLOOD} /dev/zero")
+}
+
+/// `streaming` is a stand-in that runs `printed`, which writes its standard output, and `said`,
+/// which writes its standard error, moves the file `<stand-in>.record` to the path of `--record=`
+/// where the case made one, and exits `code`. The child writes each stream itself, so no byte of
+/// one is a request of the case's thread.
+fn streaming(printed: &str, said: &str, code: i32) -> String {
+    format!(
+        "for arg do\n  case $arg in --record=*) record=${{arg#--record=}} ;; esac\ndone\n\
+         {printed}\n{said}\n\
+         if [ -e \"$0.record\" ]; then mv -- \"$0.record\" \"$record\"; fi\nexit {code}\n"
+    )
+}
+
+fn worded(sentence: String, image: Option<&str>) -> Value {
+    let image = image.map_or(Value::Null, |image| Value::String(Text::from(image)));
+    let mut wanted = Object::new();
+    wanted.insert("missing", Value::String(Text::from(sentence)));
+    wanted.insert("image_sha256", image);
+    Value::Object(wanted)
+}
+
+/// `keeping` counts the closes of a rerun and keeps a second descriptor of each output file, the
+/// third and the fourth file closed, which shares the file's offset: read behind the rerun's
+/// return, the offset is where the rerun's last read of that file ended.
+fn keeping<'a>(
+    calls: &'a std::cell::Cell<usize>,
+    kept: &'a std::cell::RefCell<Vec<File>>,
+) -> impl Fn(File) -> io::Result<()> + 'a {
+    move |file| {
+        calls.set(calls.get() + 1);
+        if calls.get() > 2 {
+            let shared = file.try_clone().expect("the output file is shared");
+            kept.borrow_mut().push(shared);
+        }
+        close(file)
+    }
+}
+
+/// `kept_offsets` runs the stand-in `body` through `reran` and returns the result with the offsets
+/// of standard output's file and of standard error's file behind the return.
+fn kept_offsets(bench: &Bench, body: &str) -> (Result<Value, Refusal>, [Option<u64>; 2]) {
+    let command = bench.launcher(body);
+    let (evidence, environ) = (text_of(&bench.evidence), environ());
+    let calls = std::cell::Cell::new(0);
+    let kept = std::cell::RefCell::new(Vec::new());
+    let close = keeping(&calls, &kept);
+    let request = Request {
+        close: &close,
+        ..request(&bench.target, &command, &evidence, &environ)
+    };
+    let result = reran(&request, Ok(()));
+    assert_eq!(calls.get(), 4, "the closes of the rerun");
+    let kept = kept.borrow();
+    (result, offsets(&kept[0], &kept[1]))
+}
+
+/// Under [`UNFIT_LIMIT`], a judge whose standard error holds one byte more than the limit gives
+/// [`rerun`] the whole object where no sentence quotes that stream, with no request refused: beside
+/// a HELD record that exit 0 admits, and beside a DISPROVEN record that exit 0 contradicts. A
+/// rerun that reads the stream it does not use returns the marked fault of that read. Behind the
+/// return of the admitting rerun the stream's offset stands at 0.
+#[test]
+fn an_error_stream_that_finds_no_room_and_is_not_used_leaves_the_rerun_s_object_whole() {
+    let flood = format!("{} >&2", flood());
+    let body = streaming(IMAGE_LINE, &flood, 0);
+    let held = record_text("a seal");
+    let disproven = held.replace("HELD", "DISPROVEN");
+    let mut identity = Object::new();
+    for (key, value) in [
+        ("seal_sha256", "a seal"),
+        ("run_status", "COMPLETED"),
+        ("verdict", "HELD"),
+    ] {
+        identity.insert(key, Value::String(Text::from(value)));
+    }
+    let mut admitted = Object::new();
+    admitted.insert(
+        "record",
+        json::parse_unique(&held).expect("the record is JSON"),
+    );
+    admitted.insert("identity", Value::Object(identity));
+    admitted.insert("image_sha256", Value::String(Text::from(MOVED_IMAGE)));
+    let contradicted = worded(
+        "the game-day judge's exit 0 contradicts its record's verdict DISPROVEN".to_owned(),
+        Some(MOVED_IMAGE),
+    );
+    for (record, wanted) in [(&held, Value::Object(admitted)), (&disproven, contradicted)] {
+        let bench = Bench::new();
+        crate::hit_gate::test_support::fitting(&bench.target, FLOOD);
+        let command = bench.launcher(&body);
+        file(&bench.fixture(), record.as_bytes());
+        let (got, refused) = limited(UNFIT_LIMIT, || {
+            refusals(|| bench.rerun(&command, &environ()))
+        });
+        assert_eq!(got, Ok(wanted));
+        assert_eq!(refused, 0, "refused requests");
+        bench.emptied();
+    }
+    let bench = Bench::new();
+    file(&bench.fixture(), held.as_bytes());
+    let (got, [_, said]) = kept_offsets(&bench, &body);
+    assert!(got.is_ok_and(|got| members(&got).get("record").is_some()));
+    assert_eq!(said, Some(0), "standard error's offset behind the return");
+    bench.emptied();
+}
+
+/// [`rerun`] reads standard output to its 73rd byte and no further. Under [`UNFIT_LIMIT`] an
+/// output one byte longer than the limit, at exit 0 with no record, gives the object of a judge
+/// that failed with a null digest and no request refused, where a rerun that reads the output
+/// whole returns the marked fault. The 73 bytes of a good image line and one more give no digest,
+/// where a rerun that reads 72 bytes takes the line's; the 72 bytes alone give it. Behind the
+/// return, the offset of standard output's file stands at 73 for both longer outputs and at 72 for
+/// the line.
+#[test]
+fn standard_output_is_read_to_its_seventy_third_byte_alone() {
+    let bench = Bench::new();
+    crate::hit_gate::test_support::fitting(&bench.target, FLOOD);
+    let command = bench.launcher(&streaming(&flood(), ":", 0));
+    let (got, refused) = limited(UNFIT_LIMIT, || {
+        refusals(|| bench.rerun(&command, &environ()))
+    });
+    assert_eq!(got, Ok(exit_zero(&text_of(&bench.evidence))));
+    assert_eq!(refused, 0, "refused requests");
+    bench.emptied();
+    let longer = format!("{IMAGE_LINE}\nprintf x");
+    for (printed, image, offset) in [
+        (flood(), None, 73),
+        (longer, None, 73),
+        (IMAGE_LINE.to_owned(), Some(MOVED_IMAGE), 72),
+    ] {
+        let bench = Bench::new();
+        let (got, [read, _]) = kept_offsets(&bench, &streaming(&printed, ":", 0));
+        let sentence = format!(
+            "the game-day judge fails on the evidence directory {}: exit 0: ",
+            text_of(&bench.evidence).repr()
+        );
+        assert_eq!(got, Ok(worded(sentence, image)), "{printed}");
+        assert_eq!(read, Some(offset), "{printed}: standard output's offset");
+        bench.emptied();
+    }
+}
+
+/// Where a sentence of the result quotes standard error, [`rerun`] reads that stream whole: at
+/// exit 2, at another failing exit, and at exit 0 with no record. Under [`UNFIT_LIMIT`] a stream
+/// one byte longer than the limit is the marked fault of that read behind exactly one refused
+/// request, with an empty `target` behind it, where a rerun that drops the text or swallows its
+/// fault gives an object. A short stream gives each sentence with its last line, as before. No
+/// bound on the bytes of a stream that is used is held here.
+#[test]
+fn an_error_stream_that_is_used_and_finds_no_room_is_the_marked_fault() {
+    let flood = format!("{} >&2", flood());
+    for code in [2, 3, 0] {
+        let bench = Bench::new();
+        crate::hit_gate::test_support::fitting(&bench.target, FLOOD);
+        let command = bench.launcher(&streaming(":", &flood, code));
+        let (outcome, refused) = limited(UNFIT_LIMIT, || {
+            refusals(|| bench.rerun(&command, &environ()))
+        });
+        assert_eq!(fault_of(outcome), mark(), "exit {code}");
+        assert_eq!(refused, 1, "exit {code}: refused requests");
+        bench.emptied();
+    }
+    for (code, lead, tail) in [
+        (2, "the game-day judge refuses the evidence directory ", ""),
+        (
+            3,
+            "the game-day judge fails on the evidence directory ",
+            "exit 3: ",
+        ),
+        (
+            0,
+            "the game-day judge fails on the evidence directory ",
+            "exit 0: ",
+        ),
+    ] {
+        let bench = Bench::new();
+        let command = bench.launcher(&streaming(":", LAST_LINE, code));
+        let got = bench.rerun(&command, &environ());
+        let evidence = text_of(&bench.evidence).repr();
+        let sentence = format!("{lead}{evidence}: {tail}the last line");
+        assert_eq!(got, Ok(worded(sentence, None)), "exit {code}");
+        bench.emptied();
+    }
+}
+
+/// `failing_fourth` counts the closes of a rerun and keeps the name that the fourth file closed,
+/// standard error's, reads under among this process's descriptors; behind that close it returns
+/// `ENOSPC`.
+fn failing_fourth<'a>(
+    calls: &'a std::cell::Cell<usize>,
+    named: &'a std::cell::RefCell<Option<PathBuf>>,
+) -> impl Fn(File) -> io::Result<()> + 'a {
+    move |file| {
+        use std::os::fd::AsRawFd as _;
+        calls.set(calls.get() + 1);
+        if calls.get() < 4 {
+            return close(file);
+        }
+        let link = format!("/proc/self/fd/{}", file.as_raw_fd());
+        *named.borrow_mut() = Some(fs::read_link(link).expect("the descriptor's link is read"));
+        close(file)?;
+        Err(io::Error::from_raw_os_error(libc::ENOSPC))
+    }
+}
+
+/// A fault of the conclusion goes ahead of a failed close, and a failed close replaces the object
+/// of a conclusion that succeeded. The fourth close, of standard error's file, fails in both rows.
+/// Beside a record that exit 0 admits, the rerun returns the close's fault. At exit 2, under
+/// [`UNFIT_LIMIT`] with a stream one byte longer than the limit, it returns the marked fault of
+/// the read behind one refused request, where a rerun that takes the first failed close ahead of
+/// the conclusion's fault returns the close's. In both rows the rerun makes its four closes, and
+/// behind its return no descriptor of this process holds standard error's file: the reader that
+/// the first row holds across the fourth close is closed as well.
+#[test]
+fn a_conclusion_s_fault_goes_ahead_of_a_failed_close_and_every_descriptor_is_closed() {
+    let flood = format!("{} >&2", flood());
+    let unclosed = "an output file of the game-day judge cannot be closed: No space left on device";
+    for (body, record, limit) in [
+        (streaming(IMAGE_LINE, ":", 0), true, usize::MAX),
+        (streaming(":", &flood, 2), false, UNFIT_LIMIT),
+    ] {
+        let bench = Bench::new();
+        crate::hit_gate::test_support::fitting(&bench.target, FLOOD);
+        let command = bench.launcher(&body);
+        if record {
+            file(&bench.fixture(), record_text("a seal").as_bytes());
+        }
+        let (evidence, environ) = (text_of(&bench.evidence), environ());
+        let calls = std::cell::Cell::new(0);
+        let named = std::cell::RefCell::new(None);
+        let close = failing_fourth(&calls, &named);
+        let request = Request {
+            close: &close,
+            ..request(&bench.target, &command, &evidence, &environ)
+        };
+        let (outcome, refused) = limited(limit, || refusals(|| reran(&request, Ok(()))));
+        let fault = outcome.expect_err("the rerun ends in a fault");
+        if record {
+            assert_eq!(
+                (fault.kind(), fault.is_unfit(), plain_text(fault.sentence())),
+                (Kind::Fault, false, unclosed)
+            );
+            assert_eq!(refused, 0, "refused requests");
+        } else {
+            assert_eq!(fault_of::<()>(Err(fault)), mark());
+            assert_eq!(refused, 1, "refused requests");
+        }
+        assert_eq!(calls.get(), 4, "the closes of the rerun");
+        let named = named
+            .take()
+            .expect("the fourth close saw standard error's file");
+        assert_eq!(held(&named), 0, "descriptors of standard error's file");
+        bench.emptied();
+    }
 }

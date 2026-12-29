@@ -1,5 +1,6 @@
 //! [`rerun`] runs the game-day judge on one evidence directory as a child through a caller-supplied
-//! launcher and reads the child's exit status, its two output streams and the record it wrote.
+//! launcher and reads the child's exit status, the record it wrote, at most [`PRINTED_MOST`] bytes of
+//! its standard output, and its standard error where a sentence of the result quotes it.
 //!
 //! [`rerun`] trusts the caller's `target` directory. It creates its scratch directory there
 //! exclusively and sets the scratch and `build` directories to mode 0700 after creating each. Once the
@@ -56,6 +57,10 @@ const RECORD_WHAT: &str = "the game-day judge's record";
 /// game-day judge that the rerun built from the checkout wrote the record into a directory of mode
 /// 0700 that the rerun made.
 const JUDGED_RECORD_LIMIT: u64 = u64::MAX;
+/// The bytes [`rerun`] reads of the child's standard output: one more than the image line, which
+/// is `sha256 `, 64 digits and a line feed. The 73rd byte shows output behind that line, which
+/// gives no digest.
+const PRINTED_MOST: u64 = 73;
 
 /// `rerun` runs the game-day judge on `evidence` under the parsed game-day `catalog`, null where the
 /// catalog is absent, and the parsed fault-injection `profiles`. `Ok` holds one of three objects:
@@ -87,11 +92,18 @@ const JUDGED_RECORD_LIMIT: u64 = u64::MAX;
 /// anonymous file nor be created under a fresh name, or its name cannot be unlinked; if an output file
 /// cannot be shared with the child; if a variable name holds `=` behind its first byte; if the child
 /// fails to start; if the wait reports a stopped child or returns an error other than `ECHILD`; or if
-/// an output file cannot be read or closed. `rerun` returns [`Refusal::unfit`], which holds no
-/// sentence, where the read of an output of the child finds no room in memory, or where the reader
-/// or the parser of the record the child wrote at exit 0 or 1 returns that fault. A symbolic link at
-/// the scratch directory's name, or a failed removal of the scratch directory, replaces the earlier
-/// result with a fault.
+/// an output file cannot be rewound or closed, or cannot be read where `rerun` reads it: at most
+/// [`PRINTED_MOST`] bytes of standard output, and standard error whole at exit 2 and where the
+/// result names the exit and the last line. `rerun` returns [`Refusal::unfit`], which holds no
+/// sentence, where one of these two reads finds no room in memory, or where the reader or the
+/// parser of the record the child wrote at exit 0 or 1 returns that fault. Standard error of any
+/// length stays unread where `rerun` admits the record or refuses its verdict against the exit.
+///
+/// A fault of the start, of the wait, of a rewind or of a read, and the marked fault of the
+/// record, go ahead of a failed close of an output file. A failed close replaces the object of a
+/// rerun that ended without such a fault. A symbolic link at the scratch directory's name, or a
+/// failed removal of the scratch directory, replaces every earlier result, a fault included, with
+/// a fault.
 ///
 /// # Panics
 ///
@@ -153,6 +165,7 @@ pub fn rerun(
 /// - At code 2 the refusal runs from the first line starting with `gameday-judge: ` to the end of the
 ///   text, or is the last line if no line starts with that prefix. `ended` strips the prefix and the
 ///   suffix `; no record written` when the refusal has both, and gives `missing` with the rest.
+///   `ended` reads `said` in these two places alone.
 /// - For a record from [`judged_record`], `ended` admits the record if code 0 accompanies the verdict
 ///   `HELD` or code 1 accompanies another verdict. It refuses mismatched code and verdict pairs.
 /// - Every other code, and code 0 or 1 without such a record, gives `missing` with the code and the
@@ -175,15 +188,17 @@ pub fn ended(
     let Some(code) = code else {
         return Ok(with_image(Text::from(LOST), Value::Null));
     };
-    concluded(code, image_line(printed), said, written, evidence)
+    concluded(code, image_line(printed), || Ok(said), written, evidence)
 }
 
 /// `concluded` is [`ended`] for a child that ended with `code`, where `image` is the digest of its
-/// image line, and returns the marked fault of [`parsed`] as it came.
-fn concluded(
+/// image line and `said` gives the child's standard error. `concluded` calls `said` once, and only
+/// where a sentence quotes that text: at code 2, and where the result names the code and the last
+/// line. It returns the fault of `said` and the marked fault of [`parsed`] as they came.
+fn concluded<S: AsRef<[u8]>>(
     code: i32,
     image: Option<&str>,
-    said: &[u8],
+    said: impl FnOnce() -> Result<S, Refusal>,
     written: &Path,
     evidence: &Text,
 ) -> Result<Value, Refusal> {
@@ -193,15 +208,15 @@ fn concluded(
         Some(digits) if code != 126 && code != 127 => Value::String(Text::from(digits)),
         _ => Value::Null,
     };
-    let decoded = || {
-        let mut said = backslashed(said);
+    let decoded = || -> Result<String, Refusal> {
+        let mut said = backslashed(said()?.as_ref());
         if said.ends_with('\n') {
             said.pop();
         }
-        said
+        Ok(said)
     };
     if code == 2 {
-        let said = decoded();
+        let said = decoded()?;
         // The refusal runs to the end of `said`: a name the judge quotes can hold a line feed.
         let whole = lead_at(&said).map_or(last_line(&said), |at| &said[at..]);
         let refused = whole
@@ -239,7 +254,7 @@ fn concluded(
         result.insert("image_sha256", image);
         return Ok(Value::Object(result));
     }
-    let said = decoded();
+    let said = decoded()?;
     let sentence = text!(
         "the game-day judge fails on the evidence directory ",
         evidence.repr(),
@@ -436,24 +451,58 @@ fn inside(
     let err = capture(scratch, request.unnamed)?;
     let ran = started(request, program, words, &paths, &out, &err);
     let out_closed = (request.close)(out);
-    let err_closed = (request.close)(err);
-    let ran = ran?;
-    out_closed.and(err_closed).map_err(|error| {
-        Refusal::fault(text!(
-            "an output file of the game-day judge cannot be closed: ",
-            strerror(&error)
-        ))
-    })?;
-    match ran {
-        Ran::Lost => ended(None, &[], &[], &paths.record, request.evidence),
-        Ran::Ended { code, image, said } => concluded(
-            code,
-            image.as_deref(),
-            &said,
-            &paths.record,
-            request.evidence,
-        ),
-    }
+    let (result, err_closed, reader_closed) = match ran {
+        Ok(Ran::Ended {
+            code: code @ (0 | 1),
+            image,
+        }) => {
+            // The record is read behind the checked close of both output files, and the sentence
+            // for a child that wrote no record still quotes standard error. `reader` is a second
+            // descriptor of that file, taken ahead of the file's checked close and closed behind
+            // the conclusion, which reads through it only for that sentence.
+            let reader = err.try_clone();
+            let err_closed = (request.close)(err);
+            let said = || match &reader {
+                Ok(reader) => read_all(reader),
+                Err(error) => Err(unread(error)),
+            };
+            let value = concluded(
+                code,
+                image.as_deref(),
+                said,
+                &paths.record,
+                request.evidence,
+            );
+            (value, err_closed, reader.map_or(Ok(()), close))
+        }
+        Ok(Ran::Ended { code, image }) => {
+            let said = || read_all(&err);
+            let value = concluded(
+                code,
+                image.as_deref(),
+                said,
+                &paths.record,
+                request.evidence,
+            );
+            (value, (request.close)(err), Ok(()))
+        }
+        Ok(Ran::Lost) => {
+            let value = ended(None, &[], &[], &paths.record, request.evidence);
+            (value, (request.close)(err), Ok(()))
+        }
+        Err(fault) => (Err(fault), (request.close)(err), Ok(())),
+    };
+    let value = result?;
+    out_closed
+        .and(err_closed)
+        .and(reader_closed)
+        .map_err(|error| {
+            Refusal::fault(text!(
+                "an output file of the game-day judge cannot be closed: ",
+                strerror(&error)
+            ))
+        })?;
+    Ok(value)
 }
 
 struct Paths {
@@ -465,11 +514,7 @@ struct Paths {
 
 enum Ran {
     Lost,
-    Ended {
-        code: i32,
-        image: Option<String>,
-        said: Vec<u8>,
-    },
+    Ended { code: i32, image: Option<String> },
 }
 
 fn started(
@@ -488,7 +533,9 @@ fn started(
     environ::check(&given).map_err(|error| cannot_start(&error.to_string()))?;
     let mut unshared = None;
     // Each command holds a descriptor of each output file and is dropped inside the start, so the
-    // two closes in `inside` are the last of each file in this process.
+    // two checked closes in `inside` are the last of standard output's file in this process, and
+    // of standard error's file but for the reader that `inside` holds across the second of them
+    // at exit 0 or 1.
     let spawned = git::spawned(&given, program, |judge| {
         let files = cloned(out).and_then(|stdout| Ok((stdout, cloned(err)?)));
         let (stdout, stderr) = files.map_err(|refusal| {
@@ -537,9 +584,8 @@ fn reaped(child: &mut Child, status: Waited, out: &File, err: &File) -> Result<R
     };
     rewound(out)?;
     rewound(err)?;
-    let image = image_line(&read_all(out)?).map(str::to_owned);
-    let said = read_all(err)?;
-    Ok(Ran::Ended { code, image, said })
+    let image = image_line(&read_all(out.take(PRINTED_MOST))?).map(str::to_owned);
+    Ok(Ran::Ended { code, image })
 }
 
 enum Waited {
@@ -729,27 +775,29 @@ fn joined(name: &str, value: &OsStr) -> OsString {
 
 /// `rewound` moves the offset of `file`, which the ended child shared, to the file's start.
 fn rewound(mut file: &File) -> Result<(), Refusal> {
-    file.seek(SeekFrom::Start(0)).map(drop).map_err(unread)
+    file.seek(SeekFrom::Start(0))
+        .map(drop)
+        .map_err(|error| unread(&error))
 }
 
-/// `read_all` returns the bytes of `file` from its offset to its end, or [`Refusal::unfit`], which
+/// `read_all` returns the bytes of `stream` from its place to its end, or [`Refusal::unfit`], which
 /// builds no sentence, where they find no room in memory.
-fn read_all(mut file: &File) -> Result<Vec<u8>, Refusal> {
+fn read_all(mut stream: impl Read) -> Result<Vec<u8>, Refusal> {
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).map_err(|error| {
+    stream.read_to_end(&mut bytes).map_err(|error| {
         if found_no_room(&error) {
             Refusal::unfit()
         } else {
-            unread(error)
+            unread(&error)
         }
     })?;
     Ok(bytes)
 }
 
-fn unread(error: io::Error) -> Refusal {
+fn unread(error: &io::Error) -> Refusal {
     Refusal::fault(text!(
         "an output of the game-day judge cannot be read: ",
-        strerror(&error)
+        strerror(error)
     ))
 }
 

@@ -3680,7 +3680,11 @@ and writes no trace of its commands to the standard error the refusal is read
 from. The rerun reads its
 child's wait status itself: a status
 that another handler took or the process discarded leaves the record
-unconfirmed. It admits the tool's record only at the exit the record's verdict
+unconfirmed. It reads at most 73 bytes of the child's standard output, and
+the child's standard error only at exit 2 and where it reports the exit with
+the last line, so output it does not use cannot keep it from admitting a
+record; a failed rewind, a failed close and a failed removal still can. It
+admits the tool's record only at the exit the record's verdict
 gives, 0 for `HELD` and 1 for any other verdict; a record at the other exit
 leaves the record unconfirmed with
 `the game-day judge's exit <code> contradicts its record's verdict <verdict>`.
