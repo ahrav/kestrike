@@ -1329,7 +1329,12 @@ no second rewrite, since the write that failed may still land there. A hit
 whose deadline passes while its rewrite is out ends at that deadline: the
 owner cancels the write, counts the rewrite as abandoned and takes the
 object out of the index the same way, so a drive that writes slowly shows in
-that figure and in misses. A hit that was held for its object's rewrite is
+that figure and in misses. Behind the first rewrite that fails or is
+abandoned the volume begins no further rewrite until its next start, so a
+drive that fails its writes and still reads costs the objects whose rewrites
+stood at that moment, two at most, and every other hit goes on. The count
+goes on as well, and the read wear stays uncured until a planned restart,
+which gives the rewrites back. A hit that was held for its object's rewrite is
 answered while the object is in the index. Where an invalidation, a
 replacing upload or an eviction took the object out while the hit was held,
 the hit ends with no byte and its get is answered `Closed`. The tests cut a
