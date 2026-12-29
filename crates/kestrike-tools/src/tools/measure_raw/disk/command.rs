@@ -324,8 +324,8 @@ impl Command<'_> {
             _ if word == Word::Sweep => (largest.max(MIB), DEPTH_MAX),
             _ => (0, 0),
         };
-        self.buffers(requests, queues)?;
         if kernel {
+            self.buffers(requests, queues)?;
             self.events(jobs * requests.1)?;
         }
         let steps = match self.asked.condition {
@@ -1213,6 +1213,10 @@ fn admitted<'c>(
     }
     if let Some(cpu) = asked.cpus.iter().find(|cpu| !online.contains(cpu)) {
         return Err(format!("--cpus names {cpu}, which is not online"));
+    }
+    if asked.spdk.is_some() && !(allowed.contains(&0) && online.contains(&0)) {
+        let first = "SPDK's engine starts on processor 0, on which the command may not run";
+        return Err(first.to_owned());
     }
     let split = asked.workload.as_ref().map(|path| {
         let (named, read) = (path.clone(), host.read);

@@ -491,6 +491,37 @@ fn the_kernel_s_events_bound_the_condition_and_not_the_point_through_spdk() {
 }
 
 #[test]
+fn the_available_memory_bounds_the_condition_and_not_the_point_through_spdk() {
+    let run = |condition: &str| {
+        let cell = seated("measure-raw-spdk-memory");
+        cell.write("proc/meminfo", "MemAvailable: 31 kB\n");
+        let line = format!("{}{condition} {COMMON} {POINT}", cell.drive(0));
+        let made = ran(&cell, Word::Point, "spdk", &line);
+        (made, lines(&cell, "order").is_empty())
+    };
+    assert_eq!(run(""), (Ok(()), false));
+    let short = "fio's buffers take 4194304 bytes at depth 32 on 1 queues of each drive, above 15872, \
+                 half of the memory that is available";
+    let refused = (Err(short.to_owned()), true);
+    assert_eq!(run(" --condition fresh"), refused);
+}
+
+#[test]
+fn a_command_that_may_not_run_on_processor_0_is_refused_ahead_of_any_act_through_spdk() {
+    let cell = seated("measure-raw-first-processor");
+    cell.write("proc/self/status", "Cpus_allowed_list:\t1-3\n");
+    let shape = format!("--condition fresh --cpus 1 --limit-s 600 {POINT}");
+    let line = format!("{} {shape}", cell.drive(0));
+    let refusal = ran(&cell, Word::Point, "spdk", &line).expect_err("no processor 0");
+    let expected = "SPDK's engine starts on processor 0, on which the command may not run";
+    assert_eq!(refusal, expected);
+    assert!(lines(&cell, "order").is_empty() && state_dirs(&cell) == 0);
+    assert!(!cell.at("record").exists());
+    cell.run(Word::Point, &line)
+        .expect("the kernel's road takes the point");
+}
+
+#[test]
 fn a_drive_that_another_program_opens_for_a_moment_is_bound_behind_it() {
     for said in [
         "identity: in-use device=drive0",
