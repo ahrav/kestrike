@@ -77,8 +77,8 @@ impl Source for Empty {
     }
 }
 
-/// The batch limit bounds the delay from verdict write to publication to at most seven further passes.
-const BURST: u32 = 8;
+/// The batch limit bounds the delay from verdict write to publication to at most one further pass.
+const BURST: u32 = 2;
 
 impl<P, R: Runtime> Worker<P, R> {
     pub(super) fn run(

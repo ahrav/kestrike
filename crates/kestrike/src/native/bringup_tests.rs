@@ -25,12 +25,13 @@ use super::bringup::{
 };
 use super::burst::{Burst, BurstError, BurstRefusal, BurstReport, Link, Port, Unproven};
 use super::dataplane::{
-    DataplaneError, SOURCE_PORTS, StartupReport, allowed_devices, claim, controls, current,
+    DataplaneError, SOURCE_PORTS, StartupReport, Stop, allowed_devices, claim, controls, current,
     stations, stop_functions, stop_port,
 };
 use super::dataplane_tests::{COVERS, MOUNTS, UNSHOWN, bound, host, mappings};
 use super::dma::{DmaObserved, DmaPolicy, DmaReport, IovaMode};
 use super::ena::{EnaPort, Llq, PortError, PortReading, Unclosed};
+use super::ena_reset::tests::Card;
 use super::ena_reset_log_tests::dpdk_lines_leave_standard_error;
 use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
 use super::frame_held_tests;
@@ -65,6 +66,7 @@ use crate::storage::{
 };
 
 mod boot_mark;
+mod card;
 mod frame_held;
 mod pin_order;
 mod runner;
@@ -160,6 +162,8 @@ pub(super) enum Plant {
     NoRecoveryWorker,
     /// The calling thread's core is unreadable.
     Coreless,
+    /// The scratch host's boot ID is unreadable where the inventory is checked against the host.
+    Unidentified,
     /// The header pool's release returns its proof and leaves its kind served.
     KeptPool,
     /// The receive pool's release takes effect behind the arena's release.
@@ -239,6 +243,8 @@ pub(super) enum Seen {
     /// A reading that failed: it shows nothing either way.
     Failed,
 }
+
+const ENI: &str = "0000:00:06.0";
 
 /// The code the planted unmap refusals return.
 const KEPT: OsCode = OsCode(libc::EBUSY);
@@ -365,6 +371,7 @@ pub(super) struct Script {
     handed: Cell<Option<bool>>,
     /// A case's act on the polling thread where the scripted port's driver refuses its stop: the driver's last act ahead of its failure's return, behind which the port asks its supervisor with no step of a case between.
     pub(super) at_refused_stop: RefCell<Option<Box<dyn FnMut()>>>,
+    pub(super) card: Rc<Card>,
 }
 
 impl Script {
@@ -377,6 +384,7 @@ impl Script {
 
     /// Records the release `stage` and tells whether the script refuses it.
     fn down(&self, stage: ReleaseStage) -> bool {
+        self.card.released(stage);
         self.log.borrow_mut().push(Step::Down(stage));
         self.counted.downs.fetch_add(1, Ordering::SeqCst);
         self.plants(Plant::Refuse(stage)) || self.plants(Plant::Late(stage))
@@ -569,6 +577,10 @@ fn occupy(state: &OpsState, refused: u64, out: u32) {
 
 impl Stages<TestPlatform> for Scripted {
     fn current(&mut self, mappings: &Mappings) -> Result<(), DataplaneError> {
+        if self.script.plants(Plant::Unidentified) {
+            let identity = self.host.1.join("proc/sys/kernel/random/boot_id");
+            std::fs::remove_file(identity).expect("the scratch host's boot ID");
+        }
         current(&self.host.0, mappings)
     }
 
@@ -692,6 +704,7 @@ impl Stages<TestPlatform> for Scripted {
         if refused {
             return Err(EnvError::Init(-libc::ENOMEM));
         }
+        self.script.card.probed();
         Ok(Environment::detached())
     }
 
@@ -763,10 +776,13 @@ impl Stages<TestPlatform> for Scripted {
             false => 0,
         };
         let mut at_refused = self.script.at_refused_stop.take();
+        let card = Rc::clone(&self.script.card);
         let port = port
             .leased(registration.device_attached())
+            .device(Rc::clone(&card))
             .driver_stop(move |_| {
                 if !unproven {
+                    card.driver_stopped();
                     return 0;
                 }
                 if let Some(act) = at_refused.as_mut() {
@@ -897,6 +913,7 @@ impl Stages<TestPlatform> for Scripted {
         }
         let role = receive.ops().role();
         assert_eq!(role, Role::Receive, "the port starts over its receive pool");
+        self.script.card.started();
         let eni = &mappings.eni.as_ref().unwrap().eni;
         Ok(StartupReport {
             dma: registration.report(),
@@ -992,7 +1009,7 @@ impl Stages<TestPlatform> for Scripted {
         _: &Environment,
         mappings: &Mappings,
         controller: bool,
-    ) -> Result<(), Unproven> {
+    ) -> Result<(), String> {
         // The call is recorded first, so a case reads from the script's log whether the release called the stop at all.
         let refused = self.script.down(ReleaseStage::PortStop);
         self.script.handed.set(Some(controller));
@@ -1017,7 +1034,11 @@ impl Stages<TestPlatform> for Scripted {
                 config.write_all_at(&PROBED.to_le_bytes(), 4).unwrap();
             });
         }
-        stop_functions([Ok((function, held))])
+        let stop = match held {
+            true => Stop::Reset(Rc::clone(&self.script.card)),
+            false => Stop::Read,
+        };
+        stop_functions([(ENI, Ok((function, stop)))])
     }
 
     fn claims(&self) -> bool {

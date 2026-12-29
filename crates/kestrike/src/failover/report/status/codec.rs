@@ -291,7 +291,8 @@ fn fields(part: &mut ZonePart, f: &mut impl Fields) -> Result<(), ReportError> {
     f.coded(&Reason::ALL, &mut part.gate_reason)?;
     field(paired(part.gate_state, part.gate_reason))?;
     f.label(HOLD_ALARMS, &mut part.gate_hold_alarm)?;
-    field(part.gate_hold_alarm == HoldAlarm::Clear || part.gate_state == Some(State::Held))?;
+    let waits = [State::Held, State::Verifying, State::Admitting].map(Some);
+    field(part.gate_hold_alarm == HoldAlarm::Clear || waits.contains(&part.gate_state))?;
     f.count(&mut part.owners_ended)?;
     field(u64::from(part.owners_ended) <= MAX_SLOTS as u64)?;
     f.count(&mut part.enrolling_past)?;

@@ -1482,7 +1482,6 @@ fn two_resumed_rows(log: fn(&World) -> [Action; 2]) -> (World, Gate, [Action; 2]
         assert_eq!(started.admitted, []);
     }
     gate.rebuild([rows[1]], [], None, world.now_us).unwrap();
-    world.later(1);
     for row in rows {
         world.entry(row.shard.0.get()).exit = exit(row.id, resumed());
     }
@@ -1575,9 +1574,10 @@ fn two_resumed_actions_that_refuse_each_other_s_retry_hold_the_wave_and_raise_th
 /// in the gate under a host cap of one, and under a host cap of two beside host 2's restart, which resumed in place
 /// as well. The retry of host 2's restart is admitted behind its backoff, as the next row's is where the first
 /// row's retry is refused. Host 1's retry reads `Verifying` with `Busy` on every tick, beside host 2's unreleased
-/// retry too, and no tick raises the hold alarm. Once the reported exit has ended, host 1's retry is admitted.
+/// retry too. Once the reported exit has ended, host 1's retry is admitted.
 #[test]
-fn a_retry_refused_busy_for_its_host_s_reported_exit_alone_waits_and_raises_no_hold_alarm() {
+fn a_retry_refused_busy_for_its_host_s_reported_exit_alone_waits_and_raises_the_hold_alarm_behind_the_last_step()
+ {
     for beside in [false, true] {
         let mut world = World::new();
         let mut gate = gate_with(if beside { 2 } else { 1 }, 2);
@@ -1607,7 +1607,8 @@ fn a_retry_refused_busy_for_its_host_s_reported_exit_alone_waits_and_raises_no_h
             (State::Held, Some(Reason::Resumed), vec![], None, false),
             "beside: {beside}"
         );
-        let waiting = (State::Verifying, Some(Reason::Busy), vec![], None, false);
+        let waits = |alarm| (State::Verifying, Some(Reason::Busy), vec![], None, alarm);
+        let waiting = waits(false);
         world.later(100);
         let behind = tick(&mut gate, &mut world, Vec::new());
         if beside {
@@ -1624,12 +1625,12 @@ fn a_retry_refused_busy_for_its_host_s_reported_exit_alone_waits_and_raises_no_h
         } else {
             assert_eq!(left(&gate, &behind), waiting);
         }
-        for later_us in [4_900, 25_000] {
+        for (later_us, alarm) in [(4_900, !beside), (25_000, true)] {
             world.later(later_us);
             let outcome = tick(&mut gate, &mut world, Vec::new());
             assert_eq!(
                 left(&gate, &outcome),
-                waiting,
+                waits(alarm),
                 "beside: {beside}, {later_us} later"
             );
         }
@@ -1649,7 +1650,7 @@ fn a_retry_refused_busy_for_its_host_s_reported_exit_alone_waits_and_raises_no_h
 
 /// A retry that the canary refuses waits on it, whatever else holds the retry's host. Two restored restarts of host
 /// 2 resumed in place behind release 1's canary, host 1's restart, which is unreleased and has not resumed. The tick
-/// reads `Verifying` with `Canary` and runs no hold-alarm timer: the canary stands inside the progress bound. Once
+/// reads `Verifying` with `Canary`: the canary stands inside the progress bound. Once
 /// the canary reads full evidence, the first row's retry is refused `Busy` for the second row and the tick holds,
 /// with the hold alarm from the hold-alarm bound on.
 #[test]
@@ -1667,16 +1668,16 @@ fn two_resumed_restarts_of_one_host_wait_on_an_unverified_canary_and_hold_once_i
         world.entry(row.shard.0.get()).exit = exit(row.id, resumed());
     }
     let ticks = [
-        (0, State::Held, Reason::Resumed),
-        (100, State::Verifying, Reason::Canary),
-        (4_900, State::Verifying, Reason::Canary),
+        (0, State::Held, Reason::Resumed, false),
+        (100, State::Verifying, Reason::Canary, false),
+        (4_900, State::Verifying, Reason::Canary, true),
     ];
-    for (later_us, state, reason) in ticks {
+    for (later_us, state, reason, alarm) in ticks {
         world.later(later_us);
         let outcome = tick(&mut gate, &mut world, Vec::new());
         assert_eq!(
             left(&gate, &outcome),
-            (state, Some(reason), vec![], None, false),
+            (state, Some(reason), vec![], None, alarm),
             "{later_us} later"
         );
     }
