@@ -2701,8 +2701,10 @@ What a bad day adds:
   restarts every owner of each color that it names.
 - **A rollback** carries a new release id as well, so it takes as long as the
   whole of each color that the wave has begun, whatever share of it had moved.
-- **The zone's own rolls** count against `{wave_hosts}`: with rolls of 10 s,
-  96 hosts at one host a time took 8.7 to 11 hours.
+- **The zone's own rolls** take no place under `{wave_hosts}`, but each holds the
+  restarts of the owners that share a shard with its host. With rolls of 10 s,
+  96 hosts at one host a time took 2.7 to 3.8 hours at tenures of 600 s or
+  more, and 8.2 hours at 300 s.
 
 These figures are of the zone loop and its gate over simulated hosts, volumes
 and store, on a simulated clock. No deploy of a real zone was timed, and no
@@ -2838,13 +2840,12 @@ tenure at 1,667 changes a second it refused 4,297 of 20,684.
 - The rule has no row for deletes, for an owner whose record names no
   standby, for the first tenure behind a takeover, for a cold start, or for
   a rate that changes inside a tenure.
-- The rule counts no deploy wave. The deploy gate counts a host as a host in
-  flight while a report of it shows an owner in its roll, so the owners a
-  host holds, their tenure and the length of their roll bound the host cap
-  a wave of the zone takes, and where an owner's host and its standby's
-  host stand in their rolls together on most ticks no cap gives the wave
-  its admissions ([RB-wave](runbooks/failover/RB-wave.md), What the code
-  does, gives the rule at the host cap).
+- The rule counts no deploy wave. The deploy gate restarts no owner beside a
+  roll of its standby's host, nor on a host that stands by for an owner in
+  its roll, and where an owner's host and its standby's host stand in their
+  rolls together on most ticks no cap gives the wave its admissions
+  ([RB-wave](runbooks/failover/RB-wave.md), What the code does, gives the
+  rule at the host cap).
 - No device ran, and a device's answer times are its own.
 
 ## A worked example
