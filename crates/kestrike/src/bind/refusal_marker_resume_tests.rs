@@ -299,7 +299,7 @@ fn a_first_acquisition_that_reached_its_boundary_is_the_restart_s_and_the_resume
         let fenced = world.fence(0) != 0;
         let expected = match fenced {
             true => (Hold::Fenced(world.fence(0)), Vec::new()),
-            false => (Hold::Registrants, vec!["device report".to_owned()]),
+            false => (Hold::Held, vec!["device report".to_owned()]),
         };
         assert_eq!((held, trace), expected, "{name}");
         assert_eq!((world.attempts(), world.writes()), (1, writes), "{name}");

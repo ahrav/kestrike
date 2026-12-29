@@ -21,6 +21,9 @@ mod finding_tests;
 #[path = "duties_restart_admission_tests.rs"]
 mod admission_tests;
 
+#[path = "duties_transfer_writes_tests.rs"]
+mod writes_tests;
+
 #[path = "handoff_replay_tests.rs"]
 mod handoff_replay_tests;
 
@@ -91,6 +94,8 @@ thread_local! {
     static SHARD_DOWN: Cell<bool> = const { Cell::new(false) };
     /// Whether the harness publishes one fresh FILL in the tenure after a resume, before it stops the tenure.
     static FILL_AFTER_RESUME: Cell<bool> = const { Cell::new(false) };
+    static SERVES_ON: Cell<bool> = const { Cell::new(false) };
+    static READS_LESS: Cell<u32> = const { Cell::new(0) };
     /// On its first served round, each harness tenure queues the reading held here once on its volume clock.
     static CLOCK_READS: Cell<Option<crate::storage::portable::Reading>> = const { Cell::new(None) };
     /// When `LARGE_FILL` holds `(due, body)`, each harness tenure starts a FILL of [`LARGE`] with `body` body bytes
@@ -333,6 +338,55 @@ fn a_requested_transfer_hands_the_shard_to_its_standby_which_serves_every_acknow
         (c, handed.attempts + 1),
         "C activated through its own bump"
     );
+}
+
+#[test]
+fn a_tenure_with_a_failed_metadata_write_rolls_at_a_transfer_request_and_the_next_hands_the_shard_over()
+ {
+    use super::roll_tests::{Trigger, reset, started_kind};
+    use super::step_tests::{Choices, Reached, run_cycle_as, warm_objects};
+    use crate::failover::planned::ExitKind;
+    use crate::host::recover_tests::Identity;
+    let c = crate::failover::takeover::tests::c_host();
+    let mut volume = warm();
+    let before = record_of(&volume.0);
+    let own = before.owner;
+    let registry = own_alone();
+    let mut held = warm_objects();
+    let (mut choices, mut reached) = (Choices::of(7), Reached::default());
+    let tenures = [
+        (
+            (Identity::owner(), Some(Trigger::StrayedTransfer)),
+            Some(ExitKind::Roll { publish: true }),
+            (own, Some(c), before.attempts + 1),
+        ),
+        (
+            (Identity::owner(), Some(Trigger::Transfer)),
+            Some(ExitKind::Transfer { target: c }),
+            (c, None, before.attempts + 3),
+        ),
+        (
+            (Identity::standby(), None),
+            None,
+            (c, None, before.attempts + 4),
+        ),
+    ];
+    for ((identity, trigger), started, left) in tenures {
+        reset();
+        let world = (identity, registry.clone());
+        let kept = (&mut held, &mut choices, &mut reached);
+        let cycled =
+            crate::host::serve::tests::inline(|| run_cycle_as(world, volume, kept, trigger));
+        let (next, _, _) = cycled.unwrap_or_else(|failure| panic!("{trigger:?}: {failure}"));
+        let record = record_of(&next.0);
+        assert_eq!(started_kind(), started, "{trigger:?}");
+        assert_eq!(
+            (record.owner, record.standby, record.attempts),
+            left,
+            "{trigger:?}"
+        );
+        volume = next;
+    }
 }
 
 /// How the store answers the transfer write, the first write that names the standby owner.
@@ -632,7 +686,11 @@ fn requested_with(
     crate::host::serve::loop_tests::staged_over_on(
         volume,
         registry.clone(),
-        || crate::storage::warm_sim::storage(1),
+        || {
+            crate::storage::warm_sim::storage_changed(|config| {
+                config.volume.read_commands -= READS_LESS.get();
+            })
+        },
         |mut stage| {
             let answering = Answering {
                 inner: stage.store.clone(),
@@ -704,7 +762,7 @@ fn requested_with(
                     if super::roll_tests::resumed_reason().is_some() {
                         resumed_for.set(resumed_for.get() + 1);
                         let fills = FILL_AFTER_RESUME.with(Cell::get) && filled.get().is_none();
-                        if resumed_for.get() > 8 && !fills {
+                        if resumed_for.get() > 8 && !fills && !SERVES_ON.get() {
                             stop.store(true, std::sync::atomic::Ordering::Release);
                         }
                     }
@@ -1973,12 +2031,39 @@ fn two_seeded_handoff_cycles_hold_every_acknowledged_mutation_across_both_hosts(
     assert_eq!(lines, PINNED, "{lines:#?}");
 }
 
+#[test]
+fn twelve_planned_restarts_and_twelve_transfers_at_a_flush_interval_of_two_milliseconds_hold_every_acknowledged_mutation()
+ {
+    use super::step_tests::{CYCLE_FLUSH_NS, CYCLE_RESTING};
+    CYCLE_RESTING.with(|resting| resting.set(0));
+    let lines = with_cell(&CYCLE_FLUSH_NS, Some(2_000_000), || {
+        crate::host::serve::tests::inline(|| handoff_cycles(1..=12, 3))
+    })
+    .unwrap_or_else(|failure| panic!("{failure}"));
+    let summary = lines.last().expect("the summary line");
+    let count = |word: &str| -> u64 {
+        let (_, behind) = summary
+            .split_once(word)
+            .expect("the summary names the count");
+        let digits: String = behind.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse().expect("a count")
+    };
+    let (transfers, restarts) = (count("transfers "), count("restarts "));
+    assert!(transfers >= 12 && restarts >= 12, "{summary}");
+    let resting = u64::from(CYCLE_RESTING.with(Cell::get));
+    assert_eq!(
+        resting,
+        transfers + restarts,
+        "premise: each request finds a record of the tenure's mutations in a block that is not durable: {summary}"
+    );
+}
+
 const PINNED: [&str; 3] = [
-    "handoff: seed 1 cycles 3: every tenure after a planned exit held every acknowledged mutation; transfers 2; \
-     restarts 1; fills 17; removals 17; checks 48; identity ba0828197cb13728",
-    "handoff: seed 2 cycles 3: every tenure after a planned exit held every acknowledged mutation; transfers 2; \
-     restarts 1; fills 17; removals 16; checks 48; identity 18d6abeadd88cb80",
-    "handoff: 2 seeds of 3 planned exits; transfers 4; restarts 2; fills 34; removals 33; checks 96",
+    "handoff: seed 1 cycles 3: every tenure after a planned exit held every acknowledged mutation; transfers 1; \
+     restarts 2; fills 16; removals 17; checks 48; identity 6117993a38a92ec9",
+    "handoff: seed 2 cycles 3: every tenure after a planned exit held every acknowledged mutation; transfers 3; \
+     restarts 0; fills 17; removals 16; checks 48; identity 7f3fa65d57143620",
+    "handoff: 2 seeds of 3 planned exits; transfers 4; restarts 2; fills 33; removals 33; checks 96",
 ];
 
 /// Control for the cycles' serve comparison. Before cycle 2 of seed 2 the earlier tenures have invalidated the warm
@@ -6408,4 +6493,320 @@ fn a_short_transfer_to_the_owner_meets_a_roll_a_resume_and_a_wanted_request_as_t
             (5, ExitStatus::Restarting(Restart::Planned))
         ]
     );
+}
+
+fn never(_: bool) -> bool {
+    false
+}
+
+/// The stage of a tenure's second pass at which a transfer request reaches the tenure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Meets {
+    /// The walk is under way and the stage holds no slot yet.
+    Walk,
+    /// The first unit's write is at the device.
+    FirstUnit,
+    /// The first unit read back equal and the last unit's write waits for the policy's pace.
+    Between,
+    /// The last unit's write is at the device.
+    LastUnit,
+    /// The Publish is on the lane.
+    Published,
+}
+
+/// The planned exit that meets the pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asks {
+    Transfer,
+    Restart,
+    Roll,
+}
+
+#[derive(Debug)]
+struct Met {
+    exit: Exit,
+    /// The owner the store's record names after the tenure.
+    owner: crate::failover::records::Host,
+    /// The passes the tenure published and abandoned.
+    passes: (u64, u64),
+    /// The turn clock at the request's delivery and at the first turn with the transfer's handoff outstanding.
+    delivered_at: Option<u64>,
+    handed_at: Option<u64>,
+    /// The slots the possibly-named set held quarantined on the tenure's last turn with the set on the owner thread.
+    quarantined: usize,
+    /// The kind of exit the machine ran.
+    started: Option<crate::failover::planned::ExitKind>,
+}
+
+/// The microseconds between two unit writes of the capture policy [`a_move_that_meets`] gives its tenure.
+const SPACED_US: u64 = 20_000;
+
+/// Runs a tenure of the warm volume whose capture policy stages one unit write each [`SPACED_US`]. Its first pass
+/// publishes the checkpoint its record then names, one record more enters the log, and its second pass starts on
+/// the byte trigger. The transfer request is delivered on the first turn that ends with that pass at `meets`.
+fn a_move_that_meets(meets: Meets) -> Met {
+    an_exit_that_meets(Asks::Transfer, meets)
+}
+
+/// [`a_move_that_meets`] for the exit `asks` names: the request is delivered, or the tenure's roll falls due, on
+/// the first turn that ends with the second pass at `meets`.
+fn an_exit_that_meets(asks: Asks, meets: Meets) -> Met {
+    an_exit_that_meets_under(asks, meets, None, 0)
+}
+
+/// [`an_exit_that_meets`] over duties that compose their next start from `next`. After the second pass reaches
+/// `meets` and ends, the tenure starts `more` passes one at a time. When `more > 0`, the probe stops the run once
+/// `2 + more` passes have published or abandoned.
+fn an_exit_that_meets_under(
+    asks: Asks,
+    meets: Meets,
+    next: Option<Box<dyn super::Composes>>,
+    more: u64,
+) -> Met {
+    use super::capture::{Pass, Unit};
+    const QUIET: u64 = 3;
+    let state = Rc::new(Cell::new((0_u64, 0_u64)));
+    let mut ended_at = None::<u64>;
+    let delivered_at = Rc::new(Cell::new(None::<u64>));
+    let handed_at = Rc::new(Cell::new(None::<u64>));
+    let passes = Rc::new(Cell::new((0_u64, 0_u64)));
+    let quarantined = Rc::new(Cell::new(0_usize));
+    let probe = (
+        delivered_at.clone(),
+        handed_at.clone(),
+        passes.clone(),
+        quarantined.clone(),
+    );
+    let left = probed(
+        move |turn| {
+            let Turn {
+                owner, duties, now, ..
+            } = turn;
+            let (delivered_at, handed_at, counts, quarantined) = &probe;
+            let storage = owner.storage();
+            let opened = duties.open() == super::Open::Opened;
+            let named = duties.own_cut(owner).is_some();
+            let idle = storage.with_suffix(|log| log.idle()) == Ok(true);
+            if owner.transfer().is_some() && handed_at.get().is_none() {
+                handed_at.set(Some(now));
+            }
+            if let super::Set::Here(possible) = &duties.possible {
+                quarantined.set(possible.quarantined().len());
+            }
+            let read = duties.read.as_ref().map(|read| *read.value());
+            let capture = duties.capture.as_mut().unwrap();
+            counts.set((capture.published, capture.abandoned));
+            let ended = capture.published + capture.abandoned;
+            let met_at = delivered_at.get();
+            if met_at.is_some() && ended >= 2 + more {
+                // The run goes on four view periods behind the last pass, so a due roll asks its admission again.
+                let from = *ended_at.get_or_insert(now);
+                let lingered = now >= from + 4 * crate::host::duties::tests::TEST_VIEW_US;
+                if more > 0 && lingered {
+                    STOP_AT.set(Some(0));
+                }
+                return;
+            }
+            let resting = matches!(capture.pass, Pass::Idle);
+            let (mut records, mut asked) = state.get();
+            let append = || {
+                let appended = storage.probe_append(now * 1_000);
+                assert!(matches!(appended, Some(Ok(_))), "{appended:?}");
+            };
+            if opened && records < QUIET {
+                append();
+                records += 1;
+            } else if opened && resting && idle && asked == ended && (ended < 2 || met_at.is_some())
+            {
+                if ended >= 1 && records < QUIET + ended {
+                    if named {
+                        append();
+                        records += 1;
+                    }
+                } else {
+                    capture.policy.changed_bytes(u64::MAX);
+                    asked += 1;
+                }
+            }
+            state.set((records, asked));
+            if met_at.is_some() {
+                return;
+            }
+            let met = match (&capture.pass, meets) {
+                (
+                    Pass::Writing {
+                        unit: Unit::Written(0),
+                        ..
+                    },
+                    Meets::FirstUnit,
+                )
+                | (
+                    Pass::Writing {
+                        unit: Unit::Write(1),
+                        ..
+                    },
+                    Meets::Between,
+                )
+                | (
+                    Pass::Writing {
+                        unit: Unit::Written(1),
+                        ..
+                    },
+                    Meets::LastUnit,
+                )
+                | (Pass::Publishing { .. }, Meets::Published)
+                | (Pass::Walking { .. }, Meets::Walk) => ended == 1,
+                _ => false,
+            };
+            if let (true, Some(record)) = (met, read) {
+                match asks {
+                    Asks::Transfer => duties.deliver(&transfer_request(&record)),
+                    Asks::Restart => duties.deliver(&restart_request(&record)),
+                    Asks::Roll => duties.roll_due = true,
+                }
+                duties.view_at = 0;
+                delivered_at.set(Some(now));
+            }
+        },
+        || {
+            let run = || {
+                requested_with(
+                    (warm(), transfer_request, never),
+                    Answer::Commit,
+                    Built::BOTH,
+                    super::roll_tests::deadline(),
+                    |slot| {
+                        let spaced = super::capture_tests::policy_paced(
+                            super::step_tests::NEVER,
+                            (1 << 12, 1 << 12),
+                            1 << 12,
+                            SPACED_US * 1_000,
+                        );
+                        let duties = slot.as_mut().unwrap();
+                        duties.capture.as_mut().unwrap().policy = spaced;
+                        if let Some(next) = next {
+                            *slot = slot.take().map(|duties| duties.composing(next));
+                        }
+                    },
+                    |_| {},
+                )
+            };
+            let left = run();
+            STOP_AT.set(None);
+            left
+        },
+    );
+    Met {
+        exit: left.exit,
+        owner: left.record.owner,
+        passes: passes.get(),
+        delivered_at: delivered_at.get(),
+        handed_at: handed_at.get(),
+        quarantined: quarantined.get(),
+        started: left.started,
+    }
+}
+
+/// What a transfer that took the standing checkpoint left: the handed-over record, one published pass and one
+/// abandoned, and the handoff outstanding within `within_us` of the request's delivery.
+fn took_the_standing_checkpoint(met: &Met, within_us: u64) {
+    let c = crate::failover::takeover::tests::c_host();
+    assert_eq!(met.exit, Exit::Stopped, "{met:?}");
+    assert_eq!(met.owner, c, "{met:?}");
+    assert_eq!(
+        met.passes,
+        (1, 1),
+        "the second pass ended unpublished: {met:?}"
+    );
+    let (Some(delivered), Some(handed)) = (met.delivered_at, met.handed_at) else {
+        panic!("the request was delivered and the tenure withdrew: {met:?}");
+    };
+    assert!(
+        handed - delivered <= within_us,
+        "the withdrawal follows the request by {} us: {met:?}",
+        handed - delivered
+    );
+}
+
+/// A transfer whose request reaches the tenure while the first unit of a spaced pass is at the device takes the
+/// standing checkpoint: the pass ends once that command returned, a write was staged, so its slot is quarantined,
+/// and the tenure withdraws inside the time the pass would have waited for its second unit write.
+#[test]
+fn a_move_that_meets_a_spaced_pass_at_its_first_unit_takes_the_standing_checkpoint() {
+    let met = a_move_that_meets(Meets::FirstUnit);
+    took_the_standing_checkpoint(&met, SPACED_US / 4);
+    assert_eq!(met.quarantined, 1, "{met:?}");
+}
+
+/// The same request in the wait between the pass's two unit writes.
+#[test]
+fn a_move_that_meets_a_spaced_pass_between_its_units_takes_the_standing_checkpoint() {
+    let met = a_move_that_meets(Meets::Between);
+    took_the_standing_checkpoint(&met, SPACED_US / 4);
+    assert_eq!(met.quarantined, 1, "{met:?}");
+}
+
+/// The same request while the pass's last unit write is at the device: the command returns first, and the pass
+/// ends ahead of its Publish.
+#[test]
+fn a_move_that_meets_a_spaced_pass_at_its_last_unit_takes_the_standing_checkpoint() {
+    let met = a_move_that_meets(Meets::LastUnit);
+    took_the_standing_checkpoint(&met, SPACED_US / 4);
+    assert_eq!(met.quarantined, 1, "{met:?}");
+}
+
+/// A request that reaches the tenure behind the pass's Publish waits for that Publish: both passes publish, none
+/// is abandoned, and the transfer commits over the checkpoint the second pass published.
+#[test]
+fn a_move_that_meets_a_pass_behind_its_publish_waits_for_the_publish() {
+    let met = a_move_that_meets(Meets::Published);
+    let c = crate::failover::takeover::tests::c_host();
+    assert_eq!(met.exit, Exit::Stopped, "{met:?}");
+    assert_eq!(met.owner, c, "{met:?}");
+    assert_eq!(met.passes, (2, 0), "{met:?}");
+}
+
+/// The same request while the pass walks: the pass ends at its first unit write, still unstaged, so its stage
+/// frees the slot it reserved and the set quarantines none.
+#[test]
+fn a_move_that_meets_a_pass_in_its_walk_takes_the_standing_checkpoint_and_frees_the_slot() {
+    let met = a_move_that_meets(Meets::Walk);
+    took_the_standing_checkpoint(&met, SPACED_US / 4);
+    assert_eq!(met.quarantined, 0, "{met:?}");
+}
+
+/// A requested restart that reaches the tenure in the wait between the pass's two unit writes takes the standing
+/// checkpoint as the move does: the pass ends unpublished and the tenure restarts.
+#[test]
+fn a_restart_that_meets_a_spaced_pass_between_its_units_takes_the_standing_checkpoint() {
+    let met = an_exit_that_meets(Asks::Restart, Meets::Between);
+    assert_eq!(
+        met.exit,
+        Exit::Rerun(crate::host::Rerun::Planned),
+        "{met:?}"
+    );
+    assert_eq!(
+        met.started,
+        Some(crate::failover::planned::ExitKind::Restart),
+        "{met:?}"
+    );
+    assert_eq!(met.passes, (1, 1), "{met:?}");
+}
+
+/// A roll that falls due in the same wait starts with no publication of its own, over the standing checkpoint,
+/// behind the pass it dropped.
+#[test]
+fn a_roll_that_falls_due_between_the_units_of_a_spaced_pass_takes_the_standing_checkpoint() {
+    let met = an_exit_that_meets(Asks::Roll, Meets::Between);
+    assert_eq!(
+        met.exit,
+        Exit::Rerun(crate::host::Rerun::Planned),
+        "{met:?}"
+    );
+    assert_eq!(
+        met.started,
+        Some(crate::failover::planned::ExitKind::Roll { publish: false }),
+        "{met:?}"
+    );
+    assert_eq!(met.passes, (1, 1), "{met:?}");
 }

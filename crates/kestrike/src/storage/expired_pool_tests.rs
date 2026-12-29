@@ -343,4 +343,18 @@ fn a_call_under_the_mark_is_the_policy_s_while_the_window_rests() {
         behind.placed
     );
     drop(leases);
+    let mut calls = 0;
+    while storage.maintain_totals().placed == 0 && calls < 100 {
+        call();
+        calls += 1;
+    }
+    let at = storage.domain_report().unwrap();
+    assert!(
+        storage.maintain_totals().placed > 0 && at.free_units < at.low_units,
+        "no victim by place in the {calls} calls behind the rest's twelve, with {} units free under a mark of {}. \
+         The wrong form counts the rest in the window's own steps alone, so it lasts until the policy has \
+         refilled the mark",
+        at.free_units,
+        at.low_units
+    );
 }
