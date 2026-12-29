@@ -7263,6 +7263,197 @@ fn an_entry_that_encodes_only_without_its_status_s_exit_label_is_left_out_and_th
     );
 }
 
+/// [`Agent::takes`] answers for a status as the receipt and the seal then do with it. `receive` and the seal
+/// own the rules, and `takes` reads them a second time: this table holds the two readings together. Each
+/// row asks `takes` of one agent, gives that agent the status in a turn whose seal is due, and reads what
+/// the agent did: whether the status took its volume's row at that turn, whether the sealed report carries
+/// the status's own entry under its phase and label, and the report's count of refused entries. Each row's
+/// entry says its row's number as its attempt count, so no other row's entry reads as its own. The
+/// expectations are literals, and `takes` answers true exactly where the status took the row and the report
+/// carries its entry. The rows stand on each side of each rule: a tenure's sample again with equal counts is
+/// taken, and one whose `io` fell or whose `completions` fell is dropped; a status of an earlier tenure is
+/// dropped, and one of a later tenure with lower counts and one of a later incarnation under an earlier
+/// tenure are taken; a status of an earlier incarnation is dropped, and one of the same incarnation is
+/// taken; an entry that is its status's own and does not encode under the status's exit label is taken by
+/// the receipt and left out by the seal, which counts it; a final held status is taken and sealed from its
+/// latch; a `Starting` status with no entry of that incarnation is dropped behind it, and one of the next
+/// incarnation, and a second one of that, are taken and carry nothing. A `receive` whose rule changed
+/// and left `takes` behind, or a `takes` that read a rule otherwise, fails the row on that rule's side.
+#[test]
+fn takes_answers_for_each_status_as_the_receipt_and_the_seal_then_do() {
+    let sample = |nth: u32, run: u32, epoch: u32, (io, completions): (u64, u64)| {
+        let serving = reporting_status(1);
+        let tenure = ShardGeneration::new(3).zip(ActivatedEpoch::new(epoch));
+        let mut entry = VolumeEntry {
+            tenure,
+            ..serving.entry.expect("the serving entry")
+        };
+        entry.recovery.attempts = Some(nth);
+        Status {
+            incarnation: incarnation(run),
+            tenure,
+            io,
+            completions,
+            entry: Some(entry),
+            ..serving
+        }
+    };
+    let numbered = |nth: u32, status: Status| {
+        let mut entry = status.entry.expect("an entry");
+        entry.recovery.attempts = Some(nth);
+        Status {
+            entry: Some(entry),
+            ..status
+        }
+    };
+    let held =
+        |nth: u32, run_of: u32| numbered(nth, held_final(&record(1, OWN, Some(11)), run(run_of)));
+    let unstamped = {
+        let held = held(10, 7);
+        Status {
+            tenure: held.entry.and_then(|entry| entry.tenure),
+            ended: Some(Ended::Stopped),
+            ..held
+        }
+    };
+    let starting = |run_of: u32| Status {
+        ended: Some(Ended::Held),
+        ..Status::idle(
+            Shard::new(1).unwrap(),
+            volume(1),
+            run(run_of),
+            Phase::Starting,
+        )
+    };
+    // The row's name, its status, whether the receipt takes it, whether the seal carries its entry, and the
+    // report's count of refused entries.
+    let rows = [
+        (
+            "a tenure's first sample",
+            sample(0, 5, 4, (100, 10)),
+            true,
+            true,
+            0,
+        ),
+        (
+            "the sample again, equal counts",
+            sample(1, 5, 4, (100, 10)),
+            true,
+            true,
+            0,
+        ),
+        (
+            "a sample whose io fell",
+            sample(2, 5, 4, (99, 10)),
+            false,
+            false,
+            0,
+        ),
+        (
+            "a sample whose completions fell",
+            sample(3, 5, 4, (100, 9)),
+            false,
+            false,
+            0,
+        ),
+        (
+            "an earlier tenure",
+            sample(4, 5, 2, (500, 50)),
+            false,
+            false,
+            0,
+        ),
+        (
+            "a sample whose counts rose",
+            sample(5, 5, 4, (101, 11)),
+            true,
+            true,
+            0,
+        ),
+        (
+            "a later tenure, lower counts",
+            sample(6, 5, 6, (1, 1)),
+            true,
+            true,
+            0,
+        ),
+        (
+            "a later incarnation, an earlier tenure",
+            sample(7, 6, 2, (0, 0)),
+            true,
+            true,
+            0,
+        ),
+        (
+            "an earlier incarnation",
+            sample(8, 5, 6, (900, 900)),
+            false,
+            false,
+            0,
+        ),
+        (
+            "the same incarnation",
+            sample(9, 6, 2, (0, 0)),
+            true,
+            true,
+            0,
+        ),
+        (
+            "an entry its status's label refuses",
+            unstamped,
+            true,
+            false,
+            1,
+        ),
+        ("a final held status", held(11, 8), true, true, 0),
+        (
+            "a start with no entry behind that end",
+            starting(8),
+            false,
+            false,
+            0,
+        ),
+        (
+            "a start with no entry, the next incarnation",
+            starting(9),
+            true,
+            false,
+            0,
+        ),
+        (
+            "a second start of that incarnation",
+            starting(9),
+            true,
+            false,
+            0,
+        ),
+    ];
+    let mut agent = agent();
+    for (turn, (name, status, took, carried, refused)) in (0..).zip(rows) {
+        let now = turn * REPORT_US;
+        let said = agent.takes(&status);
+        let inputs = Inputs {
+            statuses: &[status],
+            clock: clock(now),
+            wall_us: 1_000,
+            ..Inputs::NONE
+        };
+        let out = agent.turn(now, inputs);
+        assert_eq!(out.seal_refused, None, "{name}");
+        let report = out.report.as_ref().expect("a report is due each turn");
+        let report = Reader::default().accept(report, reader_key).unwrap();
+        let row = |kept: &super::Received| kept.status == status && kept.at == now;
+        let own = Agent::own_entry(&status).map(|own| Agent::stamped(&status, own));
+        let did = (
+            agent.statuses.iter().any(row),
+            own.is_some_and(|own| report.entries.contains(&own)),
+            out.entries_refused,
+        );
+        assert_eq!(did, (took, carried, refused), "{name}");
+        assert_eq!(said, took && carried, "{name}");
+    }
+}
+
 /// A `Held` status with no tenure seals an entry that carries one only in a closed shape. The held load's final
 /// status seals its entry; the same status with a serving state on the entry, a served count above zero, no
 /// refusal, a tenure other than its target's, no exit label or no target seals none.

@@ -1164,11 +1164,13 @@ impl Agent {
         }
     }
 
-    /// The entry of `status` as a seal carries it, where the entry is the status's own: it names the status's
-    /// volume and shard, and its tenure and role fit the status's tenure and phase. `None` for a status with
-    /// no entry and for an entry a seal leaves out, so a caller that counts from a status's entry holds the
-    /// entry to this rule first.
-    pub(crate) fn own_entry(status: &Status) -> Option<VolumeEntry> {
+    /// The entry of `status` where it is the status's own: it names the status's volume and shard, and its
+    /// tenure and role fit the status's tenure and phase. `None` for a status with no entry and for an entry
+    /// that is not the status's own, which a seal leaves out. It holds the entry against its status alone:
+    /// it does not say whether the receipt takes the status, and it does not say whether the entry encodes
+    /// under the status's phase and exit label, without which a seal leaves out an entry this function
+    /// returns. `Agent::takes`, which the supervisor's sealer calls, asks all three.
+    fn own_entry(status: &Status) -> Option<VolumeEntry> {
         let entry = VolumeEntry {
             ended_exit: None,
             ..status.entry?
@@ -1197,6 +1199,34 @@ impl Agent {
                 ));
         let own = tenure && waiting && (entry.volume, entry.shard) == (status.volume, status.shard);
         own.then_some(entry)
+    }
+
+    /// Whether the receipt of this agent's next turn takes `status` and a seal can carry its entry, read
+    /// against the agent as it stands, with nothing changed: the entry is the status's own
+    /// ([`Agent::own_entry`]) and encodes under the status's phase and exit label ([`Agent::stamped`]), and
+    /// the status is of no incarnation below its volume's newest, of no earlier tenure than its
+    /// incarnation's baseline, and no sample of that tenure whose `io` or `completions` fell. `receive` owns
+    /// the order and replay rules and the seal owns the encoding: this function reads both a second time, and
+    /// the case `takes_answers_for_each_status_as_the_receipt_and_the_seal_then_do` holds its answer to what
+    /// the agent does with each status. The receipt's fourth rule drops a `Starting` status with no entry
+    /// behind its incarnation's end, and a status with no entry has none for a seal either. A caller asks for
+    /// each status of a turn ahead of that turn: a cell gives two statuses in one turn only as its first
+    /// slot's status and then the final held status that follows it ([`Agent::follows`]), which names no
+    /// tenure, carries an entry and is of no lower incarnation, so the first one's receipt changes no answer
+    /// for the second. The function compiles where its one caller does, the supervisor's sealer: for tests
+    /// and under the lab cfg.
+    #[cfg(any(test, kestrike_lab))]
+    pub(crate) fn takes(&self, status: &Status) -> bool {
+        let seals = |own| Self::stamped(status, own).encode().is_ok();
+        let newest = (self.newest.iter()).find(|kept| kept.volume == status.volume);
+        let older = newest.is_some_and(|kept| status.incarnation < kept.incarnation);
+        let last = (self.baselines.iter())
+            .find(|last| (last.volume, last.incarnation) == (status.volume, status.incarnation));
+        let replayed = last.zip(status.tenure).is_some_and(|(last, new)| {
+            let fell = status.io < last.io || status.completions < last.completions;
+            new < last.tenure || (new == last.tenure && fell)
+        });
+        !older && !replayed && Self::own_entry(status).is_some_and(seals)
     }
 
     /// Whether `status` is the final status of an incarnation that ended held, as

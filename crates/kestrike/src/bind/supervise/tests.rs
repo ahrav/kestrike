@@ -3854,6 +3854,229 @@ fn a_lower_count_of_one_incarnation_lowers_neither_its_report_nor_the_boot_s_cou
     );
 }
 
+/// A sealer over the state directory of a keyed stage, with the directory held as its turns install into
+/// it, and an empty cell: what a case gives one status at a time, at turns whose times it sets.
+fn sealer_over(
+    stage: &Stage,
+) -> (
+    super::agent::Sealer,
+    super::super::held_directory::HeldDirectory,
+    StatusCell,
+) {
+    let (key, assignment) = fixture_pair();
+    let sealer = super::agent::Sealer::new(&key, &assignment, &Source::INITIAL);
+    let held = super::super::held_directory::HeldDirectory::open(&stage.state);
+    (
+        sealer.expect("an agent over the stage's key and assignment"),
+        held.expect("the state directory's descriptor"),
+        StatusCell::default(),
+    )
+}
+
+/// The boot's attempt count is the sum, over the incarnations the agent took a status of, of the highest
+/// count the agent took. A sealer is given one status a turn through a cell, at times the case sets: a turn
+/// whose report the case reads stands one report period behind the last such turn, so a seal is due in it
+/// while the agent holds that turn's status fresh, and a turn that reads none stands an eighth of a period
+/// behind the turn before it, so no seal is due in it and the file keeps its sequence. Each count below is a
+/// literal. One incarnation's count rises and falls behind a sum that is not zero, and a third counted
+/// incarnation follows: the reports read 3, 4, 9, 9 and 10, where a supervisor that kept an incarnation's
+/// first count would say 4 for the third and one that kept the sum as the incarnation's highest would say
+/// 13 for the fifth. Then four statuses that move no count. Three the agent's receipt drops, each given
+/// where no seal is due: a sample of a tenure whose `io` fell, which says 70 attempts, and a status of an
+/// earlier tenure, which says 90, between samples of that tenure that say 1 and 2; and a late status of an
+/// earlier incarnation than one the agent took a status with no entry of, which says 40. One the agent
+/// takes and its seal leaves out: a status whose entry is its own and does not encode under its phase and
+/// exit label, which says 50 and which the report counts as one refused entry. The reports read 11, 12, no
+/// entry beside one refused, 13, no entry and 14. A supervisor that committed a count ahead of the agent's
+/// receipt and seal would say 100 where the case reads 12.
+#[test]
+fn the_boot_s_attempt_count_sums_the_highest_count_the_agent_took_of_each_incarnation() {
+    use crate::failover::report::{
+        Recovery, RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, StoreClass,
+    };
+    let stage = Stage::keyed("supervise-attempts-taken");
+    let (mut sealer, state, cell) = sealer_over(&stage);
+    let (volume, shard) = (stage.volume(), Shard::new(1).unwrap());
+    let run = |incarnation: u64| Incarnation::new(incarnation).unwrap();
+    let counted = |incarnation: u64, count: u32| {
+        let mut status = attempted(&stage, run(incarnation));
+        let entry = status.entry.as_mut().expect("a status with an entry");
+        entry.recovery.attempts = Some(count);
+        status
+    };
+    let tenure = |epoch: u32| {
+        (
+            ShardGeneration::new(1).unwrap(),
+            ActivatedEpoch::new(epoch).unwrap(),
+        )
+    };
+    let serving = |incarnation: u64, epoch: u32, io: u64, count: u32| {
+        let mut entry = VolumeEntry {
+            volume,
+            shard,
+            tenure: Some(tenure(epoch)),
+            ..bare("vol-0", RecordedRole::Owner)
+        };
+        entry.recovery.attempts = Some(count);
+        Status {
+            tenure: Some(tenure(epoch)),
+            io,
+            entry: Some(entry),
+            ..Status::idle(shard, volume, (1, run(incarnation)), Phase::Serving)
+        }
+    };
+    // An entry of a held restart's recovery part under a tenure encodes with no phase on it, and under the
+    // phase `Held` only in a held shape, which the exit label `stopped` is none of.
+    let unsealed = {
+        let recovery = Recovery {
+            kind: Some(RecoveryKind::Restart),
+            outcome: Some(RecoveryOutcome::Refused),
+            check: Some(RecoveryCheck::Bump),
+            next: Some(RecoveryNext::Hold),
+            store: Some(StoreClass::Unknown),
+            attempts: Some(50),
+            age_us: None,
+        };
+        let entry = VolumeEntry {
+            role: Some(RecordedRole::Owner),
+            tenure: Some(tenure(2)),
+            recovery,
+            ..VolumeEntry::unobserved(volume, shard)
+        };
+        Status {
+            tenure: entry.tenure,
+            entry: Some(entry),
+            ended: Some(Ended::Stopped),
+            ..Status::idle(shard, volume, (1, run(5)), Phase::Held)
+        }
+    };
+    let alone = unsealed.entry.expect("the entry").encode().map(drop);
+    assert_eq!(alone, Ok(()), "the entry encodes with no phase on it");
+    let stamped = carried(&unsealed).encode().map(drop);
+    assert!(
+        stamped.is_err(),
+        "and not under its status's phase and label"
+    );
+    let read = |count: u32| Some((vec![Some(count)], Some(0)));
+    let rows = [
+        ("the first incarnation", counted(1, 3), read(3)),
+        ("a second incarnation", counted(2, 1), read(4)),
+        ("its count rises", counted(2, 6), read(9)),
+        ("its count falls", counted(2, 2), read(9)),
+        ("a third incarnation", counted(3, 1), read(10)),
+        ("a tenure's first sample", serving(4, 4, 10, 1), read(11)),
+        ("a sample whose io fell", serving(4, 4, 9, 70), None),
+        ("an earlier tenure", serving(4, 2, 12, 90), None),
+        ("the tenure's next sample", serving(4, 4, 11, 2), read(12)),
+        (
+            "an entry no seal carries",
+            unsealed,
+            Some((vec![], Some(1))),
+        ),
+        ("the incarnation behind it", counted(6, 1), read(13)),
+        (
+            "a start with no entry",
+            starting(&stage, run(8), None),
+            Some((vec![], Some(0))),
+        ),
+        ("an earlier incarnation, late", counted(7, 40), None),
+        ("the newest incarnation's count", counted(8, 1), read(14)),
+    ];
+    let (mut now_us, mut sealed_us, mut sequence) = (0, 0, 0);
+    for (name, status, reads) in rows {
+        // A seal falls due one period behind the last one, and an eighth of a period further none does.
+        now_us = match reads {
+            Some(_) => sealed_us + STATUS_US,
+            None => now_us + STATUS_US / 8,
+        };
+        if reads.is_some() {
+            sealed_us = now_us;
+        }
+        assert!(cell.publish(status), "{name}");
+        let turned = sealer.turn(&cell, &state, now_us);
+        assert!(turned.is_ok(), "{name}: {turned:?}");
+        assert_eq!(cell.take(), None, "{name}: the turn took the status");
+        let report = sealed(&stage).expect("a report behind the first turn");
+        sequence += u64::from(reads.is_some());
+        assert_eq!(report.sequence, sequence, "{name}");
+        if let Some(reads) = reads {
+            assert_eq!(attempts(&report), reads, "{name}");
+        }
+    }
+}
+
+/// A turn that takes two statuses counts each as the agent's receipt takes it. Behind a first incarnation
+/// that said 3 attempts, the cell holds a status of a second incarnation in its first slot, which says 2
+/// and raises the incarnation the agent holds as newest, and behind it in its second slot that
+/// incarnation's final held status, which says 5: one turn takes both. The agent takes both, and its seal
+/// carries the held status's entry from its latch, so the report reads 8, the first incarnation's 3 and the
+/// second's highest, 5; a third incarnation that says 1 then reads 9. A supervisor that judged the second
+/// status dropped behind the first would seal its entry with the 5 it came with and would say 6 for the
+/// third incarnation.
+#[test]
+fn a_turn_that_takes_two_statuses_counts_each_as_the_agent_s_receipt_takes_it() {
+    use crate::failover::report::{RecoveryKind, RecoveryRefusal, RecoveryStatus};
+    use crate::failover::restart::{Check, Refused};
+    use crate::failover::retire::Target;
+    use crate::storage::store::StoreError;
+    let stage = Stage::keyed("supervise-attempts-two");
+    let (mut sealer, state, cell) = sealer_over(&stage);
+    let run = |incarnation: u64| Incarnation::new(incarnation).unwrap();
+    let counted = |incarnation: u64, count: u32| {
+        let mut status = attempted(&stage, run(incarnation));
+        let entry = status.entry.as_mut().expect("a status with an entry");
+        entry.recovery.attempts = Some(count);
+        status
+    };
+    // The final status of a restart that held on a refused bump, as its own builder makes it.
+    let held = {
+        let holder = Holder {
+            volume: stage.volume(),
+            host: Host::new(HOST).unwrap(),
+            instance: instance(),
+        };
+        let target = Target {
+            generation: ShardGeneration::new(1).unwrap(),
+            owner: holder.host,
+            attempts: 1,
+        };
+        let mut recovery = RecoveryStatus::NO_ATTEMPT;
+        recovery.start(RecoveryKind::Restart, 0);
+        recovery.refuse(RecoveryRefusal::from(&Refused {
+            check: Check::Bump(StoreError::Unavailable),
+            flip: None,
+            recovery: Some(target),
+        }));
+        let key = (&holder, Shard::new(1).unwrap(), (1, run(2)));
+        let exit = Exit::Held { recovery: target };
+        let mut status = crate::host::recover::held_status(key, &exit, &recovery, 5)
+            .expect("a held restart's final status");
+        let entry = status.entry.as_mut().expect("a status with an entry");
+        entry.recovery.attempts = Some(5);
+        status
+    };
+    let turn = |sealer: &mut super::agent::Sealer, nth: u64| {
+        let turned = sealer.turn(&cell, &state, nth * STATUS_US);
+        assert!(turned.is_ok(), "turn {nth}: {turned:?}");
+        assert_eq!(cell.take(), None, "turn {nth} took what the cell held");
+        let report = sealed(&stage).expect("a report behind each turn");
+        assert_eq!(report.sequence, nth, "a seal was due in turn {nth}");
+        attempts(&report)
+    };
+    assert!(cell.publish(counted(1, 3)));
+    assert_eq!(turn(&mut sealer, 1), (vec![Some(3)], Some(0)));
+    assert!(cell.publish(counted(2, 2)));
+    assert!(cell.publish(held));
+    assert_eq!(*cell.hold(), Some(counted(2, 2)), "the first slot's status");
+    assert_eq!(turn(&mut sealer, 2), (vec![Some(8)], Some(0)));
+    let phases: Vec<_> = (sealed(&stage).unwrap().entries.iter())
+        .map(|entry| entry.phase)
+        .collect();
+    assert_eq!(phases, [Some(Phase::Held)], "the held status's entry");
+    assert!(cell.publish(counted(3, 1)));
+    assert_eq!(turn(&mut sealer, 3), (vec![Some(9)], Some(0)));
+}
+
 /// A report states the statuses the shell refused for their link version, each once: two children in turn
 /// write frames of another link version around their `Starting` status, two and then one. The report
 /// sealed while the first child waits reads 2 in its host part, the report sealed behind the second child's

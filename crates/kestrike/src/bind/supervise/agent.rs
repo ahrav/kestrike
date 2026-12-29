@@ -70,9 +70,13 @@
 //!   (`Recovery::attempts` of `failover::report`), and an owner process counts its own incarnation's. This
 //!   agent's writer lives through the supervision's children, so [`Sealer::turn`] gives the agent each
 //!   status with the highest counts of the volume's earlier incarnations added to its own incarnation's
-//!   highest, saturating, and a status with no count as it came. A count is taken only from an entry the
-//!   agent accepts as its status's own (`Agent::own_entry`): a status whose entry the agent refuses is given
-//!   as it came and moves no count. The sum is a lower bound: an attempt of a child that ended ahead of a
+//!   highest, saturating, and a status with no count as it came. A count is taken only from a status the
+//!   agent takes and whose entry a seal can carry (`Agent::takes` of `host::agent`): a status the agent's
+//!   receipt drops, as a late one of an earlier incarnation or of an earlier tenure or as a sample whose
+//!   progress counts fell, and a status whose entry the agent refuses or that does not encode under the
+//!   status's phase and exit label, is given as it came and moves no count, so the boot's count is the sum,
+//!   over the incarnations the agent took a status of, of the highest count the agent took. The sum is a
+//!   lower bound: an attempt of a child that ended ahead of a
 //!   status that reported it, or whose status the cell replaced or refused, is not counted. A status of an
 //!   earlier incarnation than the newest one counted is given as it came, and the agent's order of
 //!   incarnations drops it. An entry's count is the boot's sum as of its status's receipt: the agent can
@@ -169,10 +173,11 @@ struct Attempts {
 
 impl Attempts {
     /// `status` with the earlier incarnations' sum added to its incarnation's highest attempt count, where
-    /// its entry is one the agent accepts as the status's own, carries a count and names no earlier
-    /// incarnation than the newest one counted. Every other status is returned as it came.
-    fn summed(&mut self, mut status: Status) -> Status {
-        if Agent::own_entry(&status).is_none() {
+    /// `agent` takes the status and a seal can carry its entry (`Agent::takes`), the entry carries a count
+    /// and the status names no earlier incarnation than the newest one counted. Every other status is
+    /// returned as it came and moves neither an incarnation's highest count nor the sum.
+    fn summed(&mut self, agent: &Agent, mut status: Status) -> Status {
+        if !agent.takes(&status) {
             return status;
         }
         let count = (status.entry.as_mut()).and_then(|entry| entry.recovery.attempts.as_mut());
@@ -265,7 +270,7 @@ impl Sealer {
             return Ok(());
         }
         let second = first.and_then(|_| cell.take());
-        let counted = |status| self.attempts.summed(status);
+        let counted = |status| self.attempts.summed(&self.agent, status);
         let taken: Vec<Status> = first.into_iter().chain(second).map(counted).collect();
         let inputs = Inputs {
             statuses: &taken,
