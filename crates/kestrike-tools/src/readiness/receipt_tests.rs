@@ -3348,7 +3348,8 @@ impl Judges for Moving {
 
 /// The evidence of a judge that ended in the marked fault, and its copy of the digests that the
 /// call read, are built by requests that can fail. The failing call reads five files, the first
-/// under a path of 300 bytes. Under a limit one byte below each request that is larger than every
+/// under a path of 300 bytes. Under a limit of 0, which refuses the first request whatever it
+/// asks, and under a limit one byte below each request that is larger than every
 /// request ahead of it, `called` returns the marked fault behind that one refused request: the key
 /// `missing`, the words, the words again as the kind joins them, the room of the evidence's two
 /// members, the room of the five digests and the first path. The key `read`, the other paths and
@@ -3375,6 +3376,7 @@ fn the_evidence_of_a_marked_fault_passes_the_mark_on_where_a_request_of_it_finds
     };
     let member = size_of::<(Text, Value)>();
     let rows = [
+        ("the first request", 1),
         ("the key", 8),
         ("the words", 9),
         ("the words with their kind", 18),

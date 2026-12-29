@@ -2863,7 +2863,8 @@ fn a_receipt_whose_value_finds_no_room_makes_its_repeat_missing_and_the_next_is_
 }
 
 /// The `missing` member of a repeat whose admission ended in the marked fault is built by requests
-/// that can fail. Under a limit one byte below the key and below the reason, `unadmitted` returns
+/// that can fail. Under a limit of 0, which refuses the first request whatever it asks, and under
+/// a limit one byte below the key and below the reason, `unadmitted` returns
 /// the marked fault behind that one refused request and leaves the entry without the member. The
 /// insert asks nothing: the entry holds `repeat` and `run` in its room of four. With no limit the
 /// member reads as before, and so does the member of a fault that is not marked.
@@ -2875,7 +2876,7 @@ fn a_missing_member_of_a_marked_fault_passes_the_mark_on_where_it_finds_no_room(
         entry.insert("run", Value::String(Text::from("c-p-r1")));
         entry
     };
-    for (name, request) in [("the key", 8), ("the reason", 13)] {
+    for (name, request) in [("the first request", 1), ("the key", 8), ("the reason", 13)] {
         let mut held = entry();
         let (outcome, refused) = limited(request - 1, || {
             crate::heap::refusals(|| super::unadmitted(&mut held, &Refusal::unfit()))

@@ -2225,13 +2225,15 @@ fn a_judges_read_that_finds_no_room_is_written_as_a_fault_and_the_judgment_goes_
 }
 
 /// The evidence of a judge that ended in the marked fault is built by requests that can fail.
-/// Under a limit one byte below each request that is larger than every request ahead of it,
+/// Under a limit of 0, which refuses the first request whatever it asks, and under a limit one
+/// byte below each request that is larger than every request ahead of it,
 /// `judged` returns the marked fault behind that one refused request: the key, the words, the words
 /// again as the kind joins them, and the room of the entry's member. With no limit the evidence
 /// reads as before.
 #[test]
 fn the_evidence_of_a_marked_fault_passes_the_mark_on_where_a_request_of_it_finds_no_room() {
     let rows = [
+        ("the first request", 1),
         ("the key", 8),
         ("the words", 9),
         ("the words with their kind", 18),

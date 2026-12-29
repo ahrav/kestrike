@@ -3353,7 +3353,8 @@ fn a_set_of_run_ids_that_finds_no_room_is_the_marked_fault_behind_one_request() 
 }
 
 /// The entry of a cell whose judgment ended in the marked fault is built by requests that can
-/// fail. Under a limit one byte below each request that is larger than every request ahead of it,
+/// fail. Under a limit of 0, which refuses the first request whatever it asks, and under a limit
+/// one byte below each request that is larger than every request ahead of it,
 /// `unjudged_of` returns the marked fault behind that one refused request: a key, the verdict, the
 /// reason, the list of one reason and the room of the entry's members. The second key asks as much
 /// as the first, and the second insert asks nothing. With no limit the entry reads as before, and
@@ -3361,6 +3362,7 @@ fn a_set_of_run_ids_that_finds_no_room_is_the_marked_fault_behind_one_request() 
 #[test]
 fn the_entry_of_a_marked_fault_passes_the_mark_on_where_a_request_of_it_finds_no_room() {
     let rows = [
+        ("the first request", 1),
         ("a key", 8),
         ("the verdict", 12),
         ("the reason", 13),
