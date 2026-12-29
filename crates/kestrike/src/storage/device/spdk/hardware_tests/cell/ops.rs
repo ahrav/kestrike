@@ -630,6 +630,14 @@ impl Reading {
     }
 }
 
+/// Journal coverage of (`key`, `versions`) gates entry into `settling`; only entries with `removed == true` count toward `settling_records`.
+struct Covering {
+    id: u64,
+    key: [u8; 32],
+    versions: (u64, u64),
+    removed: bool,
+}
+
 /// [`Ops`] over an open volume. A tenure that opened warm removes the owner file, synced, before its first fill or invalidation starts; a fill or an invalidation is acknowledged once its call returned and the journal settled while the volume is live and its metadata is open, and once the volume is lost, its readiness leaves `Live` or the metadata ends, each pending fill and invalidation reads `Error`. With `journal` set, an invalidation is acknowledged once [`Journal::covered`] returns `Ok(true)` for it. A get is a hit only on `Done { Complete }` with the pattern's bytes under the verified key. A `Done` of any status behind a chunk that differs from the pattern, or behind more bytes than the requested class holds, reads `Mismatched`, as does a `Done { Complete }` with another key, version, split or length. Every other `Done` reads `Error`. `start` passes a get to `Volume::read` and asks for up to `read_ahead` grants in the same call.
 pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     rig: &'t mut R,
@@ -675,7 +683,7 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     settling_bytes: u64,
     settling_records: u64,
     revoked: Vec<u64>,
-    covering: Vec<(u64, [u8; 32], (u64, u64), bool)>,
+    covering: Vec<Covering>,
     /// Under `planned` the caller's one maintenance call a turn makes the fill service, the certification and the slot service, so a fill's start and `settle` make none, and a claim that finds no free run keeps its attempt for [`Local::claim`], as the owner's does. A claim that starts while another waits queues behind it with no try of its own.
     pub(crate) planned: bool,
     /// The kept claims, in the order their waits began.
@@ -1044,7 +1052,12 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             Ok(_) if self.journal.is_some() => {
                 let held = held.get().filter(|_| removed).unwrap_or(version);
                 let versions = (version.min(held), version.max(held));
-                self.covering.push((id, key_bytes(key), versions, removed));
+                self.covering.push(Covering {
+                    id,
+                    key: key_bytes(key),
+                    versions,
+                    removed,
+                });
                 None
             }
             Ok(_) => {
@@ -1475,15 +1488,15 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
         }
         if let Some(journal) = self.journal.as_deref_mut() {
             let mut stepped = journal.certify(self.storage);
-            for (id, key, versions, removed) in std::mem::take(&mut self.covering) {
-                match journal.covered(&key, versions) {
+            for waiting in std::mem::take(&mut self.covering) {
+                match journal.covered(&waiting.key, waiting.versions) {
                     Ok(true) => {
-                        self.settling.push(id);
-                        self.settling_records += u64::from(removed);
+                        self.settling.push(waiting.id);
+                        self.settling_records += u64::from(waiting.removed);
                     }
-                    Ok(false) => self.covering.push((id, key, versions, removed)),
+                    Ok(false) => self.covering.push(waiting),
                     Err(cut) => {
-                        ended.push((id, Outcome::Error));
+                        ended.push((waiting.id, Outcome::Error));
                         stepped = stepped.and(Err(cut));
                     }
                 }
