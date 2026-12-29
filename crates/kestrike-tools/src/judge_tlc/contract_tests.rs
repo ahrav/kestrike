@@ -269,11 +269,35 @@ fn kill_names(cases: &[Case]) -> BTreeSet<String> {
 fn the_committed_tree_meets_the_contract_with_a_basis_for_every_kill_case() {
     let found = Planted::default().run().expect("the committed tree passes");
     let kills = kill_names(&tla_check::cases());
-    assert_eq!(kills.len(), 93);
+    assert_eq!(kills.len(), 99);
     assert_eq!(found.keys().cloned().collect::<BTreeSet<_>>(), kills);
     for (name, expected) in [
         ("provider-statement-false", basis("device", &["OldServe"])),
         ("commit-after-one-root", basis("device", &["Commit"])),
+        (
+            "cold-reset-skips-failing-verification",
+            basis("cold-reset-verify-fault", &["CompleteClear"]),
+        ),
+        (
+            "cold-reset-skips-verification",
+            basis("cold-reset", &["CompleteClear"]),
+        ),
+        (
+            "cold-reset-overruns-clear",
+            basis("cold-reset", &["IssueClear"]),
+        ),
+        (
+            "cold-reset-opens-after-one-root",
+            basis("cold-reset", &["RootWritten"]),
+        ),
+        (
+            "reopen-drops-verifying-name",
+            basis("reopen-safety", &["Inspect"]),
+        ),
+        (
+            "reopen-names-under-hold",
+            basis("reopen-safety", &["AckWrite"]),
+        ),
         ("open-skips-label-compare", basis("device", &["Admit"])),
         ("attach-keeps-old-tenure", basis("device", &["Attach"])),
         ("exclude-keeps-binding", basis("recovery", &["Exclude"])),
@@ -941,7 +965,7 @@ fn profile_cases_selects_the_cases_of_the_tiers_each_profile_runs() {
         });
         let (selected, basis) = found.expect("the split profiles pass");
         assert_eq!(names(&selected), expected);
-        assert_eq!(basis.len(), 93);
+        assert_eq!(basis.len(), 99);
     }
     let unsplit = Planted::cases(moved).call(|registry, cases, models, source| {
         profile_cases(registry, "pr", cases, models, source)

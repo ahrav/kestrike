@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-planned-handoff-and-suffix-manifest-trace-correspondence-holds-the-three-roads",
+  "kind": "contract-change",
+  "changed": "The invariant of planned-handoff-and-suffix-manifest-trace-correspondence covers four suffix traces, where it covered two. The two more take a planned transfer over a checkpoint that stands and over a pass under way at the stop of fills. Over the first the machine asks for no capture, over the second it stops mutations on that pass's Publish, and both loads hold the entry whose INSERT stands above the cut. The three tenure traces run on both roads.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "planned-handoff-and-suffix-manifest-trace-correspondence",
+    "reason": "The record gains the traces handoffOnEarlierPublish and handoffPassUnderWay, with the edits of their states that fail the replay at the state they change."
+  }
+}

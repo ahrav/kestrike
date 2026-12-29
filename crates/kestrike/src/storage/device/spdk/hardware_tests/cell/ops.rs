@@ -538,17 +538,26 @@ struct Reading {
     op: ReadOp,
     class: Class,
     seen: usize,
-    pattern: Option<(u64, Check)>,
+    /// `first` holds the `info` of the read's first chunk and the compare made for that chunk's version.
+    first: Option<(VerifiedReadInfo, Check)>,
     /// `asked` holds the get's version under `holds_version`.
     asked: Option<u64>,
     whole: bool,
     matched: bool,
+    /// `labeled` stays true while every chunk has the requested key and the first chunk's `info`, and its range starts at `reading.seen`, spans its bytes, and ends within `info.payload_len()`.
+    labeled: bool,
     /// `ahead` counts the grants the read still wants: the read-ahead grants of its get, and one for each grant behind a chunk that merged into a kept grant, up to the plan's read-ahead.
     ahead: u8,
     kept: Vec<u8>,
 }
 
 impl Reading {
+    /// After the first chunk, `Done` must carry that chunk's `info`; `relabeled` treats `None` as a mismatch.
+    fn relabeled(&self, info: Option<VerifiedReadInfo>) -> bool {
+        let first = self.first.as_ref().map(|(first, _)| *first);
+        first.is_some_and(|first| info != Some(first))
+    }
+
     /// A result other than `Ok(Grant::Added)` or `Ok(Grant::Exhausted)` defers the remaining read-ahead demand to the next `grant` call.
     fn grant<D: crate::storage::Disk>(&mut self, volume: &mut RigVolume<'_, '_, D>) {
         while self.ahead > 0 {
@@ -561,7 +570,7 @@ impl Reading {
     }
 }
 
-/// [`Ops`] over an open volume. A tenure that opened warm removes the owner file, synced, before its first fill or invalidation starts; a fill or an invalidation is acknowledged once its call returned and the journal settled while the volume is live and its metadata is open, and once the volume is lost, its readiness leaves `Live` or the metadata ends, each pending fill and invalidation reads `Error`. A get is a hit only on `Done { Complete }` with the pattern's bytes under the verified key. A `Done` of any status behind a chunk that differs from the pattern, or behind more bytes than the requested class holds, reads `Mismatched`, as does a `Done { Complete }` with another key, version, split or length. Every other `Done` reads `Error`. `start` passes a get to `Volume::read` and asks for up to `read_ahead` grants in the same call.
+/// [`Ops`] over an open volume. A tenure that opened warm removes the owner file, synced, before its first fill or invalidation starts; a fill or an invalidation is acknowledged once its call returned and the journal settled while the volume is live and its metadata is open, and once the volume is lost, its readiness leaves `Live` or the metadata ends, each pending fill and invalidation reads `Error`. A get is a hit only on `Done { Complete }` with the pattern's bytes under the verified key. Whether the read completes or fails, its `Done` reads `Mismatched` if a delivered chunk differs from the pattern, carries a key other than the get's key, carries an `info` other than the first chunk's `info`, or states a range that does not start at the count of bytes delivered before it, end its own length further on, and end within the payload length of its own `info`. More delivered bytes than the requested class holds, or a `Done` behind a chunk that does not carry the first chunk's `info`, read `Mismatched` as well. A `Done { Complete }` also reads `Mismatched` if its key differs from the get's key, its version differs from the get's version under `holds_version`, or its metadata length, body length or delivered byte count differs from the requested class's. Every other `Done` reads `Error`. `start` passes a get to `Volume::read` and asks for up to `read_ahead` grants in the same call.
 pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     rig: &'t mut R,
     storage: &'s Storage<TestPlatform>,
@@ -759,10 +768,11 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                     op,
                     class,
                     seen: 0,
-                    pattern: None,
+                    first: None,
                     asked: self.holds_version.then_some(version),
                     whole: self.pool.is_some_and(|pool| pool.whole(id)),
                     matched: true,
+                    labeled: true,
                     ahead: self.storage.read_ahead,
                     kept: Vec::new(),
                 });
@@ -957,20 +967,30 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         for event in events.drain(..) {
             match event {
                 ReadEvent::Chunk {
-                    op, info, chunk, ..
+                    op,
+                    info,
+                    range,
+                    chunk,
                 } => {
                     let mut reading = self.reads.iter_mut().find(|reading| reading.op == op);
                     if let Some(reading) = reading.as_deref_mut() {
                         let version = info.identity().version;
                         let (key, len) = (reading.key, reading.class.staged());
-                        let (first, check) = (reading.pattern).get_or_insert_with(|| {
+                        let (first, check) = (reading.first).get_or_insert_with(|| {
                             let check = match pool {
                                 None => Check::Drawn(Pattern::new(seed, key, version)),
                                 Some(pool) => Check::Pooled(pool.slice(key, version, len)),
                             };
-                            (version, check)
+                            (info, check)
                         });
-                        let (bytes, alike) = (chunk.bytes(), *first == version);
+                        let bytes = chunk.bytes();
+                        let start = reading.seen as u64;
+                        let end = start.checked_add(bytes.len() as u64);
+                        let placed = range.start == start
+                            && Some(range.end) == end
+                            && range.end <= info.payload_len();
+                        let alike =
+                            *first == info && info.identity().key == key_bytes(key) && placed;
                         let (matched, read) = match (check, pool) {
                             (Check::Drawn(pattern), _) => (pattern.matches(bytes), bytes.len()),
                             (Check::Pooled(Some(slice)), Some(pool)) => {
@@ -989,7 +1009,8 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                             }
                             (Check::Pooled(_), _) => (false, 0),
                         };
-                        reading.matched &= matched && alike;
+                        reading.labeled &= alike;
+                        reading.matched &= matched;
                         compared.bytes = compared.bytes.saturating_add(read as u64);
                         reading.seen += bytes.len();
                         if keep {
@@ -1022,6 +1043,8 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                         let read = info.filter(|info| {
                             status == ReadStatus::Complete
                                 && info.identity().key == key_bytes(reading.key)
+                                && reading.labeled
+                                && !reading.relabeled(Some(*info))
                         });
                         let Class { metadata, body } = reading.class;
                         self.verified = read.map(|info| {
@@ -1051,20 +1074,19 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     }
 }
 
-/// `judge` returns `Mismatched` regardless of `status` when a handed-off chunk differs from the pattern or from the first chunk's version, or `reading.seen` exceeds `reading.class.staged()`. Otherwise, `info == None` or `status != ReadStatus::Complete` yields `Error`. A `Hit` requires `identity.version` to match the pattern version when `reading.pattern` is `Some`, and `reading.asked` when that is `Some`.
+/// `judge` returns `Mismatched` regardless of `status` if a chunk fails comparison or labeling, `reading.seen` exceeds `reading.class.staged()`, or `reading.relabeled(info)` is true.
 fn judge(reading: &Reading, info: Option<VerifiedReadInfo>, status: ReadStatus) -> Outcome {
     let Class { metadata, body } = reading.class;
     let length = reading.class.staged();
-    if !reading.matched || reading.seen > length {
+    let kept = reading.matched && reading.labeled && !reading.relabeled(info);
+    if !kept || reading.seen > length {
         return Outcome::Mismatched;
     }
     let Some(info) = info.filter(|_| status == ReadStatus::Complete) else {
         return Outcome::Error;
     };
     let identity = info.identity();
-    let first = reading.pattern.as_ref().map(|(version, _)| *version);
-    let mut held = [first, reading.asked].into_iter().flatten();
-    let version = held.all(|version| version == identity.version);
+    let version = (reading.asked).is_none_or(|asked| asked == identity.version);
     let split = (info.metadata_len() as usize, info.body_len() as usize) == (metadata, body);
     let whole = split && reading.seen == length;
     if identity.key == key_bytes(reading.key) && version && whole {
