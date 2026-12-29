@@ -258,7 +258,7 @@ fn departures(own: &str, sealed: &[&str]) -> Vec<String> {
         .collect()
 }
 
-/// Each function, constant and macro of the driver's files equals, token for token, the one of the same name in the kind `io2`'s driver or its measure as this tree holds them, but for the listed calls and the listed cures: elsewhere the copy refuses what that driver refuses, in its order and its words. The read of an attribute equals the one of the kind's start form, and the probe equals the cell's but for its own listed differences. The files and the three beside them are all that the module's root declares, each by a plain `mod` line. Each listed difference stands in the text it departs from, so none outlives the text that it was written for. The one name that the copy imports where the measure states it, the lock's, has the measure's value. The rule on the supplier of a program and the discarded record's name are the cell's, and the bind's rule of the records that the owner lock's acquisition sweeps is the one that `swept` was written from. As controls, a parameter of another type, a function of another name, a changed comparison and an attribute's read over an unwritten record are each found.
+/// Each function, constant and macro of the driver's files equals, token for token, the one of the same name in the kind `io2`'s driver or its measure as this tree holds them, but for the listed calls and the listed cures: elsewhere the copy refuses what that driver refuses, in its order and its words. The read of an attribute equals the one of the kind's start form, and the probe equals the cell's but for its own listed differences. The files and the three beside them are all that the module's root declares, each by a plain `mod` line. Each listed difference stands in the text it departs from, so none outlives the text that it was written for. The one name that the copy imports where the measure states it, the lock's, has the measure's value. The rule on the supplier of a program and the discarded record's name are the cell's, the start form's read of the named serial has the body of the measure's but for the path of its refusal, and the bind's rule of the records that the owner lock's acquisition sweeps is the one that `swept` was written from. As controls, a parameter of another type, a function of another name, a changed comparison and an attribute's read over an unwritten record are each found.
 #[test]
 fn each_function_of_the_driver_is_the_io2_kind_s_but_for_the_listed_calls() {
     let (admission, held) = (include_str!("admission.rs"), include_str!("held.rs"));
@@ -315,6 +315,15 @@ fn each_function_of_the_driver_is_the_io2_kind_s_but_for_the_listed_calls() {
         include_str!("../cell/binding.rs"),
     );
     assert_eq!(named(START, "supplied"), named(tools, "supplied"));
+    let body = |source: &str| {
+        let (_, text) = named(source, "serial_named");
+        text[text.find('{').expect("a body")..].to_owned()
+    };
+    // The kind's measure takes the refusal by its form's path, and the start form states its own.
+    let (from, to) = (tokens("cell_form::refused"), tokens("refused"));
+    let kind_s = body(MEASURE);
+    assert!(kind_s.contains(&from), "no text of its source: {from}");
+    assert_eq!(body(START), kind_s.replace(&from, &to), "serial_named");
     let reserved = include_str!("reserved.rs");
     assert_eq!(named(reserved, "DISCARD"), named(binding, "DISCARD"));
     for (name, text) in items(SWEEP) {
@@ -377,7 +386,7 @@ fn the_two_forms_of_the_cell_s_calls_hold_the_same_functions_with_the_same_signa
         "Reader::misplaced",
         "measure::fitted",
         "tools::supplied",
-        "admitted_serial",
+        "measure::serial_named",
     ] {
         assert!(!START.contains(lacked), "the start form names {lacked}");
     }
