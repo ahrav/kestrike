@@ -240,6 +240,8 @@ pub(super) struct Counted<'c, 's, O> {
     until_us: Option<u64>,
     free_units: u64,
     reads: u64,
+    /// Since the timed loop last asked, a maintenance call evicted, expired or made a device operation.
+    maintained: bool,
     pub(super) fill_bytes: u64,
     pub(super) tally: Tally,
 }
@@ -262,6 +264,7 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
             met: None,
             until_us: None,
             free_units: 0,
+            maintained: false,
             fill_bytes: 0,
             ops,
             storage,
@@ -374,6 +377,9 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
         };
         let result = self.storage.maintain(&mut work);
         let to = (self.clock)();
+        if let Ok(Maintained::Open(report)) = &result {
+            self.maintained |= report.evicted > 0 || report.expired > 0 || report.operations > 0;
+        }
         if let (Some(turn), Ok(Maintained::Open(report))) = (&mut self.turn, &result)
             && !report.more_work
         {
@@ -806,6 +812,11 @@ impl<O: Reporting> Ops for Counted<'_, '_, O> {
 
     fn found(&self) -> bool {
         self.ops.found()
+    }
+
+    fn worked(&mut self) -> [bool; 2] {
+        let [get, fill] = self.ops.worked();
+        [get, fill || std::mem::take(&mut self.maintained)]
     }
 
     fn failed(&self) -> Option<String> {

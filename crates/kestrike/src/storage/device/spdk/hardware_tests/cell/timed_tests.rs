@@ -1978,6 +1978,7 @@ fn an_idle_turn_takes_the_loop_s_two_readings_and_adds_no_busy_time() {
         busy: 0,
         idle: 50,
         hits: 1,
+        ..turns
     };
     assert_eq!(turns, idle);
     assert!(now.get() >= 1_000 + 50 * 100, "the idle polls took time");
@@ -2002,6 +2003,7 @@ fn a_busy_turn_reads_its_poll_its_settle_and_the_start_behind_it_to_the_microsec
         busy: 5,
         idle: 10,
         hits: 5,
+        ..turns
     };
     assert_eq!(turns, whole);
     assert_eq!(elapsed, turns.busy_us + start, "all but the first start");
@@ -2009,8 +2011,12 @@ fn a_busy_turn_reads_its_poll_its_settle_and_the_start_behind_it_to_the_microsec
     let (turns, elapsed) = counted(100, 1_100);
     let cut = Turns {
         busy_us: 4 * (poll + settle + start) + poll,
-        ..whole
+        ..Turns { ..turns }
     };
+    assert_eq!(
+        (cut.busy, cut.idle, cut.hits),
+        (whole.busy, whole.idle, whole.hits)
+    );
     assert_eq!(
         turns, cut,
         "the loop's last reading stands ahead of the last settle"

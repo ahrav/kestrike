@@ -123,6 +123,11 @@ pub(crate) trait Ops {
         false
     }
 
+    /// `worked` takes what the operations did since the last call beside the requests that the loop started and ended: work of a get, and work of a fill. The timed loop calls it once a turn, behind the turn's starts, and counts the turn at work for each that is `true`.
+    fn worked(&mut self) -> [bool; 2] {
+        [false; 2]
+    }
+
     fn failed(&self) -> Option<String> {
         None
     }
@@ -632,6 +637,8 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     pub(crate) unbegun: Option<Unbegun>,
     pub(crate) journal: Option<&'t mut Journal>,
     pub(crate) again: bool,
+    /// Since the timed loop last asked, a fill took bytes of its body into the volume's write room, or the journal's store step ran.
+    filled: bool,
     offered: Vec<(u64, Request)>,
     ended: Option<String>,
     settling_bytes: u64,
@@ -706,6 +713,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             unbegun: None,
             journal: None,
             again: false,
+            filled: false,
             offered: Vec::new(),
             ended: None,
             settling_bytes: 0,
@@ -1025,7 +1033,9 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     fn advance(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         let (mut at, pool) = (0, self.pool);
         while at < self.fills.len() {
+            let taken = self.fills[at].taken;
             let stage = self.fills[at].stage(self.volume, pool);
+            self.filled |= self.fills[at].taken != taken;
             if matches!(stage, Stage::Pending) {
                 at += 1;
                 continue;
@@ -1299,6 +1309,10 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
         !self.events.is_empty()
     }
 
+    fn worked(&mut self) -> [bool; 2] {
+        [false, std::mem::take(&mut self.filled)]
+    }
+
     fn failed(&self) -> Option<String> {
         self.rig.read_failure()
     }
@@ -1318,9 +1332,10 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
             let _ = self.storage.service(&mut budget());
         }
         if let Some(journal) = self.journal.as_deref_mut() {
-            let began = clock_ns();
+            let (began, steps) = (clock_ns(), journal.counts().steps);
             let stepped = journal.certify(self.storage);
             journal.timed(began.zip(clock_ns()));
+            self.filled |= journal.counts().steps != steps;
             if let Err(cut) = stepped {
                 self.ended.get_or_insert(cut.what);
             }

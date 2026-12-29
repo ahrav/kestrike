@@ -175,8 +175,11 @@ pub(crate) struct Unjudged {
     pub(crate) late: bool,
 }
 
-/// The serialized `busy_ns` member equals `turns.busy_us * 1000` where the product fits `u64`, and is JSON `null` otherwise.
-pub(crate) fn busy_text(busy: &Busy) -> String {
+/// The phases whose loop a run states under `BUSY`, in the order of their lines: the saturation's, which a run stated alone before, and then steady's.
+pub(crate) const BUSY_PHASES: [&str; 2] = ["saturation", "steady"];
+
+/// The serialized `busy_ns` member equals `turns.busy_us * 1000` where the product fits `u64`, and is JSON `null` otherwise; `work_ns`, `get_work_ns` and `fill_work_ns` read the same of the turns at work.
+pub(crate) fn busy_text(phase: &str, busy: &Busy) -> String {
     let Busy {
         turns,
         span_us,
@@ -184,10 +187,14 @@ pub(crate) fn busy_text(busy: &Busy) -> String {
         owner_cpu_ns,
     } = busy;
     json!({
-        "phase": "saturation",
+        "phase": phase,
         "busy_ns": turns.busy_us.checked_mul(1_000),
         "busy_turns": turns.busy,
         "idle_turns": turns.idle,
+        "work_ns": turns.work_us.checked_mul(1_000),
+        "work_turns": turns.work,
+        "get_work_ns": turns.get_us.checked_mul(1_000),
+        "fill_work_ns": turns.fill_us.checked_mul(1_000),
         "hits": turns.hits,
         "span_us": span_us,
         "cpu_ns": cpu_ns,
@@ -197,9 +204,12 @@ pub(crate) fn busy_text(busy: &Busy) -> String {
 }
 
 pub(crate) fn busy_relayed(mut ended: Ended, ran: Option<&Ran>) -> Ended {
-    let busy = ran.and_then(|ran| ran.busy_in("saturation"));
-    if let (0, Some(busy)) = (ended.exit, busy) {
-        ended.measures.push(format!("BUSY {}", busy_text(&busy)));
+    for phase in BUSY_PHASES {
+        let busy = ran.and_then(|ran| ran.busy_in(phase));
+        if let (0, Some(busy)) = (ended.exit, busy) {
+            let line = format!("BUSY {}", busy_text(phase, &busy));
+            ended.measures.push(line);
+        }
     }
     ended
 }

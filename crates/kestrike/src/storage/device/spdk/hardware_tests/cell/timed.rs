@@ -83,6 +83,8 @@ struct Flight {
 }
 
 /// `Turns` counts the turns of one [`counted`] loop. A turn runs from the loop's clock reading ahead of one `Ops::poll` to its reading ahead of the next, or to the loop's last reading. A turn is busy where [`Ops::found`] answers `true` behind that poll, and idle otherwise.
+///
+/// A turn is at work where it is busy, where the loop started or ended a request in it, or where [`Ops::worked`] answers for it: the operations took bytes of a fill, or their maintenance or store step did work. A turn at work counts under gets where its poll found a read event or a get started or ended in it, and under fills for every other work; a turn of both counts under both.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Turns {
     /// `busy_us` sums the busy turns' lengths in the clock's unit and saturates at `u64::MAX`.
@@ -91,28 +93,62 @@ pub(crate) struct Turns {
     pub(crate) idle: u64,
     /// `hits` counts the gets handed to `take` with `Outcome::Hit`.
     pub(crate) hits: u64,
+    /// `work_us` sums the lengths of the turns at work, and `work` counts them.
+    pub(crate) work_us: u64,
+    pub(crate) work: u64,
+    /// `get_us` and `fill_us` sum the lengths of the turns at work for gets and for fills.
+    pub(crate) get_us: u64,
+    pub(crate) fill_us: u64,
 }
 
-/// `Open` holds the reading ahead of a busy turn's poll until the next reading ends that turn.
+/// `Open` holds the reading ahead of a busy turn's poll until the next reading ends that turn, and for every turn the reading ahead of its poll with the work seen in it so far.
 #[derive(Default)]
-struct Open(Option<u64>);
+struct Open {
+    busy: Option<u64>,
+    from: Option<u64>,
+    /// The turn held work of a get, and of a fill.
+    work: [bool; 2],
+}
 
 impl Open {
     fn end(&mut self, at: u64, turns: &mut Turns) {
-        if let Some(from) = self.0.take() {
+        if let Some(from) = self.busy.take() {
             turns.busy_us = turns.busy_us.saturating_add(at.saturating_sub(from));
         }
+        let Some(from) = self.from.take() else {
+            return;
+        };
+        let [get, fill] = std::mem::take(&mut self.work);
+        if !(get || fill) {
+            return;
+        }
+        let us = at.saturating_sub(from);
+        turns.work = turns.work.saturating_add(1);
+        turns.work_us = turns.work_us.saturating_add(us);
+        turns.get_us = (turns.get_us).saturating_add(if get { us } else { 0 });
+        turns.fill_us = (turns.fill_us).saturating_add(if fill { us } else { 0 });
     }
 
     fn polled(&mut self, at: u64, found: bool, turns: &mut Turns) {
+        (self.from, self.work) = (Some(at), [found, false]);
         let count = match found {
             true => {
-                self.0 = Some(at);
+                self.busy = Some(at);
                 &mut turns.busy
             }
             false => &mut turns.idle,
         };
         *count = count.saturating_add(1);
+    }
+
+    /// `did` marks the open turn at work for a request of `op` that started or ended in it.
+    fn did(&mut self, op: Op) {
+        self.work[usize::from(op != Op::Get)] = true;
+    }
+
+    /// `worked` marks the open turn with what the operations report of their own work in it.
+    fn worked(&mut self, [get, fill]: [bool; 2]) {
+        self.work = [self.work[0] || get, self.work[1] || fill];
     }
 }
 
@@ -320,6 +356,7 @@ pub(crate) fn counted(
             };
             ids += 1;
             started += 1;
+            open.did(request.op);
             match ops.start(id, request) {
                 Some(outcome) => {
                     at = now()?;
@@ -341,6 +378,7 @@ pub(crate) fn counted(
                 }
             }
         }
+        open.worked(ops.worked());
         if drained(at, next, &answers, &flights) {
             open.end(at, &mut turns);
             let end_us = closed(at, last, (ids, next), accepted)?;
@@ -370,6 +408,7 @@ pub(crate) fn counted(
                 return Err(Cut::new("an unknown operation ended"));
             };
             let flight = flights.swap_remove(slot);
+            open.did(flight.request.op);
             writes -= usize::from(flight.request.op != Op::Get);
             let ended_us = match (flight.request.op, &settled) {
                 (Op::Get, _) if !behind => polled_us,

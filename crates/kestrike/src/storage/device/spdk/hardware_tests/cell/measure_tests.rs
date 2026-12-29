@@ -4693,12 +4693,30 @@ fn a_run_of_exit_0_states_the_saturation_s_busy_turns_and_a_refused_run_states_n
         "a run that left no count"
     );
     let end = busy_relayed(end, Some(&ran));
-    let [_, relayed] = end.measures.as_slice() else {
+    let [_, relayed, steady] = end.measures.as_slice() else {
         panic!("{:?}", end.measures);
     };
     let line = relayed
         .strip_prefix("BUSY ")
         .expect("the saturation's busy line");
+    let steady = steady.strip_prefix("BUSY ").expect("steady's busy line");
+    let worked: serde_json::Value = serde_json::from_str(steady).unwrap();
+    assert_eq!(worked["phase"], "steady");
+    let whole = |name: &str| {
+        worked[name]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{name}: {worked}"))
+    };
+    assert!(whole("work_turns") >= whole("busy_turns"), "{worked}");
+    assert!(whole("work_ns") >= whole("busy_ns"), "{worked}");
+    assert!(
+        whole("fill_work_ns") > 0,
+        "steady fills behind its misses: {worked}"
+    );
+    assert!(
+        whole("get_work_ns").max(whole("fill_work_ns")) <= whole("work_ns"),
+        "{worked}"
+    );
     let busy: serde_json::Value = serde_json::from_str(line).unwrap();
     let count = |name: &str| {
         busy[name]
@@ -4710,8 +4728,14 @@ fn a_run_of_exit_0_states_the_saturation_s_busy_turns_and_a_refused_run_states_n
     let busy_ns = count("busy_ns");
     assert!(busy_ns.is_multiple_of(1_000) && busy_ns <= count("span_us") * 1_000);
     assert!(count("busy_turns") >= 1 && busy_ns > 0, "{busy}");
+    assert!(count("work_turns") >= count("busy_turns"), "{busy}");
+    assert!(
+        count("work_ns") >= busy_ns && count("get_work_ns") >= busy_ns,
+        "{busy}"
+    );
+    assert!(count("work_ns") <= count("span_us") * 1_000, "{busy}");
     assert!(count("cpu_ns") > 0 && count("owner_cpu_ns") > 0, "{busy}");
-    assert_eq!(busy.as_object().unwrap().len(), 8, "{busy}");
+    assert_eq!(busy.as_object().unwrap().len(), 12, "{busy}");
     for name in busy.as_object().unwrap().keys() {
         assert!(USAGE.contains(name.as_str()), "the usage names {name}");
     }
@@ -4723,7 +4747,7 @@ fn a_run_of_exit_0_states_the_saturation_s_busy_turns_and_a_refused_run_states_n
     let mut printed = Vec::new();
     let exit = finished(&inputs, end.clone(), true, &mut printed);
     let printed = String::from_utf8(printed).unwrap();
-    let lead = format!("\n{measure}\n\nBUSY {line}\n\nRECORD ");
+    let lead = format!("\n{measure}\n\nBUSY {line}\n\nBUSY {steady}\n\nRECORD ");
     assert!(exit == 0 && printed.starts_with(&lead), "{exit}: {printed}");
     state::remove(scratch.path(), "cell-record").unwrap();
     std::fs::create_dir(scratch.path().join("cell-record")).unwrap();
@@ -4745,6 +4769,40 @@ fn a_run_of_exit_0_states_the_saturation_s_busy_turns_and_a_refused_run_states_n
     assert_eq!((end.exit, end.measures.len()), (1, 0));
 }
 
+/// The load and the refill are phases of fills alone: their polls find no read event, so none of their turns is busy. Their turns are at work where a fill started or ended in them or took bytes of its body, and each such turn counts under fills and none under gets. Steady holds gets and the fills behind its misses, so it counts under both, and its time at work holds its busy time.
+#[test]
+fn a_phase_of_fills_alone_holds_no_busy_turn_and_counts_its_turns_at_work_under_fills() {
+    let scratch = Scratch::new();
+    let ran = whole(&scratch);
+    for phase in ["load", "refill"] {
+        let turns = ran.busy_in(phase).expect("the phase closed").turns;
+        assert_eq!(
+            (turns.busy, turns.busy_us, turns.hits),
+            (0, 0, 0),
+            "{phase}"
+        );
+        assert!(turns.work > 0 && turns.work_us > 0, "{phase}: {turns:?}");
+        assert!(turns.work <= turns.idle, "{phase}: {turns:?}");
+        assert_eq!(
+            (turns.get_us, turns.fill_us),
+            (0, turns.work_us),
+            "{phase}: {turns:?}"
+        );
+    }
+    let steady = ran.busy_in("steady").expect("steady closed").turns;
+    assert!(steady.busy > 0 && steady.work >= steady.busy, "{steady:?}");
+    assert!(steady.work_us >= steady.busy_us, "{steady:?}");
+    assert!(
+        steady.get_us >= steady.busy_us && steady.fill_us > 0,
+        "{steady:?}"
+    );
+    assert!(
+        steady.get_us.max(steady.fill_us) <= steady.work_us,
+        "{steady:?}"
+    );
+    assert!(steady.work <= steady.busy + steady.idle, "{steady:?}");
+}
+
 #[test]
 fn a_busy_time_past_the_nanosecond_count_and_a_failed_processor_reading_read_null() {
     use super::phases::Busy;
@@ -4754,6 +4812,10 @@ fn a_busy_time_past_the_nanosecond_count_and_a_failed_processor_reading_read_nul
         busy: 2,
         idle: 3,
         hits: 4,
+        work_us: 7,
+        work: 8,
+        get_us: 9,
+        fill_us: u64::MAX,
     };
     let busy = Busy {
         turns,
@@ -4761,12 +4823,17 @@ fn a_busy_time_past_the_nanosecond_count_and_a_failed_processor_reading_read_nul
         cpu_ns: None,
         owner_cpu_ns: Some(6),
     };
-    let text: serde_json::Value = serde_json::from_str(&super::record::busy_text(&busy)).unwrap();
+    let text = super::record::busy_text("saturation", &busy);
+    let text: serde_json::Value = serde_json::from_str(&text).unwrap();
     let stated = serde_json::json!({
         "phase": "saturation",
         "busy_ns": null,
         "busy_turns": 2,
         "idle_turns": 3,
+        "work_ns": 7_000,
+        "work_turns": 8,
+        "get_work_ns": 9_000,
+        "fill_work_ns": null,
         "hits": 4,
         "span_us": 5,
         "cpu_ns": null,
@@ -4777,10 +4844,12 @@ fn a_busy_time_past_the_nanosecond_count_and_a_failed_processor_reading_read_nul
         busy_us: u64::MAX / 1_000,
         ..turns
     };
-    let text = super::record::busy_text(&Busy {
+    let most = Busy {
         turns: most,
         ..busy
-    });
+    };
+    let text = super::record::busy_text("steady", &most);
+    assert!(text.contains("\"phase\":\"steady\""), "{text}");
     assert!(text.contains("\"busy_ns\":18446744073709551000,"), "{text}");
 }
 

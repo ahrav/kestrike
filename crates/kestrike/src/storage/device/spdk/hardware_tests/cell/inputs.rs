@@ -391,7 +391,7 @@ the variable is unset. Another word, an empty one included, is refused at the in
 the run is load, steady and saturation: it stops its tenure behind the saturation's closing line with the
 clean stop, releases the volume, and runs no second zeroing, no restart and no refill; the step gate asks
 three words and ends behind the third; and no judge starts, which takes a file of five phases: beside no end
-of exit 1 the command ends with exit 0, no MEASURE line, its BUSY line and a RECORD whose measures is 0 and
+of exit 1 the command ends with exit 0, no MEASURE line, its BUSY lines and a RECORD whose measures is 0 and
 whose verdict is none. A run of three phases in which a get ended mismatched ends with exit 1, and RECORD
 states under judge the count of those gets. Such a run leaves the owner file of its clean stop in the state
 directory, where a full run's second zeroing removes it. No figure of such a run shows anything of a
@@ -549,15 +549,27 @@ the rig to its reading ahead of the next, or to the loop's last reading. A turn 
 the loop a read event, a verified chunk or a read's end, and idle otherwise. A busy turn holds that poll, the
 settle behind it with the compare of each chunk, and the starts that follow; the last busy turn of a phase
 ends at the loop's last reading, which can stand ahead of that turn's settle. The count takes the loop's own
-readings, the one ahead of each poll and the loop's last, and makes no reading of its own. Beside exit 0 the
-command prints one line BUSY, behind
-the MEASURE lines and ahead of RECORD, with a JSON object of the saturation's loop: phase, busy_ns (the summed
-length of the busy turns, whole microseconds stated in nanoseconds), busy_turns, idle_turns, hits (the gets
-that read hit), span_us (the saturation's end_us less its begin_us), and cpu_ns and owner_cpu_ns, the
+readings, the one ahead of each poll and the loop's last, and makes no reading of its own.
+A turn is at work where it is busy, where the loop started or ended a request in it, where a fill took bytes
+of its body into the volume's write room in it, or where the journal's store step ran in it; in the composed
+measure also where its maintenance call evicted, expired or made a device operation. A phase of fills alone
+holds no busy turn, since its polls find no read event, and its turns at work state what the owner did. A
+turn at work counts under gets where its poll found a read event or a get started or ended in it, and under
+fills for every other work; a turn of both counts under both, so the two can sum past the time at work.
+Beside exit 0 the
+command prints two lines BUSY, behind
+the MEASURE lines and ahead of RECORD, the saturation's and then steady's, each with a JSON object of the
+phase's loop: phase, busy_ns (the summed
+length of the busy turns, whole microseconds stated in nanoseconds), busy_turns, idle_turns, work_ns and
+work_turns (the summed length and the count of the turns at work), get_work_ns and fill_work_ns (the summed
+length of the turns at work for gets and for fills), hits (the gets
+that read hit), span_us (the phase's end_us less its begin_us), and cpu_ns and owner_cpu_ns, the
 processor time of the process (CLOCK_PROCESS_CPUTIME_ID) and of the owner's thread (CLOCK_THREAD_CPUTIME_ID)
-from the loop's entry to its return. busy_ns is null where the count in nanoseconds passes the largest 64-bit
+from the loop's entry to its return. busy_ns, work_ns, get_work_ns or fill_work_ns is null where the count in
+nanoseconds passes the largest 64-bit
 count, and cpu_ns or owner_cpu_ns is null where a reading of its clock failed or fell. cell-record holds no
-member of the line.
+member of the lines. A run that ends behind its saturation prints both; a line stands only for a phase that
+closed.
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU. There a run starts its environment only
 where every hugepage of the host stands in a reserved pool: it refuses, with a reason that starts with
 hugepages, an overcommit setting (/proc/sys/vm/nr_overcommit_hugepages), or a size's nr_overcommit_hugepages

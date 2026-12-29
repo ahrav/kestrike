@@ -212,9 +212,11 @@ publication; maintained, the calls and their microseconds by
 result; and elapsed_us, the phase's span in the samples, null where the phase's loop was cut or the samples
 did not take the phase's end. A restart's and a
 refill's span begins ahead of their open and the counts beside it begin behind it, and a phase whose open is
-refused has no line. The BUSY line is the saturation loop's, and its busy_ns sums the busy turns, those whose
+refused has no line. The BUSY lines are the saturation loop's and steady's, as the cell's measure command
+prints them. Their busy_ns sums the busy turns, those whose
 poll found a read event: it counts a maintenance call and a second call behind a refusal where the turn they
-run in is busy, and none of an idle turn. cell-composed holds at most 1073741824 bytes, its
+run in is busy, and none of an idle turn. Their work_ns sums the turns at work, which a maintenance call that
+evicted, expired or made a device operation makes of its turn, under fills. cell-composed holds at most 1073741824 bytes, its
 digest line of 171 bytes among them: a row or a phase line that would leave that line no room cuts the run, and the file of such a run can end in rows with no line for their
 phase. The last line of the published cell-composed of a run whose record states no cut states the SHA-256 of the bytes
 ahead of it and of the published cell-samples, as composed_sha256 and samples_sha256, and measure-composed
