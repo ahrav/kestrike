@@ -1666,6 +1666,14 @@ impl Plan {
         carried(middle)?.checked_add(carried(fast)?)
     }
 
+    /// The most journal blocks a second that the rates stated of the volume carry, each block one command of
+    /// [`IO_UNIT`] bytes: 0 where neither rate is stated.
+    fn stated_blocks_a_second(&self) -> u64 {
+        let bytes = self.grant.bytes.map(|bytes| bytes / IO_UNIT as u64);
+        let carried = self.grant.operations.into_iter().chain(bytes);
+        carried.min().unwrap_or(0)
+    }
+
     pub fn body_check_cpus(&self) -> &[usize] {
         &self.checks.cpus
     }
@@ -1750,7 +1758,8 @@ impl Plan {
 
     pub fn serving(&self, plane: Plane, periods: Periods, hosted: Hosted) -> Serving {
         let run = self.shaped.shape.buffer_bytes / IO_UNIT as u32;
-        let pass = (run, self.walk_slots, delta_blocks(&self.layout) / SLOTS);
+        let quarter = delta_blocks(&self.layout) / SLOTS;
+        let pass = (run, self.walk_slots, quarter, self.stated_blocks_a_second());
         Serving {
             plane: Some(plane),
             bounds: self.suffix,

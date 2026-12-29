@@ -1,8 +1,8 @@
 use std::sync::atomic::Ordering;
 
 use super::{
-    BEGUN, ENGINE_BYTES, LAB, Round, STORE_US, SlotRun, Stage, Stepping, Volume, WHOLE_SLOT,
-    alone_at_a_gigabyte, configured, opened, planned, tenure_under,
+    BEGUN, ENGINE_BYTES, LAB, LIMITS, Round, STORE_US, SlotRun, Stage, Stepping, Volume,
+    WHOLE_SLOT, alone_at_a_gigabyte, configured, opened, planned, tenure_under,
 };
 use crate::failover::records::{FIRST_SLOT_UNIT, UNIT_ENTRIES, delta_blocks};
 use crate::host::Exit;
@@ -37,6 +37,8 @@ fn sum(steps: Steps, now: u64) -> u64 {
 
 struct Table {
     keys_max: u64,
+    /// The operations and the bytes a second that the volume's record states.
+    stated: Option<(u64, u64)>,
     volume_bytes: u64,
     engine_bytes: u64,
     slots: u32,
@@ -50,6 +52,7 @@ struct Table {
 
 const WHOLE: Table = Table {
     keys_max: 960_920,
+    stated: None,
     volume_bytes: 1 << 30,
     engine_bytes: ENGINE_BYTES,
     slots: SLOTS,
@@ -62,6 +65,7 @@ const WHOLE: Table = Table {
 
 const LARGE: Table = Table {
     keys_max: 1_500_000,
+    stated: None,
     volume_bytes: 1 << 30,
     engine_bytes: ENGINE_BYTES,
     slots: 1_507_080,
@@ -74,6 +78,7 @@ const LARGE: Table = Table {
 
 const SLOW: Table = Table {
     keys_max: 1_532_918,
+    stated: None,
     volume_bytes: 1 << 30,
     engine_bytes: ENGINE_BYTES,
     slots: 1_539_998,
@@ -86,6 +91,7 @@ const SLOW: Table = Table {
 
 const HUGE: Table = Table {
     keys_max: 4_400_000,
+    stated: None,
     volume_bytes: 4 << 30,
     engine_bytes: 4 * ENGINE_BYTES,
     slots: 4_407_080,
@@ -161,6 +167,7 @@ impl Drop for Projected {
         WHOLE_SLOT.set(None);
         STORE_US.set(None);
         BEGUN.take();
+        LIMITS.set(None);
     }
 }
 
@@ -171,13 +178,11 @@ fn turned(table: &Table, store_us: Steps, blocks_a_second: Steps) -> Turned {
         volume_bytes: table.volume_bytes,
         engine_bytes: table.engine_bytes,
         keys_max: table.keys_max,
+        volume_iops: table.stated.map(|(operations, _)| operations),
+        volume_bytes_per_sec: table.stated.map(|(_, bytes)| bytes),
         object_bytes: 1 << 10,
         ..configured()
     };
-    assert_eq!(
-        (config.volume_iops, config.volume_bytes_per_sec),
-        (None, None)
-    );
     let plan = planned(&config).expect("the sizing plans");
     let layout = plan.layout();
     assert_eq!(
@@ -188,6 +193,7 @@ fn turned(table: &Table, store_us: Steps, blocks_a_second: Steps) -> Turned {
     let units = 1 + table.members.div_ceil(UNIT_ENTRIES) as u32;
     let volume = Volume::fresh(&plan, config.volume_bytes);
     let _projected = Projected;
+    LIMITS.set(table.stated.map(|_| config.limits));
     project_members(Some(table.members));
     let each = SlotRun {
         each: true,
@@ -506,6 +512,56 @@ fn an_owner_of_1_532_000_objects_starts_one_pass_for_each_half_of_its_region_at_
              2,400 blocks of what it leaves: {run:?}"
         );
     }
+}
+
+const STATED: Table = Table {
+    stated: Some((256_000, 4_000_000_000)),
+    engine_bytes: 2 * ENGINE_BYTES,
+    ..SLOW
+};
+
+#[test]
+fn a_step_from_900_to_3_960_journal_blocks_a_second_on_a_volume_that_states_its_rates_refuses_no_fill()
+ {
+    const LASTS_US: u64 = 4_000_000;
+    let steps_us = [33_500_000_u64, 36_300_000, 36_500_000, 37_400_000];
+    let mut refused = Vec::new();
+    for at_us in steps_us {
+        let load = vec![(0, 900), (at_us, 3_960), (at_us + LASTS_US, 900)];
+        let run = turned(&STATED, &[(0, 20_000)], Vec::leak(load));
+        let row = format!("a step at {at_us} us");
+        assert_eq!(run.exit, Exit::Stopped, "{row}: {run:?}");
+        whole((&STATED, 37_367), &run, &row);
+        assert_eq!(run.other, 0, "{row}: {run:?}");
+        refused.push((at_us, run.capacity));
+    }
+    assert_eq!(
+        refused,
+        steps_us.map(|at_us| (at_us, 0)),
+        "the fills refused for the journal's room. A pass that leads by what 900 blocks a second let in alone begins \
+         with some 5,500 blocks left, and 3,960 a second fill those in 1.4 s, under the pass's 1.5"
+    );
+}
+
+#[test]
+fn an_owner_on_a_volume_that_states_its_rates_starts_each_pass_with_half_its_region_left_at_900_journal_blocks_a_second_and_none_at_rest()
+ {
+    let run = turned(&STATED, &[(0, 20_000)], &[(0, 900)]);
+    assert!(
+        run.begun.len() == 6
+            && run
+                .begun
+                .iter()
+                .all(|(_, left)| (8_100..=REGION / 2).contains(left)),
+        "six passes in the minute, where the blocks that each lets in alone make five: {run:?}"
+    );
+    assert_eq!((run.capacity, run.other), (0, 0), "{run:?}");
+    let rest = turned(&STATED, &[(0, 20_000)], &[(0, 0)]);
+    assert_eq!(
+        (rest.passes, rest.blocks),
+        (1, 0),
+        "the pass of the tenure's open: {rest:?}"
+    );
 }
 
 #[test]

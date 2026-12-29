@@ -1179,10 +1179,11 @@ pub struct Serving {
     pub periods: Periods,
     /// The capture policy's configuration, the capture's own headroom (`Duties::capturing`), and a tuple:
     /// `run_units` limits the units per pass command, `walk_slots` counts the slots visited per walk turn, and the
-    /// final tuple element is `defer_blocks`. The policy's side
+    /// last two tuple elements are `defer_blocks` and the most journal blocks a second that the volume's stated
+    /// rates carry, 0 for a volume that states none. The policy's side
     /// list is charged to the engine budget ([`Composition::budget`]), and its time ceiling starts at the turn
     /// clock's reading behind the lane's start.
-    pub capture: Option<(CaptureConfig, EngineBudget, (u32, u32, u64))>,
+    pub capture: Option<(CaptureConfig, EngineBudget, (u32, u32, u64, u64))>,
     /// The cap of a roll at the tenure's bound (`Duties::rolling`).
     ///
     /// The tuple stores the roll cap and the `least_us` of `Duties::rolling` in microseconds.
@@ -1230,14 +1231,16 @@ fn unserved(
     if serving.next_start.is_none() && serving.requests.is_some() {
         return Err(Exit::Fault(UNCOMPOSED.to_owned()));
     }
-    let Some((config, headroom, (run_units, walk_slots, defer_blocks))) = serving.capture else {
+    let Some((config, headroom, (run_units, walk_slots, defer_blocks, stated_blocks))) =
+        serving.capture
+    else {
         return CaptureRefusal::of_arena(arena).map_or(Ok(0), |refused| Err(uncaptured(refused)));
     };
     let ahead = engine.used();
     let policy = CapturePolicy::new(config, 0, &mut engine)
         .and_then(|policy| policy.in_runs(run_units))
         .and_then(|policy| policy.walking(walk_slots))
-        .map(|policy| policy.deferring(defer_blocks))
+        .map(|policy| policy.deferring(defer_blocks).carrying(stated_blocks))
         .map_err(uncaptured)?;
     let refused = CaptureRefusal::of(&policy, headroom, (arena, indexed));
     refused.map_or(Ok(engine.used().saturating_sub(ahead)), |refused| {
@@ -1285,13 +1288,14 @@ where
     let duties = built.insert(Duties::over(
         gates, started, records, plane, bounds, periods,
     ));
-    if let Some((config, headroom, (run_units, walk_slots, defer_blocks))) = capture {
+    if let Some((config, headroom, (run_units, walk_slots, defer_blocks, stated_blocks))) = capture
+    {
         // The engine budget retains its original value if policy creation or installation fails.
         let mut charged = *budget;
         let policy = CapturePolicy::new(config, now_us.saturating_mul(1_000), &mut charged)
             .and_then(|policy| policy.in_runs(run_units))
             .and_then(|policy| policy.walking(walk_slots))
-            .map(|policy| policy.deferring(defer_blocks))
+            .map(|policy| policy.deferring(defer_blocks).carrying(stated_blocks))
             .map_err(uncaptured)?;
         duties
             .set_capturing(policy, headroom, spare)
