@@ -1223,11 +1223,8 @@ fn a_store_that_throttles_one_write_in_ten_receives_one_view_more_for_each_run_o
     );
 }
 
-/// A due step waits for an idle lane: a listing due on the turn a step is due goes out first, and the step stays
-/// unsubmitted while the listing's completion is unadopted, so a step is the lane's one outstanding job at its
-/// submit. The step goes out once the listing is adopted.
 #[test]
-fn a_due_step_waits_for_the_adoption_of_a_listing() {
+fn a_due_step_goes_out_on_the_turn_of_a_listing_and_is_adopted_beside_it() {
     const WINDOW_US: u64 = 8 * ROUND_US;
     staged_over(warm_volume_certified(0), |mut stage| {
         let client = Client::open(stage.store.clone(), MemLog::default()).unwrap();
@@ -1248,37 +1245,35 @@ fn a_due_step_waits_for_the_adoption_of_a_listing() {
             |owner, now| {
                 let named =
                     (duties.read.as_ref()).is_some_and(|read| read.value().checkpoint.is_some());
-                let due = duties.open == Open::Opened
+                let begins = listing.is_none()
+                    && duties.open == Open::Opened
                     && named
                     && duties.plane.is_some()
                     && duties.lane.outstanding() == 0
                     && now >= duties.step_at
                     && now + 2 * WINDOW_US < duties.view_at;
-                if listing.is_none() && due {
+                if begins {
                     duties.listing_at = now;
                     duties.lane.inline_mut().hold();
-                    listing = Some((now, duties.step_at));
+                    listing = Some(now);
                 }
                 let exit = duties.turn(owner, now);
-                assert!(
-                    !duties.stepping || duties.lane.outstanding() == 1,
-                    "a step beside another unadopted job"
-                );
-                let Some((at, step_at)) = listing else {
+                let Some(at) = listing else {
                     return exit;
                 };
-                if now >= at + WINDOW_US {
-                    while duties.lane.inline_mut().release() {}
-                }
-                if duties.plane.is_none() {
-                    assert_eq!(
-                        duties.step_at, step_at,
-                        "a step went out beside an unadopted listing"
+                assert!(duties.plane.is_none(), "the listing is unadopted");
+                if begins {
+                    assert!(
+                        duties.stepping,
+                        "the step goes out on the turn of the listing"
                     );
-                } else if duties.step_at != step_at {
-                    assert!(duties.stepping, "the step went out after the listing");
+                } else if !duties.stepping {
                     return Some(Exit::Stopped);
                 }
+                if now == at + WINDOW_US {
+                    assert!(duties.lane.inline_mut().release());
+                }
+                assert!(now <= at + 2 * WINDOW_US, "the step is adopted");
                 exit
             },
         );
@@ -1287,6 +1282,7 @@ fn a_due_step_waits_for_the_adoption_of_a_listing() {
             listing.is_some(),
             "a listing and a step fell due on one turn"
         );
+        assert_eq!(duties.step_refusal, None, "the step committed");
     });
 }
 

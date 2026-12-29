@@ -294,7 +294,7 @@ const RETRIES: &str = "the failure branch retries and returns no outcome";
 /// `IncrementError::Contended` when its budget ends after a failed exchange,
 /// the outcome of the `exchange-lost` point.
 #[cfg(test)]
-pub(crate) const DECLINED: [Candidate; 59] = [
+pub(crate) const DECLINED: [Candidate; 60] = [
     Candidate {
         function: "TableImage::try_lock",
         file: "storage/tables.rs",
@@ -819,6 +819,16 @@ pub(crate) const DECLINED: [Candidate; 59] = [
             "the simulation worker sets `INLINE_RECOVERY` on its thread, so a lane it \
              starts there runs inline and `landed` reads the inline queue; no run of \
              roots 1 to 300 of the four swept profiles entered the function",
+        ),
+    },
+    Candidate {
+        function: "Lister::poll",
+        file: "host/lane.rs",
+        kind: Attempt::TryRecv,
+        outcome: "`Done::Panicked` once the listing thread has ended and the channel is empty",
+        disposition: Disposition::Declined(
+            "the simulation worker sets `INLINE_RECOVERY` on its thread, so a lane it \
+             starts there runs inline and holds no `Lister`",
         ),
     },
     Candidate {

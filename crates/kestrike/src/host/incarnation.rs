@@ -2074,7 +2074,7 @@ where
             Ok(Err(kind)) => Err((Exit::Fault(format!("lane {kind:?}")), left())),
             Ok(Ok(lane)) => match contain(&mut now_us) {
                 Err(_) => Err((unwound, Kept::Lane(Box::new(lane)))),
-                Ok(_) if lane.outstanding() != 0 => {
+                Ok(_) if !lane.is_idle() => {
                     let fault = Exit::Fault(OUTSTANDING.to_owned());
                     Err((fault, Kept::Lane(Box::new(lane))))
                 }
