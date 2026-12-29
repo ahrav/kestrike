@@ -966,6 +966,41 @@ fn both_soak_sources_lay_the_mark_ahead_of_the_native_environment_s_start() {
 }
 
 #[test]
+fn a_record_beside_a_boot_id_that_does_not_read_refuses_the_start_in_its_own_words() {
+    let rig = Rig::new("0000:6a:1b.2");
+    fs::write(
+        rig.setup.state.join(HELD_RECORD_NAME),
+        rig.record(&[(0, &FILES)]),
+    )
+    .unwrap();
+    let host = rig.setup.host();
+    fs::remove_file(host.under_root(Path::new("/proc/sys/kernel/random/boot_id"))).unwrap();
+    assert_eq!(host.shown_instance_and_boot(), None, "premise: no boot id");
+    let refused = match rig.admitted(1) {
+        Err(Unadmitted::Refused(refusal)) => Ok(refusal.to_string()),
+        Err(Unadmitted::Error(error)) => Err(error),
+        Ok(_) => Err("the start went on".to_owned()),
+    };
+    assert_eq!(
+        refused.as_deref(),
+        Ok(
+            "held memory: the record held-memory of the state directory does not read: the host's boot \
+             id does not read, so the record is held to no boot; it names the memory that an earlier \
+             start of this boot gave its device, and a run starts beside that memory only where the \
+             record shows it held; reboot the host before the next run on this state directory, and \
+             where this line stands again behind the reboot, remove held-memory from the state directory"
+        ),
+        "a record beside a boot id that does not read. A start that reads such a record as another \
+         boot's removes the one text that names the memory a device of this boot may still write"
+    );
+    assert_eq!(
+        (rig.entry(HELD_RECORD_NAME).is_some(), rig.held()),
+        (true, Vec::new()),
+        "(whether the record stands; the start directories) behind the refusal"
+    );
+}
+
+#[test]
 fn a_record_of_an_earlier_boot_is_removed_at_the_start_and_refuses_nothing() {
     let rig = Rig::new("0000:6a:1b.1");
     let this_boot = rig.record(&[(0, &FILES)]);

@@ -27776,7 +27776,8 @@
         "soak::held::tests::a_file_made_behind_a_killed_start_s_record_stands_through_the_next_start_and_its_clean_end",
         "soak::held::tests::the_soak_run_ends_a_held_memory_refusal_at_status_1_with_the_refusal_s_own_line",
         "soak::held::tests::both_soak_sources_lay_the_mark_ahead_of_the_native_environment_s_start",
-        "soak::held::tests::a_record_of_an_earlier_boot_is_removed_at_the_start_and_refuses_nothing"
+        "soak::held::tests::a_record_of_an_earlier_boot_is_removed_at_the_start_and_refuses_nothing",
+        "soak::held::tests::a_record_beside_a_boot_id_that_does_not_read_refuses_the_start_in_its_own_words"
       ],
       "controls": [
         {
