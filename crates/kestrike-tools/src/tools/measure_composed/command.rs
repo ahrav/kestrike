@@ -8,7 +8,7 @@ use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
 use super::NAME;
-use super::member::{Member, Split, split};
+use super::member::{MEMBER, Member, Split, YOUNG_KEYS, split};
 use super::tape::{self, Refusal, mutation};
 use super::third::{
     ACKED, Composed, Fills, FillsName, PRESSURES, REFUSED, WORDS, counts, exactly, number, text,
@@ -39,10 +39,19 @@ composition, an object of exactly retired_units (1 to 4294967295), invalidate_sh
 decimal from 0 to below 1 in 0 to 9 digits, the two summing to at most 1) and attach_budget_bytes (a power of
 two from 268435456 to 4294967296). The member's text runs from the comma ahead of its key through its closing
 brace. A file with the member at another place, with two or with none is refused.
+The member may hold a fifth key, young_keys, a count from 1 to sizes.population_objects: the load's last keys,
+which a policy that evicts first in, first out evicts last, because they were filled last.
 tape prints the tape of measure-tape for the file with that text cut, under a header that names the SHA-256
 of the whole file. Each row of the open section that is a get of a loaded key draws stream 5 at its index
 against the two shares: it becomes an invalidate at version 1 with the first share's chance and a replace at
 version index + 2 with the second's.
+With young_keys stated, each row of the open section that names a loaded key asks the key population -
+young_keys + stream 2 at its index modulo young_keys, each row of the saturation asks population - young_keys
++ stream 3 at its index modulo young_keys, and each such row holds the class of its key's load row. A get of
+a new key stays as it is. With no young_keys the tape is the one this text states above, byte for byte.
+judge and record refuse a workload file that states young_keys, by that name: they hold a run's rows to the
+tape whose gets ask the whole population. The cell's composed measure runs such a file's tape under
+KESTRIKE_CELL_ENDS=saturation, which starts no judge, and its cell-record states the count.
 judge reads the samples file cell-samples and the file cell-composed of one run of the cell's composed
 measure. It refuses files that name another digest than the workload file's SHA-256, another kind, run or
 seed than each other, another retired_units or attach_budget_bytes than the member's, a composed file whose
@@ -261,7 +270,16 @@ struct Held {
 
 /// `held` requires all five sampled phases to be present and closed. When `short` is true, it also accepts exactly the first three closed phases: load, steady, and saturation.
 fn held(workload: &[u8], samples: &mut [u8], composed: &[u8], short: bool) -> Result<Held, String> {
-    let Split { plain, member } = split(workload).map_err(|why| format!("the workload: {why}"))?;
+    let Split {
+        plain,
+        member,
+        young_keys,
+    } = split(workload).map_err(|why| format!("the workload: {why}"))?;
+    if let Some(young) = young_keys {
+        return Err(format!(
+            "the workload: {MEMBER}.{YOUNG_KEYS}: {young}: judge and record hold a run's rows to the tape whose gets ask the whole population; the cell's composed measure under KESTRIKE_CELL_ENDS=saturation reads a run of this file, and its cell-record states the count"
+        ));
+    }
     let digest = sha256::hex(workload);
     let read = Workload::read(plain.as_bytes()).map_err(|why| format!("the workload: {why}"))?;
     let third = Composed::read(composed).map_err(|why| format!("the composed file: {why}"))?;
