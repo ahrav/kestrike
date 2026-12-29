@@ -157,37 +157,27 @@ impl Drop for Dir {
     }
 }
 
-/// The plan of the golden tape: eight objects of the large class, three gets a second.
+/// The plan of the golden tape: eight objects of the large class, three gets a second, two seconds of the steady phase, one of the saturation and three of the restart's span, and 60 at most of the refill.
 pub(super) fn plan() -> Plan {
-    Plan {
-        shape: Shape {
-            bytes: 64 * 1024 * 1024,
-            keys: 8 + 9,
-            classes: vec![
-                Class {
-                    metadata: 64,
-                    body: 4096,
-                },
-                Class {
-                    metadata: 256,
-                    body: 1024 * 1024,
-                },
-            ],
-            concurrency: 2,
-            record: None,
-            cpus: None,
-        },
-        run: "made-run-1".to_owned(),
-        population: 8,
-        rate: 3,
-        steady_s: 2,
-        saturation_s: 1,
-        restart_span_s: 3,
-        refill_cap_s: 60,
-        limit_us: u64::MAX,
-        samples_limit: FILE_LIMIT,
-        fills: None,
-    }
+    let shape = Shape {
+        bytes: 64 * 1024 * 1024,
+        keys: 8 + 9,
+        classes: vec![
+            Class {
+                metadata: 64,
+                body: 4096,
+            },
+            Class {
+                metadata: 256,
+                body: 1024 * 1024,
+            },
+        ],
+        concurrency: 2,
+        record: None,
+        cpus: None,
+    };
+    let bounds = (u64::MAX, FILE_LIMIT);
+    cell_form::plan(shape, "made-run-1", (8, 3), [2, 1, 3, 60], bounds)
 }
 
 /// The simulated rig is its own stand: both stretches run over it, and it makes each session at the open that takes it.
@@ -300,7 +290,7 @@ impl<'a> CellRig<'a> for Hooked<'a, '_> {
         self.sim.driver()
     }
 
-    fn device_dir(&self) -> Result<super::super::cell::owner::AdmittedDevice<'_>, Refused> {
+    fn device_dir(&self) -> Result<cell_form::AdmittedDevice<'_>, Refused> {
         self.sim.device_dir()
     }
 

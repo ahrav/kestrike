@@ -10,10 +10,10 @@ use super::super::cell::binding::{self, Binder, HeldLog, Host, Manifest, OwnerLo
 use super::super::cell::inputs::{Base, Inputs, USAGE, Workload};
 use super::super::cell::measure::{
     Admitted, Checked, Concluded, Device, IDENTITY_UNSYNCED, MARK_PAUSE, Reads, Standing, Steps,
-    Untenured, admit, approved, bind, checked, clock_us, collides, concluded, device,
-    finished_held, generator, handed_back, handed_serial, held_to, inside, load_of, mark_written,
-    marked, parted, queued, regular, release, retired, runnable, sealing_inputs, settled, shed,
-    staged, state_rule, timely,
+    Untenured, admit, approved, bind, checked, clock_us, collides, concluded, finished_held,
+    generator, handed_back, handed_serial, held_to, inside, load_of, mark_written, marked, parted,
+    queued, regular, release, retired, runnable, sealing_inputs, settled, shed, staged, state_rule,
+    timely,
 };
 use super::super::cell::ops::{Op, Outcome};
 use super::super::cell::phases::{PHASES, Ran, gated};
@@ -27,7 +27,7 @@ use super::super::cell::tools::{
     Clock, Pinned, Printed, Tools, children_awaited, judged, limits_as_errors, sha256_of, taped,
 };
 use super::admission::{Io2, admitted};
-use super::cell_form::{guarded, removed_as_read, tenures};
+use super::cell_form::{device, guarded, removed_as_read, tenures};
 use super::relay::{
     CAPTURED, Copied, Driven, Owed, Phased, SUFFIX, Saturated, Windowed, amended, copy_of, owed_of,
     renamed,
@@ -1758,7 +1758,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     // The run's guard is taken ahead of the admission, so a run that it refuses takes no owner lock, and the admission is held to the guarded directory and to that directory's identity record, ahead of the retirement that acts through the lock's descriptor. The guarded directory stays open to the run's end: its numbers hold the tenure's lock and the sealing lock of the run to it. The inputs are held against the directory the admission's lock holds inside its probe, ahead of every change the admission makes there, and the stop mark is read through the lock's descriptor behind them, ahead of the device's discovery.
     let held_refused = std::cell::Cell::new(None);
     let read = unmarked(Reads::host(&binder), |lock| {
-        device(&inputs.base(), &binder, lock)
+        device(var, &inputs, &binder, lock)
     });
     let probe = probing(var, &inputs, &held_refused, read);
     let entry = entered_with(var, &inputs, 0, probe);
