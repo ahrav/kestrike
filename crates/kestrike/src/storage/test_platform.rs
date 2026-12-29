@@ -120,6 +120,12 @@ pub(crate) struct Log(Arc<Mutex<LogInner>>);
 
 struct LogInner {
     calls: Vec<Call>,
+    /// How many calls of each kind `calls` holds: one entry a kind, in the
+    /// order of the kinds' first calls, and no entry behind the first empty
+    /// one. `push` reads a call's ordinal here, with no pass over `calls`,
+    /// and the table lies in the log itself, so a call allocates nothing
+    /// for it.
+    counts: [Option<(Op, usize)>; KINDS],
     /// Heap ranges mapped and not yet released: a refused release keeps its
     /// range here, and so does an owner dropped without finalizing. The
     /// platform frees what is left when it drops, so nothing leaks.
@@ -145,10 +151,15 @@ struct LiveRange {
 
 const LOG_CAPACITY: usize = 256;
 
+/// The values of [`Op`]: fourteen kinds that carry no value, a mapping of
+/// each of the two hugepage sizes and a cut in each of the nine phases.
+const KINDS: usize = 25;
+
 impl Default for LogInner {
     fn default() -> Self {
         Self {
             calls: Vec::with_capacity(LOG_CAPACITY),
+            counts: [None; KINDS],
             live: Vec::with_capacity(8),
             masks: Vec::with_capacity(LOG_CAPACITY),
             status_lens: Vec::with_capacity(LOG_CAPACITY),
@@ -229,10 +240,19 @@ impl Log {
             .collect()
     }
 
+    /// Logs `call` and returns how many calls of its kind the log holds with
+    /// it, the ordinal a [`Fail`] names.
     fn push(&self, call: Call) -> usize {
         let mut log = self.0.lock().unwrap();
         log.calls.push(call);
-        log.calls.iter().filter(|c| c.op == call.op).count()
+        let entry = log
+            .counts
+            .iter_mut()
+            .find(|entry| entry.is_none_or(|(op, _)| op == call.op))
+            .expect("the table holds an entry for each kind of call");
+        let count = entry.map_or(1, |(_, count)| count + 1);
+        *entry = Some((call.op, count));
+        count
     }
 }
 
