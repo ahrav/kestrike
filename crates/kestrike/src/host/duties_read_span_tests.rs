@@ -333,7 +333,7 @@ fn a_replacement_s_block_that_opens_once_with_another_record_behind_a_failed_rea
  {
     let plan = |one: One| Plan {
         one: Some(one),
-        ..Plan::of(3_000, 14)
+        ..Plan::of(3_000, 30)
     };
     let suffix = |base: &Base| {
         let record = shard_record(&base.world.volume.0);
