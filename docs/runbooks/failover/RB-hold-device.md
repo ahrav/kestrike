@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 81 |
+| Revision | 91 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would create, attach or detach a volume, or re-enable I/O, before the decision step names its command and approver. |
-| Required access | `{report_viewer}`; `{state_dir}` on `{reconciler_host}`; a read of the journal of the unit `kestrike-reconciler` on `{reconciler_host}` (step V1's reread); `{directory_file}` on `{reconciler_host}` (the owner host's instance, step D1); `{ec2_read_role}` in `{region}`; `{store_read_role}`. The access of the device registrant read (steps F0 and F1), of the registrant removal (step F2), of the enable-I/O act (step V4) and of step D1's boot ID read on the owner's host: `TBD - BLOCKS EXECUTION`. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
+| Required access | `{report_viewer}`; `{state_dir}` on `{reconciler_host}`; a read of the journal of the unit `kestrike-reconciler` on `{reconciler_host}` (step V1's reread); `{directory_file}` on `{reconciler_host}` (the owner host's instance, step D1); `{ec2_read_role}` in `{region}`; `{store_read_role}`; for step D2's read of a mappings record and its devices on the holding host, root on that host as the Required access of [RB-bind-volume](RB-bind-volume.md) states it for steps 1 to 4, with `{bind_state_dir}`. The access of the device registrant read (steps F0 and F1), of the registrant removal (step F2), of the enable-I/O act (step V4) and of step D1's boot ID read on the owner's host: `TBD - BLOCKS EXECUTION`. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
 | Decision authority | `{oncall}` for observations. The registrant removal (step F2) needs `{oncall}` and `{approver}`, and its issuer is a serving owner's poll, which no production binary runs: `TBD - BLOCKS EXECUTION`. The enable-I/O decision and its approver (step V4): `TBD - BLOCKS EXECUTION`, since no owner ruling names either. |
 | Highest effect and overlays | IRREVERSIBLE, TWO-PERSON-REQUIRED among the classified steps (step F2, the registrant removal); every other classified step READ-ONLY; the effect of step V4 reads `TBD - BLOCKS EXECUTION`; the actions of steps F0, F1, F2 and V4 read `TBD - BLOCKS EXECUTION` |
 | Execution ownership | `{oncall}` executes; `{approver}` observes step F2. Step V4 has no executor or observer until an owner ruling names its decision. |
@@ -118,7 +118,8 @@ the device acceptance record, so no hold stands on that record's refusal.
 
   Read the holding host's `entries.recovery.check`, `.attempts`, `.next` and its host part's `health`
   ([reading a host report](README.md#reading-a-host-report)). The check names the step: `driver` a held device
-  address or lock, or a binding other than the userspace driver (`restart::Driver`), and on a shard whose record
+  address or lock, a binding other than the userspace driver, or a mappings record that the attach could not
+  hold to the running host (`restart::Driver`), and on a shard whose record
   states single reach also an attach error the driver returned, the acceptance record's refusal among them (the
   route below); `ready` the controller's
   ready wait; `host-id` the host ID set, whose Set Features can pass the driver's limit
@@ -279,14 +280,95 @@ the device acceptance record, so no hold stands on that record's refusal.
   `driver` recurs beside a shard record of shared reach on a host that booted since the owner last served: the
   volume stands on the kernel's driver until its bind. Make that bind first, as
   [the bind at boot](RB-bind-volume.md#the-bind-at-boot) states, and suspect the device only where `driver`
-  recurs behind it. Another check recurs on every rerun, or a hold with no check recurs with no check, and no
-  standby takes over: suspect the device; read the
+  recurs behind it.
+  `driver` or `ready` recurs on every rerun beside a shard record of shared reach: the label alone proves
+  neither a fault of the device nor a cause on the host, and two causes on the holding host are no fault of
+  the device. Ahead of a provider case make one read on the holding host,
+  RB-bind-volume's read of the record and its devices,
+  `kestrike-inspect bind-record --state-dir {bind_state_dir} --volume <volume> --address <address>`, as root
+  under that runbook's Required access and with the arguments that
+  [RB-bind-volume step 3](RB-bind-volume.md#step-3-bind) gives the read: the entry's volume, and the address
+  of the kept `bound` line of the bind that wrote the record. The read first holds the record's `instance=`
+  and `boot=` to the instance and the boot that its own shell shows, the boot in its `boot now:` line, and a
+  record of another instance or of another boot ends it there, with no read of a device. Only for a record
+  of the running boot that names the volume and the address given does it go on to the driver link at that
+  address, the `driver:` line that opens with that address. A read that was given `--eni` prints a second
+  `driver:` line, which opens with the ENI's address and is not the controller's, only where it went on to
+  the ENI and the record's ENI ID is the one given. Judge the read's end
+  ahead of its lines: a
+  read counts only where it returned at exit 0 inside three minutes of its start and its whole output is
+  kept. The word writes each line as it makes that line's read, the `driver:` line ahead of its read of the
+  override, so a read that failed or stood still behind a line had printed that line: a read that does not
+  count takes the sentence below on a read that confirms no cause, whatever it printed. Each line of a read
+  that counts is what this reader saw at its read, by the mount table of the shell that ran it, and is not
+  the attach's own view: the attach holds the record to the instance and the boot that its own thread's
+  mount table shows (`Host::shown_instance_and_boot`) and judges the record's entry ahead of its look at the
+  driver link. The read makes the attach's compare of the stamps, in its own view, and looks at the driver
+  link of the recorded address. It runs no attach, judges no geometry, reads no queue and no custody, and
+  does not show at which check the attach refused, and its `driver:` line shows what stands at the recorded
+  address and not that the volume's controller stands there. So the read shows a state that can cause the
+  refusal: it is no replay of the attach and names no live volume. So hold the
+  read to the owner's own refusal wherever one is in hand: the cause of the held restart as the owner's
+  lines name it, where the owner's operator holds those lines, the owner's error stream or its unit's
+  journal. A refusal that names the cause the read shows stands with the read. A refusal that names another
+  cause than the read shows, or that names a stale record or a kernel binding where the read shows neither,
+  disagrees with it.
+  A line `record: of another boot` or `record: of another instance` shows a record that names another boot
+  or another instance than the host's, which an attach over it refuses as stale ahead of its connect
+  (`Driver::StaleRecord` in `failover/restart.rs`): an owner whose restart's attach refuses the record
+  reports `driver`, and an owner that refuses it at the install on a withheld attach
+  (`Pending::install_restart`, which a lab build of `kestrike-owner` alone calls), or an owner of an earlier
+  build, reports `ready`. A `driver:` line of the address given that names another driver than `vfio-pci`,
+  as the line of a controller on `nvme` does, or that holds `unread:` and ends in
+  `No such file or directory`, the line of an address with no driver link, shows the recorded address off
+  `vfio-pci` at the read, which an attach over that record refuses as a kernel binding
+  (`Driver::KernelBinding`). Neither
+  line shows which check of the attach refused first, since the attach makes other checks ahead of each of
+  the two, and neither shows that no queue lives or that no custody stands. Each of the two is a cause on
+  the holding host that the read confirms, without showing that no other cause stands beside it, and where
+  no refusal in hand disagrees it goes to
+  [RB-bind-volume](RB-bind-volume.md#a-hold-that-rb-hold-device-routed-here) with the
+  read's whole output, and with the refusal where one is in hand, as acts of `{oncall}` under that runbook's
+  own decision authority: the supervisor and the owner rebind nothing, and this runbook runs no bind and no
+  release and opens no provider case for either cause. A `host:` line in the place of `boot now:` says that
+  this reader could not read the instance ID or the boot ID as the kernel's own, a state that the owner's
+  attach, where its own thread meets it, refuses as it refuses a stale record: escalate to
+  `{escalation_owner}` with the entry and the read. A read that was not made, that does not count, or that
+  answers in a way that no other sentence of this passage names, a `driver:` line that holds
+  `no answer inside the read's bound` among them, confirms no cause and opens no provider case: escalate to
+  `{escalation_owner}` with the entry and what the read printed. A read that a refusal in hand disagrees
+  with ends the same way, and its escalation carries both, the read and the refusal. Where the read shows a
+  record of this instance and boot and a `driver:` line that ends in `/vfio-pci`, this reader saw neither
+  cause, and the attach can still have met one: a mount over an ID's file in the owner's mount namespace
+  alone leaves the read as it is and the attach refusing the record as stale. Where no refusal is in hand,
+  the two views cannot be held to each other: the read confirms no cause and opens no provider case, and its
+  escalation to `{escalation_owner}` carries the entry and the read and says that no refusal was in hand.
+  Only beside a refusal in hand that positively names a cause of the device does the hold take
+  the device's route. A refusal that does not goes to `{escalation_owner}` with the entry, the read and the
+  line, and opens no provider case. Examples of such a refusal: a ready failure that names no cause, as
+  `restart::Check::Ready failed=Failed(None)`
+  is, a line `SpdkAttachError::Authority error=Instance` or `SpdkAttachError::Authority error=Binding`,
+  as an earlier build printed for host IDs that did not read and for a record of another instance or boot,
+  a refusal that names a holder on the host, as `restart::Check::Driver driver=LiveQueues` does for a
+  held device address or lock, and a line that names `SpdkAttachError::Geometry`, which the record's own
+  fields alone can raise, with no read of the namespace. Beside a refusal that does name a cause of the device,
+  read the volume's EC2 status as in [step V1](#step-v1-confirm-the-impairment-and-the-hold), and open the
+  provider case of [step V3](#step-v3-open-the-provider-case) only where those reads show the impairment.
+  Where they show none, or one of them gave no answer, open no provider case and escalate the recurring
+  hold to `{escalation_owner}` with the entry, the refusal, the read's output and the EC2 replies or the
+  error of the read that failed.
+  Another check recurs on every rerun, or a
+  hold with no check recurs with no check, and no standby takes over: suspect the device; read the
   volume's EC2 status as in [step V1](#step-v1-confirm-the-impairment-and-the-hold), and open a provider case
   ([step V3](#step-v3-open-the-provider-case)). A `driver` check that step D1 read as the acceptance record's
   refusal is no entry of this deviation.
 - **Retry or reconcile:** none for the operator.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the record reads.
+- **Evidence:** the record reads; for a `driver` or `ready` that recurs beside a record of shared reach, the
+  read of the mappings record and its devices as run, with its time, its whole output and its exit status, or
+  that it was not made and why, the owner's refusal as the owner's lines hold it, with who gave it and
+  when, or that none was in hand, and for a refusal that took the device's route the two EC2 replies, or
+  the error of the read that failed.
 
 ## A host ID step past the driver limit
 
@@ -298,26 +380,50 @@ is one of the host identifier). A controller that read
 back another host identifier than the one sent reads the same check, and step H1 tells the two apart by the
 next reruns.
 
-What was measured, on one `io2` volume on 2026-12-28 and on no other kind: the wait of that Set Features
-doubles behind each disable of the volume's controller that found 16 or more writes open, and 8 open writes
-showed no doubling in ten rounds. An owner's own stop makes such a disable, since it disables its controller
-at once with its writes open (`CommandTable::quiesce`): a clean stop, a withdrawal
-and a serving window that ended. A killed owner, a crash and a panic make none at their own end, and the start behind a kill
-with 188 writes open waited 106 to 127 ms in 17 of 17 rounds. The next start's connect makes one where the dead
-owner's commands are still open at the volume by then. In rounds of a small program on two `io2` volumes of one
+What was measured first, on one `io2` volume on 2026-12-28 and on no other kind: the wait of that Set Features
+doubles behind a disable of the volume's controller that found writes open. Each disable that found 16 or more
+writes open doubled it, and 8 open writes showed no doubling in ten rounds. No count of open writes bounds the
+doubling: a second reading, of kills with the owner's next start at once on one volume of 16,000 operations,
+doubled the wait with 7 to 13 writes open. An owner's own stop makes such a disable, since it disables its
+controller at once with its writes open (`CommandTable::quiesce`): a clean stop, a withdrawal
+and a serving window that ended. A killed owner, a crash and a panic make no disable at their own end, and the
+next start's connect makes one where the dead owner's commands are still open at the volume by then. So a kill
+doubles the wait as well, by the start behind it. In the second reading, with 7 to 13 writes open at each kill,
+about one kill in three doubled it. The starts behind the kills waited 88, 181 and 373 ms, then 60 to 71 ms five
+times, 777 ms and 1.6 s, 51 to 71 ms fourteen times, and 3.2, 6.2, 12.0 and 23.8 s. The start behind the 29th
+kill was refused, and the start behind that refusal came through about one second later. With 32 writes open
+each of the first nine kills doubled the wait, and the tenth start was refused. An earlier reading had shown no
+such wait: the start behind a kill with 188 writes open waited 106 to 127 ms in 17 of 17 rounds. In rounds of a
+small program on two `io2` volumes of one
 host such a connect took its usual time, and the first read behind it then waited above 1 s in 43 kills, up to
 279 s: on one volume 3, 9, 23, 48, 96 and 197 s in six rounds one behind another. No owner was started in that
 state. A kill is no better end for all that: on a host with no IOMMU the
 device goes on with the commands it holds, and the owner's device memory stands until the host boots
 ([below](#what-an-ended-owner-leaves-in-the-pool)). The wait read 103 ms behind the first such stop
 and passed 30 s behind the tenth. Four readings say what follows a refusal. The owner's starts were refused
-for some five minutes and then came through with no act: in six runs, the supervisor starting again behind
-each refusal, the start passed 179 to 288 s behind the first refusal, and no bound is known. A detach and an
+for minutes and then came through with no act: in six runs, the supervisor starting again behind
+each refusal, the start passed 179 to 288 s behind the first refusal. In the second reading, with 32 writes
+open, the runs that followed held 2, 4, 6, at least 7 and 6 refused starts, and a start came through 73, 144,
+216, 251 to 399 and 216 s behind the kill that opened its run. The longest run of refused starts that was read
+so ended at most 399 s behind its kill, and no bound is known. A detach and an
 attach of the volume to the same host, with the owner stopped, cleared the wait at once: the three waits
 behind one read 92, 195 and 321 ms. A second host attached the same volume 65 times, each in 96 to 127 ms,
 while the first host's starts were refused, so a standby takes over with no wait. And the volume keeps what
 the stops left: a minute between two rounds did not lessen the next round's wait, and a volume that had been
 refused once was refused again at its first stop with 16 or more writes open 6, 13, 40 and 80 minutes later.
+
+No alarm and no entry of a report shows the climb ahead of the first refusal. No row of `alarms.json` reads the
+time a start's connect took, and no member of an owner's entry holds it: the five times of `entries.times`
+count from the first tick of the volume's attach, which stands behind the connect, and the row `first-hit-slow`
+reads `entries.times.first_hit_us` above 30 s from that same tick. A wait that climbs from 90 ms to 24 s so
+passes with no alarm and with entries that read as every start's do, and the first sign in a report is the
+refusal itself, the entry with check `host-id`. What an operator reads instead is the start as a whole, on the
+owner's host: the owner binary's word `status` prints the newest start with its `at_us`, a reading of that
+boot's clock, and the phase of its last status, and the journal of the owner's unit holds each line that a run
+wrote to standard error ([step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot) reads both).
+Neither states the connect's wait. A start that reads a phase ahead of its service for seconds longer than the
+starts ahead of it did, behind a kill or a stop of the same volume's owner, is the one sign, and it names no
+cause. The access of both reads on the owner's host: `TBD - BLOCKS EXECUTION`.
 
 The detach is a reading of the wait alone: no start was read to serve behind it, and no step of this section
 orders one. On the cache's own driver the detach of a volume's last attachment was read, in one run of a forced
@@ -327,7 +433,7 @@ volume's last one wherever no other host is attached, as on a shard with no stan
 detach passes its host ID step, reads nobody holding at its first Report and parks with check `unheld`. The
 service has no exit from that park, and its operator exit reads `TBD - BLOCKS EXECUTION`
 ([a restart that finds nobody holding](RB-blocker.md#a-restart-that-finds-nobody-holding)). A detach
-can so turn a hold that ended by itself in six runs of six into a shard that no start serves.
+can so turn a hold that ended by itself in every run that was read into a shard that no start serves.
 
 ### Step H1: Watch the starts for the longest run that was read
 
@@ -335,17 +441,18 @@ can so turn a hold that ended by itself in six runs of six into a shard that no 
 - **Precondition:** [step D1](#step-d1-read-the-hold) read the owner's entry with check `host-id` and next `hold`.
 - **Target proof:** the alarm's series (host, shard, volume) and the shard record naming that host owner of that
   active volume, as step D1 read them.
-- **Action:** read the owner's entry on each report for 288 s behind the first refusal. The supervisor starts
+- **Action:** read the owner's entry on each report for 399 s behind the first refusal. The supervisor starts
   each rerun by itself, 1 to 8 s behind the refusal, and a rerun that refuses again does so 30 s or more behind
   its start. An entry that reads `serving` shows a start that came through with no act, and the hold is over.
-  An entry that still reads `host-id` past the 288 s goes to
+  An entry that still reads `host-id` past the 399 s goes to
   [step H2](#step-h2-escalate-with-the-owners-unit-running). Where the record names a standby on another host, the
   host's health bit reads false from the rerun's `Starting` status, and the standby's takeover ends the hold
   with no act of this procedure and meets no wait
   ([a held owner on a live host](RB-blocker.md#a-held-owner-on-a-live-host)).
 - **Expected invariant:** the volume stays active and retained, and `E` stands, since the refusal comes ahead
   of the bump.
-- **Timeout:** 288 s behind the first refusal, the longest of the six runs that were read.
+- **Timeout:** 399 s behind the first refusal. The longest run of refused starts that was read ended at most
+  399 s behind its kill, which stands ahead of its first refusal.
 - **Deviation:** the entry reads another check on a rerun: route that check by step D1's table. The shard
   record names another owner at a later `E`: a takeover ended the hold; record the successor and stop.
 - **Retry or reconcile:** the reads may repeat.
@@ -355,7 +462,7 @@ can so turn a hold that ended by itself in six runs of six into a shard that no 
 ### Step H2: Escalate with the owner's unit running
 
 - **Effect:** READ-ONLY
-- **Precondition:** step H1 read `host-id` past 288 s behind the first refusal, and no standby took over.
+- **Precondition:** step H1 read `host-id` past 399 s behind the first refusal, and no standby took over.
 - **Target proof:** the shard record, read again at this step: it names that host owner of that active volume
   at the generation and the `E` that step H1 read.
 - **Action:** escalate to `{escalation_owner}` with the entries of step H1, and keep the owner's unit running:
@@ -500,7 +607,10 @@ restart's entry shows that request as `entries.recovery.check` `not-holding`, `e
   `hold-device` fired with check `unobserved` on every rerun.
 - **Target proof:** the shard record names the alarm's host owner at the same `(g, E)` across reruns.
 - **Action:** read the device's registrant count: `TBD - BLOCKS EXECUTION` (no production command reads a
-  reservation). A count of `N_reg` is the full table REGISTER-ROOM refuses: the hold ends by itself when the named
+  reservation). That read is a Reservation Report and no other reservation command: a Register from another host
+  leaves a registrant that the volume record does not list, and a serving owner whose poll reads one under a key
+  that no ended attach carries withdraws, requests the flip and ends `retire` (`NotSole::ForeignRegistrant`,
+  `Exit::Retire`). A count of `N_reg` is the full table REGISTER-ROOM refuses: the hold ends by itself when the named
   standby takes over, since the takeover registers into that table and preempts the holder. A count of
   `N_reg + 1` is a table above the bound: a takeover that registered into a full table and whose host stopped
   before its preempt left its registration, holding nothing, beside the holder, and this host was designated over
@@ -535,7 +645,9 @@ restart's entry shows that request as `entries.recovery.check` `not-holding`, `e
   is not listed, or it holds and the check reads `unobserved`.
 - **Target proof:** the volume record of the shard's active volume ([reading a store record](README.md#reading-a-store-record)).
 - **Action:** read the device's registrants: `TBD - BLOCKS EXECUTION` (no production command reads a
-  reservation). Group the registrants by key and put each key through the four tests of `EndedPreempt::target`
+  reservation). That read is a Reservation Report and no other reservation command, as in step F0's Action: a
+  Register from another host can end a serving owner `retire`. Group the registrants by key and put each key through
+  the four tests of `EndedPreempt::target`
   (`storage/device/reservation.rs`). The tests read the key, whatever pairs the record lists under it:
   1. No registrant under the key holds the reservation.
   2. No pair the record lists under the key pins an entry of another kind than `Ended`
@@ -804,17 +916,36 @@ without one (`DataplaneError::NoEni`). So for every owner the reboot stays the o
 running boot, and the proof lifts no owner's mark until a proof of the network function stands beside it.
 
 The mark names a boot and no device. While a mark holds the running boot's id, release no device of that
-state directory and bind none: neither act of the binder reads the mark, and a proof behind a new bind
-would show the new volume's controller quiet and nothing of the controller the mark was laid for. Remove no
+state directory and bind none: a proof behind a new bind would show the new record's controller quiet and
+nothing of a function the mark was laid for. Behind a release, a bind of another volume would give the
+proof that volume's controller, and a bind of the volume alone would give it a record that names no
+network function. `kestrike-bind` holds the rule. A bind, with `--earlier-boot` or without, and a release,
+with `--detached` or without, read the mark under the state directory's owner lock, ahead of the record and
+of every device, and refuse with exit status 1 and the line
+`kestrike-bind: Marked: cell-unstopped holds this boot's id: a process may have taken this state directory's device in this boot, and no stop of it was proven; reboot the host before the next start`,
+with no driver file, no network state and no record written. An entry at a name
+`cell-unstopped.<pid>.aside` that holds this boot's id refuses the same way, and so does an entry that does
+not read as the mark of another boot. The mark of another boot bars neither command. The way on is the
+reboot and, behind it, the bind with `--earlier-boot`
+([RB-bind-volume](RB-bind-volume.md#the-bind-at-boot)). Remove no
 entry `cell-unstopped` by hand inside that boot either, at its name or at a name `cell-unstopped.<pid>.aside`:
 the removal skips every check of the proof, and the next start then sets bus mastering for a function that
 can still write the memory of an ended process.
 
-On this tree the owner binary is a lab build ([RB-activation](RB-activation.md)). Its start gives the proof no
-mark of the instance the entry's bind bound, since a bind writes mappings format 4, which holds none, so the
+A start on a host of the no-IOMMU list keeps its memory in files of a directory under the hugepage pool, and
+it is refused, with the pool's path in its line, where the group or other users can write the pool's directory
+while its sticky bit is clear, because another user could then rename the directory that holds a killed
+owner's pages: give the pool's directory mode 0700, or set its sticky bit, and start again.
+It is refused as well where a user other than root and the owner's own owns the pool's directory, since the
+sticky bit leaves a directory's owner the right to rename each entry: give the directory to root or to the owner's user.
+
+On this tree the owner binary is a lab build ([RB-activation](RB-activation.md)). Its proof takes the mark of
+the instance that the entry's bind bound from the mappings record that it holds to the boot: a bind writes
+mappings format 5, which states that mark for each device. Over a record of format 4, which states none, the
 proof refuses
-ahead of every device access, with `the mapped device entry carries no mark of the instance its bind bound`,
-and every start under a mark of the running boot ends with status 10 until the host boots again.
+ahead of every device access, with `the mapped device entry carries no mark of the instance its bind bound`.
+Over a record of either format every start under a mark of the running boot ends with status 10 until the
+host boots again, by the refusal of a recorded network function above.
 
 A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) is given no standby, so
 nothing serves it until a start passes.
@@ -825,6 +956,9 @@ On a host that its configuration lists as one that may run with no IOMMU, an own
 devices reach, the arena and the native libraries' own, from named files in the pool of huge pages. They stand in
 `kestrike-held-<device>-<inode>` under the pool's directory (`hugepages` of its configuration), which is named by the
 numbers of the owner's state directory and holds one numbered directory for each start.
+A start that keeps no memory in such files, as a hosted client's, is refused ahead of the native library's start, with `<directory>: ... name the mount of the hugepage pool` in its line, where its
+hugepage directory resolves to a `kestrike-held-` directory or to one below it, through a link as well, or does not resolve, since the library's
+start would unlink the files a killed owner left there: give it the pool's mount.
 A start that ends with no device left in reach of memory removes its own. An owner whose process ended in any
 other way leaves its files, whether a start follows it or not: by SIGKILL, by the unit's stop timeout, by the kernel
 for want of memory, or by a crash. The kernel gives the pages of a standing file to no other process, and the
@@ -840,7 +974,11 @@ Three things follow for a person.
   owner of the host that finds too few free pages is refused: its line holds `the dataplane did not start: Arena(`
   with `code: OsCode(12)` or `code: OsCode(14)`, or `the dataplane did not start: Environment(` where the pages run
   out at the native library's own memory. Where files of an ended owner stand beside such a line, the reboot that
-  [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot) asks for gives them back.
+  [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot) asks for gives them back. A line that holds
+  `the dataplane did not start: Dma(` with `no IOMMU pins a huge page here` is another refusal, which no file of the
+  pool causes: the host's kernel can move a huge page by itself, and
+  [the bind runbook's section on such a host](RB-bind-volume.md#a-host-whose-kernel-can-move-its-huge-pages) has its
+  act.
 - **The files hold the owner's memory and no other's.** A `kestrike-soak` run keeps none. What a soak that a
   signal ended leaves is stated in [its section](RB-bind-volume.md#the-soaks-inputs-refusals-and-verdict).
 
@@ -875,18 +1013,27 @@ Three things follow for a person.
   and the kernel's boot id, and neither tells a kexec from a reset, so the request has to say it. Say with
   the request that a stop and start
   of the instance, its termination and its replacement are other acts, and that each of them loses the bytes of
-  a disk that leaves with its instance, as the disk of a shard of reach `Reach::Instance` does. The reboot's
+  a disk that leaves with its instance, as the disk of a shard of reach `Reach::Instance` does. Ask with the
+  request who binds the host's devices behind the reboot, the unit `kestrike-bind.service` or an operator by
+  [the bind at boot](RB-bind-volume.md#the-bind-at-boot): the reboot returns each bound device to its kernel
+  driver, and the owner's start passes only behind a bind of the new boot. The reboot's
   command and its approver: `TBD - BLOCKS EXECUTION`, since no owner ruling names either, and the reboot takes
   every owner of that host down for its length.
 - **Expected invariant:** every refused run leaves the mark with its bytes and takes no memory of the
   dataplane. A run whose proof removed the mark leaves none and takes no memory of the dataplane either.
-  The first start under another boot id reads the mark as stale, removes it and goes on.
+  The first start under another boot id reads the mark as stale, removes it and goes on to the mappings,
+  which it holds to the host's instance and the running boot. The record that the reboot kept names the
+  boot that ended, so until a bind of the new boot has written its record each start ends with status 1 and
+  the line `kestrike-owner: run: the mappings are not this host's from this boot: Boot`.
 - **Timeout:** none for the read. A shard of single reach serves nothing while the starts are refused.
 - **Deviation:** a run ends with status 10 and the line of a lifted mark, and the run behind it goes on to
   its bring-up: a start's proof lifted the mark; record both runs and stop. The line names step 6 or step 7
   of the proof on each start: the controller does not read as stopped, or the function keeps a request
-  pending; ask for the reboot and name the step. The runs end with another status than 10: this
-  section does not apply; read the status in the owner binary's usage text.
+  pending; ask for the reboot and name the step. The runs behind the reboot end with status 1 and the line
+  of the mappings that the Expected invariant gives: no bind of the new boot stands; read the state of the
+  unit `kestrike-bind.service` where the host has it, and take the bind to
+  [the bind at boot](RB-bind-volume.md#the-bind-at-boot). The runs end with another status than 10 and
+  another line than that one: this section does not apply; read the status in the owner binary's usage text.
 - **Retry or reconcile:** the supervisor repeats the start; the operator repeats the read behind the reboot.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the lines, the supervisor record's newest start and end, the shard record's reach and standby,

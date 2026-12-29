@@ -1,5 +1,7 @@
 //! The three operations of the owner seam (fill, invalidate, read) and their implementation over an open volume.
 
+use std::collections::VecDeque;
+
 use super::owner::{Marks, Tenure};
 use crate::index::ShardIndex;
 use crate::storage::seeded::SplitMix64;
@@ -453,6 +455,8 @@ pub(crate) fn budget() -> WorkBudget {
 
 struct Filling<'s, 'a> {
     id: u64,
+    /// The fill's zero-based start index.
+    order: u64,
     fill: WritableFill<'s, 'a, TestPlatform>,
     body: Body,
     taken: usize,
@@ -460,8 +464,16 @@ struct Filling<'s, 'a> {
 
 enum Stage {
     Pending,
+    /// An unfailed fill enters `Waiting` with zero outstanding commands and units left to submit.
+    Waiting,
     Failed,
     Ready,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The count of [`Filling::stage`] calls on this thread.
+    pub(super) static STAGINGS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 impl<'s, 'a> Filling<'s, 'a> {
@@ -470,6 +482,8 @@ impl<'s, 'a> Filling<'s, 'a> {
         volume: &mut RigVolume<'s, 'a, D>,
         pool: Option<&Pool>,
     ) -> Stage {
+        #[cfg(test)]
+        STAGINGS.set(STAGINGS.get() + 1);
         let progress = self.fill.progress(volume);
         if progress.failed {
             return Stage::Failed;
@@ -479,13 +493,13 @@ impl<'s, 'a> Filling<'s, 'a> {
         }
         if progress.submitted_units < progress.len_units {
             let mut io = WorkBudget::with_io(0, usize::MAX, usize::MAX);
-            loop {
+            let sent = loop {
                 let piece = self.body.piece(pool, self.taken);
                 match (self.fill).receive(volume, piece, &mut io) {
                     Ok(count) => {
                         self.taken += count;
                         if count < piece.len() || count == 0 || self.taken >= self.body.len() {
-                            break;
+                            break self.taken >= self.body.len() && !self.fill.submit_refused();
                         }
                     }
                     Err(
@@ -493,11 +507,20 @@ impl<'s, 'a> Filling<'s, 'a> {
                         | ReceiveError::TableFull
                         | ReceiveError::Bootstrapping
                         | ReceiveError::Budget(_),
-                    ) => break,
+                    ) => break false,
                     Err(_) => return Stage::Failed,
                 }
-            }
+            };
             super::holds::staged(self.id, || self.fill.progress(volume));
+            if !sent {
+                let staged = self.fill.progress(volume);
+                if !staged.failed
+                    && staged.outstanding_commands == 0
+                    && staged.submitted_units < staged.len_units
+                {
+                    return Stage::Waiting;
+                }
+            }
         }
         Stage::Pending
     }
@@ -515,17 +538,26 @@ struct Reading {
     op: ReadOp,
     class: Class,
     seen: usize,
-    pattern: Option<(u64, Check)>,
+    /// `first` holds the `info` of the read's first chunk and the compare made for that chunk's version.
+    first: Option<(VerifiedReadInfo, Check)>,
     /// `asked` holds the get's version under `holds_version`.
     asked: Option<u64>,
     whole: bool,
     matched: bool,
+    /// `labeled` stays true while every chunk has the requested key and the first chunk's `info`, and its range starts at `reading.seen`, spans its bytes, and ends within `info.payload_len()`.
+    labeled: bool,
     /// `ahead` counts the grants the read still wants: the read-ahead grants of its get, and one for each grant behind a chunk that merged into a kept grant, up to the plan's read-ahead.
     ahead: u8,
     kept: Vec<u8>,
 }
 
 impl Reading {
+    /// After the first chunk, `Done` must carry that chunk's `info`; `relabeled` treats `None` as a mismatch.
+    fn relabeled(&self, info: Option<VerifiedReadInfo>) -> bool {
+        let first = self.first.as_ref().map(|(first, _)| *first);
+        first.is_some_and(|first| info != Some(first))
+    }
+
     /// A result other than `Ok(Grant::Added)` or `Ok(Grant::Exhausted)` defers the remaining read-ahead demand to the next `grant` call.
     fn grant<D: crate::storage::Disk>(&mut self, volume: &mut RigVolume<'_, '_, D>) {
         while self.ahead > 0 {
@@ -538,7 +570,7 @@ impl Reading {
     }
 }
 
-/// [`Ops`] over an open volume. A tenure that opened warm removes the owner file, synced, before its first fill or invalidation starts; a fill or an invalidation is acknowledged once its call returned and the journal settled while the volume is live and its metadata is open, and once the volume is lost, its readiness leaves `Live` or the metadata ends, each pending fill and invalidation reads `Error`. A get is a hit only on `Done { Complete }` with the pattern's bytes under the verified key. A `Done` of any status behind a chunk that differs from the pattern, or behind more bytes than the requested class holds, reads `Mismatched`, as does a `Done { Complete }` with another key, version, split or length. Every other `Done` reads `Error`. `start` passes a get to `Volume::read` and asks for up to `read_ahead` grants in the same call.
+/// [`Ops`] over an open volume. A tenure that opened warm removes the owner file, synced, before its first fill or invalidation starts; a fill or an invalidation is acknowledged once its call returned and the journal settled while the volume is live and its metadata is open, and once the volume is lost, its readiness leaves `Live` or the metadata ends, each pending fill and invalidation reads `Error`. A get is a hit only on `Done { Complete }` with the pattern's bytes under the verified key. Whether the read completes or fails, its `Done` reads `Mismatched` if a delivered chunk differs from the pattern, carries a key other than the get's key, carries an `info` other than the first chunk's `info`, or states a range that does not start at the count of bytes delivered before it, end its own length further on, and end within the payload length of its own `info`. More delivered bytes than the requested class holds, or a `Done` behind a chunk that does not carry the first chunk's `info`, read `Mismatched` as well. A `Done { Complete }` also reads `Mismatched` if its key differs from the get's key, its version differs from the get's version under `holds_version`, or its metadata length, body length or delivered byte count differs from the requested class's. Every other `Done` reads `Error`. `start` passes a get to `Volume::read` and asks for up to `read_ahead` grants in the same call.
 pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     rig: &'t mut R,
     storage: &'s Storage<TestPlatform>,
@@ -548,6 +580,8 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     seed: u64,
     pub(super) classes: &'t [Class],
     fills: Vec<Filling<'s, 'a>>,
+    waiting: VecDeque<Filling<'s, 'a>>,
+    started: u64,
     reads: Vec<Reading>,
     /// `draining` holds the id, the read and the judged outcome of each get whose `Done` arrived while `Volume::read_drained` returned false for its read. `deliver` moves a get from `draining` to `ended` when `Volume::read_drained` returns true for its read.
     draining: Vec<(u64, ReadOp, Outcome)>,
@@ -619,6 +653,8 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             seed,
             classes,
             fills: Vec::new(),
+            waiting: VecDeque::new(),
+            started: 0,
             reads: Vec::new(),
             draining: Vec::new(),
             drained: Drained::default(),
@@ -681,7 +717,11 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     }
 
     pub(crate) fn in_flight(&self) -> usize {
-        self.fills.len() + self.reads.len() + self.draining.len() + self.settling.len()
+        self.fills.len()
+            + self.waiting.len()
+            + self.reads.len()
+            + self.draining.len()
+            + self.settling.len()
     }
 
     pub(crate) fn drained(&self) -> Drained {
@@ -728,10 +768,11 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                     op,
                     class,
                     seen: 0,
-                    pattern: None,
+                    first: None,
                     asked: self.holds_version.then_some(version),
                     whole: self.pool.is_some_and(|pool| pool.whole(id)),
                     matched: true,
+                    labeled: true,
                     ahead: self.storage.read_ahead,
                     kept: Vec::new(),
                 });
@@ -780,12 +821,14 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         match reserved {
             Ok(fill) => {
                 self.staged += content.len();
-                self.fills.push(Filling {
+                self.waiting.push_back(Filling {
                     id,
+                    order: self.started,
                     fill,
                     body: content,
                     taken: 0,
                 });
+                self.started += 1;
                 None
             }
             Err(
@@ -827,19 +870,58 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         }
     }
 
-    /// `advance` stages pending fills in start order so older fills submit writes first. `Vec::remove` preserves that order among the remaining fills.
+    /// `advance` stages fills in start order across both lists so older fills submit writes first. When a fill returns `Stage::Waiting` while the volume has zero write room and zero open runs, `advance` defers the remaining entries in `waiting` for the rest of the call and continues staging entries in `fills`.
     fn advance(&mut self, ended: &mut Vec<(u64, Outcome)>) {
-        let (mut at, pool) = (0, self.pool);
-        while at < self.fills.len() {
-            let ahead = self.fills[at].taken;
-            let stage = self.fills[at].stage(self.volume, pool);
-            let took = self.fills[at].taken - ahead;
+        let pool = self.pool;
+        let (mut at, mut behind, mut shut) = (0, 0, false);
+        loop {
+            let waiting = self.waiting.get(behind).filter(|_| !shut);
+            let waited = match (self.fills.get(at), waiting) {
+                (None, None) => break,
+                (Some(filling), Some(waiting)) => waiting.order < filling.order,
+                (filling, _) => filling.is_none(),
+            };
+            let filling = match waited {
+                true => &mut self.waiting[behind],
+                false => &mut self.fills[at],
+            };
+            let ahead = filling.taken;
+            let stage = filling.stage(self.volume, pool);
+            let took = filling.taken - ahead;
             self.taken = self.taken.saturating_add(took as u64);
-            if matches!(stage, Stage::Pending) {
-                at += 1;
-                continue;
-            }
-            let Filling { id, fill, body, .. } = self.fills.remove(at);
+            let filling = match (&stage, waited) {
+                (Stage::Pending, false) => {
+                    at += 1;
+                    continue;
+                }
+                (Stage::Pending, true) => {
+                    if let Some(filling) = self.waiting.remove(behind) {
+                        self.fills.insert(at, filling);
+                        at += 1;
+                    }
+                    continue;
+                }
+                (Stage::Waiting, true) => {
+                    shut = self.spent();
+                    behind += 1;
+                    continue;
+                }
+                (Stage::Waiting, false) => {
+                    let filling = self.fills.remove(at);
+                    let older = |waiting: &Filling<'_, '_>| waiting.order < filling.order;
+                    let to = self.waiting.partition_point(older);
+                    self.waiting.insert(to, filling);
+                    behind += usize::from(to <= behind);
+                    shut |= self.spent();
+                    continue;
+                }
+                (Stage::Failed | Stage::Ready, true) => match self.waiting.remove(behind) {
+                    Some(filling) => filling,
+                    None => break,
+                },
+                (Stage::Failed | Stage::Ready, false) => self.fills.remove(at),
+            };
+            let Filling { id, fill, body, .. } = filling;
             self.staged -= body.len();
             drop(body);
             self.departed = true;
@@ -865,6 +947,10 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         }
     }
 
+    fn spent(&self) -> bool {
+        self.volume.write_room() == 0 && self.volume.waiting_runs() == 0
+    }
+
     fn deliver(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         let (seed, keep, pool) = (self.seed, self.keep_hits, self.pool);
         let (timed, mut compared) = (self.timed, self.compared);
@@ -881,20 +967,30 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         for event in events.drain(..) {
             match event {
                 ReadEvent::Chunk {
-                    op, info, chunk, ..
+                    op,
+                    info,
+                    range,
+                    chunk,
                 } => {
                     let mut reading = self.reads.iter_mut().find(|reading| reading.op == op);
                     if let Some(reading) = reading.as_deref_mut() {
                         let version = info.identity().version;
                         let (key, len) = (reading.key, reading.class.staged());
-                        let (first, check) = (reading.pattern).get_or_insert_with(|| {
+                        let (first, check) = (reading.first).get_or_insert_with(|| {
                             let check = match pool {
                                 None => Check::Drawn(Pattern::new(seed, key, version)),
                                 Some(pool) => Check::Pooled(pool.slice(key, version, len)),
                             };
-                            (version, check)
+                            (info, check)
                         });
-                        let (bytes, alike) = (chunk.bytes(), *first == version);
+                        let bytes = chunk.bytes();
+                        let start = reading.seen as u64;
+                        let end = start.checked_add(bytes.len() as u64);
+                        let placed = range.start == start
+                            && Some(range.end) == end
+                            && range.end <= info.payload_len();
+                        let alike =
+                            *first == info && info.identity().key == key_bytes(key) && placed;
                         let (matched, read) = match (check, pool) {
                             (Check::Drawn(pattern), _) => (pattern.matches(bytes), bytes.len()),
                             (Check::Pooled(Some(slice)), Some(pool)) => {
@@ -913,7 +1009,8 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                             }
                             (Check::Pooled(_), _) => (false, 0),
                         };
-                        reading.matched &= matched && alike;
+                        reading.labeled &= alike;
+                        reading.matched &= matched;
                         compared.bytes = compared.bytes.saturating_add(read as u64);
                         reading.seen += bytes.len();
                         if keep {
@@ -946,6 +1043,8 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                         let read = info.filter(|info| {
                             status == ReadStatus::Complete
                                 && info.identity().key == key_bytes(reading.key)
+                                && reading.labeled
+                                && !reading.relabeled(Some(*info))
                         });
                         let Class { metadata, body } = reading.class;
                         self.verified = read.map(|info| {
@@ -975,20 +1074,19 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     }
 }
 
-/// `judge` returns `Mismatched` regardless of `status` when a handed-off chunk differs from the pattern or from the first chunk's version, or `reading.seen` exceeds `reading.class.staged()`. Otherwise, `info == None` or `status != ReadStatus::Complete` yields `Error`. A `Hit` requires `identity.version` to match the pattern version when `reading.pattern` is `Some`, and `reading.asked` when that is `Some`.
+/// `judge` returns `Mismatched` regardless of `status` if a chunk fails comparison or labeling, `reading.seen` exceeds `reading.class.staged()`, or `reading.relabeled(info)` is true.
 fn judge(reading: &Reading, info: Option<VerifiedReadInfo>, status: ReadStatus) -> Outcome {
     let Class { metadata, body } = reading.class;
     let length = reading.class.staged();
-    if !reading.matched || reading.seen > length {
+    let kept = reading.matched && reading.labeled && !reading.relabeled(info);
+    if !kept || reading.seen > length {
         return Outcome::Mismatched;
     }
     let Some(info) = info.filter(|_| status == ReadStatus::Complete) else {
         return Outcome::Error;
     };
     let identity = info.identity();
-    let first = reading.pattern.as_ref().map(|(version, _)| *version);
-    let mut held = [first, reading.asked].into_iter().flatten();
-    let version = held.all(|version| version == identity.version);
+    let version = (reading.asked).is_none_or(|asked| asked == identity.version);
     let split = (info.metadata_len() as usize, info.body_len() as usize) == (metadata, body);
     let whole = split && reading.seen == length;
     if identity.key == key_bytes(reading.key) && version && whole {
@@ -1077,7 +1175,8 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
             if self.rig.read_failure().is_some() || self.volume.is_lost() {
                 return None;
             }
-            let filling = self.fills.iter().find(|filling| filling.id == id)?;
+            let mut fills = self.fills.iter().chain(&self.waiting);
+            let filling = fills.find(|filling| filling.id == id)?;
             Some(filling.fill.progress(self.volume))
         });
     }

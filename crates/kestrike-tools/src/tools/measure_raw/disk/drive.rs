@@ -1,6 +1,8 @@
-//! `Drive` is a whole block device whose serial the caller named. While a `Drive` lives, the command
-//! holds the device open with `O_EXCL` and holds its `flock`.
+//! `Drive` is a whole block device whose serial the caller named. From `marked` or `retake` to
+//! `let_go` the command holds the device open with `O_EXCL` and holds its `flock`.
 
+use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::ErrorKind::{NotADirectory, NotFound};
 use std::io::{self, Read};
@@ -11,22 +13,30 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::super::bounded::until;
+use super::super::state::pinned;
 use super::asked::SIZE_LEAST;
+use super::settle::{Limits, OVERWRITE_S};
+use crate::measure::input;
 use crate::process::INTERRUPT;
 use crate::tools::measure_judge::{self, DeviceHold};
 
 const TEXT_MAX_BYTES: u64 = 1 << 16;
-const LOCKED_WITHIN: Duration = Duration::from_secs(10);
+const LOCKED_WITHIN: Duration = Duration::from_secs(60);
 
-/// `root` is the parent of `sys` and `proc`. Tests supply the tree, the device numbers and the open
-/// that claims the device.
+/// `root` is the parent of `sys` and `proc`. `moved` counts 512-byte sectors read and written by the
+/// command's reaped children.
+/// `file_size` returns the process's soft file-size limit in bytes, or `u64::MAX` for an unlimited
+/// limit.
 pub(super) struct Host {
     pub(super) root: PathBuf,
     pub(super) number: fn(&Path) -> Result<u64, String>,
     pub(super) hold: fn(&Path) -> Result<(DeviceHold, u64), String>,
     pub(super) moved: fn(&Path) -> io::Result<[u64; 2]>,
     pub(super) program: fn(&Path) -> Result<(), String>,
+    pub(super) read: fn(&Path, u64) -> Result<Vec<u8>, String>,
+    pub(super) overwrites: Limits,
     pub(super) clock: fn(Instant, Duration) -> Duration,
+    pub(super) file_size: fn() -> io::Result<u64>,
 }
 
 impl Host {
@@ -37,7 +47,13 @@ impl Host {
             hold: measure_judge::admitted,
             moved: |_| reaped_sectors(),
             program: elf,
+            read: input::file,
+            overwrites: Limits {
+                runs_least: (1_800 / OVERWRITE_S) as usize,
+                most: Duration::from_secs(5_400),
+            },
             clock: |begun, _| begun.elapsed(),
+            file_size: soft_file_size,
         }
     }
 
@@ -46,12 +62,38 @@ impl Host {
     }
 }
 
+fn soft_file_size() -> io::Result<u64> {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit` writes one `rlimit` through the pointer, which refers to a live local.
+    match unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) } {
+        0 => Ok(limit.rlim_cur),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
 fn line(path: &Path) -> Result<String, String> {
+    attribute(path, str::trim_end)
+}
+
+fn field(path: &Path) -> Result<String, String> {
+    attribute(path, unpadded)
+}
+
+fn unpadded(text: &str) -> &str {
+    text.strip_suffix('\n')
+        .unwrap_or(text)
+        .trim_end_matches(' ')
+}
+
+fn attribute(path: &Path, shown: fn(&str) -> &str) -> Result<String, String> {
     let mut text = String::new();
     File::open(path)
         .and_then(|file| file.take(TEXT_MAX_BYTES).read_to_string(&mut text))
         .map_err(|error| format!("{path:?} does not read: {error}"))?;
-    match text.trim() {
+    match shown(&text) {
         "" => Err(format!("{path:?} states nothing")),
         _ if text.len() as u64 == TEXT_MAX_BYTES => Err(format!("{path:?} states too much")),
         stated => Ok(stated.to_owned()),
@@ -80,7 +122,7 @@ pub(super) fn elf(program: &Path) -> Result<(), String> {
 
 /// udev reads a drive again when a writer closes it, unless another process holds the drive's
 /// `flock`. `locked` waits up to `LOCKED_WITHIN` for a lock that udev holds during such a read.
-fn locked(path: &str, file: &File, end: Instant) -> Result<(), String> {
+fn locked(path: &str, file: &File, (end, bound): (Instant, &str)) -> Result<(), String> {
     let cutoff = end.min(Instant::now() + LOCKED_WITHIN);
     let taken = until(cutoff, &|| INTERRUPT.recorded().is_some(), || {
         match file.try_lock() {
@@ -91,7 +133,7 @@ fn locked(path: &str, file: &File, end: Instant) -> Result<(), String> {
     });
     let ended = || match INTERRUPT.recorded() {
         Some(signal) => format!("signal {signal} arrived"),
-        None if cutoff == end => "the command's limit".to_owned(),
+        None if cutoff == end => bound.to_owned(),
         None => format!("{} s passed", LOCKED_WITHIN.as_secs()),
     };
     match taken.map_err(|error| format!("{path:?} takes no lock: {error}"))? {
@@ -101,6 +143,17 @@ fn locked(path: &str, file: &File, end: Instant) -> Result<(), String> {
             ended()
         )),
     }
+}
+
+pub(super) fn held_name(file: &File) -> io::Result<PathBuf> {
+    let own = Path::new("/proc").join(fs::read_link("/proc/self")?);
+    Ok(own.join("fd").join(file.as_raw_fd().to_string()))
+}
+
+fn numbered(name: &OsStr, ahead: &str) -> Option<u32> {
+    let text = name.to_str()?.strip_prefix(ahead)?;
+    let number: u32 = text.parse().ok()?;
+    (number.to_string() == text).then_some(number)
 }
 
 fn block_device(place: &Path) -> Result<u64, String> {
@@ -118,6 +171,7 @@ pub(super) struct Facts {
     pub(super) nsid: u64,
     pub(super) write_cache: String,
     pub(super) queue_entries: u64,
+    pub(super) command_bytes: u64,
     discard_max_bytes: u64,
 }
 
@@ -149,13 +203,14 @@ impl Facts {
             let read = text.parse::<u64>();
             read.map_err(|_| format!("{path:?}: its {name} reads {text:?}, which is no count"))
         };
-        let serial = stated("device/serial")?;
+        let serial =
+            field(&node.join("device/serial")).map_err(|why| format!("{path:?}: {why}"))?;
         let (all, own) = (host.root.join("sys/class/nvme"), node.join("device"));
         let controllers = entries(&all, &|entry| {
             let stated = entry.join("serial");
             let read = fs::read_to_string(&stated);
             let read = read.map_err(|error| format!("{stated:?} does not read: {error}"))?;
-            Ok(read.trim() == serial)
+            Ok(unpadded(&read) == serial)
         })?;
         let namespaces = entries(&own, &|entry| {
             let nsid = entry.join("nsid");
@@ -190,6 +245,7 @@ impl Facts {
             nsid: counted("nsid")?,
             write_cache: stated("queue/write_cache")?,
             queue_entries: counted("device/sqsize")?.saturating_add(1),
+            command_bytes: counted("queue/max_sectors_kb")?.saturating_mul(1_024),
             discard_max_bytes: counted("queue/discard_max_bytes")?,
             node,
         })
@@ -209,9 +265,15 @@ pub(super) struct Drive {
     pub(super) facts: Facts,
     pub(super) bytes: u64,
     pinned: String,
-    hold: DeviceHold,
-    _locked: File,
-    _pin: File,
+    hold: Option<(DeviceHold, File, File)>,
+}
+
+/// The kernel's `queue_count` counts one admin queue plus `io_queues` I/O queues.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Controller {
+    pub(super) model: String,
+    pub(super) address: String,
+    pub(super) io_queues: u64,
 }
 
 impl Drive {
@@ -219,41 +281,34 @@ impl Drive {
         host: &Host,
         path: &str,
         serial: &str,
-        end: Instant,
+        end: (Instant, &str),
     ) -> Result<Drive, String> {
         let unopened = |error: io::Error| format!("{path:?} does not open: {error}");
-        let pin = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_PATH)
-            .open(path)
-            .map_err(unopened)?;
-        let own = fs::read_link("/proc/self").map_err(unopened)?;
-        let pinned = Path::new("/proc").join(own).join("fd");
-        let pinned = pinned.join(pin.as_raw_fd().to_string());
-        let facts = Facts::of(host, path, &pinned)?;
+        let pin = fs::canonicalize(path).and_then(|place| pinned(&place));
+        let pin = pin.map_err(unopened)?;
+        let name = held_name(&pin).map_err(unopened)?;
+        let facts = Facts::of(host, path, &name)?;
         if facts.serial != serial {
             return Err(format!(
                 "{path:?} is the drive of serial {:?}, and --drive names {serial:?}",
                 facts.serial
             ));
         }
-        let held = (host.hold)(&pinned);
+        let held = (host.hold)(&name);
         let (hold, bytes) = held.map_err(|why| format!("{path:?}: {why}"))?;
         let file = OpenOptions::new()
             .read(true)
             .write(true)
             .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-            .open(&pinned)
+            .open(&name)
             .map_err(unopened)?;
         locked(path, &file, end)?;
         let drive = Drive {
             path: path.to_owned(),
             facts,
             bytes,
-            pinned: pinned.display().to_string(),
-            hold,
-            _locked: file,
-            _pin: pin,
+            pinned: name.display().to_string(),
+            hold: Some((hold, file, pin)),
         };
         drive.unchanged(host).map(|()| drive)
     }
@@ -262,13 +317,111 @@ impl Drive {
         &self.pinned
     }
 
+    pub(super) fn controller(&self) -> Result<Controller, String> {
+        let stated = |name: &str| line(&self.facts.node.join("device").join(name));
+        let (address, count) = (stated("address")?, stated("queue_count")?);
+        let digits = |c: char| c.is_ascii_hexdigit() || matches!(c, ':' | '.');
+        if !address.chars().all(digits) {
+            return Err(format!("{:?} is at {address:?}, no PCI address", self.path));
+        }
+        let io_queues = count.parse::<u64>().ok().and_then(|all| all.checked_sub(1));
+        Ok(Controller {
+            model: field(&self.facts.node.join("device/model"))?,
+            address,
+            io_queues: io_queues
+                .filter(|count| *count > 0)
+                .ok_or_else(|| format!("{:?}: its queue_count reads {count:?}", self.path))?,
+        })
+    }
+
+    pub(super) fn let_go(&mut self) {
+        self.hold = None;
+    }
+
+    /// `retake` can reacquire the same drive after its block-device name changes by matching its
+    /// serial, namespace ID, and PCI address.
+    pub(super) fn retake(
+        &mut self,
+        host: &Host,
+        address: &str,
+        cutoff: Instant,
+    ) -> Result<(), String> {
+        let blocks = host.root.join("sys/block");
+        let unread = |error: io::Error| format!("{blocks:?} does not read: {error}");
+        for entry in fs::read_dir(&blocks).map_err(unread)? {
+            let entry = entry.map_err(unread)?;
+            let states =
+                |name: &str, own: &str| line(&entry.path().join(name)).map(|stated| stated == own);
+            if !states("device/address", address).unwrap_or(false)
+                || field(&entry.path().join("device/serial"))? != self.facts.serial
+                || !states("nsid", &self.facts.nsid.to_string())?
+            {
+                continue;
+            }
+            let path = host.root.join("dev").join(entry.file_name());
+            let path = path.to_str().ok_or(format!("{path:?} is not UTF-8"))?;
+            let end = (cutoff, "the wait for its return is over");
+            let now = Drive::marked(host, path, &self.facts.serial, end)?;
+            let then = Facts {
+                node: now.facts.node.clone(),
+                ..self.facts.clone()
+            };
+            if now.facts != then || now.bytes != self.bytes {
+                return Err(format!(
+                    "{path:?} came back changed: {then:?} of {} bytes then, {:?} of {} now",
+                    self.bytes, now.facts, now.bytes
+                ));
+            }
+            let at = now.controller()?.address;
+            if at != address {
+                return Err(format!("{path:?} came back at {at} and not at {address}"));
+            }
+            *self = now;
+            return Ok(());
+        }
+        Err(format!(
+            "no block device of serial {:?} stands at {address}",
+            self.facts.serial
+        ))
+    }
+
+    pub(super) fn queues(&self, cpus: &[u32]) -> Result<Vec<u64>, String> {
+        let unread = |error: io::Error| format!("{:?}: its queues do not read: {error}", self.path);
+        let mut serves = HashMap::new();
+        for entry in fs::read_dir(self.facts.node.join("mq")).map_err(unread)? {
+            let entry = entry.map_err(unread)?;
+            let Some(queue) = numbered(&entry.file_name(), "").map(u64::from) else {
+                return Err(format!("{:?} is no queue", entry.path()));
+            };
+            for served in fs::read_dir(entry.path()).map_err(unread)? {
+                let served = numbered(&served.map_err(unread)?.file_name(), "cpu");
+                let Some(cpu) = served.filter(|cpu| cpus.contains(cpu)) else {
+                    continue;
+                };
+                if let Some(other) = serves.insert(cpu, queue) {
+                    return Err(format!(
+                        "{:?} gives processor {cpu} its queues {} and {}, and the record names one",
+                        self.path,
+                        queue.min(other),
+                        queue.max(other)
+                    ));
+                }
+            }
+        }
+        let queue = |cpu: &u32| serves.get(cpu).copied();
+        let queues = cpus.iter().map(queue).collect::<Option<_>>();
+        queues.ok_or_else(|| format!("{:?} has no queue for one of {cpus:?}", self.path))
+    }
+
     pub(super) fn discards(&self) -> bool {
         self.facts.discard_max_bytes > 0
     }
 
     pub(super) fn unchanged(&self, host: &Host) -> Result<(), String> {
         let texts = ["at the hold", "at this read"];
-        let bytes = self.hold.read_again("behind the command's hold", texts)?;
+        let let_go = || format!("the command let go of {:?}", self.path);
+        let (hold, ..) = self.hold.as_ref().ok_or_else(let_go)?;
+        let bytes = hold.read_again("behind the command's hold", texts)?;
         for name in [&self.path, &self.pinned] {
             let now = Facts::of(host, &self.path, Path::new(name))?;
             if (&now, bytes) != (&self.facts, self.bytes) {

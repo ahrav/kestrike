@@ -24,12 +24,15 @@ use super::owner::{Bundle, Keys, Owner, OwnerConfig};
 use super::owner_tests::{Mux, OWNER, PRINCIPALS, client_config, entries, key, payload};
 use super::pace::Shaper;
 use super::packet::PacketPool;
+use super::parked_tests::{NAME, drive, open_upload};
+use super::put_tests::Scene;
 use super::requests::{RequestId, RequestTable};
 use super::serve::{GetOutcome, Manifest, ReadEnd, ServeConfig};
 use super::serve_tests::{CONFIG, Core, get, payload as serve_bytes, session};
 use super::served::Request;
 use super::session::{Admitted, Caps};
 use super::short_request_pass_tests::{Counted, Wire};
+use super::upload_tests::four_slot_scene;
 
 const GETS: u32 = 128;
 const OBJECT: usize = 253_952;
@@ -318,8 +321,17 @@ const AT: u64 = Shaper::CONTROL_US;
 
 /// At [`Shaper::FLOOR`], the 2 ms wire budget is 1,000,000 bytes.
 fn floor_core() -> Core<Chunk> {
-    let table = RequestTable::<Request<Chunk>>::new(16, 2, 8);
-    let mut core = Core::new(CONFIG, table, 2, 128, 0, 4, &mut EngineBudget::new(1 << 20)).unwrap();
+    floor_core_of(8)
+}
+
+fn floor_core_of(slots: u32) -> Core<Chunk> {
+    let config = ServeConfig {
+        slots,
+        replies: slots,
+        ..CONFIG
+    };
+    let table = RequestTable::<Request<Chunk>>::new(2 * slots, 2, slots);
+    let mut core = Core::new(config, table, 2, 128, 0, 4, &mut EngineBudget::new(1 << 26)).unwrap();
     core.control(0, Some(0));
     core.control(AT, Some(1));
     assert_eq!(core.report().shaped_bytes_per_s, Shaper::FLOOR);
@@ -345,12 +357,18 @@ fn asked_within(
     };
     let admitted = Admitted {
         peer: PeerId(peer),
+        caps: Caps {
+            slots: 256,
+            window: 4,
+        },
         ..session(4)
     };
     let GetOutcome::Read { id, .. } = core.get(admitted, &header, AT) else {
         panic!("a fresh GET");
     };
-    let fits = core.serve.admit_bytes(&mut core.requests, id, payload, AT);
+    let fits = core
+        .serve
+        .admit_bytes(&mut core.requests, id, |_| payload, AT);
     if !fits {
         core.read_refused(id, Status::RequestPressure, AT);
     }
@@ -424,9 +442,9 @@ fn a_small_get_with_a_long_deadline_is_admitted_behind_large_ones_that_fill_a_sh
     let large = 59 * u64::from(FRAGMENT_LEN);
     assert!(asked(&mut core, (0, 0), (large, 2)).2);
     assert!(asked(&mut core, (0, 1), (large, 2)).2);
-    let small = u64::from(FRAGMENT_LEN);
+    let small = 2 * u64::from(FRAGMENT_LEN);
     let (_, refused, fits) = asked(&mut core, (0, 2), (small, 2));
-    assert!(!fits, "one fragment's 8,426 bytes do not fit 2 ms");
+    assert!(!fits, "two fragments' 16,852 bytes do not fit 2 ms");
     let again = core.get(session(4), &refused, AT);
     assert!(
         !matches!(again, GetOutcome::Read { .. }),
@@ -434,7 +452,7 @@ fn a_small_get_with_a_long_deadline_is_admitted_behind_large_ones_that_fill_a_sh
     );
     assert!(
         asked(&mut core, (0, 3), (small, 100)).2,
-        "the same fragment fits 100 ms"
+        "the same two fragments fit 100 ms"
     );
     let report = core.report();
     assert_eq!(
@@ -454,8 +472,8 @@ fn a_read_is_judged_by_its_get_s_caps_where_they_lie_below_its_bound() {
         "two extents' 507,904 bytes are 522,412 on the wire, past the 500,000 of 1 ms"
     );
     assert!(
-        asked_within(&mut core, (0, 1), (extents, 1), (0, 253_953)).2,
-        "caps of 253,953 bytes are 261,441 on the wire, which fit 1 ms"
+        asked_within(&mut core, (0, 1), (extents, 1), (8_192, 245_761)).2,
+        "caps of 8,192 and 245,761 bytes are 253,953, or 261,441 on the wire, which fit 1 ms"
     );
     let fragment = u64::from(FRAGMENT_LEN);
     assert!(
@@ -466,5 +484,445 @@ fn a_read_is_judged_by_its_get_s_caps_where_they_lie_below_its_bound() {
         asked(&mut core, (0, 3), (28 * fragment, 1)).2,
         "28 fragments' 235,928 bytes fit them"
     );
+    core.check_indexes();
+}
+
+fn sent(core: &mut Core<Chunk>, now_us: u64) -> Vec<(u16, Kind, u32)> {
+    batch(core, now_us, 128)
+}
+
+fn batch(core: &mut Core<Chunk>, now_us: u64, most: usize) -> Vec<(u16, Kind, u32)> {
+    let mut frames = Vec::new();
+    core.poll(now_us, most, |out| {
+        frames.extend(out.map(|frame| (frame.peer.0, frame.header.kind, frame.header.index)));
+        frames.len()
+    });
+    frames
+}
+
+#[test]
+fn a_get_of_one_fragment_is_admitted_and_sent_ahead_of_longer_reads_that_pass_its_deadline() {
+    let mut core = floor_core_of(256);
+    let longer: Vec<RequestId> = (0..GETS as u16)
+        .map(|slot| {
+            let (id, _, fits) = asked(&mut core, (0, slot), (OBJECT as u64, 100));
+            assert!(fits, "128 reads' 33,434,368 bytes leave in 66.9 ms");
+            id
+        })
+        .collect();
+    let (small, _, fits) = asked(&mut core, (1, 0), (1_000, 50));
+    assert!(
+        fits,
+        "1,234 bytes behind one frame of 8,426 are 9,660; the whole sum's 33,435,602 pass the 25,000,000 of 50 ms"
+    );
+    let object = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: OBJECT as u32,
+    };
+    for id in &longer[..4] {
+        core.read_started(*id);
+        let bytes = serve_bytes(OBJECT).into();
+        assert!(core.chunk(*id, object, 0..OBJECT as u64, bytes, &[], AT));
+    }
+    let first = sent(&mut core, AT);
+    assert_eq!(
+        (
+            first.len(),
+            first.iter().filter(|frame| frame.0 == 0).count()
+        ),
+        (19, 19),
+        "four STARTs and 15 granted fragments are 127,326 of the bucket's 131,072 bytes"
+    );
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 1_000,
+    };
+    core.read_started(small);
+    let bytes = serve_bytes(1_000).into();
+    assert!(core.chunk(small, manifest, 0..1_000, bytes, &[], AT));
+    core.read_done(small, ReadEnd::Complete(manifest), AT);
+    assert_eq!(
+        sent(&mut core, AT),
+        [(1, Kind::Start, 0), (1, Kind::Data, 0)],
+        "the short read's frames leave in the poll its read ends, ahead of the 16th fragment"
+    );
+    core.check_indexes();
+}
+
+/// The floor replenishes 67,500 bytes in 135 microseconds, enough for eight full frames (67,408 bytes).
+#[test]
+fn a_get_of_one_fragment_leads_the_batch_behind_its_read_where_the_shaper_admits_every_batch() {
+    let mut core = floor_core_of(256);
+    let longer: Vec<RequestId> = (0..GETS as u16)
+        .map(|slot| {
+            let (id, _, fits) = asked(&mut core, (0, slot), (OBJECT as u64, 100));
+            assert!(fits, "128 reads' 33,434,368 bytes leave in 66.9 ms");
+            id
+        })
+        .collect();
+    let (small, _, fits) = asked(&mut core, (1, 0), (1_000, 1));
+    assert!(
+        fits,
+        "1,234 bytes behind one frame of 8,426 are 9,660 of the 500,000 that 1 ms carries"
+    );
+    let object = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: OBJECT as u32,
+    };
+    for id in &longer[..16] {
+        core.read_started(*id);
+        let bytes = serve_bytes(OBJECT).into();
+        assert!(core.chunk(*id, object, 0..OBJECT as u64, bytes, &[], AT));
+    }
+    let first = batch(&mut core, AT, 8);
+    assert_eq!(
+        (
+            first.len(),
+            first.iter().filter(|frame| frame.0 == 0).count()
+        ),
+        (8, 8),
+        "two STARTs and six fragments are 51,024 of the bucket's 131,072 bytes"
+    );
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 1_000,
+    };
+    core.read_started(small);
+    let bytes = serve_bytes(1_000).into();
+    assert!(core.chunk(small, manifest, 0..1_000, bytes, &[], AT));
+    core.read_done(small, ReadEnd::Complete(manifest), AT);
+    let mut second = vec![(1, Kind::Start, 0), (1, Kind::Data, 0), (0, Kind::Start, 0)];
+    second.extend((0..4).map(|index| (0, Kind::Data, index)));
+    assert_eq!(
+        batch(&mut core, AT + 135, 8),
+        second,
+        "the short read's two frames lead the batch, the third longer read's five follow, and the eighth place holds the fourth's START for its fragment"
+    );
+    core.check_indexes();
+}
+
+/// The floor replenishes 67,500 bytes in each 135-microsecond poll interval, enough for a 56,896-byte mixed batch.
+#[test]
+fn short_reads_take_eight_places_of_each_batch_and_longer_reads_the_other_eight() {
+    let mut core = floor_core_of(256);
+    let object = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: OBJECT as u32,
+    };
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 1_000,
+    };
+    for slot in 0..36 {
+        let (id, _, fits) = asked(&mut core, (0, slot), (OBJECT as u64, 100));
+        assert!(fits, "36 reads' 9,403,416 bytes leave in 18.8 ms");
+        core.read_started(id);
+        let bytes = serve_bytes(OBJECT).into();
+        assert!(core.chunk(id, object, 0..OBJECT as u64, bytes, &[], AT));
+    }
+    for slot in 0..36 {
+        let (id, _, fits) = asked(&mut core, (1, slot), (1_000, 2));
+        assert!(
+            fits,
+            "36 frames of 1,234 bytes behind one of 8,426 are 52,850 of the 1,000,000 that 2 ms carry"
+        );
+        core.read_started(id);
+        let bytes = serve_bytes(1_000).into();
+        assert!(core.chunk(id, manifest, 0..1_000, bytes, &[], AT));
+        core.read_done(id, ReadEnd::Complete(manifest), AT);
+    }
+    let peers = |frames: Vec<(u16, Kind, u32)>| -> Vec<u16> {
+        frames.iter().map(|frame| frame.0).collect()
+    };
+    assert_eq!(
+        peers(batch(&mut core, AT, 16)),
+        [0; 15],
+        "the first batch, in table order: three longer reads' five frames each, and the fourth's START held"
+    );
+    let shared: Vec<u16> = [[1; 8], [0; 8]].concat();
+    for poll in 1..=9 {
+        assert_eq!(
+            peers(batch(&mut core, AT + 135 * poll, 16)),
+            shared,
+            "batch {poll} behind the first: four short reads' START and fragment, then eight frames of two longer reads"
+        );
+    }
+    assert_eq!(
+        peers(batch(&mut core, AT + 1_350, 16)),
+        [0; 15],
+        "the 36 short reads' 72 frames left in nine batches, 1,215 microseconds into their 2 ms"
+    );
+    core.check_indexes();
+}
+
+#[test]
+fn short_gets_are_refused_once_their_own_frames_pass_their_deadline() {
+    let mut core = floor_core_of(256);
+    let fragment = u64::from(FRAGMENT_LEN);
+    let asks: Vec<(RequestId, Header, bool)> = (0..200)
+        .map(|slot| asked(&mut core, (0, slot), (fragment, 1)))
+        .collect();
+    assert!(
+        asks[..59].iter().all(|ask| ask.2),
+        "59 frames of 8,426 bytes are 497,134 of the 500,000 that 1 ms carries"
+    );
+    assert!(
+        asks[59..].iter().all(|ask| !ask.2),
+        "a 60th frame makes 505,560"
+    );
+    assert_eq!(core.report().refused_deadline, 141);
+    let cancel = Header {
+        kind: Kind::Cancel,
+        status: Status::Cancelled as u16,
+        ..asks[0].1
+    };
+    core.cancel(session(4), &cancel, AT);
+    assert!(
+        asked(&mut core, (1, 0), (fragment, 1)).2,
+        "the cancelled read's frame left the short sum"
+    );
+    assert!(!asked(&mut core, (1, 1), (fragment, 1)).2);
+    core.check_indexes();
+}
+
+#[test]
+fn a_longer_get_is_asked_against_every_unsent_byte_and_a_short_one_against_the_short_ones() {
+    let mut core = floor_core_of(64);
+    let fragment = u64::from(FRAGMENT_LEN);
+    for slot in 0..50 {
+        assert!(
+            asked(&mut core, (0, slot), (fragment, 2)).2,
+            "50 frames are 421,300 of the 1,000,000 bytes that 2 ms carry"
+        );
+    }
+    assert!(
+        !asked(&mut core, (1, 0), (69 * fragment, 2)).2,
+        "69 fragments' 581,394 bytes pass the 578,700 the short reads left"
+    );
+    assert!(
+        asked(&mut core, (1, 1), (68 * fragment, 2)).2,
+        "68 fragments' 572,968 bytes fit them and leave 5,732"
+    );
+    assert!(
+        asked(&mut core, (1, 2), (fragment, 2)).2,
+        "a 51st short read stands behind 421,300 bytes and one longer frame: 438,152 with its own"
+    );
+    assert!(
+        !asked(&mut core, (1, 3), (2 * fragment, 2)).2,
+        "two fragments' 16,852 bytes pass what the whole sum left"
+    );
+    assert_eq!(core.report().refused_deadline, 2);
+    core.check_indexes();
+}
+
+#[test]
+fn a_bound_of_two_fragments_whose_manifest_counts_one_enters_the_short_sum_at_its_bind() {
+    let mut core = floor_core_of(64);
+    let fragment = u64::from(FRAGMENT_LEN);
+    assert!(
+        asked(&mut core, (1, 0), (57 * fragment, 1)).2,
+        "57 fragments are 480,282 of the 500,000 bytes that 1 ms carries"
+    );
+    let (two, _, fits) = asked(&mut core, (1, 1), (2 * fragment, 1));
+    assert!(fits, "16,852 more make 497,134");
+    let one = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: FRAGMENT_LEN,
+    };
+    core.read_started(two);
+    let bytes = serve_bytes(FRAGMENT_LEN as usize).into();
+    assert!(core.chunk(two, one, 0..fragment, bytes, &[], AT));
+    core.check_indexes();
+    let fits: Vec<bool> = (0..58)
+        .map(|slot| asked(&mut core, (0, slot), (fragment, 1)).2)
+        .collect();
+    assert!(
+        fits[..57].iter().all(|fits| *fits),
+        "the 57th stands behind the bound read's frame, 56 short frames and one longer frame: 497,134 with its own"
+    );
+    assert!(!fits[57], "the 58th would make 505,560");
+    let (short, _, fits) = asked(&mut core, (1, 2), (1_000, 100));
+    assert!(fits);
+    let two = Manifest {
+        body_len: 2 * FRAGMENT_LEN,
+        ..one
+    };
+    core.read_started(short);
+    let bytes = serve_bytes(2 * FRAGMENT_LEN as usize).into();
+    assert!(core.chunk(short, two, 0..2 * fragment, bytes, &[], AT));
+    core.check_indexes();
+}
+
+/// What the wake of GETs parked behind one upload showed.
+#[derive(Debug, PartialEq, Eq)]
+struct Woken {
+    /// Each GET's outcome at its client, in the order asked.
+    outcomes: Vec<Option<Outcome>>,
+    /// Read commands the volume took for them, submitted or waiting.
+    commands: bool,
+    /// Reads the volume completed for them.
+    complete: u64,
+    refused: u64,
+}
+
+/// One round at the instant `now_us`: both clients poll, each link advances one turn, the disk ticks and the owner polls.
+fn instant(scene: &mut Scene<'_, '_>, now_us: u64) {
+    let turn = scene.turn;
+    let [uploader, reader] = &mut scene.clients;
+    let [up, down] = &scene.nets;
+    let (control, owner) = (&scene.control, &mut scene.owner);
+    let mut upload = || {
+        let _ = uploader.poll(now_us);
+    };
+    let mut fetch = || {
+        let _ = reader.poll(now_us);
+    };
+    let mut first = || up.borrow_mut().advance(turn);
+    let mut second = || down.borrow_mut().advance(turn);
+    let mut tick = || control.tick(64);
+    let mut serve = || owner.poll(now_us);
+    round(&mut [
+        Act::new(Actor::Client(0), &mut upload),
+        Act::new(Actor::Client(1), &mut fetch),
+        Act::new(Actor::Link(0), &mut first),
+        Act::new(Actor::Link(1), &mut second),
+        Act::new(Actor::Disk(0), &mut tick),
+        Act::new(Actor::Owner(0), &mut serve),
+    ]);
+    scene.turn += 1;
+}
+
+/// `gets` GETs with 1 ms to their deadline park behind an upload of two fragments at a floor-shaped owner, all in one owner turn. The upload then ends, and the owner wakes them `left_us` ahead of their deadline.
+///
+/// The object's record ends at 16,896 bytes, three DATA frames of 17,598 wire bytes, and the floor carries 500 bytes each microsecond.
+fn woken(gets: usize, left_us: u64) -> Woken {
+    let mut seen = None;
+    four_slot_scene(|mut scene| {
+        for exceeded in [0, 1] {
+            scene.owner.transport_mut().exceeded = Some(exceeded);
+            drive(&mut scene, Shaper::CONTROL_US / 100 + 1);
+        }
+        scene.owner.transport_mut().exceeded = None;
+        let rate = scene.owner.serve_report().shaped_bytes_per_s;
+        assert_eq!(rate, Shaper::FLOOR);
+        let (put, object) = open_upload(&mut scene);
+        let asked_us = scene.turn * 100;
+        let ids: Vec<RequestId> = (0..gets)
+            .map(|_| {
+                let reader = &mut scene.clients[1];
+                reader.get(key(NAME), 0, 1 << 20, asked_us, 1_000).unwrap()
+            })
+            .collect();
+        for _ in 0..400 {
+            if scene.owner.parked_count() > 0 {
+                break;
+            }
+            instant(&mut scene, asked_us);
+        }
+        assert_eq!(scene.owner.parked_count() as usize, gets, "one turn parks");
+        let before = scene.owner.volume_report();
+        let rest = &object[FRAGMENT_LEN as usize..];
+        scene.clients[0].supply(put, 1, rest).unwrap();
+        let mut outcomes = vec![None; gets];
+        for _ in 0..2_000 {
+            if outcomes.iter().all(Option::is_some) {
+                break;
+            }
+            instant(&mut scene, asked_us + 1_000 - left_us);
+            for (id, outcome) in ids.iter().zip(&mut outcomes) {
+                while scene.clients[1].take(*id).is_some() {}
+                *outcome = scene.clients[1].outcome(*id);
+            }
+        }
+        let volume = scene.owner.volume_report();
+        let taken =
+            |report: crate::storage::VolumeReport| report.reads_submitted + report.reads_waited;
+        seen = Some(Woken {
+            outcomes,
+            commands: taken(volume) > taken(before),
+            complete: volume.complete - before.complete,
+            refused: scene.owner.serve_report().refused_deadline,
+        });
+    });
+    seen.unwrap()
+}
+
+#[test]
+fn a_woken_get_whose_bytes_cannot_leave_by_its_deadline_is_refused_with_no_read() {
+    let pressure = Outcome::Pressure(Status::RequestPressure);
+    assert_eq!(
+        woken(1, 30),
+        Woken {
+            outcomes: vec![Some(pressure)],
+            commands: false,
+            complete: 0,
+            refused: 1,
+        },
+        "30 us carry 15,000 bytes"
+    );
+    assert_eq!(
+        woken(1, 40),
+        Woken {
+            outcomes: vec![Some(Outcome::Complete)],
+            commands: true,
+            complete: 1,
+            refused: 0,
+        },
+        "40 us carry 20,000 bytes"
+    );
+}
+
+#[test]
+fn a_woken_get_s_bytes_count_against_the_get_woken_behind_it() {
+    let pressure = Outcome::Pressure(Status::RequestPressure);
+    assert_eq!(
+        woken(2, 50),
+        Woken {
+            outcomes: vec![Some(Outcome::Complete), Some(pressure)],
+            commands: true,
+            complete: 1,
+            refused: 1,
+        },
+        "50 us carry 25,000 bytes: one GET's 17,598 and not two GETs' 35,196"
+    );
+}
+
+#[test]
+fn an_unshaped_core_charges_a_read_s_bound_with_no_look_and_a_shaped_one_looks() {
+    let table = RequestTable::<Request<Chunk>>::new(16, 2, 8);
+    let mut core = Core::new(CONFIG, table, 2, 128, 0, 4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut looks = Vec::new();
+    let mut ask = |core: &mut Core<Chunk>, slot| {
+        let header = Header {
+            remaining_ms: 2,
+            metadata_len: 1 << 10,
+            body_len: 1 << 20,
+            ..get(slot, 1, 4)
+        };
+        let GetOutcome::Read { id, .. } = core.get(session(4), &header, AT) else {
+            panic!("a fresh GET");
+        };
+        let bound = |look| {
+            looks.push(look);
+            HALF
+        };
+        core.serve.admit_bytes(&mut core.requests, id, bound, AT)
+    };
+    assert!(ask(&mut core, 0), "an unshaped core admits every read");
+    core.control(0, Some(0));
+    core.control(AT, Some(1));
+    assert_eq!(core.report().shaped_bytes_per_s, Shaper::FLOOR);
+    assert!(
+        !ask(&mut core, 1),
+        "the unshaped read's 539,264 bytes stand in the sum, so a second read's pass 2 ms"
+    );
+    assert_eq!(looks, [false, true]);
     core.check_indexes();
 }

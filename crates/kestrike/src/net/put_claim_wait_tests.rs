@@ -14,7 +14,7 @@ use super::put_tests::{
 };
 use super::put_waiter_bound_tests::settle;
 use super::upload::UploadOutcome;
-use crate::storage::{CacheVersion, IO_UNIT, WorkBudget};
+use crate::storage::{CacheVersion, IO_UNIT, SuffixShort, WorkBudget};
 
 /// `UNITS` exceeds the fragmented volume's 41-unit upper bound on free-run length.
 const UNITS: u32 = 50;
@@ -590,6 +590,7 @@ fn open_log(scene: &Scene<'_, '_>, end: u64) {
         queue_blocks: 8,
         oldest_ns: 1 << 41,
         uncertified: 16,
+        rest_ns: 50_000_000,
     };
     let layout = crate::failover::sim::layout();
     let opened = (scene.storage).with_suffix(|log| log.open(identity, (limits, &layout), own, 0));
@@ -619,7 +620,11 @@ fn a_prepare_short_of_journal_room_waits_for_it_ahead_of_its_grant_and_ends_obje
             // The widest record's last block lies five blocks past the head at the most, so a reserved end five
             // blocks ahead holds no record for certain, and one sixteen blocks ahead holds three.
             open_log(&scene, 5);
-            assert_eq!(scene.storage.suffix_admits(1), Some(false), "{case}");
+            assert_eq!(
+                scene.storage.suffix_admits(1),
+                Some(Err(SuffixShort::Room)),
+                "{case}"
+            );
             let object = super::owner_tests::payload(100, 23);
             let at = request(1, 1);
             let serial = scene.begin(1, at, 10);
@@ -649,7 +654,7 @@ fn a_prepare_short_of_journal_room_waits_for_it_ahead_of_its_grant_and_ends_obje
                         scene.storage.suffix_admits(3),
                         scene.storage.suffix_admits(4)
                     ),
-                    (Some(true), Some(false)),
+                    (Some(Ok(())), Some(Err(SuffixShort::Room))),
                     "{case}"
                 );
                 scene.polls(2);
@@ -712,7 +717,7 @@ fn a_prepare_asks_journal_room_for_the_puts_that_hold_a_grant_and_itself_and_not
                 scene.storage.suffix_admits(1),
                 scene.storage.suffix_admits(2)
             ),
-            (Some(true), Some(false))
+            (Some(Ok(())), Some(Err(SuffixShort::Room)))
         );
         let at = request(1, 1);
         let first = scene.begin(1, at, 10);
@@ -753,6 +758,61 @@ fn a_prepare_asks_journal_room_for_the_puts_that_hold_a_grant_and_itself_and_not
             "the second asks room for the granted PUT's record and its own, and waits: {report:?}"
         );
     });
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Refusing {
+    Held,
+    Short,
+    Closed,
+}
+
+#[test]
+fn a_prepare_of_several_extents_ends_contended_at_a_required_log_that_never_opened_and_object_pressure_at_a_log_that_opened()
+ {
+    let cases = [
+        (Refusing::Held, SuffixShort::Unopened, Status::Contended),
+        (Refusing::Short, SuffixShort::Room, Status::ObjectPressure),
+        (Refusing::Closed, SuffixShort::Room, Status::ObjectPressure),
+    ];
+    for (log, short, status) in cases {
+        run_wait_scene(fragmentable_storage(), OWNER, |mut scene| {
+            match log {
+                Refusing::Held => (scene.storage.with_suffix(|log| log.hold(true)))
+                    .expect("the capture mutex is free"),
+                Refusing::Short => open_log(&scene, 5),
+                Refusing::Closed => {
+                    open_log(&scene, 16);
+                    (scene.storage.with_suffix(|log| log.close()))
+                        .expect("the capture mutex is free");
+                }
+            }
+            assert_eq!(
+                scene.storage.suffix_admits(1),
+                Some(Err(short)),
+                "{log:?}: premise: the log refuses room for one record"
+            );
+            let at = request(1, 1);
+            let serial = scene.begin(1, at, 10);
+            let before = scene.owner.put_report();
+            let header = scene.frame(1, Kind::PutPrepare, at, 10, three_extents(serial));
+            scene.inject(1, &header);
+            scene.polls(1);
+            let report = scene.owner.put_report();
+            assert_eq!(
+                (
+                    answers(&mut scene, 1),
+                    report.refused_journal - before.refused_journal,
+                    report.run_waiters,
+                    scene.live()
+                ),
+                (vec![(Kind::PutError, Some(status))], 1, 0, 0),
+                "{log:?}: the PREPARE ends in its own poll, counted as the journal's refusal, with `Contended` \
+                 for a tenure that is starting and `ObjectPressure` for a log that opened; the wrong form \
+                 answers `ObjectPressure` for all three: {report:?}"
+            );
+        });
+    }
 }
 
 /// Units of the later fill: one free hole of the fragmented volume holds them, so its claim takes a part of the run

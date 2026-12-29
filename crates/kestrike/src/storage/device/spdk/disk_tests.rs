@@ -113,6 +113,8 @@ pub(super) struct Script {
     pub(super) origins: Vec<Origin>,
     /// Results for the next I/O-queue submits; an empty queue answers 0.
     pub(super) submit_rc: VecDeque<i32>,
+    /// The callback and the argument of the last timeout registration.
+    pub(super) timeout: Option<(sys::spdk_nvme_timeout_cb, *mut c_void)>,
     /// When set, an accepted I/O-queue submit runs its own callback with the next scripted status before it answers, and an accepted Get Features submit does the same with its scripted status.
     pub(super) submit_inline: bool,
     /// When set, a refused I/O-queue submit runs its own callback with the next scripted status before it answers its nonzero result.
@@ -952,10 +954,11 @@ unsafe impl Native for Scripted {
         ctrlr: *mut sys::spdk_nvme_ctrlr,
         _: u64,
         _: u64,
-        _: sys::spdk_nvme_timeout_cb,
-        _: *mut c_void,
+        callback: sys::spdk_nvme_timeout_cb,
+        arg: *mut c_void,
     ) {
         record(Call::RegisterTimeout, ctrlr.addr());
+        SCRIPT.with_borrow_mut(|script| script.timeout = Some((callback, arg)));
     }
 
     unsafe fn read(
@@ -2897,6 +2900,58 @@ pub(super) fn submit_kind(
 
 pub(super) fn count(call: Call) -> usize {
     calls().iter().filter(|&&made| made == call).count()
+}
+
+/// A healthy poll can report `0x8004` for an accepted write: generic NVMe Invalid Field in Command with Do Not Retry
+/// set. The driver withholds the terminal, keeps the write's record accepted, records a `Reset` event, and
+/// refuses the next write as `DeviceGone`. With Do Not Retry clear (`0x0004`), the driver delivers the terminal
+/// with its status and accepts the next write.
+#[test]
+fn a_write_ended_with_the_unsent_status_word_gets_no_terminal_and_the_driver_submits_no_more() {
+    use crate::storage::ControllerEvent;
+
+    for (status, delivered, event) in [
+        (0x8004u16, vec![], Some(ControllerEvent::Reset)),
+        (0x0004, vec![(0, DeviceStatus::Nvme(0x0004))], None),
+    ] {
+        SCRIPT.take();
+        let address = format!("scripted:unsent-{status:04x}");
+        let mut disk = SpdkDisk::<Scripted>::scripted(&address, limits(2));
+        let mut page = [0u8; 4096];
+        disk.mark_verified(DmaRange::new(NonNull::from(&mut page).cast(), 0, 4096));
+        SCRIPT.with_borrow_mut(|script| script.status.push_back(status));
+        submit_kind(&mut disk, Kind::Write, 0, &mut page).unwrap();
+        let mut out = Vec::with_capacity(2);
+        disk.pick_completions(&mut CompletionSink::new(&mut out, 2));
+        let picked: Vec<_> = (out.iter())
+            .map(|completion| (completion.token.raw(), completion.status))
+            .collect();
+        assert_eq!(
+            picked, delivered,
+            "{status:#06x}: the terminals of the pick"
+        );
+        let witness = disk.witness();
+        assert_eq!(
+            (witness.accepted, witness.staged, witness.certified),
+            (usize::from(event.is_some()), 0, 0),
+            "{status:#06x}: the write's record"
+        );
+        assert_eq!(
+            (disk.controller_event(), disk.lost()),
+            (event, event.is_some()),
+            "{status:#06x}"
+        );
+        assert_eq!(
+            submit_kind(&mut disk, Kind::Write, 1, &mut page).err(),
+            event.map(|_| (RefusalReason::DeviceGone, None)),
+            "{status:#06x}: the write behind it"
+        );
+        assert_eq!(
+            count(Call::Submit),
+            1 + usize::from(event.is_none()),
+            "{status:#06x}: the writes the native layer was handed"
+        );
+    }
 }
 
 #[test]

@@ -263,6 +263,18 @@ pub(crate) fn current_eni<'m>(
     mappings.eni.as_ref().ok_or(DataplaneError::NoEni)
 }
 
+pub fn marked_eni(host: &Host, mappings: &Mappings) -> Result<(), DataplaneError> {
+    let Some(binding) = mappings.eni.as_ref() else {
+        return Ok(());
+    };
+    match mappings.marks.eni {
+        Some(recorded) if host.instance_mark(&binding.eni.bdf) != Some(recorded) => {
+            Err(DataplaneError::Inventory("function"))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// The recorded network function as a hosted start claims it ahead of its environment's native initialization: its address, the MAC the inventory records for it, and the checked access to its command register.
 ///
 /// A claim is no control of the function. It shows that the inventory is this host's, from this boot, that the function stood on `vfio-pci` when its driver link was read and showed an ENA's PCI id, and that its `config` opened: enough to refuse a start over a record that no completed bind left, ahead of any native step, and to hold the access a later [`stop`](Self::stop) needs. Control is shown by a port of the start's own environment at this address, which `stop` is told.
@@ -296,6 +308,7 @@ pub(crate) fn claim(
     {
         return Err(DataplaneError::Inventory("device"));
     }
+    marked_eni(host, mappings)?;
     let command = open(host, &eni.bdf)
         .map_err(|refused| DataplaneError::Port(PortError::Pci(refused.kind())))?;
     Ok(Claimed {

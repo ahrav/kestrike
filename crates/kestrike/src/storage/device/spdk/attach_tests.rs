@@ -21,7 +21,7 @@ use super::super::profile::{
 use super::checks::{IdentityPart, recorded_identity};
 use super::disk::{BETWEEN_RESTART_READS, SpdkAttachError, SpdkConfig, SpdkDisk, attached};
 use super::disk_tests::{Call, SCRIPT, Scripted, calls, facts, identify_pages, namespace_handle};
-use super::limits::{LimitsError, NamespaceFacts};
+use super::limits::{LimitsError, NamespaceFacts, Slice};
 use crate::bind::{DEVICE_LOCKS, DeviceKind, DeviceLock, NvmeBinding};
 use crate::native::{ArenaRegistration, Environment, Watchdog, registration_tests};
 use crate::storage::{PoolKind, ReservationCommand};
@@ -31,6 +31,7 @@ pub(super) const CONFIG: SpdkConfig = SpdkConfig {
     queue_pairs: 1,
     timeout_io_us: 1_000_000,
     timeout_admin_us: 1_000_000,
+    slice: None,
 };
 
 fn binding(bdf: &str) -> NvmeBinding {
@@ -751,6 +752,138 @@ fn attach_refuses_reservation_depth_and_report_transfer_limits_before_allocating
         assert!(!calls().contains(&Call::GetFeature));
         assert!(!attached().contains(&bdf));
     }
+}
+
+/// `sliced` models a 1 GiB namespace with `stripe` measured in blocks.
+///
+/// `sliced` returns the capacity in bytes or the attach error, the native call sequence, and whether `bdf` was
+/// held when the attach returned.
+fn sliced(
+    bdf: &str,
+    recorded: &Recorded,
+    stripe: u32,
+    slice: Slice,
+) -> (Result<u64, SpdkAttachError>, Vec<Call>, bool) {
+    SCRIPT.take();
+    script_recorded(bdf, recorded, 1 << 21);
+    SCRIPT.with_borrow_mut(|script| script.facts.as_mut().unwrap().boundary = stripe);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let config = SpdkConfig {
+        slice: Some(slice),
+        ..CONFIG
+    };
+    let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+    let ended = configure_binding(
+        &recorded.binding(bdf, 1 << 30),
+        &mut registration,
+        config,
+        limits,
+    );
+    let (order, held) = (calls(), attached().contains(bdf));
+    let ended = ended.map(|disk| {
+        let capacity = disk.geometry().capacity;
+        stop(disk, registration);
+        capacity
+    });
+    (ended, order, held)
+}
+
+/// The slice base must be a multiple of the atomic unit, each reported boundary period, and the stripe length.
+/// Each rejected base violates exactly one alignment requirement; the rejected `every` row isolates the stripe
+/// length.
+#[test]
+fn an_attach_holds_a_slice_s_base_to_the_atomic_unit_each_boundary_s_period_and_the_stripe() {
+    let (ebs, nvme) = (RECORDED[0], RECORDED[1]);
+    let of = |recorded: Recorded, fields: Fields| Recorded { fields, ..recorded };
+    let unit = Fields {
+        nsfeat: 0x02,
+        nawupf: 31,
+        ..NVME_CD01
+    };
+    let standard = Fields {
+        nsfeat: 0x02,
+        nabspf: 63,
+        ..NVME_CD01
+    };
+    let vendor = Fields {
+        vendor: Some((31, 7, 127)),
+        ..RESERVING_EBS
+    };
+    let every = Fields {
+        nabspf: 63,
+        ..vendor
+    };
+    let wide = Fields {
+        lbads: 12,
+        nsfeat: 0x02,
+        nabspf: 7,
+        ..NVME_CD01
+    };
+    let rows: [(&str, Recorded, u32, u64, Option<u64>); 8] = [
+        ("unit", of(nvme, unit), 0, 4096, Some(32 * 512)),
+        ("standard", of(nvme, standard), 0, 4096, Some(64 * 512)),
+        ("vendor", of(ebs, vendor), 0, 3 * 32 * 512, Some(128 * 512)),
+        ("stripe", nvme, 256, 4096, Some(256 * 512)),
+        ("wide", of(nvme, wide), 0, 4096, Some(8 * 4096)),
+        ("wide", of(nvme, wide), 32, 8 * 4096, Some(32 * 4096)),
+        ("every", of(ebs, every), 256, 128 * 512, Some(256 * 512)),
+        ("every", of(ebs, every), 256, 3 * 256 * 512, None),
+    ];
+    for (name, recorded, stripe, base, off) in rows {
+        let bdf = format!("scripted:slice-{name}-{base}");
+        let length = 1 << 29;
+        let slice = Slice { base, length };
+        let (ended, order, held) = sliced(&bdf, &recorded, stripe, slice);
+        let row = format!("{name} at {base}: {ended:?} {order:?}");
+        match off {
+            Some(bytes) => {
+                assert_eq!(
+                    ended,
+                    Err(SpdkAttachError::Limits(LimitsError::SliceBase(bytes))),
+                    "{row}"
+                );
+                assert_eq!(order, EARLY_DETACH, "{row}");
+                assert!(!held, "{row}");
+            }
+            None => {
+                assert_eq!(ended, Ok(length), "{row}");
+                let attached = [Call::AllocQpair, Call::RegisterTimeout];
+                assert!(order.ends_with(&attached) && held, "{row}");
+            }
+        }
+    }
+}
+
+/// A volatile write cache restricts EBS slice attachment to base zero.
+#[test]
+fn a_device_whose_profile_does_not_derive_takes_a_slice_at_base_zero_alone() {
+    let cached = Recorded {
+        fields: Fields {
+            vwc: 1,
+            ..RESERVING_EBS
+        },
+        ..RECORDED[0]
+    };
+    let length = 1 << 29;
+    let above = Slice {
+        base: length,
+        length,
+    };
+    let (ended, order, held) = sliced("scripted:slice-no-profile-above", &cached, 0, above);
+    assert!(
+        matches!(
+            ended,
+            Err(SpdkAttachError::Limits(LimitsError::SliceBase(_)))
+        ),
+        "{ended:?}"
+    );
+    assert_eq!(order, EARLY_DETACH);
+    assert!(!held);
+    let zero = Slice { base: 0, length };
+    let (ended, order, held) = sliced("scripted:slice-no-profile-zero", &cached, 0, zero);
+    assert_eq!(ended, Ok(length), "{order:?}");
+    assert!(held);
 }
 
 #[test]
@@ -2444,6 +2577,12 @@ fn attach_refuses_a_kernel_bound_controller_before_locking_or_connecting() {
     use crate::failover::restart::Driver;
     for (error, driver) in [
         (SpdkAttachError::AlreadyAttached, Some(Driver::LiveQueues)),
+        (SpdkAttachError::Stale, Some(Driver::StaleRecord)),
+        (SpdkAttachError::Mappings, None),
+        (
+            SpdkAttachError::Authority(crate::failover::admission::AdmissionError::Binding),
+            None,
+        ),
         (SpdkAttachError::OtherController, None),
         (
             SpdkAttachError::DeviceLock(std::io::ErrorKind::PermissionDenied),
@@ -3478,9 +3617,11 @@ fn a_connect_makes_no_device_lock_entry_ahead_of_its_stale_refusal_where_a_mount
     );
 }
 
-/// A mount table that cannot be read refuses the connect `Stale` and a restart's attach `Authority(Instance)`:
-/// each identity refusal wins over the refusal of the connect's driver check, which judges the same table and
-/// owes `KernelBinding`. The case reads which refusal each call returns and counts no read of the driver. Both
+/// A mount table that cannot be read refuses the connect and a restart's attach `Stale`: each identity refusal
+/// wins over the refusal of the connect's driver check, which judges the same table and owes `KernelBinding`.
+/// The restart's attach refuses at its admission, which a host that shows no instance and boot ends, and the
+/// refusal carries the stale record's driver condition, as a mappings file of another instance or boot does.
+/// The case reads which refusal each call returns and counts no read of the driver. Both
 /// identifier files read the recorded values, so the refusal rests on the table alone. The empty call log shows
 /// no call of the controller's native interface ahead of either refusal; the transport address parse, which the
 /// connect makes through the SPDK binding itself, is outside that log.
@@ -3488,7 +3629,7 @@ fn a_connect_makes_no_device_lock_entry_ahead_of_its_stale_refusal_where_a_mount
 fn the_identity_refusal_of_a_connect_and_of_a_restart_attach_wins_over_the_driver_check_s_where_the_host_s_mount_table_cannot_be_read()
  {
     use crate::bind::authority_tests::{Setup, remove_mount_table};
-    use crate::failover::admission::AdmissionError;
+    use crate::failover::restart::Driver;
     type Refusal = fn(&Setup) -> Option<SpdkAttachError>;
     let rows: [(&str, Refusal); 2] = [
         ("0000:ae:00.7", attach_refusal),
@@ -3504,13 +3645,16 @@ fn the_identity_refusal_of_a_connect_and_of_a_restart_attach_wins_over_the_drive
         );
         (refusal(&setup), calls(), attached().contains(bdf))
     });
-    let instance = SpdkAttachError::Authority(AdmissionError::Instance);
+    let refused = (Some(SpdkAttachError::Stale), Vec::<Call>::new(), false);
+    assert_eq!(
+        rows.each_ref()
+            .map(|(refusal, ..)| refusal.as_ref().and_then(Driver::of_attach)),
+        [Some(Driver::StaleRecord); 2],
+        "the driver condition of each refusal"
+    );
     assert_eq!(
         rows,
-        [
-            (Some(SpdkAttachError::Stale), Vec::<Call>::new(), false),
-            (Some(instance), Vec::new(), false),
-        ],
+        [refused.clone(), refused],
         "the connect, then the restart's attach"
     );
 }
@@ -3691,7 +3835,7 @@ fn a_restart_attach_over_a_removed_mappings_file_refuses_mappings_before_any_nat
 /// behind it: the refused restart makes no entry, so it takes no device lock. The first round reads its own entry
 /// standing, so the path each round reads is the one the lock makes. The first round takes its lock, and each
 /// round reads its mappings, ahead of setting the step, so a panic of either leaves no step set. A file that is
-/// stale at the authority read refuses there, as `Authority(Binding)`.
+/// stale at the authority read refuses there, with the same error.
 #[test]
 fn a_restart_attach_over_mappings_of_another_boot_behind_its_admission_refuses_stale() {
     let boot = "6f2a9a1c-0000-4000-8000-0000000000ff";
@@ -4141,6 +4285,213 @@ fn a_mapped_attach_handed_the_held_claim_of_its_entry_attaches_and_holds_the_loc
     stop(disk, registration);
     assert_eq!(second(), Ok(()), "the detach released the lock");
     assert!(!attached().contains(bdf));
+}
+
+/// When the record specifies an `InstanceMark`, `attach_mapped` requires a supplied `DeviceClaim` to carry that
+/// mark before connecting.
+#[test]
+fn a_mapped_attach_holds_the_mark_of_a_handed_claim_to_the_record_s_mark_ahead_of_its_connect() {
+    use super::withheld_tests::{MARK, record_mark, stamp_mark};
+    use crate::bind::InstanceMark;
+    use crate::failover::admission::AdmissionError;
+    use crate::storage::device::DeviceClaim;
+    let other = MARK + 1;
+    let rows = [
+        ("0000:af:0b.0", "no mark stated", true, other, None, true),
+        (
+            "0000:af:0b.1",
+            "another mark stated",
+            true,
+            other,
+            Some(other),
+            true,
+        ),
+        (
+            "0000:af:0b.2",
+            "the recorded mark stated",
+            true,
+            MARK,
+            Some(MARK),
+            false,
+        ),
+        (
+            "0000:af:0b.3",
+            "a record of format 4",
+            false,
+            other,
+            None,
+            false,
+        ),
+        (
+            "0000:af:0b.4",
+            "no mark stated over the recorded function",
+            true,
+            MARK,
+            None,
+            true,
+        ),
+    ];
+    for (bdf, what, marked, shown, stated, refused) in rows {
+        let setup = recorded_serving_attach(bdf);
+        if marked {
+            record_mark(&setup.state, MARK);
+        }
+        let session = setup.lock.mappings().unwrap().nvme.unwrap();
+        let host = setup.host().clone();
+        stamp_mark(&host, bdf, shown);
+        let locks = host.under_root(Path::new(DEVICE_LOCKS));
+        let free = || DeviceLock::acquire(&locks, bdf).is_ok();
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+        let stated = stated.map(InstanceMark::of);
+        let claim = DeviceClaim::acquire_marked(&host, &session, stated).unwrap();
+        let attach = SpdkDisk::<Scripted>::attach_mapped(
+            &host,
+            &setup.lock,
+            &crate::bind::authority_tests::Placement,
+            &mut registration,
+            CONFIG,
+            (Some(limits), &session, Some(claim)),
+        );
+        match attach {
+            Err(error) => {
+                let binding = SpdkAttachError::Authority(AdmissionError::Binding);
+                assert_eq!((error, refused), (binding, true), "{what}");
+                assert_eq!(calls(), Vec::<Call>::new(), "{what}: the native calls");
+                assert!(!attached().contains(bdf), "{what}");
+                assert!(free(), "{what}: the refusal released the claim's lock");
+            }
+            Ok(disk) => {
+                assert!(!refused, "{what}: attached, {:?}", calls());
+                assert_eq!(calls(), EBS_ATTACH, "{what}");
+                assert!(!free(), "{what}: the driver holds the claim's lock");
+                stop(disk, registration);
+            }
+        }
+    }
+}
+
+/// The instance mark can change while a `DeviceClaim` holds the address's lock. When the record states a mark,
+/// `attach_mapped` reads the mark again under that lock and returns `Identity(IdentityPart::Instance)` for
+/// another mark or none before any native call.
+#[test]
+fn a_mapped_attach_refuses_a_function_whose_mark_changed_behind_its_handed_claim_ahead_of_its_connect()
+ {
+    use super::withheld_tests::{MARK, record_mark, stamp_mark};
+    use crate::bind::{INSTANCE_MARK, InstanceMark};
+    use crate::storage::device::DeviceClaim;
+    let other = format!("{}\n", MARK + 1);
+    let rows = [
+        ("0000:af:0c.0", "another mark", &*other, true),
+        ("0000:af:0c.1", "an unreadable mark", "none\n", true),
+        (
+            "0000:af:0c.2",
+            "the recorded mark",
+            &*format!("{MARK}\n"),
+            false,
+        ),
+    ];
+    for (bdf, what, behind, refused) in rows {
+        let setup = recorded_serving_attach(bdf);
+        record_mark(&setup.state, MARK);
+        let session = setup.lock.mappings().unwrap().nvme.unwrap();
+        let host = setup.host().clone();
+        stamp_mark(&host, bdf, MARK);
+        let pair = host.pci_id(bdf);
+        let stated = Some(InstanceMark::of(MARK));
+        let claim = DeviceClaim::acquire_marked(&host, &session, stated).unwrap();
+        std::fs::write(host.pci(bdf).join(INSTANCE_MARK), behind).unwrap();
+        assert_eq!(host.pci_id(bdf), pair, "{what}: the PCI pair stays");
+        let locks = host.under_root(Path::new(DEVICE_LOCKS));
+        let free = || DeviceLock::acquire(&locks, bdf).is_ok();
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+        let attach = SpdkDisk::<Scripted>::attach_mapped(
+            &host,
+            &setup.lock,
+            &crate::bind::authority_tests::Placement,
+            &mut registration,
+            CONFIG,
+            (Some(limits), &session, Some(claim)),
+        );
+        match attach {
+            Err(error) => {
+                let instance = SpdkAttachError::Identity(IdentityPart::Instance);
+                assert_eq!((error, refused), (instance, true), "{what}");
+                assert_eq!(calls(), Vec::<Call>::new(), "{what}: the native calls");
+                assert!(!attached().contains(bdf), "{what}");
+                assert!(free(), "{what}: the refusal released the claim's lock");
+            }
+            Ok(disk) => {
+                assert!(!refused, "{what}: attached, {:?}", calls());
+                assert_eq!(calls(), EBS_ATTACH, "{what}");
+                assert!(!free(), "{what}: the driver holds the claim's lock");
+                stop(disk, registration);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_restart_attach_holds_the_function_at_the_recorded_address_to_the_record_s_mark_ahead_of_its_connect()
+ {
+    use super::withheld_tests::{MARK, record_mark};
+    let other = format!("{}\n", MARK + 1);
+    let rows = [
+        ("0000:af:0a.0", "another volume", true, &*other, true),
+        ("0000:af:0a.1", "an unreadable mark", true, "none\n", true),
+        (
+            "0000:af:0a.2",
+            "the recorded mark",
+            true,
+            &*format!("{MARK}\n"),
+            false,
+        ),
+        (
+            "0000:af:0a.3",
+            "a record of format 4",
+            false,
+            &*other,
+            false,
+        ),
+    ];
+    for (bdf, what, marked, shown, refused) in rows {
+        let setup = recorded_serving_attach(bdf);
+        if marked {
+            record_mark(&setup.state, MARK);
+        }
+        let function = setup.host().pci(bdf);
+        std::fs::write(function.join(crate::bind::INSTANCE_MARK), shown).unwrap();
+        let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
+        let free = || DeviceLock::acquire(&locks, bdf).is_ok();
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        let attach = SpdkDisk::<Scripted>::attach_restart(
+            setup.host(),
+            &setup.lock,
+            &mut registration,
+            CONFIG,
+            crate::failover::assignment_tests::record(),
+            crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap(),
+        );
+        match attach {
+            Err(error) => {
+                let instance = SpdkAttachError::Identity(IdentityPart::Instance);
+                assert_eq!((error, refused), (instance, true), "{what}");
+                assert_eq!(calls(), Vec::<Call>::new(), "{what}: the native calls");
+                assert!(!attached().contains(bdf), "{what}");
+                assert!(free(), "{what}: the refusal released the device lock");
+            }
+            Ok(disk) => {
+                assert!(!refused, "{what}: attached, {:?}", calls());
+                assert_eq!(calls(), EBS_ATTACH, "{what}");
+                assert!(!free(), "{what}: the driver holds the device lock");
+                stop(disk, registration);
+            }
+        }
+    }
 }
 
 #[test]

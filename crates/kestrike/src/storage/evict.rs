@@ -343,10 +343,12 @@ impl<P: Platform> Storage<P> {
             if let Some(units) = place {
                 let barred = |fingerprint: u64| self.shard_poisoned(fingerprint);
                 let young = u64::from(tables.domain.members) / 2;
+                let loaded = self.maintain.sweep.loaded.load(Ordering::Relaxed);
                 let old = live
                     .insert_step
                     .load(Ordering::Relaxed)
-                    .saturating_sub(young);
+                    .saturating_sub(young)
+                    .max(loaded);
                 let mut window = self.maintain.window();
                 let (stepped, scanned, named) =
                     window.step(tables, live, units, PASS, (old, &barred));
@@ -409,6 +411,31 @@ impl<P: Platform> Storage<P> {
         report.stale_marks = framed.stale_marks;
         report.mark_pending = framed.mark_pending;
         Ok(report)
+    }
+
+    pub(super) fn leave_step(
+        &self,
+        (slot, low): (usize, u32),
+        budget: &mut WorkBudget,
+    ) -> Result<Option<Commit>, EvictError> {
+        let live = self.live_pool().ok_or(EvictError::TornDown)?;
+        budget.preflight(SELECT_MIN + self.commit_bundle())?;
+        let refuse_replacing = true;
+        let framed = self.framed_step(live, refuse_replacing, budget, |tables, _| {
+            if slot >= live.records().len() {
+                return None;
+            }
+            let current = word::checked(tables.word(slot));
+            let incarnation = word::incarnation(current);
+            let stands = incarnation & super::failed_writes::INCARNATION == low
+                && current & (ABANDONED | STATE) == SlotState::Resident.bits()
+                && word::refs(current) != 0;
+            stands.then(|| {
+                prefetch_retirement_lines(tables, live, slot);
+                Victim::read(live, slot, incarnation)
+            })
+        })?;
+        Ok(framed.commit)
     }
 
     /// The frame one removal step shares: the pool-gate try and the

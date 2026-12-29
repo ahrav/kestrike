@@ -34,7 +34,17 @@
 //! under the one key with the fewest `..`. A literal that
 //! holds a backslash and an inner attribute that names `path` are findings
 //! wherever they lead: the walk decodes no escape and applies no inner
-//! attribute, so it would take the path's text for a file under `src`. An
+//! attribute, so it would take the path's text for a file under `src`. So
+//! is a `path` below inline modules of which the outermost stands inside a
+//! brace, in a file `NAME.rs` that a declaration loads by its name, whose
+//! own modules stand in the directory `NAME`. The compiler resolves such a
+//! path below the file's directory where the brace is a block, a
+//! function's body among them, and below `NAME` where the brace holds a
+//! macro's input that the macro passes on at the file's top level. The
+//! walk cannot tell the two apart, and the file it did not take would go
+//! unread, with its attempts or its place outside `src`. A `mod.rs`, a
+//! target's root and a file that a `path` or an `include!` names own their
+//! directory: there the two are one, and the path is read. An
 //! import that renames `include` is a finding wherever it stands: the walk
 //! reads no call under the new name. A
 //! file whose first line opens with `#!` and opens no inner attribute is a
@@ -60,8 +70,8 @@
 //! another member's `src/bin`, which it still walks: the closed-gates rule
 //! knows one binary's own sources by that place and admits a lab item's
 //! name there, and a module of the library that took such a file by a
-//! followed path would compile it as library code. A path that stays under
-//! this crate's `src` is read as before. The
+//! followed path would compile it as library code. Any other path that
+//! stays under this crate's `src` is read as before. The
 //! library does not export the macro: a module of the library could expand
 //! it from such a file, and a source of a binary cannot. The scan of the
 //! built binaries searches each for the marks.
@@ -836,6 +846,18 @@ type Declaration = Result<(String, String, Vec<String>), String>;
 /// An `include!` names a file relative to the file's directory, and the
 /// included file owns its own directory.
 ///
+/// A `path` attribute below an inline module is a finding where the file
+/// does not own its directory, so that `owned` is another directory than
+/// the file's, and the outermost enclosing inline module stands inside a
+/// brace. The compiler resolves such an attribute against the file's
+/// directory below the inline modules where the brace is a block, and
+/// against the owned directory below them where the brace holds a macro's
+/// input that the macro passes on at the file's top level, and the tokens
+/// do not tell a block from a macro's input. Where the file owns its
+/// directory the two are one, and where the outermost inline module stands
+/// at the file's top level the compiler takes the owned directory as the
+/// walk does, so in both the attribute is read.
+///
 /// A `path` attribute that leaves `src` resolves to a file where the
 /// closed-clients guard's reader of declarations
 /// (`clients_closed_tests::follows`) gives the declaration as one it
@@ -857,12 +879,14 @@ type Declaration = Result<(String, String, Vec<String>), String>;
 /// for its paths, since the macro `chaos` fires in test builds and the
 /// catalog guard reads `src` alone: a `path` or an `include!` there that
 /// leaves `src` is a finding, in the followed form too, and so is each
-/// `path` the walk does not read and an `include!` with no string literal.
+/// `path` the walk does not read or does not place and an `include!` with
+/// no string literal.
 /// In a file outside `src` such a declaration is resolved as any other of
 /// that file and handed over as one that such a build leaves out, for
 /// [`compiled`] to read the file it names; where the walk cannot name that
-/// file, by a `path` it does not read or does not follow or an `include!`
-/// with no string literal, the declaration is a finding as under `src`.
+/// file, by a `path` it does not read, does not place or does not follow or
+/// an `include!` with no string literal, the declaration is a finding as
+/// under `src`.
 fn declarations(unit: &Compiled<'_>, owned: &str) -> Vec<(bool, Declaration)> {
     let (file, tokens) = (unit.file, &unit.tokens);
     let mut out = Vec::new();
@@ -896,6 +920,17 @@ fn declarations(unit: &Compiled<'_>, owned: &str) -> Vec<(bool, Declaration)> {
                         let dir = child(&below(), name);
                         let candidates = vec![format!("{dir}.rs"), format!("{dir}/mod.rs")];
                         Ok((label, dir, candidates))
+                    }
+                    // The outermost inline module stands inside a brace. The
+                    // compiler leaves the owned directory where the brace is a
+                    // block and keeps it where a macro passes the tokens on.
+                    ModulePath::Literal(_)
+                        if owned != parent(file)
+                            && inline.first().is_some_and(|&(_, at)| at > 0) =>
+                    {
+                        Err(format!(
+                            "{file}: {label} names a `path` below an inline module inside a brace, which the walk does not place"
+                        ))
                     }
                     ModulePath::Literal(path) => {
                         let base = if inline.is_empty() {
@@ -1070,7 +1105,8 @@ fn roots<'a>(sources: &BTreeMap<&'a str, &str>, manifest: &str) -> (Vec<&'a str>
 /// the roots that `manifest`, the crate's `Cargo.toml`, gives
 /// ([`roots`]), and the walk's findings: a name two files share, a target
 /// path that names no file of `files` under `src`, a declaration that
-/// resolves to no file or that the walk does not read, a file whose first
+/// resolves to no file or that the walk does not read or does not place, a
+/// file whose first
 /// line the compiler drops (`clients_closed_tests::dropped_line`), a
 /// followed path out of `src` to a file outside `files`, a declaration
 /// inside a skipped range whose `path` leaves `src`, in a file the walk
@@ -2962,6 +2998,95 @@ fn each_attempt_fixture_fails_its_own_rule() {
         |source| format!("{source}#[path = \"x.rs\"]\nmod probe;\n"),
     );
     assert_eq!(guarded(&beside), [unnamed("storage/x.rs")]);
+    // Below an inline module the compiler resolves a `path` against the
+    // directory the file owns where the outermost inline module stands at
+    // the file's top level or in a macro's input that the macro passes on
+    // there, and against the file's own directory where that module stands
+    // in a block. The two differ in a file that does not own its directory,
+    // as `storage/gate.rs`, and the tokens do not tell a block from a
+    // macro's input. So there a `path` below an inline module inside a
+    // brace is a finding, wherever its text leads. In each row the attempt
+    // stands in the file the compiler reads, and the file of the other
+    // reading, where the row holds one, is empty.
+    let unplaced = "storage/gate.rs: module `x` names a `path` below an inline module inside a \
+                    brace, which the walk does not place";
+    let block = "fn f() { mod m { #[path = \"x.rs\"] mod x; } }\n";
+    // The findings over the small crate with `text` added to `file` and the
+    // `extra` files standing.
+    let planted = |file: &str, text: &str, extra: &[(&str, &str)]| {
+        guarded(&edited(attempt_crate("", extra), file, |source| {
+            format!("{source}{text}")
+        }))
+    };
+    let placed = [
+        // The compiler reads `storage/m/x.rs`. A walk that resolved the path
+        // below the owned directory reads the empty `storage/gate/m/x.rs`
+        // and passes the tree.
+        (
+            planted(
+                "storage/gate.rs",
+                block,
+                &[("storage/m/x.rs", PROBE), ("storage/gate/m/x.rs", "")],
+            ),
+            [unplaced.to_owned()],
+        ),
+        // With the compiler's file alone, that walk reports a module that
+        // resolves to no file, which names another fault than the tree's.
+        (
+            planted("storage/gate.rs", block, &[("storage/m/x.rs", PROBE)]),
+            [unplaced.to_owned()],
+        ),
+        // In a function that a test build alone compiles, the compiler's
+        // path leaves `src` for `../out.rs`, which the catalog guard does
+        // not read. From the owned directory the same text names `out.rs`
+        // under `src`, and a walk that resolved it there records nothing
+        // for a test-only path that stays.
+        (
+            planted(
+                "storage/gate.rs",
+                "#[cfg(test)]\nfn f() { mod m { #[path = \"../../../out.rs\"] mod x; } }\n",
+                &[("../out.rs", PROBE), ("out.rs", "")],
+            ),
+            [unplaced.to_owned()],
+        ),
+        // A macro that passes its input on at the file's top level: the
+        // compiler reads `storage/gate/m/x.rs`. The finding stands here as
+        // well, since the tokens do not say what a macro makes of its input.
+        // A walk that took every brace for a block reads the empty
+        // `storage/m/x.rs` and passes the tree.
+        (
+            planted(
+                "storage/gate.rs",
+                "wrap! { mod m { #[path = \"x.rs\"] mod x; } }\n",
+                &[("storage/gate/m/x.rs", PROBE), ("storage/m/x.rs", "")],
+            ),
+            [unplaced.to_owned()],
+        ),
+        // `storage/mod.rs` owns its directory, so both readings resolve
+        // below `storage/m` and the path is read. A walk that refused the
+        // shape in every file fails this row.
+        (
+            planted("storage/mod.rs", block, &[("storage/m/x.rs", PROBE)]),
+            [unnamed("storage/m/x.rs")],
+        ),
+        // An inline module at the file's top level takes the owned directory
+        // ahead of the block, so both readings resolve below
+        // `storage/gate/outer/m`. A walk that refused a `path` below any
+        // brace fails this row.
+        (
+            planted(
+                "storage/gate.rs",
+                "mod outer { fn f() { mod m { #[path = \"x.rs\"] mod x; } } }\n",
+                &[
+                    ("storage/gate/outer/m/x.rs", PROBE),
+                    ("storage/outer/m/x.rs", ""),
+                ],
+            ),
+            [unnamed("storage/gate/outer/m/x.rs")],
+        ),
+    ];
+    let (found, expected): (Vec<_>, Vec<_>) = placed.into_iter().unzip();
+    assert_eq!(found, expected);
     // A skipped last field ends before the brace that closes its literal,
     // so the inline module around it closes where it does.
     let last = attempt_crate(

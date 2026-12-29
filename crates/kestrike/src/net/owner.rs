@@ -44,10 +44,10 @@ use crate::storage::page_coverage::{
 };
 use crate::storage::store::{Client, Store, StoreError, WatermarkLog};
 use crate::storage::{
-    AHEAD, Cache, ControlRefusal, Disk, EngineBudget, EngineBudgetExceeded, Grant, Holder,
-    JoinError, JoinedReadError, JoinedRefusal, KeyRead, KeyReadError, LookupError, Platform,
-    Preparation, PreparedLookup, ReadEvent, ReadOp, ReadRefusal, ReadStatus, Refusal, Registration,
-    ValidatedChunk, Volume, WorkBudget,
+    AHEAD, ByteBound, Cache, ControlRefusal, Disk, EngineBudget, EngineBudgetExceeded, Grant,
+    Holder, JoinError, JoinedReadError, JoinedRefusal, KeyRead, KeyReadError, LookupError,
+    Platform, Preparation, PreparedLookup, ReadEvent, ReadOp, ReadRefusal, ReadStatus, Refusal,
+    Registration, ValidatedChunk, Volume, WorkBudget,
 };
 use crate::storage::{
     Advance, CoverageError, ExtentLease, FillFailure, FillPublishError, HeaderMismatch,
@@ -193,6 +193,8 @@ mod verification {
             put: PutConfig {
                 puts,
                 peer_puts,
+                small_puts: 0,
+                peer_small_puts: 0,
                 run_waiters: puts,
                 run_wait_us: 1,
                 get_backlog: u32::MAX,
@@ -1587,7 +1589,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             && let Some(terms) = storage.floor_terms()
             && let Some(marks) = terms.marks
         {
-            let floor = terms.floor(puts);
+            let small = config.put.small_puts.min(puts);
+            let floor = terms.floor_classed(puts - small, small);
             if !floor.is_ok_and(|floor| marks.low_units >= floor) {
                 let low_units = marks.low_units;
                 return refuse(
@@ -2867,6 +2870,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             reports_late: Some(u32::try_from(late).unwrap_or(u32::MAX)),
             read_errors: Some(crate::failover::report::command_errors(reads.read_errors)),
             write_errors: Some(crate::failover::report::command_errors(reads.write_errors)),
+            read_failed: None,
+            write_failed: None,
+            holds_refused: None,
+            holdings: crate::failover::report::Holdings::UNAVAILABLE,
         })
     }
 
@@ -4011,7 +4018,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let mut work = WorkBudget::new(self.config.lookup_work);
         let (retries, registration) = (self.config.lookup_retries, &mut self.registration);
         let (serve, requests) = (&mut self.serve, &mut self.requests);
-        let admit = |payload| serve.admit_bytes(requests, id, payload, now_us);
+        let admit = |bound: ByteBound<'_>| {
+            serve.admit_bytes(requests, id, |look| bound.bytes(look), now_us)
+        };
         // With joins off a miss ends at the lookup, as a GET's lookup alone answers it.
         let started = if self.parked.enabled() {
             self.volume.read_or_join_prepared(
@@ -4234,12 +4243,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                         peer,
                         follower,
                     } = self.parked.take(slot);
+                    let (serve, requests) = (&mut self.serve, &mut self.requests);
                     match self.volume.read_joined(
                         follower,
                         Holder::new(peer.0),
                         retries,
                         &mut work,
                         deadline_us,
+                        |bound| serve.admit_bytes(requests, id, |look| bound.bytes(look), now_us),
                     ) {
                         Ok(op) => {
                             self.parked.woke(id);
@@ -4921,6 +4932,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// # Errors
     ///
     /// `receive_fill` returns `ReceiveError::Revoked` before consuming input when the installed fencing's `Fencing::admits` returns `false` for `fill`. At a nonzero `write_join` it returns `ReceiveError::TableFull` before consuming input after a turn in which a remote PUT below its peer's share recorded a wait for a write command or for room in the turn: each run a local fill opens reserves a command of the next turn's allowance, so the waiting PUT takes that turn's command first. A remote PUT's wait for a receive-write buffer refuses no call. Otherwise, it follows [`WritableFill::receive`].
+    /// `receive_fill` returns `ReceiveError::Closed` before consuming input during [`DrainStage::Mutations`]. The caller can retry the same input after [`Owner::resume`], unless a segment of the fill was in a run that the stop of mutations ended: that fill starts again.
     pub fn receive_fill(
         &mut self,
         fill: &mut WritableFill<'s, 'a, P>,
@@ -4931,6 +4943,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             .is_some_and(|fencing| !fencing.admits(fill.key(), fill.version()))
         {
             return Err(ReceiveError::Revoked);
+        }
+        if self.draining() == Some(DrainStage::Mutations) {
+            return Err(ReceiveError::Closed);
         }
         if self.volume.joins_writes() && self.put.waits_for_command() {
             return Err(ReceiveError::TableFull);
@@ -4980,8 +4995,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     ///
     /// # Errors
     ///
-    /// After [`Owner::close`], when the volume is lost ([`Owner::lost`]), or during [`DrainStage::Mutations`], `invalidate` preserves the mapping and returns `Closed`. Otherwise, if the owner has refused mutations via [`Owner::refuse_mutations`], `invalidate` returns `History`. In all remaining cases, including during [`DrainStage::Fills`], `invalidate` follows the contract of [`Storage::invalidate`](crate::storage::Storage::invalidate).
-    /// With `mutations_refused` set, `invalidate` returns `Closed` if admission is `Closed`, `draining()` is `Some(DrainStage::Mutations)`, or storage is closed. Otherwise, `invalidate` returns `Withdrawn` if the authority is `Withdrawn` or `Closed`, and `History` in all other cases.
+    /// After [`Owner::close`], when the volume is lost ([`Owner::lost`]), or during [`DrainStage::Mutations`], `invalidate` preserves the mapping and returns `Closed`. Otherwise, if the owner has refused mutations via [`Owner::refuse_mutations`], `invalidate` returns `Closed` if storage is closed, `Withdrawn` if the authority is `Withdrawn` or `Closed`, and `History` in all other cases. In all remaining cases, including during [`DrainStage::Fills`], `invalidate` follows the contract of [`Storage::invalidate`](crate::storage::Storage::invalidate).
+    /// With `mutations_refused` set, `invalidate` returns `Closed` if admission is `Closed` or the volume is lost ([`Owner::lost`]), `draining()` is `Some(DrainStage::Mutations)`, or storage is closed. Otherwise, `invalidate` returns `Withdrawn` if the authority is `Withdrawn` or `Closed`, and `History` in all other cases.
     pub fn invalidate(
         &mut self,
         key: &[u8; 32],
@@ -5133,6 +5148,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     pub(crate) fn certified(&self) -> Option<crate::storage::LoadedEnds> {
         self.volume.certified()
+    }
+
+    pub(crate) fn tenure_writes(&self) -> crate::failover::planned::Writes {
+        self.volume.tenure_writes()
     }
 
     pub(crate) fn pass_run(&self) -> u32 {
@@ -5701,6 +5720,17 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         moved
     }
 
+    pub(crate) fn begin_replay_under(
+        &mut self,
+        read: &crate::storage::store::Read<crate::failover::records::ShardRecord>,
+        feed: crate::storage::FeedContract,
+        from: u64,
+    ) -> Result<crate::storage::Readiness, crate::storage::ReadinessError> {
+        let moved = self.volume.begin_replay_under(read, feed, from);
+        self.end_rest_at_live(moved);
+        moved
+    }
+
     /// Reports that replay reached the feed's tip once readiness reads `Replaying`, as
     /// [`Volume::complete_replay`](crate::storage::Volume::complete_replay) does.
     ///
@@ -5735,11 +5765,23 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.format()
     }
 
+    #[cfg(test)]
     pub(crate) fn format_from(
         &mut self,
         fill: impl FnOnce(&mut [u8; 16]) -> Result<(), crate::entropy::EntropyError>,
     ) -> Result<(), crate::storage::MetadataOutcome> {
         self.volume.format_from(fill)
+    }
+
+    pub(crate) fn format_under(
+        &mut self,
+        read: &crate::storage::store::Read<crate::failover::records::ShardRecord>,
+    ) -> Result<(), crate::storage::MetadataOutcome> {
+        self.volume.format_under(read)
+    }
+
+    pub(crate) fn format_undrawn(&mut self) -> crate::storage::MetadataOutcome {
+        self.volume.format_undrawn()
     }
 
     pub(crate) fn volume_format_id(&self) -> Option<crate::storage::FormatId> {
@@ -5944,6 +5986,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// drain that installs a stage or meets the owner draining records `draining` on the exit that
     /// [`Owner::exit_received`] recorded, so an operation that replaced the tracked one during the drain reads
     /// `draining` after the next request.
+    /// `DrainStage::Mutations` refuses each payload run that waits for a flush.
     /// An unwind during the drain's volume-loss check poisons the owner.
     pub fn drain(&mut self, stage: DrainStage, now_us: u64) {
         self.observe_unwind();
@@ -5981,6 +6024,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
         if stage == DrainStage::Mutations {
             self.drop_held();
+            self.volume.refuse_open_runs();
         }
         if let Some(exit) = self.exit.as_mut() {
             exit.draining();

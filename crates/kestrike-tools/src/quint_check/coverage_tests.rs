@@ -83,7 +83,10 @@ pub(in crate::quint_check) fn recorded_from(
     for (name, model) in names.into_iter().zip(&pins) {
         let digest = text(&array(model)[1]);
         assert!(is_digest(digest), "{name}: its pin is no SHA-256: {digest}");
-        let tree = crate::quint_check::sweep_tests::read_bytes(source, name).unwrap();
+        let mut tree = crate::quint_check::sweep_tests::read_bytes(source, name).unwrap();
+        if name != "joins.qnt" {
+            tree.truncate(forms::opening_end(&tree));
+        }
         if hex(&tree) == digest {
             held.insert(name.to_owned());
             continue;
@@ -174,6 +177,13 @@ pub(in crate::quint_check) fn holds_recording(
 ) {
     for notice in notices(recorded) {
         println!("{notice}");
+    }
+    let owner = &direct[0].fields().family;
+    for model in &recorded.held {
+        recorded_tests::stands(owner, model, true).unwrap();
+    }
+    for model in &recorded.passed {
+        recorded_tests::stands(owner, model, false).unwrap();
     }
     let source = source();
     let evidence = Path::new("/evidence");

@@ -660,6 +660,21 @@ fn most(bytes: &[u8]) -> usize {
     (0..=255).map(count).max().unwrap_or(0)
 }
 
+pub(crate) fn host_pages() -> [(&'static str, Vec<u8>); 4] {
+    const PAGE: usize = 4096;
+    let mut symbols = vec![0; 3 * PAGE];
+    elf().written(&mut symbols);
+    [
+        ("text", prose(PAGE)),
+        (
+            "a table of small numbers",
+            symbols.split_off(PAGE)[..PAGE].to_vec(),
+        ),
+        ("random bytes", words(PAGE, 0x4057)),
+        ("zeros", vec![0; PAGE]),
+    ]
+}
+
 pub(crate) fn dense_heads(unit: usize) -> Vec<Image> {
     let mut images = Vec::new();
     for slot in [Slot::A, Slot::B] {
