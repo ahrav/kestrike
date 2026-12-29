@@ -3,6 +3,7 @@
 //! Each owner has its own [`Load`], peers and flags.
 
 use std::collections::BTreeMap;
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
 use serde_json::{Map, Value, json};
 
@@ -132,6 +133,23 @@ impl Pace {
         let share = u128::from(rate) * u128::from(tenths);
         let due = (u128::from(index) * TENTH_NS).checked_div(share)?;
         u64::try_from(due).ok()
+    }
+
+    /// How far behind the first life `at` of `lives` begins a paced phase: 50 milliseconds a life, rounded up to whole
+    /// gaps of the pace, and `at` of `lives` parts of one gap. Without the rounding the two can add up to whole gaps, and
+    /// each send then meets one of another life. A closed phase begins in every life at once.
+    fn behind(self, at: usize, lives: usize) -> u64 {
+        const APART_NS: u64 = 50_000_000;
+        let (at, lives) = (at as u128, lives as u128);
+        let behind = match self.even() {
+            Some((rate, tenths)) if rate > 0 => {
+                let share = u128::from(rate) * u128::from(tenths);
+                let gaps = (u128::from(APART_NS) * share).div_ceil(TENTH_NS);
+                at * (gaps * lives + 1) * TENTH_NS / (share * lives)
+            }
+            _ => 0,
+        };
+        u64::try_from(behind).unwrap_or(u64::MAX)
     }
 }
 
@@ -1547,9 +1565,16 @@ pub(super) trait Flags: Sync {
     fn evicts(&self) -> bool;
 }
 
+/// Gives the begin of a phase from the earliest one that a peer can keep.
+pub(super) type Begins<'b> = &'b (dyn Fn(u64) -> u64 + Sync);
+
 pub(super) trait Peer: Send {
     fn ready(&mut self) -> Result<bool, String>;
-    fn offer(&mut self, sends: &[Planned]) -> Result<u64, String>;
+    /// Takes the sends of a phase and gives its begin, which is `begins` of the earliest one that this peer can keep.
+    fn offer_from(&mut self, sends: &[Planned], begins: Begins<'_>) -> Result<u64, String>;
+    fn offer(&mut self, sends: &[Planned]) -> Result<u64, String> {
+        self.offer_from(sends, &|earliest| earliest)
+    }
     fn take(&mut self, into: &mut Vec<Answer>) -> Result<bool, String>;
     fn most(&self) -> (u32, u32, u32);
 }
@@ -1601,8 +1626,56 @@ fn refused_of(sends: &[Planned], answers: &[Answer]) -> Vec<Planned> {
 
 pub(super) type Ended<'e> = &'e (dyn Fn() -> Result<(), String> + Sync);
 
+#[derive(Default)]
+struct Ready {
+    lives: usize,
+    first: u64,
+    gone: bool,
+}
+
+/// The lives of one phase, which begin at stated distances behind one instant that every one of them can keep.
+struct Abreast {
+    lives: usize,
+    ready: Mutex<Ready>,
+    all: Condvar,
+}
+
+/// One life's place in a phase. A life that leaves ahead of its begin holds no other one back.
+struct Place<'a> {
+    abreast: &'a Abreast,
+    behind: u64,
+}
+
+impl Abreast {
+    fn ready(&self) -> MutexGuard<'_, Ready> {
+        self.ready.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Place<'_> {
+    /// Waits until every life of the phase has come here or one has left.
+    fn begin(&self, earliest: u64) -> u64 {
+        let mut ready = self.abreast.ready();
+        ready.lives += 1;
+        ready.first = ready.first.max(earliest);
+        self.abreast.all.notify_all();
+        let short = |ready: &mut Ready| ready.lives < self.abreast.lives && !ready.gone;
+        let ready = self.abreast.all.wait_while(ready, short);
+        let first = ready.unwrap_or_else(PoisonError::into_inner).first;
+        first.saturating_add(self.behind)
+    }
+}
+
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        self.abreast.ready().gone = true;
+        self.abreast.all.notify_all();
+    }
+}
+
 fn rounds(
     (peer, ended, waits): (&mut impl Peer, Ended<'_>, &Waits<'_>),
+    place: Option<&Place<'_>>,
     stated: &mut Stated,
     (mut sends, mut lead): (Vec<Planned>, usize),
     again: bool,
@@ -1612,7 +1685,10 @@ fn rounds(
     (answers.try_reserve_exact(sends.len()))
         .map_err(|error| format!("the answers of {} sends: {error}", sends.len()))?;
     for round in 1..=LAY_ROUNDS {
-        let begin = peer.offer(&sends)?;
+        let begin = match place.filter(|_| round == 1) {
+            Some(place) => peer.offer_from(&sends, &|earliest| place.begin(earliest))?,
+            None => peer.offer(&sends)?,
+        };
         let last = sends.last().map_or(0, |send| send.at);
         let until = begin.saturating_add(last).saturating_add(waits.wait_ns);
         answers.clear();
@@ -1666,7 +1742,13 @@ impl<F: Flags, P: Peer> Running<'_, F, P> {
         waits.until(until, unready, || ended().and_then(|()| peer.ready()))
     }
 
-    fn run(&mut self, planned: Phase, ask: Ask<'_>, waits: &Waits<'_>) -> Result<(), String> {
+    fn run(
+        &mut self,
+        planned: Phase,
+        ask: Ask<'_>,
+        waits: &Waits<'_>,
+        place: &Place<'_>,
+    ) -> Result<(), String> {
         let Phase {
             name,
             pace,
@@ -1686,7 +1768,13 @@ impl<F: Flags, P: Peer> Running<'_, F, P> {
             let mut counted = (Vec::new(), 0);
             if pace == Pace::Closed && lead > 0 {
                 counted.0 = sends.split_off(lead);
-                rounds((&mut *peer, ended, waits), &mut stated, (sends, lead), true)?;
+                rounds(
+                    (&mut *peer, ended, waits),
+                    None,
+                    &mut stated,
+                    (sends, lead),
+                    true,
+                )?;
             } else {
                 counted = (sends, lead);
             }
@@ -1695,6 +1783,7 @@ impl<F: Flags, P: Peer> Running<'_, F, P> {
             }
             rounds(
                 (&mut *peer, ended, waits),
+                Some(place),
                 &mut stated,
                 counted,
                 ask.again(),
@@ -1710,7 +1799,13 @@ impl<F: Flags, P: Peer> Running<'_, F, P> {
                 }
                 let further = load.top_up().ok_or("the load: no new key is left")?;
                 stated.topped += further.len() as u64;
-                rounds((&mut *peer, ended, waits), &mut stated, (further, 0), true)?;
+                rounds(
+                    (&mut *peer, ended, waits),
+                    None,
+                    &mut stated,
+                    (further, 0),
+                    true,
+                )?;
             }
             Ok(())
         })();
@@ -1736,6 +1831,7 @@ fn each<F: Flags, P: Peer>(
     waits: &Waits<'_>,
     (step, limit_ns): &mut Gate<'_>,
 ) -> Result<(), String> {
+    let count = lives.len();
     let planned = lives.iter_mut().map(|life| life.load.phase(ask));
     let mut planned = planned.collect::<Result<Vec<_>, _>>()?;
     let (Some(last), Some(phase)) = (lives.pop(), planned.pop()) else {
@@ -1751,11 +1847,25 @@ fn each<F: Flags, P: Peer>(
         );
         gate.map_err(|cut| format!("{}: the gate: {}", phase.name, cut.what))?;
     }
+    let abreast = Abreast {
+        lives: count,
+        ready: Mutex::default(),
+        all: Condvar::new(),
+    };
+    let place = |at: usize, pace: Pace| Place {
+        abreast: &abreast,
+        behind: pace.behind(at, count),
+    };
     std::thread::scope(|scope| {
-        let others: Vec<_> = (lives.into_iter().zip(planned))
-            .map(|(life, phase)| scope.spawn(move || life.run(phase, ask, waits)))
+        let others: Vec<_> = (lives.into_iter().zip(planned).enumerate())
+            .map(|(at, (life, phase))| {
+                let place = place(at, phase.pace);
+                scope.spawn(move || life.run(phase, ask, waits, &place))
+            })
             .collect();
-        let ran = last.run(phase, ask, waits);
+        let place = place(count - 1, phase.pace);
+        let ran = last.run(phase, ask, waits, &place);
+        drop(place);
         let others = others.into_iter().map(|other| {
             let ended = other.join();
             ended.unwrap_or_else(|_| Err("a phase's thread panicked".to_owned()))

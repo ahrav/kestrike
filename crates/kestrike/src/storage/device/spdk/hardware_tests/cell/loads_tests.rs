@@ -4,9 +4,9 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Map, Value, json};
 
 use super::loads::{
-    Answer, Ask, Beside, End, Flags, LAY_ROUNDS, Life, Load, Pace, Peer, Planned, ROW, Running,
-    Said, Stated, TOP_UP, TURNED_AWAY, Tenure, Times, Told, Waits, alike, clock, phase, phased,
-    record, tenure,
+    Answer, Ask, Begins, Beside, End, Flags, LAY_ROUNDS, Life, Load, Pace, Peer, Planned, ROW,
+    Running, Said, Stated, TOP_UP, TURNED_AWAY, Tenure, Times, Told, Waits, alike, clock, phase,
+    phased, record, tenure,
 };
 use super::loads_tape::restarted;
 use super::ops::{BLOCK, BLOCKS, Class, Compare, Op, Pool, Request, key_bytes};
@@ -101,7 +101,7 @@ impl<F: FnMut(usize, usize, &Planned) -> Answer + Send> Peer for Scripted<F> {
         Ok(true)
     }
 
-    fn offer(&mut self, sends: &[Planned]) -> Result<u64, String> {
+    fn offer_from(&mut self, sends: &[Planned], _: Begins<'_>) -> Result<u64, String> {
         let round = self.offered.len();
         let answers = sends.iter().enumerate();
         self.pending = answers
@@ -1612,10 +1612,10 @@ impl<P: Peer> Peer for Together<P> {
         self.peer.ready()
     }
 
-    fn offer(&mut self, sends: &[Planned]) -> Result<u64, String> {
+    fn offer_from(&mut self, sends: &[Planned], begins: Begins<'_>) -> Result<u64, String> {
         self.rounds += 1;
         self.offers.fetch_add(1, Ordering::SeqCst);
-        self.peer.offer(sends)
+        self.peer.offer_from(sends, begins)
     }
 
     fn take(&mut self, into: &mut Vec<Answer>) -> Result<bool, String> {
@@ -1732,6 +1732,88 @@ fn a_phase_over_two_lives_refills_the_one_that_evicts_and_states_the_one_whose_o
         .iter()
         .map(|life| life.phases.last().map(|phase| phase.ended));
     assert_eq!(last.collect::<Vec<_>>(), [Some(0), Some(3)]);
+}
+
+struct Timed<P> {
+    peer: P,
+    earliest: Option<u64>,
+    begins: Vec<u64>,
+}
+
+impl<P: Peer> Peer for Timed<P> {
+    fn ready(&mut self) -> Result<bool, String> {
+        self.peer.ready()
+    }
+
+    fn offer_from(&mut self, sends: &[Planned], begins: Begins<'_>) -> Result<u64, String> {
+        let earliest = self.earliest.ok_or("the peer takes no phase")?;
+        std::thread::sleep(std::time::Duration::from_nanos(earliest));
+        self.begins.push(begins(earliest));
+        self.peer.offer(sends)
+    }
+
+    fn take(&mut self, into: &mut Vec<Answer>) -> Result<bool, String> {
+        self.peer.take(into)
+    }
+
+    fn most(&self) -> (u32, u32, u32) {
+        self.peer.most()
+    }
+}
+
+/// Several owners play one tape. Where two of them begin together, each large read of one meets the same one of the
+/// other.
+#[test]
+fn the_lives_of_a_paced_phase_begin_50_ms_and_a_share_of_a_gap_apart_and_those_of_a_closed_one_together()
+ {
+    let begun = |pace: Pace, earliest: [Option<u64>; 3]| {
+        let flags: [Flagged; 3] = std::array::from_fn(|_| Flagged::default());
+        let mut loads = [(); 3].map(|()| load(4, Compare::Whole));
+        let mut peers = [(); 3].map(|()| Timed {
+            peer: Scripted::new(|_, _, send: &Planned| answered(send, 0, 40_000)),
+            earliest: Some(0),
+            begins: Vec::new(),
+        });
+        let waits = Waits {
+            clock: &clock,
+            wait_ns: 2_000_000_000,
+        };
+        let mut gate = (None, u64::MAX);
+        let mut lives = Vec::new();
+        for ((flags, peer), load) in flags.iter().zip(&mut peers).zip(&mut loads) {
+            lives.push(Running {
+                flags,
+                ended: &|| Ok(()),
+                peer,
+                load,
+                answers: None,
+                phases: Vec::new(),
+            });
+        }
+        phase(&mut lives, Ask::Standing, &waits, &mut gate).expect("each lays");
+        for (life, earliest) in lives.iter_mut().zip(earliest) {
+            life.peer.earliest = earliest;
+            life.peer.begins.clear();
+        }
+        let ran = phase(&mut lives, Ask::Hits { pace, sends: 4 }, &waits, &mut gate);
+        drop(lives);
+        (ran, peers.map(|peer| peer.begins))
+    };
+    let earliest = [1_000_000, 30_000_000, 2_000_000];
+    let (ran, begins) = begun(Pace::Closed, earliest.map(Some));
+    assert_eq!(ran, Ok(()));
+    assert_eq!(begins, [[30_000_000]; 3]);
+    // Half of 70,100 a second is a send each 28,530.67 ns: 1,753 gaps are the first whole count past 50 ms.
+    let (ran, begins) = begun(Pace::Half(70_100), earliest.map(Some));
+    assert_eq!(ran, Ok(()));
+    assert_eq!(begins, [[30_000_000], [80_023_775], [130_047_551]]);
+    let (ran, begins) = begun(Pace::Closed, [Some(1_000_000), None, Some(2_000_000)]);
+    assert_eq!(ran, Err("the peer takes no phase".to_owned()));
+    assert_eq!(
+        begins.map(|begins| begins.len()),
+        [1, 0, 1],
+        "a life that takes no phase holds no other one back"
+    );
 }
 
 fn row_of(words: [u64; 5], own: u32, tail: [u8; 4]) -> Vec<u8> {

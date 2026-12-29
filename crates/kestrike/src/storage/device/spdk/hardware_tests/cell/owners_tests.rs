@@ -494,6 +494,15 @@ fn owners_are_served(owners: u8) {
         2,
         "the phases of gets alone are summed: {record:#}"
     );
+    for phase in phases {
+        let first = phase["first_ns"].as_array().unwrap();
+        let first: Vec<u64> = first.iter().map(|ns| ns.as_u64().unwrap()).collect();
+        assert_eq!(
+            first,
+            vec![first[0]; usize::from(owners)],
+            "closed: {phase:#}"
+        );
+    }
     let whole = u64::from(owners) * THEIRS;
     for (at, (foreign, part)) in (record["foreign"].as_array().unwrap().iter())
         .zip(record["owners"].as_array().unwrap())
@@ -836,6 +845,7 @@ fn a_paced_phase_times_a_send_from_its_planned_instant_and_a_refused_fill_is_no_
         stated["window"],
         serde_json::json!({"begin_ns": 2_000, "end_ns": 5_000})
     );
+    assert_eq!(stated["first_ns"], serde_json::json!([1_000, 2_000]));
     let fills = &stated["fills"];
     let counts = |of: &serde_json::Value| (of["count"].clone(), of["per_second"].clone());
     assert_eq!(counts(&fills["owners"][0]), (1.into(), 333_333.into()));

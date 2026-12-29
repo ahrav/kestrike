@@ -1,6 +1,6 @@
 use std::sync::atomic::Ordering;
 
-use super::loads::{Answer, Ask, End, Load, Pace, Peer, Planned, Waits, clock, tenure};
+use super::loads::{Answer, Ask, Begins, End, Load, Pace, Peer, Planned, Waits, clock, tenure};
 use super::loads_tape::{Marked, Played, Plays, Road, Sections, Write, right, samples};
 use super::loads_tests::{BEGIN, CLASSES, Flagged, STORAGE_PRESSURE, Scripted, answered, beside};
 use super::ops::{BLOCK, BLOCKS, Compare, Op, Pool, Request};
@@ -159,9 +159,9 @@ impl<P: Peer> Peer for Short<P> {
         self.0.ready()
     }
 
-    fn offer(&mut self, sends: &[Planned]) -> Result<u64, String> {
+    fn offer_from(&mut self, sends: &[Planned], begins: Begins<'_>) -> Result<u64, String> {
         self.1 += 1;
-        self.0.offer(sends)
+        self.0.offer_from(sends, begins)
     }
 
     fn take(&mut self, into: &mut Vec<Answer>) -> Result<bool, String> {

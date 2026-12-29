@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{Scope, ScopedJoinHandle};
 
-use super::loads::{self, Answer, End, Planned};
+use super::loads::{self, Answer, Begins, End, Planned};
 use super::memory::{Far, PEERS, Port, Posted};
 use super::ops::{Class, Op};
 use crate::net::{
@@ -1216,7 +1216,7 @@ impl loads::Peer for Peer<'_> {
             .fold(true, |all, one| all & one))
     }
 
-    fn offer(&mut self, sends: &[Planned]) -> Result<u64, String> {
+    fn offer_from(&mut self, sends: &[Planned], begins: Begins<'_>) -> Result<u64, String> {
         self.failed()?;
         if self.taken != self.threads_of.len() {
             return Err("the phase before has sends with no answer taken".to_owned());
@@ -1237,14 +1237,14 @@ impl loads::Peer for Peer<'_> {
         let mut phases: Vec<_> = (mine.into_iter())
             .map(|mine| Phase::of((Arc::clone(&sends), mine, closed), Arc::clone(&filled)))
             .collect();
+        let now = loads::clock().ok_or("the load's clock gave no reading")?;
+        let begin = begins(now.saturating_add(LEAD_NS));
         let mut mails: Vec<_> = (self.threads.iter())
             .map(|(shared, _)| shared.mail())
             .collect();
         if mails.iter().any(|mail| mail.gone) {
             return Err("the owner closed the rings".to_owned());
         }
-        let now = loads::clock().ok_or("the load's clock gave no reading")?;
-        let begin = now.saturating_add(LEAD_NS);
         for (mail, mut phase) in mails.iter_mut().zip(phases.drain(..)) {
             phase.begin = begin;
             mail.offer = Some(phase);

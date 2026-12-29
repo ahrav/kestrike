@@ -8,8 +8,8 @@ use super::commands::Var;
 use super::device::{Bound, noted};
 use super::inputs::{Reader, volume_rates};
 use super::loads::{
-    self, Answer, Ask, Beside, Flags, Life, Load, Pace, Planned, Running, Said, Stated, Tenure,
-    Waits,
+    self, Answer, Ask, Begins, Beside, Flags, Life, Load, Pace, Planned, Running, Said, Stated,
+    Tenure, Waits,
 };
 use super::loads_tape::{Marked, Played, Road, Round, Sections, restarted, samples};
 use super::memory::{Far, PEERS};
@@ -525,8 +525,8 @@ impl loads::Peer for Dialed<'_, '_> {
         Ok(ready && self.control.journal.load(Ordering::Acquire))
     }
 
-    fn offer(&mut self, sends: &[Planned]) -> Result<u64, String> {
-        self.peer()?.offer(sends)
+    fn offer_from(&mut self, sends: &[Planned], begins: Begins<'_>) -> Result<u64, String> {
+        self.peer()?.offer_from(sends, begins)
     }
 
     fn take(&mut self, into: &mut Vec<Answer>) -> Result<bool, String> {
