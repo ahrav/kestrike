@@ -1,6 +1,6 @@
 //! The thirteen calls whose form differs between the two trees that the module is built in, in this tree's form.
 //! `host_form.start.rs` holds the same functions in the start commit's form. This tree's form alone holds cases, of the
-//! literal answers that `endpoint` and `mismatched` give here and of the owner's road that `data_packets` opens.
+//! literal answers that `endpoint` and `mismatched` give here and of the cut of a fill that `data_packets` brings.
 
 use std::io::Write;
 use std::ops::Range;
@@ -118,9 +118,16 @@ pub(super) fn attachment(
     }
 }
 
-/// The data packets of the owner's receive pool, beside its reserve: the count from which this tree's owner lends a fill's
-/// packets to the device. The product's host plan gives a deployed owner no fewer at the same PUTs. The start commit's
-/// owner copies each fill, and its [`PutConfig`] counts no such packets.
+/// The data packets of the owner's receive pool, beside its reserve: the least count at which this tree's owner reports
+/// that it lends, and names a short first fragment in the READY of a fill. The start commit's owner has no such count.
+///
+/// The tenure's owner is not the product's host plan's owner of a volume of this kind. These differences stand:
+///
+/// - The host plan's pool has 1,024 packets or more, 600 of them kept from data use, and this one 256 beside a batch.
+/// - The host plan's two windows are 16 fragments, and the endpoint's are 4.
+/// - The packets stand in an arena apart from the rig's, whose command table takes no piece of it, so the volume copies each
+///   lent piece and writes none from its packet. The host plan joins the kind's writes, and a volume that joins copies each
+///   piece as well. The tenure's storage joins none.
 pub(super) fn data_packets(put: &PutConfig) -> u32 {
     u32::try_from(put.lent_packets()).unwrap_or(u32::MAX)
 }
@@ -142,8 +149,8 @@ pub(super) fn endpoint<'k, 'm, 'a, T>(
 }
 
 /// The bytes of fragment `index` of a fill of `len` bytes, none ahead of the owner's READY and none behind the last
-/// fragment. The READY names the length of the first fragment, which is short where the owner lends the fill's packets to
-/// the device, and the product's client takes a fragment under that cut alone.
+/// fragment. The READY names the length of the first fragment, which is short where the owner's pool holds
+/// [`data_packets`] or more, and the product's client takes a fragment under that cut alone.
 pub(super) fn fragment<'m, T: Datagrams<'m>>(
     client: &crate::net::Client<'m, T>,
     fill: RequestId,
@@ -187,11 +194,11 @@ mod lent_tests {
     use super::super::sizing_tests::small;
     use crate::net::Kind;
 
-    /// The owner writes a fill of the largest class from the packets that brought it. Its READY frame says so: it names a
-    /// first fragment shorter than the others, and none where the owner copies the fill. The owner lends only where its
-    /// receive pool holds data packets for each PUT that it admits, so a pool that is one packet short fails here.
+    /// The READY of a fill of the largest class names a first fragment that is shorter than a full one, which the owner does
+    /// where its receive pool holds [`data_packets`](super::data_packets). A pool one packet short fails here. The case ends
+    /// at the READY and shows no write of the device from a packet: the volume copies each piece, as that function says.
     #[test]
-    fn the_owner_lends_a_fill_s_packets_to_the_device() {
+    fn a_large_fill_s_ready_names_a_short_first_fragment_where_the_pool_meets_the_lending() {
         let sized = mixed(4);
         let objects = Objects {
             seed: SEED,
@@ -201,7 +208,7 @@ mod lent_tests {
             let mut client = turn.client.borrow_mut();
             let mut arrived = frames(&client.net, 0).into_iter();
             if let Some(ready) = arrived.find(|frame| frame.kind == Kind::PutReady) {
-                assert!(ready.offset > 0, "a fill that the owner copies: {ready:?}");
+                assert!(ready.offset > 0, "a full first fragment: {ready:?}");
                 return true;
             }
             let now = now_us();
