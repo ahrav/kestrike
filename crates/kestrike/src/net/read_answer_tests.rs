@@ -713,6 +713,91 @@ fn another_peers_reply_takes_no_owed_token_back_for_the_answer_that_stood_aside(
     );
 }
 
+/// One poll at `now_us` under a batch of `budget` frames, each of which the
+/// send takes: the frames by peer and kind.
+fn sent_among(core: &mut Core<Chunk>, now_us: u64, budget: usize) -> Vec<(u16, Kind)> {
+    let mut sent = Vec::new();
+    core.poll(now_us, budget, |frames| {
+        frames
+            .map(|out| sent.push((out.peer.0, out.header.kind)))
+            .count()
+    });
+    sent
+}
+
+/// Behind an answer that stood aside, each other peer stages one reply at
+/// most in that poll, also where it has tokens and queued replies for
+/// more. Both buckets hold two tokens. The first poll sends two answers of
+/// each peer, so peer 0's START finds no token and is owed the next, and
+/// the reply cursor comes to stand at peer 0. Two milliseconds on, each
+/// bucket is full again; an answer is queued for peer 0 and two for peer
+/// 1, and the poll's batch holds two frames. Peer 0's answer stands aside,
+/// one answer of peer 1 is staged, the reply rounds end where they come
+/// back to peer 0, and the START takes the batch's second place. Peer 1's
+/// second answer waits for the next poll, where it leaves with peer 0's.
+/// A core that went on staging peer 1's replies behind the answer that
+/// stood aside would fill the batch with them and leave the START out.
+#[test]
+fn behind_an_answer_that_stood_aside_another_peer_stages_one_reply_in_that_poll() {
+    let (mut core, _) = paced_under(2);
+    for peer in 0..2 {
+        for slot in [6, 7] {
+            let _ = answer_for(&mut core, peer, slot);
+        }
+    }
+    let first = sent_among(&mut core, 0, 64);
+    let _ = answer_of(&mut core, 0);
+    let queued = [6, 7].map(|slot| answer_for(&mut core, 1, slot));
+    let aside = sent_among(&mut core, 2_000, 2);
+    let behind = sent_among(&mut core, 2_000, 64);
+    let parked = |peer: u16| (peer, Kind::Parked);
+    assert_eq!(
+        (first, queued, aside, behind),
+        (
+            vec![parked(0), parked(1), parked(0), parked(1)],
+            [Answer::Queued, Answer::Queued],
+            vec![parked(1), (0, Kind::Start)],
+            vec![parked(0), parked(1)],
+        ),
+        "with two tokens and two queued answers of peer 1 behind peer 0's answer that stands aside, the batch of two is one answer of peer 1 and peer 0's owed START; peer 1's second answer leaves at the next poll"
+    );
+}
+
+/// The reply rounds end where they come back to the peer whose answer
+/// stood aside, also over a peer with an empty ring. Of three peers, peers
+/// 0 and 1 have an answer queued at each of the first two polls, peer 0
+/// has a GET's frames ready, and peer 2's ring is empty. The second poll's
+/// round starts at peer 2 and steps over its empty ring: peer 0's answer
+/// stands aside, peer 1's is staged, and the round that steps over peer 2
+/// again ends at peer 0, so the START takes peer 0's token. The cursor
+/// stays where the round left it: at the third poll, with an answer queued
+/// for each peer, peer 2's leaves first. A core that looked for the peer
+/// that stood aside ahead of the step over an empty ring would stage peer
+/// 0's answer in the place of its START, and one that moved the cursor to
+/// that peer would send peer 0's answer first at the third poll.
+#[test]
+fn the_reply_rounds_end_at_the_peer_that_stood_aside_over_an_empty_ring() {
+    let mut core = paced_among(3);
+    let id = admitted_for(&mut core, 0);
+    deliver(&mut core, id, 4, 0..4, 0);
+    let polls = [(2, 0), (2, 1_000), (3, 2_000)].map(|(peers, now)| {
+        for peer in 0..peers {
+            let _ = answer_of(&mut core, peer);
+        }
+        sent_among(&mut core, now, 64)
+    });
+    let parked = |peer: u16| (peer, Kind::Parked);
+    assert_eq!(
+        polls,
+        [
+            vec![parked(0), parked(1)],
+            vec![parked(1), (0, Kind::Start)],
+            vec![parked(2), parked(0), parked(1)],
+        ],
+        "each poll's frames by peer: the second poll's reply round ends at peer 0 over peer 2's empty ring, and the third starts at peer 2"
+    );
+}
+
 /// A reply of another kind spends its token ahead of an owed request frame
 /// and leaves the frame owed. Behind the answer that took the first token,
 /// a GET frame of the live request under another key draws a refusal, and
