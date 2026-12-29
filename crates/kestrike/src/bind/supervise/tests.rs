@@ -4077,12 +4077,17 @@ fn a_turn_that_takes_two_statuses_counts_each_as_the_agent_s_receipt_takes_it() 
     assert_eq!(turn(&mut sealer, 3), (vec![Some(9)], Some(0)));
 }
 
-/// A report states the statuses the shell refused for their link version, each once: two children in turn
-/// write frames of another link version around their `Starting` status, two and then one. The report
-/// sealed while the first child waits reads 2 in its host part, the report sealed behind the second child's
-/// frames reads 3, a later seal of the same writer boot reads 3 again, and the cell holds no count behind the
-/// supervision. A turn that handed the agent no count of the cell's would seal 0 throughout, and one that
-/// handed a count it left in the cell would seal more with each turn.
+/// A report states the statuses the shell refused for their link version, each once: the first child
+/// writes two frames of another link version ahead of its `Starting` status, and the second writes one
+/// such frame and no status of its own. The report sealed while the first child waits reads 2 in its host
+/// part: both frames stand ahead of the status in the pipe, so a turn that takes the status finds both
+/// counted. The report sealed behind the second child's frame reads 3, by a turn whose takes gave no
+/// status: the first child's status leaves the cell in the turn that reads it, ahead of that child's end,
+/// and the second child
+/// publishes none. A later seal of the same writer boot reads 3 again, and the cell holds no count behind
+/// the supervision. A turn that handed the agent no count of the cell's would seal 0 throughout, one that
+/// handed a count it left in the cell would seal more with each turn, and one that took the cell's count
+/// only where a take gave a status would seal 2 and never the second child's frame.
 #[test]
 fn a_report_counts_each_status_the_shell_refused_for_its_link_version_once() {
     exact_child::run(
@@ -4095,10 +4100,7 @@ fn a_report_counts_each_status_the_shell_refused_for_its_link_version_once() {
                 vec![("starting", starting(&stage, incarnation, ended))]
             };
             let read = OnceLock::new();
-            let acts = [
-                "f=later,f=starting,f=later,b,w=go,x=3",
-                "t,f=later,f=starting,b,i",
-            ];
+            let acts = ["f=later,f=later,f=starting,b,w=go,x=3", "t,f=later,b,i"];
             let (ended, said) = staged(&stage, &acts, &cell, &laid, |stage| {
                 let counts = |count: u64| {
                     move |report: &HostReport| report.host.other_version_statuses == Some(count)
