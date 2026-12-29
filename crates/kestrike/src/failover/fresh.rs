@@ -593,7 +593,6 @@ impl Fresh {
             }
             let read = self.reads(client);
             if let Ok((shard, _)) = &read
-                && resume::resumes()
                 && first_attempt_over(first.value(), shard.value())
             {
                 return Err(Refused {
