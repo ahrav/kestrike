@@ -457,6 +457,10 @@ pub(crate) use forward_single_reach;
 /// `Capped`'s `Disk` impl in `cell/cap.rs` invokes `forward_write_list!`.
 macro_rules! forward_write_list {
     () => {
+        fn long_write(&self) -> u32 {
+            self.disk.long_write()
+        }
+
         unsafe fn submit_write_list(
             &mut self,
             token: crate::storage::CommandToken,

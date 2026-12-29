@@ -102,7 +102,7 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `movable_frames` | the words by which `pooled` of `cell/device.rs` refuses a start where the crate's rule of held frames, read through `DmaObserved::read`, does not show that the kernel moves no huge page by itself: `registration: Frames:` and each road the rule does not show closed, a reading that failed among them; none where the rule holds, and it reads no road unless the host shows no guest IOMMU and VFIO's no-IOMMU mode on | the start form's own read of the two roads, since the start commit's crate reads neither, in words that open `registration: Frames:` and name each road it does not show closed. It reads them under the posture the head form's rule reads them under, no guest IOMMU with VFIO's no-IOMMU mode on, and gives no words under every other, one that did not read among them: `CmaTotal` of `meminfo` must read 0, or the text hold no line of the areas and one `Hugepagesize` line, and `vm.enable_soft_offline` must read 0, or be absent with `vm.memory_failure_recovery` absent too; a file or a value of the roads that does not read shows no closed road. It reads each file through one open and checks no file for the kernel's own, since the start commit's `Host` offers that check for no open file |
 | `asked_of`, which `cell/device.rs` exports again under its own name for the gated owner | the config a bind step is asked at a table's depth for a count of queue pairs: the queue depth that `queue_depth` of `cell/device.rs` gives, with the pairs, or the harness's own count where none is given | a config of that queue depth alone, with no word of the pairs: the start commit's `SpdkConfig` holds `queue_depth`, `timeout_io_us` and `timeout_admin_us` alone |
 | `waiting_runs` | the runs of the attached volume that wait for a flush, which `Local::spent` of `cell/ops.rs` reads where a fill waits for a command in a turn: the turn stages no further waiting fill once the volume has no write room and no waiting run | 0 for every volume: the start commit's volume joins no writes into runs, so none waits there, and the turn stages no further waiting fill once the volume has no write room |
-| `forward_write_list!` | the capped driver's forwards of a write list that ends at or below the cap, of the ring and of the write lane, which `cell/cap.rs` expands inside the capped driver's `Disk` impl beside `forward_single_reach!` | expands to nothing: the start commit's `Disk` holds no list write, no `ring` and no `write_lane` |
+| `forward_write_list!` | the capped driver's forwards of the longest write one command takes, of a write list that ends at or below the cap, of the ring and of the write lane, which `cell/cap.rs` expands inside the capped driver's `Disk` impl beside `forward_single_reach!` | expands to nothing: the start commit's `Disk` holds no `long_write`, no list write, no `ring` and no `write_lane` |
 | `dry_ring!` | the dry driver's `ring`, which `cell/shape.rs` expands inside the `Disk` impl of `Dry` and which answers 0: the dry driver accepts no command, so it holds none to ring, and the head's `Disk` requires the method of each driver | expands to nothing: the start commit's `Disk` holds no `ring` |
 | `suffix_limits` | under `cfg(test)`, the limits of a suffix log that a case opens: the `flush_ns`, `queue_blocks`, `oldest_ns` and `uncertified` it is given, with a `rest_ns` of 50,000,000, the cap of the pacing deadline from an open block's first record | the same four values in the start commit's type, which holds those four members alone and `flush_ns` as a `u64` |
 | `ring` | the attached volume's ring of its driver, which `Local::settle` of `cell/ops.rs` calls behind its deliveries and its submits: the driver sends the commands it holds submitted and not yet rung | nothing: the start commit's volume holds no ring, and its driver rings the submission doorbell in its completion poll, so a command a settle submitted reaches the device at the volume's next poll |
@@ -208,9 +208,9 @@ other `.rs` file of this directory beside the two binding files, `cell/binding.r
 and the files under `cell/binding/`, which the case does not read.
 The capped driver (`cell/cap.rs`) names
 `forward_single_reach!` alone for its forwards of the single-reach statement, the drain word, the latched loss
-and the loss word, and `forward_write_list!` alone for its forwards of a write list, the ring and the write
-lane. Their bodies stand in the binding file, as the next paragraph states, and the cases of the first four
-and of the write list stand in `cell/binding/forward_tests.rs`.
+and the loss word, and `forward_write_list!` alone for its forwards of the longest write, a write list, the ring
+and the write lane. Their bodies stand in the binding file, as the next paragraph states, and the cases of the
+first four and of the write list stand in `cell/binding/forward_tests.rs`.
 
 The binding file also holds the macro `forward_single_reach!`, which `cell/cap.rs` expands inside the capped
 driver's `Disk` impl. In `cell/binding.rs` it expands to four methods, each of which returns the inner driver's
@@ -221,11 +221,14 @@ stand in `cell/binding/forward_tests.rs`, which the one line `mod forward_tests;
 none of the four, and the form holds no `mod forward_tests;` line, so the start tree leaves the cases' file as
 text. The timing driver of `hardware_tests/warm_cycle/bootstrap_deadline.rs`, a file the start tree does not
 hold, expands the macro in its own `Disk` impl too. The macro `forward_write_list!` stands beside it, and the
-capped driver's impl expands it as well. In `cell/binding.rs` it gives three methods: `submit_write_list`, which
+capped driver's impl expands it as well. In `cell/binding.rs` it gives four methods: `long_write`, which returns
+the inner driver's longest write of one command; `submit_write_list`, which
 forwards a write list that ends at or below the cap and refuses one past it; `ring`, which returns the count of
 the commands the inner driver's ring sent; and `write_lane`, which hands the lane of a write to the inner
 driver. The cases of the write list stand in `cell/binding/forward_tests.rs`. In `cell/binding_start.rs` it
-gives nothing, since the start commit's trait holds none of the three. The macro `dry_ring!` serves the dry
+gives nothing, since the start commit's trait holds none of the four. The timing driver of
+`bootstrap_deadline.rs` defines those four itself, so they stand in no macro that it expands.
+The macro `dry_ring!` serves the dry
 driver of `cell/shape.rs`, whose `Disk` impl expands it: in `cell/binding.rs` it gives the one method `ring`,
 which answers 0, since the head's trait requires the method of each driver, and in `cell/binding_start.rs` it
 gives nothing.
