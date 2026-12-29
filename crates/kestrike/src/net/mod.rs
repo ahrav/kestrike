@@ -148,6 +148,8 @@ mod composed_custody_tests;
 #[cfg(test)]
 mod composed_down_link_tests;
 #[cfg(test)]
+mod composed_egress_tests;
+#[cfg(test)]
 mod composed_held_turn_tests;
 #[cfg(test)]
 mod composed_tests;

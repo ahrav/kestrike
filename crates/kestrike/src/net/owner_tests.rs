@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::task::Poll;
 
 use crate::storage::owner_fixture::{
     Device, Fault, Plant, QuiesceMode, SimControl, SimDisk, TestPlatform, arena, forge, invalidate,
@@ -422,9 +423,9 @@ impl<'a> Datagrams<'a> for Mux<'a> {
         self.recovered
     }
 
-    fn egress_exceeded(&mut self) -> Option<u64> {
+    fn egress_exceeded(&mut self) -> Poll<Option<u64>> {
         self.egress_reads += 1;
-        self.exceeded
+        Poll::Ready(self.exceeded)
     }
 
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {

@@ -36,6 +36,7 @@ macro_rules! unit_test {
 
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::task::Poll;
 
 use crate::index::Key;
 use crate::storage::CacheVersion;
@@ -75,6 +76,7 @@ use super::geometry::{
 };
 use super::hit_walk::Hits;
 use super::namespace::{Operation, Route};
+use super::pace::Shaper;
 use super::packet::{PacketLease, PacketPool};
 use super::parked::{Entry, FollowConfig, Parked, ParkedReport, joined_status};
 use super::permit::PutPermits;
@@ -863,6 +865,8 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     armed: bool,
     /// Whether the last turn ended behind a recovery of its transport's device ([`Datagrams::recovered`]), ahead of its stages. Each turn writes it once, behind its reclaim: set where that turn ends so, clear in every other turn. A turn ends so only where it reads the flag clear, so no two turns in a row do.
     ended_behind_recovery: bool,
+    /// Whether a control step ended without the answer of its ask for the transport's exceeded count, which that ask still owes.
+    exceeded_late: bool,
     /// A turn unwound: while the owner is open or its volume lost, later GETs and PUT BEGINs are refused `OwnerUnavailable`; every read keeps its custody, and the flag stays set after a close.
     poisoned: bool,
     /// The owner's own receive returned its transport closed ([`DatagramError::Closed`]). That arm of the receive is the flag's one write, and the flag stays set for the rest of the attach; a receive that reports a failure sets none.
@@ -2078,6 +2082,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             kept_reads: vec![0; (shape.read_ops as usize).div_ceil(64)].into_boxed_slice(),
             armed: false,
             ended_behind_recovery: false,
+            exceeded_late: false,
             poisoned: false,
             transport_closed: false,
             coverage: None,
@@ -2677,7 +2682,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             self.turn_stages = (0, 0);
         }
         // A recovery inside the reclaim held this thread and restarted the device, so `now_us` lies before what the restarted device took since and before every completion that came meanwhile. The turn ends here, and the next one runs at a time read behind the hold: a request admitted now would count its wait from before the hold and end `TimedOut` with its client's wait unspent. A turn ends here only where the turn before it did not: the second recovering turn in a row goes on at its `now_us`, since an owner that ended every turn here would run none of its stages while its device recovered at each reclaim.
-        self.ended_behind_recovery = self.transport.recovered() && !self.ended_behind_recovery;
+        let recovered = self.transport.recovered();
+        if recovered {
+            self.serve.forget_exceeded();
+            self.exceeded_late = false;
+        }
+        self.ended_behind_recovery = recovered && !self.ended_behind_recovery;
         if self.ended_behind_recovery {
             self.end_turn_sources();
             self.armed = false;
@@ -2789,9 +2799,17 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             }
         }
         self.release(now_us);
-        if now_us >= self.serve.control_due_us() {
-            let exceeded = self.transport.egress_exceeded();
-            self.serve.control(now_us, exceeded);
+        if let Some(late_us) = now_us.checked_sub(self.serve.control_due_us()) {
+            // The step waits for the answer of its own ask: a count as old as an interval would cut the rate twice for one rise. So the answer of an ask whose step ended without it is dropped, and the next turn asks anew.
+            match self.transport.egress_exceeded() {
+                Poll::Ready(_) if std::mem::take(&mut self.exceeded_late) => {}
+                Poll::Ready(exceeded) => self.serve.control(now_us, exceeded),
+                Poll::Pending if late_us >= Shaper::CONTROL_US => {
+                    self.exceeded_late = true;
+                    self.serve.control(now_us, None);
+                }
+                Poll::Pending => {}
+            }
         }
         let released = self.put.take_released();
         let run_waiter = self.put.take_run_waiter();

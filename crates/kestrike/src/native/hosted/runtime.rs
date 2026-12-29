@@ -41,6 +41,7 @@ use std::mem::ManuallyDrop;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::Poll;
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
@@ -1375,7 +1376,7 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for &OnLoan<'_, D> {
         }
     }
 
-    fn egress_exceeded(&mut self) -> Option<u64> {
+    fn egress_exceeded(&mut self) -> Poll<Option<u64>> {
         self.transport.borrow_mut().egress_exceeded()
     }
 
@@ -1478,7 +1479,7 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Tallied<D> {
         self.transport.reclaim();
     }
 
-    fn egress_exceeded(&mut self) -> Option<u64> {
+    fn egress_exceeded(&mut self) -> Poll<Option<u64>> {
         self.transport.egress_exceeded()
     }
 

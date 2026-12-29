@@ -2799,7 +2799,7 @@ impl StallClock {
         *self.0.pending.lock().unwrap() = Some((std::thread::current().id(), first, reading));
     }
 
-    fn timing(&self, deadline: Duration) {
+    pub(super) fn timing(&self, deadline: Duration) {
         let waits = self.0.hold.waits.lock().unwrap();
         let (waits, timeout) = self
             .0

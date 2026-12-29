@@ -980,6 +980,11 @@ impl ServeCore {
         self.shaper.control(now_us, exceeded);
     }
 
+    /// Starts the count's comparison anew behind a restart of the transport's device ([`Shaper::forget_exceeded`]).
+    pub(super) fn forget_exceeded(&mut self) {
+        self.shaper.forget_exceeded();
+    }
+
     pub(super) fn take_ends(&mut self) -> bool {
         std::mem::take(&mut self.ended_since_scan)
     }

@@ -10,8 +10,9 @@ use std::net::Ipv4Addr;
 use std::num::{NonZeroU16, NonZeroU32};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::task::Poll;
 use std::thread::Scope;
 use std::time::{Duration, Instant};
 
@@ -35,7 +36,7 @@ use crate::failover::report::RecoveryStatus;
 use crate::failover::restart::FENCE_ROUNDS;
 use crate::failover::single_reach::tests::{created, first_generation, single};
 use crate::host::config::{Client as Peer, Config, ENGINE_BYTES, RESERVATION_COMMANDS};
-use crate::host::duties::{Duties, Periods, Records};
+use crate::host::duties::{Duties, Filed, Periods, Records};
 use crate::host::fencer::{Admitted, Fencer};
 use crate::host::fencer_tests::{Driving, connected, shared_table};
 use crate::host::incarnation::Serving;
@@ -51,11 +52,14 @@ use crate::host::serve::{Attachment, Endpoint, Served, bring_up, serve};
 use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate, Rerun};
 use crate::index::KeyHasher;
-use crate::native::{Burst, EnaPort, PacketMempool, SOURCE_PORTS, Station, Wire as Addressing};
+use crate::native::mock::{self, MockPort};
+use crate::native::{
+    Burst, EnaPort, Link, PacketMempool, SOURCE_PORTS, Station, Wire as Addressing,
+};
 use crate::net::link::{Faults, LinkEnd, Net, network};
 use crate::net::owner_tests::{Mux, OWNER, PRINCIPALS, entries, sourced_client, sourced_client_of};
 use crate::net::{
-    Client, FRAGMENT_LEN, FragmentGeometry, Keys, Outcome as Fetched, Owner, PacketPool,
+    Client, Datagrams, FRAGMENT_LEN, FragmentGeometry, Keys, Outcome as Fetched, Owner, PacketPool,
     PrepareRefused, Releases, RequestId, Status, UploadOutcome,
 };
 use crate::storage::checkpoint::{Checkpoint, Cut, SlotReader, SuffixBounds, encode};
@@ -2736,6 +2740,65 @@ pub(in crate::host) fn hosted(plan: &Plan, time: &Rc<Cell<u64>>) -> Hosted {
     let (hosted, reader) = hosted.rereading();
     READER.set((READS_FROM.get() != u64::MAX).then_some(reader));
     hosted
+}
+
+/// The reader's thread stands inside the judgment of a configuration file, as in a file system that hangs. An ask for the port's egress count then stands unanswered, a recovery of the port withdraws it with no wait for that thread, and once the judgment ends the thread answers both the judgment and the count asked behind the recovery. The thread ends once the composition and the burst are dropped.
+#[test]
+fn a_standing_judgment_holds_back_a_count_and_no_recovery() {
+    let (reads, stands) = (Arc::new(AtomicU64::new(0)), mpsc::channel());
+    let (go, gone) = mpsc::channel::<()>();
+    let counted = Arc::clone(&reads);
+    let port = MockPort {
+        egress: Some(Arc::new(move || {
+            Some(counted.fetch_add(1, Ordering::SeqCst))
+        })),
+        ..MockPort::open()
+    };
+    let mut burst = mock::burst(port, mock::watch());
+    let (mut hosted, mut reader) = Hosted::read_at_once(
+        ScriptedClock::trusted(),
+        TestPlatform::heap(4096),
+        serving_clock(&Rc::new(Cell::new(0))),
+        EngineBudget::new(0),
+    )
+    .rereading();
+    hosted.counts_of(&mut burst, &mut reader);
+    let (standing, stood) = stands;
+    let thread = std::thread::spawn(move || {
+        reader.run(|| {
+            standing.send(()).unwrap();
+            gone.recv().unwrap();
+            Ok(())
+        });
+    });
+    let mut filed = |again| hosted.file.as_mut().expect("a reader").filed(again);
+    assert!(matches!(filed(true), Filed::Awaited));
+    stood.recv().unwrap();
+    assert_eq!(burst.egress_exceeded(), Poll::Pending);
+    burst.port_mut().reset = true;
+    burst.reclaim();
+    assert_eq!(
+        burst.link(),
+        Link::Up,
+        "the recovery ran beside the judgment"
+    );
+    assert_eq!(burst.egress_exceeded(), Poll::Pending, "the ask behind it");
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+    go.send(()).unwrap();
+    let begun = Instant::now();
+    let within = |done: &mut dyn FnMut() -> bool| {
+        while !done() {
+            assert!(
+                begun.elapsed() < Duration::from_secs(20),
+                "the reader answers"
+            );
+            std::thread::yield_now();
+        }
+    };
+    within(&mut || matches!(filed(true), Filed::Admitted));
+    within(&mut || burst.egress_exceeded() == Poll::Ready(Some(0)));
+    drop((hosted, burst));
+    thread.join().unwrap();
 }
 
 /// From the time `READS_FROM` on, answers the composition's outstanding ask with `JUDGE`'s judgment at `now` and
