@@ -4153,3 +4153,50 @@ fn a_fence_step_behind_an_unread_answer_earlier_in_the_call_keeps_no_first_listi
         "control: flip {flip_at}, the clean answer at {at}"
     );
 }
+
+/// Runs turns through the one whose step keeps the fence's first clean listing, and returns that turn's survey time.
+fn keeping(cell: &mut Cell) -> u64 {
+    for _ in 0..FLIP_TICKS {
+        let step = turn(cell);
+        if cell.zone.fence_kept(shard(1)).is_some() {
+            return step.at;
+        }
+    }
+    panic!("no first listing within {FLIP_TICKS} ticks");
+}
+
+/// A fence's first clean listing takes the time of the survey that follows it, and the fence settles a settle time
+/// behind that time. The case stands for a first survey whose volume listing comes late behind its clock sample:
+/// the listing's read then lies nearer the next survey's time than its own survey's, so a fence that counted from
+/// the listing's own survey would settle on two reads less than the settle time apart. The step whose survey stands
+/// the settle time behind the listing's own survey still waits, as does the step one microsecond short of the
+/// settle time behind the survey that followed the listing, and the step at that settle time writes the flip.
+#[test]
+fn a_fence_s_first_listing_takes_the_next_survey_s_time_and_the_fence_settles_a_settle_time_behind_it()
+ {
+    let Fenced { mut cell, lost, .. } = fenced_zone();
+    let own = keeping(&mut cell);
+    let dated = cell.now_us;
+    assert_eq!(dated, own + TICK_US);
+    let settling = Some(Verdict::Wait(Reason::Settling));
+    while cell.now_us <= own + SETTLE_US {
+        let waited = turn(&mut cell);
+        let behind = waited.at - own;
+        assert_eq!(
+            verdict(&waited),
+            settling,
+            "{behind} behind the listing's own survey"
+        );
+        assert!(!flipped(&cell, &lost), "{behind}");
+    }
+    cell.now_us = dated + SETTLE_US - 1;
+    let short = turn(&mut cell);
+    assert_eq!(verdict(&short), settling, "one microsecond short");
+    assert!(!flipped(&cell, &lost), "one microsecond short");
+    cell.now_us = dated + SETTLE_US;
+    let settled = turn(&mut cell);
+    let flip = settled.step.and_then(|step| step.replaced);
+    assert_eq!(flip, Some(Replaced::Flipped));
+    generation_once(&cell, &lost);
+    cell.clean();
+}
