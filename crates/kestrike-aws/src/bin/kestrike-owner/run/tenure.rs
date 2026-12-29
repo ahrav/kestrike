@@ -487,6 +487,13 @@ where
             format_args!("the reader of the configuration did not start: {error}"),
         );
     }
+    said(
+        err,
+        format_args!(
+            "the owner lends an upload's fragments to its fill: {}",
+            plan.lends()
+        ),
+    );
     let composition = Composition {
         announce: Announce {
             link: &link,
@@ -524,6 +531,7 @@ where
             keys,
             transport: dataplane.transport,
             receive: dataplane.view,
+            body_check_cpus: plan.body_check_cpus().to_vec(),
         },
         budget: dataplane.budget,
         serving: Serving {

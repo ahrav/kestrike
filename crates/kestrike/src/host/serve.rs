@@ -124,6 +124,7 @@ pub struct Endpoint<'k, 'm, 'a, T> {
     pub keys: Keys<'k>,
     pub transport: T,
     pub receive: &'m PacketPool<'a>,
+    pub body_check_cpus: Vec<usize>,
 }
 
 /// The custody a failed [`bring_up`] returns. The caller stops a `Driver` directly, a `Volume` after its quiesced
@@ -941,6 +942,7 @@ where
         keys,
         transport,
         receive,
+        body_check_cpus,
     } = endpoint;
     let fault = |text: String, custody| {
         Box::new(Unbrought {
@@ -1028,7 +1030,9 @@ where
     let mut lent = Some(authority);
     let attached = catch_unwind(AssertUnwindSafe(|| {
         let peers = u16::try_from(keys.principals.len()).unwrap_or(0);
+        let get_bytes = shaped.and_then(|shaped| shaped.get_bytes);
         let later = Volume::shape_ahead(storage, arena, &disk, counts.depth())
+            .map(|shape| crate::storage::ReadShape { get_bytes, ..shape })
             .and_then(|shape| Owner::<P, D, T>::charges_over(&config, storage, &shape, peers))
             .and_then(|charges| charges.total());
         let later = later.unwrap_or(0).saturating_add(budget.later());
@@ -1056,6 +1060,7 @@ where
     // the owner's start below.
     if let Some(shaped) = shaped {
         volume.bound_open_writes(shaped.open_writes);
+        volume.bound_gets(shaped.get_bytes);
     }
     let issued = storage
         .issue_cache()
@@ -1095,6 +1100,14 @@ where
             ));
         }
     };
+    if !body_check_cpus.is_empty()
+        && let Err(error) = owner.check_bodies_on(&body_check_cpus, budget)
+    {
+        return Err(fault(
+            format!("body checks: {error}"),
+            Custody::Owner(Box::new(owner)),
+        ));
+    }
     if owner.install_coverage(fencing).is_err() {
         return Err(fault(
             "coverage: the owner refused the tenure's fencing".to_owned(),

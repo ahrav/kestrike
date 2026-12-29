@@ -62,7 +62,8 @@
 //!   unwind of the caller's code inside a standby's wait, which [`stand_by`] calls outside its unwind boundary
 //!   and only while its fencer holds no disk: the view period, which is the driver's `park`, the witness
 //!   clock, the step that persists the local record, a store request of the wait's enrollment, and the lookup
-//!   of a peer's instance that a takeover asks. A vetting step
+//!   of a peer's instance that a takeover asks. A standby retains the vetting step until the driver drops it.
+//!   A vetting step
 //!   that [`begin`] did not call is dropped inside an unwind boundary of [`incarnate`]: a drop that unwinds
 //!   does not leave, and the incarnation ends [`Rerun::Unwound`] with its open reported. Behind an unwind
 //!   that leaves through [`begin`] the driver drops the uncalled step inside that boundary too and resumes
@@ -181,7 +182,7 @@ use crate::failover::restart::{self, LocalSource};
 use crate::failover::single_reach::{self, HoldRecords, HoldSource, SingleReachCheck};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 use crate::net::{Blockers, Datagrams, Owner, Shutdown};
-use crate::storage::checkpoint::SuffixBounds;
+use crate::storage::checkpoint::{Cut, SuffixBounds};
 use crate::storage::store::{Client, Store, WatermarkLog};
 use crate::storage::{
     BufferArena, CaptureConfig, CapturePolicy, CommandTable, Disk, EngineBudget, OpenReason,
@@ -1261,7 +1262,7 @@ fn dutied<'l, S, L, P>(
     records: Records<'l>,
     serving: Serving,
     (link, run, recovery, ended): (&'l Link, Run, RecoveryStatus, Option<Label>),
-    (budget, now_us): (&mut EngineBudget, u64),
+    (budget, spare, now_us): (&mut EngineBudget, Cut, u64),
 ) -> Result<(), Exit>
 where
     S: Store,
@@ -1290,7 +1291,9 @@ where
             .and_then(|policy| policy.walking(walk_slots))
             .map(|policy| policy.deferring(defer_blocks))
             .map_err(uncaptured)?;
-        duties.set_capturing(policy, headroom).map_err(uncaptured)?;
+        duties
+            .set_capturing(policy, headroom, spare)
+            .map_err(uncaptured)?;
         *budget = charged;
     }
     if let Some((deadline, least_us)) = roll {
@@ -1583,10 +1586,9 @@ pub enum Stopped<Z, T> {
 /// [`begin`] calls as it states: once, for a restart or fresh role, with the store client and the records of the
 /// role read, ahead of every write of the sequence. A step that [`begin`] did not call, and the step of an
 /// incarnation whose periods were refused ahead of [`begin`], is dropped uncalled inside an unwind boundary.
-/// Every path of a restart or a fresh role that reaches a device step called the step first, so such an end of
-/// those roles holds no custody of a disk; a standby role's step is never called, and its takeover reaches the
-/// device. Where the drop unwinds, the incarnation ends
-/// [`Rerun::Unwound`] in the place of the exit its phases named: the refused open keeps its cause and `opened`
+/// A standby retains the vetting step until the driver drops it.
+/// If the drop unwinds, [`Rerun::Unwound`] overrides the exit selected by the incarnation's phases:
+/// the refused open keeps its cause and `opened`
 /// is told of it once, and no park runs, since that exit does not park. The serving clock
 /// ([`Composition::clock`]) that no authority took is dropped the same way by the phase that holds it at that
 /// end: ahead of [`begin`] for refused periods, in [`begin`] ahead of its sequence, and in [`recover`] and
@@ -1817,6 +1819,9 @@ where
                 parking: None,
             };
         }
+        let spare = (serving.capture.as_ref()).map_or_else(Cut::new, |(config, headroom, _)| {
+            Cut::provided(attachment.storage.most_members(config.n_max), headroom)
+        });
         let sources = Sources {
             client: &mut client,
             local,
@@ -1875,8 +1880,7 @@ where
                 resume_unwind(payload)
             }
         };
-        // A vetting step `begin` did not call is dropped here, inside an unwind boundary, whatever `begin`
-        // returned: a restart's and a fresh role's sequence called theirs, and a standby's is never called.
+        // A standby retains the vetting step until the driver drops it.
         let burst = unvetted(&mut vet);
         let (mut tenure, role) = match (begun, burst) {
             (Begun::Tenure { tenure, role }, None) => (tenure, role),
@@ -2056,7 +2060,7 @@ where
                     Err((fault, Kept::Lane(Box::new(lane))))
                 }
                 Ok(at) => {
-                    let charged = (&mut *budget, at);
+                    let charged = (&mut *budget, spare, at);
                     let gates = (gate, standby);
                     let (mut started, mut duties) = (Some(lane), None);
                     let building = (&mut started, &mut duties);

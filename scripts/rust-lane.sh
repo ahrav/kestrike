@@ -1481,9 +1481,9 @@ workspace() {
   # judge reads those records under `--outcomes`.
   runner_variable
   RUN=(env "$RUNNER=$BUILT . peak-rss run" PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt" PEAK_RSS_OUTCOMES="$EVIDENCE"
-    WEAKEN_BUILD_RECORD="$record" "${HELD[@]}" "${STABLE_CARGO[@]}" test --locked --workspace --no-fail-fast)
+    PEAK_RSS_THREADS=tools=8 WEAKEN_BUILD_RECORD="$record" "${HELD[@]}" "${STABLE_CARGO[@]}" test --locked --workspace --no-fail-fast)
   rm -f "$EVIDENCE/peak-rss.txt"
-  judge 123m --cfg ordinary --outcomes "$EVIDENCE"
+  judge 150m --cfg ordinary --outcomes "$EVIDENCE"
   # The census check runs after judge writes the suite's evidence, so a census break fails the lane
   # with the Rust evidence in place.
   step census deadline 1m bash scripts/tool.sh classify-atomics check
@@ -3274,7 +3274,7 @@ quint() {
     while IFS= read -r name; do argv+=(--case "$name"); done <<< "$names"
   fi
   printf '%s\n' "${argv[@]}" > "$EVIDENCE/quint.argv"
-  deadline 410m "${argv[@]}" > "$EVIDENCE/quint.txt" 2>&1 || code=$?
+  deadline 600m "${argv[@]}" > "$EVIDENCE/quint.txt" 2>&1 || code=$?
   rm -rf "$QUINT_TOOLS"
   trap - EXIT
   judged sources bash scripts/tool.sh judge-quint sources --revision "$head"

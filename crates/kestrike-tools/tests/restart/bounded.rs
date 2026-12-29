@@ -142,7 +142,7 @@ fn finish(
     };
     let killed = held.kill();
     drop(streams);
-    let reaped = held.reaped_within(REAP);
+    let reaped = held.reaped_within(REAP, &Instant::now);
     let reason = unwatched(&held).unwrap_or(reason);
     panic!("{shown} {reason}; {}", Cleanup { killed, reaped });
 }
@@ -165,6 +165,97 @@ fn an_already_started_child_drains_more_than_one_pipe_buffer_on_each_stream() {
     assert!(output.status.success());
     assert_eq!(output.stdout, vec![0u8; 262144]);
     assert_eq!(output.stderr, vec![0u8; 262144]);
+}
+
+/// A killed child that ends between a poll and the reading that passes the limit is reaped: the
+/// reading stands ahead of the poll that finds the child ended. The clock's third reading sends
+/// the child `SIGKILL`, waits for its end, which `NOWAIT` leaves for the poll, and passes the
+/// limit. The wait's poll consumes the exit, so a second wait through the child's pidfd answers
+/// `ECHILD`. The case rejects a wait that reads the clock behind its poll: that wait answers that
+/// the child stood unreaped.
+#[test]
+fn a_killed_child_that_ends_inside_the_reading_past_the_limit_is_reaped() {
+    use rustix::process::{Pid, WaitId, WaitIdOptions, kill_process, waitid};
+    waitable().unwrap();
+    let mut command = Command::new("/usr/bin/sleep");
+    command.arg("600");
+    let (mut held, _streams) = Held::start(&mut command, &watch);
+    let child = Pid::from_raw(held.id()).expect("a child's id is positive");
+    let (first, limit) = (Instant::now(), Duration::from_secs(1));
+    let readings = std::cell::Cell::new(0);
+    let now = || {
+        let read = readings.replace(readings.get() + 1);
+        if read < 2 {
+            return first;
+        }
+        if read == 2 {
+            kill_process(child, Signal::KILL).expect("the child gets its signal");
+            let ended = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
+            rustix::io::retry_on_intr(|| waitid(WaitId::Pid(child), ended))
+                .expect("the child's end is waited for");
+        }
+        first + limit + Duration::from_nanos(1)
+    };
+    let reaped = held.reaped_within(limit, &now).expect("the wait returns");
+    assert_eq!(
+        reaped.and_then(|status| status.signal()),
+        Some(libc::SIGKILL),
+        "the child ended inside the reading past the limit"
+    );
+    assert_eq!(readings.get(), 3);
+    let pidfd = held.watch.as_ref().expect("the child's pidfd is open");
+    let asked = WaitIdOptions::EXITED | WaitIdOptions::NOHANG;
+    let left = rustix::io::retry_on_intr(|| waitid(WaitId::PidFd(pidfd.as_fd()), asked));
+    assert!(
+        matches!(left, Err(rustix::io::Errno::CHILD)),
+        "the wait left the child unreaped"
+    );
+}
+
+/// A child that still runs at the poll behind a reading at or past the limit is given up: that
+/// poll gives no report, and the wait answers `Ok(None)` and leaves `done` set. Each of the two
+/// rows starts a child of its own and scripts three readings: the first, one a nanosecond short
+/// of the limit, which keeps the wait going, and a last one, at the limit in the first row and
+/// a nanosecond past it in the second. The clock panics at a fourth reading. The case rejects a
+/// wait that never gives up, one that gives up short of the limit, one that gives up only past
+/// the limit or only at a reading equal to it, and one that gives up with `done` unset.
+#[test]
+fn a_child_that_runs_at_the_reading_at_the_limit_is_given_up() {
+    waitable().unwrap();
+    let limit = Duration::from_secs(1);
+    let rows = [
+        ("the last reading at the limit", limit),
+        (
+            "the last reading one nanosecond past the limit",
+            limit + Duration::from_nanos(1),
+        ),
+    ];
+    for (row, last) in rows {
+        let mut command = Command::new("/usr/bin/sleep");
+        command.arg("600");
+        let (mut held, _streams) = Held::start(&mut command, &watch);
+        let first = Instant::now();
+        let readings = std::cell::Cell::new(0);
+        let now = || match readings.replace(readings.get() + 1) {
+            0 => first,
+            1 => first + limit - Duration::from_nanos(1),
+            2 => first + last,
+            _ => panic!("{row}: the wait read its clock behind that reading"),
+        };
+        let given_up = held.reaped_within(limit, &now);
+        let done = held.done;
+        // A wait that gave up leaves `done` set, and the drop of such a `Held` sends no signal.
+        // Behind that answer alone, clearing the flag hands the child back to the drop, which
+        // kills and reaps it. A child that the wait reaped, or one whose wait failed, stays as
+        // the wait left it.
+        if matches!(given_up, Ok(None)) {
+            held.done = false;
+        }
+        drop(held);
+        assert!(matches!(given_up, Ok(None)), "{row}: {given_up:?}");
+        assert!(done, "{row}: a wait that gives up leaves `done` set");
+        assert_eq!(readings.get(), 3, "{row}");
+    }
 }
 
 /// `watch` opens a pidfd for the process `id` by its number. The kernel sets close-on-exec on
@@ -368,17 +459,24 @@ impl Held {
         })
     }
 
-    /// If `done` is set on entry, `reaped_within` takes `lost` and returns `Err(error)` or
-    /// `Ok(None)`. Otherwise it polls [`Held::report`] without waiting. It returns
-    /// `Ok(Some(status))` for an exit or fatal signal and the error of a wait that put its error
-    /// into `lost`. After a poll without a report, it returns `Ok(None)` if elapsed time is at
-    /// least `limit`; otherwise it sleeps for [`PAUSE`]. A poll through the pidfd that put its
-    /// error into `watch` triggers an immediate poll by the child's id, whatever time has passed.
-    /// Every return leaves `done` set.
-    fn reaped_within(&mut self, limit: Duration) -> io::Result<Option<ExitStatus>> {
-        let begun = Instant::now();
+    /// `reaped_within` reads `now` once on entry. If `done` is set then, it takes `lost` and
+    /// returns `Err(error)` or `Ok(None)`. Otherwise it polls [`Held::report`] without waiting
+    /// and reads `now` once more ahead of each poll. It returns `Ok(Some(status))` for an exit
+    /// or fatal signal and the error of a wait that put its error into `lost`. After a poll
+    /// without a report, it returns `Ok(None)` if the reading taken ahead of that poll stood at
+    /// least `limit` behind the first; otherwise it sleeps for [`PAUSE`]. A child that ends
+    /// between a poll and the next reading is reaped by the poll behind that reading. A poll
+    /// through the pidfd that put its error into `watch` triggers an immediate poll by the
+    /// child's id, whatever time has passed. Every return leaves `done` set.
+    fn reaped_within(
+        &mut self,
+        limit: Duration,
+        now: &dyn Fn() -> Instant,
+    ) -> io::Result<Option<ExitStatus>> {
+        let begun = now();
         while !self.done {
             let watched = self.watch.is_ok();
+            let late = now().saturating_duration_since(begun) >= limit;
             if let Some((code, status)) = self.report(libc::WNOHANG) {
                 self.done = true;
                 return Ok(Some(ExitStatus::from_raw(raw(code, status))));
@@ -386,7 +484,7 @@ impl Held {
                 break;
             } else if watched && self.watch.is_err() {
                 continue;
-            } else if begun.elapsed() >= limit {
+            } else if late {
                 self.done = true;
             } else {
                 std::thread::sleep(PAUSE);
@@ -410,7 +508,7 @@ pub(super) fn raw(code: libc::c_int, status: libc::c_int) -> libc::c_int {
 impl Drop for Held {
     fn drop(&mut self) {
         if self.kill().is_some() {
-            let _ = self.reaped_within(REAP);
+            let _ = self.reaped_within(REAP, &Instant::now);
         }
     }
 }
