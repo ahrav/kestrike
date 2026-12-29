@@ -264,4 +264,27 @@ fn an_end_on_another_build_or_behind_the_last_color_counts_for_no_release() {
         let read = step(&mut gate, &mut world, Vec::new());
         assert_eq!(read.state, State::Done, "behind the last color");
     }
+    let command = super::rules::handoff(&world, 2, 7);
+    let moved = step(&mut gate, &mut world, vec![command]);
+    assert_eq!(admitted_pairs(&moved), [(2, 2)]);
+    assert_eq!(gate.halt(), None, "an action behind the last color");
+}
+
+#[test]
+fn a_tick_refused_at_the_bound_of_the_kept_baselines_counts_an_end_and_halts() {
+    let (mut gate, mut world, extra) = super::complete::crowded();
+    let canary = gate.unreleased().next().copied().unwrap();
+    world.later(20);
+    world.complete(&canary);
+    step(&mut gate, &mut world, Vec::new());
+    world.omitted = extra;
+    for again in 0..2 {
+        starts_again(&mut world, 1, FAULT);
+        let read = step(&mut gate, &mut world, Vec::new());
+        let wanted = match again {
+            0 => (State::Held, Some(Reason::Inventory)),
+            _ => HALTED,
+        };
+        assert_eq!((read.state, read.reason), wanted, "end {again}");
+    }
 }
