@@ -1,11 +1,12 @@
 //! The read count of a volume on a local drive: the 64 KiB blocks its read commands crossed, by slot and by stretch of the device.
 //!
-//! Across five observations on two NVMe drive types, a sequentially written 16 GiB stretch first slowed after 107–130 million 64 KiB block touches (midpoint: 118 million), or 25.5–31 touches per 4,096-byte page. Rewriting the affected bytes restored read speed. The volume counts touches from its own read commands.
+//! Across five observations on two NVMe drive types, a sequentially written 16 GiB stretch first slowed after 107–130 million 64 KiB block touches (midpoint: 118 million), or 25.5–31 touches per 4,096-byte page. Rewriting the affected bytes restored read speed. While its rewrite in place is on, the volume counts touches from its own read commands.
 //!
-//! - COUNT-AT-TERMINAL: When the owner thread applies an arrived, failed, or abandoned terminal for a command sent by a read record or a second read, it counts each 64 KiB device block the command crossed, including repeat touches. A failed command may have read its range. The owner credits the stretch containing the command's first byte and, for an object read, the object's slot. The slot count saturates at [`MOST`].
+//! - COUNT-AT-TERMINAL: When the owner thread applies an arrived, failed, or abandoned terminal for a command sent by a read record or a second read, it counts each 64 KiB device block the command crossed, including repeat touches. A failed command may have read its range. The owner credits the stretch containing the command's first byte and, for an object read, the object's slot. The slot count saturates at [`MOST`], and a slot at [`SPENT`] keeps that count.
 //! - BAR: The base bar is [`PAGE_TOUCHES`] times the slot's extent in units, clamped to `1..=MOST`. START-DRAW reduces the first bar.
 //! - START-DRAW: After a fill or attach, the slot's first bar equals the base bar minus a draw in `0..bar`. The draw uses the slot number plus the tenure's session, as `drawn_slot` does for warm-load order, to stagger first bars across slots.
-//! - EARLIER-UNKNOWN: The table lives in memory and starts at zero at every attach. A tenure that loads its objects warm reports the touches before it as unknown ([`ReadCount::earlier`]), and a tenure that starts over an empty index reports zero.
+//! - EARLIER-UNKNOWN: Enabling in-place rewrites starts the read counts. [`ReadCount::earlier`] reports `None` if the volume installed a warm object or finished a read command before counting began.
+//! - FIRST-FAILURE: After the first failed or abandoned rewrite, the table keeps counting reads, and `due_now` and `source` return `false` until the next attach.
 
 pub(super) const BLOCK: u64 = 65_536;
 
@@ -30,13 +31,13 @@ const FIRST: u16 = 1 << 15;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReadCount {
-    /// 64 KiB blocks the tenure's read commands crossed, repeats counted.
+    /// 64 KiB blocks crossed by the read commands that ended while the table stood, repeats counted.
     pub blocks: u64,
     /// The maximum count across 16 GiB device-address stretches. Each read command contributes to the stretch containing its first byte.
     pub stretch: u64,
     /// `past_bar` counts a read command if its slot's count is at or above the bar when the command ends.
     pub past_bar: u64,
-    /// Bytes the tenure's read commands moved.
+    /// Bytes moved by the same read commands as `blocks`.
     pub bytes: u64,
     /// Whether `bytes` is at least `HIT_BYTES` times `blocks`.
     pub eligible: bool,
@@ -46,7 +47,7 @@ pub struct ReadCount {
     pub given_up: u64,
     pub failed: u64,
     pub rewrites_abandoned: u64,
-    /// Blocks touched before this tenure: `Some(0)` if the tenure started with an empty index; `None` if a warm load left the count unknown.
+    /// `earlier` reports `Some(0)` when the volume knows the pre-allocation block count was zero and `None` when the count is unknown.
     pub earlier: Option<u64>,
 }
 
@@ -132,7 +133,7 @@ impl Touches {
             let count = word & COUNT;
             count != SPENT && count >= first_bar(*word, slot, units, session)
         });
-        at_bar && whole && len > UNIT && self.eligible()
+        at_bar && whole && len > UNIT && self.eligible() && self.unbroken()
     }
 
     pub(super) fn laid(&mut self, slot: usize) {
@@ -145,8 +146,12 @@ impl Touches {
         self.bytes >= self.blocks.saturating_mul(HIT_BYTES)
     }
 
+    fn unbroken(&self) -> bool {
+        self.failed == 0 && self.abandoned == 0
+    }
+
     pub(super) fn source(&mut self, at_bar: bool, whole: bool, len: u32) -> bool {
-        let due = at_bar && whole && len > UNIT && self.eligible();
+        let due = at_bar && whole && len > UNIT && self.eligible() && self.unbroken();
         self.due += u64::from(due);
         due
     }

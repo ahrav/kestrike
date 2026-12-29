@@ -1,5 +1,6 @@
 use super::rules::{gate_with, handoff};
 use super::*;
+use crate::failover::report::Ended;
 
 const BOUND: u64 = 5_000;
 
@@ -137,4 +138,39 @@ fn a_halt_a_done_color_and_a_gate_with_no_wave_run_no_count_but_under_a_hold() {
     let held = |alarm| (State::Held, Some(Reason::OperatorHold), alarm);
     assert_eq!(read(&mut gate, &mut world, BOUND, vec![]), held(false));
     assert_eq!(read(&mut gate, &mut world, BOUND, vec![]), held(true));
+}
+
+#[test]
+fn an_admission_in_the_place_of_a_restart_that_its_owner_outran_is_no_step_of_the_wave() {
+    for sent in [false, true] {
+        let (mut gate, mut world) = (gate_with(2, 1), solo());
+        let first = world.observation();
+        let mut last = gate.tick(&first, vec![start(A, release(1, NEW))]).admitted[0];
+        for (tick, alarm) in [(1, false), (2, false), (3, false), (4, true), (5, true)] {
+            if sent {
+                gate.sent(last.id);
+            }
+            let record = world.records.get_mut(&shard(1)).unwrap();
+            record.attempts += 1;
+            let entry = VolumeEntry {
+                ended: Some(Ended::Fault),
+                ..serving_entry(record)
+            };
+            world.entries.insert(shard(1), entry);
+            world.later(BOUND / 4);
+            let read = gate.tick(&world.observation(), Vec::new());
+            assert_eq!(admitted_pairs(&read), [(1, 1)], "sent {sent}, tick {tick}");
+            assert_eq!(read.hold_alarm, alarm, "sent {sent}, tick {tick}");
+            last = read.admitted[0];
+        }
+        world.complete(&last);
+        let steps = (State::Admitting, None, false);
+        assert_eq!(
+            read(&mut gate, &mut world, 20, vec![]),
+            steps,
+            "sent {sent}"
+        );
+        let next = gate.unreleased().next().copied().unwrap();
+        assert_eq!(next.shard.0, shard(5), "sent {sent}");
+    }
 }

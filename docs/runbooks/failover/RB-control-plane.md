@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 94 |
+| Revision | 99 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -51,14 +51,20 @@
   unit's `RestartSec` of 75 s. A run can mark an owner 620 s behind the survey that reads the owner's detach,
   the sample that has to stand ahead of the fence, so a service whose every run ends inside about 620 s marks no
   owner, and neither `fence-overdue` nor `shard-unserved` fires for it: each counts on the clock of one run,
-  to `fence_us`, 900 s, and to `unserved_us`, 1,083 s. Ahead of a planned restart, read `zones.owners_ended` in
-  the last `status.json`, and wait where it is above 0. A restart beside a loss of half the hosts of a zone
-  leaves the rest reading `SelfSuspect` until a person acts.
+  to `fence_us`, 900 s, and to `unserved_us`, 1,083 s. Ahead of a planned restart, read `zones.owners_ended` and
+  `zones.flags.store` in the last `status.json` (`part.owners_ended` and `part.flags.store`,
+  [reading the reconciler status](README.md#reading-the-reconciler-status)), and wait where the count is above 0.
+  A document whose flag reads `false` left a shard unread, and its count takes no owner of that shard: its 0
+  admits no restart, so read the count in a document whose flag reads `true`. On this tree the reconciler takes
+  no step of the fence (the item on a stopped unit above), so a restart of its unit makes no takeover later: a
+  count that stands there goes by its ticket `owner-attach-ended` ([RB-route-recovery](RB-route-recovery.md)),
+  and the restart goes on once that ticket's record holds the count with its `tick`. A restart beside a loss of half
+  the hosts of a zone leaves the rest reading `SelfSuspect` until a person acts.
 - A restart of the loop ends its deploy gate. The gate of a deploy wave stands in the memory of the process whose loop opened the deploy phase (`ZoneLoop::open_deploy`), and the loop stores nothing of it: the loop of a new process holds no open phase and no queued command, its clock starts anew, and `gate` in its `status.json` reads `null` until a deploy phase is opened ([reading the reconciler status](README.md#reading-the-reconciler-status)).
   A request that the ended gate sent stays in transit to its owner, and a restart recalls none.
   On this tree the service opens no deploy phase and passes the gate no command, so `gate` reads `null` in every document and a restart ends no wave.
   Under a deploy controller, which this tree does not ship ([the deploy controller](../../agents/deploy-controller.md)), the controller opens the new process's phase by the start order of [RB-wave](RB-wave.md) step 3: a gate opened with the gate before it named unread reads `Halted` with `halted`, `wave-halted` pages, RB-wave step 5 reads that halt. While the gate's record has no stored form, a controller in a new process holds no `ZoneLoop::handover` reading, so that step's stop stands and no `Resume` goes out ahead of the escalation's answer. The new gate then holds no wave, and a restart that the lost gate had not sent waits for a `Start` of its release (RB-wave step 2).
-  The hold of a pair of a restarted host ([RB-wave](RB-wave.md#the-code-at-step-4)) stands in the rows of the gate that holds the wave, so it ends with that gate. The new gate reads `owner-not-serving` or `stale` for such a pair only once it holds the release and its restarts again, by the controller's record at its rebuild and a `Start` of the release; a gate that holds the release with none of its earlier restarts holds for none of their pairs.
+  The hold of a pair of a restarted host ([RB-wave](RB-wave.md#the-code-at-step-4)) stands in the rows of the gate that holds the wave, so it ends with that gate. The new gate reads `owner-not-serving`, `stale` or `enrolling` for such a pair only once it holds the release and its restarts again, by the controller's record at its rebuild and a `Start` of the release; a gate that holds the release with none of its earlier restarts holds for none of their pairs.
 - The executable holds the native layer, whose CPU check runs ahead of the service's own first instruction
   ([the reconciler guide](../../agents/reconciler.md#exit-codes) names its source). On a host whose CPU lacks a feature that the check
   compares for the executable's native install, the check prints one line on standard error and the process exits 126:
@@ -292,7 +298,10 @@
     any other day, and from that start, in a zone whose status the evaluator accepted before, `status-late` and `status-absent` are the
     two rows of the status that fire, 20 s and
     60 s behind the last status that reader accepted
-    ([the sealed status's schema](../../agents/reconciler.md#the-sealed-statuss-schema)). An evaluator that holds both
+    ([the sealed status's schema](../../agents/reconciler.md#the-sealed-statuss-schema)). A reader of the running schema
+    refuses a status as well, as `Flag`, where the status carries a label that the reader's own contract lacks, such as
+    a gate reason appended at an unchanged schema: the same two rows then fire behind the tick that first sealed the
+    label, inside a run and with no start ahead of them. An evaluator that holds both
     readers raises the same two rows from the earlier reader's catalog behind every change of the schema, a return among
     them, while the reader of the running schema accepts each status: the ticket alone tells no missing reader from a
     kept earlier one. The record of the status reader entry that covers the running file
@@ -469,15 +478,15 @@
   ([the reconciler guide](../../agents/reconciler.md#verdict-output)). The lines name every volume
   `DescribeVolumes` lists for the account in the zone, the cache's and any other; a status row for a volume that
   listing does not hold adds no line. The command has two limits. First, one run is one observation: the loop
-  reads a volume lost only behind at least two consecutive complete observations of state `error` with a status
-  value (`loss_run` of the first line, from the `loss_ticks` of `{config}` at the run, `zone_loop/evidence.rs`)
-  and the command keeps no count between runs, so a volume in state `error` prints `Impaired`, or `none` under
-  `InsufficientData`, and no run prints `Lost`. Whether the loop judged a volume lost stands in no run of this
+  reads a volume lost only behind at least two consecutive complete observations of state `error`, whatever
+  its status reads (`loss_run` of the first line, from the `loss_ticks` of `{config}` at the run, `zone_loop/evidence.rs`)
+  and the command keeps no count between runs, so a volume in state `error` prints `Impaired` under every
+  status, and no run prints `Lost`. Whether the loop judged a volume lost stands in no run of this
   command. The shard's row of the unit's `status.json` shows the plan the loop made, which can stand ahead of
   a loss: read it as [RB-route-device](RB-route-device.md#decision-table) reads it, beside that guide's joined
   volume listings and the shard's record.
   Second, `InsufficientData` covers two cases, a status the provider reports so and a listed volume its status
-  listing left out, and the verdict is `none` for both. The command reads no instance, no host report and no
+  listing left out, and the verdict is the same for both: `none` in every state but `Error`. The command reads no instance, no host report and no
   store record: it shows nothing of the instance listing and judges no shard.
 - **Expected invariant:** no shard row changes `target` on control-plane evidence; a shard whose plan needs that
   evidence reads `StandbyUnknown` or `OwnerUnknown`, or carries the blocker `ControlPlaneUnavailable`; a shard
@@ -1129,11 +1138,12 @@
       equals the file at `{config}` in `state`, `region`, `table`, `zone`, `name`, `directory`,
       `status_key` and `writer` goes back: a copy of it at `{config}.kept`, the installed executable's
       `verdict --config {config}.kept` as `{reconciler_user}`, under the sudo rule that the Required access
-      row names for that name, and a rename over `{config}` only where that run exits 0 or 5. The run
+      row names for that name, and a rename over `{config}` only where that run exits 0 or 5 and its first
+      line prints as `name=<name>` the zone in which the instances of `{directory_file}` run. The run
       needs no document of step 2, since the unit is stopped, and gives leave for this rename alone; its
       standard error takes step 2's capture. Every other exit renames nothing, that of a `sudo` that
-      started no run among them: keep the unit stopped and escalate to `{escalation_owner}` with the exit
-      status. Each other field in which the copy differs from the file at `{config}`, `format` and
+      started no run among them, and so does a first line that prints another zone: keep the unit stopped and
+      escalate to `{escalation_owner}` with the exit status and that line. Each other field in which the copy differs from the file at `{config}`, `format` and
       `replacement` apart, is a change made since the copy was kept, as a `population_cap` that
       [RB-census step 3](RB-census.md#step-3-raise-the-cap) raised: `{approver}` rules for each whether
       the copy at `{config}.kept` takes it ahead of the `verdict`. Where none is at hand and the installed
@@ -1532,13 +1542,18 @@
   - 3: read the alarm in the last line `ClientWithdrawn: the store client's alarm reads ...` of the stopped run
     (`journalctl -u kestrike-reconciler -n 50`); a `status.json` that disagrees is stale. `Regression`,
     `Checkpoint` or `Namespace`: do not start. First read the line
-    `store table "<table>" at <endpoint>: opened, TableId <id>` of the stopped run and of each run that the
+    `store table "<table>" at <endpoint>: opened, TableId <id>, state <path>` of the stopped run and of each run that the
     journal holds ahead of it, with each run's line of the times in force
     (`journalctl -u kestrike-reconciler --no-pager | grep -E 'times in force|opened, TableId'`), and record
     them. A run prints the line once, directly behind its line of the times in force, and it is the one read
     of the table that run opened ([the reconciler guide](../../agents/reconciler.md#configuration-file)); a
     line of the times in force with no such line behind it is the run of a build that prints none, and its
-    table is unread.
+    table is unread. A line with no `state` behind its `<id>` is an earlier build's.
+    Where one of those lines names another `<path>` than the others, the `state` word of `{config}` changed
+    between two runs, and the run under it held `{store_table}` to the marks of another service or of an
+    earlier time. A withdrawal of that run alone shows no store that went back. Keep the unit stopped, open no
+    step of the store restore on it, and escalate to `{escalation_owner}` with the lines and the `state` word of
+    `{config}`.
     Where one of those lines names another `<table>` or `<endpoint>` than the others, the `table` or the
     `region` word of `{config}` changed between two runs, and the run under the other words read another
     table: it raised the watermark to each record of that table that passed the watermark's checks, also where

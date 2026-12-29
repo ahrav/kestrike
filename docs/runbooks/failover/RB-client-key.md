@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 6 |
+| Revision | 8 |
 | Status | DRAFT |
 | Outcome | Every owner process that can serve the principal, a serving owner and a waiting standby alike, runs from a start behind the publication of a key file that holds the principal's new key; the principal's service runs from a start that holds the new key; and a request under the leaked key from the service's own address has failed at each owner that serves the principal, or, behind a takeover, a request under the new key was answered there, since a start admits one key for a principal. Or the procedure stops at a step marked `TBD - BLOCKS EXECUTION`, and each process that has not started again still admits the leaked key. |
 | Applies to / excludes | One principal of the clients' key file, the file an owner's configuration names on its `keys` line, whose key has left the custody of its service. Excludes the keys of a host in the directory file, and a change of every key in place: `Owner::rekey` replaces the keys of a serving owner at a new key epoch while no request is live, the key source loads every key at key epoch 1, and no program calls `rekey`. |
@@ -16,7 +16,7 @@
 | Verification | Step 5, for each owner that serves the principal: a request of the service under the leaked key fails behind the owner's restart, and the same request under the new key is answered by the same tenure of that owner, or, behind a takeover, a request under the new key was answered there, since a start admits one key for a principal. For each waiting standby, that its process started behind its host's publication: the read is `TBD - BLOCKS EXECUTION`. |
 | Escalation | `{escalation_owner}` |
 | Entry points | A planned action: the statement of `{security_owner}` that a principal's key has leaked. No alarm row names this runbook. |
-| Evidence | For each host: the names of the earlier key file, the new key file and the configuration, the SHA-256 of each file's bytes and the time of each rename. For each process: the times of its stop and its start. For each owner: both `kestrike-client` replies of step 5 with their exit statuses and times. All in `{evidence_store}`, with no byte of a key. |
+| Evidence | For each host: the names of the earlier key file, the new key file and the configuration, the SHA-256 of each file's bytes and the time of each rename. For each process: the times of its stop and its start. For each owner: the three `kestrike-client` replies of step 5 with their exit statuses and times. All in `{evidence_store}`, with no byte of a key. |
 
 ## What the code does
 
@@ -131,7 +131,11 @@ process has started again.
   (`PrincipalKeys::parsed`): a key file that a start refuses ends each restart of steps 3 and 4 at that
   refusal. Write the whole new key file under a
   name that no configuration has ever named, at mode 0600: each other principal's line as the earlier file
-  holds it, and the new key on the line of `{principal}`. Sync that file and its directory. Then replace the
+  holds it, and the new key on the line of `{principal}`. Hold the new file to the earlier one, the file that the
+  configuration's `keys` line names, ahead of the rename: the two hold the same principals, the line of
+  `{principal}` differs, and every other line is the same. The key source's rules admit a file in which the new key
+  stands on another principal's line, the earlier file's own bytes, and another owner's file, and a start admits the
+  leaked key under each of them or refuses another service. Sync that file and its directory. Then replace the
   configuration by one whose `keys` line names the new file and whose other lines stand as they stood: a synced
   file renamed into place, and its directory synced. The earlier key file stays as it stands.
 - **Expected invariant:** a start on the host reads the new configuration beside the new key file or, ahead of
@@ -219,7 +223,9 @@ process has started again.
 - **Action:** for a unit over `kestrike-client`, whose rules `docs/client-host.md` states. Read the shard
   record as in step 1 and keep its `owner:` and `attempts:` lines. Then run
   `kestrike-client miss --state {client_state} --seed {seed} --limit-ms {limit_ms}` against the running
-  service, which holds the leaked key: it exits 1 with a reply whose first word is `failed`. Then stop the unit
+  service, which holds the leaked key: it exits 1 with a reply whose first word is `failed`. Run the same word once
+  more, two seconds or longer behind that reply: it exits 1 again. The first of the two goes out on the session from
+  ahead of the owner's restart and fails whatever key the owner admits, so the second one is the reading. Then stop the unit
   with `kestrike-client stop --state {client_state} -- systemctl stop {client_unit}` and read its end with
   `kestrike-client check --state {client_state}`. Give the unit's `--key-file` word a new file that holds the
   one line of `{principal}` with the new key, at mode 0600, synced with its directory ahead of the unit's
@@ -227,28 +233,28 @@ process has started again.
   since no program of this tree writes it. The new file's name changes the unit's text, so run
   `systemctl daemon-reload` ahead of the start: without it the service starts with the leaked key again. Start
   the unit with `systemctl start {client_unit}` and run the same
-  `miss` word again: it exits 0 with a reply whose first word is `ok`. Read the shard record once more. A
+  `miss` word under the new key: it exits 0 with a reply whose first word is `ok`. Read the shard record once more. A
   service that links the hosted client
   or the C interface has no request word: it ends its process and starts a fresh one whose configuration holds
-  the new credential, and the command that shows its two requests is `TBD - BLOCKS EXECUTION`.
-- **Expected invariant:** the first `miss` fails because the owner answers no frame under the leaked key. A
-  request that fails for another cause reads the same, so the first reply proves nothing by itself. The
-  second passes only where its get ended `Missing`, which the owner decided, so the owner admits the new key
+  the new credential, and the command that shows its three requests is `TBD - BLOCKS EXECUTION`.
+- **Expected invariant:** the second `miss` under the leaked key fails because the owner answers no frame under that key. A
+  request that fails for another cause reads the same, so a reply that reads `failed` proves nothing by itself. The
+  `miss` under the new key passes only where its get ended `Missing`, which the owner decided, so the owner admits the new key
   from the service's address. Where both reads of the shard record name the same owner at the same
-  `attempts:` line, the two replies show one tenure that serves the principal and answers nothing under the
+  `attempts:` line, the replies show one tenure that serves the principal and answers nothing under the
   leaked key. The owner's own count of the frames it dropped as `Unauthenticated` would show that refusal
   directly; its read is `TBD - BLOCKS EXECUTION`. The replies show nothing of a
   waiting standby, which no request reaches: its proof is the start of step 3.
 - **Timeout:** `{limit_ms}` and one minute for each request word.
-- **Deviation:** the first `miss` exits 0: the owner admits the leaked key, so its process did not start behind
-  its host's publication. Stop, leave the service as it runs, and escalate to `{escalation_owner}` with the
-  reply and the evidence of steps 2 and 4. The second `miss` exits 1: read the reply's `code=check:` fact and
+- **Deviation:** a `miss` under the leaked key exits 0: the owner admits that key, so its process did not start behind
+  its host's publication, or the key file of that publication still holds the leaked key. Stop, leave the service as it runs, and escalate to `{escalation_owner}` with the
+  reply and the evidence of steps 2 and 4. The `miss` under the new key exits 1: read the reply's `code=check:` fact and
   the service's key file against the line step 2 published for `{principal}`, and escalate with both. A stop
   of the unit that `docs/client-host.md` reads as unresolved: start no hosted client on that host and escalate.
-  The two reads of the shard record differ: another tenure took the shard between them, and the two replies
+  The two reads of the shard record differ: another tenure took the shard between them, and the replies
   show nothing of it. Escalate to `{escalation_owner}` with both readings: that tenure's proof is its
   process's start behind its host's publication.
 - **Retry or reconcile:** a request word may run again; it writes nothing at the owner.
 - **Rollback or roll-forward:** roll forward. The service does not start with the leaked key again.
-- **Evidence:** both replies with their exit statuses and times, both readings of the shard record, and the
+- **Evidence:** the three replies with their exit statuses and times, both readings of the shard record, and the
   lines of the stop and the `check`.
