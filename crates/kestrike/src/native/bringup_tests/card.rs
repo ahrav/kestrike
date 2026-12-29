@@ -93,7 +93,7 @@ fn a_reset_that_is_not_shown_keeps_the_memory_and_names_the_next_act() {
         let line = kept.text();
         for words in [
             "no stop is shown of the function at ",
-            "reset in progress stayed clear through 10 reads of DEV_STS",
+            "reset in progress stayed clear in DEV_STS for 100ms",
             "send it no signal, and ask for a reboot of the host by a platform reset",
         ] {
             assert_eq!(line.matches(words).count(), 1, "{stage:?}: {line}");

@@ -1,12 +1,15 @@
 use std::cell::{Cell, RefCell};
 use std::io;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use super::{
-    DEV_RESET, DeviceRegisters, QUEUE_ADDRESSES, READS, RESET_IN_PROGRESS, Register, reads_within,
+    DEV_RESET, DeviceRegisters, QUEUE_ADDRESSES, RESET_IN_PROGRESS, Register, reset_behind,
     reset_shown,
 };
 use crate::native::ReleaseStage;
+use crate::native::pci::Command;
+use crate::native::pci_tests::Dir;
 
 const VERSION: u32 = 0x0000_000a;
 const CONTROLLER: u32 = 0x0100_0001;
@@ -246,17 +249,36 @@ fn a_reset_that_does_not_read_back_is_refused() {
 }
 
 #[test]
-fn each_wait_ends_at_its_bound_of_reads() {
+fn each_wait_ends_behind_the_timeout_the_device_states() {
     let silent = Planted::default();
     silent.card.resets.set(false);
     let (shown, writes, pauses) = walked(&silent, [QUIET; 2]);
-    assert!(shown.is_err_and(|why| why.contains("stayed clear through 10 reads")));
-    assert_eq!((writes, pauses), (vec![Act::Control(DEV_RESET)], 10));
-    assert_eq!(reads_within(0x3e), READS);
+    assert!(shown.is_err_and(|why| why.contains("stayed clear in DEV_STS for 100ms")));
+    // 1, 2, 4 and 8 ms and then nine of 10 ms: the first sum at or above the 100 ms that CAPS states.
+    assert_eq!((writes, pauses), (vec![Act::Control(DEV_RESET)], 13));
     let stuck = Planted::default();
     stuck.card.ends.set(false);
     let (shown, writes, pauses) = walked(&stuck, [QUIET; 2]);
-    assert!(shown.is_err_and(|why| why.contains("stayed set through 10 reads")));
+    assert!(shown.is_err_and(|why| why.contains("stayed set in DEV_STS for 100ms")));
     let both = vec![Act::Control(DEV_RESET), Act::Control(0)];
-    assert_eq!((writes, pauses), (both, 11));
+    assert_eq!((writes, pauses), (both, 14));
+}
+
+/// A device that states a reset timeout of 100 ms has each wait last at least that long. The case reads the host's
+/// clock around the walk of a stop, over a device that never shows its reset and over one that never ends it.
+#[test]
+fn each_wait_lasts_the_reset_timeout_the_device_states() {
+    let dir = Dir::new(QUIET, Some(false));
+    let command = Command::file_backed(&dir.0).unwrap();
+    for (shows, waits) in [(false, 1), (true, 2)] {
+        let card = Card::default();
+        card.resets.set(shows);
+        card.ends.set(false);
+        let began = Instant::now();
+        let shown = reset_behind(&command, &card);
+        let took = began.elapsed();
+        assert!(shown.is_err(), "premise: the reset is not shown");
+        let stated = Duration::from_millis(100);
+        assert!(took >= stated, "{waits} waits took {took:?}");
+    }
 }
