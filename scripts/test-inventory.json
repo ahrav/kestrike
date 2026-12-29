@@ -505,6 +505,7 @@
             "failover::report::form_tests::a_schema_12_entry_carries_five_owner_counts_in_its_last_25_bytes_and_the_earlier_forms_carry_none",
             "failover::report::form_tests::a_full_schema_12_report_is_max_len_bytes_inside_the_bound_and_accepts_to_its_entries",
             "failover::report::form_tests::a_schema_13_entry_carries_three_wide_counts_and_the_volume_s_holdings_in_its_last_38_bytes_and_the_earlier_forms_carry_none",
+            "failover::report::form_tests::a_schema_15_report_states_the_unstarted_owners_in_the_last_9_bytes_of_its_host_part",
             "host::agent::tests::a_status_whose_entry_states_a_count_of_schema_13_seals_its_volume_with_the_count",
             "host::agent::tests::a_status_s_schema_10_values_seal_as_the_status_carries_them",
             "host::duties::capture_tests::a_capture_refused_for_its_entry_bound_or_for_memory_while_the_replacement_is_owed_is_tried_again_and_ends_no_tenure",

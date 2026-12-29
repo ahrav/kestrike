@@ -379,6 +379,7 @@ pub struct HostState {
     /// The frames the host's owner processes dropped because their version field names another wire version.
     pub other_version_frames: Option<u64>,
     pub other_version_statuses: Option<u64>,
+    pub unstarted_owners: Option<u64>,
 }
 
 /// What the host's failure detector holds about its peers when the producer samples it.
@@ -2399,7 +2400,7 @@ fn decode(body: &[u8], entries: &mut impl Entries) -> Result<HostReport, ReportE
                         _ => {
                             let (bytes, rest) =
                                 rest.split_first_chunk().ok_or(ReportError::Length)?;
-                            take_count(bytes)?;
+                            report.host.unstarted_owners = take_count(bytes)?;
                             take_entries::<ENTRY_13, 15>(rest.as_chunks().0, entries)?;
                         }
                     }
@@ -2479,6 +2480,7 @@ fn take_host(
             entries_refused,
             other_version_frames: None,
             other_version_statuses: None,
+            unstarted_owners: None,
         },
         entries: Vec::new(),
     })
@@ -3202,7 +3204,11 @@ impl Writer {
             w.at == HEADER_LEN + HOST_10,
             "the fields cover the host part"
         );
-        let behind = [host.other_version_frames, host.other_version_statuses, None];
+        let behind = [
+            host.other_version_frames,
+            host.other_version_statuses,
+            host.unstarted_owners,
+        ];
         let counts = match host_len(schema) {
             Some(HOST_10) => 0,
             Some(HOST_11) => 1,
