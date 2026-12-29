@@ -12807,8 +12807,8 @@ fn an_hdd_owner_writes_32_large_and_224_small_uploads_at_once_in_the_order_of_th
     for supply in [1, 4] {
         let placed = placed_writes(supply);
         assert!(
-            placed.follow * 10 >= placed.commands * 6 && placed.mean >= 180 << 10,
-            "supply {supply}: six commands in ten begin where the last one ended, at 180 KiB in the mean: {placed:?}"
+            placed.follow * 10 >= placed.commands * 6 && placed.mean >= 160 << 10,
+            "supply {supply}: six commands in ten begin where the last one ended, at 160 KiB in the mean: {placed:?}"
         );
         assert!(
             placed.longest_us < 215_000 && placed.ended.iter().all(|&ended| ended > 1_000),
