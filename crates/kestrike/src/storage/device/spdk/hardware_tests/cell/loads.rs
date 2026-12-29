@@ -832,11 +832,11 @@ impl Stated {
                     kept &= self.fills[class].take(answer.end - from);
                     kept &= self.fills_from_data[class].take(answer.end - answer.first_data);
                 }
-                End::Miss => self.missed += 1,
-                ended if !fill && ended.missed() => {
+                ended if ended.missed() && !fill => {
                     self.missed += 1;
                     self.standing_missed += u64::from(send.laid);
                 }
+                End::Miss => {}
                 End::Refused(code) => {
                     *self.refused.entry(code).or_default() += 1;
                     if !again {

@@ -910,7 +910,7 @@ fn told() -> Told {
 
 #[test]
 fn a_fresh_life_that_evicts_or_misses_a_laid_key_fails_by_the_phase_s_name() {
-    let life = |life: Life, evicted: Value, miss: Option<usize>| {
+    let life = |life: Life, evicted: Value, miss: Option<(usize, End)>| {
         let mut load = load(4, Compare::Whole);
         let pace = Pace::Closed;
         load.phase(Ask::Standing).unwrap();
@@ -924,9 +924,10 @@ fn a_fresh_life_that_evicts_or_misses_a_laid_key_fails_by_the_phase_s_name() {
         asked.extend(load.phase(new).unwrap().sends);
         let answers = asked.iter().enumerate();
         let answers: Vec<Answer> = answers
-            .map(|(at, send)| match at == 4 || Some(at) == miss {
-                true => ended(send, End::Refused(MISSING)),
-                false => answered(send, 0, 50),
+            .map(|(at, send)| match miss {
+                Some((missed, end)) if at == missed => ended(send, end),
+                _ if at == 4 => ended(send, End::Miss),
+                _ => answered(send, 0, 50),
             })
             .collect();
         let mut hits = Stated::new("hits", pace, CLASSES.len(), 1_000);
@@ -961,12 +962,19 @@ fn a_fresh_life_that_evicts_or_misses_a_laid_key_fails_by_the_phase_s_name() {
         (&lay["phases"][0]["evicted"], &lay["phases"][1]["failed"]),
         (&json!(3), &Value::Null)
     );
-    let missed = life(Life::Fresh, json!([0, 0]), Some(2)).unwrap();
-    assert_eq!(
-        (&missed["phases"][1]["failed"], &missed["exit"]),
-        (&json!(failed(0, 1)), &json!(1))
-    );
-    let asked = life(Life::Asked, json!([3, 5]), Some(2)).unwrap();
+    for end in [End::Miss, End::Refused(MISSING)] {
+        let missed = life(Life::Fresh, json!([0, 0]), Some((2, end))).unwrap();
+        let hits = &missed["phases"][1];
+        assert_eq!(
+            (&hits["missed"], &hits["standing_missed"]),
+            (&json!(2), &json!(1))
+        );
+        assert_eq!(
+            (&hits["failed"], &missed["exit"]),
+            (&json!(failed(0, 1)), &json!(1))
+        );
+    }
+    let asked = life(Life::Asked, json!([3, 5]), Some((2, End::Miss))).unwrap();
     assert_eq!(
         (&asked["phases"][1]["evicted"], &asked["exit"]),
         (&json!(5), &json!(0))
