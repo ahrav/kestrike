@@ -211,6 +211,9 @@ mod dataplane_tests;
 #[cfg(any(test, feature = "measure", kestrike_lab))]
 mod device_file;
 mod dma;
+mod egress;
+#[cfg(test)]
+mod egress_tests;
 mod ena;
 mod ena_reset;
 #[cfg(test)]
@@ -285,6 +288,7 @@ pub(crate) use dataplane::{StopFailure, watched};
 pub(crate) use device_file::{DeviceFile, Unopened};
 pub(crate) use dma::NativeDma;
 pub use dma::{DmaMode, DmaObserved, DmaPolicy, DmaReport, IovaMode, OpenRoad, OpenRoads};
+pub use egress::{EgressRead, EgressReader};
 pub use ena::{
     ALLOWANCES, EnaConfig, EnaPort, LEFT, Llq, MTU, PortError, PortReading, PortReport, Unclosed,
 };

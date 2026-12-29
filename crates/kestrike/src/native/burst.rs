@@ -100,6 +100,12 @@
 //!   whose wire slot a request still holds. Packed datagrams whose first
 //!   frames' wire slots are equal modulo the source-port count leave from one
 //!   source port.
+//! - The port's egress count is read by another thread, which
+//!   [`Burst::read_apart`] lends the read to. The burst takes the read back
+//!   ahead of each stop of the port and ahead of giving the port out, waiting
+//!   for one under way, so no read runs beside a stop, a restart or a
+//!   successor of the port, and no answer from ahead of a stop is given
+//!   behind it (HOME-FIRST and OWN-LIFE of the `egress` module).
 //! - An uncertain post ends admission. Each turn's reclaim services the
 //!   device first and runs quiesced recovery instead of cleanup when a reset
 //!   is pending or a post was uncertain. A caller may run the reclaim in two
@@ -132,10 +138,12 @@ use std::iter;
 use std::mem::MaybeUninit;
 use std::num::NonZeroU32;
 use std::ptr;
+use std::task::Poll;
 use std::time::Instant;
 
 use spdk_sys as sys;
 
+use super::egress::{Asks, EgressRead, EgressReader};
 use super::mempool::{OpsState, PacketMempool, Role, Token};
 use super::recovery::{RecoveryEpisode, RecoveryStage, RecoveryWatch};
 use super::registration::{ArenaRegistration, DeviceLease};
@@ -261,8 +269,8 @@ pub unsafe trait Port {
     fn max_segments(&self) -> u16;
     /// Receive buffers the device keeps posted: its effective ring size.
     fn rx_ring(&self) -> u32;
-    /// The count of outbound packets the host's bandwidth allowance has queued or dropped so far, where the device reports it. Each read may use the device's admin queue.
-    fn egress_exceeded(&self) -> Option<u64> {
+    /// The port's read of the count of outbound packets the host's bandwidth allowance has queued or dropped so far, where the device reports it. Each run may use the device's admin queue and wait for the device, and another thread than the port's may make it: beside the port's receives, transmits, cleanups, services and [`counts`](Self::counts), and never beside a stop, a reset, a re-initialization or a start, on a port that is not started, or once the burst logic gave the port back.
+    fn egress_read(&self) -> Option<EgressRead> {
         None
     }
     /// The port's five allowance-exceeded counts and its count of missed frames, each by itself, as one read gives them. A port that reports none of them answers each absent, and the native port answers the count of missed frames absent at every read: it makes no call of the device's basic statistics. Each read may use the device's admin queue, so its caller reads at a period of its own and never in each turn.
@@ -477,6 +485,8 @@ impl Translation for ArenaRegistration<'_> {
 
 /// The transmit and receive halves over one owned port, its pools and its addressing.
 pub struct Burst<'a, P: Port> {
+    /// The asks for the port's egress count, once [`read_apart`](Self::read_apart) lent them a thread. It stands ahead of `port`, so a burst that drops has its read back before its port drops.
+    asks: Option<Asks>,
     port: P,
     wire: Wire<'a>,
     header: &'a OpsState,
@@ -644,6 +654,7 @@ impl<'a, P: Port> Burst<'a, P> {
             })
             .collect();
         let burst = Self {
+            asks: None,
             port,
             wire,
             header,
@@ -689,6 +700,20 @@ impl<'a, P: Port> Burst<'a, P> {
         self.report
     }
 
+    /// Has the port's reads of its egress count made by the thread that runs the returned reader, and `None` where the port reads no such count. The reader's thread runs [`EgressReader::answer`] behind each call of `wake`, which the polling thread makes with an ask: `wake` waits for nothing and answers `false` where it could not leave its mark, to be called again. Until this call the burst reports no count ([`Datagrams::egress_exceeded`]).
+    pub fn read_apart(&mut self, wake: impl Fn() -> bool + 'static) -> Option<EgressReader> {
+        let (asks, reader) = Asks::new(self.port.egress_read()?, wake);
+        self.asks = Some(asks);
+        Some(reader)
+    }
+
+    /// Takes back the right to read the port's egress count, waiting for a read under way, so none runs until the burst asks again.
+    fn recall(&mut self) {
+        if let Some(asks) = &mut self.asks {
+            asks.recall();
+        }
+    }
+
     /// Whether an uncertain native post poisoned the transport.
     pub fn poisoned(&self) -> bool {
         self.quarantine.is_some()
@@ -706,8 +731,18 @@ impl<'a, P: Port> Burst<'a, P> {
     /// running, so the expiry may postdate every episode. Disarming first ends
     /// a deadline still running and waits out a containment in progress, so
     /// no request follows the settling stop.
+    ///
+    /// A read of the port's egress count that another thread has under way is
+    /// waited for first, under the watch's deadline: a read that outlives it
+    /// has the watch's supervisor asked to contain, and the wait goes on.
     pub fn into_port(mut self) -> P {
-        let expired = self.watch.disarm();
+        let mut expired = self.watch.disarm();
+        if self.asks.as_ref().is_some_and(Asks::out) {
+            // A watch that refuses the arm has asked to contain already or has no worker.
+            let _armed = self.watch.arm();
+            self.recall();
+            expired = self.watch.disarm();
+        }
         if !expired && self.poisoned() {
             let _unproven = self.settle();
         }
@@ -854,6 +889,9 @@ impl<'a, P: Port> Burst<'a, P> {
     /// link lost. A failed restart stage stops the device again, and a proven
     /// stop leaves the link down.
     fn restore(&mut self, episode: &mut RecoveryEpisode) -> Link {
+        if (self.staged(episode, RecoveryStage::Stop, Self::recall)).is_none() {
+            return Link::Lost;
+        }
         match self.staged(episode, RecoveryStage::Stop, |burst| burst.port.stop()) {
             Some(Ok(())) => self.reconcile(),
             None | Some(Err(Unproven)) => return Link::Lost,
@@ -1443,8 +1481,12 @@ impl<'a, P: Port> Datagrams<'a> for Burst<'a, P> {
         self.report.received
     }
 
-    fn egress_exceeded(&mut self) -> Option<u64> {
-        self.port.egress_exceeded()
+    /// `Ready(None)` while no thread makes the port's read ([`Burst::read_apart`]) and while the link is not up, whose port does not run.
+    fn egress_exceeded(&mut self) -> Poll<Option<u64>> {
+        match &mut self.asks {
+            Some(asks) if self.link == Link::Up => asks.take(),
+            _ => Poll::Ready(None),
+        }
     }
 
     /// While the link is up, services the device once, then runs recovery when

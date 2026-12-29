@@ -2,6 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::task::Poll;
 
 use crate::sim::round::{Act, Actor, round};
 use crate::storage::seeded::SplitMix64;
@@ -1902,7 +1903,7 @@ impl Datagrams<'_> for Counting<'_> {
         unreachable!("a refused initialization reads the receive ring's size alone")
     }
 
-    fn egress_exceeded(&mut self) -> Option<u64> {
+    fn egress_exceeded(&mut self) -> Poll<Option<u64>> {
         unreachable!("a refused initialization reads the receive ring's size alone")
     }
 

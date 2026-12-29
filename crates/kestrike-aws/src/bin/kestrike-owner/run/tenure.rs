@@ -61,6 +61,10 @@
 //!   driver's watchdog runs inside the port's service on that thread, outside the capture, and its
 //!   `Keep alive timeout` and `Trigger reset is on` lines go the same way, so a write of one waits on no
 //!   reader. The body formats no open line: the library writes each open's one line.
+//! - COUNT-APART: the thread that rereads the configuration ahead of a planned restart also makes each read of
+//!   the network card's count of packets past the bandwidth allowance, for which the card's driver holds the
+//!   calling thread. The body lends it the port's read ahead of the incarnation, so no turn of the owner makes
+//!   one. A run whose thread did not start says so once, and its owner's egress is not shaped.
 //! - STATUSES-RELAYED: a run that was given a status descriptor publishes through the incarnation
 //!   function's link with the status period, its `Starting` status first, and a relay on a thread of the
 //!   incarnation's scope takes each status of the link's cell and writes it to the descriptor as one frame
@@ -374,7 +378,7 @@ pub(crate) fn park(
 /// (ONE-COMPOSITION, STOP-ORDER).
 pub(crate) fn incarnation<'b, 'e, 'l, S, L>(
     parts: Parts<'_, 'l, S, L>,
-    dataplane: Dataplane<'b, 'e, LinuxPlatform>,
+    mut dataplane: Dataplane<'b, 'e, LinuxPlatform>,
     stage: &Stage<'l>,
 ) -> (Returned<'b, 'e>, Outcome)
 where
@@ -479,13 +483,14 @@ where
     let mut attached = || false;
     let (mut opens, mut record, mut sink) = (out, err, err);
     let time = Source::host();
-    let (hosted, reader) = Hosted::read_at_once(
+    let (hosted, mut reader) = Hosted::read_at_once(
         lab_clock(),
         LinuxPlatform,
         Box::new(BootClock::default()),
         *dataplane.budget,
     )
     .rereading();
+    hosted.counts_of(&mut dataplane.transport, &mut reader);
     let file = path.to_path_buf();
     let reads = std::thread::Builder::new().spawn(move || {
         let placed = cpus.apply_current();
@@ -499,7 +504,9 @@ where
     if let Err(error) = reads {
         said(
             err,
-            format_args!("the reader of the configuration did not start: {error}"),
+            format_args!(
+                "the reader of the configuration did not start, and the owner's egress is not shaped: {error}"
+            ),
         );
     }
     said(
