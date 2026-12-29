@@ -913,7 +913,8 @@ pub(crate) enum Hold<W> {
 pub(crate) enum Awaited<W> {
     /// The start's open record and its line, or `None` where the unit ended and left no open record.
     Open(Option<(Opening, String)>),
-    /// The owner is parked at the hold of this word: no open record stands and the listing names its unit.
+    /// The confirmed record of the hold of this word stood with no open record, and the listing showed the
+    /// start's unit as active.
     Hold(W),
 }
 
@@ -942,15 +943,19 @@ pub(crate) fn awaited(
 /// then the clock. Between polls it calls `pause` with the smaller of `POLL` and the time left to `limit_us`,
 /// and it starts the next poll only if the clock reading behind the pause is below `limit_us`.
 ///
-/// It returns the hold's word only where `hold` reads the hold as standing, no ready record and no open record
-/// stand, and a row of the listing names the start's unit: a row that names no unit shows no owner at the
-/// hold. Beside a standing hold and no such row the poll goes on as with no hold. A record that a poll read
+/// It returns the hold's word only where `hold` reads the hold as standing, no confirmed ready record and no
+/// open record stand, and a row of the listing names the start's unit as active. A row that names no unit, or
+/// that shows the unit in another state, with no state or by a queued job alone, shows no owner at the hold:
+/// beside it, or beside no row, the poll goes on as with no hold. The listing is that poll's look: it does not
+/// show that the owner still runs behind it. A record that a poll read
 /// counts only where the clock reading behind it is below `limit_us`.
 ///
 /// # Errors
 ///
 /// `awaited_by` returns the error of `hold`, a record or listing error before it reads the clock. Where `hold`
-/// reads a hold as armed and an accepted open record stands, it returns that the owner opened with no hold.
+/// reads a hold as armed and an accepted open record stands beside its confirmed ready record, it returns that
+/// the owner opened with no hold; an accepted open with no such ready record keeps the poll going beside a row
+/// that may be the unit, and is the error of the missing ready record behind a unit that ended.
 /// It returns "the open record did not stand inside the limit" where a reading is at or past `limit_us` or
 /// the clock cannot be read.
 pub(crate) fn awaited_by<W>(
@@ -974,7 +979,10 @@ pub(crate) fn awaited_by<W>(
             Some(Awaited::Open(opening(dir, ordinal, base)?))
         } else {
             let live = units.active(&prefix(base), limit_us)?;
-            let parked = live.iter().any(|live| live.named && live.unit == unit);
+            let parks = |live: &Live| {
+                live.named && live.unit == unit && live.state.as_deref() == Some("active")
+            };
+            let parked = live.iter().any(parks);
             match held {
                 Hold::Standing(word) if parked && opening(dir, ordinal, base)?.is_none() => {
                     Some(Awaited::Hold(word))

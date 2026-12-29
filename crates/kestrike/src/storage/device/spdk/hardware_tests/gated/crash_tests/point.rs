@@ -1015,7 +1015,8 @@ fn a_watcher_relays_a_point_s_trip_record_under_an_open_word_and_inside_the_limi
             std::fs::remove_file(&entry).unwrap();
             reading.flatten()
         };
-        let (relayed, out, _) = last_turn(&cycle, Instant::Point(point), &word, (limit, &now));
+        let of = (Instant::Point(point), Lines::Both);
+        let (relayed, out, _) = last_turn(&cycle, of, &word, (limit, &now));
         let expected = if relays { lines.as_str() } else { "" };
         assert_eq!((relayed, out.as_str()), (Ok(relays), expected), "{row}");
         assert_eq!(

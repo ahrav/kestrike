@@ -53,6 +53,7 @@ struct Fake {
     published: Option<(PathBuf, Vec<(&'static str, String)>)>,
     recorded: Rc<RefCell<Vec<&'static str>>>,
     unnamed: Vec<String>,
+    rows: Vec<Live>,
     listings: u32,
 }
 
@@ -80,6 +81,7 @@ impl Units for Fake {
             named: false,
         };
         let rows = self.unnamed.iter().map(unnamed);
+        let rows = rows.chain(self.rows.iter().cloned());
         Ok(rows.chain(self.live.iter().map(live)).collect())
     }
 
@@ -3922,9 +3924,11 @@ fn held_wait(
     (waited, taken.get())
 }
 
-/// The wait returns a standing hold's word only beside a row of the listing that names the start's unit and
-/// inside the limit. Beside a row that names no unit it polls on to the limit, beside no row it ends as a unit
-/// that left no open record, and a hold that is armed and does not stand keeps the wait on its open record.
+/// The wait returns a standing hold's word only beside a row of the listing that names the start's unit as active
+/// and inside the limit. Beside a row that names no unit, and beside the unit's own row for a queued job, for an
+/// end under way or with no state, it polls on to the limit. Beside no row, and beside another start's alone, it
+/// ends as a unit that left no open record, and a hold that is armed and does not stand keeps the wait on its open
+/// record.
 /// A hold first read in the turn whose clock reading is the limit is not taken, and the hold's own error ends
 /// the wait ahead of the listing and the clock.
 #[test]
@@ -3952,6 +3956,40 @@ fn the_start_wait_takes_a_standing_hold_only_beside_a_row_that_names_its_unit_an
     assert_eq!(polled, (late(), 4), "a row that names no unit");
     let ended = held_wait(at, &mut Fake::default(), standing(), &[8]);
     assert_eq!(ended, (Ok(Awaited::Open(None)), 1), "no row");
+    let prefix = super::units::prefix(&base);
+    let own = unit_name(&base, 1);
+    let service = |state: &str| live_units(&format!("{own}.service loaded {state}"), &prefix);
+    let job = format!("7 {own}.service stop running");
+    let listings = [
+        ("a stop job alone", queued_units(&job, &prefix)),
+        ("a unit that ends", service("deactivating stop-sigterm")),
+        (
+            "a unit with no state",
+            live_units(&format!("{own}.service"), &prefix),
+        ),
+    ];
+    for (name, rows) in listings {
+        let own_rows = rows.iter().filter(|row| row.named && row.unit == own);
+        assert_eq!(own_rows.count(), 1, "{name}: premise: {rows:?}");
+        let mut units = Fake {
+            rows,
+            ..Fake::default()
+        };
+        let polled = held_wait(at, &mut units, standing(), &[1, 2, 3, 9]);
+        assert_eq!(polled, (late(), 4), "{name}");
+    }
+    let mut units = Fake {
+        rows: service("active running"),
+        ..Fake::default()
+    };
+    let taken = held_wait(at, &mut units, standing(), &[8]);
+    assert_eq!(taken, (Ok(Awaited::Hold(word)), 1), "an active service");
+    let mut other = Fake {
+        live: vec![unit_name(&base, 2)],
+        ..Fake::default()
+    };
+    let ended = held_wait(at, &mut other, standing(), &[8]);
+    assert_eq!(ended, (Ok(Awaited::Open(None)), 1), "another start's row");
     let awaited = held_wait(at, &mut named(), Ok(Hold::Awaited), &[1, 2, 3, 9]);
     assert_eq!(awaited, (late(), 4), "a hold that does not stand");
     let at_limit = held_wait(at, &mut named(), standing(), &[9]);
@@ -3972,8 +4010,8 @@ fn the_start_wait_takes_a_standing_hold_only_beside_a_row_that_names_its_unit_an
     assert_eq!(units.listings, 0, "the hold is read ahead of the listing");
 }
 
-/// Under an armed hold an accepted open is a miss, with its ready record or without: the wait fails and returns
-/// no open record to print. A refused open stays what it is under no hold, the open record the start prints.
+/// Under an armed hold an accepted open is a miss. Beside its ready record the wait fails at once; with none beside
+/// a live unit it polls on to its limit; and it returns no open record to print. A refused open stays what it is under no hold, the open record the start prints.
 /// A standing hold beside an open record is not taken.
 #[test]
 fn the_start_wait_fails_an_accepted_open_under_an_armed_hold_and_keeps_a_refused_one() {

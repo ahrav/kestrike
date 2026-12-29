@@ -798,6 +798,7 @@ fn each_run_that_states_a_patience_of_200_ms_opens_the_paced_clock() {
         ("reading_tests.rs", include_str!("reading_tests.rs")),
         ("crash_tests.rs", include_str!("crash_tests.rs")),
         ("crash_tests/point.rs", include_str!("crash_tests/point.rs")),
+        ("crash_tests/power.rs", include_str!("crash_tests/power.rs")),
         ("instants_tests.rs", include_str!("instants_tests.rs")),
     ];
     for (name, text) in files {
@@ -807,9 +808,10 @@ fn each_run_that_states_a_patience_of_200_ms_opens_the_paced_clock() {
             .filter(|run| run.contains("200_000"))
             .collect();
         assert_eq!(runs.len(), 1, "{name}: {runs:?}");
-        let paced = runs[0].contains(
-            "\n            serving_clock: &Paced::open,\n            ticks_ns: &|| turns.read(),\n",
-        );
+        let words: Vec<&str> = runs[0].split_whitespace().collect();
+        let paced = words
+            .join(" ")
+            .contains("serving_clock: &Paced::open, ticks_ns: &|| turns.read(),");
         assert!(paced, "{name}: {}", runs[0]);
     }
 }

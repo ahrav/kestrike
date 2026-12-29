@@ -81,7 +81,8 @@ pub(crate) fn ebs(binder: Binder, _: Option<&str>) -> Result<Box<dyn Owner>, Str
 /// `Worded` is the owner object of a gated start: the gated cases' binder, [`Cased`], with what the start's
 /// words arm of the writes record and, for a start that finds its cycle's writes record, what the reading
 /// ahead of its bind takes. Its bind step makes that reading first, the words it hands the owner's unit and
-/// the names that unit reads are the binder's with the writes record's two, and every other call passes to
+/// the names that unit reads are the binder's with the writes record's two, and it reads by itself the hold its
+/// start waits for. Every other call passes to
 /// the binder unchanged. The owner's own command takes the binder alone and reads its words in
 /// [`owner_under`].
 pub(crate) struct Worded<B = Binder>(
@@ -512,16 +513,17 @@ impl<B: Cast> Owner for Worded<B> {
         names
     }
 
-    /// The hold a cycle's first start under `activation-write` or `root-slot-write` waits for in the place of
-    /// its open record: the owner issues that write ahead of its open and parks there. The hold stands where
-    /// [`super::point::held`] takes the trip record as confirmed and as this start's, by its run, cycle,
-    /// ordinal, state and start record. Every other start waits for its open record alone: a later start of
-    /// the cycle reads [`hold::Armed::Later`], and a state of a fill is held behind the open.
+    /// The hold that the start of the cycle's first tenure under `activation-write` or `root-slot-write` waits
+    /// for in the place of its open record: the owner issues that write ahead of its open and parks there. The
+    /// hold stands where [`super::point::synced`] takes the trip record as confirmed, as this start's, by its
+    /// run, cycle, ordinal, state and start record, and as on stable storage. Every other start waits for its
+    /// open record alone: one behind the recorded tenure reads [`hold::Armed::Later`], and a state of a fill is
+    /// held behind the open.
     ///
     /// # Errors
     ///
-    /// As [`super::point::held`]: a confirmed trip record of another run, cycle, start or state, or of
-    /// another start record than the one that stands at `ordinal`.
+    /// As [`super::point::synced`]: a confirmed trip record of another run, cycle, start or state, or of
+    /// another start record than the one that stands at `ordinal`, and a failed sync of the state directory.
     fn hold(
         &self,
         (dir, base, ordinal): (&Path, &Base, u64),
@@ -532,7 +534,7 @@ impl<B: Cast> Owner for Worded<B> {
         if !state.opens() {
             return Ok(Hold::Unarmed);
         }
-        Ok(match super::point::held(dir, (base, ordinal), state)? {
+        Ok(match super::point::synced(dir, (base, ordinal), state)? {
             Some(_) => Hold::Standing(state.name()),
             None => Hold::Awaited,
         })

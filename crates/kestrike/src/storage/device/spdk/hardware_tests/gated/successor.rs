@@ -16,7 +16,7 @@ use super::super::cell::owner::{Cpus, Opened, Refused};
 use super::super::cell::rules::Opening;
 use super::super::cell::state;
 use super::super::cell::tools::{Printed, sha256_of};
-use super::super::cell::units::{Systemd, Units};
+use super::super::cell::units::{Hold, Systemd, Units};
 use super::commands::{self, Records, usage};
 use super::relay::Tap;
 use crate::bind::FreshRecords;
@@ -1321,6 +1321,10 @@ impl Owner for Succeeding<'_> {
 
     fn recorded_serial(&self) -> Result<Option<String>, String> {
         self.inner.recorded_serial()
+    }
+
+    fn hold(&self, at: (&Path, &Base, u64)) -> Result<Hold<&'static str>, String> {
+        self.inner.hold(at)
     }
 
     fn release_within(

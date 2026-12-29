@@ -6,11 +6,11 @@ use std::ffi::OsString;
 use std::io::Write;
 
 use super::super::super::cell::binding::{Binder, Host};
-use super::super::super::cell::commands::{exit_told, opened_by, submitted};
+use super::super::super::cell::commands::{Owner, exit_told, opened_by, submitted};
 use super::super::super::cell::exercise::{composing, open_record};
 use super::super::super::cell::owner::OpenRecord;
 use super::super::super::cell::rules::{Composition, OPENED_COLD};
-use super::super::super::cell::units::unit_name;
+use super::super::super::cell::units::{Hold, unit_name};
 use super::super::clock::Provider;
 use super::super::commands::{Cased, Worded, recorded};
 use super::super::commands_tests::Lingering;
@@ -274,9 +274,21 @@ fn passing() -> impl Fn() -> Option<u64> + Sync {
     }
 }
 
+/// `out` is the one line of a fill that sent the whole pattern of `acts` acts: `FILLED` with that count and the
+/// session, and no `INSTANT`.
+fn assert_filled(out: &str, acts: u64) {
+    let line = out.strip_prefix("\nFILLED ").expect("a FILLED line alone");
+    let line = line.strip_suffix('\n').expect("a whole line");
+    assert!(!line.contains('\n'), "one line: {out}");
+    let line: serde_json::Value = serde_json::from_str(line).unwrap();
+    assert_eq!(line["acts"], acts, "{out}");
+    assert!(line["session"].is_u64(), "{out}");
+}
+
 /// Where the start armed the state and no trip record comes, the fill prints no `INSTANT` line and exits 1 at
 /// the limit of its wait, at each of the six states: the armed word alone gives no line. The connection
-/// acknowledges each act itself, so the owner takes no fill and holds nothing.
+/// acknowledges each act itself, so the owner takes no fill and holds nothing, and the fill's own output takes
+/// the `FILLED` line of the whole pattern.
 #[test]
 fn a_fill_whose_hold_does_not_stand_inside_its_limit_prints_no_instant_line_and_exits_1() {
     for state in FILLS {
@@ -298,15 +310,16 @@ fn a_fill_whose_hold_does_not_stand_inside_its_limit_prints_no_instant_line_and_
             kill.store(true, Ordering::Release);
             (exit, String::from_utf8(out).unwrap(), sent.get())
         });
-        assert_eq!((exit, out.as_str(), parks), (Ok(1), "", 0), "{name}");
+        assert_eq!((exit, parks), (Ok(1), 0), "{name}");
         let acts = cycle.acts.steps().count() as u64;
+        assert_filled(&out, acts);
         assert_eq!(sent, acts, "{name}: the fill sent every act");
         assert_eq!(Trip::standing(cycle.dir()), Ok(None), "{name}");
     }
 }
 
-/// An arming that ended unheld is a miss: the owner acknowledges every act, the fill sends the whole pattern
-/// and exits 1 with no `INSTANT` line. The hold here was armed by another layout than the tenure's, so its
+/// An arming that ended unheld is a miss: the owner acknowledges every act, the fill sends the whole pattern,
+/// prints `FILLED` and exits 1 with no `INSTANT` line. The hold here was armed by another layout than the tenure's, so its
 /// first write passes on behind an `unheld` line.
 #[test]
 fn a_fill_behind_an_arming_that_ended_unheld_sends_every_act_and_exits_1_with_no_instant_line() {
@@ -324,8 +337,9 @@ fn a_fill_behind_an_arming_that_ended_unheld_sends_every_act_and_exits_1_with_no
         kill.store(true, Ordering::Release);
         (exit, String::from_utf8(out).unwrap())
     });
-    assert_eq!((exit, out.as_str(), parks), (Ok(1), "", 0));
+    assert_eq!((exit, parks), (Ok(1), 0), "{out}");
     let (rows, acts) = (cycle.ledger().lines.len(), cycle.acts.steps().count());
+    assert_filled(&out, acts as u64);
     assert_eq!(rows, acts, "the owner acknowledged every act");
     let writes = std::fs::read_to_string(cycle.dir().join(WRITES)).unwrap();
     assert!(
@@ -399,25 +413,33 @@ fn foreign(at: (&Path, &Base), state: State) -> [Trip; 5] {
     ]
 }
 
-/// A connection to no owner whose first call runs `plant` behind the fill's whole request and then ends as a
-/// channel that ended, as every later call does.
-struct Planting<P> {
+/// A connection to no owner whose first call runs `plant` behind the fill's whole request. Each call is then
+/// acknowledged by `acks`, or with none ends as a channel that ended.
+struct Planting<'c, P> {
     plant: Option<P>,
+    acks: Option<Counting<'c>>,
 }
 
-impl<P: FnOnce()> Call for Planting<P> {
-    fn call(&mut self, _: Request) -> Result<Reply, String> {
+impl<P: FnOnce()> Call for Planting<'_, P> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
         if let Some(plant) = self.plant.take() {
             plant();
         }
-        Err("the channel ended".to_owned())
+        match &mut self.acks {
+            Some(acks) => acks.call(request),
+            None => Err("the channel ended".to_owned()),
+        }
     }
 }
 
 /// `planted` runs the cell's fill under `state`, [`commands::filled_on`], behind a first tenure that armed it,
 /// over a connection to no owner whose first call runs `plant` with the cycle's state directory and base and
-/// the flag that the fill's one line raises. It returns the fill's exit and what it wrote.
-fn planted(state: State, plant: impl FnOnce((&Path, &Base), &AtomicBool) + Send) -> (i32, String) {
+/// the flag that the fill's one line raises, and that acknowledges every act where `acks` is set. It returns
+/// the fill's exit and what it wrote.
+fn planted(
+    (state, acks): (State, bool),
+    plant: impl FnOnce((&Path, &Base), &AtomicBool) + Send,
+) -> (i32, String) {
     let cycle = Cycle::new();
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
@@ -426,9 +448,12 @@ fn planted(state: State, plant: impl FnOnce((&Path, &Base), &AtomicBool) + Send)
         let seen = AtomicBool::new(false);
         let mut out = Lined::of(state, &seen);
         let at = (exercise.base.state.as_path(), &exercise.base);
-        let connect = |_: &Exercise, _: &Acts, _: &Opening| {
+        let sent = Cell::new(0);
+        let connect = |_: &Exercise, _: &Acts, opening: &Opening| {
+            let session = opening.session.ok_or("the open record names no session")?;
             Ok(Planting {
                 plant: Some(|| plant(at, &seen)),
+                acks: acks.then_some(Counting(&sent, session)),
             })
         };
         let word = [("INSTANT", state.name())];
@@ -441,56 +466,292 @@ fn planted(state: State, plant: impl FnOnce((&Path, &Base), &AtomicBool) + Send)
     filled
 }
 
+/// `turned` gives the fill's watcher one turn over `cycle`, its last, with a whole request written and `word` as
+/// the fill left it: the watcher that prints `INSTANT` alone for `state`. It returns what the watcher returned,
+/// what it wrote and whether it left the word open.
+fn turned(
+    cycle: &Cycle,
+    state: State,
+    word: &std::sync::OnceLock<super::Word>,
+) -> (Result<bool, String>, String, bool) {
+    let of = (Instant::Point(state), Lines::Instant);
+    super::last_turn(cycle, of, word, (None, &clock_us))
+}
+
 /// The fill takes a trip record only as a confirmed one: beside the mark of a pending publish, and beside that
-/// mark moved aside, it prints no line while the entry stands, and its line once the entry is gone.
+/// mark moved aside, a turn of its watcher that read the record prints no line and leaves the fill's word open,
+/// and the next turn prints the line once the entry is gone. The fill itself then exits 0 behind its cut.
 #[test]
 fn a_fill_prints_no_line_for_a_trip_record_beside_its_pending_mark_and_its_line_once_the_mark_is_gone()
  {
     let state = State::SegmentWrite;
     let aside = format!("{}.4242.aside", hold::PENDING);
     for mark in [hold::PENDING, aside.as_str()] {
-        let (exit, out) = planted(state, |(dir, base), seen| {
+        let cycle = Cycle::new();
+        launched(&cycle, 1);
+        let (dir, word) = (cycle.dir(), std::sync::OnceLock::new());
+        std::fs::write(dir.join(mark), b"").unwrap();
+        let trip = trip_of((dir, cycle.base()), (1, state));
+        state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
+        let beside = turned(&cycle, state, &word);
+        assert_eq!(beside, (Ok(false), String::new(), true), "{mark}: beside");
+        std::fs::remove_file(dir.join(mark)).unwrap();
+        let line = "\nINSTANT segment-write\n".to_owned();
+        let gone = turned(&cycle, state, &word);
+        assert_eq!(gone, (Ok(true), line.clone(), false), "{mark}: gone");
+        let (exit, out) = planted((state, false), |(dir, base), seen| {
             std::fs::write(dir.join(mark), b"").unwrap();
             let trip = trip_of((dir, base), (1, state));
             state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
-            std::thread::sleep(Duration::from_millis(300));
-            assert!(
-                !seen.load(Ordering::Acquire),
-                "{mark}: a line beside the mark"
-            );
             std::fs::remove_file(dir.join(mark)).unwrap();
             let begun = Reading::now();
             while !seen.load(Ordering::Acquire) && begun.elapsed() < SPAN {
                 std::thread::sleep(Duration::from_millis(1));
             }
         });
-        assert_eq!(
-            out, "\nINSTANT segment-write\n",
-            "{mark}: the line behind the mark's end"
-        );
-        assert_eq!(exit, 0, "{mark}");
+        assert_eq!((exit, out), (0, line), "{mark}: the fill");
     }
 }
 
 /// The fill takes the trip record of its own run, cycle, last start and state alone, by the start record's
-/// digest: one of another prints no line and exits 1.
+/// digest. A turn of its watcher that read one of another refuses it, prints no line and leaves the word open,
+/// and the fill exits 1 though every act was acknowledged.
 #[test]
 fn a_fill_prints_no_line_for_a_trip_record_of_another_run_cycle_start_state_or_start_record() {
     let state = State::SegmentWrite;
     for (row, name) in FOREIGN.into_iter().enumerate() {
-        let (exit, out) = planted(state, |(dir, base), _| {
+        let cycle = Cycle::new();
+        launched(&cycle, 1);
+        let (dir, word) = (cycle.dir(), std::sync::OnceLock::new());
+        let trip = foreign((dir, cycle.base()), state)[row].clone();
+        state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
+        assert!(Trip::standing(dir).unwrap().is_some(), "{name}: premise");
+        let (refused, out, open) = turned(&cycle, state, &word);
+        let why = refused.expect_err(name);
+        assert!(why.starts_with(TRIP) || why.starts_with(WRITES), "{why}");
+        assert_eq!((out.as_str(), open), ("", true), "{name}");
+        let (exit, out) = planted((state, true), |(dir, base), _| {
             let trip = foreign((dir, base), state)[row].clone();
             state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
-            std::thread::sleep(Duration::from_millis(100));
         });
-        assert_eq!((exit, out.as_str()), (1, ""), "{name}");
+        assert_eq!(exit, 1, "{name}");
+        assert!(!out.contains("INSTANT"), "{name}: {out}");
+    }
+}
+
+/// The failure of the next sync of the directory at `dir` on this thread, with the count of the syncs of any
+/// directory that this thread made ahead of `act`'s end.
+fn failing_sync<T>(dir: &Path, act: impl FnOnce() -> T) -> (T, usize) {
+    use super::super::super::cell::binding::{RecordStep, SCRIPT, Script, Scripted};
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(dir).unwrap();
+    let failure = Scripted::ErrnoOn {
+        errno: libc::EIO,
+        device: meta.dev(),
+        inode: meta.ino(),
+    };
+    SCRIPT.set(Some(Script {
+        outcomes: vec![(RecordStep::DirectorySync, failure)],
+        reached: Vec::new(),
+        observe: Box::new(|_| {}),
+    }));
+    let value = act();
+    let reached = SCRIPT.take().expect("the script set here").reached;
+    let syncs = reached
+        .iter()
+        .filter(|(step, _)| *step == RecordStep::DirectorySync);
+    (value, syncs.count())
+}
+
+/// The line that times a power cut comes only behind a sync of the state directory that succeeded, by the reader
+/// itself and behind the record it read: where that sync fails, the fill's watcher prints no line and leaves the
+/// word open, and the first start prints none, unwinds and exits 1. The same records with no failure give the
+/// line. The crash exercise's lines, which a killed process answers, ask for no such sync.
+#[test]
+fn each_line_for_a_power_cut_comes_behind_the_reader_s_own_sync_and_not_behind_a_failed_one() {
+    let state = State::SegmentWrite;
+    let cycle = Cycle::new();
+    launched(&cycle, 1);
+    let (dir, word) = (cycle.dir(), std::sync::OnceLock::new());
+    let trip = trip_of((dir, cycle.base()), (1, state));
+    state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
+    let failed = "the state directory's sync: ";
+    let ((relayed, out, open), syncs) = failing_sync(dir, || turned(&cycle, state, &word));
+    let why = relayed.expect_err("a failed sync");
+    assert!(why.starts_with(failed), "{why}");
+    assert_eq!((out.as_str(), open, syncs), ("", true, 1));
+    let both = (Instant::Point(state), Lines::Both);
+    let point = std::sync::OnceLock::new();
+    let turn = || super::last_turn(&cycle, both, &point, (None, &clock_us));
+    let ((relayed, ..), syncs) = failing_sync(dir, turn);
+    assert_eq!((relayed, syncs), (Ok(true), 0), "the crash's lines");
+    let (relayed, out, _) = turned(&cycle, state, &word);
+    assert_eq!(
+        (relayed, out.as_str()),
+        (Ok(true), "\nINSTANT segment-write\n")
+    );
+
+    for fails in [true, false] {
+        let state = State::ActivationWrite;
+        let cycle = Cycle::new();
+        launched(&cycle, 1);
+        let (dir, unit) = (cycle.dir(), unit_name(cycle.base(), 1));
+        let trip = trip_of((dir, cycle.base()), (1, state));
+        state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
+        let mut out = Vec::new();
+        let start = (1, hold::Armed::First(state));
+        let units = lingering(&cycle, 1);
+        let wait = || waited(&cycle, start, units, &stepping(), &mut out);
+        let started = match fails {
+            true => {
+                let (started, syncs) = failing_sync(dir, wait);
+                assert_eq!(syncs, 1, "the start's one sync");
+                started
+            }
+            false => wait(),
+        };
+        let out = String::from_utf8(out).unwrap();
+        if !fails {
+            assert_eq!(
+                (started.exit, out.as_str()),
+                (3, "\nINSTANT activation-write\n")
+            );
+            continue;
+        }
+        assert_eq!((started.exit, out.as_str()), (1, ""));
+        let first = started.reasons.first().map(String::as_str);
+        assert!(
+            first.is_some_and(|why| why.starts_with(failed)),
+            "{first:?}"
+        );
+        assert_eq!(
+            (started.released, &started.units.stopped[..]),
+            (1, &[unit][..])
+        );
+    }
+}
+
+/// A successor's start reads the hold that the start it wraps arms: with no trip record it awaits it, and beside the
+/// record of that hold it reads it as standing. Under no instant it awaits none.
+#[test]
+fn a_successor_s_start_reads_the_hold_that_the_start_it_wraps_arms() {
+    use super::super::successor::{OWNER_CASE, Succeeding};
+    let state = State::ActivationWrite;
+    let cycle = Cycle::new();
+    launched(&cycle, 1);
+    let (dir, at) = (cycle.dir(), (cycle.dir(), cycle.base(), 1));
+    let read = |armed| {
+        let inner = armed_owner(dir, armed);
+        let owner = Succeeding {
+            inner: &inner,
+            case: OWNER_CASE,
+            passed: Vec::new(),
+        };
+        owner.hold(at)
+    };
+    let armed = hold::Armed::First(state);
+    assert_eq!(read(armed), Ok(Hold::Awaited));
+    let trip = trip_of((dir, cycle.base()), (1, state));
+    state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
+    assert_eq!(read(armed), Ok(Hold::Standing("activation-write")));
+    assert_eq!(read(hold::Armed::Nothing), Ok(Hold::Unarmed));
+}
+
+/// Records that leave open what the last start armed refuse the fill with exit 2, ahead of its connection and with
+/// no line: a writes record with no header, one whose arming line names another state than its header, one with no
+/// whole arming line, and one whose start record is another than the one that stands. The records as the tenure left
+/// them select the relay.
+#[test]
+fn a_fill_exits_2_ahead_of_its_connection_where_the_records_leave_open_what_the_last_start_armed() {
+    let state = State::SegmentWrite;
+    let cycle = Cycle::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let _ = held(&cycle, &mut rig, (state, true), |kill, _| {
+        kill.store(true, Ordering::Release);
+    });
+    let (dir, base, exercise) = (cycle.dir(), cycle.base(), &cycle.exercise);
+    let powers = || powered(state, (dir, base, 1));
+    assert_eq!(powers(), Ok(true), "premise: the tenure's records");
+    let writes = state::read(dir, WRITES).unwrap().unwrap();
+    let start = state::read(dir, &record_name("start", 1)).unwrap().unwrap();
+    let (header, behind) = writes.split_once('\n').unwrap();
+    let (armed, _) = behind.split_once('\n').unwrap();
+    let another = armed.replace("segment-write", "header-write");
+    assert_ne!(another, armed, "premise: the arming line names the state");
+    let other = start_record(base, 1, FIRST_BOOT, (3_000_000, None, None), true);
+    assert_ne!(other, start, "premise: another start record");
+    let rows = [
+        ("no header", "no header\n".to_owned(), &start),
+        (
+            "another state's arming",
+            format!("{header}\n{another}\n"),
+            &start,
+        ),
+        ("no arming line", format!("{header}\n"), &start),
+        ("a torn arming line", format!("{header}\n{armed}"), &start),
+        ("another start record", writes.clone(), &other),
+    ];
+    for (name, record, started) in rows {
+        state::publish(dir, WRITES, record.as_bytes()).unwrap();
+        state::publish(dir, &record_name("start", 1), started.as_bytes()).unwrap();
+        let asked = Cell::new(0);
+        let connect = |_: &Exercise, _: &Acts, _: &Opening| {
+            asked.set(asked.get() + 1);
+            Err::<Counting<'_>, _>("no owner".to_owned())
+        };
+        let word = [("INSTANT", state.name())];
+        let (var, mut out) = (words(dir, &word), Vec::new());
+        let exit = commands::filled_on(&var, (exercise, own_euid()), connect, &mut out);
+        assert_eq!((exit, asked.get(), out.len()), (2, 0, 0), "{name}");
+    }
+    state::publish(dir, WRITES, writes.as_bytes()).unwrap();
+    state::publish(dir, &record_name("start", 1), start.as_bytes()).unwrap();
+    assert_eq!(powers(), Ok(true), "the records as they stood");
+}
+
+/// A fill that found no matching arming asks once more as the plain fill connects: where the start's open record
+/// came to stand in between, it refuses there, with no connection made. Under a word that the start did not arm the
+/// connection is made.
+#[test]
+fn a_plain_fill_refuses_at_its_connection_where_the_armed_open_came_to_stand_behind_the_first_look()
+{
+    let state = State::SegmentWrite;
+    let cycle = Cycle::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let _ = held(&cycle, &mut rig, (state, true), |kill, _| {
+        kill.store(true, Ordering::Release);
+    });
+    let (dir, exercise) = (cycle.dir(), &cycle.exercise);
+    let name = record_name("open", 1);
+    let open = state::read(dir, &name).unwrap().unwrap();
+    let opening = Opening::parse(&open).unwrap();
+    for (word, made) in [("segment-write", 0), ("header-write", 1)] {
+        std::fs::remove_file(dir.join(&name)).unwrap();
+        let asked = Cell::new(0);
+        let connect = |_: &Exercise, _: &Acts, _: &Opening| {
+            asked.set(asked.get() + 1);
+            Err::<Counting<'_>, _>("no owner".to_owned())
+        };
+        let set = [("INSTANT", word)];
+        let (var, mut out) = (words(dir, &set), Vec::new());
+        let handed = held_fill(&var, (exercise, own_euid()), connect, &mut out);
+        let Err(connect) = handed else {
+            panic!("{word}: with no open record the plain fill is due");
+        };
+        state::publish(dir, &name, open.as_bytes()).unwrap();
+        let why = connect(exercise, &cycle.acts, &opening).err().unwrap();
+        assert_eq!(asked.get(), made, "{word}: {why}");
+        assert_eq!(why == "no owner", made == 1, "{word}: {why}");
     }
 }
 
 /// The relay is the fill's only for a state of a fill that the last start armed as a state: behind a start
 /// that armed another state, a later start than the record's writer and an arming by a crash's point, and
 /// under every other word, the fill is handed back as the plain one, with no connection made and no byte
-/// written.
+/// written. The words are read while the start that armed the state is the last one, so the word alone tells each
+/// row from the fill that the relay takes.
 #[test]
 fn a_fill_under_another_word_or_behind_another_arming_is_handed_back_as_the_plain_fill() {
     let state = State::SegmentWrite;
@@ -503,25 +764,9 @@ fn a_fill_under_another_word_or_behind_another_arming_is_handed_back_as_the_plai
     });
     assert_eq!(exit, 0, "premise: the start's arming is a matching one");
     let (dir, base) = (cycle.dir(), cycle.base());
-    assert!(powered(state, (dir, base, 1)), "the state the start armed");
-    assert!(
-        !powered(State::HeaderWrite, (dir, base, 1)),
-        "another state"
-    );
-    let start = start_record(base, 2, FIRST_BOOT, (2_000_000, None, None), true);
-    state::publish(dir, &record_name("start", 2), start.as_bytes()).unwrap();
-    let open = state::read(dir, &record_name("open", 1)).unwrap().unwrap();
-    let later = open.replace("\"ordinal\":1,", "\"ordinal\":2,");
-    assert_ne!(later, open, "premise: the open record states its ordinal");
-    state::publish(dir, &record_name("open", 2), later.as_bytes()).unwrap();
-    assert!(
-        !powered(state, (dir, base, 2)),
-        "a later start than the writer"
-    );
-    assert!(
-        powered(state, (dir, base, 1)),
-        "the writer's own ordinal still"
-    );
+    let powers = |state, last| powered(state, (dir, base, last));
+    assert_eq!(powers(state, 1), Ok(true), "the state the start armed");
+    assert_eq!(powers(State::HeaderWrite, 1), Ok(false), "another state");
     let rows = [
         (None, "activation-write"),
         (None, "root-slot-write"),
@@ -550,6 +795,14 @@ fn a_fill_under_another_word_or_behind_another_arming_is_handed_back_as_the_plai
         assert!(handed.is_err(), "{arm:?} {word:?}: the plain fill");
         assert_eq!((asked.get(), out.len()), (0, 0), "{arm:?} {word:?}");
     }
+    let start = start_record(base, 2, FIRST_BOOT, (2_000_000, None, None), true);
+    state::publish(dir, &record_name("start", 2), start.as_bytes()).unwrap();
+    let open = state::read(dir, &record_name("open", 1)).unwrap().unwrap();
+    let later = open.replace("\"ordinal\":1,", "\"ordinal\":2,");
+    assert_ne!(later, open, "premise: the open record states its ordinal");
+    state::publish(dir, &record_name("open", 2), later.as_bytes()).unwrap();
+    assert_eq!(powers(state, 2), Ok(false), "a later start than the writer");
+    assert_eq!(powers(state, 1), Ok(true), "the writer's own ordinal still");
     let pointed = Cycle::new();
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut second, _) = super::rig(&arena);
@@ -560,8 +813,9 @@ fn a_fill_under_another_word_or_behind_another_arming_is_handed_back_as_the_plai
         Ok(Some(true)),
         "premise: a point's arming"
     );
-    assert!(
-        !powered(state, (dir, base, 1)),
+    assert_eq!(
+        powered(state, (dir, base, 1)),
+        Ok(false),
         "an arming by a crash's point"
     );
 }
@@ -655,6 +909,13 @@ fn waited(
     waited_at((cycle.dir(), cycle.base()), start, units, clock, out)
 }
 
+/// The gated owner object of a start in the state directory `dir` whose words armed `armed`.
+fn armed_owner(dir: &Path, armed: hold::Armed) -> Worded {
+    let binder = Binder::new(Host::system(), dir.to_owned());
+    let cased = Cased(binder, Given::default());
+    Worded(cased, armed, None, Provider::Scripted)
+}
+
 /// `waited_at` is [`waited`] for the cycle of `base` in the state directory `dir`.
 fn waited_at(
     (dir, base): (&Path, &Base),
@@ -663,15 +924,7 @@ fn waited_at(
     clock: &dyn Fn() -> Option<u64>,
     out: &mut impl Write,
 ) -> Waited {
-    let binder = Worded(
-        Cased(
-            Binder::new(Host::system(), dir.to_owned()),
-            Given::default(),
-        ),
-        armed,
-        None,
-        Provider::Scripted,
-    );
+    let binder = armed_owner(dir, armed);
     let digest = sha256_of(WORKLOAD);
     let released = Cell::new(0);
     let unopened = submitted(
@@ -705,10 +958,10 @@ fn stepping() -> impl Fn() -> Option<u64> {
 }
 
 /// At each of the two states of the open the cycle's first start prints `INSTANT` and the state's word as its one
-/// line, behind the trip record that the owner's hold wrote and with no open record, while the owner stands
-/// parked. It sends the unit no stop, releases nothing and exits 3. The owner's tenure runs over the simulated
-/// disk on the calling thread, and its park stands until the start's line is flushed; the start waits on a
-/// thread of its own.
+/// line, behind the trip record that the owner's hold wrote and with no open record. It sends the unit no stop,
+/// releases nothing and exits 3. The owner's tenure runs over the simulated disk on the calling thread, and its
+/// park stands until the start returned and the state directory was read for an open record; the start waits on a
+/// thread of its own, on a clock that stays inside its limit until the tenure returned.
 #[test]
 fn the_first_start_prints_its_instant_line_behind_the_owner_s_hold_at_each_state_of_the_open_and_exits_3()
  {
@@ -724,13 +977,15 @@ fn the_first_start_prints_its_instant_line_behind_the_owner_s_hold_at_each_state
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicBool::new(false)),
         );
+        let (freed, over) = (Arc::new(AtomicBool::new(false)), AtomicBool::new(false));
         let (parks, unread) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(false)));
         let (parked, expired) = (Rc::clone(&parks), Rc::clone(&unread));
         let (read, raised) = (Arc::clone(&seen), Arc::clone(&stop));
+        let looked = Arc::clone(&freed);
         let park = Box::new(move || {
             parked.set(parked.get() + 1);
             let begun = Reading::now();
-            while !read.load(Ordering::Acquire) && begun.elapsed() < SPAN {
+            while !looked.load(Ordering::Acquire) && begun.elapsed() < SPAN {
                 std::thread::sleep(Duration::from_millis(1));
             }
             expired.set(!read.load(Ordering::Acquire));
@@ -753,11 +1008,15 @@ fn the_first_start_prints_its_instant_line_behind_the_owner_s_hold_at_each_state
         assert!(writes.regioned(), "the line of the hold's regions");
         let mut recording = Recording::new(Doubled::made(), writes);
         let (at, line) = ((cycle.dir(), cycle.base()), &seen);
+        let (freed, over) = (&freed, &over);
         let units = lingering(&cycle, 1);
         let started = std::thread::scope(|threads| {
             let start = threads.spawn(move || {
-                let begun = Reading::now();
-                let clock = || Some(u64::try_from(begun.elapsed().as_micros()).unwrap());
+                let _freed = Raised(freed);
+                let clock = || match over.load(Ordering::Acquire) {
+                    true => Some(u64::MAX),
+                    false => Some(0),
+                };
                 let mut out = Lined::of(state, line);
                 let armed = hold::Armed::First(state);
                 let waited = waited_at(at, (1, armed), units, &clock, &mut out);
@@ -775,14 +1034,16 @@ fn the_first_start_prints_its_instant_line_behind_the_owner_s_hold_at_each_state
                 ticks_ns: &|| turns.read(),
                 ..Run::of(1)
             };
+            let ended = Raised(over);
             let _ = tenured_by(&mut rig, &mut recording, &cycle.setup, run);
+            drop(ended);
             start.join().unwrap()
         });
         let (waited, out, open) = started;
         assert_eq!(out, format!("\nINSTANT {name}\n"), "{name}: the one line");
         assert!(
             !unread.get(),
-            "{name}: the park stood until the line was flushed"
+            "{name}: the line was flushed ahead of the park's end"
         );
         assert_eq!((waited.exit, &waited.reasons[..]), (3, &[][..]), "{name}");
         assert!(!open, "{name}: no open record stands");
@@ -969,6 +1230,7 @@ fn a_first_start_prints_no_line_for_a_confirmed_trip_record_beside_a_unit_that_e
     let dir = cycle.dir();
     let trip = trip_of((dir, cycle.base()), (1, state));
     state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
+    assert_eq!(Trip::standing(dir), Ok(Some(trip)), "premise");
     let ended = Lingering {
         stopped: vec![unit_name(cycle.base(), 1)],
         ..lingering(&cycle, 1)
@@ -984,12 +1246,13 @@ fn a_first_start_prints_no_line_for_a_confirmed_trip_record_beside_a_unit_that_e
 
 /// A first start that armed a state of the open and whose owner opened with no hold is a miss: no `OPEN`, no
 /// `INSTANT`, its own unit stopped, the device released, exit 1. The same records under no instant are an open
-/// that stands: `OPEN` and exit 0.
+/// that stands, and so they are under each state of a fill, whose hold comes behind the open: `OPEN` and exit 0.
 #[test]
 fn an_armed_first_start_whose_owner_opened_with_no_hold_prints_no_line_unwinds_and_exits_1() {
-    let state = State::ActivationWrite;
-    let rows = [(hold::Armed::First(state), 1), (hold::Armed::Nothing, 0)];
-    for (armed, exit) in rows {
+    let missed = OPENS.map(|state| (hold::Armed::First(state), 1));
+    let opens = FILLS.map(|state| (hold::Armed::First(state), 0));
+    let rows = missed.into_iter().chain(opens);
+    for (armed, exit) in rows.chain([(hold::Armed::Nothing, 0)]) {
         let cycle = Cycle::new();
         launched(&cycle, 1);
         opened_cold(&cycle, 1);

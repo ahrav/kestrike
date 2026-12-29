@@ -128,7 +128,7 @@ use super::super::cell::state;
 use super::super::cell::tools::{Clock, Printed, hex};
 use super::super::cell::units::{Live, Stopped, Systemd, Units, ended};
 use super::commands::usage;
-use super::hold::Removed;
+use super::hold::{Removed, WRITES};
 use super::instant::Instant as State;
 use super::instants::{self, Armed, Given, Instant, Record};
 
@@ -334,14 +334,34 @@ impl<C> Noted<C> {
 /// An error that the channel held ahead of the watcher's take, and that `Relay` reads behind it, finds the word
 /// taken. A reply that is no acknowledgment under the session closes the word as well, since the standing fill and
 /// the stream each end at it, and `Relay` records no error for it: such a reply is no cut.
-struct Relay<'n, C> {
+pub(super) struct Relay<'n, C> {
     noted: &'n Noted<C>,
     ask: Option<(At<'n>, u64, &'n AtomicU64)>,
     claim: Option<(&'n Path, String, String)>,
+    /// The status the owner's refusal of the last call stated, as [`Call::refused_as`] gives it: `None` ahead of
+    /// the first call and behind every reply that is no such refusal.
+    refused: Option<String>,
+}
+
+impl<'n, C> Relay<'n, C> {
+    /// The relay over the connection of `noted` with no ask and no claim: the stream's behind the standing fill.
+    pub(super) fn over(noted: &'n Noted<C>) -> Self {
+        Self {
+            noted,
+            ask: None,
+            claim: None,
+            refused: None,
+        }
+    }
 }
 
 impl<C: Call> Call for Relay<'_, C> {
+    fn refused_as(&self) -> Option<&str> {
+        self.refused.as_deref()
+    }
+
     fn call(&mut self, request: Request) -> Result<Reply, String> {
+        self.refused = None;
         let noted = self.noted;
         let mut held = noted.call.borrow_mut();
         let call = held.as_mut().ok_or("the fill holds no connection")?;
@@ -355,6 +375,7 @@ impl<C: Call> Call for Relay<'_, C> {
             written = true;
             noted.sent.store(true, Ordering::Release);
         });
+        self.refused = call.refused_as().map(str::to_owned);
         let connected = noted.session().ok();
         match &reply {
             Ok(reply) if reply.replied == Replied::Acked && connected == Some(reply.session) => {
@@ -394,6 +415,24 @@ fn unanswered(error: &str) -> bool {
     texts.contains(&error) || error.starts_with("the channel: ")
 }
 
+/// `InTurn` is one output that the fill and its watcher share: each writes a whole line under the lock and holds it
+/// for that line alone.
+struct InTurn<'o, W>(&'o Mutex<W>);
+
+impl<W: Write> Write for InTurn<'_, W> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().write(bytes)
+    }
+
+    fn write_all(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        self.0.lock().unwrap().write_all(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.lock().unwrap().flush()
+    }
+}
+
 /// `Ended` ends the watcher of a fill at its drop, also where the fill's scope unwinds: it closes the fill's word
 /// where that is open and then raises its flag, so the watcher's last read relays nothing.
 struct Ended<'f>(&'f AtomicBool, &'f OnceLock<Word>);
@@ -411,7 +450,9 @@ impl Drop for Ended<'_> {
 /// word; the record beside `streaming` answers the fill's one ask, whose number `asked` holds once it is published.
 /// `watched` relays a matching record only when `session` is `Some(record.session)`. For a point it reads the
 /// standing trip record in the place of the owner's record, which [`super::point::held`] holds to the fill's start
-/// and that point, and `limit` and `word` bind the relay of its line as they bind the owner's record's.
+/// and that point, and `limit` and `word` bind the relay of its line as they bind the owner's record's. Under
+/// [`Lines::Instant`], whose line times a power cut, it takes that record through [`super::point::synced`], ahead of
+/// its look at the limit.
 ///
 /// `watched` requires `sent` before reading a record, and takes `word`, the fill's [`Noted::word`], before writing
 /// either line. It takes `word` for a matching record alone. Once `limit` holds the end of the fill's wait for the
@@ -472,7 +513,10 @@ pub(super) fn watched(
                     Some(instants::line(&record))
                 }
             },
-            (true, Some(point)) => super::point::held(dir, (base, ordinal), point)?,
+            (true, Some(point)) => match lines {
+                Lines::Both => super::point::held(dir, (base, ordinal), point)?,
+                Lines::Instant => super::point::synced(dir, (base, ordinal), point)?,
+            },
         };
         if let Some(record) = read {
             let limit = limit.lock().unwrap();
@@ -611,14 +655,7 @@ pub(super) fn streamed<C: Call>(
             "the ledger's rows are not the pattern's {acts} acts, each once in order under session {session}"
         ));
     }
-    let (keys, mut call) = (
-        filled(&ledger),
-        Relay {
-            noted,
-            ask: None,
-            claim: None,
-        },
-    );
+    let (keys, mut call) = (filled(&ledger), Relay::over(noted));
     if keys.is_empty() {
         return Ok(());
     }
@@ -854,60 +891,117 @@ fn held_state(exercise: &Exercise, owner: u32) -> Result<(std::fs::File, Exercis
 /// the start that created it, by that start's record, and `state`. Its hold was armed by a state and by no
 /// point of a crash, which waits for a publication.
 ///
-/// A record that does not read selects nothing: the fill then reads no state, as it does behind a start that
-/// armed none.
-pub(super) fn powered(state: State, (dir, base, last): At<'_>) -> bool {
+/// It does not where no open record or no writes record stands, behind the open record of another owner, for a
+/// writes record of another run, cycle or start, and for one that a point of a crash or another state armed.
+///
+/// # Errors
+///
+/// The reason, where the records leave open what the last start armed: an open record or a writes record that
+/// does not read, a header that states `last` by another start record than the one that stands, and an arming
+/// line that is not whole or names another instant than the header.
+pub(super) fn powered(state: State, (dir, base, last): At<'_>) -> Result<bool, String> {
     let any_launch = Base {
         launch: None,
         ..base.clone()
     };
     let gated =
         |(open, _): (Opening, String)| matches!(open.composition, Composition::Cache { .. });
-    let Ok(Some(header)) = super::hold::standing(dir) else {
-        return false;
+    if !opened(dir, last, &any_launch)?.is_some_and(gated) {
+        return Ok(false);
+    }
+    let Some(header) = super::hold::standing(dir)? else {
+        return Ok(false);
     };
-    let stated = (
-        header.run.as_str(),
-        header.cycle,
-        header.ordinal,
-        header.instant,
-    );
-    opened(dir, last, &any_launch).is_ok_and(|open| open.is_some_and(gated))
-        && stated == (base.run.as_str(), base.cycle, last, state)
-        && header.created(dir).is_ok()
-        && super::hold::pointing(dir) == Ok(Some(false))
+    let stated = (header.run.as_str(), header.cycle, header.ordinal);
+    if stated != (base.run.as_str(), base.cycle, last) {
+        return Ok(false);
+    }
+    header.created(dir)?;
+    match super::hold::arming(dir)? {
+        Some((armed, pointed)) if armed == header.instant => Ok(armed == state && !pointed),
+        Some((armed, _)) => Err(format!(
+            "{WRITES} states {} in its header and {} in its arming line",
+            header.instant.name(),
+            armed.name()
+        )),
+        None => Err(format!("{WRITES} holds no whole arming line")),
+    }
 }
 
-/// `held_fill` is the cell's `fill` of `var` behind a gated owner's hold at a state of a fill: the fill of the
-/// exercise `power-interruption`. The arm's word and the instant's word select it where they name a state of
-/// a fill: a state of the open, a word of another list, an empty word and every word under the control arm
-/// select nothing. Under its own hold of the state directory it then reads what the last start armed
-/// ([`powered`]). Where that is the state `var` names, it sends the pattern as [`filling`] does at a point,
-/// waits for the confirmed trip record of that start and state ([`super::point::held`]) and prints `INSTANT`
-/// with the state's word as its one line. Where it is not, it sends nothing and hands `connect` back: the
-/// caller's fill is the plain one.
-///
-/// Behind its line it exits as [`filling`] does behind a relayed instant: 0 where it sent every act or was cut
-/// at the hold, its call ending with no reply or at its limit, and 1 for another error of a call. It exits 1
-/// with no line where no hold stood inside the limit of its wait, also behind a pattern it sent whole, and
-/// where the trip record is another start's or state's. It exits 2 where the standing fill does.
+/// `filled_state` is the state of a fill that the words of `var` name to the gated module's reader. A state of
+/// the open, a word of another list, an empty word and every word under the control arm name none.
+fn filled_state(var: Var<'_>) -> Option<State> {
+    match super::instant::worded(var) {
+        Ok(super::instant::Word::State(state)) if !state.opens() => Some(state),
+        _ => None,
+    }
+}
+
+/// `plain` holds a fill that sends its acts with no watcher to a last start that armed no hold for its words:
+/// the plain fill reads the records anew behind the answer of [`held_fill`], and a start may have published
+/// its open in between.
 ///
 /// # Errors
 ///
-/// `connect`, unused, where the fill's words and the last start's records select no hold of a state.
-pub(crate) fn held_fill<C: Call, F>(
-    var: Var<'_>,
+/// The reason, where the last start of `exercise`'s state directory armed the state that `var` names, and as
+/// [`powered`].
+fn plain(var: Var<'_>, exercise: &Exercise) -> Result<(), String> {
+    let Some(state) = filled_state(var) else {
+        return Ok(());
+    };
+    let (base, dir) = (&exercise.base, exercise.base.state.as_path());
+    let last =
+        last_start(dir).map_err(|error| format!("the state directory: {:?}", error.kind()))?;
+    match powered(state, (dir, base, last))? {
+        false => Ok(()),
+        true => Err(format!(
+            "start {last} armed {} behind this fill's first look: the fill sent no act",
+            state.name()
+        )),
+    }
+}
+
+/// `held_fill` is the cell's `fill` of `var` behind a gated owner's hold at a state of a fill: the fill of the
+/// exercise `power-interruption`. The arm's word and the instant's word select it where they name such a state
+/// ([`filled_state`]). Under its own hold of the state directory it then reads what the last start armed
+/// ([`powered`]). Where that is the state `var` names, it sends the pattern as [`filling`] does at a point,
+/// waits for the confirmed trip record of that start and state ([`super::point::synced`]) and prints `INSTANT`
+/// with the state's word. Where it is not, it sends nothing and hands a connection back: the caller's fill is
+/// the plain one, and that connection asks once more as the plain fill makes it ([`plain`]).
+///
+/// Behind its `INSTANT` line it exits 0 where it sent every act, and where a call then ended with no reply or
+/// at its limit; it exits 1 for another error of a call. That call need not be the held act's: a suffix state
+/// can hold behind the act's acknowledgment. It exits 1 with no `INSTANT` where no hold stood inside the limit
+/// of its wait, also behind a pattern it sent whole, whose `FILLED` line it printed, and where the trip record
+/// is another start's or state's. It exits 2 where the standing fill does, and ahead of its connection for
+/// records that leave open what the last start armed.
+///
+/// # Errors
+///
+/// `connect`, unused and behind that second look, where the fill's words and the last start's records select no
+/// hold of a state.
+pub(crate) fn held_fill<'v, C: Call, F, W: Write + Send>(
+    var: Var<'v>,
     fill: (&Exercise, u32),
     connect: F,
-    out: &mut (impl Write + Send),
-) -> Result<i32, F>
+    out: &mut W,
+) -> Result<i32, impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String> + use<'v, C, F, W>>
 where
     F: FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
 {
-    held_fill_at(var, fill, connect, out, &clock_us)
+    held_fill_at(var, fill, connect, out, &clock_us).map_err(|connect| {
+        move |exercise: &Exercise, pattern: &Pattern, opening: &Opening| {
+            plain(var, exercise)?;
+            connect(exercise, pattern, opening)
+        }
+    })
 }
 
-/// `held_fill_at` is [`held_fill`] on the clock `now` for the fill's wait for its relay.
+/// `held_fill_at` is [`held_fill`] on the clock `now` for the fill's wait for its relay. It hands `connect` back as
+/// it is.
+///
+/// A state directory that the fill cannot hold or list hands `connect` back as well: the plain fill makes the same
+/// two looks and refuses.
 pub(super) fn held_fill_at<C: Call, F>(
     var: Var<'_>,
     (exercise, owner): (&Exercise, u32),
@@ -918,19 +1012,22 @@ pub(super) fn held_fill_at<C: Call, F>(
 where
     F: FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
 {
-    let state = match super::instant::worded(var) {
-        Ok(super::instant::Word::State(state)) if !state.opens() => state,
-        _ => return Err(connect),
+    let Some(state) = filled_state(var) else {
+        return Err(connect);
     };
     let Ok((hold, pinned)) = held_state(exercise, owner) else {
         return Err(connect);
     };
     let exercise = &pinned;
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
-    let last = match last_start(dir) {
-        Ok(last) if powered(state, (dir, base, last)) => last,
-        _ => return Err(connect),
+    let Ok(last) = last_start(dir) else {
+        return Err(connect);
     };
+    match powered(state, (dir, base, last)) {
+        Ok(true) => {}
+        Ok(false) => return Err(connect),
+        Err(why) => return Ok(usage(&why)),
+    }
     let given = Given {
         instant: Some(Instant::Point(state)),
         ..Given::default()
@@ -952,7 +1049,9 @@ where
 
 /// `relaying` is the fill of an exercise that admitted it: the standing fill behind the last start `last`, in
 /// the state directory that `hold` holds and `exercise` is pinned to, with the watcher that relays the record
-/// of `given`'s instant in `lines`, the wait for that relay, and the exits [`filling`] states. `now` and
+/// of `given`'s instant in `lines`, the wait for that relay, and the exits [`filling`] states. Under
+/// [`Lines::Instant`] the standing fill writes its `FILLED` line to `out` as the watcher writes its own; under
+/// [`Lines::Both`] it writes it to the process's standard output. `now` and
 /// `spawn` are those of [`filling_with`].
 fn relaying<C: Call>(
     (exercise, hold, last): (&Exercise, std::fs::File, u64),
@@ -1054,11 +1153,12 @@ fn relaying<C: Call>(
             (dir, record_name(SECOND, last), format!("{line}\n"))
         });
         Ok(Relay {
-            noted: &noted,
             ask,
             claim,
+            ..Relay::over(&noted)
         })
     };
+    let out = &Mutex::new(out);
     let (standing, behind, relayed) = std::thread::scope(|threads| {
         // The standing fill tells its own failure, and that write can block. Its lines are held until `ended` has
         // closed the word, also where the scope unwinds, so no watcher takes the word behind a failure that is told.
@@ -1068,7 +1168,7 @@ fn relaying<C: Call>(
             let (asks, ends) = ((asking, sent), (done, word));
             Box::new(move || {
                 let of = (instant, session, exercise.keys);
-                let relayed = watched(at, of, asks, ends, (limit, now), (lines, out));
+                let relayed = watched(at, of, asks, ends, (limit, now), (lines, &mut InTurn(out)));
                 unrelayed.store(relayed.is_err(), Ordering::Release);
                 relayed
             })
@@ -1082,7 +1182,10 @@ fn relaying<C: Call>(
                 return (0, Ok(()), Err(unstarted));
             }
         };
-        let standing = commands::filled(exercise, noting);
+        let standing = match lines {
+            Lines::Both => commands::filled(exercise, noting),
+            Lines::Instant => commands::filled_to(exercise, noting, &mut InTurn(out)),
+        };
         let behind = match (standing, given.instant) {
             (0, None) => noted.session().and_then(|session| {
                 let counted = (noted.acked.get(), session);

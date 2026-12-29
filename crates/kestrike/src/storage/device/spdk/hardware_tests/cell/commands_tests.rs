@@ -312,6 +312,30 @@ fn an_event_variable_that_is_no_utf_8_text_is_refused_by_its_name_and_an_absent_
     assert_eq!(fill_as(&undecodable, (euid(), (0, &host)), unreached), 2);
 }
 
+/// `fill` reads the arm's word once, ahead of every other word: its admission, the gated relay and the plain fill
+/// each take that one reading, whatever the lookup gives for the name later. The caller here is refused behind the
+/// words' read, so the case shows the reading and its place, and not the readers behind the admission.
+#[test]
+fn fill_reads_the_arm_once_and_ahead_of_every_other_word() {
+    let scratch = state_scratch();
+    let vars = vars(scratch.path());
+    let asked = std::cell::RefCell::new(Vec::new());
+    let var = |name: &str| {
+        asked.borrow_mut().push(name.to_owned());
+        vars.get(name).map(std::ffi::OsString::from)
+    };
+    let host = super::binding::Host::system();
+    let unreached = |_: &Exercise, _: &Pattern, _: &Opening| -> Result<&mut Mem, String> {
+        panic!("a refused caller connects to no owner")
+    };
+    assert_eq!(fill_as(&var, (euid(), (1, &host)), unreached), 2);
+    let asked = asked.into_inner();
+    assert_eq!(asked.first().map(String::as_str), Some("KESTRIKE_CELL_ARM"));
+    let arms = asked.iter().filter(|name| *name == "KESTRIKE_CELL_ARM");
+    assert_eq!(arms.count(), 1, "{asked:?}");
+    assert!(asked.len() > 1, "premise: the exercise's words were read");
+}
+
 #[test]
 fn start_opens_the_state_directory_it_holds_to_the_rule_and_locks_inside_that_one() {
     let scratch = Scratch::new();

@@ -311,7 +311,9 @@ pub(crate) trait Owner: Steps {
     }
 
     /// `hold` reads, for a start of this owner at `(dir, base, ordinal)`, the hold that its words arm ahead
-    /// of the owner's open. The provided body arms none: the start waits for its open record alone.
+    /// of the owner's open. The provided body arms none: the start waits for its open record alone. An owner
+    /// that wraps another and hands on its words hands on this call too, or its start never reads the hold
+    /// those words arm.
     ///
     /// # Errors
     ///
@@ -3241,6 +3243,8 @@ pub(crate) fn fill_as<C: Call>(
     (owner, caller): (u32, (u32, &Host)),
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
 ) -> i32 {
+    // The admission, the gated relay and the plain fill each read the arm's word: one reading serves the three.
+    let var: Var<'_> = &once_each(var, vec![Reader::name(ARM)]);
     commanded(var, (owner, caller), |exercise| {
         let mut out = super::holds::Lined(exercise.base.limit_s);
         filled_on(var, (&exercise, owner), connect, &mut out)
@@ -3249,7 +3253,8 @@ pub(crate) fn fill_as<C: Call>(
 
 /// `filled_on` is the fill of an admitted command on `out`. In the test build's head form it first asks the
 /// gated relay, which answers with the exit of a fill behind a gated owner's hold at a state of a fill, or
-/// hands the connection back. Every other fill is [`super::holds::filled`].
+/// hands a connection back that asks again as the plain fill connects. Every other fill is
+/// [`super::holds::filled`].
 pub(crate) fn filled_on<C: Call>(
     var: Var<'_>,
     (exercise, owner): (&Exercise, u32),

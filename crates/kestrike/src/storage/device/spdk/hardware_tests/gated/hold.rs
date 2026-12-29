@@ -352,6 +352,17 @@ pub(crate) fn standing(dir: &Path) -> Result<Option<Header>, String> {
 }
 
 pub(crate) fn pointing(dir: &Path) -> Result<Option<bool>, String> {
+    Ok(arming(dir)?.map(|(_, behind)| behind))
+}
+
+/// `arming` is what the arming line of the writes record in `dir` states, the record's second: the instant of
+/// the hold it armed, and whether that hold waits for a publication, as a crash's point does. `None` where no
+/// entry stands at the record's name and where no whole arming line stands behind the header.
+///
+/// # Errors
+///
+/// The reason, for an entry that is no regular file or does not open or read.
+pub(crate) fn arming(dir: &Path) -> Result<Option<(Instant, bool)>, String> {
     let read = state::read_bounded(dir, WRITES, HEADER_LIMIT - 1)
         .map_err(|error| format!("{WRITES} does not read: {:?}", error.kind()))?;
     let second = read.as_deref().and_then(|bytes| {
@@ -360,7 +371,7 @@ pub(crate) fn pointing(dir: &Path) -> Result<Option<bool>, String> {
     });
     let armed = second.and_then(|line| serde_json::from_slice::<Value>(line).ok());
     let armed = armed.as_ref().and_then(super::reading::armed_by);
-    Ok(armed.map(|(_, _, behind)| behind))
+    Ok(armed.map(|(instant, _, behind)| (instant, behind)))
 }
 
 /// `created_by` holds the writes record that stands in `dir` to the start `writer`: its header states that
