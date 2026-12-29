@@ -97,3 +97,29 @@ fn a_lone_page_goes_at_its_flush_beside_five_commands_of_two_page_records_and_se
     );
     held_matches_census(&volume, "the page beside the larger records");
 }
+
+/// A record of two pages does not join, so its command leaves in the call that offers it, on a reading of its own: a window that ends behind the turn's deadline sample refuses it.
+#[test]
+fn a_record_of_two_pages_offered_at_the_window_s_end_sends_no_command() {
+    let _nvme = held(DeviceKind::Nvme);
+    let (storage, arena) = (pages_storage(), arena_with(4, 20));
+    let (mut volume, control) = pages(&storage, &arena);
+    let time = Rc::new(Cell::new(0));
+    volume.authority.clock = Box::new(Clock(Rc::clone(&time)));
+    let sets = adjacent(&storage, &mut volume, &[2, 2]);
+    let end = (volume.authority.machine.window_end()).expect("the window has an end");
+    time.set(end - 1);
+    volume.poll_terminals(0, &Vec::with_capacity(8));
+    control.clear_capture();
+    assert_eq!(segment(&mut volume, &arena, sets[0].1, 0, 2), Ok(()));
+    time.set(end);
+    assert_eq!(
+        segment(&mut volume, &arena, sets[1].1, 0, 2),
+        Err(Refusal::Closed)
+    );
+    assert_eq!(
+        accepted_writes(&control),
+        [(first_byte(&storage, &sets, 0), 2 * UNIT)],
+        "the command offered inside the window alone"
+    );
+}

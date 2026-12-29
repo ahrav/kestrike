@@ -890,11 +890,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let token = record.authority;
         let armed = self.armed.replace(true);
         let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
-        let refused = self.closed
-            || self
-                .authority
-                .admit(crate::failover::serving::Operation::Fill, token)
-                .is_err();
+        // Each submitted write command takes one fresh serving-clock reading: `admit` takes it for a segment that `joins` sends on its own, and `ending_before_submit` takes it ahead of the command of a run or of a longer segment. A segment that joins issues no command, so the latest deadline sample admits it.
+        let fill = crate::failover::serving::Operation::Fill;
+        let joined = joins(write_join, pages_out, record.progress.len_units);
+        let admitted = match joined {
+            false => self.authority.admit(fill, token),
+            true => self.authority.admit_at_sample(fill, token),
+        };
+        let refused = self.closed || admitted.is_err();
         withdrawal.returned();
         self.armed.set(armed);
         if refused {
@@ -909,7 +912,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if let Some(refusal) = record.flush_refusal.refusal() {
             return Err((buffer, refusal));
         }
-        if joins(write_join, pages_out, record.progress.len_units) {
+        if joined {
             let len = cut.segment(record, offset_units);
             // Between ticks, `observe_unwound` counts a volume loss if a tick, `close`, `flush_writes` or `write_at` unwound while armed.
             self.observe_unwound();
