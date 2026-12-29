@@ -26,6 +26,8 @@ const ONCE_NS: u64 = 1_000_000_000;
 const TTL_MS: u32 = 3_600_000;
 /// A piece of work ahead of its need begins only while the next send is at least this far away.
 const CLEAR_NS: u64 = 2_500;
+/// How far ahead of its instant a watched lane makes a first frame: longer than a processor stands still and than the lane's own work holds its thread.
+const MADE_NS: u64 = 40_000;
 /// Posted buffers that laying and sealing ahead leave for the frames of gets and of control and for the fills under way.
 const KEPT: usize = 48;
 const LAID: usize = 24;
@@ -98,6 +100,8 @@ struct Flight {
     kind: usize,
     work: Work,
     due: bool,
+    /// Whether the watcher has the first frame, and with it the instant at which that frame leaves.
+    watched: bool,
     retries: u32,
     moved: u64,
     begun: u64,
@@ -209,6 +213,15 @@ impl<'e> Ahead<'e> {
 
     pub(super) fn closed(&self) -> bool {
         self.port.closed()
+    }
+
+    /// How far ahead of its instant this lane begins a send.
+    fn near(&self) -> u64 {
+        if self.port.watched() {
+            MADE_NS
+        } else {
+            NEAR_NS
+        }
     }
 
     pub(super) fn ended(&mut self) -> impl Iterator<Item = (usize, Answer)> + '_ {
@@ -406,21 +419,36 @@ impl<'e> Ahead<'e> {
             let mut to = posted(&mut self.spare, &mut inside).ok_or("a posted buffer")?;
             let bytes = heads[..made].as_flattened();
             inside.write(&mut to, 0, bytes);
-            drop(inside);
-            while loads::clock().is_some_and(|now| now < instant) {
-                self.look()?;
+            let watched = inside.watched();
+            if watched {
+                let (mut marks, mut marked) = ([0; MAX_PACKED_GETS], 0);
+                for &slot in &slots[..count] {
+                    if let Some(flight) = self.flights[usize::from(slot)].as_mut()
+                        && !flight.watched
+                    {
+                        flight.watched = true;
+                        marks[marked] = slot;
+                        marked += 1;
+                    }
+                }
+                inside.hand_at(to, bytes.len(), instant, &marks[..marked]);
+                drop(inside);
+            } else {
+                drop(inside);
+                while loads::clock().is_some_and(|now| now < instant) {
+                    self.look()?;
+                }
+                let Ok(mut inside) = self.port.enter() else {
+                    return Ok(());
+                };
+                inside.hand(to, bytes.len());
             }
-            let Ok(mut inside) = self.port.enter() else {
-                return Ok(());
-            };
-            inside.hand(to, bytes.len());
-            drop(inside);
             let at = loads::clock().unwrap_or(now);
             for &slot in &slots[..count] {
                 if let Some(flight) = self.flights[usize::from(slot)].as_mut() {
                     flight.due = false;
-                    flight.moved = at;
-                    if flight.sent == 0 {
+                    flight.moved = at.max(instant);
+                    if !watched && flight.sent == 0 {
                         flight.sent = at;
                     }
                     if let Work::Get(get) = &mut flight.work {
@@ -451,6 +479,7 @@ impl<'e> Ahead<'e> {
             return false;
         };
         self.generation += 1;
+        self.port.unmark(slot);
         let work = match planned.op {
             Op::Get => Work::Get(Get {
                 count: 0,
@@ -488,6 +517,7 @@ impl<'e> Ahead<'e> {
             kind,
             work,
             due: false,
+            watched: false,
             retries: 0,
             moved: now,
             begun: now,
@@ -514,10 +544,15 @@ impl<'e> Ahead<'e> {
         }
         self.held[flight.kind] -= 1;
         self.free.push(slot);
+        let sent = if flight.watched {
+            self.port.left(slot)
+        } else {
+            flight.sent
+        };
         self.ended.push((
             flight.send,
             Answer {
-                sent: flight.sent,
+                sent,
                 first_data: flight.first_data,
                 end,
                 own: flight.own,
@@ -1090,6 +1125,7 @@ pub(super) fn run(
         .map(|lane| Ahead::new(lane, wire, (bodies, classes)))
         .collect::<Result<Vec<_>, _>>()?;
     let count = sessions.len();
+    let made_ns = (sessions.iter().map(Ahead::near).min()).unwrap_or(NEAR_NS);
     let (slots, bounds) = wire.bounds();
     let mut phase = None::<Phase>;
     let mut steps = 0_u64;
@@ -1137,7 +1173,7 @@ pub(super) fn run(
         for unit in 0..3 {
             let (now, begin) = (clock()?, here.begin);
             here.admit(
-                (now, now.saturating_add(NEAR_NS)),
+                (now, now.saturating_add(made_ns)),
                 |planned| wire.kind(classes, planned),
                 |send, planned, kind| {
                     (0..count).any(|turn| {

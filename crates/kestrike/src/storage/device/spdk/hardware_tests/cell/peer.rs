@@ -239,12 +239,48 @@ pub(crate) struct Setup<'e> {
     /// One processor carries both sessions on one thread; two carry one session each.
     pub(crate) cpus: Vec<usize>,
     pub(crate) form: Form,
+    pub(crate) watch: Watch,
+}
+
+/// Who hands a session's finished datagrams over, each at its instant.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Watch {
+    /// The session's own thread, between its other work.
+    #[default]
+    None,
+    /// A thread on the second of the peers' two processors; the first then carries both sessions.
+    Second,
+    /// A thread on a processor of its own.
+    At(usize),
+}
+
+impl Watch {
+    pub(crate) const RULE: &str = "none, second or a processor of its own";
+
+    pub(crate) fn worded(word: &str) -> Option<Self> {
+        match word {
+            "none" => Some(Self::None),
+            "second" => Some(Self::Second),
+            cpu => cpu.parse().ok().map(Self::At),
+        }
+    }
+
+    /// The watcher's processor beside peers on `cpus`. The product's client waits for its instants itself.
+    pub(crate) fn seat(self, form: Form, cpus: &[usize]) -> Option<usize> {
+        match self {
+            _ if form == Form::Client => None,
+            Self::None => None,
+            Self::Second => cpus.get(1).copied(),
+            Self::At(cpu) => Some(cpu),
+        }
+    }
 }
 
 const OPENING: u8 = 1;
 pub(super) const READY: u8 = 2;
 
-const LEAD_NS: u64 = 2_000_000;
+/// From a phase's offer to its first instant: longer than the owner's thread takes to read its journal and its counters at the phase's word.
+const LEAD_NS: u64 = 20_000_000;
 pub(super) const NEAR_NS: u64 = 2_000;
 const WAIT_US: u64 = 10_000_000;
 const INVALIDATE_WAIT_US: u64 = 1_000_000;
@@ -325,24 +361,43 @@ pub(crate) struct Peer<'s> {
     /// Each thread's answers that `take` has fetched and not handed on.
     left: [VecDeque<Answer>; PEERS],
     taken: usize,
+    /// The thread that hands the sessions' finished datagrams over. It ends behind theirs.
+    watcher: Option<(Arc<Shared>, Option<ScopedJoinHandle<'s, ()>>)>,
 }
 
 impl<'s> Peer<'s> {
     pub(crate) fn start<'e>(scope: &'s Scope<'s, 'e>, setup: Setup<'e>) -> std::io::Result<Self> {
         let Setup {
-            far,
+            mut far,
             wire,
             bodies,
             classes,
-            cpus,
+            mut cpus,
             form,
+            watch,
         } = setup;
         let mut peer = Self {
             threads: Vec::with_capacity(PEERS),
             threads_of: Vec::new(),
             left: Default::default(),
             taken: 0,
+            watcher: None,
         };
+        if let Some(cpu) = watch.seat(form, &cpus) {
+            cpus.retain(|peer| *peer != cpu);
+            let watcher = far.watcher(wire.bounds().0);
+            let shared = Arc::new(Shared::default());
+            let state = Arc::clone(&shared);
+            let thread = std::thread::Builder::new()
+                .name("cell-watch".to_owned())
+                .spawn_scoped(scope, move || {
+                    if let Err(failed) = seat(Some(cpu)) {
+                        state.mail().failed.get_or_insert(failed);
+                    }
+                    watcher.run(loads::clock, || state.stopped());
+                })?;
+            peer.watcher = Some((shared, Some(thread)));
+        }
         let mut lanes: Vec<_> = far.ports.into_iter().enumerate().collect();
         let split = if cpus.len() < PEERS { PEERS } else { 1 };
         let mut cpus = cpus.into_iter();
@@ -369,8 +424,8 @@ impl<'s> Peer<'s> {
     }
 
     fn failed(&self) -> Result<(), String> {
-        let mut failed =
-            (self.threads.iter()).filter_map(|(shared, _)| shared.mail().failed.clone());
+        let mut failed = (self.threads.iter().chain(&self.watcher))
+            .filter_map(|(shared, _)| shared.mail().failed.clone());
         failed.next().map_or(Ok(()), Err)
     }
 
@@ -383,13 +438,19 @@ impl<'s> Peer<'s> {
                 return Err("a peer's thread panicked".to_owned());
             }
         }
+        if let Some((shared, thread)) = &mut self.watcher {
+            shared.stop.store(true, Ordering::Release);
+            if thread.take().is_some_and(|thread| thread.join().is_err()) {
+                return Err("the watcher's thread panicked".to_owned());
+            }
+        }
         self.failed()
     }
 }
 
 impl Drop for Peer<'_> {
     fn drop(&mut self) {
-        for (shared, _) in &self.threads {
+        for (shared, _) in self.threads.iter().chain(&self.watcher) {
             shared.stop.store(true, Ordering::Release);
         }
     }

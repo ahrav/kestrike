@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use super::loads::{self, Answer, End, Peer as _, Planned};
 use super::memory::{Far, Memory, Rings};
 use super::ops::{Class, Compare, Op};
-use super::peer::{Form, GETS, LARGE as LARGE_PUTS, Peer, Phase, Setup, Wire};
+use super::peer::{Form, GETS, LARGE as LARGE_PUTS, Peer, Phase, Setup, Watch, Wire};
 use crate::net::owner_tests::{OWNER, PRINCIPALS, entries, packet_arena};
 use crate::net::put_tests::fenced_coverage;
 use crate::net::{
@@ -17,7 +17,7 @@ use crate::storage::owner_fixture::{Device, SimControl, SimDisk, TestPlatform, a
 use crate::storage::store::Client as StoreClient;
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store_tests::seeded_under;
-use crate::storage::{Crc32c, EngineBudget, PoolKind};
+use crate::storage::{CpuSet, Crc32c, EngineBudget, PoolKind};
 
 const PATIENCE: Duration = Duration::from_secs(30);
 const CLASSES: [Class; 2] = [
@@ -107,10 +107,14 @@ impl Scene<'_, '_, '_, '_> {
     }
 
     fn answered(&mut self, sends: &[Planned]) -> Vec<Answer> {
-        self.peer.offer(sends).expect("the peer takes the phase");
+        let begin = self.peer.offer(sends).expect("the peer takes the phase");
         let mut answers = Vec::new();
         self.turn_until(|scene| scene.peer.take(&mut answers).expect("the peer stands"));
         assert_eq!(answers.len(), sends.len(), "one answer a send");
+        for (send, answer) in sends.iter().zip(&answers) {
+            let ahead = (1..begin + send.at).contains(&answer.sent);
+            assert!(!ahead, "a send ahead of its instant: {answer:?}");
+        }
         answers
     }
 }
@@ -142,6 +146,7 @@ struct Asked {
     fenced: bool,
     stranger: bool,
     form: Form,
+    watched: bool,
 }
 
 const PLAIN: Asked = Asked {
@@ -149,17 +154,26 @@ const PLAIN: Asked = Asked {
     fenced: true,
     stranger: false,
     form: Form::Client,
+    watched: false,
 };
 
-/// Runs `body` under each form of the peers.
+/// Runs `body` under each form of the peers, and under the laid one with a thread that hands its datagrams over.
 fn each(asked: Asked, body: impl Fn(Scene<'_, '_, '_, '_>)) {
     for form in [Form::Client, Form::Laid, Form::Unlaid] {
         scene(Asked { form, ..asked }, &body);
     }
+    let watched = Asked {
+        form: Form::Laid,
+        watched: true,
+        ..asked
+    };
+    scene(watched, &body);
 }
 
 fn scene<R>(asked: Asked, body: impl FnOnce(Scene<'_, '_, '_, '_>) -> R) -> R {
     let bodies = bodies();
+    let permitted = CpuSet::current().expect("the thread's affinity reads");
+    let processor = permitted.cpus().last().expect("a permitted processor");
     let (storage, buffers) = (storage(8), arena(8));
     let packets = packet_arena(asked.rings.0 + 48, 16384);
     let receive = PacketPool::new(&packets, PoolKind::PacketReceive, asked.rings.0 + 24)
@@ -217,6 +231,10 @@ fn scene<R>(asked: Asked, body: impl FnOnce(Scene<'_, '_, '_, '_>) -> R) -> R {
             classes: &CLASSES,
             cpus: Vec::new(),
             form: asked.form,
+            watch: match asked.watched {
+                true => Watch::At(processor),
+                false => Watch::None,
+            },
         };
         body(Scene {
             owner,

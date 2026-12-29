@@ -52,6 +52,70 @@ fn a_peer_waits_for_a_posted_buffer_and_hands_datagrams_over_in_any_order() {
     assert!(port.enter().expect("open rings").acquire().is_some());
 }
 
+/// Ends the watcher's loop where a check of its case fails.
+struct Over<'a>(&'a AtomicBool);
+
+impl Drop for Over<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn a_watched_datagram_leaves_at_its_instant_and_a_prompt_one_passes_it() {
+    let packets = packet_arena(8, 16384);
+    let pool = PacketPool::new(&packets, PoolKind::PacketReceive, 6).expect("a receive pool");
+    let rings = Rings::new(4, 4);
+    let mut owner = Memory::over(Arc::clone(&rings));
+    let mut far = Far::over(rings);
+    let watcher = far.watcher(4);
+    let [mut port, _] = far.ports;
+    let (now, over) = (AtomicU64::new(50), AtomicBool::new(false));
+    let mut taken = || {
+        let (mut into, mut meta) = ([const { None }; 4], [Received::default(); 4]);
+        let count = owner
+            .receive(&pool, &mut into, &mut meta)
+            .expect("open rings");
+        let leases = into.iter().flatten().take(count);
+        leases
+            .map(|lease| lease.bytes().to_vec())
+            .collect::<Vec<_>>()
+    };
+    assert!(taken().is_empty());
+    std::thread::scope(|scope| {
+        let _over = Over(&over);
+        let (clock, stopped) = (&now, &over);
+        scope.spawn(move || {
+            let clock = || Some(clock.load(Ordering::SeqCst));
+            watcher.run(clock, || stopped.load(Ordering::SeqCst));
+        });
+        let mut waited = || {
+            let until = std::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                let bytes = taken();
+                if !bytes.is_empty() || std::time::Instant::now() > until {
+                    return bytes;
+                }
+                std::thread::yield_now();
+            }
+        };
+        let mut inside = port.enter().expect("open rings");
+        let mut timed = inside.acquire().expect("the first of two buffers");
+        let mut prompt = inside.acquire().expect("the second of two buffers");
+        assert!(inside.write(&mut timed, 0, b"timed") && inside.write(&mut prompt, 0, b"prompt"));
+        inside.hand_at(timed, 5, 100, &[3]);
+        inside.hand(prompt, 6);
+        drop(inside);
+        assert_eq!(waited(), [b"prompt"]);
+        assert_eq!(port.left(3), 0);
+        now.store(100, Ordering::SeqCst);
+        assert_eq!(waited(), [b"timed"]);
+        assert_eq!(port.left(3), 100);
+        port.unmark(3);
+        assert_eq!(port.left(3), 0);
+    });
+}
+
 #[test]
 fn a_send_past_the_ring_is_kept_by_the_owner_and_a_read_piece_returns_at_the_next_reclaim() {
     let buffers = arena(1);

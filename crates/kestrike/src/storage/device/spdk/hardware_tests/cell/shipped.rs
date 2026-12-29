@@ -14,7 +14,7 @@ use super::device::{no_iommu_allowed, noted};
 use super::loads::Flags;
 use super::memory::{Far, Memory, Rings, TX_RING};
 use super::owner::Cut;
-use super::peer::{Form, Wire};
+use super::peer::{Form, Watch, Wire};
 use crate::bind::{FreshRecords, Metadata, NvmeBinding, identity_reach};
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
@@ -184,6 +184,7 @@ pub(super) struct Seats {
     pub node: Option<u32>,
     pub peers: Vec<usize>,
     pub form: Form,
+    pub watch: Watch,
 }
 
 impl Seats {
@@ -195,6 +196,7 @@ impl Seats {
             node: None,
             peers: Vec::new(),
             form: Form::Laid,
+            watch: Watch::None,
         }
     }
 }
@@ -1242,6 +1244,7 @@ where
             "lane_and_recovery": seats.recovery.cpus().collect::<Vec<_>>(),
             "peers": seats.peers,
             "peers_run": seats.form.word(),
+            "watcher": seats.watch.seat(seats.form, &seats.peers),
             "node": seats.node,
         }),
         work,
@@ -1464,6 +1467,13 @@ fn apart(seats: &Seats, checks: &[usize]) -> Result<usize, String> {
     if shared(owner) || seats.peers.contains(&owner) {
         return Err(format!(
             "seats: processor {owner} is the owner's and another thread's"
+        ));
+    }
+    if let Watch::At(cpu) = seats.watch
+        && (shared(cpu) || cpu == owner || seats.peers.contains(&cpu))
+    {
+        return Err(format!(
+            "seats: processor {cpu} is the watcher's and another thread's"
         ));
     }
     match seats.peers.iter().find(|cpu| shared(**cpu)) {
