@@ -295,7 +295,7 @@ pub use ena::{
 #[cfg(test)]
 pub(crate) use ena::{CAUSE_TURNS, rx_ring_for};
 #[cfg(any(test, kestrike_lab))]
-pub(crate) use ena_reset::{At, DEV_CTL, DeviceRegisters, Register, reset_shown};
+pub(crate) use ena_reset::{At, DEV_CTL, DeviceRegisters, Register, reset_awaited, reset_shown};
 #[cfg(test)]
 pub(crate) use ena_reset::{DEV_RESET, QUEUE_ADDRESSES, RESET_IN_PROGRESS};
 #[cfg(test)]

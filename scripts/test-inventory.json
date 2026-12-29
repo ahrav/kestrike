@@ -8396,6 +8396,7 @@
             "storage::device::spdk::quiet_port::tests::a_request_that_stays_pending_behind_the_open_is_refused_ahead_of_every_register",
             "storage::device::spdk::quiet_port::tests::a_reset_that_never_ends_is_refused_behind_both_writes",
             "storage::device::spdk::quiet_port::tests::a_reset_that_never_reads_in_progress_is_refused_behind_one_write",
+            "storage::device::spdk::quiet_port::tests::a_reset_that_reads_in_progress_again_behind_its_end_is_refused_with_no_second_end",
             "storage::device::spdk::quiet_port::tests::a_start_behind_one_killed_between_the_reset_s_two_writes_ends_that_reset_and_makes_a_whole_one",
             "storage::device::spdk::quiet_port::tests::a_status_that_does_not_read_ready_with_no_reset_in_progress_is_refused_at_the_certificate",
             "storage::device::spdk::quiet_port::tests::a_wait_is_held_to_the_device_s_own_reset_timeout",

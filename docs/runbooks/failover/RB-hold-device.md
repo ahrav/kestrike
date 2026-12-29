@@ -1017,8 +1017,8 @@ taken ahead of the first call of either function, and each proof reads the funct
 the open of its device file and ahead of its first write. The proof of the network function
 (`storage/device/spdk/quiet_port.rs`) opens the function's device file, at which the kernel clears bus
 mastering and resets the function, and reads bus mastering clear with no request pending. It then resets the device through the
-device's own registers by two writes. A device that still shows the reset of a start that was killed between
-those two writes is taken out of it first, by a write of 0 and a bounded wait until the reset reads off. The proof
+device's own registers by two writes. An owner's start takes a device that still shows the reset of a start killed
+between those two writes out of it first, by a write of 0 and a bounded wait until the reset reads off. The proof
 reads back the reset seen on and then off, the three admin queue
 addresses at 0, bus mastering clear and Transactions Pending clear. A function that shows no function-level
 reset, one that another process holds open, and one whose reset at the open did not work are refused ahead
@@ -1080,10 +1080,10 @@ proof refuses
 ahead of every device access, with `the mapped device entry carries no mark of the instance its bind bound`.
 Over a record of format 5 the start goes on to the claims and the proofs above. On one host of
 one instance type, 29 kills of a serving owner each ended with the owner serving again and no boot behind the
-kill. An owner killed inside its own proof can leave the network device in its reset: the next start ends that
-reset and makes a whole one of its own, as above. A device that does not end it is refused at step 6 with
-`reset in progress stayed set in DEV_STS`, and the reboot that the line asks for is the way on. No device ran that
-first write.
+kill. An owner killed inside its own proof can leave the network device in its reset: the owner's next start ends
+that reset and makes a whole one of its own, as above. A device that does not end it is refused at step 6 with
+`the reset that stood on entry: reset in progress stayed set in DEV_STS`, and the reboot that the line asks for is
+the way on. No device ran that first write.
 
 A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) is given no standby, so
 nothing serves it until a start passes.
@@ -1205,7 +1205,8 @@ release held behind one, and a start or an incarnation that unwound print a line
   of the proof on each start: the controller does not read as stopped, or the function keeps a request
   pending; ask for the reboot and name the step. The line names
   `the network function at <address>: step 6` and reads `reset in progress stayed set in DEV_STS`: the device did
-  not end a reset, the start's own or one that a killed start left. Ask for the reboot at the first such line. The runs behind the reboot end with status 1 and the line
+  not end a reset, the start's own or, where `the reset that stood on entry:` stands ahead of those words, one that
+  a killed start left. Ask for the reboot at the first such line. The runs behind the reboot end with status 1 and the line
   of the mappings that the Expected invariant gives: no bind of the new boot stands; read the state of the
   unit `kestrike-bind.service` where the host has it, and take the bind to
   [the bind at boot](RB-bind-volume.md#the-bind-at-boot). A line that holds `this owner's earlier files keep their pages` asks for the reboot of step M1, with status 1 as well. The runs end with another status than 10 and

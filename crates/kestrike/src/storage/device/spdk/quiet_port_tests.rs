@@ -849,7 +849,7 @@ fn a_start_behind_one_killed_between_the_reset_s_two_writes_ends_that_reset_and_
             "registers: DEV_STS",
             "registers: DEV_STS",
         ];
-        let order = [&ORDER[..12], &ended, &ORDER[12..], &CLOSES[..2]].concat();
+        let order = [&ORDER[..12], &ended, &ORDER[7..], &CLOSES[..2]].concat();
         assert_eq!(double.log()[behind..], order, "place {place}");
     }
 }
@@ -861,7 +861,7 @@ fn a_device_that_ignores_the_end_of_an_earlier_reset_is_refused_with_no_reset_be
         ends: None,
         ..Scene::killed()
     };
-    let why = "reset in progress stayed set in DEV_STS for 2s";
+    let why = "the reset that stood on entry: reset in progress stayed set in DEV_STS for 2s";
     let left = refuses(scene.clone(), (Step::Reset, why), &[0]);
     assert_eq!(left.waited, Duration::from_millis(2_005));
     assert_eq!(status_reads(&left), 204, "step 5's and the wait's 203");
@@ -869,8 +869,20 @@ fn a_device_that_ignores_the_end_of_an_earlier_reset_is_refused_with_no_reset_be
         write_fails: Some(0),
         ..scene
     };
-    let why = "the write of DEV_CTL 0: broken pipe";
+    let why = "the reset that stood on entry: the write of DEV_CTL 0: broken pipe";
     refuses(scene, (Step::Reset, why), &[]);
+}
+
+#[test]
+fn a_reset_that_reads_in_progress_again_behind_its_end_is_refused_with_no_second_end() {
+    let scene = Scene {
+        status: RESETTING,
+        planted: vec![(Register::DevSts, 4, Planted::Reads(RESETTING))],
+        ..Scene::killed()
+    };
+    let why = "DEV_STS 0x00000009 reads a reset in progress ahead of the write";
+    let left = refuses(scene, (Step::Registers, why), &[0]);
+    assert_eq!(status_reads(&left), 5, "1 + the end's 3 + 1");
 }
 
 #[test]
