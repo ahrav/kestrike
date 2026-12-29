@@ -630,15 +630,17 @@ fn a_refresh_request_in_flight_at_the_end_of_the_wait_does_not_hold_the_call() {
 /// In the first pass the metadata service answers the document as it is
 /// asked, the refresh ends inside the first call's wait, and no call is
 /// lost. In the second it holds the document until the first call has
-/// ended at its wait, and answers that one request: the first call is
-/// lost alone, and the credentials of its refresh serve every later call
-/// with no further metadata request.
+/// ended at its wait and the service has read that call's three requests,
+/// and answers the held one: the first call is lost alone, and the
+/// credentials of its refresh serve every later call with no further
+/// metadata request.
 #[test]
 fn a_refresh_that_outlasts_its_calls_wait_serves_every_later_call() {
     for (outlasts, answered) in [(false, 12), (true, 11)] {
         let (mut rig, release) = held_rig(DOCUMENT_PATH, Duration::from_secs(1));
         let first = if outlasts {
             let ended = rig.client.send_until(&call(), Instant::now() + BRIEF);
+            assert_eq!(rig.metadata.served.await_requests(3), 3);
             release.send(()).unwrap();
             ended
         } else {
@@ -705,14 +707,22 @@ fn a_late_document_that_has_expired_leaves_the_held_credentials_in_use() {
     assert_eq!(server.served.requests(), 6);
 }
 
+/// The first call's refresh has asked for the document ahead of the
+/// second call, so the second call waits for a refresh that it did not
+/// begin.
 #[test]
 fn a_call_waits_for_the_running_refresh_inside_its_own_wait() {
     let (server, release) = held_metadata(DOCUMENT_PATH);
     let clock = Manual::at(origin());
     let mut role = Role::at(server.address);
-    let start = Instant::now();
-    let ended = [(); 2].map(|()| role.keys(&clock, Instant::now() + BRIEF).map(|_| ()));
-    let waited = start.elapsed();
+    let mut waited = Duration::ZERO;
+    let ended = [(); 2].map(|()| {
+        let start = Instant::now();
+        let ended = role.keys(&clock, start + BRIEF).map(|_| ());
+        waited += start.elapsed();
+        assert_eq!(server.served.await_requests(3), 3);
+        ended
+    });
     release.send(()).unwrap();
     assert_eq!(ended, [Err(ErrorKind::TimedOut); 2]);
     assert!(waited >= 2 * BRIEF, "{waited:?}");
