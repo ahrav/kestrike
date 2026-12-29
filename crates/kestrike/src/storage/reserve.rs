@@ -84,7 +84,10 @@ use super::tables::{
     EXTENT_REFUSED, PoolAccess, SEQUENCE_REFUSED, SlotIndex, SlotState, Tables, hold_extent,
     release_extent,
 };
-use super::word::{self, FLAGS, INCARNATION, MARKER, POLICY, STATE, VISITED, WRITE_FAILED};
+use super::word::{
+    self, FLAGS, INCARNATION, MARKER, POLICY, RANGE_DROPPED, STATE, VISITED, WRITE_FAILED,
+    WRITE_MARKS,
+};
 
 /// Why a reservation produced no allocation. Every variant leaves existing
 /// allocations, identities and charges untouched.
@@ -439,7 +442,13 @@ fn claim(
                 .expect("the take's preflight covered the give-back");
             restore_slot(tables, window, slot);
             return Err(match refusal {
-                ExtentRefusal::NoFit { .. } => ReserveError::PayloadFull,
+                ExtentRefusal::NoFit { .. } => {
+                    // On `NoFit`, the pool has enough claimable units for the request, but the extent search found
+                    // no suitable run.
+                    live.telemetry().keep_run(tables, u64::from(units));
+                    tables.bound_runs();
+                    ReserveError::PayloadFull
+                }
                 ExtentRefusal::BudgetExhausted => {
                     // An unfunded search spends the remainder, as an unfunded
                     // take does.
@@ -467,20 +476,6 @@ fn claim(
         incarnation,
         locator,
     })
-}
-
-/// Takes `units` of a returned retired extent off the retired charge.
-///
-/// # Panics
-///
-/// If the charge holds fewer units, which only a drift of its accounting
-/// produces; the caller holds the gate, so the panic poisons it.
-fn retire_units(tables: &mut Tables<'_>, units: u32) {
-    tables.domain.retired_units = tables
-        .domain
-        .retired_units
-        .checked_sub(u64::from(units))
-        .expect("the retired charge holds every retired extent's units");
 }
 
 /// Whether the retired charge has reached the allowance `T` of a storage
@@ -557,6 +552,9 @@ pub(super) fn install_filling(
         panic!("a free slot's word changed under the pool gate");
     }
     record.set_locator(locator);
+    if let Some(Held::Direct(extent)) = Held::decode(locator) {
+        live.place.link(slot, extent.start_unit());
+    }
     // The record's tail, so every gate holder derives the payload the
     // ledger names from the slot's own tables until the return.
     tables.tails[slot] = (record_len % IO_UNIT as u64) as u16;
@@ -584,6 +582,8 @@ pub(crate) struct Restored {
     pub(crate) locator: ExtentLocator,
     /// `tail` is the record length modulo `IO_UNIT` in bytes, as `Tables::tails` keeps it; zero means the last unit is full.
     pub(crate) tail: u16,
+    /// `visited` is the read mark the loaded entry carries.
+    pub(crate) visited: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -713,7 +713,7 @@ pub(crate) fn return_extent(
     // relaxed read-modify-write is a check, not the synchronization; it
     // extends every release sequence on the word to the next claim.
     let previous = pool.records()[slot].ident.fetch_and(
-        !(FLAGS | VISITED | STATE | POLICY | MARKER | WRITE_FAILED),
+        !(FLAGS | VISITED | STATE | POLICY | MARKER | WRITE_MARKS),
         Ordering::Relaxed,
     );
     assert!(
@@ -729,11 +729,13 @@ pub(crate) fn return_extent(
     if previous & (word::ABANDONED | word::RETIRED) == word::ABANDONED {
         unmark_parked_slot(pool.parked_slots(), slot);
     }
+    if let Held::Direct(locator) = tables.held(slot) {
+        pool.place.unlink(slot, locator.start_unit());
+    }
     // The record's locator, fixed since the claim, names what the allocator
     // and, for a sequence, the arena take back; an extent whose units are not all held is corrupt, and the
     // panic poisons the gate the caller holds.
-    let failed = previous & WRITE_FAILED != 0;
-    let returned = return_held(tables, pool, slot, phase, failed);
+    let returned = return_held(tables, pool, slot, phase, previous & WRITE_MARKS);
     let units = returned.units;
     #[cfg(test)]
     RETURN_VISITS.with(|total| total.set(total.get() + returned.visits));
@@ -751,7 +753,7 @@ pub(crate) fn return_extent(
         HeldPhase::Retired => {
             tables.unmark_retired(slot);
             tables.state.ledger.retired -= 1;
-            retire_units(tables, units);
+            tables.uncharge(slot, units, true);
         }
     }
     returned
@@ -780,19 +782,15 @@ fn return_held(
     pool: &Pool,
     slot: usize,
     phase: HeldPhase,
-    failed: bool,
+    failed: u64,
 ) -> Returned {
     let tail = tables.tails[slot];
     let returned = match tables.held(slot) {
         Held::Direct(locator) => {
             let payload = pool.extent_payload(locator, Some(tail));
             let extents = &mut tables.extents();
-            // A direct slot's failed-write mark applies to its sole extent.
-            // The take clears that extent's waiting ranges.
-            if failed {
-                pool.failed_writes.take(locator);
-            }
-            let (freed, visits) = give_back(extents, pool, locator, (phase, payload), failed);
+            let marked = failed & WRITE_FAILED != 0;
+            let (freed, visits) = give_back(extents, pool, locator, (phase, payload), marked);
             Returned {
                 units: locator.len_units(),
                 freed,
@@ -824,7 +822,7 @@ fn return_sequence(
     pool: &Pool,
     (block, count, owner): (Block, u32, AllocationId),
     tail: u16,
-    (phase, failed): (HeldPhase, bool),
+    (phase, failed): (HeldPhase, u64),
 ) -> Returned {
     let (mut units, mut freed, mut visits) = (0, 0, 0);
     // The run of adjoining popped extents not yet returned: its first and
@@ -845,7 +843,7 @@ fn return_sequence(
             payload <= locator.len_units() as usize * IO_UNIT,
             "{EXTENT_REFUSED}"
         );
-        let offered = failed && located(pool, locator);
+        let offered = take_failed(pool, failed, locator);
         if let Some(held) = try_hold(&mut extents, pool, locator, (phase, payload), offered) {
             visits += held;
             continue;
@@ -873,6 +871,12 @@ fn return_sequence(
         freed,
         visits: visits + BlockArena::FREE_STEPS - steps.remaining(),
     }
+}
+
+#[cfg(test)]
+pub(super) fn return_planted(tables: &mut Tables<'_>, pool: &Pool, slot: usize) {
+    let failed = tables.word(slot) & WRITE_MARKS;
+    return_held(tables, pool, slot, HeldPhase::Retired, failed);
 }
 
 /// `units` counts all returned units; `freed` counts the subset that joined the free set.
@@ -934,7 +938,6 @@ pub(crate) fn return_last(
         "an extent returned while a right or the anchor is outstanding, or with a malformed word"
     );
     let owner = AllocationId::new(SlotIndex(slot), word::incarnation(current));
-    let failed = current & WRITE_FAILED != 0;
     let tail = tables.tails[slot];
     let (mut arena, mut extents) = tables.blocks_and_extents();
     let mut prefix = arena.open(block, owner, count).expect(SEQUENCE_REFUSED);
@@ -950,7 +953,7 @@ pub(crate) fn return_last(
         payload <= locator.len_units() as usize * IO_UNIT,
         "{EXTENT_REFUSED}"
     );
-    let offered = failed && located(pool, locator);
+    let offered = take_failed(pool, current & WRITE_MARKS, locator);
     let (freed, visits) = give_back(&mut extents, pool, locator, (phase, payload), offered);
     let extent = ReturnedExtent {
         index,
@@ -961,20 +964,20 @@ pub(crate) fn return_last(
     tables.bound_runs();
     tables.queue().returned_part(extent.units, current);
     if phase == HeldPhase::Retired {
-        retire_units(tables, extent.units);
+        tables.uncharge(slot, extent.units, false);
     }
     #[cfg(test)]
     RETURN_VISITS.with(|total| total.set(total.get() + extent.visits));
     Some(extent)
 }
 
-/// A matching record identifies `locator`, an extent of a marked sequence, as an extent the failed command may
-/// have written, and `located` clears that record. After `FailedWrites::record` drops a range, `located` returns
-/// true for every extent of a marked sequence.
 #[inline(always)]
-fn located(pool: &Pool, locator: ExtentLocator) -> bool {
+fn take_failed(pool: &Pool, failed: u64, locator: ExtentLocator) -> bool {
+    if failed & WRITE_FAILED == 0 {
+        return false;
+    }
     let recorded = pool.failed_writes.take(locator);
-    recorded || pool.failed_writes.dropped()
+    recorded || failed & RANGE_DROPPED != 0
 }
 
 /// Returns the units freed and the visits counted.

@@ -10,7 +10,7 @@ use super::ids::{Incarnation, KeyId, Label, OpId, Ordinal, SessionId};
 use super::obligation::Obligation;
 use super::outcome::{Failure, Outcome};
 use super::row::{Field, Row};
-use super::verdict::{Activations, Inconclusive, Violation};
+use super::verdict::{Activations, Inconclusive, RuleText, Violation};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Entry {
@@ -29,7 +29,7 @@ pub(crate) struct Catalog {
     written_at: HashMap<(KeyId, Label), Option<Ordinal>>,
 }
 
-const fn fail(obligation: Obligation, op: OpId, rule: &'static str) -> Violation {
+const fn fail(obligation: Obligation, op: OpId, rule: RuleText) -> Violation {
     Violation {
         obligation,
         op,
@@ -215,7 +215,7 @@ pub(crate) fn judge_deliveries(
             return Err(fail(
                 Obligation::Bytes,
                 delivery.op,
-                "delivered label has no content",
+                rule!("delivered label has no content"),
             ));
         };
         if delivery.metadata_len != Some(entry.metadata_len)
@@ -224,7 +224,7 @@ pub(crate) fn judge_deliveries(
             return Err(fail(
                 Obligation::Bytes,
                 delivery.op,
-                "delivered lengths differ from the label's content",
+                rule!("delivered lengths differ from the label's content"),
             ));
         }
         if delivery.session != Some(entry.session)
@@ -233,7 +233,7 @@ pub(crate) fn judge_deliveries(
             return Err(fail(
                 Obligation::Bytes,
                 delivery.op,
-                "delivered identity differs from the acquired content",
+                rule!("delivered identity differs from the acquired content"),
             ));
         }
         let examined_header = outcome == Outcome::Complete
@@ -244,7 +244,7 @@ pub(crate) fn judge_deliveries(
             return Err(fail(
                 Obligation::Bytes,
                 delivery.op,
-                "a delivery of content from a superseded session",
+                rule!("a delivery of content from a superseded session"),
             ));
         }
         if owner != key {
@@ -252,14 +252,14 @@ pub(crate) fn judge_deliveries(
                 return Err(fail(
                     Obligation::Bytes,
                     delivery.op,
-                    "a colliding candidate delivered another key's bytes",
+                    rule!("a colliding candidate delivered another key's bytes"),
                 ));
             }
             if matches!(outcome, Outcome::Damaged(Failure::ChunkMismatch { .. })) {
                 return Err(fail(
                     Obligation::Bytes,
                     delivery.op,
-                    "a colliding candidate passed header verification",
+                    rule!("a colliding candidate passed header verification"),
                 ));
             }
             if outcome.carries_information() {
@@ -302,34 +302,34 @@ fn judge_payload(
         Outcome::Complete => (
             prefix && payload.len() == total,
             Obligation::Bytes,
-            "a complete read returned bytes other than the label's content",
+            rule!("a complete read returned bytes other than the label's content"),
         ),
         Outcome::Damaged(Failure::HeaderMismatch) => (
             payload.is_empty(),
             Obligation::Contain,
-            "bytes were exposed before a header mismatch",
+            rule!("bytes were exposed before a header mismatch"),
         ),
         Outcome::Damaged(Failure::ChunkMismatch { index }) => (
             prefix
                 && payload.len() < total
                 && payload.len() == geometry.verified_prefix(index, total),
             Obligation::Contain,
-            "bytes from a failed chunk or a later one were exposed",
+            rule!("bytes from a failed chunk or a later one were exposed"),
         ),
         Outcome::NoInformation(_) if refused => (
             payload.is_empty(),
             Obligation::Contain,
-            "a refused read exposed bytes",
+            rule!("a refused read exposed bytes"),
         ),
         _ if !prefix => (
             false,
             Obligation::Contain,
-            "a failed read exposed bytes outside the verified prefix",
+            rule!("a failed read exposed bytes outside the verified prefix"),
         ),
         _ => (
             geometry.is_verified_boundary(payload.len(), total),
             Obligation::Contain,
-            "a failed read exposed bytes past a verified chunk boundary",
+            rule!("a failed read exposed bytes past a verified chunk boundary"),
         ),
     };
     if holds {

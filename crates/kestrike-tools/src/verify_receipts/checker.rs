@@ -22,7 +22,7 @@ use crate::genmc::refusal::Error as JudgeError;
 use crate::json::{Object, Text, Value};
 use crate::judge_quint::{CI_RUN, HOST_RUN};
 use crate::text::text;
-use crate::{genmc, judge_tlc, python};
+use crate::{genmc, judge_tlc, kani, python};
 
 /// The tag comparison lanes, one for each architecture. Both share one declaration and one judge.
 pub const TAG_COMPARE: [&str; 2] = ["tag-compare-x86-64", "tag-compare-aarch64"];
@@ -85,6 +85,17 @@ impl Checker {
 
     pub fn profiled(&self) -> bool {
         PROFILED.contains(&self.job)
+    }
+
+    /// `admission_files` names the files that the catalog's judgment reads by their paths in
+    /// the checkout where it reads this checker's declaration: the declaration, and for the
+    /// Kani lane, whose judge expands its declaration against the Verus lane's, that lane's
+    /// declaration and its trust inventory as well.
+    pub(super) fn admission_files(&self) -> Vec<&'static str> {
+        match self.job {
+            "kani" => vec![self.declaration, kani::VERUS, kani::INVENTORY],
+            _ => vec![self.declaration],
+        }
     }
 }
 
@@ -219,7 +230,8 @@ pub fn derive_checker_receipt(
     })
 }
 
-/// `listed_paths` starts `<tool> <command>` under `limit` and reads its output as UTF-8 and as
+/// `listed_paths` starts `<tool> <command>` under `limit`, with `--evidence=<evidence>` for a
+/// given `evidence`, and parses its UTF-8 output as
 /// strict JSON: one array of nonempty strings. Each string is a path, joined to the top level of
 /// `starts`, so an absolute path stands as the judge printed it.
 ///
@@ -232,8 +244,12 @@ fn listed_paths(
     limit: Limit,
     tool: &str,
     command: &str,
+    evidence: Option<&Path>,
 ) -> Result<Vec<PathBuf>, Fault> {
-    let printed = starts.json(tool, &[OsString::from(command)], limit, &[])?;
+    let words: Vec<OsString> = std::iter::once(OsString::from(command))
+        .chain(evidence.map(|evidence| option("--evidence", evidence.as_os_str())))
+        .collect();
+    let printed = starts.json(tool, &words, limit, &[])?;
     let refused = |reason: &str| {
         let sentence = text!(*tool, " ", *command, " printed no list of paths: ", *reason);
         Fault::from(Crash::new(sentence))
@@ -302,21 +318,15 @@ fn repository_paths(
 }
 
 /// `patches` returns the entries of `folder` whose names end in `.patch`, in ascending order of
-/// their names' bytes. A `folder` that is missing, is no directory, or refuses its listing gives
-/// no entry.
+/// their names' bytes. It returns an empty list when opening `folder` yields `ENOENT`, `ENOTDIR` or
+/// `ELOOP`.
 fn patches(folder: &Path) -> Result<Vec<PathBuf>, Fault> {
     let listed = fs::read_dir(folder).and_then(|entries| {
         entries
             .map(|entry| entry.map(|entry| entry.file_name()))
             .collect::<io::Result<Vec<_>>>()
     });
-    let absent = [
-        libc::ENOENT,
-        libc::ENOTDIR,
-        libc::ELOOP,
-        libc::EACCES,
-        libc::EPERM,
-    ];
+    let absent = [libc::ENOENT, libc::ENOTDIR, libc::ELOOP];
     let mut names = match listed {
         Ok(names) => names,
         Err(error)
@@ -392,20 +402,23 @@ fn litmus_tests(litmus: &Path, tests: &Value) -> Result<Vec<PathBuf>, Fault> {
 /// list of `quint` that is no lines of distinct repository paths, and for a declaration
 /// [`read_json`] refuses;
 /// an `OSError` fault if listing `tla` fails; a system fault if listing `patches` fails with an
-/// error other than `ENOENT`, `ENOTDIR`, `ELOOP`, `EACCES`, or `EPERM`; and a `TypeError`
+/// error other than `ENOENT`, `ENOTDIR` or `ELOOP`; and a `TypeError`
 /// fault for a declaration that is no object, for `tests` that are neither an object nor an
 /// array, and for test names that Python's `<` leaves unordered.
 pub fn checker_inputs(
     starts: &Starts,
     limit: Limit,
     checker: &Checker,
+    evidence: &Path,
 ) -> Result<Vec<PathBuf>, Fault> {
     let top = starts.top();
     let declaration = top.join(checker.declaration);
-    let listed = |command: &str| listed_paths(starts, limit, checker.tool, command);
+    let listed =
+        |command: &str, evidence| listed_paths(starts, limit, checker.tool, command, evidence);
     let mut inputs = vec![declaration.clone()];
     match checker.job {
-        "verus" | "kani" => return listed("committed"),
+        "verus" => return listed("committed", None),
+        "kani" => return listed("committed", Some(evidence)),
         "tlc" => inputs.extend(judge_tlc::model_files(top).map_err(judge_fault)?),
         QUINT => inputs.extend(repository_paths(
             starts,
@@ -423,7 +436,7 @@ pub fn checker_inputs(
                 let litmus = declaration.with_file_name("litmus");
                 inputs.extend(litmus_tests(&litmus, tests)?);
             } else {
-                let sources = listed("declared-sources")?;
+                let sources = listed("declared-sources", None)?;
                 inputs.push(top.join(CHECKERS[0].declaration));
                 inputs.push(declaration.with_file_name("provision.sh"));
                 inputs.extend(patches(&declaration.with_file_name("patches"))?);

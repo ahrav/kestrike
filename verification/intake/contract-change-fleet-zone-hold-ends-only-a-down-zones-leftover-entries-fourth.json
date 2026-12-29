@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-zone-hold-ends-only-a-down-zones-leftover-entries-fourth",
+  "kind": "contract-change",
+  "changed": "The transition and the invariant of fleet-zone-hold-ends-only-a-down-zones-leftover-entries. The zone loop ends a paired attach of a host in no role only while the record's owner serves, and no owner of a down zone serves, so the case's run takes no end of a leftover entry while the zone is down and ends each of the two once behind the return; the operator lists H5 retired once the zone is down, so the entry stays one the loop ends when H5 reports again. The witness of the ends' ticks reads ends-behind-the-return in place of ends-under-zone-hold, the exact-ends witness also refuses an end while the zone is down, and the altered copies count fifteen. The zone rule and its classifier are unchanged.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-zone-hold-ends-only-a-down-zones-leftover-entries",
+    "reason": "The invariant states the change in the clauses on the case's run. net::takeover_history_tests::fleet::zone_tests::a_zone_lost_after_a_pause_ends_only_the_resumed_hosts_leftover_entries asserts no end while the zone is down, the two ends behind the return and every tick behind it."
+  }
+}

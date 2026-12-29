@@ -50,7 +50,7 @@ use super::policy::PendingMark;
 use super::prefetch::hint_read;
 use super::shards::IndexImage;
 use super::volume::VolumeWatermarks;
-use crate::index::{Identity, Key, KeyHasher, KeyRoute, Prefetch, ValidatedIndex};
+use crate::index::{Identity, Key, KeyHasher, KeyPair, KeyRoute, Prefetch, ValidatedIndex};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use super::ValidatedConfig;
@@ -89,6 +89,13 @@ pub struct PoolReport {
     pub ledger: Option<PoolLedger>,
     /// Nonblocking gate attempts that found it busy or poisoned.
     pub failed_tries: usize,
+    /// Tries of the capture mutex that takers on the owner thread found held: a fill's publication, a removal, a
+    /// retirement, the delta writer's stage, the capture pass's calls, the warm install, the Headroom stage's read of
+    /// the suffix queue and the owner's own calls of the suffix entry; in a test build, each fired `capture-busy`
+    /// point of the simulation and each such try of a hardware case's rig at the membership lock as well. The read
+    /// of the suffix backlog for the host report's entry raises nothing, and the store lane's lost tries stand in
+    /// its completions and are no part of this count.
+    pub capture_lost: usize,
     /// Dropped owners whose ledger transition still awaits the gate.
     pub pending_marks: usize,
     /// The escrow `U`: units promised to builders and not yet placed, a
@@ -127,8 +134,12 @@ pub(super) struct Pool {
     /// `suffix_due` encodes when the delta writer must next check the suffix, in nanoseconds: `0` while a sealed
     /// block waits, the open block's flush time, and `u64::MAX` while nothing waits.
     pub(super) suffix_due: std::sync::atomic::AtomicU64,
+    pub(super) suffix_stamp: std::sync::atomic::AtomicU64,
     /// The [`CaptureEpoch`](super::recovery::CaptureEpoch): the count of wholesale membership replacements.
     pub(super) capture_epoch: std::sync::atomic::AtomicU64,
+    /// Tries of the capture mutex that takers on the owner thread found held ([`PoolReport::capture_lost`]). A
+    /// try that lands raises nothing here, and the count authorizes nothing.
+    pub(super) capture_lost: AtomicUsize,
     pub(super) control: Mapping,
     pub(super) image: PoolImage,
     /// The expiry sweep's deadline bound as the gate holder last published
@@ -138,6 +149,7 @@ pub(super) struct Pool {
     /// hold when the bound says nothing can be expired; the gate-held copy
     /// in the pool state stays the one the sweep decides by.
     pub(super) deadline_bound: AtomicU32,
+    pub(super) sweep_owed: AtomicUsize,
     /// Whether a warm attempt holds the restored slots it installed. The
     /// attempt sets it under the pool gate, in the hold that precedes its
     /// first install, and clears it under the pool gate at its readiness
@@ -145,6 +157,7 @@ pub(super) struct Pool {
     /// the storage's life. The close service reads it without the gate.
     pub(super) warm_hold: AtomicBool,
     pub(super) failed_writes: super::failed_writes::FailedWrites,
+    pub(super) place: super::place::PlaceLists,
 }
 
 impl Pool {
@@ -153,6 +166,16 @@ impl Pool {
     #[inline(always)]
     pub(super) fn publish_deadline_bound(&self, bound: u32) {
         self.deadline_bound.store(bound, Ordering::Relaxed);
+    }
+
+    pub(super) fn ask_sweep(&self) {
+        self.sweep_owed
+            .store(self.records().len(), Ordering::Relaxed);
+    }
+
+    pub(super) fn pay_sweep(&self, owed: usize, visited: usize) {
+        self.sweep_owed
+            .store(owed.saturating_sub(visited), Ordering::Relaxed);
     }
 
     /// Records that a warm attempt holds every restored slot it installs
@@ -168,6 +191,23 @@ impl Pool {
     pub(super) fn commit_warm(&self) {
         self.warm_hold.store(false, Ordering::Release);
     }
+
+    /// `list_places` attempts to build place lists for every slot.
+    pub(super) fn list_places(&self) {
+        let _ = self.place.build_allocated(self.records());
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Rekey {
+    Installed,
+    NotLoading,
+    Occupied,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static READER_CAPTURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The index: its validated geometry, its keyed hash state, and the mapping
@@ -178,6 +218,7 @@ pub(super) struct IndexOwner {
     pub(super) image: IndexImage,
     pub(super) geometry: ValidatedIndex,
     pub(super) hasher: KeyHasher,
+    pub(super) stated: std::sync::OnceLock<KeyPair>,
 }
 
 impl IndexOwner {
@@ -305,6 +346,27 @@ impl<P: Platform> Storage<P> {
         })
     }
 
+    /// Returns the storage limits for `encoding` with `admitted` set to `false`. `None` unless the storage is live,
+    /// each count is nonzero and the largest record's units fit 32 bits.
+    pub fn stated_limits(
+        &self,
+        encoding: super::device::BlockWrite,
+    ) -> Option<crate::failover::records::StatedLimits> {
+        use core::num::{NonZeroU32, NonZeroU64};
+        let pool = self.live_pool()?;
+        let descriptor = pool.descriptor();
+        let largest = u32::try_from(pool.image.largest.units(0)).ok()?;
+        Some(crate::failover::records::StatedLimits {
+            slots: NonZeroU64::new(descriptor.slot_count as u64)?,
+            payload_units: NonZeroU64::new(descriptor.geometry.payload_units())?,
+            reserve_units: NonZeroU64::new(pool.image.reserve_units)?,
+            chunk_len: NonZeroU32::new(self.record.chunk_len())?,
+            encoding,
+            largest_units: NonZeroU32::new(largest)?,
+            admitted: false,
+        })
+    }
+
     pub(crate) fn payload_cap(&self) -> usize {
         self.root()
             .map_or(0, |root| root.metadata_cap + root.body_cap)
@@ -315,6 +377,18 @@ impl<P: Platform> Storage<P> {
     /// mapping is advised `MADV_HUGEPAGE` before population, so on a node
     /// with fragmented free memory the call can stall in kernel reclaim and
     /// compaction.
+    ///
+    /// On [`LinuxPlatform`](super::LinuxPlatform) each mapping is advised `MADV_DONTDUMP` before its mapping
+    /// call returns it, ahead of any access to it and of its population, so the kernel writes no byte of the
+    /// root, the control or the index mapping into a core dump of the process.
+    /// Where the kernel refuses the advice, the mapping call makes one release of the mapping and fails with
+    /// the advice's code: the initialization ends in its mapping phase with that code, as for a failed mapping
+    /// call, and rolls back what it mapped before. A release that the kernel refuses there leaves that range
+    /// mapped, inaccessible and unpopulated, and the failure names no retained mapping for it. The advice has
+    /// three limits: it covers the mappings the platform makes through its two mapping calls, and not the
+    /// hugepage memory that the native environment maps for itself; it reaches no allocator memory, where the
+    /// key ring and the store client's credentials live; and excluding these mappings does not exclude every
+    /// copy of object bytes.
     ///
     /// # Errors
     ///
@@ -473,6 +547,12 @@ impl<P: Platform> Storage<P> {
         &self.pool
     }
 
+    /// The pool's count of tries of the capture mutex that takers on the owner thread found held
+    /// ([`PoolReport::capture_lost`]), read with no lock.
+    pub fn capture_lost(&self) -> usize {
+        self.pool.capture_lost.load(Ordering::Relaxed)
+    }
+
     /// Returns `None` once the owner is drained. The `ledger` field locks
     /// the pool's `Gate`; callers must not hold that `Gate` when calling
     /// `pool_report`. A poisoned `Gate` yields a report whose `ledger` is
@@ -487,6 +567,7 @@ impl<P: Platform> Storage<P> {
             control_extent: pool.control.len(),
             ledger: pool.ledger(),
             failed_tries: pool.failed_tries(),
+            capture_lost: pool.capture_lost.load(Ordering::Relaxed),
             pending_marks: pool
                 .telemetry()
                 .pending_marks
@@ -605,6 +686,44 @@ impl<P: Platform> Storage<P> {
         index
             .hasher
             .route_unpaid(key, &index.geometry, Prefetch::NONE)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn index_key_pair(&self) -> Option<KeyPair> {
+        Some(self.index()?.hasher.key_pair())
+    }
+
+    pub(crate) fn capture_key_pair(&self) -> Option<KeyPair> {
+        let index = self.index()?;
+        let keyed = super::CHECKPOINT_KEYED_VERSION;
+        let drawn = super::CHECKPOINT_WRITTEN_VERSION >= keyed;
+        #[cfg(test)]
+        let drawn = drawn && !READER_CAPTURE.get();
+        match drawn {
+            true => Some(index.hasher.key_pair()),
+            false if super::CHECKPOINT_KEPT_VERSION == keyed => index.stated.get().copied(),
+            false => None,
+        }
+    }
+
+    pub(super) fn rekey_index(&self, pair: KeyPair) -> Rekey {
+        let Some(index) = self.index() else {
+            return Rekey::Occupied;
+        };
+        if self.readiness.state() != super::readiness::State::Loading {
+            return Rekey::NotLoading;
+        }
+        let empty = index.geometry.enabled().iter().all(|enabled| {
+            self.shard_report(enabled.shard)
+                .is_some_and(|report| report.visible == 0 && report.reserved == 0)
+        });
+        if !empty || *index.stated.get_or_init(|| pair) != pair {
+            return Rekey::Occupied;
+        }
+        match index.hasher.rekey(pair) {
+            true => Rekey::Installed,
+            false => Rekey::Occupied,
+        }
     }
 
     /// Replaces the index's keyed hash state with `hasher`, a fixed key pair
@@ -1060,6 +1179,12 @@ impl Pool {
     #[inline(always)]
     pub(super) fn prefetch_record_read(&self, slot: usize) {
         hint_read(self.records().as_ptr().wrapping_add(slot).cast());
+    }
+
+    #[inline(always)]
+    pub(super) fn prefetch_columns_read(&self, slot: usize) {
+        hint_read(self.generations().as_ptr().wrapping_add(slot).cast());
+        hint_read(self.versions().as_ptr().wrapping_add(slot).cast());
     }
 
     /// Write hints for the record lines of the placement window

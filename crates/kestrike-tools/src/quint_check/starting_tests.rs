@@ -5,7 +5,7 @@ use crate::json::{Object, Value};
 use crate::tools::starting_fixtures;
 
 fn model() -> String {
-    std::fs::read_to_string(source().join("starting.qnt")).unwrap()
+    crate::quint_check::sweep_tests::source_text(&source(), "starting.qnt")
 }
 
 fn listed() -> Vec<Case> {

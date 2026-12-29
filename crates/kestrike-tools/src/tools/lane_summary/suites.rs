@@ -6,12 +6,12 @@ use std::ffi::OsStr;
 
 use super::envelopes::{asan, qemu};
 use super::loom;
-use super::report::{Summary, at, line, read_replaced, red};
+use super::report::{Summary, at, line, red};
 use super::values::{Number, at_most, holds, members_of, shown, sorted_items, sum};
 use crate::json::{Integer, Object, Value};
 use crate::python::{self, same, truthy, type_name};
 use crate::selector::Pattern;
-use crate::text::{Text, text};
+use crate::text::{Text, newlines, text};
 use crate::tools::json_field::document::{
     Stop, backslashed, get, iterate, join, member, members, parse, string,
 };
@@ -438,8 +438,8 @@ fn qualified(
             patterns.push(members(row, &["bound"])?.clone());
         }
     }
-    if summary.exists("run.txt")? {
-        let run = read_replaced(&summary.evidence.join("run.txt"))?;
+    if let Some(run) = summary.record("run.txt")? {
+        let run = newlines(String::from_utf8_lossy(&run).into_owned());
         for printed in Text::from(run.as_str()).splitlines() {
             let printed = printed.strip();
             if matched(&patterns, &printed)? {
@@ -522,9 +522,8 @@ fn miri(
         ),
     )?;
     line(out, &text!("- IDs: ", quoted(tests, "the tests")?))?;
-    if summary.exists("controls.txt")? {
-        let controls = Text::from(summary.read("controls.txt")?.as_str());
-        for row in controls.splitlines() {
+    if let Some(controls) = summary.read("controls.txt")? {
+        for row in Text::from(controls.as_str()).splitlines() {
             let row = row.to_str().expect("a file read as UTF-8");
             let mut fields = row.split('\t');
             let test = fields.next().unwrap_or_default();

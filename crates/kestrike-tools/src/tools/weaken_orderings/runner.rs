@@ -650,7 +650,7 @@ impl Runner<'_> {
 
 /// `loom_entries` is the sorted names of the `env` table of the merged Cargo configuration `parsed` that
 /// start `LOOM_`.
-pub(super) fn loom_entries(parsed: &Value) -> Vec<Text> {
+pub(crate) fn loom_entries(parsed: &Value) -> Vec<Text> {
     let mut loom: Vec<Text> = match json_path(parsed, &["env"]) {
         Some(Value::Object(env)) => env
             .iter()

@@ -12,6 +12,9 @@ use super::sent::tracks_an_unrelated_root;
 
 const REFUSED: &str = "holds what may be an AWS account number";
 const LEAK: &str = r#"{"account": 123456789012}"#;
+const HOSTED: &str = "holds what may be an absolute path or a user's number";
+const PLACED: &str = r#"{"commands": {"sweep": ["--root", "/@worker/run"]}}"#;
+const NUMBERED: &str = r#"{"identity": {"uid": "1001"}}"#;
 
 /// `contract` commits a chaos contract with its validator and judges' test as stubs, and returns it.
 pub fn contract(repository: &Repository) -> String {
@@ -163,6 +166,120 @@ fn a_pushed_commit_with_an_account_number_fails_a_push_whose_tip_removed_it() {
             ("LINKED", &linked),
             ("LEAKED", &leaked),
         ],
+    );
+}
+
+/// A commit's new or changed record with a value of the host fails the push, also where a later commit
+/// takes the value out. A record that the base holds passes, also at a tip whose chaos tree changes.
+#[test]
+fn a_new_record_with_a_value_of_the_host_fails_and_an_old_one_passes() {
+    if let Some(row) = child() {
+        let made = row.get("MADE");
+        assert_eq!(
+            pushed(),
+            [
+                at("chaos/receipts/fences/fence.json", &made, HOSTED),
+                at("chaos/runs/new/run.json", &made, HOSTED),
+            ]
+        );
+        assert_eq!(
+            guarded(&[(row.get("PLAIN"), row.get("BASE"))]),
+            Vec::<String>::new()
+        );
+        return;
+    }
+    let (repository, _) = fixture("host-values");
+    contract(&repository);
+    let base = repository.commit(&[("chaos/runs/old/run.json", PLACED)]);
+    let plain = repository.commit(&[
+        ("chaos/survey.md", "edited\n"),
+        (
+            "chaos/runs/plain/run.json",
+            r#"{"root": "roots/plain", "next": 1001}"#,
+        ),
+    ]);
+    let made = repository.commit(&[
+        ("chaos/runs/new/run.json", NUMBERED),
+        (
+            "chaos/receipts/fences/fence.json",
+            r#"{"output": "cannot read /mnt/archive"}"#,
+        ),
+    ]);
+    let head = repository.commit(&[
+        ("chaos/runs/new/run.json", "{}\n"),
+        ("chaos/receipts/fences/fence.json", "{}\n"),
+    ]);
+    repository.in_child(
+        &id(
+            module_path!(),
+            "a_new_record_with_a_value_of_the_host_fails_and_an_old_one_passes",
+        ),
+        &[
+            ("BASE", &base),
+            ("HEAD", &head),
+            ("PLAIN", &plain),
+            ("MADE", &made),
+        ],
+    );
+}
+
+/// A merge that takes an old record from one of its parents adds no new record, and a merge that writes
+/// one of its own does.
+#[test]
+fn a_merge_passes_a_parent_s_old_record_and_fails_on_a_record_of_its_own() {
+    if let Some(row) = child() {
+        let merged = row.get("MERGED");
+        assert_eq!(guarded(&[(merged, row.get("BASE"))]), Vec::<String>::new());
+        let edited = row.get("EDITED");
+        assert_eq!(
+            guarded(&[(edited.clone(), row.get("BASE"))]),
+            [at("chaos/runs/own/run.json", &edited, HOSTED)]
+        );
+        return;
+    }
+    let (repository, _) = fixture("host-values-merge");
+    let start = contract(&repository);
+    let main = repository.commit(&[("chaos/runs/old/run.json", PLACED)]);
+    repository.git(&["update-ref", "refs/remotes/origin/main", &main]);
+    repository.git(&["checkout", "-q", "--detach", &start]);
+    let base = repository.commit(&[("chaos/survey.md", "a branch\n")]);
+    repository.git(&["merge", "-q", "--no-ff", "--no-edit", &main]);
+    let merged = repository.git(&["rev-parse", "HEAD"]);
+    std::fs::create_dir_all(repository.top.join("chaos/runs/own")).expect("the run's directory");
+    std::fs::write(repository.top.join("chaos/runs/own/run.json"), NUMBERED).expect("the record");
+    repository.git(&["add", "chaos/runs/own/run.json"]);
+    repository.git(&["commit", "-q", "--amend", "--no-edit"]);
+    let edited = repository.git(&["rev-parse", "HEAD"]);
+    repository.in_child(
+        &id(
+            module_path!(),
+            "a_merge_passes_a_parent_s_old_record_and_fails_on_a_record_of_its_own",
+        ),
+        &[("BASE", &base), ("MERGED", &merged), ("EDITED", &edited)],
+    );
+}
+
+/// A record that a commit puts back is new where no parent holds it, though the history behind the base
+/// does.
+#[test]
+fn a_record_put_back_behind_its_removal_fails_as_a_new_one() {
+    if let Some(row) = child() {
+        let head = row.get("HEAD");
+        assert_eq!(pushed(), [at("chaos/runs/old/run.json", &head, HOSTED)]);
+        return;
+    }
+    let (repository, _) = fixture("host-values-put-back");
+    contract(&repository);
+    repository.commit(&[("chaos/runs/old/run.json", PLACED)]);
+    repository.git(&["rm", "-q", "--", "chaos/runs/old/run.json"]);
+    let base = repository.commit(&[]);
+    let head = repository.commit(&[("chaos/runs/old/run.json", PLACED)]);
+    repository.in_child(
+        &id(
+            module_path!(),
+            "a_record_put_back_behind_its_removal_fails_as_a_new_one",
+        ),
+        &[("BASE", &base), ("HEAD", &head)],
     );
 }
 

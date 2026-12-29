@@ -9,7 +9,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use spdk_sys as sys;
 
-use super::{EnvConfig, EnvError, EnvSteps, Environment, Finalizer, PciAddress, Reservation};
+use super::{
+    EnvConfig, EnvError, EnvSteps, Environment, Files, Finalizer, PciAddress, Reservation, placed,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
@@ -26,6 +28,7 @@ struct Options {
     core_mask: String,
     main_core: i32,
     shm_id: i32,
+    single_segments: bool,
     hugedir: String,
     env_context: String,
     no_pci: bool,
@@ -42,6 +45,8 @@ struct Script {
     options: Option<Options>,
     /// Each native log the coordinator had these steps replay.
     replayed: Vec<String>,
+    captures: bool,
+    hook: Option<Box<dyn FnMut(Step)>>,
 }
 
 impl Script {
@@ -55,11 +60,16 @@ impl Script {
             steps: Vec::new(),
             options: None,
             replayed: Vec::new(),
+            captures: true,
+            hook: None,
         }
     }
 
     fn step(&mut self, step: Step) {
         self.steps.push(step);
+        if let Some(hook) = &mut self.hook {
+            hook(step);
+        }
     }
 }
 
@@ -105,6 +115,7 @@ impl EnvSteps for Script {
                 core_mask: text(opts.core_mask),
                 main_core: opts.main_core,
                 shm_id: opts.shm_id,
+                single_segments: opts.hugepage_single_segments,
                 hugedir: text(opts.hugedir),
                 env_context: text(opts.env_context.cast_const().cast()),
                 no_pci: opts.no_pci,
@@ -113,6 +124,10 @@ impl EnvSteps for Script {
         };
         self.options = Some(options);
         (self.init, "probe report\n".into())
+    }
+
+    fn captures(&mut self) -> bool {
+        self.captures
     }
 
     fn replay(&mut self, log: &str) {
@@ -171,9 +186,15 @@ fn attempt(config: &EnvConfig<'_>, latch: &Arc<AtomicBool>, script: &mut Script)
     let result = Environment::initialize_with(config, script, None, None).map(|env| {
         assert_eq!(env.probe_log(), "probe report\n");
     });
+    let steps = std::mem::take(&mut script.steps);
+    // A refusal counts as probed exactly where the steps reached the native initialization.
+    if let Err(refused) = result {
+        let reached = steps.contains(&Step::Init);
+        assert_eq!(refused.probed(), reached, "{refused:?} behind {steps:?}");
+    }
     Observed {
         result,
-        steps: std::mem::take(&mut script.steps),
+        steps,
         options: script.options.take(),
         latched: latch.load(Ordering::Acquire),
     }
@@ -307,6 +328,7 @@ fn options(allowed: &[PciAddress]) -> Options {
         core_mask: format!("[{CORE}]"),
         main_core: i32::try_from(CORE).unwrap(),
         shm_id: -1,
+        single_segments: false,
         hugedir: "/dev/hugepages".into(),
         env_context: "--log-level=pmd.net.ena.driver:info".into(),
         no_pci: allowed.is_empty(),
@@ -576,4 +598,183 @@ fn an_initialization_replays_its_native_log_unless_its_caller_keeps_it() {
         assert_eq!(keeping.replayed, [""; 0], "init {init}: no replay");
         assert_eq!(kept, "ahead\nprobe report\n", "init {init}: the kept log");
     }
+}
+
+#[test]
+fn a_kept_log_with_no_capture_stream_refuses_ahead_of_the_reservation_s_spend_and_of_every_step() {
+    let uncaptured = || Script {
+        captures: false,
+        ..Script::healthy(CORE)
+    };
+    let mut script = uncaptured();
+    let latch = Arc::clone(&script.latch);
+    let mut reserved = Reservation::of(&latch);
+    let mut kept = String::from("ahead\n");
+    let refused = Environment::initialize_with(
+        &config(&[]),
+        &mut script,
+        Some(&mut reserved),
+        Some(&mut kept),
+    );
+    assert_eq!(refused.err(), Some(EnvError::Capture));
+    assert!(!EnvError::Capture.probed());
+    assert_eq!(script.steps, [], "the refusal precedes every native step");
+    assert_eq!(
+        (script.replayed.len(), kept.as_str()),
+        (0, "ahead\n"),
+        "the refusal writes no log"
+    );
+    assert!(
+        reserved.is_some(),
+        "the refusal leaves the caller's reservation in its slot"
+    );
+    drop(reserved);
+    assert!(
+        !latch.load(Ordering::Acquire),
+        "the reservation dropped unspent clears the latch"
+    );
+    let mut kept = String::new();
+    let unreserved =
+        Environment::initialize_with(&config(&[]), &mut uncaptured(), None, Some(&mut kept));
+    assert_eq!(unreserved.err(), Some(EnvError::Capture));
+    let mut replaying = uncaptured();
+    let came_up = Environment::initialize_with(&config(&[]), &mut replaying, None, None);
+    assert!(
+        came_up.is_ok(),
+        "a caller that keeps no log starts as before"
+    );
+    assert_eq!(replaying.replayed, ["probe report\n"]);
+}
+
+unsafe extern "C" {
+    fn spdk_log(
+        level: libc::c_int,
+        file: *const libc::c_char,
+        line: libc::c_int,
+        func: *const libc::c_char,
+        format: *const libc::c_char,
+        ...
+    );
+}
+
+fn logged(line: &CStr) {
+    // SAFETY: DPDK's log stream is open, and `line` is NUL-terminated.
+    unsafe { libc::fputs(line.as_ptr(), sys::rte_log_get_stream().cast()) };
+}
+
+/// # Safety
+///
+/// The caller must meet the contract of `Hold::begin`.
+pub(crate) unsafe fn held_start(
+    kept: &mut String,
+    mut at_init: impl FnMut() + 'static,
+) -> Result<(), EnvError> {
+    let mut script = Script {
+        timers: -libc::ENOMEM,
+        ..Script::healthy(CORE)
+    };
+    script.hook = Some(Box::new(move |step| match step {
+        Step::PreInit => logged(c"EAL: ahead of the init\n"),
+        Step::Init => {
+            let _ = super::capture(|| logged(c"EAL: captured\n"));
+            let (file, func, error) = (c"start.c", c"start", c"the init failed\n");
+            // SAFETY: Each C string is NUL-terminated, and the format consists entirely of literal text.
+            unsafe { spdk_log(0, file.as_ptr(), 7, func.as_ptr(), error.as_ptr()) };
+            at_init();
+        }
+        Step::Finalize(Finalizer::Environment) => logged(c"EAL: behind the init\n"),
+        _ => {}
+    }));
+    let latch = Arc::clone(&script.latch);
+    let reservation = Reservation::of(&latch).expect("a fresh latch reserves");
+    // SAFETY: `held_start`'s caller meets the contract of `Hold::begin`.
+    unsafe { Environment::held_with(&config(&[]), script, reservation, kept) }.map(drop)
+}
+
+const UNWOUND: &str = "native::env::init_tests::a_start_that_unwinds_ends_its_hold_and_a_full_buffer_s_refused_lines_are_counted";
+
+#[test]
+fn a_start_that_unwinds_ends_its_hold_and_a_full_buffer_s_refused_lines_are_counted() {
+    crate::exact_child::run(UNWOUND, std::time::Duration::from_secs(120), || {
+        let mut kept = String::new();
+        let start = std::panic::AssertUnwindSafe(|| {
+            // SAFETY: The child's sole thread has exclusive access to the SPDK and DPDK log settings during installation.
+            unsafe { held_start(&mut kept, || panic!("inside the init")) }
+        });
+        assert!(std::panic::catch_unwind(start).is_err());
+        logged(c"EAL: behind the unwind\n");
+        let mut left = String::new();
+        super::held(&mut left);
+        assert!(
+            left.starts_with("EAL: ahead of the init\n") && left.ends_with("the init failed\n"),
+            "the unwind ended the hold, and the line behind it was not held: {left}"
+        );
+        // SAFETY: The child's sole thread has exclusive access to the SPDK and DPDK log settings during installation.
+        let hold = unsafe { super::Hold::begin() };
+        let line = std::ffi::CString::new(format!("{}\n", "l".repeat(1023))).unwrap();
+        (0..70).for_each(|_| logged(&line));
+        drop(hold);
+        let mut counted = String::new();
+        super::held(&mut counted);
+        let (lines, count) = counted.split_at(64 * 1024);
+        assert!(lines.lines().all(|held| held.len() == 1023), "{lines}");
+        assert_eq!(count, "kestrike: the held log's buffer refused 6 lines\n");
+    });
+}
+
+#[test]
+fn a_start_with_named_files_asks_for_single_file_segments_in_its_directory_and_no_shared_id() {
+    let held = Path::new("/dev/hugepages/kestrike-held-1-2/0");
+    let config = EnvConfig {
+        hugepage_dir: held,
+        ..config(&ALLOWED)
+    };
+    let mut script = Script::healthy(CORE);
+    Environment::initialize_files(&config, &mut script, None, None, Files::Named).unwrap();
+    let named = Options {
+        hugedir: held.to_str().unwrap().to_owned(),
+        single_segments: true,
+        ..options(&ALLOWED)
+    };
+    assert_eq!(script.options, Some(named));
+
+    let mut script = Script::healthy(CORE);
+    Environment::initialize_files(&config, &mut script, None, None, Files::Unlinked).unwrap();
+    let unlinked = script.options.unwrap();
+    assert!(!unlinked.single_segments && unlinked.shm_id == -1);
+}
+
+#[test]
+fn a_held_start_places_the_library_in_its_directory_with_named_files_and_no_start_leaves_the_pool()
+{
+    let scratch = crate::bind::ScratchStart::new("env-placed");
+    let pool = EnvConfig {
+        hugepage_dir: scratch.pool(),
+        ..config(&ALLOWED)
+    };
+    let (unheld, files) = placed(&pool, None).unwrap();
+    assert_eq!(
+        (unheld.hugepage_dir, files),
+        (scratch.pool(), Files::Unlinked)
+    );
+
+    let start = scratch.lock.held_start(scratch.pool()).unwrap();
+    let (held, files) = placed(&pool, Some(&start)).unwrap();
+    let made = start
+        .made()
+        .expect("the placement makes the start's directory");
+    assert_eq!((held.hugepage_dir, files), (made.path(), Files::Named));
+    assert_ne!(
+        held.hugepage_dir,
+        scratch.pool(),
+        "the library is told the start's directory"
+    );
+    assert_eq!(
+        (held.core, held.allowed.len()),
+        (pool.core, pool.allowed.len())
+    );
+
+    let absent = scratch.pool().join("absent");
+    let unmade = scratch.lock.held_start(&absent).unwrap();
+    assert_eq!(placed(&pool, Some(&unmade)).err(), Some(EnvError::Config));
 }

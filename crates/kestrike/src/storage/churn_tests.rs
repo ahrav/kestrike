@@ -831,6 +831,9 @@ pub(super) fn churn_storage(geometry: Geometry, collide: bool) -> &'static Stora
         low_units: geometry.low_units(),
         min_free_slots: MIN_FREE_SLOTS,
         retired_units: u64::MAX,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     });
     let config = StorageConfig {
         body_cap: BODY_CAP,
@@ -3200,7 +3203,7 @@ fn funded_recovery_hits_within_its_bound() {
         panic!("a violation");
     };
     assert_eq!(
-        (violation.obligation, violation.rule, violation.op),
+        (violation.obligation, violation.rule.text(), violation.op),
         (
             Obligation::Progress,
             "a qualified funded interval produced no exact hit",
@@ -3217,7 +3220,7 @@ fn always_miss_control_fails_progress_at_the_recovery_lookup() {
         panic!("a violation");
     };
     assert_eq!(
-        (violation.obligation, violation.rule, violation.op),
+        (violation.obligation, violation.rule.text(), violation.op),
         (
             Obligation::Progress,
             "a qualified funded interval produced no exact hit",
@@ -4591,7 +4594,12 @@ fn a_successor_lookup_maps_only_informative_answers() {
 /// of `LARGER_FAULTS` affect an operation.
 #[test]
 fn larger_geometries_reconcile_every_seed() {
+    const RESERVE_CAP_THAT_FIRES_THE_FRAGMENTATION_REFUSAL: u64 = 16;
     for geometry in Geometry::LARGER {
+        let geometry = Geometry {
+            reserve: (geometry.reserve).min(RESERVE_CAP_THAT_FIRES_THE_FRAGMENTATION_REFUSAL),
+            ..geometry
+        };
         let (mut occupied, mut checks) = (0, 0);
         let mut reached = Witnesses::default();
         std::thread::scope(|scope| {

@@ -149,7 +149,7 @@ fn replaced(state: &State, library: Option<&Value>, text: &str) -> String {
 
 fn after(state: &State, recorded: Option<&Value>) -> Option<String> {
     match recorded.expect("the bytes behind a step are recorded") {
-        Value::String(text) => Some(state.marked(&text.to_string())),
+        Value::String(text) => Some(fixture::published(&state.marked(&text.to_string()))),
         Value::Null => None,
         other => panic!("the bytes are a text or null, not {other:?}"),
     }

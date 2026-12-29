@@ -101,10 +101,10 @@ impl Hints {
 }
 
 /// One hint: its address and whether it asked for a store.
-type Hinted = (usize, bool);
+pub(super) type Hinted = (usize, bool);
 
 /// The hints `run` issues on this thread, in call order.
-fn logged<T>(run: impl FnOnce() -> T) -> (T, Vec<Hinted>) {
+pub(super) fn logged<T>(run: impl FnOnce() -> T) -> (T, Vec<Hinted>) {
     HINT_LOG.with(|log| log.replace(Some(Vec::new())));
     let out = run();
     (out, HINT_LOG.with(|log| log.take()).unwrap_or_default())
@@ -348,7 +348,7 @@ struct Routed {
 /// Routes `key` three ways on a fresh storage of [`ROUTED_LIMITS`] under the `by_first_byte` seam, each
 /// from a budget of `steps`.
 fn routed(key: &Key, steps: usize) -> Routed {
-    let mut storage = indexed(SLOTS, &index_config(&ROUTED_LIMITS, (1, 1), 1));
+    let mut storage = indexed(8, &index_config(&ROUTED_LIMITS, (1, 1), 1));
     install_seam(&mut storage, by_first_byte);
     let index = storage.index().expect("premise: the storage has an index");
     let mut funds = WorkBudget::new(steps);

@@ -21,10 +21,11 @@ use crate::storage::{CacheVersion, Crc32c};
 
 use super::adapters::{FRAGMENT, drive, drive_then};
 use super::frame::{Kind, parse};
-use super::owner_tests::{PRINCIPALS, key, payload};
-use super::put_tests::{SOURCES, Scene, scene};
+use super::owner_tests::{key, payload};
+use super::put_tests::{SOURCES, Scene};
 use super::requests::RequestId;
 use super::upload::{PrepareRefused, SupplyRefused, UploadOutcome};
+use super::upload_tests::four_slot_scene;
 
 const TTL_MS: u32 = 60_000;
 
@@ -171,7 +172,7 @@ struct Slots {
 /// upload supplies the rest.
 fn slots_after_silence(wait_us: u64) -> Slots {
     let mut seen = None;
-    scene(&PRINCIPALS, |mut scene| {
+    four_slot_scene(|mut scene| {
         let mut results = Vec::new();
         let (first_object, second_object) = (object(47), object(48));
         let first = begin(&mut scene, 6, &first_object, wait_us, &mut results);

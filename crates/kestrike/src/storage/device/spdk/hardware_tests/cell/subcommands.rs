@@ -143,15 +143,20 @@ pub(crate) const fn started() -> Started {
 
 const _: () = assert!(matches!(started(), Started::Case) == cfg!(test));
 
-pub(crate) fn lane(case: &str, started: Started) -> Vec<String> {
+pub(crate) fn lane(case: &str, started: Started) -> Result<Vec<String>, String> {
     match started {
         Started::Binary => {
             let sub = Subcommand::ALL
                 .into_iter()
                 .find(|sub| sub.case_name() == case);
-            vec![sub.map_or_else(|| case.to_owned(), |sub| sub.word().to_owned())]
+            match sub {
+                Some(sub) => Ok(vec![sub.word().to_owned()]),
+                None => Err(format!(
+                    "{case} is the case of no subcommand of kestrike-measure"
+                )),
+            }
         }
-        Started::Case => units::libtest_lane(case),
+        Started::Case => Ok(units::libtest_lane(case)),
     }
 }
 
@@ -162,15 +167,17 @@ pub(crate) fn entered(
     chosen(&words).map_err(|list| (list, LISTED))
 }
 
+pub(crate) fn listed(list: &str, status: i32) -> ! {
+    let _ignored = super::tools::limits_as_errors();
+    super::said::entered();
+    super::said::written(&list);
+    std::process::exit(status)
+}
+
 #[cfg(not(test))]
 pub fn main() -> ! {
     match entered(std::env::args_os()) {
         Ok(sub) => sub.run(),
-        Err((list, status)) => {
-            let _ignored = super::tools::limits_as_errors();
-            super::said::entered();
-            super::said::written(&list);
-            std::process::exit(status)
-        }
+        Err((list, status)) => listed(&list, status),
     }
 }

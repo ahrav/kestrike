@@ -2,14 +2,17 @@
 //! [`RecoveryStatus::recovery`] into the entry's recovery part. The host composition marks each recovery attempt's
 //! start and end on it: [`recover`](crate::host::recover::recover) for the restart or fresh sequence it runs and
 //! [`stand_by`](crate::host::recover::stand_by) for each takeover, so an attempt's kind is the sequence that ran.
+//! [`begin`](crate::host::incarnation::begin) marks its own refusals over a single-reach record: the kind is the
+//! role's sequence, which `begin` refused before it ran.
 
 use super::{
     Carried, Recovery, RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, StoreClass,
 };
+use crate::failover::evidence::Pair;
 use crate::failover::retire::Target;
 use crate::failover::{fresh, restart, single_reach, takeover};
 use crate::storage::page_coverage::{FenceRefused, Withdraw};
-use crate::storage::store::{Refusal, StoreError};
+use crate::storage::store::{Refusal, StoreError, Version};
 use crate::storage::{LoadCause, LoadRefusal};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,9 +35,22 @@ pub struct RecoveryStatus {
     /// The cold-fallback record, and whether [`RecoveryStatus::acknowledge`] took an owner's entry that reports it.
     fell_back: Option<(FellBack, bool)>,
     dropped: Option<Target>,
+    refusals: u32,
+    /// The waiting host's enrolled pair and the process's shard write-back stage for that pair.
+    barrier: Option<(Pair, Barrier)>,
 }
 
-/// The refusal and cause of a warm load whose checkpoint the cold fallback dropped.
+/// A waiting process tracks its shard write-back for its host's enrolled pair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Barrier {
+    Unread,
+    Owed(Version),
+    Settled,
+    Refused,
+}
+
+/// The refusal and cause of a warm load whose checkpoint the cold fallback dropped. The cause is one the fallback
+/// drops behind ([`LoadCause::droppable`]), so a record names no clock class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FellBack {
     pub refusal: LoadRefusal,
@@ -64,7 +80,42 @@ impl RecoveryStatus {
         last: None,
         fell_back: None,
         dropped: None,
+        refusals: 0,
+        barrier: None,
     };
+
+    pub fn barrier(&self, pair: Pair) -> Barrier {
+        match self.barrier {
+            Some((held, stage)) if held == pair => stage,
+            _ => Barrier::Unread,
+        }
+    }
+
+    /// After `settle`, `barrier(pair)` returns `stage`, and `barrier` returns `Barrier::Unread` for every other pair.
+    ///
+    /// ```compile_fail,E0624
+    /// use kestrike::failover::evidence::Pair;
+    /// use kestrike::failover::report::{Barrier, RecoveryStatus};
+    ///
+    /// fn settle(status: &mut RecoveryStatus, pair: Pair) {
+    ///     status.settle(pair, Barrier::Settled);
+    /// }
+    /// ```
+    pub(crate) fn settle(&mut self, pair: Pair, stage: Barrier) {
+        self.barrier = Some((pair, stage));
+    }
+
+    pub fn checked(&mut self, refused: bool) -> u32 {
+        self.refusals = match refused {
+            true => self.refusals.saturating_add(1),
+            false => 0,
+        };
+        self.refusals
+    }
+
+    pub fn refusals(&self) -> u32 {
+        self.refusals
+    }
 
     /// A start while an attempt runs replaces that attempt, which stays counted. A start clears the cold-fallback
     /// record once [`RecoveryStatus::acknowledge`] took an entry that reports the record.
@@ -160,8 +211,10 @@ impl RecoveryStatus {
     /// The cold-fallback record persists until the first start after [`RecoveryStatus::acknowledge`] takes an entry
     /// that reports the record.
     pub fn fell_back(&mut self, refusal: LoadRefusal, cause: LoadCause, dropped: Target) {
-        self.fell_back = Some((FellBack { refusal, cause }, false));
-        self.dropped = Some(dropped);
+        if cause.droppable() {
+            self.fell_back = Some((FellBack { refusal, cause }, false));
+            self.dropped = Some(dropped);
+        }
     }
 
     pub fn fallen_back(&self) -> Option<FellBack> {
@@ -194,6 +247,11 @@ impl RecoveryStatus {
         {
             attempt.outcome = outcome;
         }
+    }
+
+    /// `started_us` returns the `now_us` value recorded when the last attempt began.
+    pub fn started_us(&self) -> Option<u64> {
+        self.last.map(|attempt| attempt.started_us)
     }
 
     /// The age is absent when `now_us` reads before the last attempt's start.
@@ -305,6 +363,7 @@ fn single_reach_check(
         C::Records(error) => (R::Records, Some(error)),
         C::Deposed => (R::Deposed, None),
         C::Reach(_) | C::PastLimit(_) => (R::Records, None),
+        C::Window(_) => (R::Window, None),
         C::Fresh => (R::Fresh, None),
         C::Restart => (R::Restart, None),
         C::Volume(_) | C::AttachPending => (R::Volume, None),
@@ -376,6 +435,7 @@ fn restart_check(check: &restart::Check) -> (RecoveryCheck, Option<&StoreError>)
         C::Lineage(restart::Lineage::Confirm(check)) => (R::RecordedHolder, restart_check(check).1),
         C::RecordedHolder | C::Lineage(_) => (R::RecordedHolder, None),
         C::Unheld => (R::Unheld, None),
+        C::Unfenced => (R::Unfenced, None),
         C::Fresh => (R::Fresh, None),
         C::Reach(_) | C::PastLimit(_) => (R::Records, None),
         C::Volume(_) => (R::Volume, None),
@@ -404,10 +464,11 @@ fn takeover_check(check: &takeover::Check) -> (RecoveryCheck, Option<&StoreError
         C::Records(error) => (R::Records, Some(error)),
         C::Stale => (R::Stale, None),
         C::Restart => (R::Restart, None),
-        C::PastLimit(_) => (R::Records, None),
+        C::PastLimit(_) | C::Unvetted(_) => (R::Records, None),
         C::Exhausted(_) => (R::Exhausted, None),
         C::Volume(_) => (R::Volume, None),
         C::Predecessor => (R::Predecessor, None),
+        C::Unfenced => (R::Unfenced, None),
         C::Local(_) => (R::Local, None),
         C::TakeOver(error) => (R::TakeOver, Some(error)),
         C::Driver(_) => (R::Driver, None),
@@ -450,7 +511,6 @@ fn fresh_check(check: &fresh::Check) -> (RecoveryCheck, Option<&StoreError>) {
         C::Acquire(_) => (R::Acquire, None),
         C::Report(_) => (R::Report, None),
         C::NotSole(_) => (R::NotSole, None),
-        C::Hold(_) => (R::Hold, None),
         C::Write(_) => (R::Write, None),
         C::Read(_) => (R::Read, None),
         C::Activation(_) => (R::Activation, None),
@@ -461,7 +521,6 @@ fn fresh_check(check: &fresh::Check) -> (RecoveryCheck, Option<&StoreError>) {
         C::PageCap | C::Fencing(_) => (R::Fencing, None),
         C::Fence(withdraw) => (R::Fence, withdraw_store(withdraw)),
         C::UnresolvedPage { .. } => (R::UnresolvedPage, None),
-        C::Release(_) => (R::Release, None),
         C::Retention { original, .. } => (R::Retention, fresh_check(original).1),
     }
 }

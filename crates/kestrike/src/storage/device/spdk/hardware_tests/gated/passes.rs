@@ -10,7 +10,9 @@
 //! - IDLE-UNTIL-ASKED: behind that Publish the idle pass is held unless an ask is owed a pass. An ask is owed one
 //!   pass, the first that ends its walk, and an ask that finds a released pass still running stands until the
 //!   idle pass. An ask that finds a Publish of the tenure unsettled, as the seam of the pass shows it beside the
-//!   count, stands until a Confirm settled that Publish.
+//!   count, stands until a Confirm settled that Publish. The duties start the pass that an ask is owed only where
+//!   the log holds a block behind the cut of the checkpoint that their read names: behind an unchanged log they
+//!   defer the start, and that pass reaches no stage until the owner acknowledges an act.
 //! - ONE-HOLD: a pass let go holds at the instant's stage until an ask releases it, and at no later stage.
 //! - SERVES-THROUGH: a hold parks no thread of the owner's turn. The pass's hook ends the pass's turn and returns,
 //!   and the lane's hook waits on the lane thread.

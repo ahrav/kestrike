@@ -5,7 +5,7 @@ use crate::pre_push_checks::push::top;
 use crate::rust_lane::peak_attempt::PeakAttempt as P;
 use crate::rust_lane::suite::{
     Act, Arranged, EARLIER, LISTINGS, Suite, assert_the_case_that_mounts_ran_ahead_of_the_suite,
-    assert_the_lane_judged_the_runner_s_rows, behind_the_suite, first, held_domain,
+    assert_the_lane_judged_the_runner_s_rows, behind_the_suite, first, held_domain, verdict_of,
 };
 
 fn held_suite() -> Option<Suite> {
@@ -160,6 +160,14 @@ fn the_workspace_suite_runs_unheld_where_the_process_that_tries_the_hold_does_no
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect();
     names.sort();
+    let (records, names): (Vec<_>, Vec<_>) = names
+        .into_iter()
+        .partition(|name| name.ends_with(".outcomes"));
+    let programs: Vec<_> = records
+        .iter()
+        .map(|name| name.split('.').next().unwrap())
+        .collect();
+    assert_eq!(programs, ["kestrike-0123abcd", "sim_worker-4567"]);
     let mut expected = vec!["exit.txt", "peak-rss.txt", "run.txt", "unheld.txt"];
     expected.extend(LISTINGS);
     expected.extend(EARLIER.map(|path| path.split('/').next().unwrap()));
@@ -168,6 +176,6 @@ fn the_workspace_suite_runs_unheld_where_the_process_that_tries_the_hold_does_no
     assert_the_case_that_mounts_ran_ahead_of_the_suite(
         &suite,
         "the inherited evidence directory: wrote\n",
-        "- the library's test process kestrike-0123abcd (exit 0) peaked at 1 MiB resident, within its bound of 32 MiB\n",
+        &format!("- {}", verdict_of(1, "within", 32, 1)),
     );
 }

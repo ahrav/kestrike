@@ -6,7 +6,7 @@
 //! - An empty entry is zero. A recorded entry holds the bits of a locator of at least one unit, which are nonzero.
 //! - `record` writes an entry by a compare-exchange from zero, and `take` clears an entry it read, so each clear removes the range its take matched.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::extent::{ExtentLocator, HOLD_LIMIT};
 
@@ -15,14 +15,12 @@ pub(crate) const FAILED_WRITE_LIMIT: usize = HOLD_LIMIT;
 #[derive(Debug)]
 pub(crate) struct FailedWrites {
     ranges: [AtomicU64; FAILED_WRITE_LIMIT],
-    dropped: AtomicBool,
 }
 
 impl FailedWrites {
     pub(crate) fn new() -> Self {
         Self {
             ranges: [const { AtomicU64::new(0) }; FAILED_WRITE_LIMIT],
-            dropped: AtomicBool::new(false),
         }
     }
 
@@ -32,22 +30,11 @@ impl FailedWrites {
     pub(crate) fn record(&self, span: ExtentLocator) -> bool {
         debug_assert!(span.len_units() > 0, "a write command covers a unit");
         let bits = span.bits();
-        let recorded = self.ranges.iter().any(|entry| {
+        self.ranges.iter().any(|entry| {
             entry
                 .compare_exchange(0, bits, Ordering::Relaxed, Ordering::Relaxed)
                 .is_ok()
-        });
-        if !recorded {
-            self.dropped.store(true, Ordering::Relaxed);
-        }
-        recorded
-    }
-
-    /// A true result means a marked slot's failed write may cover an extent outside the recorded ranges.
-    ///
-    /// The caller holds the pool gate and returns an extent from a slot whose count is zero.
-    pub(crate) fn dropped(&self) -> bool {
-        self.dropped.load(Ordering::Relaxed)
+        })
     }
 
     /// Clears each recorded range that shares a unit with `extent` and returns whether one did.
@@ -112,13 +99,10 @@ mod tests {
         for unit in 0..FAILED_WRITE_LIMIT as u64 {
             assert!(failed.record(span(unit, 1)), "{unit}");
         }
-        assert!(!failed.dropped(), "every span so far took an entry");
         assert!(!failed.record(span(100, 1)), "every entry is taken");
-        assert!(failed.dropped(), "the dropped span is on record");
         assert!(!failed.take(span(100, 1)), "the array dropped the range");
         assert!(failed.take(span(3, 1)));
         assert!(failed.record(span(100, 1)), "the cleared entry takes it");
         assert!(failed.take(span(100, 1)));
-        assert!(failed.dropped(), "a take and a later record keep the drop");
     }
 }

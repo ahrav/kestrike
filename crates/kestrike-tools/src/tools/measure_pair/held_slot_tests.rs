@@ -32,7 +32,9 @@ const FIRST_SATURATION_GET: u64 = 8 + 30;
 
 /// The driver's stand-in with one call kept back: the GET or the PUT of the token `kept` is
 /// admitted, held for `hold_us` microseconds of the stand-in's clock and then handed over as
-/// failed, by no owner. Every other call is the stand-in's.
+/// failed, by no owner. Every other call of a request, of a turn and of a clock is the
+/// stand-in's; it keeps the interface's provided body of a phase's bound, so its phase lines
+/// state no count of the poll's turns.
 struct Holding {
     stand_in: StandIn,
     kept: u64,
@@ -157,7 +159,7 @@ fn a_throughput_row_gives_a_note_where_other_outcomes_held_its_phase_s_slots() {
     let line = |value: u64, low: u64, high: u64| {
         format!(
             "MEASURE {{\"target\": \"io2-served.hit-throughput\", \"value\": {value}, \"low\": {low}, \
-             \"high\": {high}, \"members\": {{\"no_install\": 1}}}}"
+             \"high\": {high}, \"members\": {{\"stand_in\": 1, \"no_install\": 1}}}}"
         )
     };
     let note = |held_us: u64| {
@@ -219,7 +221,7 @@ fn the_fills_throughput_row_gives_a_note_where_a_failed_put_held_the_load_s_slot
     let under = driven(&workload, Some((0, 52_000)));
     let (ended, record) = recorded(&desk, &under, "under.json");
     let line = "MEASURE {\"target\": \"io2-served.fill-throughput\", \"value\": 121551, \"low\": 63269, \
-                \"high\": 128973, \"members\": {\"no_install\": 1}}";
+                \"high\": 128973, \"members\": {\"stand_in\": 1, \"no_install\": 1}}";
     assert!(
         ended.out.lines().any(|found| found == line),
         "{}",

@@ -446,6 +446,25 @@ fn a_finding_id_in_the_commands_is_quoted_as_one_shell_word() {
 }
 
 #[test]
+fn a_panic_group_shows_its_reason_in_the_findings_row_and_in_its_search_text() {
+    let line = "the run panicked at src/net/owner.rs:10:9: a pair is held";
+    let mut extra = findings();
+    extra["failure_groups"][0] = json!({
+        "kind": "panic", "identity": null,
+        "cause": "infrastructure truncated, stop unavailable",
+        "place": "src/net/owner.rs:10:9", "reason": line,
+        "findings": ["a-0001"], "profiles": ["get"], "runs": [0], "unresolved": 1,
+    });
+    let mut app = app(vec![job(0, "get", "violation")], extra);
+    app.tab = Tab::Findings;
+    let shown = screen(&app, 200, 55);
+    assert!(shown.contains(line), "{shown}");
+    assert!(!shown.contains("infrastructure truncated"), "{shown}");
+    let searched = app.row_text(Tab::Findings, 0);
+    assert!(searched.contains(line), "{searched}");
+}
+
+#[test]
 fn the_findings_commands_compact_to_fit_a_long_id_at_the_minimum_size() {
     let id = format!("{}-0001", "f".repeat(64));
     let mut extra = findings();

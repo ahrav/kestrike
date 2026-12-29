@@ -22,7 +22,7 @@ use super::publish_tests::{RETRIES, TRIES};
 use super::release::{PARKED_PROBE, SERVICE_CONTROLS, SERVICE_PER_SLOT, ServiceReport, park};
 use super::tables::SlotState;
 use super::test_platform::TestPlatform;
-use super::word::{ABANDONED, ANCHORED, REF, RESERVED, RETIRED, STATE};
+use super::word::{ABANDONED, ANCHORED, RANGE_DROPPED, REF, RESERVED, RETIRED, STATE};
 
 /// A deadline 100 seconds into the engine's nanosecond timeline.
 const DEADLINE: u64 = 100 * 1_000_000_000;
@@ -378,7 +378,14 @@ fn a_panic_on_a_reserved_bit_keeps_every_funded_debit() {
 /// holds, and a parked filling record a right holds.
 #[test]
 fn a_reserved_bit_on_a_held_member_poisons_service() {
-    for parked in [false, true] {
+    let plants = [
+        (BIT, "reserved bit"),
+        (RANGE_DROPPED, "dropped-range bit and no failed-write mark"),
+    ];
+    for (parked, (bit, reason)) in [false, true]
+        .into_iter()
+        .flat_map(|parked| plants.map(|plant| (parked, plant)))
+    {
         let storage = ready(8);
         let owner = storage.reserve(Some(4), Some(20), &mut budget()).unwrap();
         let slot = owner.id().slot_index();
@@ -390,8 +397,8 @@ fn a_reserved_bit_on_a_held_member_poisons_service() {
         } else {
             drop(owner);
         }
-        live.edit_word(slot, |word| (word + REF) | BIT);
-        poisons(&storage, "reserved bit", || {
+        live.edit_word(slot, |word| (word + REF) | bit);
+        poisons(&storage, reason, || {
             let _ = storage.service(&mut budget());
         });
     }

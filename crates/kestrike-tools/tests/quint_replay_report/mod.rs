@@ -5,7 +5,10 @@
 //! [`probes::Declared::probes`] selects for the family. A probe's report or signal makes its case
 //! fail. A test case starts `bash scripts/tool.sh quint-check` on the same words in a Git tree of
 //! its own, whose launcher execs the test binary, and compares the exit code, standard output,
-//! standard error and every entry under the output directory with the row.
+//! standard error and every entry under the output directory with the row. Where a family's model
+//! changed behind its recording, the document's `note` names the rows written from the runner's own
+//! output over the changed model: such a row holds the runner's output as it stood and compares it
+//! with no second implementation.
 //!
 //! The tree uses the model recorded in the head, so the rows remain valid when the checkout's model
 //! changes. [`checked`] refuses a document whose head names another commit, other blobs than the
@@ -42,8 +45,8 @@ const OVER_RECORDER: &str = "4a4b8011480cdd1e2c6ab918199bbb0ba10beb7ac0e39204a6a
 const STEP: &str = "step 6 of command";
 /// [`overlay`] requires the recorder's text to hold `CLEAN`, its check of a clean checkout.
 const CLEAN: &str = r#"if git("status", "--porcelain"):"#;
-/// [`overlay`] requires a head's `over` to name the blobs of the sweep recording `SWEEP`.
-const SWEEP: &str = include_str!("../../src/quint_check/sweep_recorded.json");
+/// [`overlay`] requires a head's `over` to name the blobs of the frozen sources `SOURCES`.
+const SOURCES: &str = include_str!("../../src/quint_check/frozen_sources.json");
 
 /// The `quint` stand-in logs its working directory, `PATH`, `TMPDIR`, `LC_ALL`, `PROBE`, `REPORT`,
 /// executable path and arguments, and writes `$report` to standard error on normal completion. It
@@ -106,7 +109,7 @@ const FAMILIES: [Family; 4] = [
         name: "watermark",
         runs: include_str!("watermark_run_recorded.json"),
         declared: include_str!("../../src/quint_check/watermark_recorded.json"),
-        rows: 178,
+        rows: 191,
         recorded: FROZEN,
         over: Some(OVER),
         recorder: OVER_RECORDER,
@@ -392,7 +395,7 @@ fn provenance(family: &Family, head: &Object, declared: &Value) -> Result<(), St
         ));
     }
     if family.over.is_some() {
-        overlay(family, head, swept()?)?;
+        overlay(family, head, frozen()?)?;
     }
     if hexdigest(text(head, "recorder")?.as_bytes()) != family.recorder {
         return Err("recorded.recorder is another text than the family's recorder".into());
@@ -430,8 +433,8 @@ fn invocation(family: &str, base: &str, over: &str, blobs: &[(&str, &str)]) -> S
 }
 
 /// `overlay` validates the `over` and the `command` of `head` against the head's commit, blobs
-/// and recorder, and against `sweep`, the `over` of the sweep recording.
-fn overlay(family: &Family, head: &Object, sweep: &Object) -> Result<(), String> {
+/// and recorder, and against `frozen`, the `over` of the frozen sources.
+fn overlay(family: &Family, head: &Object, frozen: &Object) -> Result<(), String> {
     let over = object(member(head, "over")?)?;
     let paths = array(over, "paths")?
         .iter()
@@ -495,28 +498,25 @@ fn overlay(family: &Family, head: &Object, sweep: &Object) -> Result<(), String>
         );
     }
     for key in ["commit", "paths", "blobs", "changed"] {
-        if member(over, key)? != member(sweep, key)? {
-            return Err(format!("over.{key} is not the sweep recording's"));
+        if member(over, key)? != member(frozen, key)? {
+            return Err(format!("over.{key} is not the frozen sources'"));
         }
     }
     Ok(())
 }
 
-fn over_of(recording: &str) -> Result<Object, String> {
-    let Ok(Value::Object(mut whole)) = json::parse_unique(recording) else {
-        return Err("the sweep recording is no JSON object".into());
+fn over_of(sources: &str) -> Result<Object, String> {
+    let Ok(Value::Object(mut whole)) = json::parse_unique(sources) else {
+        return Err("the frozen sources are no JSON object".into());
     };
-    let Some(Value::Object(mut head)) = whole.remove("recorded") else {
-        return Err("the sweep recording holds no head".into());
-    };
-    match head.remove("over") {
+    match whole.remove("over") {
         Some(Value::Object(over)) => Ok(over),
-        _ => Err("the sweep recording's head holds no over".into()),
+        _ => Err("the frozen sources hold no over".into()),
     }
 }
 
-pub(crate) fn swept() -> Result<&'static Object, String> {
-    static OVER: LazyLock<Result<Object, String>> = LazyLock::new(|| over_of(SWEEP));
+fn frozen() -> Result<&'static Object, String> {
+    static OVER: LazyLock<Result<Object, String>> = LazyLock::new(|| over_of(SOURCES));
     OVER.as_ref().map_err(String::clone)
 }
 

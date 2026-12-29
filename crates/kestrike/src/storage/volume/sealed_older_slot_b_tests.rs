@@ -8,7 +8,7 @@ use super::bootstrap_tests::{over, over_capacity};
 use super::sealed_older_root_tests::{ADMITTED, REFUSED, SMALL, older_root, on_small, pieces};
 use super::sealed_sim_tests::{
     CANDIDATES, FAILS, beside_valid, cold_faulting, cold_on, cold_then_format, constructed,
-    planted, refusals,
+    planted, read_twice, refusals,
 };
 use super::volume_tests::{storage as plain, storage_of};
 
@@ -152,8 +152,11 @@ fn a_block_at_the_older_layouts_slot_b_that_is_no_whole_root_of_its_unit_preserv
                     assert_eq!(ended, outcome, "{case}");
                     assert_eq!(
                         reads,
-                        [&reads_before_slot_b(unit)[..], &slot_b_reads[..]].concat(),
-                        "{case}: the reads at byte {unit}"
+                        read_twice(
+                            &[&reads_before_slot_b(unit)[..], &slot_b_reads[..]].concat(),
+                            &[]
+                        ),
+                        "{case}: the reads at byte {unit}, then a second read of each block read once"
                     );
                     let (ended, asked, writes, _) = cold_then_format(&pair());
                     assert_eq!(
@@ -297,7 +300,10 @@ fn a_piece_of_the_older_layouts_slot_b_past_the_usable_device_refuses_with_no_wr
                 (
                     ended,
                     if own { written } else { 0 },
-                    [&reads_before_slot_b(unit)[..], &[u64::from(unit)]].concat()
+                    read_twice(
+                        &[&reads_before_slot_b(unit)[..], &[u64::from(unit)]].concat(),
+                        &[]
+                    )
                 ),
                 "{case}: zero bytes at byte {unit} inside the small device preserve the cold decision"
             );
@@ -354,7 +360,7 @@ fn only_a_slot_a_header_with_the_magic_and_a_qualifying_unit_directs_a_read_to_t
                 (
                     MetadataOutcome::Unformatted,
                     0,
-                    &reads_before_slot_b(slot_a)[..]
+                    &read_twice(&reads_before_slot_b(slot_a), &[])[..]
                 ),
                 "another version {other_version}, {name}: {} reads, each below byte 32,768",
                 reads.len()

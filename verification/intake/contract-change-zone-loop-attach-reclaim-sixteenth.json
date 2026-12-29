@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-attach-reclaim-sixteenth",
+  "kind": "contract-change",
+  "changed": "The takeover fence's clause of the invariant of zone-loop-attach-reclaim gains the bound on a held End. Where a standby's nomination has stood over the owner's live attach entry for FENCE_PERIODS settle times from the first survey that held it, the loop alarms Fence for the End on every tick on which the nomination stands and the End does not advance, whatever holds the End back, beside that cause's own verdict and with nothing sent or written. The first readable survey of the shard that does not hold the nomination ends that clock, and the ended entry's bound counts from its own start. The conditions of the End, the detach and the mark are as before.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-attach-reclaim",
+    "reason": "The invariant states the change in the clause that begins \"and where a nomination has stood over the owner's live attach entry\". failover::zone_loop::tests::takeover_fence::a_nominated_end_that_any_cause_holds_back_alarms_fence_at_the_bound_and_goes_out_behind_it holds eleven rows of an owner's state and a cause to the alarm at the bound, none ahead of it, the cause's own verdict, one firing of fence-overdue, no volume write, no detach and the End behind the cause's removal; it fails where the deadline starts at the ended entry. a_nomination_that_lapses_starts_the_held_end_s_clock_anew fails where the clock outlives the lapse, and the_fence_of_an_ended_entry_counts_from_its_own_start_behind_a_long_held_end fails where the two clocks are one."
+  }
+}

@@ -12,6 +12,8 @@ use std::process::Stdio;
 use std::time::Instant;
 
 use super::chaos_checks::{CONTRACT_CHECK, JUDGES_RUN, contract, contract_command};
+#[cfg(target_os = "linux")]
+use super::chaos_checks::{HOST_STOP_CASES, HOST_STOP_RUN};
 use super::push::last_announced;
 use super::push::{
     Fixture, LIMIT, alive, executable, finished, group_ended, process_id, signal, signal_tool,
@@ -709,6 +711,37 @@ fn a_signal_during_the_first_of_two_scans_starts_no_second_scan() {
     );
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
     assert_eq!(fx.worktrees(), 1);
+}
+
+/// A SIGTERM during a Git read of a refused row's selecting paths ends the push with 143 once
+/// that read returns. The signalled read is the final read of those paths.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_signal_during_a_read_of_the_selecting_paths_starts_no_further_read() {
+    let mut fx = Fixture::new();
+    fx.set("STUB_CARGO", "1");
+    let first = fx.commit(&[(HOST_STOP_CASES, "")]);
+    let second = fx.commit(&[("scripts/host-stop-fixtures/operator.json", "{}\n")]);
+    let tip = fx.commit(&[("scripts/host-stop-fixtures/other.json", "{}\n")]);
+    for (at, reads) in [
+        ("ls-tree", vec!["ls-tree"]),
+        ("diff", vec!["ls-tree", "diff"]),
+    ] {
+        fx.clear();
+        let _ = fs::remove_file(fx.logged(".sent"));
+        fx.wrap_git_around(&format!(
+            "if [ -e \"$STUB_LOG.leaders\" ]; then \
+             case \"$1\" in ls-tree|diff) printf '%s\\n' \"$1\" >> \"$STUB_LOG.git\";; esac; \
+             if [ \"$1\" = {at} ] && [ ! -e \"$STUB_LOG.sent\" ]; then : > \"$STUB_LOG.sent\"; {}; fi; fi",
+            signal_tool()
+        ));
+        let run = fx.push_signalled(&[(&tip, &first), (&tip, &second)]);
+        assert_eq!(run.code, Some(128 + libc::SIGTERM), "{at}: {}", run.stderr);
+        assert_eq!(invoked(&fx), reads, "{at}: {}", run.stderr);
+        assert!(!run.stderr.contains("failed:"), "{at}: {}", run.stderr);
+        assert_eq!(fx.ran(), [HOST_STOP_RUN], "{at}");
+        assert_eq!(fx.worktrees(), 1, "{at}");
+    }
 }
 
 #[test]

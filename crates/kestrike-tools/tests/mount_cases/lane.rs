@@ -54,7 +54,7 @@ fn program(script: &str, declared: &str, after: &str) -> String {
         .map(|name| function(script, name))
         .collect();
     format!(
-        "set -Eeuo pipefail\nSTABLE_CARGO=(cargo \"+$STABLE\")\n{declared}\nCHILD= STARTING= LAUNCHER=$PWD/scripts/tool.sh\n\
+        "umask 002\nset -Eeuo pipefail\nSTABLE_CARGO=(cargo \"+$STABLE\")\n{declared}\nCHILD= STARTING= LAUNCHER=$PWD/scripts/tool.sh\n\
          {functions}unheld_case\n[ -z \"${{KESTRIKE_REQUIRE_BODY+set}}\" ]\necho started > \"$SUITE\"\n{after}\n\
          unheld_kept\n"
     )
@@ -131,9 +131,7 @@ fn lane(plan: &Plan<'_>) -> Lane {
     let scratch = made();
     let at = |name: &str| scratch.0.join(name);
     fs::create_dir(at("bin")).expect("the stand-ins' directory is made");
-    fs::write(at("bin/cargo"), STAND_IN_CARGO).expect("the stand-in cargo is written");
-    fs::set_permissions(at("bin/cargo"), fs::Permissions::from_mode(0o755))
-        .expect("the stand-in cargo is made executable");
+    stand_in(&scratch.0, "cargo", STAND_IN_CARGO);
     fs::create_dir(at("evidence")).expect("the evidence directory is made");
     for listing in LISTINGS {
         fs::write(
@@ -239,7 +237,7 @@ fn unrun(case: &str, exit: i32) -> String {
 }
 
 #[test]
-fn the_twelve_cases_run_once_with_the_body_required_and_the_lines_behind_the_run_start() {
+fn the_listed_cases_run_once_with_the_body_required_and_the_lines_behind_the_run_start() {
     let cases = cases();
     let green = output(&passing(&cases), &cases);
     let lane = lane(&Plan::printing(green.clone()));
@@ -353,31 +351,153 @@ fn the_lane_sets_the_variable_on_the_run_outside_the_hold_alone_and_places_that_
 fn each_listed_case_is_a_library_test_that_mounts_and_runs_through_run_body() {
     for case in cases() {
         let (module, name) = case.rsplit_once("::").expect("a case is a path");
-        let file = format!("crates/kestrike/src/{}.rs", source_file(module));
+        let file = source_path(module);
         let source =
             fs::read_to_string(top().join(&file)).unwrap_or_else(|error| panic!("{file}: {error}"));
-        let head = format!("\n#[test]\nfn {name}() {{\n    run_body(\n        \"{case}\",\n");
-        assert_eq!(source.matches(&head).count(), 1, "{case}");
+        let opening = format!("\n#[test]\nfn {name}()");
+        let own: Vec<&str> = source
+            .split(&opening)
+            .skip(1)
+            .map(|behind| behind.split_once("\n}\n").map_or(behind, |(body, _)| body))
+            .collect();
+        assert_eq!(own.len(), 1, "{case}");
         assert!(
             source.contains("libc::mount(")
                 || source.contains("mounted(")
-                || source.contains("mount_code("),
+                || source.contains("mount_code(")
+                || source.contains("covered(")
+                || source.contains("Command::new(\"mount\")"),
+            "{case}"
+        );
+        let flat = on_one_line(own[0]);
+        if module == KEPT_THREADS {
+            let inline = flat.contains("if !mount_namespace() { return; }")
+                && flat.contains("println!(\"body ran {id}\");");
+            assert!(
+                flat.contains(&format!("let id = \"{case}\";"))
+                    && (inline || flat.contains("under_mounts(id, ")),
+                "{case}"
+            );
+            continue;
+        }
+        if SUPERVISOR.iter().any(|(own, _)| *own == module) {
+            assert!(
+                flat.contains(&format!("const ID: &str = \"{case}\";"))
+                    && flat.contains("in_a_mount_namespace(ID) { return; }")
+                    && flat.ends_with("println!(\"body ran {ID}\");"),
+                "{case}"
+            );
+            continue;
+        }
+        let reconciler = RECONCILER.contains(&module);
+        let head = if reconciler {
+            format!("\"{case}\";\n    if !in_a_mount_namespace(ID) {{\n        return;\n    }}\n")
+        } else {
+            format!("\n#[test]\nfn {name}() {{\n    run_body(\n        \"{case}\",\n")
+        };
+        assert_eq!(source.matches(&head).count(), 1, "{case}");
+        assert_eq!(
+            own[0].contains("const ID: &str =") && own[0].contains(&head),
+            reconciler,
             "{case}"
         );
     }
 }
 
-/// The file of `module` below `crates/kestrike/src`, without `.rs`: the module's own file, or, for a module
-/// `tests` with no file of its own, `<parent>_tests.rs` beside its parent's, where a `#[path]` attribute of
-/// the parent places it.
-pub(crate) fn source_file(module: &str) -> String {
-    let own = module.replace("::", "/");
-    match module.strip_suffix("::tests") {
-        Some(parent) if !top().join(format!("crates/kestrike/src/{own}.rs")).exists() => {
-            format!("{}_tests", parent.replace("::", "/"))
-        }
-        _ => own,
+fn on_one_line(text: &str) -> String {
+    let joined: String = text.split("\\\n").map(str::trim_start).collect();
+    joined.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn mounting(modules: &[&str], guards: &[&str]) -> Vec<String> {
+    let mut mounting = Vec::new();
+    for module in modules {
+        let file = source_path(module);
+        let source =
+            fs::read_to_string(top().join(&file)).unwrap_or_else(|error| panic!("{file}: {error}"));
+        let found = source
+            .split("\n#[test]\nfn ")
+            .skip(1)
+            .filter(|test| {
+                let body = test.split_once("\n}\n").map_or(*test, |(body, _)| body);
+                guards.iter().any(|guard| body.contains(guard))
+            })
+            .filter_map(|test| test.split_once("()"))
+            .map(|(name, _)| format!("{module}::{name}"));
+        mounting.extend(found);
     }
+    mounting.sort();
+    mounting
+}
+
+fn listed_of(modules: &[&str]) -> Vec<String> {
+    let mut listed: Vec<String> = cases()
+        .into_iter()
+        .filter(|case| {
+            modules
+                .iter()
+                .any(|module| case.rsplit_once("::").map(|(own, _)| own) == Some(*module))
+        })
+        .collect();
+    listed.sort();
+    listed
+}
+
+#[test]
+fn each_case_of_the_reconciler_s_library_that_runs_in_a_mount_namespace_is_listed() {
+    let mounting = mounting(&RECONCILER, &["in_a_mount_namespace("]);
+    assert_eq!(mounting.len(), 10, "{mounting:?}");
+    assert_eq!(listed_of(&RECONCILER), mounting);
+}
+
+#[test]
+fn each_case_of_the_supervisor_s_and_the_thread_keeper_s_library_that_mounts_in_a_namespace_is_listed()
+ {
+    let supervisor = SUPERVISOR.map(|(module, _)| module);
+    let mounting_supervisor = mounting(&supervisor, &["in_a_mount_namespace("]);
+    assert_eq!(mounting_supervisor.len(), 4, "{mounting_supervisor:?}");
+    assert_eq!(listed_of(&supervisor), mounting_supervisor);
+    let kept = mounting(&[KEPT_THREADS], &["mount_namespace()", "under_mounts("]);
+    assert_eq!(kept.len(), 7, "{kept:?}");
+    assert_eq!(listed_of(&[KEPT_THREADS]), kept);
+}
+
+const RECONCILER: [&str; 2] = ["state::tests", "status::tests"];
+
+const KEPT_THREADS: &str = "child::tests::descriptor";
+
+const SUPERVISOR: [(&str, &str); 2] = [
+    ("store::publish_tests", "store/publish_tests"),
+    ("campaign::seeds::fuzz::tests", "campaign/seeds/fuzz_tests"),
+];
+
+pub(crate) fn source_path(module: &str) -> String {
+    if module == KEPT_THREADS {
+        return "crates/kept-threads/src/descriptor_tests.rs".to_owned();
+    }
+    if let Some((_, file)) = SUPERVISOR.iter().find(|(own, _)| *own == module) {
+        return format!("crates/campaign-supervisor/src/{file}.rs");
+    }
+    if let Some(name) = RECONCILER
+        .iter()
+        .find(|own| **own == module)
+        .and_then(|own| own.strip_suffix("::tests"))
+    {
+        return format!("crates/kestrike-reconciler/src/{name}_tests.rs");
+    }
+    let own = module.replace("::", "/");
+    if top().join(format!("crates/kestrike/src/{own}.rs")).exists() {
+        return format!("crates/kestrike/src/{own}.rs");
+    }
+    let named = match (
+        module.strip_suffix("::tests"),
+        module.rsplit_once("::tests::"),
+    ) {
+        (Some(parent), _) => format!("{}_tests", parent.replace("::", "/")),
+        (None, Some((parent, child))) => format!("{}_{child}_tests", parent.replace("::", "/")),
+        (None, None) => own,
+    };
+    format!("crates/kestrike/src/{named}.rs")
 }
 
 #[test]
@@ -450,7 +570,7 @@ fn a_listed_case_whose_passing_line_or_body_line_stands_twice_fails_the_lane_wit
 }
 
 #[test]
-fn a_run_that_fails_behind_twelve_passing_cases_fails_the_lane_with_its_exit() {
+fn a_run_that_fails_behind_the_listed_passing_cases_fails_the_lane_with_its_exit() {
     let cases = cases();
     let plan = Plan {
         exit: 101,
@@ -461,7 +581,7 @@ fn a_run_that_fails_behind_twelve_passing_cases_fails_the_lane_with_its_exit() {
 }
 
 #[test]
-fn a_run_that_changes_a_listing_fails_the_lane_with_twelve_passing_cases() {
+fn a_run_that_changes_a_listing_fails_the_lane_with_the_listed_passing_cases() {
     let cases = cases();
     let green = output(&passing(&cases), &cases);
     let plan = Plan {
@@ -533,19 +653,19 @@ fn behind_the_run(gap: &str) -> String {
 }
 
 #[test]
-fn a_list_that_is_not_twelve_test_paths_each_once_fails_the_lane_with_the_tool_s_line() {
+fn a_list_that_is_not_forty_six_test_paths_each_once_fails_the_lane_with_the_tool_s_line() {
     let cases = cases();
     let green = output(&passing(&cases), &cases);
-    let with = |last: &str| [&cases[..11], &[last.to_owned()]].concat();
-    let quoted = format!("'{}'", cases[11]);
+    let with = |last: &str| [&cases[..45], &[last.to_owned()]].concat();
+    let quoted = format!("'{}'", cases[45]);
     let rows = [
         (
-            cases[..11].to_vec(),
-            "MOUNT_CASE lists 11 cases that mount, not twelve".to_owned(),
+            cases[..45].to_vec(),
+            "MOUNT_CASE lists 45 cases that mount, not forty-six".to_owned(),
         ),
         (
             [&cases[..], &["bind::another::case".to_owned()]].concat(),
-            "MOUNT_CASE lists 13 cases that mount, not twelve".to_owned(),
+            "MOUNT_CASE lists 47 cases that mount, not forty-six".to_owned(),
         ),
         (
             with(&cases[1]),
@@ -1076,7 +1196,7 @@ fn refusing_behind(
     bin: Option<&Path>,
 ) -> Option<Ran> {
     let program = format!(
-        "set -Eeuo pipefail\n{prelude}{}fail \"$1\"\n",
+        "umask 002\nset -Eeuo pipefail\n{prelude}{}fail \"$1\"\n",
         function(&lane_script(), "fail")
     );
     let mut command = Command::new("bash");

@@ -313,7 +313,7 @@ fn the_owners_poll_is_unobserved_on_each_source_that_is_no_observation() {
         "an unrecorded registrant beside another volume's record".to_owned(),
         poll(
             &o.holder,
-            target,
+            (o.shard.shard, target),
             own_pair(),
             Some(0),
             Ok(&report_of(&beside)),
@@ -326,7 +326,7 @@ fn the_owners_poll_is_unobserved_on_each_source_that_is_no_observation() {
         "control: the same Report beside the holder's own record".to_owned(),
         poll(
             &o.holder,
-            target,
+            (o.shard.shard, target),
             own_pair(),
             Some(0),
             Ok(&report_of(&beside)),

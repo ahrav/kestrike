@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-binding-end-trace-correspondence-end-write-back",
+  "kind": "contract-change",
+  "changed": "Reconciler::end reads the shard record, writes the volume record and now writes the shard record back unchanged at the version of that first read (SHARD-BARRIER in failover::reconcile); it returns its witness behind that commit alone, and Conflict where another write moved the record. It had read the shard record a second time and written nothing. quint/endbind.qnt held the shard record fixed. It now has a version that the write-back and another writer's commit (touch) raise, the replay answers the write-back as the end's last request, and two directed schedules join the 27: write_back_outcomes and racing_write_backs. The tool endbind_fixtures writes every schedule from the declaration of crates/kestrike-tools/src/quint_check/endbind.rs.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "binding-end-trace-correspondence",
+    "reason": "The invariant states the change in \"the last of an end's requests the write of the shard record back at the version of its first read\" and in \"the shard record holds one commit since the schedule began for each version the schedule's shard record moved\". committed_endbind_traces_replay_and_reach_every_step_choice pins each answer to a write-back the schedules reach; negative_control_a_driver_that_changes_one_row_fails_the_endbind_replay plants a dropped touch and a bumped shard record."
+  }
+}

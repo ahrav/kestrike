@@ -3,6 +3,7 @@
 //! applies its rules in a fixed order and returns the first refusal; for a `STALE` entry it lists the
 //! digest's reason before the actions' reasons.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::LazyLock;
@@ -11,11 +12,12 @@ use regex::Regex;
 
 use super::inputs;
 use super::record::{keyed, listed, refused_index};
+use super::sections::raised;
 use super::{
     ACTION_KEYS, ENTRY_KEYS, INDEX, INPUT_LIMIT, README, REHEARSAL_KEYS, RESULTS, RUNBOOK_INDEX,
     RUNGS, STATUSES, Sections, Seen, VERIFIED, anchors, bound_sources, check_action, cited_anchors,
     cited_readings, cited_sections, dated, filled, lines, marks, need_index, rested_digest,
-    runbook_file, runbook_slug, same_person, stated_status, unresolved,
+    runbook_file, runbook_slug, same_person, stated_status, unescape, unresolved,
 };
 use crate::classes;
 use crate::hit_gate::Refusal;
@@ -30,10 +32,11 @@ use crate::text::{Text, text};
 /// digit, as `1`, `G2`, `P-2` and the `4` of `4 (exit A)` are.
 static STEP: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(r"\A {0,3}###[ \t]+Step[ \t]+[A-Za-z-]*[0-9]"));
-/// A line that looks like a step heading, wherever it stands on a page: a run of three or more
-/// `#` and then the word `step` in any case, with no letter and no digit between them.
-static STEPLIKE: LazyLock<Regex> =
-    LazyLock::new(|| classes::compiled(r"#{3,}[^\p{L}\p{N}]*(?i:step)(?:\P{L}|\z)"));
+static STEPLIKE: LazyLock<Regex> = LazyLock::new(|| {
+    classes::compiled(
+        r"(?:#{3,}[^\p{L}\p{N}]*|#{1,2}[^\p{L}\p{N}#][^\p{L}\p{N}]*)(?i:step)(?:\P{L}|\z)",
+    )
+});
 static GUIDE: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(r"\A(?:RB-route-[A-Za-z0-9][A-Za-z0-9_-]*\.md)\z"));
 
@@ -538,8 +541,8 @@ pub fn check_entry(
 /// step heading of `content`, the text of its runbook at `path`, as [`steps`] reads them. The
 /// refusal lists the anchors left out in the page's order. An entry of another status passes, so
 /// an entry that reads `VERIFIED WITH LIMITATIONS` may list part of its file's steps.
-/// [`check_entry`] runs the rule on an entry with no stale reason, whose recorded digests cover the
-/// page it reads: a step added to the page after the rehearsal reads the entry `STALE`.
+/// [`check_entry`] checks step coverage when the recorded digests match the corresponding file
+/// digests, and marks the entry `STALE` if the page gained a step after the digest was recorded.
 ///
 /// Ahead of that count, `unexercised` refuses a `VERIFIED` entry over a page that holds a line
 /// which looks like a step heading and is none the rule counts, with a sentence that names the
@@ -603,21 +606,63 @@ fn unexercised(
 fn steps(content: &str) -> Result<Vec<String>, (usize, &str)> {
     let page = lines(content);
     let mut counted = BTreeSet::new();
+    let mut named = BTreeSet::new();
     let mut anchors = Vec::new();
     for (line, anchor, level) in marks(content) {
         if level == 3 && STEP.is_match(page[line]) {
             counted.insert(line);
             anchors.push(anchor);
+        } else if level > 0 && stepped(&anchor) {
+            named.insert(line);
         }
     }
-    let stray = page
-        .iter()
-        .enumerate()
-        .find(|(at, line)| STEPLIKE.is_match(line) && !counted.contains(at));
+    let shown: Vec<Cow<'_, str>> = (page.iter().enumerate())
+        .map(
+            |(at, line)| match line.contains('&').then(|| unescape(line)) {
+                None => Cow::Borrowed(*line),
+                Some(Ok(text)) => Cow::Owned(text.replace(['\n', '\r'], " ")),
+                Some(Err(_)) => {
+                    named.insert(at);
+                    Cow::Borrowed(*line)
+                }
+            },
+        )
+        .collect();
+    if shown.iter().any(|line| matches!(line, Cow::Owned(_))) {
+        for (line, anchor, level) in marks(&shown.join("\n")) {
+            if level > 0 && stepped(&anchor) {
+                named.insert(line);
+            }
+        }
+    }
+    let decoded: Vec<&str> = shown.iter().map(AsRef::as_ref).collect();
+    let texts = raised(&decoded);
+    let headed: String = (texts.iter())
+        .map(|(_, text)| format!("# {text}\n"))
+        .collect();
+    for (row, anchor, _) in marks(&headed) {
+        if stepped(&anchor) {
+            named.insert(texts[row].0);
+        }
+    }
+    for (row, line) in headed.lines().enumerate() {
+        if STEPLIKE.is_match(line) {
+            named.insert(texts[row].0);
+        }
+    }
+    let stray = page.iter().enumerate().find(|(at, line)| {
+        let like = || STEPLIKE.is_match(line) || STEPLIKE.is_match(decoded[*at]);
+        !counted.contains(at) && (named.contains(at) || like())
+    });
     match stray {
         Some((at, line)) => Err((at + 1, line)),
         None => Ok(anchors),
     }
+}
+
+fn stepped(anchor: &str) -> bool {
+    let mut plain = anchor.chars().filter(|mark| *mark != '_');
+    plain.by_ref().take(4).eq("step".chars()) && matches!(plain.next(), None | Some('-'))
 }
 
 /// `folder` returns the directory of `path`, a file that [`runbook_file`] admitted under the runbooks'

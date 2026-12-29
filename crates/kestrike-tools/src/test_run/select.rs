@@ -81,17 +81,10 @@ fn counted(output: &Text, wanted: &Text) -> usize {
         .count()
 }
 
-/// `spelling` is the record's `executable.path` where that text encodes to `executable`, the build's
-/// own spelling of the path, and the decoding of `executable` otherwise.
+/// `spelling` is the build's own spelling of the path where that text encodes to `executable`, and
+/// the decoding of `executable` otherwise.
 pub(super) fn spelling(run: &Run<'_>, executable: &Path) -> Text {
-    let recorded = match run.record().get("executable") {
-        Some(Value::Object(named)) => match named.get("path") {
-            Some(Value::String(path)) => Some(path),
-            _ => None,
-        },
-        _ => None,
-    };
-    recorded
+    run.executable()
         .filter(|path| path.to_os().as_deref() == Some(executable.as_os_str()))
         .cloned()
         .unwrap_or_else(|| Text::from_os(executable.as_os_str()))

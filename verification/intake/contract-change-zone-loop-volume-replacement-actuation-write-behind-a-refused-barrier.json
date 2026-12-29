@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-volume-replacement-actuation-write-behind-a-refused-barrier",
+  "kind": "contract-change",
+  "changed": "A refused barrier writes the shard record once more. Where a moved version refuses the barrier, or a hold or a moved record refuses the witness a wait or the post-pass reads for it, the step reads the shard record alone and writes it back unchanged, once, where it had written nothing and a flip a peer parked at the moved version could land over the owner the step had listed. The step ends there. Two windows stand as limits: from a listing to the next committed write of the shard record, and from the last receipt read to the one detach request behind it.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-volume-replacement-actuation",
+    "reason": "The invariant states the change in \"a refusal ends no window\". failover::zone_loop::tests::replace::barrier::a_peer_s_flip_parked_at_the_version_that_refused_a_loop_s_barrier_is_refused_behind_that_loop_s_step and failover::zone_loop::tests::replace::barrier::a_wait_whose_witness_a_hold_refuses_writes_the_shard_record_over_a_relisting_it_lists run two loops over one store and hold the two call sites; failover::zone_loop::tests::replace::barrier::a_second_write_another_write_refuses_leaves_the_listing_to_the_tick_s_barrier holds that a second write another write refuses leaves the listing to the tick's post-pass."
+  }
+}

@@ -120,6 +120,12 @@ impl World {
         ))
     }
 
+    fn first_generation() -> Self {
+        let record =
+            crate::failover::single_reach::tests::first_generation(fresh_tests::shard_record(0));
+        Self::over(fresh_tests::store(record, fresh_tests::volume_record()))
+    }
+
     fn over(store: Shared) -> Self {
         if shard_now(&store).1.reach == crate::failover::records::Reach::Shared {
             rewrite(&store, |record| {
@@ -241,7 +247,7 @@ fn tenure_over<'a>(
         let volume = client
             .read::<crate::failover::records::VolumeRecord>(Key::Volume(record.active))
             .expect("the volume record");
-        let coverage = fencing.coverage().expect("a complete fencing");
+        let coverage = fencing.shared().expect("a complete fencing");
         crate::storage::WarmSource::new(&record, volume.value().layout, &session, coverage)
             .expect("the record names a checkpoint")
     });
@@ -1668,7 +1674,11 @@ fn a_record_basis_authority_that_ends_while_loading_ends_the_bring_up_at_the_nex
     use crate::failover::serving::Event;
     let (rising, target, commands, readiness) = ended_while_loading(Event::Close, false);
     assert_eq!(rising, Rising::Short(Exit::Held { recovery: target }));
-    assert_eq!(readiness, Readiness::Loading, "premise: the load is open");
+    assert_eq!(
+        readiness,
+        Readiness::Withheld,
+        "the volume holds the load of the closed authority on that turn"
+    );
     assert_eq!(commands, 0, "premise: no naming read opened the window");
     let (rising, target, commands, readiness) = ended_while_loading(Event::Close, true);
     assert_eq!(rising, Rising::Short(Exit::Held { recovery: target }));
@@ -1852,9 +1862,10 @@ fn a_future_expiry_before_the_record_fence_crosses_closes_at_the_authority_s_sam
         );
         owner.authority_event(Event::Expire { now: u64::MAX }, world.now());
         let (_, _, expired) = owner.serving_window();
-        assert!(
-            expired.is_some_and(|at| at <= world.serving()),
-            "the expiry is held to the authority's sample: {expired:?}"
+        assert_eq!(
+            expired,
+            Some(world.serving()),
+            "the close is recorded at the authority's sample"
         );
     });
 }
@@ -1927,7 +1938,8 @@ fn a_failed_read_sampled_past_the_authority_s_own_closes_the_window_at_that_samp
     assert_eq!(
         outcome,
         crate::failover::serving::Outcome::Stayed(crate::failover::serving::Reason::WindowClosed),
-        "the dispatcher returns the outcome of the expiry at the authority's sample"
+        "the dispatch answers with the window's close, which the failed read's step and the expiry behind it \
+         both give past the window's start"
     );
     assert_eq!(
         failed_at,
@@ -2073,7 +2085,7 @@ fn a_volume_latched_before_the_crossing_gives_way_to_the_bump_s_volume_at_the_li
     });
 }
 
-fn no_instance(
+pub(crate) fn no_instance(
     _: crate::failover::records::Host,
 ) -> Option<crate::failover::attachments::InstanceId> {
     None
@@ -2517,6 +2529,86 @@ fn from_live_the_view_reads_renew_the_record_window_and_a_failed_view_closes_it_
             "the first answered view reopens the window at its own send sample"
         );
         assert_eq!(owner.authority_report().refusal, None, "admission resumes");
+    });
+}
+
+/// When the lane holds the answer to an in-window view past the window's end, admission stops at that end and the
+/// tenure stays `Serving`. The answer renews the window to `[sent_at, sent_at + DELTA)`, where `sent_at` is the held
+/// view's send sample.
+#[test]
+fn from_live_a_view_in_flight_to_the_window_s_end_extends_nothing_and_its_answer_renews_from_its_send_sample()
+ {
+    live_with_duties(|world, owner, duties, control, _| {
+        let (opened, exit) = next_view(owner, duties, control, world);
+        assert_eq!(exit, None);
+        let end = opened + DELTA;
+        assert_eq!(
+            owner.serving_window(),
+            (Some(opened), Some(end), None),
+            "premise: the answered view opened the window at its send sample"
+        );
+        duties.inline_lane().hold();
+        let sent = world.timed.reads.borrow().len();
+        let mut in_flight = None;
+        while world.serving() < end + 2 * STEP {
+            assert_eq!(
+                serve_turn(owner, duties, control, world),
+                None,
+                "a turn with the view in flight keeps the tenure"
+            );
+            if in_flight.is_none() && world.timed.reads.borrow().len() > sent {
+                in_flight = Some(world.serving());
+            }
+            let at = world.serving();
+            let (start, bound, _) = owner.serving_window();
+            assert_eq!(
+                (start, bound),
+                (Some(opened), Some(end)),
+                "at {at}: the view in flight moves neither bound"
+            );
+            assert_eq!(
+                owner.record_window_open(world.now()),
+                at < end,
+                "at {at}: admission stops at the window's end"
+            );
+            let refusal = if at < end { None } else { expired() };
+            assert_eq!(owner.authority_report().refusal, refusal, "at {at}");
+        }
+        let in_flight = in_flight.expect("premise: the duties sent a view");
+        assert!(
+            opened < in_flight && in_flight < end,
+            "premise: the view was sent inside the window"
+        );
+        assert_eq!(
+            (
+                world.timed.reads.borrow().len() - sent,
+                duties.inline_lane().held()
+            ),
+            (2, 1),
+            "the lane holds the one view, of two reads, the duties sent"
+        );
+        assert_eq!(owner.authority_state(), State::Serving);
+        assert!(duties.inline_lane().release(), "the view's answer lands");
+        assert_eq!(serve_turn(owner, duties, control, world), None);
+        let answered = world.serving();
+        assert!(
+            end < answered && answered < in_flight + DELTA,
+            "premise: the answer lands past the old window's end and inside the view's own window"
+        );
+        let (start, bound, _) = owner.serving_window();
+        assert_eq!(
+            (start, bound),
+            (Some(in_flight), Some(in_flight + DELTA)),
+            "the answer renews from the view's send sample"
+        );
+        assert!(owner.record_window_open(world.now()), "admission resumes");
+        assert_eq!(owner.authority_report().refusal, None);
+        advance(owner, world, in_flight + DELTA - world.serving());
+        assert_eq!(
+            owner.authority_report().refusal,
+            expired(),
+            "admission stops at the end the send sample sets"
+        );
     });
 }
 
@@ -3034,10 +3126,13 @@ fn a_naming_read_of_shared_reach_extends_no_window_a_single_reach_read_opened() 
 }
 
 #[path = "serve_label_tests.rs"]
-mod label_tests;
+pub(crate) mod label_tests;
 
 #[path = "serve_reach_fallback_tests.rs"]
 mod reach_fallback_tests;
 
 #[path = "serve_reach_spent_tests.rs"]
 mod reach_spent_tests;
+
+#[path = "serve_reach_roll_tests.rs"]
+mod reach_roll_tests;

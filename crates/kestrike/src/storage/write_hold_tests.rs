@@ -474,12 +474,26 @@ fn a_failed_run_holds_every_member_s_extent_up_to_the_entry_cap() {
         let unheld = (0..=64)
             .find(|&unit| !holds.contains(&(unit, 1)))
             .expect("64 entries leave one of 65 units");
+        let returned = {
+            let pool = storage.live_pool().expect("a live storage");
+            let mut access = pool.lock().expect("the pool gate");
+            let free = access.tables().extents().free_in(unheld, 1);
+            access.release();
+            free
+        };
+        assert_eq!(
+            returned, 1,
+            "{case}: the unit that no hold entry covers is free"
+        );
         let mut next = reserve(&storage, &key(200), 0, 100).expect("premise: the reservation");
         let taken = held_units(&storage, next.id());
+        // The volume joins writes, so it places in address order. The cursor stands behind the members' 65 units,
+        // and the return of unit 64, which ends at the cursor, moves the cursor to that unit.
+        let behind = if unheld == 64 { 64 } else { 65 };
         assert_eq!(
             taken,
-            (unheld, 1),
-            "{case}: the next fill takes the lowest unit that no hold entry covers"
+            (behind, 1),
+            "{case}: the next fill takes the first free unit at or behind the last placement, which no hold entry covers"
         );
         assert_eq!(
             next.receive(&mut dev.volume, &bytes(100, 200), &mut ample_io()),
@@ -503,6 +517,9 @@ fn a_hold_that_would_take_the_placeable_units_below_the_watermark_returns_its_ex
         low_units: units as u64,
         min_free_slots: 1,
         retired_units: charge as u64,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     });
     let storage = wide_from(2, &config);
     let buffers = arena_with(4, 9);
@@ -527,13 +544,13 @@ fn a_hold_that_would_take_the_placeable_units_below_the_watermark_returns_its_ex
 }
 
 #[test]
-fn a_failed_one_extent_fill_is_held_behind_a_full_table_of_waiting_ranges() {
+fn failed_fills_of_one_extent_record_no_range_and_each_is_held_on_its_mark() {
     use super::failed_writes::FAILED_WRITE_LIMIT;
     let body = 2 * BUFFER as usize + 1000;
     let fills = FAILED_WRITE_LIMIT / 3 + 2;
     assert!(
         3 * (fills - 1) >= FAILED_WRITE_LIMIT,
-        "premise: the fills ahead of the last fail as many commands as the ranges hold"
+        "premise: the fills ahead of the last fail as many commands as the table holds ranges"
     );
     let units = 4096;
     let mut config = wide_config(8, units);
@@ -576,12 +593,14 @@ fn a_failed_one_extent_fill_is_held_behind_a_full_table_of_waiting_ranges() {
         fill.abort();
         extents.push((start, u64::from(len)));
     }
-    let probe = super::extent::ExtentLocator::new(units as u64 - 1, 1).expect("a locator");
     let pool = storage.live_pool().expect("a live storage");
-    assert!(
-        !pool.failed_writes.record(probe),
-        "premise: every waiting range is taken ahead of the returns"
-    );
+    for &(start, len) in &extents {
+        let extent = super::extent::ExtentLocator::new(start, len as u32).expect("a locator");
+        assert!(
+            !pool.failed_writes.take(extent),
+            "a failed command of a fill of one extent records no range: {extent:?}"
+        );
+    }
     for _ in 0..fills {
         let _ = storage.service(&mut WorkBudget::new(1 << 12));
         super::attempt_tests::service(&storage);
@@ -602,4 +621,77 @@ fn a_failed_one_extent_fill_is_held_behind_a_full_table_of_waiting_ranges() {
     let mut holdings = super::conservation::Holdings::default();
     storage.holdings_into(&mut holdings);
     assert_eq!(holdings.judge(&[]), Ok(()));
+}
+
+/// After 63 or 64 failed one-unit fills, the next fill's command writes its bytes and reports `EIO`.
+/// With 64 held, the hold set is full: service returns that fill's extent, and the next fill takes it while the device runs.
+/// The device then writes the failed command's bytes to the extent again. A read of the next fill's object stops at the
+/// header's identity check and delivers no byte: `HeaderMismatch::Key` for another key, `HeaderMismatch::Allocation`
+/// for the same key. With 63 held, the set holds the extent, the next fill takes another extent, and its object reads
+/// back whole.
+#[test]
+fn late_bytes_of_a_failed_fill_past_the_hold_cap_end_the_next_fill_s_read_at_the_header_identity() {
+    use super::publish_tests::{TRIES, budget};
+    use super::record::HeaderMismatch;
+    use super::volume::ReadStatus;
+    use super::volume_fixture::{attach_sized, read_back};
+    const FAILED: u8 = 65;
+    for (ahead, same_key) in [(63, false), (64, false), (64, true)] {
+        let case = format!("{ahead} holds ahead, same key {same_key}");
+        let storage = wide_over(2, 8, 2048);
+        let buffers = arena_with(4, 9);
+        let (volume, control) = attach_sized(&storage, &buffers, 8, BUFFER, 16 << 20)
+            .expect("premise: the device holds the volume");
+        let mut dev = Device { volume, control };
+        for n in 1..=ahead {
+            ended_fill(&storage, &mut dev, n, 100, End::Fault(Fault::Status(EIO)));
+        }
+        assert_eq!(write_holds(&storage).1, u64::from(ahead), "{case}: premise");
+        dev.control.record_attempts();
+        let end = End::Fault(Fault::LandedStatus(EIO));
+        let (failed, _) = ended_fill(&storage, &mut dev, FAILED, 100, end);
+        let [stale] = &dev.control.attempts()[..] else {
+            panic!("{case}: premise: the failed command alone moved bytes");
+        };
+        assert_eq!(write_holds(&storage).1, 64, "{case}");
+        let next = key(if same_key { FAILED } else { 99 });
+        let payload = bytes(100, 1_000);
+        let mut fill = reserve(&storage, &next, 0, 100).expect("premise: the reservation");
+        let (start, len) = held_units(&storage, fill.id());
+        let taken = (start, u64::from(len)) == failed;
+        assert_eq!(
+            taken,
+            ahead == 64,
+            "{case}: the next fill takes the failed fill's extent"
+        );
+        dev.fill(&mut fill, &payload);
+        let lease = fill
+            .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+            .expect("premise: the next fill is published");
+        assert!(!dev.control.stopped(), "{case}: the device was not stopped");
+        let own = read_back(&mut dev.volume, &dev.control, &lease);
+        assert_eq!(
+            (own.status, &own.bytes),
+            (ReadStatus::Complete, &payload),
+            "{case}"
+        );
+        dev.control.land_attempt(stale);
+        let late = read_back(&mut dev.volume, &dev.control, &lease);
+        if !taken {
+            assert_eq!(
+                (late.status, &late.bytes),
+                (ReadStatus::Complete, &payload),
+                "{case}"
+            );
+            continue;
+        }
+        assert!(late.bytes.is_empty(), "{case}: the read delivers no byte");
+        match late.status {
+            ReadStatus::HeaderMismatch(HeaderMismatch::Key) => assert!(!same_key, "{case}"),
+            ReadStatus::HeaderMismatch(HeaderMismatch::Allocation { .. }) => {
+                assert!(same_key, "{case}")
+            }
+            other => panic!("{case}: {other:?}"),
+        }
+    }
 }

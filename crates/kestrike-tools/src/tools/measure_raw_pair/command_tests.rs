@@ -251,6 +251,7 @@ raw_flush false
 /// A workload is admitted where the workload reader takes its bytes and its open part holds no more rows than a
 /// part of a raw samples file may: the fixture workload is admitted and planned, one of exactly 33,554,432 open
 /// rows is admitted, and one of a row more is refused with the sentence the run prints behind the file's path.
+/// Both rates stand under the rate's ceiling, 8,192 a second for 4,096 seconds and 12,153 for 2,761.
 /// Bytes that are no workload are refused with the workload reader's sentence, and a flag given twice is a usage
 /// fault with its sentence.
 #[test]
@@ -260,11 +261,14 @@ fn a_workload_is_admitted_up_to_the_rows_of_a_part() {
     assert!(text.starts_with("object_bytes 8192 15743 241011 8076\n"));
     assert!(text.ends_with("saturation_s 1\nraw_flush false\n"));
     assert_eq!(text.lines().count(), 8);
-    let most = admitted(paced(524_288, 64).as_bytes());
+    let most = admitted(paced(8_192, 4_096).as_bytes());
     let most = most.expect("an open part of 33,554,432 rows is admitted");
-    assert_eq!((most.requests_per_second(), most.steady_s()), (524_288, 64));
-    assert!(plan::text(&most).contains("\nsteady_s 64\n"));
-    let over = admitted(paced(133_683, 251).as_bytes()).map(|_| ());
+    assert_eq!(
+        (most.requests_per_second(), most.steady_s()),
+        (8_192, 4_096)
+    );
+    assert!(plan::text(&most).contains("\nsteady_s 4096\n"));
+    let over = admitted(paced(12_153, 2_761).as_bytes()).map(|_| ());
     let sentence = "the open part holds 33554433 rows, requests_per_second times steady_s, and a part of a raw \
                     samples file holds at most 33554432";
     assert_eq!(over, Err(sentence.to_owned()));
@@ -291,6 +295,7 @@ mod on_files {
     use std::process::Command;
 
     use super::words;
+    use crate::heap::limited;
     use crate::measure::sha256;
     use crate::measure::workload::Workload;
     use crate::paths::tests::Scratch;
@@ -302,7 +307,7 @@ mod on_files {
     use crate::tools::measure_raw_pair::derive::tests::{lost, printed};
     use crate::tools::measure_raw_pair::raw::tests::{
         COMMIT, PATCHES, WORKLOAD, armed, bound, held_open, overdue, plan_text, samples,
-        samples_at, silent, silent_from, tape_sha256, unstated, workload,
+        samples_at, serial, silent, silent_from, tape_sha256, unstated, workload,
     };
     use crate::tools::measure_raw_pair::raw::{
         Opened, QUEUE, QUEUE_PER_OBJECT, SPAN_GIB_MAX, Which,
@@ -833,9 +838,9 @@ mod on_files {
         let text = WORKLOAD
             .replace(
                 "\"requests_per_second\":500",
-                "\"requests_per_second\":133683",
+                "\"requests_per_second\":12153",
             )
-            .replace("\"steady_s\":6", "\"steady_s\":251");
+            .replace("\"steady_s\":6", "\"steady_s\":2761");
         let over = scratch.0.join("over.json");
         fs::write(&over, text).unwrap();
         let sentence = "the open part holds 33554433 rows, requests_per_second times steady_s, and a part of a raw \
@@ -847,6 +852,45 @@ mod on_files {
             scratch.0.join("no-wire.samples"),
         ];
         assert_eq!(decided("linux", "aarch64", &lines(&absent, None)), refused);
+    }
+
+    /// A workload file above the span's or the rate's ceiling ends both words at status 1 with a sentence under
+    /// the file's path, as a refusal of the workload reader does: a span of 96 GiB and a rate of 13,901
+    /// requests a second, each named by its place in the file with its value and the ceiling. `lines` ends
+    /// there ahead of its samples files, which are absent. The file at each ceiling, 95 GiB and 13,900 a
+    /// second, gives its plan.
+    #[test]
+    fn a_workload_file_above_the_span_s_or_the_rate_s_ceiling_ends_both_words_under_its_path() {
+        let scratch = Scratch::new("raw-pair-ceilings");
+        for (place, key, fixture, ceiling) in [
+            ("sizes", "volume_gib", 1, 95_u64),
+            ("rates", "requests_per_second", 500, 13_900),
+        ] {
+            let stated = format!("\"{key}\":{fixture}");
+            assert_eq!(WORKLOAD.matches(&stated).count(), 1, "{stated}");
+            let planned = |value: u64| {
+                let text = WORKLOAD.replace(&stated, &format!("\"{key}\":{value}"));
+                let path = scratch.0.join(format!("{key}-{value}.json"));
+                fs::write(&path, text).unwrap();
+                let mut args = words(&["plan", "--workload"]);
+                args.push(path.clone().into());
+                (decided("linux", "aarch64", &args), path)
+            };
+            let (taken, _) = planned(ceiling);
+            assert!(taken.is_ok(), "{key} at {ceiling}: {taken:?}");
+            let above = ceiling + 1;
+            let (refused, path) = planned(above);
+            let sentence =
+                format!("{path:?}: {place}.{key}: {above} is above the ceiling of {ceiling}");
+            assert_eq!(refused, Err((1, sentence.clone())), "{key}");
+            let absent = [
+                path,
+                scratch.0.join("no-volume.samples"),
+                scratch.0.join("no-wire.samples"),
+            ];
+            let refused = decided("linux", "aarch64", &lines(&absent, None));
+            assert_eq!(refused, Err((1, sentence)), "{key}");
+        }
     }
 
     /// The wire's fixture file of seed 3 with the first `rows` rows of its part `hit`, at depth 4, started at
@@ -1644,7 +1688,11 @@ mod on_files {
     /// of 4,096 bytes and the 59 commands its longest object then takes, is refused: 4 objects of 59 commands
     /// take 236 where the case asks for 64. At a concurrency of 16, where the case asks for 64 as well, a
     /// matching pair whose header states 5 commands at a transfer of 49,152 bytes is refused, 80 commands,
-    /// and one that states 4 at 65,536 bytes, 64 commands, gives the seven lines and the record. The usage
+    /// and one that states 4 at 65,536 bytes, 64 commands, gives the seven lines and the record. At depth 16
+    /// the volume's 400 writes are 25 batches that start 40,000 microseconds apart, so the ten tenths of the
+    /// part's second hold two and three batches in turn, where the fixture pair's hold 40 rows each: the
+    /// line `fill-throughput` keeps its value, and its least tenth is 17,183,060 bytes a second and its
+    /// greatest 44,482,580. The six other lines are the fixture pair's. The usage
     /// states the queue.
     #[test]
     fn lines_ends_at_a_volume_s_file_of_more_commands_than_the_case_s_queue_holds() {
@@ -1689,9 +1737,14 @@ mod on_files {
              its driver to hold",
         );
         let (status, out, _) = recorded_run(&deep, &record);
+        let (shallow, tenths) = (
+            "\"low\": 22721330, \"high\": 41351490",
+            "\"low\": 17183060, \"high\": 44482580",
+        );
+        assert_eq!(printed().matches(shallow).count(), 1, "the writes' tenths");
         assert_eq!(
             (status, out),
-            (0, printed()),
+            (0, printed().replacen(shallow, tenths, 1)),
             "16 objects of 4 commands fill the queue of 64"
         );
         assert!(record.exists(), "the record of the pair that is taken");
@@ -1700,14 +1753,15 @@ mod on_files {
         assert!(usage().contains(&queue), "the usage states the queue");
     }
 
-    /// `lines` ends at status 1 at a volume's file of a workload whose span is above the 95 GiB the raw volume
-    /// case prefills, with the file's path, line 1 and the sentence on standard error, standard output
-    /// unwritten and no record made. A matching pair of the fixture workload with a span of 96 GiB is refused,
+    /// `lines` ends at status 1 at a workload file whose span is above the 95 GiB the raw volume case prefills,
+    /// with the file's path and the member, its value and the ceiling on standard error, standard output
+    /// unwritten and no record made: the command refuses the workload ahead of the volume's file, whose reader
+    /// holds the same span. A matching pair of the fixture workload with a span of 96 GiB is refused,
     /// and one with a span of 95 GiB gives the seven lines and the record. Each pair matches its workload in
     /// all else: each header names the workload's digest and the digests of its plan and of its tape. The
     /// usage states the span.
     #[test]
-    fn lines_ends_at_a_volume_s_file_of_a_span_above_the_case_s() {
+    fn lines_ends_at_a_workload_file_of_a_span_above_the_case_s() {
         let (scratch, _) = planted("raw-pair-span");
         let record = scratch.0.join("record.json");
         let planned = |text: String| sha256::hex(text.as_bytes());
@@ -1737,12 +1791,8 @@ mod on_files {
         let above = spanned(96);
         let (status, out, err) = recorded_run(&above, &record);
         assert_eq!((status, out.as_str()), (1, ""));
-        let reason = "belongs to a workload with a span of 96 GiB, more than the 95 GiB the raw volume case \
-                      prefills";
-        assert_eq!(
-            err,
-            format!("measure-raw-pair: {:?}: line 1: {reason}\n", above[1])
-        );
+        let reason = "sizes.volume_gib: 96 is above the ceiling of 95";
+        assert_eq!(err, format!("measure-raw-pair: {:?}: {reason}\n", above[0]));
         assert!(absent(&record), "no record for a refused pair");
         let (status, out, _) = recorded_run(&spanned(95), &record);
         assert_eq!((status, out), (0, printed()), "a span of 95 GiB");
@@ -1791,6 +1841,36 @@ mod on_files {
         assert!(usage().contains(count), "the usage states the count");
     }
 
+    /// `lines` ends at status 1 at a volume's rate part whose first rows, the part's depth of them, do not
+    /// all start at or ahead of the first end among them, with the file's path, the row's line and the sentence on
+    /// standard error, standard output unwritten and no record made. The volume's fixture file with the rows
+    /// of its part `read`, at depth 4, one behind another is refused at the part's fourth row, at line 3,260.
+    /// The fixture pair, whose volume starts the rows of that part in batches of four, gives the seven lines
+    /// and the record. The usage states the rule.
+    #[test]
+    fn lines_ends_at_a_volume_s_rate_part_whose_rows_run_one_behind_another() {
+        let (scratch, paths) = planted("raw-pair-batch");
+        let record = scratch.0.join("record.json");
+        let mut alone = paths.clone();
+        alone[1] = scratch.0.join("serial-volume.samples");
+        fs::write(&alone[1], serial("read")).unwrap();
+        let (status, out, err) = recorded_run(&alone, &record);
+        assert_eq!((status, out.as_str()), (1, ""));
+        let reason = "starts behind the end of a row of the part read as one of its first 4 rows, which the \
+                      raw volume case starts ahead of the part's first pick of completions";
+        assert_eq!(
+            err,
+            format!("measure-raw-pair: {:?}: line 3260: {reason}\n", alone[1])
+        );
+        assert!(absent(&record), "no record for a refused file");
+        let (status, out, _) = recorded_run(&paths, &record);
+        assert_eq!((status, out), (0, printed()), "batches of four rows");
+        assert!(record.exists(), "the record of the pair that is taken");
+        let rule = "none of them ended ahead of the start of the depth-th, since the raw volume case starts \
+                    the depth's rows ahead of the part's first pick of completions";
+        assert!(usage().contains(rule), "the usage states the first batch");
+    }
+
     /// `lines` ends at status 1 at a volume's file whose header and opening line state the open part and that
     /// holds no row of it, with the file's path, line 3 and the sentence on standard error, standard output
     /// unwritten and no record made: the file that ends behind the opening line, and the one that closes the
@@ -1827,5 +1907,42 @@ mod on_files {
             );
             assert!(absent(&record), "no record for a refused file");
         }
+    }
+
+    /// `lines` ends at status 1 at a schedule whose room the allocator refuses, with the tape's seed and the
+    /// sentence of what found no memory on standard error, standard output unwritten and no record made,
+    /// where an allocation that cannot fail would end the run. The fixture's schedule asks for the 48,000
+    /// bytes of its 3,000 open rows and for the 105,800 bytes that bound its tape's text. Under an allocator
+    /// that refuses a request of the rows' bytes, and under one that takes them and refuses the text's, the
+    /// run ends with that reservation's sentence. Under no limit the pair gives the seven lines and the
+    /// record.
+    #[test]
+    fn lines_ends_at_a_schedule_whose_room_the_allocator_refuses() {
+        let (scratch, paths) = planted("raw-pair-roomless");
+        let record = scratch.0.join("record.json");
+        for (limit, what) in [
+            (
+                47_999,
+                "the schedule's open section finds no memory for its 48000 bytes",
+            ),
+            (
+                105_799,
+                "the tape's text finds no memory for its 105800 bytes",
+            ),
+        ] {
+            let (status, out, err) = limited(limit, || recorded_run(&paths, &record));
+            assert_eq!((status, out.as_str()), (1, ""), "{what}");
+            assert_eq!(
+                err,
+                format!("measure-raw-pair: the tape of the seed 3: {what}\n")
+            );
+            assert!(
+                absent(&record),
+                "no record for a schedule that is not built"
+            );
+        }
+        let (status, out, _) = recorded_run(&paths, &record);
+        assert_eq!((status, out), (0, printed()));
+        assert!(record.exists(), "the record of the pair that is taken");
     }
 }

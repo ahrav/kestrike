@@ -1,26 +1,35 @@
 //! The spawn guard of the fixture module: a child a test starts through
 //! [`status_quiet`] or [`output_quiet`] starts only once no fixture and no
-//! lock-holding test lives, and none begins until the child has executed, so
-//! the child shares no lock file that one of them has open.
+//! test that holds a membership lives, and none begins until the child has
+//! executed, so the child shares no lock file that one of them has open.
+//!
+//! The stand-in writer of the fixture module: a file that [`executable_beside`]
+//! wrote starts while a copy of this process lives that the call's step forked
+//! ahead of the writer's child, and the module's copy of the writer has the
+//! text of the measurement cell's. The writer opens no file of the stand-in's
+//! directory in this process, and the step runs ahead of the child's write.
 
 use std::any::Any;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, ExitStatus, Output};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use super::fixture::{
-    EXPIRED, LIVE, Live, QUIET, REQUIRE_BODY, body_ran, inotify_premise, not_run, output_quiet,
-    quiet_noting, quiet_within, run_body, spawn_quiet, status_quiet, tools_from,
+    EXPIRED, LIVE, Live, QUIET, REQUIRE_BODY, body_ran, data_opened, executable_beside,
+    inotify_premise, not_run, output_quiet, quiet_noting, quiet_within, run_body, spawn_quiet,
+    status_quiet, tools_from, written_by_a_child,
 };
+use super::lock_state_path_tests::Sleeper;
 use crate::exact_child::{self, ExactChild, Outcome};
 
 /// How long a test holds its state before it reads what the other thread
@@ -180,7 +189,7 @@ type Held = (
 /// `Ok(false)` means `poll` reported a timeout and the subsequent deadline check found that `bound` had elapsed.
 /// `readable_within` retries `EINTR` with the remaining time. The forked child's pre-exec hook requires
 /// `readable_within` to use allocation-free, async-signal-safe operations.
-fn readable_within(fd: std::os::fd::RawFd, bound: Duration) -> io::Result<bool> {
+pub(super) fn readable_within(fd: std::os::fd::RawFd, bound: Duration) -> io::Result<bool> {
     let until = Instant::now() + bound;
     loop {
         let left = until.saturating_duration_since(Instant::now());
@@ -525,6 +534,141 @@ fn no_membership_begins_until_executed(id: &str, spawn: HeldSpawn) {
     });
 }
 
+/// A copy forked while this process has a file open for writing keeps that descriptor past this process's
+/// close, and the kernel refuses the start of a file that any process holds open for writing: the file's
+/// start fails with `ETXTBSY` until the copy ends. A file that [`executable_beside`] wrote starts while a
+/// copy forked beside its writer lives, since that copy holds no descriptor of the file.
+#[test]
+fn a_copy_forked_during_a_write_busies_a_file_this_process_wrote_and_not_one_the_writer_wrote() {
+    let id = "bind::fixture_tests::a_copy_forked_during_a_write_busies_a_file_this_process_wrote_and_not_one_the_writer_wrote";
+    crate::exact_child::run(id, Duration::from_secs(60), || {
+        const TEXT: &str = "#!/bin/sh\nexit 7\n";
+        let scratch = crate::scratch::own_dir(&super::fixture::temp_base(), "stand-in", 0o700);
+        let started = |file: &Path| {
+            let ended = status_quiet(&mut Command::new(file));
+            ended
+                .map(|status| status.code())
+                .map_err(|error| error.raw_os_error())
+        };
+        let here = scratch.join("written-here");
+        let mut file = fs::File::create(&here).unwrap();
+        file.write_all(TEXT.as_bytes()).unwrap();
+        let copy = Sleeper::forked();
+        drop(file);
+        fs::set_permissions(&here, PermissionsExt::from_mode(0o755)).unwrap();
+        let held = copy.as_ref().is_some_and(|copy| copy.holds(&here));
+        let busy = started(&here);
+        let killed = copy.is_some_and(Sleeper::killed);
+        let freed = started(&here);
+
+        let by_child = scratch.join("written-by-the-child");
+        let mut copy = None;
+        executable_beside(&by_child, TEXT, || copy = Sleeper::forked());
+        let forked = copy.is_some();
+        let holds = copy.as_ref().is_some_and(|copy| copy.holds(&by_child));
+        let free = started(&by_child);
+        let ended = copy.is_some_and(Sleeper::killed);
+        fs::remove_dir_all(&scratch).unwrap();
+        assert_eq!(
+            (held, busy, killed, freed),
+            (true, Err(Some(libc::ETXTBSY)), true, Ok(Some(7))),
+            "premise: (the copy holds the file this process wrote, that file's start beside the copy, the kill \
+             ended the copy, the file's start behind the copy's end)"
+        );
+        assert_eq!(
+            (forked, holds, free, ended),
+            (true, false, Ok(Some(7)), true),
+            "(a copy was forked beside the writer, the copy holds the file the writer wrote, that file's start \
+             beside the copy, the kill ended the copy)"
+        );
+    });
+}
+
+/// The text of the function `written_by_a_child` in `source`, from its signature's line to its last line.
+fn writer_text(source: &str) -> &str {
+    let from = source
+        .find("pub(super) fn written_by_a_child(")
+        .expect("the signature's line");
+    let length = source[from..].find("\n}\n").expect("the last line") + 2;
+    &source[from..from + length]
+}
+
+/// The fixture module's `written_by_a_child` has the text of the measurement cell's, line for line. The case
+/// that forks a copy beside the writer runs this module's copy, and the cell's binding cases write their
+/// stand-ins through the cell's, so what that case shows holds for the cell's helper while the two texts are
+/// equal.
+#[test]
+fn the_fixture_module_s_stand_in_writer_has_the_text_of_the_cell_s() {
+    let here = writer_text(include_str!("fixture.rs"));
+    let cell = writer_text(include_str!(
+        "../storage/device/spdk/hardware_tests/cell/binding_tests/stand_in.rs"
+    ));
+    assert_eq!(here, cell);
+}
+
+/// [`written_by_a_child`] opens no file of the stand-in's directory in this process, and it gives the new
+/// file mode 0755 and renames it to the path. The `run` of this case starts no child: it renames a file made
+/// outside the directory to the new file's name, so each open that the watch of the directory reads from the
+/// call's entry to its return is this process's. A writer that wrote the new file here ahead of its child's
+/// start, or that opened the new file or the stand-in behind the child's end, would hold a descriptor that a
+/// copy of this process forked at that instant keeps; the case that forks a copy forks it at the child's
+/// start alone.
+#[test]
+fn the_stand_in_writer_opens_no_file_of_the_stand_in_s_directory_in_this_process() {
+    const TEXT: &str = "#!/bin/sh\nexit 7\n";
+    let scratch = crate::scratch::own_dir(&super::fixture::temp_base(), "stand-in-opens", 0o700);
+    let (dir, made) = (scratch.join("dir"), scratch.join("made"));
+    fs::create_dir(&dir).unwrap();
+    fs::write(&made, TEXT).unwrap();
+    let watched = data_opened(&dir, || fs::write(dir.join("other"), TEXT).unwrap());
+    let path = dir.join("stand-in");
+    let opened = data_opened(&dir, || {
+        written_by_a_child(&path, TEXT, |_| {
+            fs::rename(&made, path.with_added_extension("staged"))?;
+            Ok(Output {
+                status: ExitStatus::default(),
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            })
+        });
+    });
+    let stands = fs::read_to_string(&path).ok();
+    let mode = fs::metadata(&path).ok();
+    let mode = mode.map(|found| found.permissions().mode() & 0o7777);
+    fs::remove_dir_all(&scratch).unwrap();
+    assert!(
+        watched,
+        "premise: the watch reads this process's open of a file of the directory"
+    );
+    assert_eq!(
+        (opened, stands.as_deref(), mode),
+        (false, Some(TEXT), Some(0o755)),
+        "(this process opened a file of the directory during the call, the text at the path, its mode)"
+    );
+}
+
+/// The step of [`executable_beside`] runs ahead of the writer's child: where the step runs, neither the
+/// stand-in nor the new file beside it stands, and the stand-in stands once the call has returned. So what
+/// the step forks lives through the child's whole write. A step run behind the child's end would find the
+/// new file, and what it forked would live through no write.
+#[test]
+fn the_step_of_executable_beside_runs_where_neither_the_stand_in_nor_the_new_file_stands() {
+    let scratch = crate::scratch::own_dir(&super::fixture::temp_base(), "stand-in-step", 0o700);
+    let path = scratch.join("stand-in");
+    let mut ahead = None;
+    executable_beside(&path, "#!/bin/sh\n", || {
+        ahead = Some([&path, &path.with_added_extension("staged")].map(|file| file.exists()));
+    });
+    let stands = path.exists();
+    fs::remove_dir_all(&scratch).unwrap();
+    assert_eq!(
+        (ahead, stands),
+        (Some([false, false]), true),
+        "(the stand-in and the new file beside it stand where the step runs, the stand-in stands behind \
+         the call)"
+    );
+}
+
 /// Expiry tests use `BRIEF` as the wait bound.
 const BRIEF: Duration = Duration::from_millis(50);
 
@@ -567,13 +711,67 @@ fn judged(
 }
 
 fn assert_expiry(text: &str, bound: Duration) {
-    let words =
-        format!(" memberships live after {bound:?}: a fixture or a lock-holding test stays live");
-    let count = text.strip_suffix(&words).map(str::parse::<u32>);
+    let words = format!(
+        "memberships live after {bound:?}: a fixture or a test that holds a membership stays live"
+    );
     assert!(
-        matches!(count, Some(Ok(1..))),
+        names_its_count(text, &words),
         "{text:?} is the failure of a wait past {bound:?}"
     );
+}
+
+/// Callers supply `threads` in membership entry order, oldest first.
+fn entered_on(threads: &[&str]) -> String {
+    format!(
+        "; the threads that entered them, oldest first: {}",
+        threads.join(", ")
+    )
+}
+
+fn names_its_count(text: &str, words: &str) -> bool {
+    let tail = format!(" {words}; the threads that entered them, oldest first: ");
+    text.split_once(&tail).is_some_and(|(count, threads)| {
+        matches!(count.parse::<usize>(), Ok(count @ 1..) if count == threads.split(", ").count())
+    })
+}
+
+fn entered_by(name: Option<&str>) -> Live {
+    let builder = thread::Builder::new();
+    let builder = match name {
+        Some(name) => builder.name(name.to_owned()),
+        None => builder,
+    };
+    builder.spawn(Live::enter).unwrap().join().unwrap()
+}
+
+#[test]
+fn a_failed_wait_names_the_threads_that_entered_its_live_memberships_oldest_first() {
+    let id = "bind::fixture_tests::a_failed_wait_names_the_threads_that_entered_its_live_memberships_oldest_first";
+    crate::exact_child::run(id, Duration::from_secs(60), || {
+        let failed = |latched: bool| {
+            verdict_of(move || drop(quiet_within(BRIEF, &AtomicBool::new(latched))))
+                .expect("the wait gave no verdict within its limit")
+                .text
+        };
+        let expiry =
+            "memberships live after 50ms: a fixture or a test that holds a membership stays live";
+        let latch =
+            "memberships live and an earlier wait of this process expired: this call did not wait";
+        let shut = entered_by(Some("holds-the-guard-shut"));
+        let unnamed = entered_by(None);
+        let own = Live::enter();
+        let three = entered_on(&["holds-the-guard-shut", "an unnamed thread", id]);
+        assert_eq!(failed(false), Some(format!("3 {expiry}{three}")));
+        assert_eq!(failed(true), Some(format!("3 {latch}{three}")));
+        drop(unnamed);
+        let two = entered_on(&["holds-the-guard-shut", id]);
+        assert_eq!(failed(false), Some(format!("2 {expiry}{two}")));
+        drop(shut);
+        let one = entered_on(&[id]);
+        assert_eq!(failed(true), Some(format!("1 {latch}{one}")));
+        drop(own);
+        assert_eq!(failed(true), None, "a wait failed with no membership live");
+    });
 }
 
 /// A membership keeps the count above zero across wakes throughout a [`BRIEF`] wait. The wait fails with
@@ -630,8 +828,10 @@ fn a_wait_whose_last_membership_ends_inside_its_bound_returns_the_guard() {
         let live = Live::enter();
         let first = Live::enter();
         let early = verdict_of(|| drop(quiet_within(BRIEF, &AtomicBool::new(false))));
-        let two = "2 memberships live after 50ms: a fixture or a lock-holding test stays live";
-        assert_eq!(early.unwrap().text.as_deref(), Some(two));
+        let two =
+            "2 memberships live after 50ms: a fixture or a test that holds a membership stays live";
+        let two = format!("{two}{}", entered_on(&[id, id]));
+        assert_eq!(early.unwrap().text.as_deref(), Some(two.as_str()));
         let (calling, called) = mpsc::channel();
         let wait = move |waiter: usize| {
             move || {
@@ -702,10 +902,9 @@ fn a_later_wait_under_an_expired_latch_fails_at_once() {
         "the latched call cleared the latch while a membership lived"
     );
     let latched =
-        " memberships live and an earlier wait of this process expired: this call did not wait";
-    let count = later.strip_suffix(latched).map(str::parse::<u32>);
+        "memberships live and an earlier wait of this process expired: this call did not wait";
     assert!(
-        matches!(count, Some(Ok(1..))),
+        names_its_count(&later, latched),
         "{later:?} is the failure of a latched call"
     );
     assert!(took < LET_IN / 10, "the later wait failed after {took:?}");
@@ -793,7 +992,11 @@ fn spawn_quiet_waits_quiet_under_the_latch_of_the_process() {
         let latched = latched
             .expect("the latched call gave no verdict within its limit")
             .text;
-        assert_eq!(latched, Some(format!("1 memberships live and {words}")));
+        let named = entered_on(&[id]);
+        assert_eq!(
+            latched,
+            Some(format!("1 memberships live and {words}{named}"))
+        );
         assert!(
             kept,
             "the latched call cleared the latch while a membership lived"
@@ -849,7 +1052,11 @@ fn a_latched_wait_whose_only_membership_ends_in_flight_fails_latched() {
         assert!(held, "the ender found the lock free at the note");
         assert_eq!(notes.load(Ordering::Relaxed), 1, "the latched call's notes");
         let words = "an earlier wait of this process expired: this call did not wait";
-        assert_eq!(latched, Some(format!("1 memberships live and {words}")));
+        let named = entered_on(&[id]);
+        assert_eq!(
+            latched,
+            Some(format!("1 memberships live and {words}{named}"))
+        );
         assert!(
             expired.load(Ordering::Relaxed),
             "the latched call cleared the latch"
@@ -982,7 +1189,10 @@ fn the_inotify_premise_names_the_error_of_an_instance_limit_it_cannot_read() {
 const OWN: &str = "the case's own panic; ";
 
 fn fixture_dropped_in_a_panic(stderr: &impl AsRawFd, text: &str) -> (PathBuf, Box<dyn Any + Send>) {
-    let [fixture, quiet] = [(); 2].map(|()| super::fixture::Fixture::new(512));
+    let [mut fixture, mut quiet] = [(); 2].map(|()| super::fixture::Fixture::new(512));
+    fixture.host.unwatched = false;
+    quiet.host.unwatched = false;
+    let stand_in = super::fixture::Fixture::new(512);
     let root = fixture.root.clone();
     super::tool_tests::refuse(libc::SYS_inotify_init1, libc::EMFILE);
     // SAFETY: each call takes descriptors this process holds.
@@ -993,7 +1203,7 @@ fn fixture_dropped_in_a_panic(stderr: &impl AsRawFd, text: &str) -> (PathBuf, Bo
     };
     drop(quiet);
     let caught = std::panic::catch_unwind(AssertUnwindSafe(move || {
-        let _fixture = fixture;
+        let _fixtures = (stand_in, fixture);
         panic!("{text}")
     }));
     // SAFETY: `saved` is open.

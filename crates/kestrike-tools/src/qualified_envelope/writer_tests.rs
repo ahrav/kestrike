@@ -2380,3 +2380,43 @@ fn the_recorded_documents_first_member_names_its_recording() {
         assert!(recorded.contains(fact), "{fact} in {recorded}");
     }
 }
+
+/// The case places either a directory or a FIFO with no writer at the reference's name. A writer
+/// that opens the reference with a blocking open waits on the FIFO. A writer that reads the
+/// reference without a type check reports the directory with the system's `EISDIR` text.
+#[test]
+fn the_qemu_envelope_refuses_a_reference_that_is_no_regular_file_with_no_wait() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    for kind in ["directory", "fifo"] {
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            let recorded = rows();
+            let row = row_named(&recorded, "the qemu envelope");
+            let found = found_with(row, Bench::new(), |scratch, _| {
+                let reference = scratch.case.join("artifact.json");
+                fs::remove_file(&reference).expect("the planted reference is removed");
+                if kind == "directory" {
+                    DirBuilder::new()
+                        .mode(0o700)
+                        .create(&reference)
+                        .expect("the directory is made");
+                } else {
+                    let named = std::ffi::CString::new(reference.as_os_str().as_bytes())
+                        .expect("the path holds no NUL");
+                    // SAFETY: `named` is a NUL-terminated C string that lives until `mkfifo` returns.
+                    assert_eq!(unsafe { libc::mkfifo(named.as_ptr(), 0o600) }, 0);
+                }
+            });
+            sender.send(sentence(&found).to_owned()).ok();
+        });
+        let refused = receiver
+            .recv_timeout(Duration::from_secs(60))
+            .unwrap_or_else(|error| panic!("{kind}: the writer gave no outcome: {error}"));
+        assert_eq!(
+            refused, "unreadable artifact reference <case>/artifact.json: it is no regular file",
+            "{kind}"
+        );
+    }
+}

@@ -10,9 +10,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use kestrike_tools::json::{Object, Value, parse};
-use kestrike_tools::rc11::reader::{Program, dropped, fence_lines, program};
+use kestrike_tools::rc11::reader::{Form, Program, dropped, fence_lines, program};
 use kestrike_tools::rc11::relation::read_litmus;
-use kestrike_tools::rc11::{EXPECTED, LITMUS};
+use kestrike_tools::rc11::{AARCH64, EXPECTED, LITMUS, RC11, SETS};
 
 const CUTOFF: [&str; 4] = [
     "C0-cutoff-production-pin-first",
@@ -84,7 +84,7 @@ fn field(expected: &Value, name: &str, key: &str) -> String {
 }
 
 fn text(name: &str) -> String {
-    read_litmus(&top(), name).expect("the litmus file reads")
+    read_litmus(&top(), &RC11, name).expect("the litmus file reads")
 }
 
 fn texts(names: &[&'static str]) -> Texts {
@@ -92,7 +92,7 @@ fn texts(names: &[&'static str]) -> Texts {
 }
 
 fn read(text: &str) -> Program {
-    program(text).unwrap_or_else(|error| panic!("the program reads: {error}"))
+    program(text, Form::C).unwrap_or_else(|error| panic!("the program reads: {error}"))
 }
 
 fn with(texts: &Texts, name: &'static str, planted: String) -> Texts {
@@ -567,4 +567,142 @@ fn the_open_bracket_and_the_fenced_observer_keep_their_siblings_programs() {
         let wanted = if name == S0 { S2 } else { name };
         assert_eq!(sibling_drift(&with(&committed, name, planted)), [wanted]);
     }
+}
+
+fn aarch64_declaration() -> Value {
+    parse(&fs::read_to_string(top().join(AARCH64.expected)).expect("the declaration reads"))
+        .expect("parses")
+}
+
+#[test]
+fn the_aarch64_declaration_matches_its_litmus_files_and_names_its_own_model() {
+    let expected = aarch64_declaration();
+    let mut stems: Vec<String> = fs::read_dir(top().join(AARCH64.litmus))
+        .expect("lists")
+        .map(|entry| {
+            entry
+                .expect("lists")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .filter_map(|name| name.strip_suffix(".litmus").map(str::to_owned))
+        .collect();
+    stems.sort();
+    let wanted = [
+        ("K0-clock-writer-fenced", "Never"),
+        ("K1-clock-writer-fence-dropped", "Sometimes"),
+        ("K2-clock-opening-barrier-dropped", "Sometimes"),
+        ("K3-clock-closing-barrier-dropped", "Sometimes"),
+        ("K4-clock-even-store-plain", "Sometimes"),
+        ("K5-clock-writer-load-fence", "Sometimes"),
+        ("K6-clock-writer-fenced-two-updates", "Never"),
+        ("K7-clock-second-update-load-fence", "Sometimes"),
+    ]
+    .map(|(name, outcome)| (name.to_owned(), outcome.to_owned()));
+    let mut outcomes: Vec<(String, String)> = tests(&expected)
+        .into_iter()
+        .map(|(name, declared)| (name, string(declared, "outcome").expect("outcome")))
+        .collect();
+    outcomes.sort();
+    assert_eq!(outcomes, wanted);
+    for (never, declared) in tests(&expected) {
+        let condition = string(declared, "condition");
+        let reached = tests(&expected).into_iter().any(|(_, other)| {
+            string(other, "condition") == condition
+                && string(other, "outcome").as_deref() == Some("Sometimes")
+        });
+        assert!(reached, "no Sometimes test shares the condition of {never}");
+    }
+    assert_eq!(
+        stems,
+        wanted
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect::<Vec<_>>()
+    );
+    let declared = object(&expected);
+    assert_eq!(
+        declared.get("model"),
+        Some(&Value::String("aarch64.cat".into()))
+    );
+    assert_eq!(
+        kestrike_tools::json::text(declared.get("options").expect("options")),
+        r#"["-model","aarch64.cat","-speedcheck","false"]"#
+    );
+    assert_eq!(declared.get("herd7"), Some(&Value::String("7.58".into())));
+    let closure = object(declared.get("closure").expect("a closure"));
+    for held in ["aarch64.cat", "stdlib.cat"] {
+        assert!(closure.get(held).is_some(), "{held}");
+    }
+    assert!(closure.get("rc11.cat").is_none());
+    for (name, _) in &wanted {
+        let text = read_litmus(&top(), &AARCH64, name).expect("the litmus file reads");
+        assert!(text.starts_with(&format!("AArch64 {name}\n")), "{name}");
+        program(&text, Form::AArch64).unwrap_or_else(|error| panic!("{name} reads: {error}"));
+    }
+}
+
+/// The header of each AArch64 test states the reader's premises that the test leaves to the module
+/// that reads the segment, so the file says by itself what a pass leaves out.
+#[test]
+fn each_aarch64_header_states_what_the_test_leaves_out() {
+    for (name, _) in tests(&aarch64_declaration()) {
+        let text = read_litmus(&top(), &AARCH64, &name).expect("the litmus file reads");
+        let header = text
+            .split_once("*)")
+            .map(|(header, _)| header.split_whitespace().collect::<Vec<_>>().join(" "))
+            .expect("the file opens with a comment");
+        for left_out in [
+            "how the kernel's copy inside a positioned read loads the bytes",
+            "a move of the reader to another processor between two reads",
+            "the wrap of the 16-bit generation",
+            "a restart of the daemon",
+            "freshness",
+            "crates/kestrike/src/storage/portable/segment_v2.rs",
+        ] {
+            assert!(header.contains(left_out), "{name}: {left_out}");
+        }
+    }
+    assert!(
+        top()
+            .join("crates/kestrike/src/storage/portable/segment_v2.rs")
+            .is_file()
+    );
+}
+
+#[test]
+fn the_lane_script_runs_each_set_of_the_judge_from_its_own_directory() {
+    let script = fs::read_to_string(top().join("scripts/rust-lane.sh")).expect("the script reads");
+    let listed: Vec<&str> = script
+        .lines()
+        .filter_map(|line| line.strip_prefix("RC11_SETS=("))
+        .map(|rest| rest.strip_suffix(')').expect("the list closes on its line"))
+        .flat_map(str::split_whitespace)
+        .collect();
+    let sets: Vec<&str> = SETS.iter().map(|set| set.name).collect();
+    assert_eq!(listed, sets);
+    assert_eq!(sets, ["rc11", "aarch64"]);
+    for set in SETS {
+        assert_eq!(set.litmus, format!("verification/{}/litmus", set.name));
+        assert_eq!(
+            set.expected,
+            format!("verification/{}/expected.json", set.name)
+        );
+    }
+    assert!(script.contains(r#"for test in "$root/verification/$set/litmus"/*.litmus; do"#));
+    assert_eq!(
+        script
+            .matches(r#"for set in "${RC11_SETS[@]}"; do"#)
+            .count(),
+        1,
+        "the lane runs herd7 for each set"
+    );
+    assert_eq!(
+        script
+            .matches(r#"for set in "${RC11_SETS[@]:1}" "${RC11_SETS[0]}"; do"#)
+            .count(),
+        1,
+        "the lane judges each set, the first one last"
+    );
 }

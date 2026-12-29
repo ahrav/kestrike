@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-lost-single-reach-disk-moves-its-shard-once-units-waits-and-two-lists",
+  "kind": "contract-change",
+  "changed": "The invariant of a-lost-single-reach-disk-moves-its-shard-once in verification/obligations.json, with crossing and ZoneLoop::prove of crates/kestrike/src/failover/zone_loop/succession.rs, pick and ZoneLoop::sweep of crates/kestrike/src/failover/zone_loop/disks.rs and Zone::grant_replacements of crates/kestrike/src/failover/zone_loop/plan.rs. The invariant stated that a created volume is given up where its entry leaves a list that still holds the shard's own disk: that now takes the lists of two ticks in a row. It gains the bound of replacements_inflight_max over receipts past Open that yielded their unit, the waits for a draining host, a host below the era floor and an Attached volume in error or off its bound instance, the charge of a listed disk's host, the sweep behind another loop's shard write, the hold on a tick with no budget left, and the pick that passes over a disk another shard's record names. On Attached reach the attach event, the shard write and the pick of a free disk also wait on a tick with no whole and timely volume listing, and the invariant names what a loss at the last generation reads. It said that a tick makes one of these writes; a tick makes one of these steps, and a step can make several writes, as the create does with two receipt writes and a volume record. The order of the steps and the one generation a move ends at stand as they were.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-lost-single-reach-disk-moves-its-shard-once",
+    "reason": "The record states each of these and lists a case for each in crates/kestrike/src/failover/zone_loop_tests/succession.rs; each case fails where its rule is taken out of the code."
+  }
+}

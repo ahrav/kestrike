@@ -5,6 +5,10 @@
 //! three whole-document reads: `ledger`, the document as the ledger; `frozen`, as the saved ledger
 //! of `--frozen` beside this directory's `ledger.json`; `receipt`, as `receipts/run-1/row.json`
 //! under `--receipts`.
+//!
+//! A row whose output holds the finding `probe-missing` holds the length and the SHA-256 of the
+//! script's output with the validator's detail of that finding, which names the command of the
+//! tool `probe-fence` where the script's names `scripts/probe_fence.py`.
 
 use std::fs;
 use std::process::{Command, Stdio};

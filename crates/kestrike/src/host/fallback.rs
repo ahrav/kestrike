@@ -10,6 +10,7 @@ use crate::failover::report::RecoveryStatus;
 use crate::failover::retire::Stale;
 use crate::failover::serving::State;
 use crate::net::{Datagrams, Owner};
+use crate::storage::checkpoint::suffix_spent;
 use crate::storage::store::{Client, Read, Store, StoreError, WatermarkLog};
 use crate::storage::{Disk, FormatId, LoadCause, MetadataOutcome, Platform};
 
@@ -23,6 +24,7 @@ pub struct Account {
     pub identity: bool,
     pub covered: bool,
     pub cold_root: bool,
+    pub spent: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +36,7 @@ pub enum Held {
     Identity,
     Coverage,
     Root,
+    Spent,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,7 +46,7 @@ pub enum Verdict {
 }
 
 pub fn decide(account: &Account) -> Verdict {
-    let caused = matches!(account.cause, Some(LoadCause::Saved | LoadCause::Limit));
+    let caused = account.cause.is_some_and(LoadCause::droppable);
     #[cfg(test)]
     let caused = caused || planted() == Some(Plant::ReadsVariant);
     let unread = account.unread_units != 0 || account.unread_blocks != 0;
@@ -66,6 +69,7 @@ pub fn decide(account: &Account) -> Verdict {
         (!account.identity, Held::Identity),
         (!account.covered, Held::Coverage),
         (!root, Held::Root),
+        (account.spent, Held::Spent),
     ];
     match held.iter().find(|(failed, _)| *failed) {
         Some((_, held)) => Verdict::Hold(*held),
@@ -113,9 +117,8 @@ impl Fallback {
     fn uncommitted(&self) -> bool {
         match self {
             Self::Held(_) | Self::Kept => true,
-            Self::Refused(StoreError::Unknown | StoreError::Log | StoreError::Regression(_))
-            | Self::Dropped(_) => false,
-            Self::Refused(_) => true,
+            Self::Dropped(_) => false,
+            Self::Refused(error) => !error.may_commit(),
         }
     }
 }
@@ -134,7 +137,7 @@ pub fn identity(record: &ShardRecord, format: Option<FormatId>) -> bool {
 /// [`Exit::Held`] at the owner's tenure, and a stored read that names a checkpoint under the owner's shard, active
 /// volume and `(g, owner, E)`; every other input, and an `unbrought` with no verdict, returns [`Fallback::Kept`]. A
 /// drop whose `Client::drop_checkpoint` call returns `Ok` or `Err(StoreError::Log)` records the refusal, the cause
-/// and the owner's tenure in `recovery` with [`RecoveryStatus::fell_back`] when the owner reports a refused load and
+/// and the owner's tenure in `recovery` with [`RecoveryStatus::fell_back`] when the owner reports a load's refusal and
 /// its cause. Both results follow a clear that the store acknowledged and the client adopted in memory, and
 /// `Err(StoreError::Log)` reports that the client's log write failed after that adoption.
 ///
@@ -172,6 +175,8 @@ where
     fallen
 }
 
+/// `verdict` returns `Some(Decided)` exactly when custody holds an owner, the exit is [`Exit::Held`] with `recovery`
+/// equal to `owner.tenure().target()`, and the owner's stored read names that tenure and contains a checkpoint.
 pub(crate) fn verdict<'a, P, D, T>(
     unbrought: &mut Unbrought<'_, 'a, '_, P, D, T>,
 ) -> Option<Decided>
@@ -270,6 +275,7 @@ where
         identity: identity(record, owner.volume_format_id()),
         covered: owner.covered(),
         cold_root: warm.cold_root,
+        spent: suffix_spent(record, owner.tenure().get()),
     }
 }
 
@@ -330,9 +336,10 @@ where
                 .and_then(|refused| client.drop_checkpoint(read, owner.tenure(), refused));
             // `StoreError::Log` follows the store's acknowledged commit of the clear: the client's log write failed.
             if matches!(dropped, Ok(_) | Err(StoreError::Log)) {
+                let refusal = owner.refused_load().and_then(|load| load.refusal);
                 let cause = owner.recovery_report().warm.cause;
-                if let Some((load, cause)) = owner.refused_load().zip(cause) {
-                    recovery.fell_back(load.refusal, cause, target);
+                if let Some((refusal, cause)) = refusal.zip(cause) {
+                    recovery.fell_back(refusal, cause, target);
                 }
             }
             match dropped {

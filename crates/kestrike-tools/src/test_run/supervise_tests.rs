@@ -782,7 +782,9 @@ fn a_run_reports_a_program_without_an_interpreter_line_as_unstarted() {
         let environ: Environ = vec![("PATH".into(), scratch.0.join("bin").into_os_string())];
         let mut run = Run::new(request, &interrupt, &environ);
         let host = Host {
-            uname: Text::from("uname"),
+            kernel: Text::from("kernel"),
+            architecture: Text::from("architecture"),
+            processors: Some(2),
             cpu: Text::from("cpu"),
         };
         assert_eq!(run.open(&Text::from("local"), host), Ok(()));

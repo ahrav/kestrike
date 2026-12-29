@@ -505,3 +505,88 @@ fn a_file_whose_read_passes_its_reported_length_is_refused_as_changed() {
         other => panic!("a read past the reported length is refused, not {other:?}"),
     }
 }
+
+#[test]
+fn an_absent_read_stands_on_its_evidence_and_a_refused_link_is_read_on_the_next_call() {
+    let scratch = Scratch::new("kani-evidence-kept");
+    let evidence = Evidence::new(&scratch.0);
+    let name = OsStr::new("pins.txt");
+    let absent = |evidence: &Evidence| {
+        matches!(
+            *evidence.entry(name).expect("the name is judged"),
+            Entry::Absent
+        )
+    };
+    assert!(absent(&evidence));
+    fs::write(scratch.0.join(name), b"late\n").expect("the file is written");
+    assert!(absent(&evidence), "the absent read stands");
+    assert!(evidence.file("pins.txt").expect("judged").is_none());
+    assert!(!absent(&Evidence::new(&scratch.0)));
+
+    let linked = OsStr::new("kani-list.json");
+    fs::write(scratch.0.join("kept.json"), b"{}").expect("the target is written");
+    symlink("kept.json", scratch.0.join(linked)).expect("the link is made");
+    let refusal = "kani-list.json is a symbolic link in the evidence directory";
+    assert_eq!(refused(evidence.entry(linked)), refusal);
+    assert_eq!(refused(evidence.entry(linked)), refusal);
+    fs::remove_file(scratch.0.join(linked)).expect("the link is removed");
+    fs::write(scratch.0.join(linked), b"[1]").expect("the file is written");
+    let read = evidence.entry(linked).expect("the file reads");
+    let Entry::File { bytes, sha256 } = &*read else {
+        panic!("a regular file reads as a file, not {read:?}");
+    };
+    assert_eq!(
+        (bytes.as_slice(), sha256),
+        (&b"[1]"[..], &hexdigest(b"[1]"))
+    );
+}
+
+#[test]
+fn a_name_below_a_regular_file_reads_as_absent() {
+    let scratch = Scratch::new("kani-evidence-below");
+    let file = scratch.0.join("evidence");
+    fs::write(&file, b"a file\n").expect("the file is written");
+    let name = OsStr::new("pins.txt");
+    assert!(matches!(
+        read_file(&file, name, READ_BOUND),
+        Ok(Found::Absent)
+    ));
+    let below = Evidence::new(&file);
+    assert!(matches!(
+        *below.entry(name).expect("the name is judged"),
+        Entry::Absent
+    ));
+    assert!(below.names().expect("the file lists no name").is_empty());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_close_behind_a_changed_read_or_a_failed_read_keeps_that_read_s_outcome() {
+    let closed = std::cell::Cell::new(0);
+    let failing = || {
+        |file: File| {
+            closed.set(closed.get() + 1);
+            drop(file);
+            Err(io::Error::from_raw_os_error(libc::EIO))
+        }
+    };
+    let grown = File::open("/proc/self/status").expect("the status opens");
+    match read_opened(grown, &Text::from("status"), READ_BOUND, failing()) {
+        Err(Error::Refusal(refusal)) => {
+            assert_eq!(refusal.reason(), "status changed while it was read")
+        }
+        other => panic!("a changed read keeps its refusal, not {other:?}"),
+    }
+    let scratch = Scratch::new("kani-evidence-unread");
+    let path = scratch.0.join("kani-1.txt");
+    fs::write(&path, b"held\n").expect("the file is written");
+    let unreadable = OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .expect("the file opens for writing alone");
+    match read_opened(unreadable, &Text::from("kani-1.txt"), READ_BOUND, failing()) {
+        Err(Error::Os(error)) => assert_eq!(error.raw_os_error(), Some(libc::EBADF)),
+        other => panic!("a failed read keeps its error, not {other:?}"),
+    }
+    assert_eq!(closed.get(), 2);
+}

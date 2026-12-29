@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use super::serve;
 use crate::paths::tests::Scratch;
-use crate::{json, python};
+use crate::{git, json, python};
 
 #[path = "../../tests/verify_receipts_replay/runner.rs"]
 mod runner;

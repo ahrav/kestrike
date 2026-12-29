@@ -862,7 +862,8 @@ fn a_middle_component_that_is_no_directory_ends_the_walk_at_its_own_open() {
 }
 
 /// The walk of a path of 524,288 `a/` parts and a closing `..` returns `Other` within [`DEADLINE`] and
-/// calls no step.
+/// calls no step. The case waits [`DEADLINE`] for the answer from the return of `thread::spawn`, so
+/// the wait holds the thread's first run as well as its walk.
 #[test]
 fn a_long_path_is_split_within_the_deadline() {
     let path = Text::from(format!("{}..", "a/".repeat(1 << 19)).as_str());
@@ -920,4 +921,29 @@ cases! {
     /// Each reader returns the bytes of the file the walk opened where another file takes the leaf's name
     /// after its open.
     each_reader_returns_the_bytes_of_the_file_the_walk_opened,
+}
+
+#[test]
+fn an_absent_optional_file_and_an_absent_readme_are_recorded_as_reads_that_found_no_file() {
+    let scratch = Scratch::new("reads-absent");
+    fs::write(scratch.0.join("held.json"), b"{}\n").expect("the file is written");
+    let watch = crate::hit_gate::Watch::over(&scratch.0);
+    assert_eq!(
+        optional_file(&scratch.0, "pins/absent.json", INPUT_LIMIT),
+        Ok(None)
+    );
+    assert_eq!(readme_text(&scratch.0, INPUT_LIMIT), Ok(None));
+    let held = optional_file(&scratch.0, "held.json", INPUT_LIMIT);
+    assert_eq!(held, Ok(Some(b"{}\n".to_vec())));
+    let seen = watch.seen();
+    let found: Vec<(&Path, bool)> = seen
+        .iter()
+        .map(|(path, blob)| (path.as_path(), blob.is_some()))
+        .collect();
+    let wanted = [
+        (Path::new("pins/absent.json"), false),
+        (Path::new(README), false),
+        (Path::new("held.json"), true),
+    ];
+    assert_eq!(found, wanted);
 }

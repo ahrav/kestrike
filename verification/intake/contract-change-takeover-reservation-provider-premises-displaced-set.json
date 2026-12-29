@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-takeover-reservation-provider-premises-displaced-set",
+  "kind": "contract-change",
+  "changed": "The EXCLUSION premise of the takeover fence now covers the instance of every displaced host the fence marks, where it covered the predecessor's instance alone. The takeover-history world's device joins the doubles that assume it: it fails every medium command of a host whose latest entry the stored volume record holds gone or ended behind its mark, whatever the reservation table holds (Serving::detached in net/takeover_history_tests.rs). That device reads the mark in the record and no listing, so it assumes as well that the loop writes no mark and no gone entry ahead of its two listings, which zone-loop-attach-reclaim holds. Both premises stay unverified, and settled listings stay no proof that a detached instance's queued commands end. The kind is ebs, a shared Multi-Attach volume. nvme and hdd take no change: their shard records hold Instance or Attached reach, under which the fence plans no step (SINGLE-REACH-ONE-HOST in failover::reconcile).",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "takeover-reservation-provider-premises",
+    "reason": "The invariant states the change in \"a displaced host's instance, the predecessor's or that of another host the fence marks\" and in \"the takeover-history world's device fails every medium command of a host whose latest entry the stored volume record holds gone or ended behind its mark\". net::takeover_history_tests::a_deposed_tenure_s_fill_fails_behind_its_host_s_mark_with_the_reservation_script_off runs the deposed fill with the reservation script off and the device's refusal on, and a_deposed_tenure_s_fill_fails_at_the_reservation_with_the_mark_s_refusal_off runs it with the script on and the refusal off."
+  }
+}

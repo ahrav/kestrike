@@ -25,7 +25,7 @@ use super::super::device::BlockWrite;
 use super::super::extent::ExtentLocator;
 use super::super::geometry::{DIRECT_UNITS, EXTENT_LIMIT};
 use super::super::record::{
-    Crc32c, ExpectedHeader, ExtentPosition, HeaderMismatch, RecordIdentity, encode_header,
+    Crc32c, ExpectedHeader, ExtentPosition, HeaderMismatch, RecordIdentity, encode_header, framing,
     header_bytes, verify_header,
 };
 use super::capture::CaptureEntry;
@@ -40,10 +40,14 @@ pub const PART_HEADER: usize = 16;
 /// The payload bytes before the first part.
 const PARTS_AT: usize = 10;
 
+const KEY_PREFIX: [u8; 8] = *b"IMGCKDL1";
+const SECTORED_KEY_PREFIX: [u8; 8] = *b"IMGCKDS1";
+pub(crate) const KEY_PREFIXES: [[u8; 8]; 2] = [KEY_PREFIX, SECTORED_KEY_PREFIX];
+
 /// The delta key of `shard`: `"IMGCKDL1"`, the shard big-endian, then zeros; no content hash of an object equals it.
 pub fn key(shard: Shard) -> [u8; 32] {
     let mut key = [0; 32];
-    key[..8].copy_from_slice(b"IMGCKDL1");
+    key[..8].copy_from_slice(&KEY_PREFIX);
     key[8..12].copy_from_slice(&shard.get().to_be_bytes());
     key
 }
@@ -51,8 +55,15 @@ pub fn key(shard: Shard) -> [u8; 32] {
 /// For the same `shard`, [`sectored_key`] and [`key`] differ only in their eight-byte prefix.
 pub fn sectored_key(shard: Shard) -> [u8; 32] {
     let mut key = key(shard);
-    key[..8].copy_from_slice(b"IMGCKDS1");
+    key[..8].copy_from_slice(&SECTORED_KEY_PREFIX);
     key
+}
+
+/// `claims` tests shard and session membership using only the key and session from the header prefix.
+pub fn claims(unit: &[u8], shard: Shard, floor: u64) -> bool {
+    framing(unit).is_some_and(|(named, session, ..)| {
+        session >= floor && (named == key(shard) || named == sectored_key(shard))
+    })
 }
 
 /// Which block a unit must hold: the shard, the writing tenure's session and the LSN.
@@ -351,6 +362,11 @@ pub const fn room() -> usize {
     ROOM
 }
 
+/// Returns the maximum number of REMOVE records that can end in one block.
+pub const fn removes_a_block() -> u64 {
+    (1 + (ROOM - PARTS_AT - PART_HEADER - 1) / (PART_HEADER + REMOVE_LEN)) as u64
+}
+
 /// The payload bytes of one block under `write`.
 pub const fn room_under(write: BlockWrite) -> usize {
     match write {
@@ -403,6 +419,16 @@ impl Packer {
         };
         let later = len.saturating_sub(first).div_ceil(part_room);
         Some((sealed + later, u16::try_from(1 + later).ok()?))
+    }
+
+    pub fn widest(write: BlockWrite) -> usize {
+        let last = |open| {
+            let planned = Self::plan(write, open, BODY_LIMIT);
+            planned
+                .expect("a body of BODY_LIMIT bytes fits u16::MAX parts")
+                .0
+        };
+        (0..=room_under(write)).map(last).fold(0, usize::max)
     }
 
     /// Appends a record of kind `kind` as sequence `seq`, sealing full blocks as its parts fill them; `fill` appends
@@ -533,7 +559,7 @@ pub fn seal(crc: Crc32c, block: Block, payload: &[u8]) -> Box<[u8; UNIT_LEN]> {
     unit
 }
 
-/// Why a unit holds no valid block.
+/// The cause of a hole in a suffix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockHole {
     /// The record header failed: magic, crc, or an identity of another LSN, session or shard.
@@ -545,6 +571,7 @@ pub enum BlockHole {
     Content,
     /// The device could not read the unit, or the bytes are not a whole unit.
     Unread,
+    Closed,
 }
 
 /// A part's header: its record's kind byte and sequence, and the part's index among the record's `count` parts.

@@ -202,6 +202,10 @@ const CASES: &[(&str, fn())] = &[
         unreducible_inputs_and_passing_reruns_have_distinct_statuses,
     ),
     (
+        "an_unreducible_reason_carries_the_workers_first_standard_error_line",
+        an_unreducible_reason_carries_the_workers_first_standard_error_line,
+    ),
+    (
         "a_disappearing_replay_input_is_incomplete",
         a_disappearing_replay_input_is_incomplete,
     ),
@@ -212,6 +216,14 @@ const CASES: &[(&str, fn())] = &[
     (
         "capabilities_list_the_verified_worker_contract",
         capabilities_list_the_verified_worker_contract,
+    ),
+    (
+        "a_refused_archive_states_its_reason_on_standard_error_too",
+        a_refused_archive_states_its_reason_on_standard_error_too,
+    ),
+    (
+        "capabilities_refuse_the_first_profile_a_sweep_cannot_freeze",
+        capabilities_refuse_the_first_profile_a_sweep_cannot_freeze,
     ),
     (
         "fresh_replay_preserves_the_frozen_failure",
@@ -248,6 +260,14 @@ const CASES: &[(&str, fn())] = &[
     (
         "a_counting_run_records_every_form_under_the_launch_contract",
         a_counting_run_records_every_form_under_the_launch_contract,
+    ),
+    (
+        "a_counting_launch_keeps_exit_0_where_its_result_line_cannot_be_written",
+        a_counting_launch_keeps_exit_0_where_its_result_line_cannot_be_written,
+    ),
+    (
+        "a_launch_whose_result_line_passes_its_file_size_limit_ends_by_the_signal",
+        a_launch_whose_result_line_passes_its_file_size_limit_ends_by_the_signal,
     ),
     (
         "counts_with_no_decision_is_incomplete",

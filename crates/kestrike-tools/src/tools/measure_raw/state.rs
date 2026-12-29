@@ -7,7 +7,7 @@
 //! `Locked::probed` repeats the owner, mode and emptiness checks and returns an error before
 //! creating the probe if one fails.
 //! Admission then makes one probe file, moves it with the rename that each removal starts with,
-//! and unlinks it: a directory whose file system refuses that rename is refused ahead of fio.
+//! and unlinks it: a directory whose file system refuses that rename is refused ahead of `fio-run`.
 //! `State` creates each file with `O_EXCL` and `O_NOFOLLOW`.
 //! A read opens the entry with `O_PATH` and `O_NOFOLLOW` and requires a regular file.
 //! The command reopens the verified file through its descriptor, reads it, and syncs it.
@@ -621,7 +621,11 @@ impl State {
                 let synced = go().and_then(|()| synced(held)).map_err(unsynced);
                 match (staged, synced) {
                     (Ok(()), synced) => synced,
-                    (Err(first), Ok(())) => Err(first),
+                    (Err(staged), Ok(())) => {
+                        return Err(format!(
+                            "{name}: {error}; the installed entry is removed again; {staged}"
+                        ));
+                    }
                     (Err(first), Err(second)) => Err(both(first, second)),
                 }
             }

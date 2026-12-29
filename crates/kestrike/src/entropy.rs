@@ -6,7 +6,9 @@
 pub enum EntropyError {
     /// `getrandom` failed or filled fewer bytes than requested; `code` is
     /// the error number the call returned, or 0 for a short fill.
-    Unavailable { code: i32 },
+    Unavailable {
+        code: i32,
+    },
     /// The fill returned all zeros, which `nonce_from` refuses.
     Zero,
     /// A simulated entropy source refused the draw at `actor`'s entropy site
@@ -16,6 +18,7 @@ pub enum EntropyError {
         site: u16,
         incarnation: u32,
     },
+    Repeated,
 }
 
 /// Fills `bytes` from `getrandom`, retrying on `EINTR`; any other error is
@@ -106,6 +109,21 @@ pub(crate) fn nonce_from(
         return Err(EntropyError::Zero);
     }
     Ok(nonce)
+}
+
+/// The test fill supplies `nonce` for the owner's boot nonce and inverts its last byte on later draws for a distinct resend key.
+#[cfg(test)]
+pub(crate) fn fixed_draws(
+    nonce: [u8; 16],
+) -> impl FnMut(&mut [u8; 16]) -> Result<(), EntropyError> {
+    let mut first = true;
+    move |bytes| {
+        *bytes = nonce;
+        if !std::mem::take(&mut first) {
+            bytes[15] ^= 0xFF;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

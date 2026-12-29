@@ -670,6 +670,22 @@ impl Script {
         self.instant(row);
     }
 
+    /// `tenure`'s load of `cut` refused whole on a damaged journal history
+    /// and read the journal block on `unit`.
+    pub(crate) fn load_refused(
+        &mut self,
+        evidence: impl Into<Evidence>,
+        (tenure, cut): (Tenure, CutId),
+        unit: u32,
+    ) {
+        let mut row = self.evidence(ActionKind::LoadRefused, evidence, KeyId(0), None);
+        row.subject = None;
+        row.tenure = Some(tenure);
+        row.cut = Some(cut);
+        row.damaged_unit = Some(unit);
+        self.instant(row);
+    }
+
     /// Damage found in `unit`, or in the whole volume when `None`.
     pub(crate) fn damaged(&mut self, evidence: impl Into<Evidence>, unit: Option<u32>) {
         let mut row = self.evidence(ActionKind::Damaged, evidence, KeyId(0), None);

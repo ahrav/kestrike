@@ -129,6 +129,36 @@ fn each_replay_declares_the_recorded_traces_and_counts_its_own_model_s_steps() {
 }
 
 #[test]
+fn the_restart_replay_binds_its_own_directory_and_runs_its_own_test() {
+    let replay = case("detect-restart-replay");
+    let declared = DISPATCH.replay_traces(&replay).unwrap().unwrap();
+    assert_eq!(
+        (declared.directory(), declared.key()),
+        (
+            "crates/kestrike/src/failover/detect_restart_fixtures",
+            "cores"
+        )
+    );
+    let traces: Vec<_> = declared
+        .traces()
+        .iter()
+        .map(|trace| (trace.name(), trace.model()))
+        .collect();
+    assert_eq!(
+        traces,
+        [
+            ("Reattempted", "detect.qnt"),
+            ("DeclaredAfterReattempt", "detect.qnt"),
+            ("NominateAfterReattempt", "detect.qnt"),
+        ]
+    );
+    let steps = DISPATCH.replay_steps(&replay).unwrap().unwrap();
+    assert_eq!(steps, [5u64, 9, 12].map(Integer::from));
+    let test = "failover::detect_route_replay_tests::generated_detect_restart_traces_replay";
+    assert_eq!(argv(&replay).unwrap(), forms::replay_argv(test));
+}
+
+#[test]
 fn each_replay_binds_the_committed_traces_and_gives_its_model_whole() {
     let tests = [
         "failover::detect_route_replay_tests::generated_detect_traces_replay",
@@ -139,7 +169,7 @@ fn each_replay_binds_the_committed_traces_and_gives_its_model_whole() {
         let replay = case(name);
         let model = format!("{family}.qnt");
         let texts = DISPATCH.inputs(&replay, &source()).unwrap();
-        let whole = fs::read_to_string(source().join(&model)).unwrap();
+        let whole = crate::quint_check::sweep_tests::source_text(&source(), &model);
         assert_eq!(
             (texts[0].0.as_str(), texts[0].1.as_str()),
             (model.as_str(), whole.as_str())
@@ -159,16 +189,11 @@ fn a_drifted_committed_trace_refuses_the_replay() {
         let copy = made_dirs(&top.0, directory);
         let quint = made_dirs(&top.0, "quint");
         let committed = source().join("..").join(directory);
-        let mut models = Vec::new();
+        staged_traces(&committed, &copy, declared.traces().iter().map(Trace::name)).unwrap();
         for trace in declared.traces() {
-            let file = format!("{}.itf.json", trace.name());
-            put(&copy.join(&file), &fs::read(committed.join(&file)).unwrap());
-            if !models.contains(&trace.model()) {
-                models.push(trace.model());
+            if !quint.join(trace.model()).exists() {
+                crate::quint_check::sweep_tests::staged(&source(), trace.model(), &quint).unwrap();
             }
-        }
-        for model in models {
-            put(&quint.join(model), &fs::read(source().join(model)).unwrap());
         }
         assert!(DISPATCH.inputs(&replay, &quint).is_ok(), "{name}");
         let target = declared.traces().iter().find(|t| t.name() == edited);
@@ -362,7 +387,7 @@ fn every_case_gives_its_texts_and_argv_on_the_tree() {
         };
         counts[at] += 1;
         let texts = DISPATCH.inputs(c, &source()).unwrap();
-        let model = fs::read_to_string(source().join(&texts[0].0)).unwrap();
+        let model = crate::quint_check::sweep_tests::source_text(&source(), &texts[0].0);
         assert_eq!(texts[0].1 == model, f.mutations.is_empty(), "{}", f.name);
         let bound = f
             .settings
@@ -393,7 +418,116 @@ fn every_case_gives_its_texts_and_argv_on_the_tree() {
             _ => assert_eq!(step, None),
         }
     }
-    assert_eq!(counts, [56, 36]);
+    assert_eq!(counts, [73, 36]);
+}
+
+#[test]
+fn the_held_observer_s_witnesses_and_controls_give_their_fields_texts_and_argv() {
+    let declared = [
+        "beat(1, 1, false)",
+        "closeWindow(true, false)",
+        "beat(2, 1, false)",
+        "closeWindow(true, false)",
+        "beat(3, 1, false)",
+        "closeWindow(true, false)",
+        r#"probe("a")"#,
+        r#"probe("b")"#,
+    ];
+    let silent = [
+        "closeWindow(true, false)",
+        "closeWindow(true, false)",
+        "closeWindow(true, false)",
+        r#"probe("a")"#,
+        r#"probe("b")"#,
+    ];
+    let with = |prefix: &[&str], fields: &str| {
+        let nominate = format!(r#"nominate("a", {{ ...ready, {fields} }})"#);
+        let mut recipe: Vec<String> = prefix.iter().map(|&action| action.to_owned()).collect();
+        recipe.push(nominate);
+        recipe
+    };
+    let passed = |case: &Case| {
+        let argv = argv(case).unwrap();
+        let after = |flag: &str| {
+            let at = argv.iter().position(|a| a == flag).unwrap();
+            argv[at + 1].to_str().unwrap().to_owned()
+        };
+        (after("--invariant"), after("--step"))
+    };
+    let one_class = "held: true, declaredVotes: true, second: false";
+    let braked = "held: true, declarations: 2, declaredVotes: true, second: false";
+    let witnesses = [
+        ("HeldNominatesSilent", with(&silent, "held: true")),
+        ("HeldNominatesDeclared", with(&declared, one_class)),
+        ("BrakedByOwnDeclaration", with(&declared, braked)),
+    ];
+    for (witness, recipe) in witnesses {
+        let reach = case(&format!("detect-reach-witness{witness}"));
+        let f = reach.fields();
+        assert_eq!(f.expected, Expected::Violation, "{witness}");
+        assert_eq!(
+            f.extra,
+            format!("  val unreached = not(witness{witness})\n")
+        );
+        let bound = (recipe.len() + 1).to_string();
+        assert_eq!(f.settings.entries(), [("BOUND".into(), bound)]);
+        assert!(f.mutations.is_empty(), "{witness}");
+        assert_eq!(f.recipe, recipe, "{witness}");
+        let texts = DISPATCH.inputs(&reach, &source()).unwrap();
+        let last = format!(
+            "    all {{ Set({}).contains(turn), {} }},\n",
+            recipe.len() - 1,
+            recipe[recipe.len() - 1]
+        );
+        assert!(texts[1].1.contains(&last), "{witness}");
+        assert_eq!(passed(&reach), ("unreached".into(), "recipe".into()));
+    }
+
+    let brake = "pure def braked(e: Evidence): bool = e.declarations + (if (e.held) 1 else 0) >= 3";
+    let controls = [
+        (
+            "suspecting-observer-nominates",
+            "NominationNeedsHearing",
+            with(&silent, "held: true, healthy: false"),
+            r#"else if (not(e.healthy)) "ObserverUnhealthy""#,
+            r#"else if (false) "ObserverUnhealthy""#,
+        ),
+        (
+            "untrusted-clock-nominates",
+            "NominationNeedsTrustedClock",
+            with(&silent, "held: true, clock: false"),
+            r#"else if (not(e.clock) or e.clockAge > 3 or e.clockAge < 0) "ClockUntrusted""#,
+            r#"else if (false) "ClockUntrusted""#,
+        ),
+        (
+            "one-vote-nominates",
+            "NominationNeedsQuorum",
+            with(&silent[..4], "held: true, dead: 1, answers: 1"),
+            r#"else if (e.dead < 2 or not(e.distinct)) "Quorum""#,
+            r#"else if (e.dead < 1) "Quorum""#,
+        ),
+        (
+            "brake-ignores-the-observer",
+            "BrakedDeclarationNeedsSecondClass",
+            with(&declared, braked),
+            brake,
+            "pure def braked(e: Evidence): bool = e.declarations >= 3",
+        ),
+    ];
+    for (name, invariant, recipe, rule, planted) in controls {
+        let control = case(&format!("detect-mutant-{name}"));
+        let f = control.fields();
+        assert_eq!(f.expected, Expected::Violation, "{name}");
+        let bound = (recipe.len() + 1).to_string();
+        assert_eq!(f.settings.entries(), [("BOUND".into(), bound)]);
+        assert_eq!(f.recipe, recipe, "{name}");
+        assert_eq!(f.mutations, [(rule.to_owned(), planted.to_owned())]);
+        let texts = DISPATCH.inputs(&control, &source()).unwrap();
+        let model = crate::quint_check::sweep_tests::source_text(&source(), &texts[0].0);
+        assert_eq!(model.matches(rule).count(), 1, "{name}");
+        assert_eq!(texts[0].1, model.replacen(rule, planted, 1), "{name}");
+        assert_eq!(passed(&control), (invariant.into(), "recipe".into()));
+    }
 }
 
 #[test]
@@ -460,14 +594,10 @@ fn the_witness_replay_refuses_inputs_where_a_witness_trace_is_missing() {
     let quint = made_dirs(&top.0, "quint");
     let committed = source().join("..").join(declared.directory());
     let (kept, dropped) = declared.traces().split_at(declared.traces().len() - 1);
-    for trace in kept {
-        let file = format!("{}.itf.json", trace.name());
-        put(&copy.join(&file), &fs::read(committed.join(&file)).unwrap());
-    }
+    staged_traces(&committed, &copy, kept.iter().map(Trace::name)).unwrap();
     for trace in declared.traces() {
-        let model = quint.join(trace.model());
-        if !model.exists() {
-            put(&model, &fs::read(source().join(trace.model())).unwrap());
+        if !quint.join(trace.model()).exists() {
+            crate::quint_check::sweep_tests::staged(&source(), trace.model(), &quint).unwrap();
         }
     }
     let refusal = DISPATCH.inputs(&witnessed, &quint).unwrap_err().to_string();
@@ -480,20 +610,56 @@ fn the_witness_replay_refuses_inputs_where_a_witness_trace_is_missing() {
         "{} is missing",
         dropped[0].name()
     );
-    let file = format!("{}.itf.json", dropped[0].name());
-    put(&copy.join(&file), &fs::read(committed.join(&file)).unwrap());
+    staged_traces(&committed, &copy, dropped.iter().map(Trace::name)).unwrap();
     assert!(DISPATCH.inputs(&witnessed, &quint).is_ok());
+}
+
+fn staged_traces<'n>(
+    committed: &Path,
+    copy: &Path,
+    names: impl Iterator<Item = &'n str>,
+) -> Result<(), String> {
+    for name in names {
+        let file = format!("{name}.itf.json");
+        crate::quint_check::sweep_tests::staged(committed, &file, copy)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_fifo_at_a_committed_witness_trace_is_refused_before_its_copy() {
+    let top = Scratch::new("detect-witness-fifo");
+    let committed = made_dirs(&top.0, "committed");
+    let copy = made_dirs(&top.0, "copy");
+    put(&committed.join("first.itf.json"), b"{}\n");
+    let fifo = committed.join("second.itf.json");
+    let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+    assert!(made.expect("mkfifo starts").success(), "the fifo is made");
+    let (from, into) = (committed.clone(), copy.clone());
+    let state = "a FIFO at a committed witness trace";
+    let refusal = crate::quint_check::sweep_tests::answered_within(&fifo, state, move || {
+        staged_traces(&from, &into, ["first", "second"].into_iter())
+    });
+    assert_eq!(
+        refusal,
+        Err("second.itf.json: not a regular file".to_owned())
+    );
+    let copied: Vec<_> = fs::read_dir(&copy)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(copied, ["first.itf.json"]);
 }
 
 #[test]
 fn prefixed_schedules_each_action_at_its_turns_and_frees_the_step_from_the_prefix_s_end() {
     assert_eq!(
-        prefixed(&[]).unwrap(),
+        prefixed(&[], "step").unwrap(),
         "  action prefixed = any {\n    all { turn >= 0, step },\n  }\n"
     );
     assert_eq!(
-        prefixed(&["a", "b", "a"]).unwrap(),
-        "  action prefixed = any {\n    all { Set(0, 2).contains(turn), a },\n    all { Set(1).contains(turn), b },\n    all { turn >= 3, step },\n  }\n"
+        prefixed(&["a", "b", "a"], "restartStep").unwrap(),
+        "  action prefixed = any {\n    all { Set(0, 2).contains(turn), a },\n    all { Set(1).contains(turn), b },\n    all { turn >= 3, restartStep },\n  }\n"
     );
 }
 
@@ -544,7 +710,7 @@ fn a_case_with_no_property_a_repeated_target_or_an_unreadable_model_is_refused()
     );
     let with = argv(&made(Command::Simulate, Some("safety"), &[])).unwrap();
     assert_eq!(with[with.len() - 2..], ["--invariant", "safety"]);
-    let model = fs::read_to_string(source().join("detect.qnt")).unwrap();
+    let model = crate::quint_check::sweep_tests::source_text(&source(), "detect.qnt");
     for (old, count) in [
         ("val safety =", 1),
         ("turn", 2),
@@ -596,7 +762,7 @@ fn a_case_with_no_property_a_repeated_target_or_an_unreadable_model_is_refused()
 #[test]
 fn the_cases_texts_and_argv_of_both_families_are_the_rows_recorded_from_the_script_and_a_changed_row_fails()
  {
-    let differ = "the cases differ from the recorded rows";
+    let differ = recorded_tests::DIFFERS;
     let argv = ": the argv differs from the recorded row";
     let detect = [
         [

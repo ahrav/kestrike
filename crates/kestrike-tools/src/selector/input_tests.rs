@@ -1138,13 +1138,13 @@ fn bytes_in_hand_give_the_text_of_a_stream_of_them_and_are_decoded_in_their_buff
         b"\xff",
         b"\xed\xa0\x80",
     ];
+    let scratch = Scratch::new("selector-bytes");
+    let held = scratch.0.join("held.txt");
     for bytes in inputs {
-        let streamed = read_stream("held.txt", bytes);
-        assert_eq!(
-            read_bytes("held.txt", bytes.to_vec()),
-            streamed,
-            "{bytes:?}"
-        );
+        fs::write(&held, bytes).expect("the file is written");
+        let from_file = read(&held);
+        assert_eq!(read_bytes(&held, bytes.to_vec()), from_file, "{bytes:?}");
+        assert_eq!(read_stream(&held, bytes), from_file, "{bytes:?}");
     }
     assert_eq!(
         read_bytes("held.txt", inputs[3].to_vec()),
@@ -1171,7 +1171,8 @@ fn bytes_in_hand_give_the_text_of_a_stream_of_them_and_are_decoded_in_their_buff
     let text = read_bytes("held.txt", at_bound).expect("NUL bytes are UTF-8");
     assert_eq!((text.len(), text.as_bytes().as_ptr()), (length, stood));
     drop(text);
-    let past = zeroed(length + 1).expect("the allocator grants one byte more");
+    let mut past = zeroed(length + 1).expect("the allocator grants one byte more");
+    past[0] = 0xff;
     assert_eq!(
         reason(read_bytes("held.txt", past)),
         "unreadable input held.txt: over 268435456 bytes"

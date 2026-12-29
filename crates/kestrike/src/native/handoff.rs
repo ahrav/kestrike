@@ -2,7 +2,9 @@
 //! refuses it, without a wait, and a thread of its own that writes each taken line to the descriptor.
 //!
 //! An incarnation offers its open line, its recovery line and its clock line to writers its caller passes, on
-//! the owner's thread, and asks of each that it never blocks and takes a line whole or takes nothing. A
+//! the owner's thread, and asks of each that it never blocks and takes a line whole or takes nothing. A port
+//! offers the lines of its driver's reset log the same way, on the thread that polls it, to the writer lent to
+//! it by the bring-up that attached it. A
 //! descriptor of the process is no such writer: a full pipe holds a blocking write, and a write at the file
 //! size limit, to a closed pipe or, under the terminal's `TOSTOP`, to the terminal from a background job is
 //! answered with a signal whose default action ends or stops the process with its custody held. [`Handoff`] is
@@ -264,7 +266,7 @@ fn put(sink: &mut impl Write, line: &[u8]) -> Result<(), bool> {
 /// Behind the block a write of the thread that one of the three would answer fails with an error, or goes to
 /// the terminal, whatever the process's dispositions are. The block stays for the thread's life: the kernel
 /// leaves the signal of a refused write pending on the thread, and an unblock would deliver it.
-fn write_signals_blocked() -> bool {
+pub(crate) fn write_signals_blocked() -> bool {
     let mut signals = crate::net::serving::only(libc::SIGXFSZ);
     // SAFETY: `signals` is an initialized set on this thread's stack, `SIGPIPE` and `SIGTTOU` are signals'
     // numbers, a null old mask is valid, and `pthread_sigmask` changes the mask of the calling thread alone.
@@ -346,4 +348,4 @@ pub fn ignore_write_signals() -> io::Result<()> {
 
 #[cfg(test)]
 #[path = "handoff_tests.rs"]
-mod tests;
+pub(super) mod tests;

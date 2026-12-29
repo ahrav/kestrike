@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-dependency-faults-keep-their-contract-bound-each-actors-requests-and-recover-after-the-heal-end-write-back",
+  "kind": "contract-change",
+  "changed": "Reconciler::end reads the shard record, writes the volume record and now writes the shard record back unchanged at the version of that first read (SHARD-BARRIER in failover::reconcile); it returns its witness behind that commit alone, and Conflict where another write moved the record. It had read the shard record a second time and written nothing. The tick that ends the lost standby's attach so writes the shard record once, and the footprint of an End in the request table holds one read and one write of that record where it held two reads.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "dependency-faults-keep-their-contract-bound-each-actors-requests-and-recover-after-the-heal",
+    "reason": "The invariant states the change in \"the end's write-back its one write of the record\". net::takeover_history_tests::fleet::host_tests::a_parked_designation_is_its_tick_s_one_write_of_the_shard_record_and_commits_once_released counts the writes and the two commits in both orders."
+  }
+}

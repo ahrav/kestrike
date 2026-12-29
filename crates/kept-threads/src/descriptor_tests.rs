@@ -974,16 +974,10 @@ fn joined<C, A>(
     case: std::thread::ScopedJoinHandle<'_, C>,
     answers: std::thread::ScopedJoinHandle<'_, A>,
 ) -> (C, A) {
-    match (case.join(), answers.join()) {
-        (Ok(case), Ok(answers)) => (case, answers),
-        (Err(panic), answers) => {
-            // Dropping the answering thread's panic payload during the
-            // case's unwind could trigger a second panic.
-            forget_payload(answers);
-            std::panic::resume_unwind(panic)
-        }
-        (Ok(_), Err(panic)) => std::panic::resume_unwind(panic),
-    }
+    joining(answers, || {
+        case.join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
 }
 
 struct Unruly;
@@ -2260,13 +2254,14 @@ fn a_status_with_a_name_outside_utf8_passes_the_namespace_check() {
 fn a_thread_names_itself_under_a_read_only_proc() {
     let id = "child::tests::descriptor::a_thread_names_itself_under_a_read_only_proc";
     if !is_child(id) {
-        if !unshares(&MOUNTING) {
+        if !mount_namespace() {
             return;
         }
         let outcome = ExactChild::spawn_under_through(Launch::spawn, "unshare", &MOUNTING, id, &[])
             .expect("premise: `unshare` starts")
             .finish(Instant::now() + DEADLINE);
         assert!(credited(id, &outcome), "{outcome:?}");
+        println!("body ran {id}");
         return;
     }
     report(&entered(id));
@@ -2387,37 +2382,30 @@ fn unshares(unshared: &[&str]) -> bool {
 
 #[test]
 fn the_probe_fails_inside_its_bound_behind_a_program_that_outlives_its_signal() {
-    let scratch = Scratch::new("probe", &["stubborn", "refusing", "odd"]);
+    let scratch = Scratch::new("probe", &[]);
     let detached = detaches();
     let bounds = (Duration::from_secs(1), Duration::from_secs(1));
-    let script = |name: &str, text: &str| {
-        let path = scratch.dir.join(name);
-        created(&path, text);
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
-        path
-    };
-    let stubborn = script(
-        "stubborn",
-        "#!/bin/sh\ntrap '' TERM\nsetsid sleep 30 &\nsleep 30\n",
-    );
+    // `sh` reads each program from its argument, so the case starts no file that it wrote.
+    let shell = Path::new("sh");
+    let stubborn = "trap '' TERM\nsetsid sleep 30 &\nsleep 30\n";
     let began = Instant::now();
-    let told = probed(&stubborn, &[], bounds);
+    let told = probed(shell, &["-c", stubborn], bounds);
     let took = began.elapsed();
     assert_eq!(
         told,
         Err(format!(
-            "premise: the output of the probe of {stubborn:?} closes inside its bound"
+            "premise: the output of the probe of {shell:?} closes inside its bound"
         ))
     );
     assert!(took < Duration::from_secs(10), "{took:?}");
 
-    let refusing = script("refusing", "#!/bin/sh\necho refused >&2\nexit 1\n");
-    assert_eq!(probed(&refusing, &[], bounds), Ok(false));
-    let odd = script("odd", "#!/bin/sh\necho odd >&2\nexit 2\n");
+    let refusing = "echo refused >&2\nexit 1\n";
+    assert_eq!(probed(shell, &["-c", refusing], bounds), Ok(false));
+    let odd = "echo odd >&2\nexit 2\n";
     assert_eq!(
-        probed(&odd, &[], bounds),
+        probed(shell, &["-c", odd], bounds),
         Err(format!(
-            "premise: the probe of {odd:?} exits with 0, 1 or 127: exit status: 2: odd"
+            "premise: the probe of {shell:?} exits with 0, 1 or 127: exit status: 2: odd"
         ))
     );
     assert_eq!(probed(Path::new("true"), &[], bounds), Ok(true));
@@ -2500,6 +2488,15 @@ fn bound(source: &str, target: &str) {
 
 const MOUNTING: [&str; 3] = ["--user", "--map-root-user", "--mount"];
 
+fn mount_namespace() -> bool {
+    let made = unshares(&MOUNTING);
+    assert!(
+        made || std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+        "not run where KESTRIKE_REQUIRE_BODY requires the case's body"
+    );
+    made
+}
+
 fn kind_at(dir: &Path, mounts: &[Mount]) -> Option<String> {
     let id = mount_id(dir).ok()?;
     let mut records = mounts.iter().filter(|mount| mount.id == id);
@@ -2515,7 +2512,7 @@ fn a_directory_takes_the_kind_of_the_mount_it_stands_on() {
             .mode(0o700)
             .create(scratch.dir.join("a"))
             .unwrap();
-        if !unshares(&MOUNTING) {
+        if !mount_namespace() {
             return;
         }
         PLACED.set(scratch.dir.clone());
@@ -2523,6 +2520,7 @@ fn a_directory_takes_the_kind_of_the_mount_it_stands_on() {
             .expect("premise: `unshare` starts")
             .finish(Instant::now() + DEADLINE);
         assert!(credited(id, &outcome), "{outcome:?}");
+        println!("body ran {id}");
         return;
     }
     report(&entered(id));
@@ -2553,13 +2551,14 @@ fn a_directory_takes_the_kind_of_the_mount_it_stands_on() {
 fn a_record_on_another_mount_is_refused() {
     let id = "child::tests::descriptor::a_record_on_another_mount_is_refused";
     if !is_child(id) {
-        if !unshares(&MOUNTING) {
+        if !mount_namespace() {
             return;
         }
         let outcome = ExactChild::spawn_under_through(Launch::spawn, "unshare", &MOUNTING, id, &[])
             .expect("premise: `unshare` starts")
             .finish(Instant::now() + DEADLINE);
         assert!(credited(id, &outcome), "{outcome:?}");
+        println!("body ran {id}");
         return;
     }
     report(&entered(id));
@@ -2722,13 +2721,14 @@ fn under_mounts(id: &str, case: impl FnOnce()) {
         case();
         return;
     }
-    if !unshares(&MOUNTING) {
+    if !mount_namespace() {
         return;
     }
     let outcome = ExactChild::spawn_under_through(Launch::spawn, "unshare", &MOUNTING, id, &[])
         .expect("premise: `unshare` starts")
         .finish(Instant::now() + DEADLINE);
     assert!(credited(id, &outcome), "{outcome:?}");
+    println!("body ran {id}");
 }
 
 const ROUNDS: usize = 16;
@@ -2868,6 +2868,72 @@ fn an_open_answered_with_a_held_number_is_refused_and_that_number_closed() {
                 "the refusal of call {call}'s answer left the returned number {held} open"
             );
         }
+    });
+}
+
+#[test]
+fn an_open_whose_descriptor_probe_is_refused_leaves_no_descriptor_at_its_number() {
+    let id = "child::tests::descriptor::an_open_whose_descriptor_probe_is_refused_leaves_no_descriptor_at_its_number";
+    run(id, DEADLINE, || {
+        let root = proc();
+        let (read, _write) = io::pipe().expect("premise: the case makes a pipe");
+        let reserved = read
+            .try_clone()
+            .expect("premise: the case duplicates the pipe");
+        let taken = reserved.as_raw_fd();
+        let query = [
+            Arg::Low {
+                index: 0,
+                word: taken.cast_unsigned(),
+            },
+            Arg::Low {
+                index: 1,
+                word: libc::F_GETFD.cast_unsigned(),
+            },
+        ];
+        let filter = reporting(&[(libc::SYS_fcntl, &query)]);
+        let forged = Arc::new(Mutex::new(None::<libc::seccomp_notif_resp>));
+        let forges = Arc::clone(&forged);
+        let attended = attending_after(id, filter, move |_| {
+            let mut forged = forges.lock().unwrap_or_else(PoisonError::into_inner);
+            Ok(forged.take().unwrap_or_else(continued))
+        });
+        drop(reserved);
+        assert_eq!(
+            free_number(),
+            Some(taken),
+            "premise: the next open takes the number the case reserved"
+        );
+        let probed = |answer: Option<libc::seccomp_notif_resp>| {
+            *forged.lock().unwrap_or_else(PoisonError::into_inner) = answer;
+            let held = opened(&root, c"thread-self/status");
+            let number = held.as_ref().map(AsRawFd::as_raw_fd);
+            (number.map_err(io::Error::kind), closed(taken))
+        };
+        let refused = (Err(io::ErrorKind::InvalidData), true);
+        let rows = [
+            (
+                "answered below the error range",
+                probed(Some(value(BELOW_ERRORS))),
+                refused,
+            ),
+            (
+                "failed with `EIO`",
+                probed(Some(failure(libc::EIO))),
+                refused,
+            ),
+            ("answered by the kernel", probed(None), (Ok(taken), false)),
+        ];
+        assert_eq!(attended.ended(), Ok(()));
+        let wrong: Vec<_> = rows
+            .iter()
+            .filter(|(_, given, wanted)| given != wanted)
+            .collect();
+        assert!(
+            wrong.is_empty(),
+            "by the rows (the `F_GETFD` probe of the opened number {taken}, given, wanted), each \
+             the open's result beside whether the number is closed behind it: {wrong:#?}"
+        );
     });
 }
 

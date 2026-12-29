@@ -1,7 +1,8 @@
 //! The judgments of the catalog read its records through [`records_of`], so each fails for the same
 //! catalog shapes: a catalog that is no object, and a `records` member that is null, a boolean or a
-//! number. A judgment that refuses a record of another shape than the catalog's rule builds the
-//! refusal through [`malformed`], so each names the record and words the rule the same way.
+//! number.
+
+use std::borrow::Cow;
 
 use super::fault::Fault;
 use super::report::Refusal;
@@ -13,6 +14,17 @@ use crate::python;
 
 /// The code of the refusal of a record that [`check_shape`] fails.
 pub(super) const MALFORMED: &str = "malformed-record";
+
+/// A catalog with an empty `records` array satisfies the member-presence check.
+#[cfg(target_os = "linux")]
+pub(super) fn absent(catalog: &Value) -> Result<Option<Refusal>, Fault> {
+    let held = members(catalog)?.get("records").is_some();
+    Ok((!held).then(|| Refusal {
+        code: MALFORMED,
+        record: Value::Null,
+        reason: "the catalog holds no records".into(),
+    }))
+}
 
 /// `records_of` returns the items of the `records` array of `catalog`, borrowed from it. A catalog
 /// with no `records` lends an empty list, and so does a `records` object or text: iteration over
@@ -34,19 +46,24 @@ pub(super) fn records_of(catalog: &Value) -> Result<&[Value], Fault> {
     }
 }
 
-/// `malformed` returns the refusal of `record`, the item at `index` of a catalog's `records`, where
-/// [`check_shape`] fails it under the lanes of `fuzz`: the code [`MALFORMED`], the sentence of the
-/// failed rule as the reason, and as the record its `id`, null for an object without one, or
-/// `index` for an item that is no object. It returns `None` for a record the rule admits.
-pub(super) fn malformed(index: usize, record: &Value, fuzz: &[Text]) -> Option<Refusal> {
+pub(super) fn failing<'a>(
+    index: usize,
+    record: &'a Value,
+    fuzz: &[Text],
+) -> Option<(&'static str, Cow<'a, Value>)> {
     let problem = check_shape(record, fuzz)?;
     let named = match record {
-        Value::Object(record) => record.get("id").cloned().unwrap_or(Value::Null),
-        _ => Value::Integer(Integer::from(index)),
+        Value::Object(record) => Cow::Borrowed(record.get("id").unwrap_or(&Value::Null)),
+        _ => Cow::Owned(Value::Integer(Integer::from(index))),
     };
+    Some((problem, named))
+}
+
+pub(super) fn malformed(index: usize, record: &Value, fuzz: &[Text]) -> Option<Refusal> {
+    let (problem, named) = failing(index, record, fuzz)?;
     Some(Refusal {
         code: MALFORMED,
-        record: named,
+        record: named.into_owned(),
         reason: problem.into(),
     })
 }

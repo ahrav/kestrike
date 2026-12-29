@@ -271,8 +271,10 @@ const PATCHES: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b
 /// A raw samples file of [`PAIR_WORKLOAD`] and [`SEED`] in the form the raw cases write, the volume's or,
 /// for `wire`, the wire's: the header; the open part, one row for each row of the tape's steady span, started
 /// 2 microseconds behind its intended send and ended a span of its operation and class behind that send; and
-/// the four rate parts, 10 microseconds apart, each with its rows at equal gaps over its one second and each
-/// row in flight for half its gap. The volume's file holds no page line.
+/// the four rate parts, 10 microseconds apart, each with its rows over its one second. The wire's rows stand
+/// at equal gaps, each in flight for half its gap. The volume's start in batches of the part's depth, as the
+/// raw volume case starts them: a batch starts where its first row stands at equal gaps and is in flight for
+/// half of its rows' gaps. The volume's file holds no page line.
 fn samples(wire: bool) -> String {
     let workload = Workload::read(PAIR_WORKLOAD.as_bytes()).expect("the workload reads");
     let schedule = Schedule::of(&workload, SEED).expect("the workload's tape is built");
@@ -332,15 +334,18 @@ fn samples(wire: bool) -> String {
             _ => (workload.concurrency(), schedule.load()),
         };
         let (begin_us, gap) = (end_us + 10, 1_000_000 / rows[index]);
+        // The rows that start together: the part's depth on the volume, which divides its rows, and one on
+        // the wire.
+        let batch = if wire { 1 } else { depth };
         text.push_str(&format!(
             "{{\"part\":\"{name}\",\"depth\":{depth},\"begin_us\":{begin_us}{counters}}}\n"
         ));
         for k in 0..rows[index] {
-            let start = begin_us + k * gap;
+            let start = begin_us + k / batch * batch * gap;
             let class = classes[usize::try_from(k).expect("a row's place") % classes.len()];
             text.push_str(&format!(
                 "[{start},{start},{},\"{}\",{class},\"ok\"]\n",
-                start + gap / 2,
+                start + batch * gap / 2,
                 ops[index / 2]
             ));
         }
@@ -491,9 +496,18 @@ fn a_record_past_the_file_size_limit_exits_3_with_no_line() {
 ///
 /// With one open for each stream and a soft limit of three open descriptors beyond the child's three
 /// streams, the file holds the same three in turn: the tool compares the two streams once, behind its
-/// reads, which takes two of the three, and writes the lines through that pair. A command that compares the
-/// streams once more at the lines' write finds one descriptor free where it asks for two, takes the streams
-/// for two files and writes the lines at standard output's own offset, over the notes, at exit 0.
+/// reads, and writes the lines through that pair. A command that takes a duplicate of each stream at each
+/// comparison and compares once more at the lines' write finds one descriptor free where it asks for two,
+/// takes the streams for two files and writes the lines at standard output's own offset, over the notes,
+/// at exit 0.
+///
+/// With a limit of two descriptors beyond the three streams, as many as the run's reads hold at once, and
+/// `--record`, the file holds the same three in turn and the record stands, byte for byte the record of a
+/// run of the same words with each stream on a pipe of its own and no such limit: the comparison reads the
+/// two
+/// streams through their own descriptors and takes none, so the record's open finds one free. A command
+/// that holds a duplicate of each stream from the comparison on leaves none for the record, which is then
+/// not created: exit 1.
 #[test]
 fn one_file_under_both_streams_holds_the_seven_lines_whole_and_the_observations_behind_them() {
     let scratch = planted();
@@ -512,8 +526,9 @@ fn one_file_under_both_streams_holds_the_seven_lines_whole_and_the_observations_
     let counts = [&out, &notes, &reading].map(|text| text.lines().count());
     assert_eq!(counts, [7, 3, 9], "{err}");
     type Limits = (Option<u64>, Option<libc::c_int>);
-    let on = |name: &str, [out, err]: [fs::File; 2], (bytes, free): Limits| {
-        let mut command = lines(&scratch.0, None);
+    type Both = [fs::File; 2];
+    let run = |name: &str, [out, err]: Both, (bytes, free): Limits, record: Option<&Path>| {
+        let mut command = lines(&scratch.0, record);
         command
             .process_group(0)
             .stdin(Stdio::null())
@@ -533,6 +548,7 @@ fn one_file_under_both_streams_holds_the_seven_lines_whole_and_the_observations_
         );
         fs::read_to_string(scratch.0.join(name)).expect("the file reads")
     };
+    let on = |name: &str, both: Both, limits: Limits| run(name, both, limits, None);
     let bounded_log = fs::File::options()
         .append(true)
         .create_new(true)
@@ -553,6 +569,22 @@ fn one_file_under_both_streams_holds_the_seven_lines_whole_and_the_observations_
     let turned = format!("{notes}{out}{reading}");
     assert_eq!(on("apart", opened("apart"), (None, None)), turned);
     assert_eq!(on("few", opened("few"), (None, Some(3))), turned);
+    let record = scratch.0.join("record.json");
+    let fewest = run("fewest", opened("fewest"), (None, Some(2)), Some(&*record));
+    assert_eq!(fewest, turned);
+    let control = scratch.0.join("control.json");
+    let mut unlimited = lines(&scratch.0, Some(&*control));
+    started(&mut unlimited, libc::SIG_DFL, None);
+    let unlimited = bounded(unlimited, WITHIN);
+    assert_eq!(unlimited.status.code(), Some(0), "{}", unlimited.status);
+    let stands = fs::read_to_string(&record).expect("the record stands");
+    let whole = fs::read_to_string(&control).expect("the control's record stands");
+    let opening = "{\"kind\":\"io2\",\"volume\":";
+    assert!(
+        whole.starts_with(opening) && whole.ends_with("}\n"),
+        "{whole}"
+    );
+    assert_eq!(stands, whole, "the record holds its text");
 }
 
 /// The child starts with `free` descriptor numbers free below its soft limit on open descriptors, which the

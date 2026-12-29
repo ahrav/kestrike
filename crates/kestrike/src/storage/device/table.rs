@@ -16,6 +16,7 @@
 //!   Quiesce is proven when no command is pending or abandoned, or when the driver returned `Stopped` and every outstanding record has been delivered. After a stop the table never calls the driver again, except the driver-owned-data accessors `attach_facts`, `reservation_limits` and `loss_word`, and delivers every outstanding record once from its own records.
 //!   A proven quiesce ends the device's access to host memory; writes outstanding at the stop have unknown device outcomes.
 //! - After every public call, `free_slots + pending + abandoned + retired = depth`, and with one table over one arena, `pending + abandoned` equals the pools' storage plus quarantined buffers and `abandoned` equals the quarantined buffers.
+//!   The reservation commands the report counts as `reservations` lie among `pending + abandoned`.
 //! - Data submit, cancel, close and report do O(1) work; reservation buffer selection, recycling and Report lookup do O(N_resv) work. Poll handles at most min(spare, depth) terminals and one bounded pick; quiesce adds at most one driver quiesce before proven stop. The stopped drain advances its cursor past each delivered record, visiting each record once across calls. Table bookkeeping allocates nothing after construction and never waits (NO-HIT-ALLOC).
 //! - Publication, extent reuse and response sending rely on one type rule: [`ReadDone`] alone presents bytes as a read result, and it covers exactly the requested length of a successful read.
 //!   A failed or quiesced read returns a plain buffer with unspecified contents.
@@ -37,10 +38,10 @@ use super::custody::{self, Ending, Phase, SLOT_BITS, Submitted};
 use super::disk::{
     CommandToken, Completion, CompletionSink, Disk, QuiesceStatus, RefusalReason, SubmitRefusal,
 };
-use super::geometry::{DeviceGeometryError, DeviceRange, ValidDeviceGeometry};
+use super::geometry::{DeviceGeometry, DeviceGeometryError, DeviceRange, ValidDeviceGeometry};
 use super::identify::AttachFacts;
 use super::pool::{Buffer, Held, Pools};
-use super::reservation::ReservationCommand;
+use super::reservation::{ReservationCommand, ReservationLimits};
 use super::status::{Classification, DeviceStatus};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -239,6 +240,8 @@ pub struct TableReport {
     pub pending: u32,
     /// Cancelled commands whose terminal event has not come.
     pub abandoned: u32,
+    /// Reservation commands the table holds, less each Report that [`CommandTable::timeout_report`] marked timed out. A marked Report leaves this count at that call, whatever the caller's reason for it, and stays in `abandoned` until its late terminal or until the stopped drain delivers it.
+    pub reservations: u32,
     /// Slots that issued the maximum generation and never issue again.
     pub retired: u32,
     /// Completions that matched no accepted or detached command, over the table's life.
@@ -529,6 +532,8 @@ pub struct CommandTable<'a, D: Disk> {
     reservation_share: u32,
     reservation_bytes: u32,
     reservation_pending: u32,
+    /// Reports [`CommandTable::timeout_report`] timed out whose terminal has not come. Each is detached, and `reservation_pending` counts it too.
+    reports_timed_out: u32,
     /// The last accepted ordinal controls reservation quota independently of data submits.
     reservation_tick: Option<u64>,
     /// Each retained buffer is application-owned here or storage-owned by one outstanding command.
@@ -615,6 +620,48 @@ pub(crate) fn slot_of(token: CommandToken) -> u16 {
     (token.raw() & ((1 << SLOT_BITS) - 1)) as u16
 }
 
+pub(crate) fn reservation_slot_bytes(limits: Option<ReservationLimits>) -> usize {
+    limits.map_or(0, |limits| {
+        limits.commands() as usize * size_of::<ReservationSlot<'_>>()
+    })
+}
+
+/// # Errors
+///
+/// `check_geometry` returns the first applicable error: `Geometry`, `ZeroDepth`, or `DepthExceedsDevice` when
+/// `depth` exceeds `geometry.queue_depth()`.
+pub(crate) fn check_geometry(
+    geometry: DeviceGeometry,
+    depth: u16,
+) -> Result<ValidDeviceGeometry, TableError> {
+    let geometry = geometry.validate().map_err(TableError::Geometry)?;
+    if depth == 0 {
+        return Err(TableError::ZeroDepth);
+    }
+    let queue_depth = geometry.queue_depth();
+    if u32::from(depth) > queue_depth {
+        return Err(TableError::DepthExceedsDevice { depth, queue_depth });
+    }
+    Ok(geometry)
+}
+
+pub(crate) fn check_reserve(
+    limits: Option<ReservationLimits>,
+    (free, buffer_len): (u32, u32),
+    depth: u16,
+    geometry: ValidDeviceGeometry,
+) -> Result<(), TableError> {
+    if let Some(limits) = limits
+        && (limits.commands() >= u32::from(depth)
+            || free < limits.commands()
+            || buffer_len < limits.report_bytes()
+            || limits.report_bytes() > geometry.max_transfer())
+    {
+        return Err(TableError::ReservationReserve);
+    }
+    Ok(())
+}
+
 impl<'a, D: Disk> CommandTable<'a, D> {
     /// Combine this per-slot charge with [`reservation_metadata_bytes`](Self::reservation_metadata_bytes) when budgeting a table.
     pub fn metadata_bytes(depth: u16) -> usize {
@@ -622,9 +669,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
     }
 
     pub fn reservation_metadata_bytes(disk: &D) -> usize {
-        disk.reservation_limits().map_or(0, |limits| {
-            limits.commands() as usize * size_of::<ReservationSlot<'_>>()
-        })
+        reservation_slot_bytes(disk.reservation_limits())
     }
 
     /// Validates the driver's geometry, charges the table's metadata to `budget`, and allocates it once.
@@ -660,7 +705,9 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         budget: &mut EngineBudget,
     ) -> Result<Planned<'a>, TableError> {
         let geometry = Self::check_driver(disk, depth)?;
-        Self::check_reservation_reserve(disk, arena, depth, geometry)?;
+        let reserve = arena.report(PoolKind::Reservation);
+        let limits = disk.reservation_limits();
+        check_reserve(limits, (reserve.free, reserve.buffer_len), depth, geometry)?;
         let reservation_share = disk
             .reservation_limits()
             .map_or(0, |limits| limits.commands());
@@ -730,6 +777,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             reservation_bytes,
             reservation_share,
             reservation_pending: 0,
+            reports_timed_out: 0,
             reservation_tick: None,
             reservation_buffers,
         }
@@ -741,34 +789,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
     ///
     /// In this order: `Geometry`, `ZeroDepth`, then `DepthExceedsDevice`.
     pub(crate) fn check_driver(disk: &D, depth: u16) -> Result<ValidDeviceGeometry, TableError> {
-        let geometry = disk.geometry().validate().map_err(TableError::Geometry)?;
-        if depth == 0 {
-            return Err(TableError::ZeroDepth);
-        }
-        let queue_depth = geometry.queue_depth();
-        if u32::from(depth) > queue_depth {
-            return Err(TableError::DepthExceedsDevice { depth, queue_depth });
-        }
-        Ok(geometry)
-    }
-
-    pub(crate) fn check_reservation_reserve<P: Platform>(
-        disk: &D,
-        arena: &BufferArena<P>,
-        depth: u16,
-        geometry: ValidDeviceGeometry,
-    ) -> Result<(), TableError> {
-        if let Some(limits) = disk.reservation_limits() {
-            let pool = arena.report(PoolKind::Reservation);
-            if limits.commands() >= u32::from(depth)
-                || pool.free < limits.commands()
-                || pool.buffer_len < limits.report_bytes()
-                || limits.report_bytes() > geometry.max_transfer()
-            {
-                return Err(TableError::ReservationReserve);
-            }
-        }
-        Ok(())
+        check_geometry(disk.geometry(), depth)
     }
 
     /// The driver, once admission has left `Open` and zero commands are
@@ -847,6 +868,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             free_slots: self.free.len() as u32 + self.released,
             pending: self.pending(),
             abandoned: self.abandoned,
+            reservations: self.reservation_pending - self.reports_timed_out,
             retired: self.retired,
             stale: self.stale,
             admission: self.admission,
@@ -1041,6 +1063,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
 
     /// Detaches a Report at its deadline. Its certified terminal or a proven
     /// device stop ends custody; the late terminal exposes status only.
+    /// The table's report leaves a Report that this call marked out of `reservations` from the call on.
     /// Returns false for a stale token, a data command, a reservation operation other than Report, or an already timed-out Report.
     pub fn timeout_report(&mut self, token: CommandToken) -> bool {
         let pools = self.pools;
@@ -1059,6 +1082,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             command.buffer.detach(pools);
             self.abandoned += 1;
         }
+        self.reports_timed_out += 1;
         true
     }
 
@@ -1231,7 +1255,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         }
     }
 
-    /// Empties `slot`'s pending record, uncounts a detached one as abandoned, and frees the slot, or retires it when it issued the maximum generation.
+    /// Empties `slot`'s pending record, uncounts a detached one as abandoned and a timed-out Report as timed out, and frees the slot, or retires it when it issued the maximum generation.
     #[inline]
     fn take(&mut self, slot: u16) -> Command<'a> {
         let Some(command) = self.records[usize::from(slot)].command.take() else {
@@ -1240,6 +1264,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         self.release(slot);
         if command.shape.reservation() {
             self.reservation_pending -= 1;
+            self.reports_timed_out -= u32::from(command.shape.timed_out());
         }
         if custody::ending(command.shape.phase()) == Ending::Free {
             self.abandoned -= 1;
@@ -1284,6 +1309,10 @@ impl<'a, D: Disk> CommandTable<'a, D> {
     /// The driver's attach facts; see [`Disk::attach_facts`]. The table answers in every admission state, including after a proven stop.
     pub fn attach_facts(&self) -> Option<&AttachFacts> {
         self.disk.attach_facts()
+    }
+
+    pub(crate) fn reached(&self) -> Option<&D> {
+        custody::reaches_driver(self.admission).then_some(&self.disk)
     }
 
     /// `reported_loss` queries [`Disk::lost`] inside an unwind boundary after the driver accepts a submit and before quiesce requests a stop.
@@ -1366,24 +1395,39 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             (drained, !recorded && self.disk.lost())
         }));
         // Only a table whose admission has left `Open` can have `gone` set. A poll that finds no loss leaves the record unchanged. The table records a loss if the pick, its `drained` read or the loss query unwinds.
-        if !matches!(picked, Ok((_, false))) {
+        let (drained, lost) = match picked {
+            Ok(answered) => answered,
+            Err(payload) => self.unwound_pick(out, payload),
+        };
+        if lost {
             self.record_loss();
         }
-        let drained = matches!(picked, Ok((true, _)));
         let (delivered, stale) = if self.scratch.is_empty() {
             (0, 0)
         } else {
             self.deliver(out)
         };
-        if let Err(payload) = picked {
-            std::panic::resume_unwind(payload);
-        }
         PollReport {
             delivered,
             stale,
             limit,
             drained,
         }
+    }
+
+    /// `unwound_pick` runs when the pick, its `drained` read or its loss query unwinds. It records the loss, passes the completions the pick pushed to [`deliver`](Self::deliver) and resumes the unwind into the caller of `poll`.
+    #[cold]
+    #[inline(never)]
+    fn unwound_pick(
+        &mut self,
+        out: &mut Vec<Terminal<'a>>,
+        payload: Box<dyn std::any::Any + Send>,
+    ) -> ! {
+        self.record_loss();
+        if !self.scratch.is_empty() {
+            self.deliver(out);
+        }
+        std::panic::resume_unwind(payload)
     }
 
     /// Delivers each picked completion as a terminal, counting the stale ones.
@@ -1498,7 +1542,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
     /// Only a delivered terminal spends output room, so with the same `room > 0` spare slots on every call, `M` outstanding records drain in `ceil(M / room)` calls.
     /// The drain cursor only advances, so the whole stopped drain makes one forward pass over the records.
     /// Each terminal is built in place in `out`'s spare capacity. The call keeps the cursor and the abandoned, retired and released counts in locals and stores them, and `out`'s length, once after its last terminal.
-    /// A panic that unwinds out of the loop leaves `drain`, `abandoned`, `retired`, `released` and `out`'s length as the call found them, with each record the loop reached already empty and `reservation_pending` already lowered for each reservation command; the terminals built before it stay undropped in the spare capacity, so each `Quiesced` terminal's buffer stays held.
+    /// A panic that unwinds out of the loop leaves `drain`, `abandoned`, `retired`, `released` and `out`'s length as the call found them, with each record the loop reached already empty, `reservation_pending` already lowered for each reservation command and `reports_timed_out` for each timed-out Report among them; the terminals built before it stay undropped in the spare capacity, so each `Quiesced` terminal's buffer stays held.
     /// Each emptied slot retires when it issued the maximum generation and counts in `released` otherwise.
     #[inline(never)]
     fn deliver_stopped(&mut self, out: &mut Vec<Terminal<'a>>) -> usize {
@@ -1535,6 +1579,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             // Each arm's value is the reference `MaybeUninit::write` returns, so every iteration initializes its place.
             let _: &mut Terminal<'a> = if shape.reservation() {
                 self.reservation_pending -= 1;
+                self.reports_timed_out -= u32::from(shape.timed_out());
                 Self::recycle(&mut self.reservation_buffers, pools, buffer, ending);
                 place.write(Terminal::Reservation {
                     token,

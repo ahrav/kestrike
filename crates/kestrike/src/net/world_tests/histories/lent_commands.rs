@@ -73,7 +73,7 @@
 //!   borrower takes its third command and the waiter finds the budget spent. Turn 4 lends nothing:
 //!   the waiter's receive of its last fragment's tail is refused for an empty buffer pool
 //!   (`PoolExhausted`) while the volume admits a command. `PutCore::receive_wait` calls
-//!   `wait_for_command` for every refused receive, so turn 5 lends nothing and gives no command,
+//!   `wait_for` for every refused receive, so turn 5 lends nothing and gives no command,
 //!   and the history passes. The premise EXHAUSTED records one refused receive in turn 4, no
 //!   scripted refusal, the borrower at three commands, the waiter at one and turn 4 lending
 //!   nothing.
@@ -331,7 +331,7 @@ impl Lending {
             return false;
         }
         if self.bound && before[0] >= SHARE && after[0] > before[0] {
-            fail(world, Obligation::Progress, RULE);
+            fail(world, Obligation::Progress, rule!(RULE));
             return false;
         }
         self.bound = !world.scene.owner.put_lends()
@@ -579,7 +579,7 @@ fn borrower_published(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         return fail(
             world,
             Obligation::History,
-            "the upload's result was other than published",
+            rule!("the upload's result was other than published"),
         );
     }
     mark(world, BORROWER_PUBLISHED)

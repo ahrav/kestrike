@@ -495,8 +495,7 @@ fn a_fifo_at_the_tag_path_of_the_ref_s_id_leaves_the_merge_base_call_to_return()
 /// `show-ref --verify --hash` call for the remote-tracking ref, passes that ref's ID and the head's
 /// ID to `git merge-base` in that order and uses the returned ID directly. With `--base`, the run
 /// uses `rev-parse` on the named base as its sole base lookup and uses the resolved commit for the
-/// proof. Each half checks the full `rev-parse` sequence: the repository's discovery, the head's
-/// lookup, the named base's lookup in the second half, and two `rev-parse HEAD` probes in each run.
+/// proof.
 #[test]
 fn a_named_base_starts_no_read_of_the_remote_tracking_ref() {
     let fx = Fixture::new();
@@ -522,7 +521,7 @@ fn a_named_base_starts_no_read_of_the_remote_tracking_ref() {
     );
     assert_eq!(
         calls_of(&calls, "rev-parse"),
-        [top, head.as_str(), probe, probe],
+        [top, head.as_str(), top, probe, top, probe],
         "{calls}"
     );
     fs::remove_file(&record).expect("the record is cleared");
@@ -532,7 +531,7 @@ fn a_named_base_starts_no_read_of_the_remote_tracking_ref() {
     let calls = read(&record);
     assert_eq!(
         calls_of(&calls, "rev-parse"),
-        [top, head.as_str(), base.as_str(), probe, probe],
+        [top, head.as_str(), base.as_str(), top, probe, top, probe],
         "{calls}"
     );
     assert_eq!(

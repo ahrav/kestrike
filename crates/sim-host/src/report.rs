@@ -768,13 +768,13 @@ impl<'a> Report<'a> {
     }
 
     pub(crate) fn publisher(&mut self, reading: &services::Reading) {
-        let (row, raised) = services::publisher(reading, self.now);
+        let (row, raised) = services::publisher(reading);
         self.raise(publish::RECORD, Flag::Publisher, raised);
         self.publisher = Some(row);
     }
 
     pub(crate) fn watch(&mut self, reading: &services::Reading) {
-        let (row, raised) = services::watch(reading, self.now);
+        let (row, raised) = services::watch(reading);
         self.raise(crate::watch::LATEST, Flag::Watch, raised);
         self.watch = Some(row);
     }
@@ -1704,11 +1704,12 @@ pub fn run(bucket: &str, only: Option<&str>) -> u8 {
         }
     };
     let (code, document) = report.finish(records);
-    let mut out = BufWriter::new(std::io::stdout().lock());
-    let written = serde_json::to_writer_pretty(&mut out, &document)
-        .map_err(std::io::Error::from)
-        .and_then(|()| out.write_all(b"\n"))
-        .and_then(|()| out.flush());
+    let written = crate::standard_output().and_then(|out| {
+        let mut out = BufWriter::new(out);
+        serde_json::to_writer_pretty(&mut out, &document).map_err(std::io::Error::from)?;
+        out.write_all(b"\n")?;
+        out.flush()
+    });
     if let Err(error) = written {
         eprintln!("sim-host report: standard output: {error}");
         return 3;

@@ -355,12 +355,12 @@ impl Command {
             );
         };
         self.set_failure(&Failure::Violation(text(&identity)));
-        let Some(reduced) = self.reduce_worker(&mut archive, &input, &target)? else {
-            return self.verdict(
-                "unreducible",
-                Sim::Complete,
-                "the worker could not reduce the reproduced failure",
-            );
+        let reduced = match self.reduce_worker(&mut archive, &input, &target)? {
+            Ok(reduced) => reduced,
+            Err(said) => {
+                let reason = format!("the worker could not reduce the reproduced failure{said}");
+                return self.verdict("unreducible", Sim::Complete, &reason);
+            }
         };
         let candidate = target.join("regression.bundle");
         let candidate_evidence =
@@ -615,7 +615,7 @@ impl Command {
         archive: &mut Archive,
         input: &Path,
         target: &Path,
-    ) -> Result<Option<ReduceResult>, Stop> {
+    ) -> Result<Result<ReduceResult, String>, Stop> {
         vacant_evidence(target).map_err(|error| {
             incomplete(format!(
                 "the reduction output changed before reduce: {error}"
@@ -637,7 +637,10 @@ impl Command {
                     "the worker reported a reduction with an unreducible exit",
                 ));
             }
-            return Ok(None);
+            return Ok(Err(ran
+                .said
+                .map(|line| format!(": {line}"))
+                .unwrap_or_default()));
         }
         if ran.code == 2 {
             return Err(rejected("the worker refused reduce"));
@@ -649,7 +652,7 @@ impl Command {
             )));
         }
         ReduceResult::parse(&ran.stdout)
-            .map(Some)
+            .map(Ok)
             .map_err(|error| incomplete(format!("the reduction result is refused: {error}")))
     }
 
@@ -729,12 +732,12 @@ impl Command {
             );
         }
         self.set_failure(&failure);
-        let Some(reduced) = self.reduce_worker(archive, input, target)? else {
-            return self.verdict(
-                "unreducible",
-                Sim::Complete,
-                "the worker could not reduce the reproduced panic",
-            );
+        let reduced = match self.reduce_worker(archive, input, target)? {
+            Ok(reduced) => reduced,
+            Err(said) => {
+                let reason = format!("the worker could not reduce the reproduced panic{said}");
+                return self.verdict("unreducible", Sim::Complete, &reason);
+            }
         };
         let candidate = target.join("regression.bundle");
         let candidate_evidence =

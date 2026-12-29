@@ -117,7 +117,6 @@ fn a_waiting_read_cannot_credit_a_fault_scripted_on_a_write() {
     volume.read_raw(&record.read, 100).unwrap();
     let writes = one_unit_writes(&storage, &mut volume, &arena, &control, 1);
     let token = writes.tokens[0];
-    control.hold(token);
     assert_eq!(arena.report(PoolKind::ReadResponse).free, 1);
     let waiting = volume.read_raw(&record.read, 100).unwrap();
     let own = volume
@@ -1220,8 +1219,8 @@ fn fault_schedules(lends: bool) {
         };
         let (mut volume, control) = attach(&storage, &arena, tick);
         assert_eq!(
-            volume.write_and_metadata_shares(),
-            SEEDED_WRITE_METADATA_SLOTS
+            (volume.read_commands, volume.write_and_metadata_shares()),
+            (SEEDED_READ_SLOTS, SEEDED_WRITE_METADATA_SLOTS)
         );
         let payload_bytes = super::volume_tests::default_units() * crate::storage::IO_UNIT;
         assert_eq!(
@@ -1351,10 +1350,15 @@ fn fault_schedules(lends: bool) {
                             if armed && loss == Loss::WriteSubmit {
                                 control.unwind_next(Some(Unwind::Submit));
                             }
+                            let idle = volume.reads.live() == 0;
                             let written =
                                 catch_unwind(AssertUnwindSafe(|| volume.write_at(set, buffer, 0)));
                             control.unwind_next(None);
                             let lent = volume.write_held > SEEDED_WRITE_METADATA_SLOTS;
+                            assert!(
+                                idle || !lent || matches!(written, Ok(Err(_))),
+                                "{at}: a write took a lent read slot behind a live read"
+                            );
                             match written {
                                 Err(_) => {
                                     assert!(volume.is_lost(), "{at}");
@@ -1585,8 +1589,12 @@ fn fault_schedules(lends: bool) {
             assert_eq!(u64::from(volume.borrowed_read_slots()), borrowed, "{at}");
             assert_eq!(
                 u64::from(volume.read_free) + census.mapped_reads,
-                u64::from(SEEDED_READ_SLOTS),
+                u64::from(volume.read_commands),
                 "{at}: the read share's free slots and the reads' mapped commands"
+            );
+            assert_eq!(
+                volume.read_commands, SEEDED_READ_SLOTS,
+                "{at}: the volume's stored read share"
             );
             assert!(
                 census.mapped_reads + borrowed <= u64::from(SEEDED_READ_SLOTS),

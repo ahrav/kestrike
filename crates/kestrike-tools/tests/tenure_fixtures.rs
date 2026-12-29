@@ -1,14 +1,14 @@
 use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder};
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use kestrike_tools::json::{self, Integer, Object, Value};
 
 use crate::paths::tests::{Scratch, private_dir};
-use crate::scratch_support::scratch_root;
+use crate::scratch_support::{Held, scratch_root};
 
 const TOP: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
@@ -22,31 +22,20 @@ const TRACES: &str = "crates/kestrike/src/failover/tenure_replay_fixtures";
 /// pair, one made at the name behind the original's removal among them. Nothing holds the name
 /// between that reading and the removal, so a directory put at the name in that instant is
 /// removed in the original's place.
-struct Kept(PathBuf, fs::File);
+struct Kept(PathBuf, Held);
 
 impl Kept {
     fn new() -> Self {
         let parent = crate::scratch_support::judged(scratch_root());
         let made = Scratch::within(&parent, "tenure-writer-replay");
-        let mut directory = fs::OpenOptions::new();
-        let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK;
-        directory.read(true).custom_flags(flags);
-        let held = directory.open(&made.0).unwrap();
+        let held = Held::open(&made.0).unwrap();
         Self(made.released(), held)
     }
 }
 
 impl Drop for Kept {
     fn drop(&mut self) {
-        let named = |held: fs::Metadata| {
-            let status = self.0.symlink_metadata();
-            status.is_ok_and(|status| {
-                status.is_dir() && (status.dev(), status.ino()) == (held.dev(), held.ino())
-            })
-        };
-        if self.1.metadata().is_ok_and(named) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
+        let _ = self.1.removed(&self.0);
     }
 }
 
@@ -128,7 +117,7 @@ fn read_corpus(document: &str) -> Object {
         word(blobs, "quint/tenure.qnt"),
         kestrike_tools::red_green::tree::blob_id::<sha1::Sha1>(&model)
     );
-    assert_eq!(array(field(&data, "rows")).len(), 22);
+    assert_eq!(array(field(&data, "rows")).len(), 21);
     assert_eq!(array(field(&data, "refusals")).len(), 6);
     data
 }
@@ -213,7 +202,7 @@ fn replay(data: &Object, scratch: &Path, synthetic: bool) -> Result<(), String> 
         fs::create_dir(&output).unwrap();
     }
     let args = ["--jobs", "1", "--timeout", "0"];
-    assert!(fs::read_dir(&replies).unwrap().count() == 3 * 22);
+    assert!(fs::read_dir(&replies).unwrap().count() == 3 * 21);
     let result = run(&quint, &output, &args);
     let exits = object(field(data, "exits"));
     check_exit(exits, "run", &result)?;
@@ -224,7 +213,7 @@ fn replay(data: &Object, scratch: &Path, synthetic: bool) -> Result<(), String> 
         .map(|row| word(object(row), "name"))
         .collect();
     assert_eq!(called.lines().collect::<Vec<_>>(), expected_order);
-    assert_eq!(fs::read_dir(&output).unwrap().count(), 44);
+    assert_eq!(fs::read_dir(&output).unwrap().count(), 42);
     let model = fs::read(Path::new(TOP).join("quint/tenure.qnt")).unwrap();
     for (name, row) in traces {
         let leaf = format!("{name}.itf.json");
@@ -429,18 +418,18 @@ fn scratch_cleanup_preserves_a_replacement_directory() {
 fn scratch_cleanup_preserves_a_directory_made_again_at_the_name() {
     let scratch = Kept::new();
     let (held, original) = (
-        scratch.1.metadata().unwrap(),
+        scratch.1.numbers().unwrap(),
         scratch.0.symlink_metadata().unwrap(),
     );
     assert_eq!(
         (original.dev(), original.ino()),
-        (held.dev(), held.ino()),
+        held,
         "the handle holds the directory that was made"
     );
     fs::remove_dir(&scratch.0).unwrap();
     let (again, sentinel) = replaced(&scratch.0);
     let named = again.symlink_metadata().unwrap();
-    assert_ne!((named.dev(), named.ino()), (held.dev(), held.ino()));
+    assert_ne!((named.dev(), named.ino()), held);
     drop(scratch);
     assert_eq!(fs::read(sentinel).unwrap(), b"kept");
     fs::remove_dir_all(again).unwrap();

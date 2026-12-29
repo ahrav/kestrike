@@ -20,8 +20,9 @@
 //! member is refused with the member's name: a file that does not state its driver's build
 //! gives no line. From a file whose member is `true` the command prints no line, as `rows`
 //! states. `caller`, a text, states how the driver takes the client's decisions: a driver
-//! writes `polling`, for a loop of its own thread that turns the client's poll and neither
-//! sleeps nor waits blocked between two turns. It is the one member a header may leave out. The
+//! writes `polling`, for a loop of calls of the client's poll that neither sleeps nor waits
+//! blocked between two calls, whichever thread advances the client's runtime. It is the one
+//! member a header may leave out. The
 //! reader holds it to a text and decides nothing on it: the record of `--record` states the
 //! caller's form as the header states it, and nothing of it where the header holds no such
 //! member, so a header's silence states no `polling`.
@@ -131,6 +132,7 @@ use super::run::{Form, MARKS, NO_INSTALL, OWNER_UNSTATED, Phase, Request, Run, S
 use crate::measure::reader::{self, Value};
 use crate::measure::samples::{LINE_MAX_BYTES, Outcome};
 use crate::measure::sha256;
+use crate::tools::measure_drive::NAMED_LINE_MAX_BYTES;
 
 pub(super) const FORM: u64 = 2;
 
@@ -153,7 +155,9 @@ const POLL_TURNS: &str = "poll_turns";
 
 /// The most bytes of a line that holds an object, ahead of its line feed: line 1, which holds
 /// the run's members, and a phase's opening and closing line, which hold the client's counters.
-pub(super) const HEADER_MAX_BYTES: usize = 1 << 16;
+/// It is the driver's writer's bound of those lines, so the reader refuses no such line that
+/// the writer writes for its length.
+pub(super) const HEADER_MAX_BYTES: usize = NAMED_LINE_MAX_BYTES;
 
 /// One row of a phase.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

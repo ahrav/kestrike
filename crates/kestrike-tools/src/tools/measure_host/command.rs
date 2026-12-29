@@ -1,0 +1,188 @@
+//! [`run`] publishes the complete record before writing the first `HOST` line.
+
+use std::ffi::OsString;
+use std::io;
+use std::os::fd::AsFd;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
+
+use super::NAME;
+use super::figure::Figures;
+use super::record;
+use super::unit::{self, Host};
+use crate::measure::workload::Workload;
+use crate::measure::{input, sha256};
+use crate::stream::{catch_file_size_signal, emit};
+use crate::tools::measure_pair::published;
+
+const GENERATOR_PPM: u64 = 250_000;
+const FLAGS: &str =
+    "--owners --run --cycle --workload --commit --executable --record --generator-ppm";
+
+const USAGE: &str = "\
+usage: measure-host judge --owners N --unit DIR=SERIAL [--unit DIR=SERIAL]... --run RUN --cycle CYCLE
+         --workload FILE --commit COMMIT --executable SHA256 --record FILE [--generator-ppm PPM]
+On the measurement road this tool stands behind kestrike-measure and ahead of measure-trace:
+docs/agents/tools.md, section The measurement road. Section The tool measure-host there states the rest.
+judge gives one figure for the N owners that ran in step on this host in this boot, each one run of
+kestrike-measure measure or kinds-measure. Run it behind the owners as the directories' user. DIR is an
+owner's state directory as its owner left it: no file states its host, its boot or the time namespace of
+its stamps, or ties cell-record to the drive of cell-identity. SERIAL is that drive's serial; for the
+kinds ebs and hdd a volume ID reads alike with and without its hyphen. COMMIT is the starter's word, so
+SHA256, the executable's digest as measure-symbols prints it, is held beside it. PPM bounds each owner's
+generator share, of saturation alone, 1 to 1000000 and 250000 where unset. No RUN begins with --.
+A refusal prints one word, the unit's serial and the reason:
+  missing        another count of units than N (no unit); a directory, file or member that is absent, not
+                 read or of no form the cell writes; a link at one of DIR's files; an exit other than 0,
+                 read ahead of the kind, the generator and the samples; an exit of 0 beside a failure or a
+                 hit reported from draining, or with no judged line
+  doubled        two units of one directory, serial, namespace or owner processor
+  another-drive  an identity of another serial than SERIAL
+  stale          another run, cycle, commit or executable than the call's, or files of another boot
+  unlike         a form other than 1; another kind, workload digest or drive span than FILE's; other phases
+                 than a whole run's five; units that differ in phases, class, seed, tools digest, the rates
+                 of their volumes, shape, clock, compare or journal
+  generator      a null generator, one whose share its members do not give or is at or above PPM, or one
+                 of fewer compared than hit bytes without edges or of another saturation than the samples'
+  judge          a samples file of another digest, run or seed than its record's, one that measure-judge
+                 samples refuses, or one that no whole run of the cell writes
+  apart          a shared window that is empty or under nine tenths of the shortest owner's span
+  idle           an owner with no counted byte in a shared window, or under one tenth of an even share
+Files are of another boot where cell-record was last modified ahead of the kernel's btime or cell-samples
+ends above this command's CLOCK_MONOTONIC. This is a screen: a wall clock that stepped back and files
+copied from another boot or host can pass it, and one that stepped forward can fail this boot's. By the
+same screen the namespace of a cell-identity older than btime is null and doubles none. The record's
+instance_type and boot_id are those of this command's host. In a line HOST, low and high are the values at
+the ranks of a nominal 95 percent interval for independent requests, or null. --record writes one JSON
+object to FILE, a new file, also at exit 1; its member exit is the judgment alone.
+Exit 0: the record and every line are whole. Exit 1: a refusal, with its record and no HOST line. Exit 2:
+a usage fault, another system than 64-bit Linux, a time namespace other than the host's, an entry at FILE,
+or a workload file, clock or boot not read; no record. Exit 3: a write failed, and FILE may stand.
+";
+
+pub(super) type Call = (Asked, Workload, Host);
+
+pub(super) struct Asked {
+    pub(super) owners: u64,
+    pub(super) units: Vec<(PathBuf, String)>,
+    pub(super) run: String,
+    pub(super) cycle: u64,
+    pub(super) workload: PathBuf,
+    pub(super) commit: String,
+    pub(super) executable: String,
+    pub(super) record: PathBuf,
+    pub(super) bound_ppm: u64,
+}
+
+fn unit(word: &OsString) -> Option<(PathBuf, String)> {
+    let bytes = word.as_bytes();
+    let at = bytes.iter().rposition(|byte| *byte == b'=')?;
+    let serial = std::str::from_utf8(&bytes[at + 1..]).ok()?;
+    let short = serial.len() <= 20 || unit::volume(serial).is_some();
+    let formed = !serial.is_empty() && short && serial.bytes().all(|byte| byte.is_ascii_graphic());
+    let dir = PathBuf::from(OsString::from_vec(bytes[..at].to_vec()));
+    (at > 0 && formed).then(|| (dir, serial.to_owned()))
+}
+
+fn arguments(args: &[OsString]) -> Result<Asked, String> {
+    let Some((_, rest)) = args.split_first().filter(|(word, _)| *word == "judge") else {
+        return Err("the first word is not judge".to_owned());
+    };
+    let (mut units, mut others) = (Vec::new(), Vec::new());
+    let mut words = rest.iter();
+    while let Some(flag) = words.next() {
+        if flag == "--unit" {
+            let named = words.next().and_then(unit);
+            units.push(named.ok_or("--unit takes DIR=SERIAL")?);
+        } else {
+            others.push(flag.clone());
+            others.extend(words.next().cloned());
+        }
+    }
+    let flags: Vec<&str> = FLAGS.split(' ').collect();
+    let values = input::flags::<8>(&others, flags[..].try_into().expect("eight flags"))?;
+    let value = |flag: &str| {
+        let at = flags.iter().position(|name| *name == flag);
+        values[at.expect("a flag of the list")].ok_or(format!("{flag} is missing"))
+    };
+    let text = |flag: &str, form: &str, held: &dyn Fn(&str) -> bool| {
+        let text = value(flag)?.to_str().filter(|text| held(text));
+        text.ok_or(format!("{flag} takes {form}"))
+            .map(str::to_owned)
+    };
+    let number = |flag: &str| {
+        let plain = |text: &str| {
+            text.parse()
+                .ok()
+                .filter(|held: &u64| held.to_string() == text)
+        };
+        let number = value(flag)?.to_str().and_then(plain);
+        number.ok_or(format!("{flag} takes a whole number in digits alone"))
+    };
+    let bound = value("--generator-ppm").map(|_| number("--generator-ppm"));
+    let bound_ppm = bound.unwrap_or(Ok(GENERATOR_PPM))?;
+    if !(1..=1_000_000).contains(&bound_ppm) {
+        return Err("--generator-ppm takes 1 to 1000000".to_owned());
+    }
+    let named = |run: &str| {
+        let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"._-".contains(&byte);
+        (1..=64).contains(&run.len()) && run.bytes().all(plain)
+    };
+    let hex = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+    let commit = |commit: &str| commit.len() == 40 && commit.bytes().all(hex);
+    Ok(Asked {
+        owners: number("--owners")?,
+        units,
+        run: text("--run", "1 to 64 of A-Z a-z 0-9 . _ -", &named)?,
+        cycle: number("--cycle")?,
+        workload: PathBuf::from(value("--workload")?),
+        commit: text("--commit", "40 lowercase hexadecimal digits", &commit)?,
+        executable: text("--executable", "a lowercase SHA-256", &sha256::is_hex)?,
+        record: PathBuf::from(value("--record")?),
+        bound_ppm,
+    })
+}
+
+fn prepared(args: &[OsString]) -> Result<Call, String> {
+    let caught = catch_file_size_signal();
+    caught.map_err(|error| format!("SIGXFSZ cannot be caught: {error}"))?;
+    let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
+    let asked = input::admit(os, arch, args, arguments);
+    let asked = asked.map_err(|why| format!("{why}\n{USAGE}"))?;
+    if asked.record.symlink_metadata().is_ok() {
+        return Err(format!("{:?}: an entry stands at --record", asked.record));
+    }
+    let workload = input::file(&asked.workload, unit::TEXT_MAX_BYTES);
+    let read = |bytes: Vec<u8>| Workload::read(&bytes).map_err(|why| why.to_string());
+    let workload = workload.and_then(read);
+    let workload = workload.map_err(|why| format!("{:?}: {why}", asked.workload))?;
+    let host = unit::host(Path::new("/proc/self/ns"))?;
+    Ok((asked, workload, host))
+}
+
+fn said(text: &str, exit: u8) -> u8 {
+    let _ = emit(io::stderr().as_fd(), &format!("{NAME}: {text}\n"));
+    exit
+}
+
+pub fn run(_top: &Path, args: &[OsString]) -> u8 {
+    let call = match prepared(args) {
+        Ok(call) => call,
+        Err(why) => return said(&why, 2),
+    };
+    let judged = unit::read(&call).and_then(|units| Figures::of(&call, units));
+    if let Err(refusal) = &judged {
+        let serial = refusal.serial.as_deref().unwrap_or("no unit");
+        said(&format!("{} {serial}: {}", refusal.word, refusal.why), 1);
+    }
+    let record = record::text(&call, &judged);
+    let lines = judged.as_ref().map(|held| record::lines(&call.1, held));
+    let written = published(&call.0.record, &record).and_then(|()| {
+        let written = emit(io::stdout().as_fd(), &lines.unwrap_or_default());
+        written.map_err(|error| format!("the lines are not written whole: {error}"))
+    });
+    match written {
+        Ok(()) => u8::from(judged.is_err()),
+        Err(why) => said(&why, 3),
+    }
+}

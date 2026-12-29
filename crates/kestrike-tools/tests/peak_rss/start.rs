@@ -4,10 +4,12 @@ use super::*;
 use std::{collections::BTreeSet, ffi::OsStr};
 
 #[test]
-fn binary_receives_every_environment_entry_except_the_two_runner_variables() {
+fn binary_receives_every_environment_entry_except_the_runner_s_and_this_runner_s_file_and_id() {
     let dir = files();
     let mut cmd = command(&dir.0, &["run", "/usr/bin/env", "-0"]);
     cmd.env("PEAK_RSS_HOLD", "")
+        .env("PEAK_RSS_OWN", "an outer runner's file")
+        .env("PEAK_RSS_RUNNER", "1")
         .env("SNAPSHOT", "yes")
         .env("EMPTY", "")
         .env("BYTE", OsStr::from_bytes(b"\xff\xfe"));
@@ -23,10 +25,45 @@ fn binary_receives_every_environment_entry_except_the_two_runner_variables() {
     for name in [
         b"PEAK_RSS_RECORD=peak-rss.txt\0".as_slice(),
         b"PEAK_RSS_HOLD=\0",
+        b"PEAK_RSS_OWN=an outer runner's file\0",
+        b"PEAK_RSS_RUNNER=1\0",
     ] {
         assert!(before.remove(name));
     }
-    assert_eq!(vars(&out.stdout), before);
+    let mut after = vars(&out.stdout);
+    let handed = |after: &mut BTreeSet<Vec<u8>>, name: &str| {
+        let entry = after
+            .iter()
+            .find(|entry| entry.starts_with(name.as_bytes()))
+            .cloned()
+            .unwrap_or_else(|| panic!("the binary receives {name}"));
+        assert!(after.remove(&entry));
+        String::from_utf8(entry[name.len()..entry.len() - 1].to_vec()).unwrap()
+    };
+    let own = handed(&mut after, "PEAK_RSS_OWN=");
+    let runner = handed(&mut after, "PEAK_RSS_RUNNER=");
+    assert_eq!(after, before);
+    let directory = own.strip_suffix("/own").unwrap();
+    let letters = directory.strip_prefix("/tmp/peak-rss-own-").unwrap();
+    assert_eq!(letters.len(), 8, "{own}");
+    assert!(
+        !Path::new(directory).exists(),
+        "the runner removes {directory}"
+    );
+    assert!(runner.parse::<u32>().is_ok_and(|id| id > 1), "{runner}");
+    let asked = command(
+        &dir.0,
+        &[
+            "run",
+            "/bin/sh",
+            "-c",
+            "printf %s \"$PPID $PEAK_RSS_RUNNER\"",
+        ],
+    );
+    let out = run(asked);
+    let ids = String::from_utf8(out.stdout).unwrap();
+    let (parent, named) = ids.split_once(' ').unwrap();
+    assert_eq!(parent, named, "{ids}");
 }
 
 #[test]
@@ -101,4 +138,61 @@ fn a_closed_standard_input_reaches_the_binary_as_the_null_device() {
     outcome(&run(cmd), 5, b"/dev/null\n");
     let rows = record(&dir.0);
     assert_eq!((&*rows[0].0, &*rows[0].1), ("sh", "exit 5"));
+}
+
+#[test]
+fn a_temporary_directory_that_takes_no_file_leaves_the_binary_its_end_and_a_row_of_three_fields() {
+    let dir = files();
+    let mut cmd = command(
+        &dir.0,
+        &[
+            "run",
+            "/bin/sh",
+            "-c",
+            "printf '%s %s' \"${PEAK_RSS_OWN-unset}\" \"${PEAK_RSS_RUNNER-unset}\"; exit 7",
+        ],
+    );
+    let absent = dir.0.join("absent");
+    cmd.env("TMPDIR", &absent)
+        .env("PEAK_RSS_OWN", "an outer runner's file")
+        .env("PEAK_RSS_RUNNER", "1");
+    let out = run(cmd);
+    assert_eq!(out.status.code(), Some(7), "{out:?}");
+    assert_eq!(out.stdout, b"unset unset");
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        format!(
+            "peak-rss: no file for the binary's own peak: '{}': No such file or directory\n",
+            absent.display()
+        )
+    );
+    let rows = own_record(&dir.0);
+    assert_eq!(rows.len(), 1);
+    assert_eq!((&*rows[0].1, rows[0].3), ("exit 7", None));
+}
+
+#[test]
+fn a_relative_an_empty_and_a_process_relative_temporary_directory_name_the_binary_one_directory() {
+    let dir = files();
+    fs::create_dir(dir.0.join("scratch")).unwrap();
+    let writer = "#!/bin/sh\ncd / || exit 9\nmade=${PEAK_RSS_OWN%/own}\nprintf '%s\\n' \"${made%/*}\"\n\
+                  /usr/bin/awk '/^VmHWM:/{print $2}' \"/proc/$$/status\" > \"$PEAK_RSS_OWN\"\n";
+    executable(&dir.0.join("net_unit-0123abcd"), writer);
+    let scratch = fs::canonicalize(&dir.0).unwrap().join("scratch");
+    let default = fs::canonicalize("/tmp").unwrap();
+    for (named, used) in [
+        ("scratch", &scratch),
+        ("", &default),
+        ("/proc/self/cwd/scratch", &scratch),
+    ] {
+        let mut cmd = command(&dir.0, &["run", "net_unit-0123abcd"]);
+        cmd.env("TMPDIR", named);
+        let mut line = used.as_os_str().as_bytes().to_vec();
+        line.push(b'\n');
+        outcome(&run(cmd), 0, &line);
+    }
+    let rows = own_record(&dir.0);
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|row| row.3.is_some()), "{rows:?}");
+    assert_eq!(fs::read_dir(dir.0.join("scratch")).unwrap().count(), 0);
 }

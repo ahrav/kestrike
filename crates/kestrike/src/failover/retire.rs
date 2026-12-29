@@ -3,9 +3,15 @@
 //! - ACTIONABLE-TRIGGER: [`Retirement::new`] builds a request only on a trigger that shows evidence,
 //!   [`Trigger::retires`], so a request on listing or Report evidence rests on an observed foreign attachment or
 //!   registrant.
-//! - STALE-REQUEST-REFUSED: a request names the `(g, owner, E)` it targets, and [`Retirement::admit`] refuses it
-//!   when the shard record holds another value, so a request computed before a flip, an `E` bump or a takeover never retires
-//!   the successor's volume. A recovering request, built by `Retirement::recovering` after a fresh bump of unknown
+//! - STALE-REQUEST-REFUSED: a request names the shard it was issued for and the `(g, owner, E)` it targets,
+//!   and [`Retirement::admit`] refuses it when the shard record is another shard's or holds another value, so a
+//!   request computed before a flip, an `E` bump or a takeover never retires the successor's volume, and a request
+//!   that reaches another shard's step moves nothing there, also where the two shard records are equal in
+//!   `(g, owner, E)` and name one volume. The steps that serve a request for a shard
+//!   ([`Reconciler::flip_for`], [`Reconciler::retire_spare`]) refuse one that another shard issued ahead of
+//!   their first store request: `Conflict` where it is of the other role than the step serves, which each step
+//!   tests first, and `Stale` where it is of the step's own role. A recovering request, built by
+//!   `Retirement::recovering` after a fresh bump of unknown
 //!   outcome, also admits `(g, owner, E + 1)`: the fresh path durably retains the attachment's refusal before it
 //!   returns that request, so every later fresh and restart start of the attachment refuses at its local-record
 //!   step, and a record at `E + 1` holds only the bump the request accounts for. Under an operator's release, the
@@ -25,10 +31,10 @@
 use crate::failover::attachments::Mismatch;
 use crate::failover::evidence::NotSole;
 use crate::failover::records::{Host, LayoutRefusal, ShardRecord, VolumeId};
-use crate::net::ownership::ShardGeneration;
+use crate::net::ownership::{Shard, ShardGeneration};
 
 /// The `(g, owner, E)` of a shard record.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Target {
     pub generation: ShardGeneration,
     pub owner: Host,
@@ -97,10 +103,17 @@ pub enum Role {
     Spare,
 }
 
-/// A request that the reconciler retire `volume`, which the shard record held in `role` at `target`. Its trigger
+/// A request that the reconciler retire `volume` for `shard` at `target`. `role` is the retirement the request
+/// asks for, the flip off an active volume or the retirement of a spare, and no statement of what the shard
+/// record held: [`Retirement::admit`] decides whether the record names the volume in that role at `target`, and
+/// the zone loop issues a request of the spare role also for a replacement that it created and that no shard
+/// record has named. `shard` is the shard the request was issued for: the shard the owner's poll serves, the
+/// shard of the record that a spare or fresh check read its target from, the shard of a start sequence that
+/// refused (`Refused::retirement`), and the shard whose replacement the zone loop rejects or abandons. Its trigger
 /// always retires ([`Trigger::retires`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Retirement {
+    pub shard: Shard,
     pub volume: VolumeId,
     pub role: Role,
     pub target: Target,
@@ -124,7 +137,8 @@ pub enum Admitted {
 /// admission accepts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stale {
-    /// The shard record holds another `(g, owner, E)`, or another value than `E + 1` for a recovering request; for a
+    /// The shard record is another shard's than the one the request was issued for, or holds another `(g, owner)`
+    /// or other attempts than the request's `E`, or, for a recovering request, than `E` and `E + 1`; for a
     /// takeover, it names no standby or another standby than the successor, or holds `E = 0`; for a planned transfer,
     /// it names another shard, holds `E = 0`, names no standby or another standby than the target, names the target
     /// as owner or names no checkpoint, or its active volume's record enrolls no pair for the target's live attach
@@ -137,9 +151,17 @@ pub enum Stale {
 }
 
 impl Retirement {
-    /// The request to retire `volume` on `trigger`, or `None` when `trigger` shows no evidence.
-    pub fn new(volume: VolumeId, role: Role, target: Target, trigger: Trigger) -> Option<Self> {
+    /// The request, issued for `shard`, to retire `volume` in `role` on `trigger`, or `None` when `trigger` shows
+    /// no evidence.
+    pub fn new(
+        shard: Shard,
+        volume: VolumeId,
+        role: Role,
+        target: Target,
+        trigger: Trigger,
+    ) -> Option<Self> {
         trigger.retires().then_some(Self {
+            shard,
             volume,
             role,
             target,
@@ -151,8 +173,13 @@ impl Retirement {
     /// The request for the active volume after a fresh bump of unknown outcome at `target`. [`Retirement::admit`]
     /// admits it at `target` and at `target` with `E + 1`, the record the bump leaves when it commits after the
     /// request. The fresh path retains the attachment's refusal before returning it.
-    pub(crate) fn recovering(volume: VolumeId, target: Target, trigger: Trigger) -> Option<Self> {
-        Self::new(volume, Role::Active, target, trigger).map(|request| Self {
+    pub(crate) fn recovering(
+        shard: Shard,
+        volume: VolumeId,
+        target: Target,
+        trigger: Trigger,
+    ) -> Option<Self> {
+        Self::new(shard, volume, Role::Active, target, trigger).map(|request| Self {
             recovery: true,
             ..request
         })
@@ -164,12 +191,16 @@ impl Retirement {
 
     /// Admits the request against `record`; the reconciler makes the admitted write by an exact-version
     /// compare-and-swap on the read that holds `record`. A recovering request is also admitted when `record` holds
-    /// the request's `(g, owner)` at `E + 1`.
+    /// the request's `(g, owner)` at `E + 1`. A record of another shard than the one that issued the request admits
+    /// nothing, whatever `(g, owner, E)` and volumes it holds.
     ///
     /// # Errors
     ///
     /// [`Stale::Target`] before [`Stale::Volume`].
     pub fn admit(&self, record: &ShardRecord) -> Result<Admitted, Stale> {
+        if record.shard != self.shard {
+            return Err(Stale::Target);
+        }
         let current = Target::of(record);
         let held = self.recovery
             && self.target.attempts.checked_add(1).is_some_and(|attempts| {

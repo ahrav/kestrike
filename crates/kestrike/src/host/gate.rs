@@ -1,6 +1,6 @@
 //! HOST-GATE: the private tuple field of [`HostGate`] confines direct construction to the `host::gate` module and
 //! its descendants. Crate tests can call `HostGate::qualified`, whose gate admits every attach shape, and
-//! `HostGate::serving`, whose gate requires admission by [`AttachShape::EBS`].
+//! `HostGate::serving`.
 //! A build under the lab cfg can call `HostGate::lab`
 //! with a `LabQualification`, which names the instance and the volume of an assignment whose tag
 //! `failover::assignment::verify` accepted under the key its caller passed. No
@@ -21,7 +21,9 @@
 
 #[cfg(kestrike_lab)]
 use crate::failover::assignment::AuthenticatedAssignment;
-use crate::storage::{AttachShape, BufferArena, Disk, Platform, ShapeRefusal, Storage};
+use crate::storage::{
+    AttachShape, BufferArena, Disk, HostGrant, Platform, ShapeRefusal, Shaped, Storage,
+};
 
 // `env!` refuses an unset marker when the macro expands, and the assertion refuses an empty one when the constant
 // is evaluated, each with the guard's one message. Both macros are named through `::core`, so a macro that a
@@ -104,7 +106,7 @@ pub struct HostGate(#[cfg(not(test))] (), #[cfg(test)] Held);
 
 #[cfg(test)]
 enum Held {
-    Ebs,
+    Serving,
     Fixture,
 }
 
@@ -118,25 +120,38 @@ impl HostGate {
 
     #[cfg(test)]
     pub fn serving() -> Self {
-        Self(Held::Ebs)
+        Self(Held::Serving)
     }
 
+    /// The shape [`AttachShape::admit_serving`] derived and held the start to, or `None` from a gate of
+    /// `HostGate::qualified`, which holds a start to no shape.
+    ///
     /// # Errors
     ///
-    /// A gate from `HostGate::qualified` always returns `Ok(())`. All other gates propagate any [`ShapeRefusal`]
-    /// from [`AttachShape::EBS`].
+    /// A gate from `HostGate::qualified` always returns `Ok(None)`. All other gates propagate any
+    /// [`ShapeRefusal`] from [`AttachShape::admit_serving`].
     pub(super) fn admit<P: Platform, D: Disk>(
         &self,
         storage: &Storage<P>,
         arena: &BufferArena<P>,
         disk: &D,
         depth: u16,
-    ) -> Result<(), ShapeRefusal> {
+        host: &HostGrant,
+    ) -> Result<Option<Shaped>, ShapeRefusal> {
+        match self.shaped() {
+            true => AttachShape::admit_serving(storage, arena, disk, depth, host).map(Some),
+            false => Ok(None),
+        }
+    }
+
+    /// `shaped` returns whether [`admit`](Self::admit) requires [`AttachShape::admit_serving`]: `false` for a gate
+    /// from `HostGate::qualified`, and `true` for every other gate.
+    pub(super) fn shaped(&self) -> bool {
         #[cfg(test)]
         if matches!(self.0, Held::Fixture) {
-            return Ok(());
+            return false;
         }
-        AttachShape::EBS.admit(storage, arena, disk, depth)
+        true
     }
 
     /// The gate of a lab build. The constructor requires a qualification as its evidence and keeps nothing of it:
@@ -145,14 +160,16 @@ impl HostGate {
     /// default build compiles it. The crate's source rule (`gates_closed_tests`) holds the attribute to that one
     /// predicate, so a test build without the lab cfg compiles no lab constructor. A build without `test` has
     /// the unit as the gate's one value. A test build under the lab cfg gives the gate the value of
-    /// `HostGate::serving`, so in every build `HostGate::admit` holds a lab gate to `AttachShape::EBS`.
+    /// `HostGate::serving`.
+    /// `HostGate::admit` holds a lab gate to the shape [`AttachShape::derive`] returns for the driver's grant and
+    /// the caller's [`HostGrant`]: for a volume of which no rate is stated, the shape of [`AttachShape::granted`].
     #[cfg(kestrike_lab)]
     pub fn lab(_qualification: &LabQualification) -> Self {
         Self(
             #[cfg(not(test))]
             (),
             #[cfg(test)]
-            Held::Ebs,
+            Held::Serving,
         )
     }
 }

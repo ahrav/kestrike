@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use kestrike::failover::attachments::Unlisted;
-use kestrike::failover::records::Layout;
+
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::config::{
     Controller, OwnerBounds, TICK_US, ZoneBounds, ZoneConfig,
@@ -178,7 +178,11 @@ impl Wire for Replay {
                 status,
                 body: body.into_bytes(),
             }),
-            Some(Answer::Lost(at, kind)) => Err(Lost { at, kind }),
+            Some(Answer::Lost(at, kind)) => Err(Lost {
+                at,
+                step: None,
+                kind,
+            }),
             None => panic!("request {} is past the script", state.sent.len()),
         }
     }
@@ -380,10 +384,12 @@ pub(crate) fn assert_each_fault_gives<O: Debug + PartialEq>(
             }),
             Expect::Lost(Stage::Connect, kind) => Err(Lost {
                 at: LostAt::Connect,
+                step: fault.step,
                 kind,
             }),
             Expect::Lost(Stage::Exchange, kind) => Err(Lost {
                 at: LostAt::Exchange,
+                step: None,
                 kind,
             }),
             Expect::Lost(Stage::Credentials, _) => panic!("{}: a credential fault", fault.name),
@@ -424,18 +430,8 @@ pub(crate) fn listing_of(zone: Zone, name: &str, pages: u16) -> ZoneListing {
 }
 
 /// The bounds of a configuration of `zone` named `name` that
-/// `ZoneConfig::validate` accepts, with a replacement layout of 64 units.
+/// `ZoneConfig::validate` accepts.
 pub(crate) fn bounds_of(zone: Zone, name: &str) -> ZoneBounds {
-    let layout = Layout {
-        units: 64,
-        slots: 3,
-        slot_units: 3,
-        entries: 64,
-    };
-    bounds_with(zone, name, layout)
-}
-
-pub(crate) fn bounds_with(zone: Zone, name: &str, replacement: Layout) -> ZoneBounds {
     let owner = OwnerBounds {
         registrant_max: 8,
         retry_max: 2,
@@ -449,7 +445,6 @@ pub(crate) fn bounds_with(zone: Zone, name: &str, replacement: Layout) -> ZoneBo
         name.into(),
         8,
         owner,
-        replacement,
         PathBuf::from("/etc/kestrike/zone-1.directory"),
         TICK_US,
         Controller::Absent,

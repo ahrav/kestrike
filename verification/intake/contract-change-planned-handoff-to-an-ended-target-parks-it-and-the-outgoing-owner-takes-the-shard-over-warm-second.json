@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-planned-handoff-to-an-ended-target-parks-it-and-the-outgoing-owner-takes-the-shard-over-warm-second",
+  "kind": "contract-change",
+  "changed": "In verification/obligations.json, the clause following the mark read by H0's wait in the invariant of planned-handoff-to-an-ended-target-parks-it-and-the-outgoing-owner-takes-the-shard-over-warm replaces \"H0 takes the shard over unrefused with no nomination and its sweep receives every object it asks for\" with \"H0's takeover with no nomination, as read in the source, commits its write one attempt above the transfer's but ends with a Holder refusal on its first Report, without Register or preempt: H0's own pair still holds the device; the fleet logs the attempt with no refusal when the next incarnation acquires the tenure; as the source shows, the tenure that same-host restart acquires through the self preempt stands two attempts above the transfer's and its sweep receives every object it asks for and counts as eligible\". The old clause assigned the sweep to an unrefused takeover and covered every request. The replacement admits refusal of the takeover before the same-host restart serves; it limits required receipt to objects the restart's sweep both requests and counts as eligible. In crates/kestrike/src/net/takeover_history_tests/fleet/planned_handoff_tests.rs, a_planned_handoff_to_a_target_whose_attach_ends_parks_it_and_the_outgoing_owner_takes_the_shard_over_warm and a_planned_handoff_whose_target_dies_ends_as_its_cell_states_on_roots_8_12_and_14 now assert through h0_takes_the_shard_back_one_attempt_above_the_transfer_and_serves_it_two_above that (taken.attempts, last.attempts) equals (transfer + 1, transfer + 2), that the periods of H0 on the shard before the last each read Stopped with no command, that the last period's commands consist of Report alone, and that the kept blocker list from refused_takeovers(report) contains exactly the Holder entry for S3 on H0.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "planned-handoff-to-an-ended-target-parks-it-and-the-outgoing-owner-takes-the-shard-over-warm"
+  }
+}

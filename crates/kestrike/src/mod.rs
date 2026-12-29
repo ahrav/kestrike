@@ -35,6 +35,20 @@ macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
 }
 
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+macro_rules! rule {
+    ($text:expr) => {{
+        const LISTED_RULE: $crate::oracle::RuleText = $crate::oracle::RuleText::listed(
+            $text,
+            &$crate::net::world_tests::narrate::rules::LISTS,
+        );
+        LISTED_RULE
+    }};
+}
+
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod replay_trace;
+
 pub mod storage;
 
 pub mod failover;
@@ -83,6 +97,12 @@ use bind::local_fs;
 mod scratch_tests;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod lease;
+
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod lease_tests;
+
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod seccomp;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -94,6 +114,12 @@ mod exact_child;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod exact_child_tests;
 
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64", not(miri)))]
+mod own_peak;
+
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64", not(miri)))]
+mod own_peak_tests;
+
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 #[warn(clippy::disallowed_methods)]
 mod oracle;
@@ -103,6 +129,9 @@ mod clients_closed_tests;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod gates_closed_tests;
+
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod sequences_closed_tests;
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 #[cfg_attr(test, warn(clippy::disallowed_methods))]
@@ -118,6 +147,12 @@ pub mod soak;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod soak_tests;
+
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub mod version;
+
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod version_tests;
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod host;

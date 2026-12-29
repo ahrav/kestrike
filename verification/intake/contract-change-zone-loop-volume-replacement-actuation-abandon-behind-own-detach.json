@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-volume-replacement-actuation-abandon-behind-own-detach",
+  "kind": "contract-change",
+  "changed": "An abandon behind a detach this loop sent keeps a memory of that detach for the alarm of the next attempt alone, scoped to the request and the displaced volume. Each wait of that attempt ahead of its fence raises Alarm(Fence) at once, where it had waited in silence up to the next stage's bound while the shard's former owner had no device. The cost is a page where the next attempt goes well.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-volume-replacement-actuation",
+    "reason": "The invariant states the change in \"it keeps a memory of that detach for the alarm alone\". failover::zone_loop::tests::replace::stage::an_abandon_behind_the_loop_s_own_detach_alarms_fence_on_each_wait_of_the_next_attempt holds the open and the created wait of the next attempt, the same history with no request sent, which waits in quiet, and the next attempt's own fence, which settles in quiet."
+  }
+}

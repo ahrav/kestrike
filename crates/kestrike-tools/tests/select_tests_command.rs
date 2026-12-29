@@ -111,6 +111,10 @@ fn made(directory: &Path) {
 
 fn write_new(path: &Path, bytes: &[u8], mode: u32) {
     made(path.parent().expect("each written path has a parent"));
+    if mode & 0o111 != 0 {
+        crate::stand_in::executable_mode(path, bytes, mode);
+        return;
+    }
     OpenOptions::new()
         .write(true)
         .create_new(true)

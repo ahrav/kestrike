@@ -3,19 +3,21 @@
 //! arena.
 
 use std::cell::RefCell;
+use std::io;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use super::dma::{DmaMode, DmaPolicy, DmaPort, DmaReport, IovaMode};
+use super::dma::{DmaMode, DmaObserved, DmaPolicy, DmaPort, DmaReport, IovaMode};
 use super::env::{Environment, Finalizer, Unfinished};
 use super::registration::{
     ArenaRegistration, CHECK_CHUNK, Capacity, DeviceLease, Memlock, RegistrationError,
     RegistrationStep, Unregistered,
 };
 use super::watchdog::{Shared, Supervisor, Timer, Watchdog};
+use crate::bind::Host;
 use crate::storage::device::Pools;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{
@@ -112,6 +114,10 @@ struct State {
     /// `None` reports an IOMMU class that cannot be read.
     guest_iommu: Option<bool>,
     no_iommu: Option<bool>,
+    /// The host whose kernel files the two readings of FRAME-HELD take; `None` gives no contiguous memory and no soft offlining.
+    kernel: Option<Host>,
+    /// The count of those readings.
+    asked: u32,
     free_lists: u32,
     memlock: u64,
     /// Physical address offset per page in no-IOMMU mode; `None` reports no address.
@@ -155,6 +161,8 @@ impl Fake {
             iova: IovaMode::Va,
             guest_iommu: Some(true),
             no_iommu: Some(false),
+            kernel: None,
+            asked: 0,
             free_lists: 1,
             memlock: u64::MAX,
             physical: None,
@@ -177,18 +185,41 @@ impl Fake {
         })))
     }
 
-    fn no_iommu() -> Self {
+    pub(super) fn no_iommu() -> Self {
         let fake = Self::iommu();
-        {
-            let mut s = fake.0.borrow_mut();
-            (s.iova, s.guest_iommu, s.no_iommu, s.physical) = (
-                IovaMode::Pa,
-                Some(false),
-                Some(true),
-                Some(64 * PAGE as u64),
-            );
-        }
+        fake.physical();
         fake
+    }
+
+    /// Puts this fake in the physical-address posture: no IOMMU, physical addresses as I/O addresses, and a physical address for every page.
+    pub(super) fn physical(&self) {
+        let mut s = self.0.borrow_mut();
+        (s.iova, s.guest_iommu, s.no_iommu, s.physical) = (
+            IovaMode::Pa,
+            Some(false),
+            Some(true),
+            Some(64 * PAGE as u64),
+        );
+    }
+
+    /// Sets what this fake's environment shows: the effective address mode, the IOMMU class's reading and VFIO's mode.
+    pub(super) fn observe(
+        &self,
+        iova: IovaMode,
+        guest_iommu: Option<bool>,
+        no_iommu: Option<bool>,
+    ) {
+        let mut s = self.0.borrow_mut();
+        (s.iova, s.guest_iommu, s.no_iommu) = (iova, guest_iommu, no_iommu);
+    }
+
+    /// Has this fake judge the kernel files of `host`.
+    pub(super) fn over(&self, host: &Host) {
+        self.0.borrow_mut().kernel = Some(host.clone());
+    }
+
+    pub(super) fn asked(&self) -> u32 {
+        self.0.borrow().asked
     }
 
     pub(super) fn fail(&self, call: Call, code: i32) -> &Self {
@@ -196,7 +227,7 @@ impl Fake {
         self
     }
 
-    fn calls(&self) -> Vec<Call> {
+    pub(super) fn calls(&self) -> Vec<Call> {
         self.0.borrow().calls.clone()
     }
 
@@ -256,6 +287,16 @@ impl DmaPort for Fake {
     }
     fn vfio_no_iommu(&self) -> Option<bool> {
         self.0.borrow().no_iommu
+    }
+    fn contiguous_memory(&self) -> io::Result<u64> {
+        let mut s = self.0.borrow_mut();
+        s.asked += 1;
+        s.kernel.as_ref().map_or(Ok(0), Host::contiguous_memory)
+    }
+    fn soft_offline(&self) -> io::Result<Option<bool>> {
+        let mut s = self.0.borrow_mut();
+        s.asked += 1;
+        (s.kernel.as_ref()).map_or(Ok(Some(false)), Host::soft_offline)
     }
     fn free_memseg_lists(&self) -> u32 {
         self.0.borrow().free_lists
@@ -400,10 +441,10 @@ impl Fake {
     }
 }
 
-const IOMMU: DmaPolicy = DmaPolicy {
+pub(super) const IOMMU: DmaPolicy = DmaPolicy {
     allow_no_iommu: false,
 };
-const ALLOWLISTED: DmaPolicy = DmaPolicy {
+pub(super) const ALLOWLISTED: DmaPolicy = DmaPolicy {
     allow_no_iommu: true,
 };
 
@@ -487,7 +528,7 @@ pub(crate) fn mistranslated<'a>(
     register(env, arena, &fake, IOMMU).unwrap()
 }
 
-/// Undoes `registration` under a generous watchdog.
+/// Undoes `registration` under a watchdog whose deadline stays running.
 pub(crate) fn undone(registration: ArenaRegistration<'_>) -> Unregistered<'_> {
     registration.unregister(&watchdog()).unwrap()
 }
@@ -565,7 +606,7 @@ pub(crate) fn undoing_behind<'a>(
 }
 
 /// The arena's release outcome: `Ok` when it unmapped, else the outstanding registration holds.
-fn release(arena: BufferArena<TestPlatform>) -> Result<Released, u32> {
+pub(super) fn release(arena: BufferArena<TestPlatform>) -> Result<Released, u32> {
     arena.release().map_err(|blocked| blocked.registrations)
 }
 
@@ -755,7 +796,16 @@ fn only_a_complete_verified_registration_earns_the_address_witness() {
 }
 
 pub(super) fn watchdog() -> Watchdog {
-    Watchdog::arm(Duration::from_secs(60), Arc::new(Recorder::new())).unwrap()
+    Watchdog::standing()
+}
+
+#[test]
+fn the_cases_watchdog_starts_no_worker_and_each_check_finds_its_deadline_running() {
+    let watchdog = watchdog();
+    assert!(!watchdog.watched());
+    assert!(watchdog.running() && !watchdog.due() && !watchdog.expired());
+    assert_eq!(watchdog.disarm(), super::watchdog::Disarm::Ended);
+    assert!(!watchdog.expired());
 }
 
 const FULL: [Call; 6] = [
@@ -1499,55 +1549,125 @@ fn watchdog_expiry_requests_containment_and_retains_mapped_custody() {
 
 #[test]
 fn an_undo_step_that_returns_at_the_deadline_stops_the_undo_before_its_next_step() {
-    let (env, arena) = (Environment::detached(), new_arena());
-    let fake = Fake::iommu();
-    let mut registration = register(&env, &arena, &fake, IOMMU).unwrap();
-    registration.map().unwrap();
-    registration.verify().unwrap();
-    let supervisor = Arc::new(Recorder::new());
-    let (watchdog, deadline) = super::watchdog_tests::scripted(supervisor.clone());
-    let shared = watchdog.shared();
-    let crossing = Box::new(move || {
-        deadline.cross();
-        assert!(
-            !super::watchdog::expired(&shared),
-            "the worker published no expiry"
+    let undo = [Call::SpdkUnregister, Call::Unmap, Call::ExtmemUnregister];
+    for (crossed, ran, mappings) in [
+        (None, 0, 1),
+        (Some(Call::SpdkUnregister), 1, 1),
+        (Some(Call::Unmap), 2, 0),
+        (Some(Call::ExtmemUnregister), 3, 0),
+    ] {
+        let (env, arena) = (Environment::detached(), new_arena());
+        let fake = Fake::iommu();
+        let mut registration = register(&env, &arena, &fake, IOMMU).unwrap();
+        registration.map().unwrap();
+        registration.verify().unwrap();
+        let supervisor = Arc::new(Recorder::new());
+        let (watchdog, deadline) = super::watchdog_tests::scripted(supervisor.clone());
+        let crossing = Box::new(move || deadline.cross());
+        match crossed {
+            Some(call) => fake.0.borrow_mut().inside = Some((call, crossing)),
+            None => crossing(),
+        }
+        let retained = registration.unregister(&watchdog).unwrap_err();
+        assert_eq!(
+            retained.error.step,
+            RegistrationStep::Watchdog,
+            "{crossed:?}"
         );
-    });
-    fake.0.borrow_mut().inside = Some((Call::SpdkUnregister, crossing));
-    let retained = registration.unregister(&watchdog).unwrap_err();
-    assert_eq!(retained.error.step, RegistrationStep::Watchdog);
-    assert_eq!(retained.report().mappings, 1, "the unmap stayed unrun");
-    assert_eq!(
-        fake.calls(),
-        [FULL[0], FULL[1], Call::Map, Call::SpdkUnregister]
-    );
-    drop(watchdog);
-    assert_eq!(supervisor.requests(), 1);
-    drop(retained);
-    assert_eq!(release(arena), Err(1));
+        assert_eq!(
+            retained.report().mappings,
+            mappings,
+            "{crossed:?}: the mappings the undo left"
+        );
+        let mut calls = vec![FULL[0], FULL[1], Call::Map];
+        calls.extend_from_slice(&undo[..ran]);
+        assert_eq!(
+            fake.calls(),
+            calls,
+            "{crossed:?}: the undo's steps behind the crossing stayed unrun"
+        );
+        drop(watchdog);
+        assert_eq!(supervisor.requests(), 1, "{crossed:?}");
+        drop(retained);
+        assert_eq!(release(arena), Err(1), "{crossed:?}");
+    }
 }
 
 /// The posture truth table: VA with a guest IOMMU and VFIO's IOMMU mode, or,
 /// on an allowlisted host, PA with no guest IOMMU and VFIO's no-IOMMU mode.
+/// The two observations a start reads ahead of its environment admit an
+/// address mode exactly where the table admits VA or PA for them, and an
+/// unreadable IOMMU class admits none.
 #[test]
 fn posture_selection_admits_exactly_the_two_supported_combinations() {
     for iova in [IovaMode::Va, IovaMode::Pa, IovaMode::Undecided] {
         for guest_iommu in [false, true] {
             for no_iommu in [None, Some(false), Some(true)] {
                 for policy in [IOMMU, ALLOWLISTED] {
-                    let expected = match (iova, guest_iommu, no_iommu, policy.allow_no_iommu) {
+                    let table = |iova| match (iova, guest_iommu, no_iommu, policy.allow_no_iommu) {
                         (IovaMode::Va, true, Some(false), _) => Some(DmaMode::Iommu),
                         (IovaMode::Pa, false, Some(true), true) => Some(DmaMode::NoIommu),
                         _ => None,
                     };
+                    let expected = table(iova);
                     assert_eq!(
                         DmaMode::select(iova, guest_iommu, no_iommu, policy),
                         expected,
                         "{iova:?} {guest_iommu} {no_iommu:?} {policy:?}"
                     );
+                    let observed = DmaObserved {
+                        guest_iommu: Some(guest_iommu),
+                        vfio_no_iommu: no_iommu,
+                        movable: None,
+                    };
+                    assert!(
+                        expected.is_none() || observed.admitted(policy),
+                        "{iova:?} is admitted, so the observations admit a mode: {observed:?} {policy:?}"
+                    );
+                    let either = table(IovaMode::Va).or(table(IovaMode::Pa)).is_some();
+                    assert!(
+                        either || !observed.admitted(policy),
+                        "neither VA nor PA is admitted, so the observations admit none: {observed:?} {policy:?}"
+                    );
+                    let unreadable = DmaObserved {
+                        guest_iommu: None,
+                        ..observed
+                    };
+                    assert!(
+                        !unreadable.admitted(policy),
+                        "an unreadable IOMMU class admits no mode: {unreadable:?} {policy:?}"
+                    );
                 }
             }
+        }
+    }
+}
+
+/// What a start reads ahead of its environment is its port's two readings,
+/// each as the port gives it: every pair of the three readings of each,
+/// the unreadable one among them, comes back as it was set. The port's
+/// address mode stays undecided, as ahead of an environment. The port is
+/// asked for the kernel's moves of huge pages under the no-IOMMU posture
+/// alone, the one pair of an IOMMU class that lists no unit and VFIO in
+/// no-IOMMU mode.
+///
+/// The case rejects a read that gives an unreadable observation as a
+/// definite one, or one observation in the other's place.
+#[test]
+fn the_start_s_first_read_gives_each_of_the_port_s_two_readings_as_read() {
+    let readings = [None, Some(false), Some(true)];
+    for guest_iommu in readings {
+        for vfio_no_iommu in readings {
+            let fake = Fake::iommu();
+            fake.observe(IovaMode::Undecided, guest_iommu, vfio_no_iommu);
+            let no_iommu = (guest_iommu, vfio_no_iommu) == (Some(false), Some(true));
+            let set = DmaObserved {
+                guest_iommu,
+                vfio_no_iommu,
+                movable: None,
+            };
+            assert_eq!(DmaObserved::read(&fake), set);
+            assert_eq!(fake.asked(), 2 * u32::from(no_iommu), "{set:?}");
         }
     }
 }
@@ -2001,7 +2121,10 @@ fn undo_at(mode: DmaMode, cut: Cut) -> Undo {
         _ => None,
     };
     let supervisor = Arc::new(Recorder::new());
-    let live = || Watchdog::arm(Duration::from_secs(60), supervisor.clone()).unwrap();
+    let live = || {
+        let still = Scripted(Arc::new(AtomicU64::new(0)));
+        Watchdog::arm_with(Duration::from_secs(60), supervisor.clone(), still).unwrap()
+    };
     let watchdog = match cut {
         Cut::ExpiredBeforeUndo | Cut::LeasedExpired | Cut::ReturnedExpired => {
             expired_over(supervisor.clone())

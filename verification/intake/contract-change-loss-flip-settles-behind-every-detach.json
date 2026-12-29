@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-loss-flip-settles-behind-every-detach",
+  "kind": "contract-change",
+  "changed": "The invariant of loss-flip-settles-behind-every-detach states the settle origin on a moved shard read as that survey's time plus a tick, the origin a fence made at that survey takes, where it had stated that survey's time, and holds the property with the loss evidence turning (loss-fence-turning, Turns = 1) beside the confirmed case. Under the turning evidence the model's earlier origin violated FlipBehindDetaches in 23 states: a loop detached the relisted owner and waited unconfirmed behind its detach's return, which writes no barrier, and the other loop flipped one tick short. With the tick on the moved read, a return that owes no barrier keeps the property at the model's tick, so the mutation that dropped the barrier behind a return no longer violates it and leaves the controls; the record states the barrier behind a return as the code's guard for a return that outlasts a reader's survey plus a tick. The control origin-at-the-moved-survey takes the earlier origin under the turning evidence and violates the property.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "loss-flip-settles-behind-every-detach",
+    "reason": "The invariant states the change in the clauses \"with the loss evidence confirmed and with it turning\", \"raises the fence's settle origin to that survey's time plus a tick\" and \"at the model's tick the moved-version rule's tick covers the stamp of every return that moved the shard version\". loss-fence-turning passes with Safety at the case's bounds and origin-at-the-moved-survey violates FlipBehindDetaches with its last step Land."
+  }
+}

@@ -13,7 +13,7 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use super::dma::{DmaMode, DmaPolicy, DmaPort, DmaReport, NativeDma};
+use super::dma::{DmaMode, DmaPolicy, DmaPort, DmaReport, NativeDma, OpenRoads, frames_held};
 use super::env::Environment;
 use super::watchdog::Watchdog;
 use crate::storage::{BufferArena, Platform, RegistrationHold};
@@ -23,6 +23,9 @@ use crate::storage::{BufferArena, Platform, RegistrationHold};
 pub enum RegistrationStep {
     /// The observed IOVA, IOMMU and VFIO modes admit no posture under the policy.
     Mode,
+    /// The mode's step refused the host by [`frames_held`]: the posture is the
+    /// no-IOMMU one, and the kernel may move a huge page by itself.
+    Frames(OpenRoads),
     /// No external memseg list is free, or the lock limit cannot cover an IOMMU mapping.
     Capacity(Capacity),
     /// A backing page's physical address lookup fails, or its IOVA violates hugepage alignment.
@@ -72,8 +75,10 @@ pub struct Memlock {
 
 impl RegistrationError {
     pub fn refusal(&self) -> String {
-        let RegistrationStep::Capacity(capacity) = self.step else {
-            return format!("{self:?}");
+        let capacity = match self.step {
+            RegistrationStep::Capacity(capacity) => capacity,
+            RegistrationStep::Frames(roads) => return format!("Frames: {roads}"),
+            _ => return format!("{self:?}"),
         };
         let list =
             "DPDK holds no free external memseg list for the arena; no input of this run frees one";
@@ -385,6 +390,9 @@ impl<'a> ArenaRegistration<'a> {
         let Some(mode) = DmaMode::select(iova_mode, guest_iommu, vfio_no_iommu, policy) else {
             return refuse(hold, RegistrationStep::Mode, None, None);
         };
+        if let Err(roads) = frames_held(&*port, Some(guest_iommu), vfio_no_iommu) {
+            return refuse(hold, RegistrationStep::Frames(roads), None, None);
+        }
         let limit = port.memlock_limit();
         let lockable = u64::try_from(extent).is_ok_and(|extent| limit >= extent);
         let short = (mode == DmaMode::Iommu && !lockable).then_some(Memlock { limit, extent });
@@ -707,6 +715,12 @@ impl<'a> ArenaRegistration<'a> {
         self.unregister_within(watchdog, || {})
     }
 
+    /// Before each native undo step, `undo` runs `gate` and then checks `watchdog.due()`. If `gate` parks
+    /// the caller, the parked frame retains the registration with its remaining undo steps.
+    ///
+    /// # Errors
+    ///
+    /// See [`unregister`](Self::unregister) for the conditions that return [`Retained`].
     pub(crate) fn unregister_within(
         mut self,
         watchdog: &Watchdog,

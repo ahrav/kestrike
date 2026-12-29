@@ -17,8 +17,8 @@ use kestrike_tools::python::hexdigest;
 use kestrike_tools::text::Text;
 
 use super::repository::{
-    CAMPAIGN, Call, Change, LOCK, Repository, chmod, executable, is_root, patch, private_dir,
-    shown, write,
+    CAMPAIGN, Call, Change, LOCK, Repository, chmod, executable, git_in, is_root, patch,
+    private_dir, shown, write,
 };
 
 const VARIABLES: [&str; 5] = [
@@ -85,7 +85,7 @@ fn the_invoking_directory_lies_in_a_checkout_with_a_head_commit() {
 fn an_unreadable_invoking_directory_is_a_failure() {
     let repository = Repository::new();
     let gone = || Err(io::Error::from_raw_os_error(libc::ENOENT));
-    let Outcome::Failed(reason) = prepare(&[], repository.env(), gone()) else {
+    let Outcome::Failed(reason) = prepare(&repository.top, &[], repository.env(), gone()) else {
         panic!("an unreadable directory fails");
     };
     assert_eq!(
@@ -94,7 +94,7 @@ fn an_unreadable_invoking_directory_is_a_failure() {
     );
     let mut env = repository.env();
     env.push((OsString::from("GIT_DIR"), OsString::from("x")));
-    let Outcome::Rejected(reason) = prepare(&[], env, gone()) else {
+    let Outcome::Rejected(reason) = prepare(&repository.top, &[], env, gone()) else {
         panic!("the variable is refused first");
     };
     assert_eq!(format!("rejected: {reason}"), redirect("GIT_DIR"));
@@ -877,21 +877,68 @@ fn a_run_hands_on_the_record_and_environment_as_given() {
         OsString::from("GIT_NO_REPLACE_OBJECTS"),
         OsString::from("1"),
     ));
+    assert_eq!(inputs.given(), &expected);
+    let above = fs::canonicalize(&repository.top).expect("the checkout resolves");
+    let mut bounded = above
+        .parent()
+        .expect("the checkout has a parent")
+        .as_os_str()
+        .to_owned();
+    if let Some(held) = kestrike_tools::environ::get(&expected, "GIT_CEILING_DIRECTORIES") {
+        bounded.push(":");
+        bounded.push(held);
+    }
+    kestrike_tools::environ::set(&mut expected, "GIT_CEILING_DIRECTORIES", bounded);
     assert_eq!(inputs.env(), &expected);
 }
 
-/// The checkout's top is Git's answer with its edge whitespace stripped, so a checkout whose directory
-/// name ends in a space is read as the name without it, and the head commit of that missing directory
-/// is refused.
-#[test]
-fn the_top_loses_its_edge_whitespace() {
+fn read_beside_the_directory_named_without_the_last_byte(name: &str) {
     let repository = Repository::new();
-    let spaced = repository.scratch.join("checkout ");
+    let spaced = repository.scratch.join(name);
     fs::rename(&repository.top, &spaced).expect("renamed");
-    let outcome = repository.prepare(&repository.call(&[]).here(&spaced));
+    let env = repository.env();
+    let head = git_in(&spaced, &env, &["rev-parse", "HEAD"]);
+    let head = head.trim();
+    git_in(
+        &repository.scratch,
+        &env,
+        &["clone", "-q", name, "checkout"],
+    );
+    let identity = [
+        "-c",
+        "user.name=case",
+        "-c",
+        "user.email=case@example.invalid",
+    ];
+    let empty = ["commit", "-q", "--allow-empty", "-m", "beside"];
+    git_in(&repository.top, &env, &[&identity[..], &empty].concat());
+    let beside = git_in(&repository.top, &env, &["rev-parse", "HEAD"]);
+    assert_ne!(head, beside.trim(), "the two checkouts hold two heads");
+    let call = repository.call(&[]).here(&spaced);
+    let outcomes = [&spaced, &repository.scratch].map(|launcher| {
+        prepare(
+            launcher,
+            &call.args,
+            call.env.clone(),
+            Ok(call.here.clone()),
+        )
+    });
+    fs::remove_dir_all(&repository.top).expect("the clone is removed");
     fs::rename(&spaced, &repository.top).expect("renamed back");
-    let Outcome::Rejected(reason) = outcome else {
-        panic!("the stripped top is refused, not {outcome:?}");
-    };
-    assert_eq!(reason.to_string(), "the checkout names no HEAD commit");
+    for outcome in outcomes {
+        let Outcome::Run(inputs) = outcome else {
+            panic!("the checkout {name:?} is read, not {outcome:?}");
+        };
+        assert_eq!((inputs.top(), inputs.head()), (spaced.as_path(), head));
+    }
+}
+
+#[test]
+fn a_checkout_whose_name_ends_in_a_space_is_read_and_no_directory_beside_it() {
+    read_beside_the_directory_named_without_the_last_byte("checkout ");
+}
+
+#[test]
+fn a_checkout_whose_name_ends_in_a_carriage_return_is_read_and_no_directory_beside_it() {
+    read_beside_the_directory_named_without_the_last_byte("checkout\r");
 }

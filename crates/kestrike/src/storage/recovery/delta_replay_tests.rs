@@ -90,6 +90,7 @@ pub(crate) fn limits() -> LoadLimits {
         slot_count: 64,
         n_max: 1 << 20,
         record_chunk_len: 8192,
+        extents: crate::storage::geometry::EXTENT_LIMIT as usize,
     }
 }
 
@@ -117,7 +118,7 @@ impl Medium {
             entries: 0,
         };
         patch(
-            crate::storage::device::BlockWrite::Atomic,
+            (crate::storage::device::BlockWrite::Atomic, 1),
             (Crc32c::detect(), shard(), SESSION),
             (&layout, &limits()),
             cut,
@@ -535,6 +536,116 @@ fn a_hole_is_damage_below_the_certified_end_or_before_a_passed_block_and_otherwi
     assert!(load.report.tails.is_empty());
 }
 
+fn paired(mut entry: CaptureEntry) -> CaptureEntry {
+    (entry.deadline_ns, entry.lifetime_ms) = (5_000_000_000, 1_000);
+    entry
+}
+
+#[test]
+fn a_replay_that_names_a_dropped_insert_holds_damage_and_is_not_installable() {
+    let (a, b) = (wide(0, 0, 1), paired(wide(1, 8, 1)));
+    for certified in 0..=2 {
+        let mut medium = Medium::default();
+        medium.write(0, packed(0, &[Record::Insert(a.clone())]));
+        let head = medium.write(1, packed(1, &[Record::Insert(b.clone())]));
+        assert_eq!(head, 2, "premise: one block an insert");
+        medium.damage(0);
+        let load = medium.replay(&[], 0, &[suffix(0, certified, head)]);
+        assert_eq!(load.report.dropped, ids(std::slice::from_ref(&b)));
+        assert_eq!(
+            (load.report.damage.len(), load.report.tails.len()),
+            (1, 0),
+            "certified to {certified}: the block behind the hole passed, so the hole is damage"
+        );
+        assert!(!load.installable(), "certified to {certified}");
+        let mut medium = Medium::default();
+        medium.write(0, packed(0, &[Record::Insert(a.clone())]));
+        medium.write(1, packed(1, &[Record::Insert(b.clone())]));
+        medium.damage(1);
+        let load = medium.replay(&[], 0, &[suffix(0, certified.min(1), head)]);
+        assert_eq!(load.entries, std::slice::from_ref(&a));
+        assert_eq!(
+            (load.report.dropped.len(), load.report.tails.len()),
+            (0, 1),
+            "certified to {certified}: a tail names no dropped insert"
+        );
+        assert!(load.installable(), "certified to {certified}");
+    }
+}
+
+#[test]
+fn the_replay_counts_each_discarded_insert_that_stores_a_present_pair() {
+    let replayed = |records: &[Record]| {
+        let mut medium = Medium::default();
+        let head = medium.write(0, packed(0, records));
+        let (live, report, _) = medium.patch(0, &[suffix(0, head, head)]);
+        assert!(report.installable(), "premise: the suffix replays whole");
+        (live, report)
+    };
+    let insert = |entry: &CaptureEntry| Record::Insert(entry.clone());
+    let (x, y) = (wide(0, 0, 1), wide(1, 8, 1));
+    let rekeyed = |entry: &CaptureEntry| CaptureEntry {
+        key: x.key,
+        ..entry.clone()
+    };
+    let shared = |entry: &CaptureEntry| CaptureEntry {
+        extents: x.extents.clone(),
+        ..entry.clone()
+    };
+
+    let (live, report) = replayed(&[insert(&paired(x.clone())), insert(&y)]);
+    assert_eq!((live.len(), report.paired), (2, 0), "a kept insert");
+
+    let removed = paired(x.clone());
+    let records = [insert(&removed), remove(&removed, Cause::Evict), insert(&y)];
+    let (live, report) = replayed(&records);
+    assert_eq!(
+        (live, report.paired),
+        (vec![y.clone()], 1),
+        "an excluded insert"
+    );
+    let (_, report) = replayed(&[insert(&x), remove(&x, Cause::Evict)]);
+    assert_eq!(report.paired, 0, "an excluded insert of the absent pair");
+
+    let later = rekeyed(&y);
+    let (live, report) = replayed(&[insert(&paired(x.clone())), insert(&later)]);
+    assert_eq!(report.superseded, ids(std::slice::from_ref(&x)));
+    assert_eq!(
+        (live, report.paired),
+        (vec![later.clone()], 1),
+        "a superseded insert"
+    );
+    let later = paired(later);
+    let (live, report) = replayed(&[insert(&x), insert(&later)]);
+    assert_eq!(
+        (live, report.paired),
+        (vec![later], 0),
+        "the insert that supersedes"
+    );
+
+    let peer = shared(&y);
+    let (live, report) = replayed(&[insert(&paired(x.clone())), insert(&paired(peer.clone()))]);
+    assert_eq!(report.withheld.len(), 2);
+    assert_eq!((live.len(), report.paired), (0, 2), "two withheld inserts");
+    let (_, report) = replayed(&[insert(&paired(x.clone())), insert(&peer)]);
+    assert_eq!(report.paired, 1, "one of two withheld inserts");
+
+    let row = paired(x.clone());
+    let removal = [remove(&row, Cause::Evict)];
+    let mut medium = Medium::default();
+    let head = medium.write(0, packed(0, &removal));
+    let load = medium.replay(std::slice::from_ref(&row), 0, &[suffix(0, head, head)]);
+    assert_eq!(
+        load.entries.len(),
+        0,
+        "the record removes the checkpoint's row"
+    );
+    assert_eq!(
+        load.report.paired, 0,
+        "a removed checkpoint row is no suffix insert"
+    );
+}
+
 const UNWRITTEN: u64 = 0x00DE_17A5_EED0_0003;
 
 type Shown = (Vec<CaptureEntry>, Vec<(u64, bool)>, Vec<(u64, bool)>, bool);
@@ -818,7 +929,8 @@ fn a_suffix_whose_first_block_continues_an_unseen_record_is_a_hole() {
 /// Block 0 holds one insert and the first part of a second, and block 1 holds that insert's last part and a third
 /// insert.
 #[test]
-fn a_failed_record_check_names_the_blocks_it_read_and_a_failure_behind_a_hole_names_none() {
+fn a_failed_record_check_names_the_blocks_it_read_and_a_block_that_classes_a_hole_as_damage_names_itself()
+ {
     let (a, wide_b, c) = (wide(0, 0, 1), wide(1, 8, 700), wide(2, 800, 1));
     let past = wide(limits().slot_count, 900, 1);
     let wide_past = wide(limits().slot_count, 8, 700);
@@ -847,7 +959,17 @@ fn a_failed_record_check_names_the_blocks_it_read_and_a_failure_behind_a_hole_na
         (&[chunk][..], &ids(std::slice::from_ref(&c))[..]),
         "block 1 passes its checks behind the hole, and its whole insert is dropped"
     );
-    assert_eq!(checked, Checked::new(), "block 0 fails its chunk check");
+    assert_eq!(
+        checked,
+        [(1, 1)],
+        "block 1 classes the hole in block 0 as damage"
+    );
+    let (report, checked) = medium.checked(0, &[suffix(0, 1, 2)]);
+    assert_eq!(
+        (&report.damage[..], &checked[..]),
+        (&[chunk][..], &[][..]),
+        "a hole below the certified end is damage by its place"
+    );
 
     let mut medium = Medium::default();
     medium.write(0, blocks(&wide_b, &past));
@@ -861,8 +983,8 @@ fn a_failed_record_check_names_the_blocks_it_read_and_a_failure_behind_a_hole_na
     let (report, checked) = medium.checked(0, &chain);
     assert_eq!(
         (&report.damage[..], &checked[..]),
-        (&[chunk][..], &[][..]),
-        "the same failure behind the hole in block 0 names no range"
+        (&[chunk][..], &[(1, 1)][..]),
+        "behind the hole in block 0, block 1 fails its record check and classes the hole as damage"
     );
 
     let mut medium = Medium::default();
@@ -872,6 +994,17 @@ fn a_failed_record_check_names_the_blocks_it_read_and_a_failure_behind_a_hole_na
         (&report.damage[..], &checked[..]),
         (&[content(1)][..], &[(0, 1)][..]),
         "the insert past the limits has its first part in block 0 and completes in block 1"
+    );
+    medium.write(2, packed_at(block(2), [(3, &remove(&a, Cause::Evict))]));
+    let (report, checked) = medium.checked(0, &[suffix(0, 0, 3)]);
+    assert_eq!(
+        (&report.damage[..], &checked[..], &report.excluded[..]),
+        (
+            &[content(1)][..],
+            &[(0, 1)][..],
+            &ids(std::slice::from_ref(&a))[..]
+        ),
+        "block 2 opens behind the failed record check, whose blocks stay named"
     );
 
     let mut medium = Medium::default();
@@ -1731,8 +1864,14 @@ fn a_hole_of_an_insert_past_only_the_limits_is_counted_limited_and_every_other_d
         (paired.deadline_ns, paired.lifetime_ms) = (deadline_ns, lifetime_ms);
         Record::Insert(paired)
     };
+    let unissued = || {
+        let mut unissued = wide(limits().slot_count, 0, 1);
+        unissued.allocation &= !0xFFFF_FFFF;
+        Record::Insert(unissued)
+    };
     let cases = [
         (vec![past()], 1),
+        (vec![unissued()], 0),
         (vec![foreign()], 0),
         (vec![past(), foreign()], 1),
         (vec![foreign(), past()], 0),
@@ -1747,8 +1886,8 @@ fn a_hole_of_an_insert_past_only_the_limits_is_counted_limited_and_every_other_d
         let head = medium.write(3, packed_as(block(3), &records));
         let load = medium.replay(&[], 0, &[suffix(3, head, head)]);
         assert_eq!(load.report.damage, hole(3), "case {at}");
-        assert_eq!(load.report.limited, limited, "case {at}");
-        let cause = [LoadCause::Saved, LoadCause::Limit][limited as usize];
+        assert_eq!(load.report.limited.len(), limited, "case {at}");
+        let cause = [LoadCause::Saved, LoadCause::Limit][limited];
         assert_eq!(load.report.damage_cause(), Some(cause), "case {at}");
     }
     let mut medium = Medium::default();
@@ -1756,7 +1895,7 @@ fn a_hole_of_an_insert_past_only_the_limits_is_counted_limited_and_every_other_d
     medium.damage(0);
     let load = medium.replay(&[], 0, &[suffix(0, head, head)]);
     assert_eq!(load.report.damage.len(), 1);
-    assert_eq!(load.report.limited, 0, "a failed crc is no limit");
+    assert_eq!(load.report.limited.len(), 0, "a failed crc is no limit");
     assert_eq!(load.report.damage_cause(), Some(LoadCause::Saved));
     let mut medium = Medium::default();
     medium.write(0, packed(0, &[Record::Insert(wide(2, 16, 1))]));
@@ -1769,34 +1908,125 @@ fn a_hole_of_an_insert_past_only_the_limits_is_counted_limited_and_every_other_d
     }];
     assert_eq!(load.report.damage, first);
     assert_eq!(
-        load.report.limited, 0,
+        load.report.limited.len(),
+        0,
         "the suffix's first hole keeps its class"
     );
 }
 
 #[test]
-fn a_replace_whose_new_entry_fits_the_limits_is_admitted_with_a_present_malformed_pair() {
-    let old = wide(1, 8, 1);
-    let mut new = wide(2, 16, 1);
-    (new.deadline_ns, new.lifetime_ms) = (5_000_000_000, 0);
-    assert!(
-        crate::storage::portable::recovery::malformed((new.deadline_ns, new.lifetime_ms)),
-        "premise: the pair is present and malformed"
-    );
-    let replace = Record::Replace {
-        old: identity_of(&old),
-        cause: Cause::Evict,
-        new: new.clone(),
+fn an_insert_or_a_new_entry_that_no_writer_makes_is_a_saved_hole_and_supersedes_no_entry() {
+    // P holds slot 2 under a key of its own; each insert below takes slot 2 on another unit.
+    let p = owner(2, &[(40, 1)]);
+    let made = |incarnation: u64, pair: (u64, u32)| {
+        let mut entry = wide(2, 16, 1);
+        entry.allocation = 2 << 32 | incarnation;
+        (entry.deadline_ns, entry.lifetime_ms) = pair;
+        entry
     };
-    let mut medium = Medium::default();
-    let head = medium.write(0, packed(0, &[replace]));
-    let load = medium.replay(std::slice::from_ref(&old), 0, &[suffix(0, head, head)]);
-    assert_eq!(load.entries, vec![new]);
-    assert_eq!(load.report.excluded, ids(&[old]));
-    assert_eq!(load.report.damage_cause(), None);
+    assert_ne!(
+        p.key,
+        made(1, (0, 0)).key,
+        "premise: P and the insert differ in their key"
+    );
+    let loaded = |record: Record| {
+        let mut medium = Medium::default();
+        let head = medium.write(0, packed(0, &[record]));
+        medium.replay(std::slice::from_ref(&p), 0, &[suffix(0, head, head)])
+    };
+    let refused = [
+        ("the incarnation 0 with the absent pair", made(0, (0, 0))),
+        (
+            "the incarnation 0 with a well-formed pair",
+            made(0, (5_000_000_000, 1_000)),
+        ),
+        (
+            "a lifetime of 0 under a deadline",
+            made(1, (5_000_000_000, 0)),
+        ),
+        ("a deadline of 0 under a lifetime", made(1, (0, 1_000))),
+        ("a deadline at its lifetime's span", made(1, (1_000_000, 1))),
+    ];
+    for (case, new) in refused {
+        let load = loaded(Record::Insert(new.clone()));
+        assert_eq!(
+            load.entries,
+            std::slice::from_ref(&p),
+            "{case}: the insert takes no slot from P"
+        );
+        let holed = SuffixReport {
+            damage: hole(0),
+            ..SuffixReport::default()
+        };
+        assert_eq!(
+            load.report, holed,
+            "{case}: the insert leaves one content hole and no other trace"
+        );
+        assert_eq!(
+            (load.report.damage_cause(), load.installable()),
+            (Some(LoadCause::Saved), false),
+            "{case}: the hole is saved damage"
+        );
+        let replace = Record::Replace {
+            old: identity_of(&p),
+            cause: Cause::Evict,
+            new,
+        };
+        let load = loaded(replace);
+        let holed = SuffixReport {
+            excluded: ids(std::slice::from_ref(&p)),
+            ..holed
+        };
+        assert_eq!(
+            (load.entries, load.report),
+            (vec![], holed),
+            "{case}: a REPLACE excludes its old identity and installs no new entry"
+        );
+    }
+    let admitted = [
+        ("the absent pair", made(1, (0, 0))),
+        ("a well-formed pair", made(1, (5_000_000_000, 1_000))),
+        (
+            "a deadline one nanosecond past its lifetime's span",
+            made(1, (1_000_001, 1)),
+        ),
+    ];
+    for (case, new) in admitted {
+        let load = loaded(Record::Insert(new.clone()));
+        assert_eq!(load.entries, [new], "{case}: the insert takes P's slot");
+        assert_eq!(
+            (load.report.damage_cause(), load.installable()),
+            (None, true),
+            "{case}"
+        );
+    }
+    // A REMOVE names its identity under any incarnation.
+    let mut named = identity_of(&p);
+    named.allocation = 2 << 32;
+    let removal = Record::Remove {
+        identity: named,
+        cause: Cause::Evict,
+    };
+    let load = loaded(removal.clone());
+    let excluding = SuffixReport {
+        excluded: vec![named],
+        ..SuffixReport::default()
+    };
     assert_eq!(
-        (load.report.damage, load.report.limited, load.report.dropped),
-        (vec![], 0, vec![])
+        (load.entries, &load.report),
+        (vec![p.clone()], &excluding),
+        "a REMOVE of the incarnation 0 leaves no hole, and P, of another incarnation, stays"
+    );
+    let mut target = p.clone();
+    target.allocation = named.allocation;
+    let mut medium = Medium::default();
+    let head = medium.write(0, packed(0, &[removal]));
+    let (live, report, patch) = medium.patch(0, &[suffix(0, head, head)]);
+    assert_eq!((live, report), (vec![], excluding));
+    assert_eq!(
+        (patch.fate_of(&target), patch.fate_of(&p)),
+        (Fate::Excluded, Fate::Kept),
+        "the suffix-only replay excludes the row of the incarnation 0 that the REMOVE names, and keeps P"
     );
 }
 
@@ -1816,6 +2046,12 @@ fn a_replace_whose_new_entry_fails_the_limits_excludes_its_old_identity_and_its_
     let mut foreign = owner(1, &[(8, 1)]);
     foreign.key[9] = 3;
     foreign.session += 1 << 32;
+    let mut unissued = owner(1, &[(8, 1)]);
+    unissued.key[9] = 4;
+    unissued.allocation &= !0xFFFF_FFFF;
+    let mut unpaired = owner(1, &[(8, 1)]);
+    unpaired.key[9] = 5;
+    (unpaired.deadline_ns, unpaired.lifetime_ms) = (5_000_000_000, 0);
     // One block with the one REPLACE, certified or standing at the certified end, replayed over a checkpoint that
     // holds the old entry and alone for its patch.
     let replayed = |new: &CaptureEntry, certified: bool| {
@@ -1849,6 +2085,8 @@ fn a_replace_whose_new_entry_fails_the_limits_excludes_its_old_identity_and_its_
     let cases = [
         ("limits", &past_payload, 1, LoadCause::Limit),
         ("session", &foreign, 0, LoadCause::Saved),
+        ("incarnation", &unissued, 0, LoadCause::Saved),
+        ("pair", &unpaired, 0, LoadCause::Saved),
     ];
     for (case, new, limited, cause) in cases {
         // Valid checkpoint entries that share only the rejected entry's key, its slot or its unit inside the limits.
@@ -1870,7 +2108,7 @@ fn a_replace_whose_new_entry_fails_the_limits_excludes_its_old_identity_and_its_
             );
             assert_eq!(load.entries, vec![], "{arm}: the old entry leaves the cut");
             assert_eq!(
-                (load.report.limited, load.report.damage_cause()),
+                (load.report.limited.len(), load.report.damage_cause()),
                 (limited, Some(cause)),
                 "{arm}: the limited mark counts the hole of the limits case alone"
             );
@@ -1984,7 +2222,10 @@ fn a_rejected_replace_excludes_a_suffix_entry_and_beside_other_records_and_holes
         load.report.dropped, behind,
         "the later new entry is dropped"
     );
-    assert_eq!((load.report.damage, load.report.limited), (hole(0), 1));
+    assert_eq!(
+        (load.report.damage, load.report.limited.len()),
+        (hole(0), 1)
+    );
     // An INSERT of a session the reader does not admit ahead of the rejected REPLACE in one block: the hole keeps
     // the class of the block's first failure, and the REPLACE still excludes.
     let mut foreign = owner(5, &[(8, 1)]);
@@ -1994,7 +2235,7 @@ fn a_rejected_replace_excludes_a_suffix_entry_and_beside_other_records_and_holes
     let load = medium.replay(std::slice::from_ref(&a), 0, &history);
     assert!(!load.installable());
     assert_eq!(
-        (load.report.limited, load.report.damage_cause()),
+        (load.report.limited.len(), load.report.damage_cause()),
         (0, Some(LoadCause::Saved)),
         "the hole has the class of the block's first failure"
     );
@@ -2019,7 +2260,7 @@ fn a_rejected_replace_excludes_a_suffix_entry_and_beside_other_records_and_holes
             cause: BlockHole::Chunk,
         }];
         assert_eq!(
-            (load.report.damage, load.report.limited),
+            (load.report.damage, load.report.limited.len()),
             (first, 0),
             "{arm}"
         );
@@ -2127,12 +2368,12 @@ fn the_damage_cause_is_limit_only_when_every_damage_hole_is_counted_limited() {
     medium.write(4, packed_as(block(4), &[past]));
     let limited = medium.replay(&[], 0, &[suffix(0, 1, 1), suffix(4, 5, 5)]);
     assert_eq!(limited.report.damage.len(), 2);
-    assert_eq!(limited.report.limited, 2);
+    assert_eq!(limited.report.limited.len(), 2);
     assert_eq!(limited.report.damage_cause(), Some(LoadCause::Limit));
     medium.damage(4);
     let mixed = medium.replay(&[], 0, &[suffix(0, 1, 1), suffix(4, 5, 5)]);
     assert_eq!(mixed.report.damage.len(), 2);
-    assert_eq!(mixed.report.limited, 1);
+    assert_eq!(mixed.report.limited.len(), 1);
     assert_eq!(mixed.report.damage_cause(), Some(LoadCause::Saved));
     let mut medium = Medium::default();
     let head = medium.write(0, packed(0, &[Record::Insert(wide(2, 16, 1))]));
@@ -2146,6 +2387,67 @@ fn the_damage_cause_is_limit_only_when_every_damage_hole_is_counted_limited() {
 }
 
 #[test]
+fn a_withheld_damage_hole_leaves_the_limited_holes_and_the_unread_lsns_stay_sorted() {
+    let past = Record::Insert(wide(limits().slot_count, 0, 1));
+    let ahead = Record::Insert(wide(2, 16, 1));
+    let behind = Record::Insert(wide(3, 24, 1));
+    let mut medium = Medium::default();
+    medium.write(0, packed(0, std::slice::from_ref(&past)));
+    medium.write(3, packed_at(block(3), [(0, &ahead)]));
+    medium.write(4, packed_at(block(4), [(1, &past)]));
+    medium.write(5, packed_at(block(5), [(2, &behind)]));
+    let chain = [suffix(0, 1, 1), suffix(3, 6, 6)];
+    let mut both = medium.replay(&[], 0, &chain).report;
+    assert_eq!(
+        (&both.limited, both.damage_cause()),
+        (&vec![0, 4], Some(LoadCause::Limit))
+    );
+    both.withhold([(4, true)]);
+    assert_eq!(
+        (&both.limited, both.damage_cause()),
+        (&vec![0], Some(LoadCause::Limit)),
+        "the hole at 0 is the one damage hole that was read, and it is limited"
+    );
+    medium.damage(4);
+    let mut mixed = medium.replay(&[], 0, &chain).report;
+    assert_eq!(
+        (&mixed.limited, mixed.damage_cause()),
+        (&vec![0], Some(LoadCause::Saved))
+    );
+    let chunk = mixed.damage[1];
+    assert_eq!((chunk.lsn, chunk.cause), (4, BlockHole::Chunk));
+    mixed.withhold([(7, false), (0, true), (5, true)]);
+    assert_eq!(
+        (&mixed.limited, mixed.damage_cause()),
+        (&vec![], Some(LoadCause::Saved)),
+        "the chunk hole at 4 is the one damage hole that was read"
+    );
+    assert_eq!(
+        (&mixed.unread, &mixed.disputed, mixed.missed),
+        (&vec![0, 5, 7], &vec![0, 5], 3)
+    );
+    let other = SuffixReport {
+        damage: vec![chunk],
+        limited: vec![0],
+        ..SuffixReport::default()
+    };
+    assert_eq!(
+        other.damage_cause(),
+        Some(LoadCause::Saved),
+        "the list names one LSN, and it is another than the read hole's"
+    );
+    let unread = SuffixReport {
+        damage: mixed.damage[..1].to_vec(),
+        limited: vec![9],
+        ..SuffixReport::default()
+    };
+    assert_eq!(
+        (unread.damage[0].cause, unread.damage_cause()),
+        (BlockHole::Unread, None)
+    );
+}
+
+#[test]
 fn a_block_of_the_other_encoding_below_the_certified_end_is_a_damage_hole_counted_limited() {
     let records = [Record::Insert(wide(2, 16, 1))];
     let mut medium = Medium::default();
@@ -2153,15 +2455,22 @@ fn a_block_of_the_other_encoding_below_the_certified_end_is_a_damage_hole_counte
     let below = medium.replay(&[], 0, &[suffix(0, head, head)]);
     assert_eq!(below.report.damage.len(), 1);
     assert!(matches!(below.report.damage[0].cause, BlockHole::Header(_)));
-    assert_eq!((below.report.limited, below.report.other.len()), (1, 0));
+    assert_eq!(
+        (below.report.limited.len(), below.report.other.len()),
+        (1, 0)
+    );
     assert_eq!(below.report.damage_cause(), Some(LoadCause::Limit));
     let above = medium.replay(&[], 0, &[suffix(0, 0, head)]);
     assert_eq!(above.report.other, vec![0]);
-    assert_eq!(above.report.limited, 0);
+    assert_eq!(above.report.limited.len(), 0);
     medium.damage(0);
     let damaged = medium.replay(&[], 0, &[suffix(0, head, head)]);
     assert_eq!(damaged.report.damage.len(), 1);
-    assert_eq!(damaged.report.limited, 0, "a block of neither encoding");
+    assert_eq!(
+        damaged.report.limited.len(),
+        0,
+        "a block of neither encoding"
+    );
     assert_eq!(damaged.report.damage_cause(), Some(LoadCause::Saved));
 }
 
@@ -2241,7 +2550,7 @@ fn a_malformed_body_and_an_insert_past_only_the_limits_in_one_block_keep_the_cla
         medium.units.insert(3, unit);
         let load = medium.replay(&[], 0, &[suffix(3, 4, 4)]);
         assert_eq!(load.report.damage, hole(3), "case {at}");
-        assert_eq!(load.report.limited, limited, "case {at}");
+        assert_eq!(load.report.limited.len(), limited, "case {at}");
         assert_eq!(load.report.damage_cause(), Some(cause), "case {at}");
     }
 }
@@ -2282,12 +2591,12 @@ fn the_counts_accumulate_across_suffixes_of_two_sessions() {
     medium.write(4, units);
     let limited = medium.replay(&[], 0, &[first, second]);
     assert_eq!(limited.report.damage, [hole(0), hole(4)].concat());
-    assert_eq!(limited.report.limited, 2);
+    assert_eq!(limited.report.limited.len(), 2);
     assert_eq!(limited.report.damage_cause(), Some(LoadCause::Limit));
     medium.damage(4);
     let mixed = medium.replay(&[], 0, &[first, second]);
     assert_eq!(mixed.report.damage.len(), 2);
-    assert_eq!(mixed.report.limited, 1);
+    assert_eq!(mixed.report.limited.len(), 1);
     assert_eq!(mixed.report.damage_cause(), Some(LoadCause::Saved));
     let (mut early, units) = written_by(older, 0, 0);
     let mut medium = Medium::default();
@@ -2299,6 +2608,226 @@ fn the_counts_accumulate_across_suffixes_of_two_sessions() {
     let report = &load.report;
     assert_eq!(report.unread, vec![4, 10]);
     assert_eq!((report.overlong, report.missed), (2, 0));
+}
+
+fn closed_tail(
+    sessions: (u64, u64),
+    ancestry: impl Fn([Suffix; 2]) -> Vec<Suffix>,
+    readable: impl Fn(u64) -> bool,
+) -> (SuffixLoad, Vec<u64>, [CaptureEntry; 4]) {
+    closed_tail_from(0, sessions, ancestry, readable)
+}
+
+fn closed_tail_from(
+    cut: u64,
+    sessions: (u64, u64),
+    ancestry: impl Fn([Suffix; 2]) -> Vec<Suffix>,
+    readable: impl Fn(u64) -> bool,
+) -> (SuffixLoad, Vec<u64>, [CaptureEntry; 4]) {
+    let (a, b) = sessions;
+    let of = |session: u64, mut entry: CaptureEntry| {
+        entry.session = session;
+        entry
+    };
+    let p = of(a, owner(0, &[(2, 1)]));
+    let y = of(a, owner(1, &[(4, 1)]));
+    let x = of(a, owner(2, &[(6, 1)]));
+    let z = of(b, owner(3, &[(8, 1)]));
+    let records = [
+        Record::Insert(y.clone()),
+        Record::Insert(x.clone()),
+        remove(&p, Cause::Evict),
+    ];
+    let mut medium = Medium::default();
+    for (lsn, record) in (0..).zip(&records) {
+        let first = Block {
+            session: a,
+            ..block(lsn)
+        };
+        medium.write(lsn, packed_at(first, [(lsn, record)]));
+    }
+    let first = Block {
+        session: b,
+        ..block(3)
+    };
+    medium.write(3, packed_as(first, &[Record::Insert(z.clone())]));
+    let suffixes = [
+        Suffix {
+            session: a,
+            ..suffix(0, 1, 3)
+        },
+        Suffix {
+            session: b,
+            ..suffix(3, 4, 4)
+        },
+    ];
+    let mut asked = Vec::new();
+    let load = medium.replay_in(
+        1 << 20,
+        std::slice::from_ref(&p),
+        cut,
+        &ancestry(suffixes),
+        |lsn| {
+            asked.push(lsn);
+            readable(lsn)
+        },
+    );
+    (load, asked, [p, y, x, z])
+}
+
+#[test]
+fn a_replay_from_a_cut_past_a_closed_end_applies_no_record_of_the_suffix() {
+    let sessions = (SESSION - 2, SESSION);
+    let (load, asked, [p, _, _, z]) = closed_tail_from(2, sessions, Vec::from, |_| true);
+    assert_eq!(
+        load.entries,
+        vec![p, z],
+        "the REMOVE of P at the cut, above A's certified end, applies no record"
+    );
+    assert_eq!(asked, [3], "the replay asks for B's block alone");
+    let stop = Hole {
+        lsn: 2,
+        cause: BlockHole::Closed,
+    };
+    assert_eq!(
+        (&load.report.tails, &load.report.damage, &load.report.unread),
+        (&vec![stop], &vec![], &vec![]),
+        "the stop stands at the cut"
+    );
+    assert!(load.report.installable());
+}
+
+/// The failure `case` ends in under the replay's planted `OpenTail`, as its location and its message with each
+/// line break escaped. The plant is cleared when `case` ends, by its failure as by its return.
+///
+/// # Panics
+///
+/// When `case` returns.
+pub(crate) fn open_tail(case: impl FnOnce()) -> String {
+    let ended = crate::sim::unwind::caught(|| with_open_tail(case));
+    ended.expect_err("the case passes under a replay that reads a followed suffix over its range")
+}
+
+pub(crate) fn with_open_tail<R>(history: impl FnOnce() -> R) -> R {
+    struct Clears;
+    impl Drop for Clears {
+        fn drop(&mut self) {
+            PLANT.with(|cell| cell.set(None));
+        }
+    }
+    let _clears = Clears;
+    PLANT.with(|cell| cell.set(Some(Plant::OpenTail)));
+    history()
+}
+
+fn stopped_at_the_certified_end() -> (SuffixLoad, Vec<u64>) {
+    let (load, asked, [p, y, _, z]) = closed_tail((SESSION - 2, SESSION), Vec::from, |_| true);
+    assert_eq!(
+        load.entries,
+        vec![p, y, z],
+        "the INSERT of X and the REMOVE of P above A's certified end apply no record (Plant::OpenTail fails \
+         here)"
+    );
+    (load, asked)
+}
+
+#[test]
+fn a_suffix_another_sessions_suffix_follows_is_read_only_below_its_certified_end() {
+    let older = SESSION - 2;
+    let (load, asked) = stopped_at_the_certified_end();
+    let failed = open_tail(|| _ = stopped_at_the_certified_end());
+    assert!(
+        failed.contains("certified end apply no record (Plant::OpenTail fails here)"),
+        "{failed}"
+    );
+    assert_eq!(
+        asked,
+        vec![0, 3],
+        "the replay reads A's suffix below its end"
+    );
+    let stop = Hole {
+        lsn: 1,
+        cause: BlockHole::Closed,
+    };
+    let closed = SuffixReport {
+        tails: vec![stop],
+        ..SuffixReport::default()
+    };
+    assert_eq!(load.report, closed, "the stop is the report's one finding");
+    assert!(load.installable(), "a load with the stop's tail installs");
+
+    let above = |lsn: u64| lsn != 1 && lsn != 2;
+    let (unreadable, asked, _) = closed_tail((older, SESSION), Vec::from, above);
+    assert_eq!(
+        (&unreadable, asked),
+        (&load, vec![0, 3]),
+        "unreadable blocks above A's certified end change no part of the load"
+    );
+    let (held, asked, [p, _, _, z]) = closed_tail((older, SESSION), Vec::from, |lsn| lsn != 0);
+    assert_eq!(asked, vec![0, 3]);
+    assert_eq!(held.entries, vec![p, z]);
+    let unread = Hole {
+        lsn: 0,
+        cause: BlockHole::Unread,
+    };
+    assert_eq!(
+        (&held.report.unread, &held.report.damage, held.report.missed),
+        (&vec![0], &vec![unread], 1),
+        "an unreadable block below A's certified end is unread damage"
+    );
+    assert!(held.report.tails.is_empty() && !held.installable());
+
+    let (load, asked, [p, y, x, z]) = closed_tail((SESSION, SESSION), Vec::from, |_| true);
+    assert_eq!(load.entries, vec![y.clone(), x.clone(), z]);
+    assert_eq!(asked, vec![0, 1, 2, 3]);
+    let whole = SuffixReport {
+        excluded: ids(std::slice::from_ref(&p)),
+        ..SuffixReport::default()
+    };
+    assert_eq!(
+        load.report, whole,
+        "a later suffix of A's session stops none"
+    );
+
+    let (load, asked, [p, y, x, _]) = closed_tail((older, SESSION), |[a, _]| vec![a], |_| true);
+    assert_eq!(load.entries, vec![y, x]);
+    assert_eq!(asked, vec![0, 1, 2]);
+    let whole = SuffixReport {
+        excluded: ids(std::slice::from_ref(&p)),
+        ..SuffixReport::default()
+    };
+    assert_eq!(
+        load.report, whole,
+        "A's suffix, the ancestry's last, reads whole"
+    );
+}
+
+#[test]
+fn a_suffix_is_closed_by_a_suffix_of_another_session_at_any_distance_behind_it() {
+    let (a, b) = (SESSION - 2, SESSION);
+    let rows: [([u64; 3], [bool; 3]); 3] = [
+        ([a, a, b], [true, true, false]),
+        ([a, b, b], [true, false, false]),
+        ([a, a, a], [false, false, false]),
+    ];
+    for (sessions, expected) in rows {
+        let chain: Vec<Suffix> = (0u64..)
+            .zip(sessions)
+            .map(|(at, session)| Suffix {
+                session,
+                start: 2 * at,
+                certified: 2 * at,
+                end: 2 * at + 2,
+            })
+            .collect();
+        let found: Vec<bool> = (0..chain.len())
+            .map(|level| closed(&chain, level))
+            .collect();
+        assert_eq!(
+            found, expected,
+            "sessions {sessions:?}: a suffix is closed exactly where a later suffix is of another session"
+        );
+    }
 }
 
 /// Pins what the replay does with a whole REMOVE that no correct writer produces: one in an earlier tenure's suffix
@@ -2351,6 +2880,7 @@ fn pins_that_the_replay_today_applies_a_removal_that_names_a_later_tenures_ident
         let report = &load.report;
         let rest = SuffixReport {
             excluded: Vec::new(),
+            paired: 0,
             ..report.clone()
         };
         if load.entries != [p.clone()] {
@@ -2361,6 +2891,8 @@ fn pins_that_the_replay_today_applies_a_removal_that_names_a_later_tenures_ident
             Err("the report gives a damage cause")
         } else if !load.installable() {
             Err("the report is not installable")
+        } else if report.paired != 1 {
+            Err("the report does not count the excluded insert's present pair")
         } else if rest != SuffixReport::default() {
             Err("the report differs from a default report beside its exclusion")
         } else {
@@ -2384,28 +2916,136 @@ fn pins_that_the_replay_today_applies_a_removal_that_names_a_later_tenures_ident
     assert_eq!(control, live, "the control's whole load: X is live");
 }
 
-/// Pins what the replay does with a whole REPLACE that no correct writer produces, one whose new entry carries a
-/// present malformed expiry pair, where a later whole REMOVE names that entry. The suffix is two blocks, certified to
-/// its end, that each pass their identity and checksum checks: the REPLACE of the checkpoint's O by N, which has O's
-/// key and another allocation, fits the reader's limits and carries the pair, and behind it the REMOVE of N. The replay
-/// names no damage: no entry is live, O's and N's identities are the exclusions in that order, the report gives no
-/// damage cause, reads installable and otherwise equals a default report, and the whole load equals that of the same
-/// blocks with a well-formed pair. Each block the test writes decodes to the record it packs, so each pair reaches the
-/// replay. O fits the reader's limits and carries the reader's own session, which the reader admits; the batch replay
-/// withholds a checkpoint entry that fails either check and names it in the report. A replay that refuses such a
-/// record changes the test with it. The first control's history holds the REMOVE alone: its suffix is one block at
-/// sequence 0, certified to its end, O is live, N's identity is the one exclusion, and the judge fails by its first
-/// reading. The second control gives N a second extent, past the payload area: N fails the reader's limits, the
-/// REPLACE's block is a content hole among the damage, which the malformed pair keeps out of the limited count, both
-/// identities are still excluded, and the judge fails by its reading of the damage cause. That load's damage cause is
-/// `Saved` and the load reads not installable; the arm asserts both through `damage_cause` and `installable`, the
-/// methods behind the judge's third and fourth readings, which give no cause and an installable load for every other
-/// load the replay returns in this test.
 #[test]
-fn pins_that_the_replay_today_names_no_damage_under_a_replace_with_a_malformed_pair_that_is_then_removed()
+fn the_replay_applies_an_earlier_tenures_block_behind_the_later_tenures_last_block_under_a_session_given_out_twice()
  {
+    use crate::storage::portable::recovery::{absent, malformed};
+    const LIVE: &str = "the live entries are not B's insert and A's insert behind B's tail";
+    let [p, q, w, x] =
+        [(0, 2), (1, 4), (2, 6), (3, 8)].map(|(slot, unit)| owner(slot, &[(unit, 1)]));
+    let loaded = |a_bumps_from: u32| {
+        let (a, b) = (
+            super::session_at(3, a_bumps_from).get(),
+            super::session_at(3, 1).get(),
+        );
+        assert_eq!(b, SESSION, "premise: B's session is the reader's");
+        let under = |session: u64, entry: &CaptureEntry| CaptureEntry {
+            session,
+            ..entry.clone()
+        };
+        let (mut p, q, w, mut x) = (under(b - 2, &p), under(b, &q), under(a, &w), under(a, &x));
+        for installed in [&mut p, &mut x] {
+            (installed.deadline_ns, installed.lifetime_ms) = (5_000_000_000, 1_000);
+            let pair = (installed.deadline_ns, installed.lifetime_ms);
+            assert!(
+                !absent(pair) && !malformed(pair),
+                "premise: the pairs of P, which A evicts, and of X are present and well-formed, as a warm load installs an entry"
+            );
+        }
+        let at = |session: u64, lsn: u64| Block {
+            session,
+            ..block(lsn)
+        };
+        let removal = remove(&p, Cause::Evict);
+        let (first, fill) = (Record::Insert(w), Record::Insert(x.clone()));
+        let own = Record::Insert(q.clone());
+        let writes = [
+            (at(a, 10), vec![(0, &first)], "A's first block", vec![]),
+            (
+                at(a, 11),
+                vec![(1, &removal), (2, &fill)],
+                "A's second block",
+                vec![10],
+            ),
+            (
+                at(b, 10),
+                vec![(0, &own)],
+                "B's block, at the LSN of A's first",
+                vec![10, 11],
+            ),
+        ];
+        let mut medium = Medium::default();
+        for (block, records, write, ahead) in writes {
+            let units = packed_at(block, records);
+            assert_eq!(units.len(), 1, "premise: {write} is one unit");
+            let mut held: Vec<u64> = medium.units.keys().copied().collect();
+            held.sort_unstable();
+            assert_eq!(
+                held, ahead,
+                "premise: the LSNs the medium holds ahead of {write}"
+            );
+            medium.write(block.lsn, units);
+        }
+        let load = medium.replay(std::slice::from_ref(&p), 10, &[suffix(10, 11, 13)]);
+        (a, [p, q, x], load)
+    };
+    let first_failed_reading = |[p, q, x]: &[CaptureEntry; 3], load: &SuffixLoad| {
+        let report = &load.report;
+        let rest = SuffixReport {
+            excluded: Vec::new(),
+            tails: Vec::new(),
+            ..report.clone()
+        };
+        if load.entries != [q.clone(), x.clone()] {
+            Err(LIVE)
+        } else if report.excluded != ids(std::slice::from_ref(p)) {
+            Err("the checkpoint entry A removed is not the report's one exclusion")
+        } else if report.tails.iter().map(|hole| hole.lsn).ne([12]) {
+            Err("the tail is not the unwritten block behind A's")
+        } else if !load.installable() {
+            Err("the report is not installable")
+        } else if rest != SuffixReport::default() {
+            Err("the report differs from a default report beside its exclusion and its tail")
+        } else {
+            Ok(())
+        }
+    };
+    let (a, entries, load) = loaded(1);
+    assert_eq!(
+        a, SESSION,
+        "the record taken back by one bump gives A's session out again"
+    );
+    assert_eq!(first_failed_reading(&entries, &load), Ok(()));
+
+    let (a, entries, control) = loaded(0);
+    assert_eq!(
+        a,
+        SESSION - 2,
+        "the record that keeps A's bump gives B the session above A's"
+    );
+    assert_eq!(
+        first_failed_reading(&entries, &control),
+        Err(LIVE),
+        "the control"
+    );
+    let [p, q, _] = entries;
+    assert_eq!(control.entries, [p, q], "the control's live entries");
+    let [tail] = control.report.tails[..] else {
+        panic!("the control's one tail: {:?}", control.report.tails);
+    };
+    assert!(
+        tail.lsn == 11
+            && matches!(
+                tail.cause,
+                BlockHole::Header(HeaderMismatch::Session { .. })
+            ),
+        "A's block fails the session check of its header: {tail:?}"
+    );
+    let rest = SuffixReport {
+        tails: Vec::new(),
+        ..control.report.clone()
+    };
+    assert_eq!(
+        rest,
+        SuffixReport::default(),
+        "the control's report holds its tail alone"
+    );
+}
+
+#[test]
+fn a_replace_with_a_malformed_pair_that_a_later_remove_names_leaves_a_saved_hole() {
     const LIVE: &str = "the replay returns a live entry";
-    const DAMAGE: &str = "the report gives a damage cause";
+    const UNHOLED: &str = "the REPLACE leaves no content hole at its block";
     let malformed = crate::storage::portable::recovery::malformed;
     let (pair, formed) = ((5_000_000_000, 0), (5_000_000_000, 1_000));
     assert!(malformed(pair), "premise: the present pair is malformed");
@@ -2426,11 +3066,6 @@ fn pins_that_the_replay_today_names_no_damage_under_a_replace_with_a_malformed_p
         };
         [replace, remove(entry, Cause::Evict)]
     };
-    assert_ne!(
-        history(&n),
-        history(&twin),
-        "premise: the histories differ in N's pair"
-    );
     // One suffix from LSN 0 over the checkpoint's O, certified to its end: a block for each record, whose sequence
     // number is its place among `records` and which decodes to that record.
     let replayed = |records: &[Record]| {
@@ -2449,27 +3084,27 @@ fn pins_that_the_replay_today_names_no_damage_under_a_replace_with_a_malformed_p
         let head = records.len() as u64;
         medium.replay(std::slice::from_ref(&o), 0, &[suffix(0, head, head)])
     };
-    let well_formed = replayed(&history(&twin));
     let gone = ids(&[o.clone(), n.clone()]);
-    // The pinned reading: the judge returns the first reading that fails.
+    // The judge returns the first reading that fails.
     let judged = |load: &SuffixLoad| {
         let report = &load.report;
         let rest = SuffixReport {
             excluded: Vec::new(),
+            damage: Vec::new(),
             ..report.clone()
         };
         if !load.entries.is_empty() {
             Err(LIVE)
         } else if report.excluded != gone {
             Err("the exclusions are not the old identity and then the new")
-        } else if report.damage_cause().is_some() {
-            Err(DAMAGE)
-        } else if !load.installable() {
-            Err("the report is not installable")
+        } else if report.damage != hole(0) {
+            Err(UNHOLED)
+        } else if report.damage_cause() != Some(LoadCause::Saved) {
+            Err("the hole is not saved damage")
+        } else if load.installable() {
+            Err("the report is installable")
         } else if rest != SuffixReport::default() {
-            Err("the report differs from a default report beside its exclusions")
-        } else if *load != well_formed {
-            Err("the load differs from that of the same blocks with the well-formed pair")
+            Err("the report differs from a default report beside its exclusions and its hole")
         } else {
             Ok(())
         }
@@ -2485,29 +3120,23 @@ fn pins_that_the_replay_today_names_no_damage_under_a_replace_with_a_malformed_p
         },
     };
     assert_eq!(control, live, "the first control's whole load: O is live");
-    let mut past = n.clone();
-    past.extents
-        .push(ExtentLocator::new(1 << 30, 1).unwrap().bits());
-    let control = replayed(&history(&past));
+    let control = replayed(&history(&twin));
     assert_eq!(
         judged(&control),
-        Err(DAMAGE),
+        Err(UNHOLED),
         "the second control's reading"
     );
-    let holed = SuffixLoad {
+    let whole = SuffixLoad {
         entries: Vec::new(),
         report: SuffixReport {
             excluded: gone.clone(),
-            damage: hole(0),
-            limited: 0,
+            paired: 1,
             ..SuffixReport::default()
         },
     };
-    assert_eq!(control, holed, "the second control's whole load: one hole");
     assert_eq!(
-        (control.report.damage_cause(), control.installable()),
-        (Some(LoadCause::Saved), false),
-        "the second control's load: its damage cause and whether it is installable"
+        control, whole,
+        "the second control's whole load: the well-formed pair leaves no hole"
     );
 }
 
@@ -2550,10 +3179,10 @@ fn a_block_of_the_other_encoding_at_the_certified_end_that_a_later_block_promote
     assert_eq!(load.report.other, vec![0]);
     assert_eq!(load.report.damage.len(), 1);
     assert!(matches!(load.report.damage[0].cause, BlockHole::Header(_)));
-    assert_eq!(load.report.limited, 1);
+    assert_eq!(load.report.limited.len(), 1);
     assert_eq!(load.report.damage_cause(), Some(LoadCause::Limit));
     let tail = medium.replay(&[], 0, &[suffix(0, 0, 1)]);
-    assert_eq!((tail.report.tails.len(), tail.report.limited), (1, 0));
+    assert_eq!((tail.report.tails.len(), tail.report.limited.len()), (1, 0));
     assert_eq!(tail.report.damage_cause(), None);
 }
 
@@ -2887,4 +3516,954 @@ fn a_record_of_three_blocks_that_fails_its_check_names_each_of_its_blocks() {
         (&[content(1)][..], &[(0, 1)][..]),
         "the suffix ends with the insert open behind its second part"
     );
+}
+
+#[test]
+fn the_report_keeps_the_lowest_lsn_whose_read_failed_and_no_end_of_an_overlong_suffix_s_region() {
+    let region = 4;
+    let inserts = |slots: std::ops::Range<usize>| -> Vec<Record> {
+        let wide = slots.map(|at| wide(at, 4096 * at as u64, 484));
+        wide.map(Record::Insert).collect()
+    };
+    let mut medium = Medium::default();
+    assert_eq!(medium.write(0, packed(0, &inserts(0..4))), 4);
+    assert_eq!(medium.write(6, packed(6, &inserts(4..6))), 8);
+    let chain = [suffix(0, 4, 6), suffix(6, 8, 8)];
+    for (failed, cut, first) in [
+        (&[][..], 0, None),
+        (&[7][..], 0, Some(7)),
+        (&[7, 1][..], 0, Some(1)),
+        (&[7, 1][..], 2, Some(7)),
+    ] {
+        let read = |lsn: u64| !failed.contains(&lsn);
+        let report = medium.replay_in(region, &[], cut, &chain, read).report;
+        let mut unread: Vec<u64> = failed.iter().copied().filter(|lsn| *lsn >= cut).collect();
+        let missed = unread.len() as u64;
+        unread.push(region);
+        unread.sort_unstable();
+        let mut listed = report.unread.clone();
+        listed.sort_unstable();
+        assert_eq!(
+            (listed, report.overlong),
+            (unread, 1),
+            "reads of {failed:?} fail from cut {cut}: the unread list holds them beside the region's end"
+        );
+        assert_eq!(
+            (report.missed, report.first_missed),
+            (missed, first),
+            "reads of {failed:?} fail from cut {cut}"
+        );
+    }
+}
+
+/// The charge of a block, worked by hand. A record holds 865 bytes: two entries of 96 and 104 bytes twice over, four
+/// identities of 56, a key of 32 and a word twice over, a slot pair twice over, four sort words, a fate, a filter
+/// word of 16, two bucket ends and 64. An extent holds 120. An INSERT of `e` extents takes `88 + 8 * e` payload
+/// bytes, so a block's 3,980 payload bytes hold `3,980 * (865 + 120 * e) / (88 + 8 * e)` bytes, rounded up. A
+/// block's parts are at most 249, each of 32 bytes, counted twice and once a suffix.
+#[test]
+fn a_suffix_s_charge_counts_every_block_at_the_rate_of_an_insert_of_the_reader_s_most_extents() {
+    const PARTS: usize = 2 * 249 * 32;
+    assert_eq!(bytes(0, 1), Some(0));
+    assert_eq!(bytes(1, 1), Some(4_096 + PARTS + 40_837));
+    assert_eq!(bytes(1, 4), Some(4_096 + PARTS + 44_610));
+    assert_eq!(bytes(1, 2_115), Some(4_096 + PARTS + 59_594));
+    // The region of a sizing of 64 keys, and of 4,096 keys or more: no block is charged less than another.
+    assert_eq!(bytes(259, 1), Some(259 * 4_096 + PARTS + 10_576_643));
+    let region = bytes(16_387, 1).unwrap();
+    assert_eq!(region, 16_387 * 4_096 + PARTS + 669_187_043);
+    assert_eq!(bytes(1_027, 1), Some(1_027 * 4_096 + PARTS + 41_939_043));
+    assert!(region - bytes(1_027, 1).unwrap() > 15_360 * 44_932);
+    assert_eq!(bytes(u64::MAX, 1), None);
+    assert_eq!(bytes(1, usize::MAX), None);
+}
+
+/// An INSERT of more extents than the reader's limit, in the middle of a suffix: the replay keeps no entry of it and
+/// counts it, the REMOVE half of a REPLACE that carries it excludes its old identity, and each record ahead of it
+/// and behind it applies. A replay that made the record a hole would drop the INSERT of `late` behind it and bar
+/// the report from installing; one that kept it would hold an entry of four extents.
+#[test]
+fn an_insert_of_more_extents_than_the_reader_s_limit_leaves_the_records_around_it_standing() {
+    let narrow = LoadLimits {
+        extents: 2,
+        ..limits()
+    };
+    let (first, kept, late) = (wide(0, 0, 1), wide(1, 8, 2), wide(3, 64, 1));
+    // The key's three entries in turn: `first`, then `wider` of four extents, then `last` of two.
+    let version = |entry: &CaptureEntry, allocation: u64| CaptureEntry {
+        key: first.key,
+        allocation: first.allocation + allocation,
+        ..entry.clone()
+    };
+    let wider = version(&wide(0, 16, 4), 1);
+    let last = version(&wide(0, 32, 2), 2);
+    let replace = |old: &CaptureEntry, new: &CaptureEntry| Record::Replace {
+        old: identity_of(old),
+        cause: Cause::Evict,
+        new: new.clone(),
+    };
+    let records = [
+        Record::Insert(first.clone()),
+        Record::Insert(kept.clone()),
+        replace(&first, &wider),
+        Record::Insert(wide(2, 48, 3)),
+        replace(&wider, &last),
+        Record::Insert(late.clone()),
+    ];
+    let mut medium = Medium::default();
+    for (lsn, record) in (0..).zip(&records) {
+        medium.write(lsn, packed_at(block(lsn), [(lsn, record)]));
+    }
+    let end = records.len() as u64;
+    let layout = Layout {
+        units: crate::failover::records::FIRST_SLOT_UNIT + (1 << 20),
+        slots: 0,
+        slot_units: 0,
+        entries: 0,
+    };
+    let replayed = |limits: &LoadLimits| {
+        replay(
+            (Crc32c::detect(), shard(), SESSION),
+            (&layout, limits),
+            Vec::new(),
+            0,
+            &[suffix(0, end, end)],
+            |lsn, unit| {
+                *unit = medium.units.get(&lsn).map_or([0; UNIT_LEN], |unit| **unit);
+                true
+            },
+        )
+        .unwrap()
+    };
+    let load = replayed(&narrow);
+    assert_eq!(load.entries, vec![kept.clone(), last.clone(), late.clone()]);
+    assert_eq!(
+        load.report.wide, 2,
+        "the REPLACE's INSERT and the plain one"
+    );
+    assert!(load.installable(), "{:?}", load.report);
+    let holes = (&load.report.damage, &load.report.tails);
+    assert!(holes.0.is_empty() && holes.1.is_empty(), "{holes:?}");
+    assert!(load.report.dropped.is_empty(), "{:?}", load.report.dropped);
+    assert_eq!(
+        load.report.excluded,
+        ids(&[first, wider.clone()]),
+        "each REPLACE excludes its old identity, the one whose own INSERT was not kept among them"
+    );
+    // Under a limit that holds the four extents every INSERT stands and none is counted.
+    let all = replayed(&limits());
+    assert_eq!(all.entries, vec![kept, wide(2, 48, 3), last, late]);
+    assert_eq!(all.report.wide, 0);
+}
+
+/// With a two-extent limit, replay applies a three-extent INSERT's key, slot, and unit conflicts before filtering
+/// the INSERT from live entries.
+#[test]
+fn an_insert_of_more_extents_than_the_reader_s_limit_supersedes_by_key_slot_and_unit_and_is_no_live_entry()
+ {
+    let narrow = LoadLimits {
+        extents: 2,
+        ..limits()
+    };
+    let layout = Layout {
+        units: crate::failover::records::FIRST_SLOT_UNIT + (1 << 20),
+        slots: 0,
+        slot_units: 0,
+        entries: 0,
+    };
+    let written = |levels: &[Vec<Record>]| {
+        let mut medium = Medium::default();
+        let mut ancestry = Vec::new();
+        for (lsn, records) in (0..).zip(levels) {
+            medium.write(lsn, packed(lsn, records));
+            ancestry.push(suffix(lsn, lsn + 1, lsn + 1));
+        }
+        (medium, ancestry)
+    };
+    let reader = (Crc32c::detect(), shard(), SESSION);
+    let replayed = |base: &[CaptureEntry], levels: &[Vec<Record>], limits: &LoadLimits| {
+        let (medium, ancestry) = written(levels);
+        replay(
+            reader,
+            (&layout, limits),
+            base.to_vec(),
+            0,
+            &ancestry,
+            |lsn, unit| {
+                *unit = medium.units.get(&lsn).map_or([0; UNIT_LEN], |unit| **unit);
+                true
+            },
+        )
+        .unwrap()
+    };
+    let patched = |levels: &[Vec<Record>]| {
+        let (medium, ancestry) = written(levels);
+        let read = |lsn: u64, unit: &mut [u8; UNIT_LEN]| {
+            *unit = medium.units.get(&lsn).map_or([0; UNIT_LEN], |unit| **unit);
+            true
+        };
+        let limits = (&layout, &narrow);
+        let write = crate::storage::device::BlockWrite::Atomic;
+        patch((write, 1), reader, limits, 0, &ancestry, read).unwrap()
+    };
+    let insert = |entry: &CaptureEntry| Record::Insert(entry.clone());
+    type Row = (
+        &'static str,
+        Vec<CaptureEntry>,
+        Vec<Vec<Record>>,
+        CaptureEntry,
+        Vec<CaptureEntry>,
+        Vec<CaptureEntry>,
+    );
+    let rows: Vec<Row> = {
+        let on_unit = (wide(0, 0, 1), wide(1, 0, 3));
+        let of_key = wide(2, 4096, 1);
+        let rekeyed = CaptureEntry {
+            key: of_key.key,
+            ..wide(3, 8192, 3)
+        };
+        let in_slot = wide(4, 64, 1);
+        let reslotted = CaptureEntry {
+            allocation: in_slot.allocation + 1,
+            ..wide(5, 128, 3)
+        };
+        let (beside, removed) = (wide(6, 257, 1), wide(7, 256, 3));
+        let again = CaptureEntry {
+            allocation: removed.allocation + 1,
+            ..wide(7, 256, 1)
+        };
+        let (under, taken, taker) = (wide(8, 514, 1), wide(9, 512, 3), wide(10, 513, 1));
+        vec![
+            (
+                "a checkpoint entry on a unit of the INSERT, under another key and slot",
+                vec![on_unit.0.clone()],
+                vec![vec![insert(&on_unit.1)]],
+                on_unit.1,
+                vec![],
+                vec![on_unit.0],
+            ),
+            (
+                "a checkpoint entry of the INSERT's key, in another slot and on other units",
+                vec![of_key.clone()],
+                vec![vec![insert(&rekeyed)]],
+                rekeyed,
+                vec![],
+                vec![of_key],
+            ),
+            (
+                "a checkpoint entry in the INSERT's slot, under another key and on other units",
+                vec![in_slot.clone()],
+                vec![vec![insert(&reslotted)]],
+                reslotted,
+                vec![],
+                vec![in_slot],
+            ),
+            (
+                "the INSERT removed behind it, and its key, slot and first unit taken again in its suffix",
+                vec![beside.clone()],
+                vec![vec![
+                    insert(&removed),
+                    remove(&removed, Cause::Evict),
+                    insert(&again),
+                ]],
+                removed,
+                vec![beside, again],
+                vec![],
+            ),
+            (
+                "the INSERT superseded by a later suffix's entry on one of its units",
+                vec![under.clone()],
+                vec![vec![insert(&taken)], vec![insert(&taker)]],
+                taken.clone(),
+                vec![taker],
+                vec![under, taken],
+            ),
+        ]
+    };
+    for (name, base, levels, skipped, live, superseded) in rows {
+        let load = replayed(&base, &levels, &narrow);
+        assert_eq!(load.entries, live, "{name}");
+        assert_eq!(load.report.superseded, ids(&superseded), "{name}");
+        assert_eq!(load.report.wide, 1, "{name}");
+        assert!(load.report.withheld.is_empty(), "{name}: {:?}", load.report);
+        assert!(load.installable(), "{name}: {:?}", load.report);
+        let holes = (&load.report.damage, &load.report.tails);
+        assert!(
+            holes.0.is_empty() && holes.1.is_empty(),
+            "{name}: {holes:?}"
+        );
+        let all = replayed(&base, &levels, &limits());
+        let kept: Vec<CaptureEntry> = (all.entries.iter())
+            .filter(|entry| **entry != skipped)
+            .cloned()
+            .collect();
+        assert_eq!(
+            load.entries, kept,
+            "{name}: the entries under a limit that holds the INSERT, without it"
+        );
+        let counted = SuffixReport {
+            wide: 1,
+            ..all.report
+        };
+        assert_eq!(
+            load.report, counted,
+            "{name}: the report under a limit that holds the INSERT"
+        );
+        let (suffix_live, _, patch, _) = patched(&levels);
+        for entry in &base {
+            let fate = match superseded.contains(entry) {
+                true => Fate::Superseded,
+                false => Fate::Kept,
+            };
+            assert_eq!(
+                patch.fate_of(entry),
+                fate,
+                "{name}: the checkpoint entry under the patch"
+            );
+        }
+        let kept = live.iter().filter(|entry| !base.contains(entry));
+        assert_eq!(
+            suffix_live.iter().collect::<Vec<_>>(),
+            kept.collect::<Vec<_>>(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_block_of_the_turn_before_on_its_unit_is_a_hole_under_a_suffix_that_starts_at_its_cut() {
+    const J: u64 = 4;
+    let (a, b, c) = (wide(0, 0, 1), wide(1, 8, 1), wide(2, 16, 1));
+    let turned = |certified: u64| {
+        let mut medium = Medium::default();
+        medium.write(4, packed(4, &[Record::Insert(a.clone())]));
+        // LSN 5 takes the unit of LSN 1, which still holds the same session's block of the turn before.
+        medium.write(5, packed(5 - J, &[Record::Insert(b.clone())]));
+        medium.write(6, packed(6 - J, &[Record::Insert(c.clone())]));
+        medium.replay_in(J, &[], 4, &[suffix(4, certified, 4 + J)], |_| true)
+    };
+    let above = turned(5);
+    assert_eq!(above.entries, vec![a.clone()]);
+    assert!(above.report.damage.is_empty() && above.installable());
+    assert_eq!(above.report.tails.len(), 1);
+    assert_eq!(above.report.tails[0].lsn, 5);
+    assert!(matches!(above.report.tails[0].cause, BlockHole::Header(_)));
+    let below = turned(6);
+    assert_eq!(below.entries, vec![a]);
+    assert!(below.report.tails.is_empty() && !below.installable());
+    assert_eq!(below.report.damage.len(), 1);
+    assert_eq!(below.report.damage[0].lsn, 5);
+    assert!(matches!(below.report.damage[0].cause, BlockHole::Header(_)));
+}
+
+#[test]
+fn a_suffix_that_starts_at_its_cut_is_read_to_an_end_past_the_region_s_blocks_from_its_old_start() {
+    const J: u64 = 4;
+    let entries: Vec<CaptureEntry> = (6..9).map(|lsn| wide(lsn as usize, 8 * lsn, 1)).collect();
+    let mut medium = Medium::default();
+    for (lsn, entry) in (6..9).zip(&entries) {
+        let record = Record::Insert(entry.clone());
+        medium.write(lsn, packed_at(block(lsn), [(lsn - 6, &record)]));
+    }
+    // LSN 9 takes the unit of LSN 5, which still holds the block of the turn before.
+    medium.write(9, packed(9 - J, &[Record::Insert(wide(20, 160, 1))]));
+    let load = medium.replay_in(J, &[], 6, &[suffix(6, 9, 10)], |_| true);
+    assert_eq!(load.entries, entries);
+    assert!(load.installable() && load.report.overlong == 0);
+    assert_eq!(load.report.tails.len(), 1);
+    assert_eq!(load.report.tails[0].lsn, 9);
+    // The same blocks under a suffix that kept a start of 2: its region ends at 2 + J, the cut.
+    let kept = medium.replay_in(J, &[], 6, &[suffix(2, 9, 10)], |_| true);
+    assert_eq!(kept.entries, Vec::new());
+    assert_eq!(
+        (kept.report.overlong, kept.report.unread.as_slice()),
+        (1, &[6][..])
+    );
+    assert!(!kept.installable());
+}
+
+const RUN: u64 = 64;
+
+impl Medium {
+    fn replay_runs(
+        &self,
+        run: u64,
+        base: &[CaptureEntry],
+        ancestry: &[Suffix],
+        mut readable: impl FnMut(u64) -> bool,
+    ) -> SuffixLoad {
+        let layout = Layout {
+            units: crate::failover::records::FIRST_SLOT_UNIT + (1 << 20),
+            slots: 0,
+            slot_units: 0,
+            entries: 0,
+        };
+        let reader = (Crc32c::detect(), shard(), SESSION);
+        let read = |lsn: u64, unit: &mut [u8; UNIT_LEN]| {
+            *unit = self.units.get(&lsn).map_or([0; UNIT_LEN], |unit| **unit);
+            readable(lsn)
+        };
+        let bounds = (&layout, &limits());
+        replay_runs(run, reader, bounds, base.to_vec(), 0, ancestry, read).unwrap()
+    }
+}
+
+fn lsns(holes: &[Hole]) -> Vec<u64> {
+    holes.iter().map(|hole| hole.lsn).collect()
+}
+
+fn one_a_block(session: u64, records: &[(u64, Record)]) -> Medium {
+    let mut medium = Medium::default();
+    for (seq, (lsn, record)) in (0..).zip(records) {
+        let first = Block {
+            session,
+            ..block(*lsn)
+        };
+        medium.write(*lsn, packed_at(first, [(seq, record)]));
+    }
+    medium
+}
+
+#[test]
+fn the_kinds_other_than_hdd_carry_one_suffix_block_a_command_and_hdd_64() {
+    use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
+    use crate::storage::device::AttachShape;
+    assert_eq!([Ebs, Nvme, Hdd].map(AttachShape::suffix_run), [1, 1, RUN]);
+}
+
+#[test]
+fn a_first_hole_is_the_tail_while_no_block_that_passed_its_checks_stands_64_or_more_behind_it() {
+    let x = owner(9, &[(72, 1)]);
+    let v = owner(8, &[(64, 1)]);
+    let [a, b, c, d] = [0, 1, 2, 3].map(|slot| owner(slot, &[(8 * slot as u64, 1)]));
+    let base = [x.clone(), v.clone()];
+    let torn = |whole: &[u64]| {
+        let records = [
+            (0, Record::Insert(a.clone())),
+            (1, Record::Insert(b.clone())),
+            (2, Record::Insert(c.clone())),
+            (5, remove(&x, Cause::Evict)),
+            (63, remove(&v, Cause::Invalidate)),
+            (64, Record::Insert(d.clone())),
+            (65, Record::Insert(d.clone())),
+        ];
+        let kept = records.into_iter().filter(|(lsn, _)| whole.contains(lsn));
+        one_a_block(SESSION, &kept.collect::<Vec<_>>())
+    };
+    let own = [suffix(0, 0, 70)];
+    let whole = |load: &SuffixLoad| {
+        (
+            load.entries.clone(),
+            ids(&[]) == load.report.excluded,
+            load.report.dropped.len(),
+        )
+    };
+
+    let prefix = torn(&[0, 1]).replay_runs(RUN, &base, &own, |_| true);
+    assert_eq!(
+        whole(&prefix),
+        (vec![x.clone(), v.clone(), a.clone(), b.clone()], true, 0)
+    );
+    assert_eq!(lsns(&prefix.report.tails), [2]);
+    assert!(prefix.report.behind.is_empty() && prefix.installable());
+
+    let scattered = torn(&[0, 2, 5, 63]).replay_runs(RUN, &base, &own, |_| true);
+    assert_eq!(
+        whole(&scattered),
+        (vec![x.clone(), v.clone(), a.clone()], true, 0),
+        "the eviction of X and the invalidation of V behind the hole name no removal, and C is no dropped insert"
+    );
+    assert_eq!(lsns(&scattered.report.tails), [1]);
+    assert_eq!(scattered.report.behind, [(1, 3)]);
+    assert!(scattered.report.damage.is_empty() && scattered.installable());
+
+    let at_63 = torn(&[63]).replay_runs(RUN, &base, &own, |_| true);
+    assert_eq!(lsns(&at_63.report.tails), [0]);
+    assert_eq!(at_63.report.behind, [(0, 1)]);
+    assert!(at_63.installable() && at_63.report.excluded.is_empty());
+    let at_64 = torn(&[64]).replay_runs(RUN, &base, &own, |_| true);
+    assert_eq!(lsns(&at_64.report.damage), [0]);
+    assert!(at_64.report.tails.is_empty() && at_64.report.behind.is_empty());
+    assert!(!at_64.installable());
+    let later = torn(&[0, 2, 5, 65]).replay_runs(RUN, &base, &own, |_| true);
+    assert_eq!(lsns(&later.report.damage), [1]);
+    assert_eq!(later.report.excluded, ids(std::slice::from_ref(&x)));
+    assert_eq!(later.report.dropped, ids(&[c.clone(), d.clone()]));
+    assert!(!later.installable());
+
+    let at_the_end = [suffix(0, 1, 70)];
+    let above = torn(&[0, 2, 5]).replay_runs(RUN, &base, &at_the_end, |_| true);
+    assert_eq!(
+        lsns(&above.report.tails),
+        [1],
+        "the certified end excludes LSN 1"
+    );
+    assert!(above.installable());
+    let past_the_end = [suffix(0, 2, 70)];
+    let below = torn(&[0, 2, 5]).replay_runs(RUN, &base, &past_the_end, |_| true);
+    assert_eq!(lsns(&below.report.damage), [1]);
+    assert!(below.report.tails.is_empty() && !below.installable());
+
+    let unread = torn(&[0, 1, 2, 5]).replay_runs(RUN, &base, &own, |lsn| lsn != 1);
+    assert_eq!(
+        unread.report.tails,
+        [Hole {
+            lsn: 1,
+            cause: BlockHole::Unread
+        }]
+    );
+    assert_eq!(unread.report.unread, [1]);
+    assert!(!unread.installable(), "an unread block holds the load");
+    let unread = torn(&[0, 1, 2, 65]).replay_runs(RUN, &base, &own, |lsn| lsn != 1);
+    assert_eq!(lsns(&unread.report.damage), [1]);
+    assert_eq!(unread.report.unread, [1]);
+
+    for run in [1, 2] {
+        let one = torn(&[0, 2, 5]).replay_runs(run, &base, &own, |_| true);
+        assert_eq!(lsns(&one.report.damage), [1], "a command of {run}");
+        assert_eq!(one.report.excluded, ids(std::slice::from_ref(&x)));
+        assert!(one.report.tails.is_empty() && !one.installable());
+    }
+    let two = torn(&[0, 2]).replay_runs(2, &base, &own, |_| true);
+    assert_eq!(
+        lsns(&two.report.tails),
+        [1],
+        "one block behind, under a command of two"
+    );
+}
+
+#[test]
+fn a_hole_whose_own_block_passed_its_identity_and_crc_is_damage_under_a_command_of_64_blocks() {
+    let (a, b) = (wide(0, 0, 1), wide(1, 8, 1));
+    let mut medium = Medium::default();
+    medium.write(0, packed(0, &[Record::Insert(a.clone())]));
+    let mut packer = Packer::default();
+    let (kind, body) = Record::Insert(b).body().unwrap();
+    push(&mut packer, 5, (kind, &body));
+    packer.seal();
+    let payload = packer.sealed.pop_front().unwrap();
+    medium
+        .units
+        .insert(1, seal(Crc32c::detect(), block(1), &payload));
+    let load = medium.replay_runs(RUN, &[], &[suffix(0, 0, 2)], |_| true);
+    assert_eq!(load.entries, vec![a]);
+    assert_eq!(
+        load.report.damage,
+        [Hole {
+            lsn: 1,
+            cause: BlockHole::Content
+        }]
+    );
+    assert!(load.report.tails.is_empty() && !load.installable());
+}
+
+#[test]
+fn an_entry_that_a_block_behind_a_tail_hole_removed_is_named_by_the_next_tenure_s_records_and_stays_out()
+ {
+    let (first, second) = (SESSION - 2, SESSION);
+    let of = |session: u64, mut entry: CaptureEntry| {
+        entry.session = session;
+        entry
+    };
+    let x = of(first, owner(0, &[(2, 1)]));
+    let w = of(first, owner(1, &[(4, 1)]));
+    let base = std::slice::from_ref(&x);
+    let torn = [
+        (0, Record::Insert(w.clone())),
+        (2, remove(&x, Cause::Evict)),
+    ];
+    let a = Suffix {
+        session: first,
+        ..suffix(0, 0, 8)
+    };
+
+    let mut medium = one_a_block(first, &torn);
+    let at_b = medium.replay_runs(RUN, base, &[a], |_| true);
+    assert_eq!(
+        at_b.entries,
+        vec![x.clone(), w.clone()],
+        "the second start keeps X, whose removal stood behind the hole"
+    );
+    assert!(at_b.report.excluded.is_empty() && at_b.installable());
+    assert_eq!(
+        (lsns(&at_b.report.tails), &at_b.report.behind),
+        (vec![1], &vec![(1, 1)])
+    );
+    let read = Suffix { certified: 1, ..a };
+
+    let mut x2 = of(second, owner(2, &[(6, 1)]));
+    (x2.key, x2.version) = (x.key, x.version + 1);
+    let replaced = Record::Replace {
+        old: identity_of(&x),
+        cause: Cause::Evict,
+        new: x2.clone(),
+    };
+    let at = |lsn: u64| Block {
+        session: second,
+        ..block(lsn)
+    };
+    medium.write(8, packed_at(at(8), [(0, &replaced)]));
+    medium.write(9, packed_at(at(9), [(1, &remove(&x2, Cause::Evict))]));
+    let b = Suffix {
+        session: second,
+        ..suffix(8, 10, 10)
+    };
+    let at_c = medium.replay_runs(RUN, base, &[read, b], |_| true);
+    assert_eq!(
+        at_c.entries,
+        vec![w.clone()],
+        "the third start reads A's suffix to its certified end and B's records, which name X"
+    );
+    assert!(at_c.installable());
+
+    let mut medium = one_a_block(first, &torn);
+    medium.write(8, packed_at(at(8), [(0, &remove(&x, Cause::Evict))]));
+    let b = Suffix {
+        session: second,
+        ..suffix(8, 9, 10)
+    };
+    let at_c = medium.replay_runs(RUN, base, &[read, b], |_| true);
+    assert_eq!(
+        at_c.entries,
+        vec![w],
+        "B evicted X for a fill whose INSERT at LSN 9 was lost: no entry holds X's units"
+    );
+    assert_eq!(lsns(&at_c.report.tails), [1, 9]);
+    assert!(at_c.installable());
+}
+
+#[test]
+fn a_later_suffix_of_the_same_session_replays_behind_a_tail_whose_blocks_behind_it_named_no_removal()
+ {
+    let x = owner(9, &[(72, 1)]);
+    let [a, b] = [0, 1].map(|slot| owner(slot, &[(8 * slot as u64, 1)]));
+    let base = std::slice::from_ref(&x);
+    let mut medium = one_a_block(
+        SESSION,
+        &[
+            (0, Record::Insert(a.clone())),
+            (2, remove(&x, Cause::Evict)),
+        ],
+    );
+    medium.write(8, packed(8, &[Record::Insert(b.clone())]));
+    let ancestry = [suffix(0, 0, 8), suffix(8, 8, 12)];
+    let load = medium.replay_runs(RUN, base, &ancestry, |_| true);
+    assert_eq!(load.entries, vec![x, a, b]);
+    assert!(load.report.excluded.is_empty());
+    assert_eq!(lsns(&load.report.tails), [1, 9]);
+    assert_eq!(load.report.behind, [(1, 1)]);
+    assert!(load.installable());
+}
+
+/// The entry of serial `number` under the key of `place.0` in slot `place.1`, on `extents` one-unit extents from unit
+/// `start`.
+fn numbered(number: u32, place: (usize, usize), start: u64, extents: usize) -> CaptureEntry {
+    CaptureEntry {
+        key: wide(place.0, 0, 1).key,
+        allocation: (place.1 as u64) << 32 | u64::from(number),
+        ..wide(place.1, start, extents)
+    }
+}
+
+struct Drawn {
+    base: Vec<CaptureEntry>,
+    made: Vec<CaptureEntry>,
+    medium: Medium,
+    ancestry: Vec<Suffix>,
+}
+
+fn drawn(seed: u64, holes: bool) -> Drawn {
+    let mut rng = SplitMix64::new(seed);
+    let mut incarnation = 0_u32;
+    let mut entry = |key: usize, slot: usize, start: u64, extents: usize| {
+        incarnation += 1;
+        numbered(incarnation, (key, slot), start, extents)
+    };
+    let base: Vec<CaptureEntry> = (0..rng.below(4) as usize)
+        .map(|at| entry(at, at, 3 * at as u64, 1 + rng.below(2) as usize))
+        .collect();
+    let mut made = base.clone();
+    let mut medium = Medium::default();
+    let (mut lsn, mut ancestry) = (0_u64, Vec::new());
+    for _ in 0..1 + rng.below(3) {
+        let start = lsn;
+        for _ in 0..1 + rng.below(4) {
+            let kind = if made.is_empty() { 0 } else { rng.below(4) };
+            let old = (kind >= 2).then(|| made[rng.below(made.len() as u64) as usize].clone());
+            let new = (kind != 2).then(|| {
+                let (key, slot) = (rng.below(4) as usize, rng.below(6) as usize);
+                entry(key, slot, rng.below(10), 1 + rng.below(3) as usize)
+            });
+            made.extend(new.clone());
+            let record = match (old, new) {
+                (None, Some(new)) => Record::Insert(new),
+                (Some(old), None) => remove(&old, Cause::Evict),
+                (Some(old), Some(new)) => Record::Replace {
+                    old: identity_of(&old),
+                    cause: Cause::Evict,
+                    new,
+                },
+                (None, None) => unreachable!("kind 2 names an earlier entry"),
+            };
+            if !holes || rng.below(8) != 0 {
+                medium.write(lsn, packed_at(block(lsn), [(lsn, &record)]));
+            }
+            lsn += 1;
+        }
+        let certified = match holes {
+            true => start + rng.below(lsn - start + 1),
+            false => lsn,
+        };
+        ancestry.push(suffix(start, certified, lsn));
+    }
+    Drawn {
+        base,
+        made,
+        medium,
+        ancestry,
+    }
+}
+
+/// Under the two-extent limit, the checkpoint entries `patch` keeps followed by its live entries match `replay`'s
+/// entries, and those entries are a subset of the entries of at most two extents that `replay` returns under a limit
+/// holding every INSERT. The two limits return the same entries of at most two extents and the same report apart
+/// from `wide` and `paired`, also where two standing INSERTs of more than two extents share a unit.
+#[test]
+fn seeded_histories_replay_alike_under_a_two_extent_limit_and_under_one_that_holds_every_insert() {
+    let narrow = LoadLimits {
+        extents: 2,
+        ..limits()
+    };
+    let layout = Layout {
+        units: crate::failover::records::FIRST_SLOT_UNIT + (1 << 20),
+        slots: 0,
+        slot_units: 0,
+        entries: 0,
+    };
+    let reader = (Crc32c::detect(), shard(), SESSION);
+    let (mut skipped, mut lapped) = (0, 0);
+    for seed in 0..4_000 {
+        let history = drawn(seed / 2, seed % 2 == 1);
+        let read = |lsn: u64, unit: &mut [u8; UNIT_LEN]| {
+            *unit = (history.medium.units.get(&lsn)).map_or([0; UNIT_LEN], |unit| **unit);
+            true
+        };
+        let replayed = |limits: &LoadLimits| {
+            let base = history.base.clone();
+            replay(reader, (&layout, limits), base, 0, &history.ancestry, read).unwrap()
+        };
+        let (all, under) = (replayed(&limits()), replayed(&narrow));
+        let past = |entry: &CaptureEntry| entry.extents.len() > 2;
+        let within: Vec<CaptureEntry> = (all.entries.iter())
+            .filter(|entry| !past(entry))
+            .cloned()
+            .collect();
+        assert!(
+            under.entries.iter().all(|entry| within.contains(entry)),
+            "seed {seed}: the two-extent limit keeps an entry the other limit does not"
+        );
+        let write = (crate::storage::device::BlockWrite::Atomic, 1);
+        let (live, _, patch, _) = patch(
+            write,
+            reader,
+            (&layout, &narrow),
+            0,
+            &history.ancestry,
+            read,
+        )
+        .unwrap();
+        let kept = (history.base.iter()).filter(|entry| patch.fate_of(entry) == Fate::Kept);
+        let joined: Vec<CaptureEntry> = kept.chain(&live).cloned().collect();
+        assert_eq!(joined, under.entries, "seed {seed}: patch against replay");
+        let gone = |entry: &&CaptureEntry| {
+            let id = identity_of(entry);
+            all.report.excluded.contains(&id) || all.report.dropped.contains(&id)
+        };
+        let standing: Vec<&CaptureEntry> = (history.made.iter())
+            .filter(|entry| past(entry) && !gone(entry))
+            .collect();
+        skipped += usize::from(under.report.wide > 0);
+        let units = |entry: &CaptureEntry| -> Vec<(u64, u64)> {
+            entry.extents.iter().map(|&bits| span(bits)).collect()
+        };
+        let shares = |a: &CaptureEntry, b: &CaptureEntry| {
+            let (a, b) = (units(a), units(b));
+            a.iter().any(|x| b.iter().any(|y| x.0 < y.1 && y.0 < x.1))
+        };
+        let pairs = || (0..standing.len()).flat_map(|a| (0..a).map(move |b| (a, b)));
+        lapped += usize::from(pairs().any(|(a, b)| shares(standing[a], standing[b])));
+        assert_eq!(under.entries, within, "seed {seed}");
+        let counted = SuffixReport {
+            wide: under.report.wide,
+            paired: under.report.paired,
+            ..all.report
+        };
+        assert_eq!(under.report, counted, "seed {seed}");
+    }
+    assert!(
+        skipped >= 1_000 && lapped >= 300,
+        "the draw holds {skipped} histories with an INSERT of three extents and {lapped} where two share a unit"
+    );
+}
+
+/// One written history: its entries by serial from 1 as `(key and slot, first unit, extents)`, the count of them
+/// that the checkpoint holds, its suffixes of records as `(old, new)` serials with 0 for none, and the serials of
+/// the entries a two-extent limit keeps, of those a limit holding every INSERT keeps, and of the superseded ones.
+type Written = (
+    &'static [((usize, usize), u64, usize)],
+    usize,
+    &'static [&'static [(usize, usize)]],
+    [&'static [usize]; 3],
+);
+
+/// In each history an INSERT of three extents stands beside an entry of its suffix in its slot or on one of its
+/// units, and an INSERT of three extents of a later suffix shares a unit with it and neither its key nor its slot.
+const WRITTEN: [Written; 4] = [
+    (
+        &[
+            ((0, 0), 0, 1),
+            ((1, 1), 3, 2),
+            ((1, 5), 0, 3),
+            ((0, 4), 2, 3),
+            ((1, 2), 0, 1),
+            ((3, 0), 4, 2),
+            ((2, 3), 0, 3),
+        ],
+        2,
+        &[&[(0, 3), (2, 0)], &[(0, 4), (2, 5), (0, 6)], &[(0, 7)]],
+        [&[6], &[6, 7], &[1, 3, 4, 5]],
+    ),
+    (
+        &[
+            ((0, 0), 0, 2),
+            ((2, 0), 2, 2),
+            ((2, 1), 0, 3),
+            ((0, 1), 0, 2),
+            ((3, 0), 5, 2),
+            ((3, 4), 2, 3),
+            ((1, 4), 8, 1),
+            ((3, 0), 3, 3),
+        ],
+        1,
+        &[
+            &[(1, 2), (1, 0)],
+            &[(0, 3), (1, 4), (0, 5), (5, 0)],
+            &[(0, 6), (0, 7), (0, 8)],
+        ],
+        [&[4, 7], &[4, 7, 8], &[2, 3, 6]],
+    ),
+    (
+        &[
+            ((0, 0), 0, 1),
+            ((1, 1), 3, 1),
+            ((2, 0), 7, 2),
+            ((3, 4), 7, 1),
+            ((1, 2), 4, 2),
+            ((1, 5), 9, 3),
+            ((2, 0), 1, 3),
+            ((2, 5), 5, 1),
+            ((3, 3), 7, 3),
+        ],
+        2,
+        &[
+            &[(2, 3), (0, 4), (0, 5)],
+            &[(2, 6), (0, 7), (2, 8)],
+            &[(3, 9)],
+        ],
+        [&[8], &[8, 9], &[1, 4, 5, 6, 7]],
+    ),
+    (
+        &[
+            ((0, 0), 0, 1),
+            ((1, 1), 3, 1),
+            ((2, 2), 6, 1),
+            ((2, 1), 5, 2),
+            ((0, 0), 6, 3),
+            ((1, 0), 7, 1),
+            ((3, 2), 4, 3),
+            ((3, 5), 1, 2),
+        ],
+        3,
+        &[&[(0, 4), (3, 5), (1, 6)], &[(0, 7), (0, 8), (3, 0)]],
+        [&[6, 8], &[6, 8], &[2, 4, 5, 7]],
+    ),
+];
+
+/// Under a two-extent limit, the later of two INSERTs of three extents on one unit supersedes the earlier, so the
+/// earlier one withholds no entry of its suffix: each history of [`WRITTEN`] keeps the entries of at most two extents
+/// that a limit holding every INSERT keeps, with the same report apart from `wide` and `paired`.
+#[test]
+fn the_later_of_two_inserts_past_the_reader_s_limit_on_one_unit_supersedes_the_earlier_in_four_histories()
+ {
+    let narrow = LoadLimits {
+        extents: 2,
+        ..limits()
+    };
+    let layout = Layout {
+        units: crate::failover::records::FIRST_SLOT_UNIT + (1 << 20),
+        slots: 0,
+        slot_units: 0,
+        entries: 0,
+    };
+    let reader = (Crc32c::detect(), shard(), SESSION);
+    for (row, (specs, base, levels, [kept, whole, superseded])) in WRITTEN.into_iter().enumerate() {
+        let made = |(number, &(place, start, extents))| numbered(number, place, start, extents);
+        let entries: Vec<CaptureEntry> = (1..).zip(specs).map(made).collect();
+        let of = |serials: &[usize]| -> Vec<CaptureEntry> {
+            serials.iter().map(|&at| entries[at - 1].clone()).collect()
+        };
+        let mut medium = Medium::default();
+        let (mut lsn, mut ancestry) = (0_u64, Vec::new());
+        for level in levels {
+            let start = lsn;
+            for &(old, new) in *level {
+                let record = match (old, new) {
+                    (0, new) => Record::Insert(entries[new - 1].clone()),
+                    (old, 0) => remove(&entries[old - 1], Cause::Evict),
+                    (old, new) => Record::Replace {
+                        old: identity_of(&entries[old - 1]),
+                        cause: Cause::Evict,
+                        new: entries[new - 1].clone(),
+                    },
+                };
+                medium.write(lsn, packed_at(block(lsn), [(lsn, &record)]));
+                lsn += 1;
+            }
+            ancestry.push(suffix(start, lsn, lsn));
+        }
+        let read = |lsn: u64, unit: &mut [u8; UNIT_LEN]| {
+            *unit = medium.units.get(&lsn).map_or([0; UNIT_LEN], |unit| **unit);
+            true
+        };
+        let replayed = |limits: &LoadLimits| {
+            let base = entries[..base].to_vec();
+            replay(reader, (&layout, limits), base, 0, &ancestry, read).unwrap()
+        };
+        let (all, under) = (replayed(&limits()), replayed(&narrow));
+        assert_eq!(all.entries, of(whole), "history {row}: every INSERT held");
+        assert_eq!(under.entries, of(kept), "history {row}");
+        assert_eq!(
+            under.report.superseded,
+            ids(&of(superseded)),
+            "history {row}"
+        );
+        assert!(
+            under.report.withheld.is_empty(),
+            "history {row}: {:?}",
+            under.report
+        );
+        let counted = SuffixReport {
+            wide: under.report.wide,
+            paired: under.report.paired,
+            ..all.report
+        };
+        assert_eq!(under.report, counted, "history {row}");
+        assert!(under.installable(), "history {row}: {:?}", under.report);
+        let write = (crate::storage::device::BlockWrite::Atomic, 1);
+        let (live, _, patch, _) =
+            patch(write, reader, (&layout, &narrow), 0, &ancestry, read).unwrap();
+        let standing = (entries[..base].iter()).filter(|entry| patch.fate_of(entry) == Fate::Kept);
+        let joined: Vec<CaptureEntry> = standing.chain(&live).cloned().collect();
+        assert_eq!(joined, of(kept), "history {row}: the patch's entries");
+    }
 }

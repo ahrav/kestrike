@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-volume-replacement-actuation-thirteenth",
+  "kind": "contract-change",
+  "changed": "The invariant of zone-loop-volume-replacement-actuation adds the barrier for a shard the tick's plan gives no Replace step. The record had the barrier on each return of the Replace step, so under an operator's or a zone host's hold, which schedules no Replace step, a relisting of the displaced owner took no barrier and a flip commit parked at the witness's version committed beside it. Behind the tick's steps the loop (failover/zone_loop/replace.rs, ZoneLoop::unplanned_barriers, called from actuate) now writes the shard record and the receipt back through the same bar for each shard outside the tick's Replace steps whose fence sees an instance its witness binds, at zero budget. The step takes the test-only StandbyGate, so the change reaches the zone-loop and fleet worlds and no step of the shipped reconciler.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-volume-replacement-actuation",
+    "reason": "The invariant states the change in the clause that begins \"a shard the tick's plan gives no Replace step\". failover::zone_loop::tests::replace::barrier::a_relisting_under_an_operator_hold_writes_the_barrier_ahead_of_a_parked_flip parks the flip's shard commit, sets the operator's hold, relists the displaced owner and asserts no Replace step on that tick and NotCommitted(Condition) at the parked commit's release; it fails at the loop that bars only inside the Replace step, where the parked commit reads Committed."
+  }
+}

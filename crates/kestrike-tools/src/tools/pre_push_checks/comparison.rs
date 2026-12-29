@@ -23,6 +23,8 @@ use crate::hook::Check;
 use crate::selector::{READ_BYTES, parse_summaries};
 use crate::text::Text;
 
+use super::super::selected::plain;
+
 pub(super) fn capture(tree: &Path) -> io::Result<File> {
     let path = tree.join(".pre-push-output");
     let file = OpenOptions::new()
@@ -101,23 +103,42 @@ impl Report {
         match (self, base) {
             (Self::Findings(tip), Self::Findings(base)) => tip
                 .difference(base)
-                .map(|finding| format!("new: {finding}"))
+                .map(|finding| format!("new: {}", plain(&finding.to_string())))
                 .collect(),
             (Self::Cases(tip), Self::Cases(base)) => tip
                 .iter()
                 .filter(|(_, outcome)| **outcome == Outcome::Failed)
-                .filter_map(|(name, _)| match base.get(name) {
-                    Some(Outcome::Failed) => None,
-                    Some(Outcome::Passed) => Some(format!("new: {name}")),
-                    Some(Outcome::Ignored) => Some(format!(
+                .filter_map(|(name, _)| match (base.get(name), plain(name)) {
+                    (Some(Outcome::Failed), _) => None,
+                    (Some(Outcome::Passed), name) => Some(format!("new: {name}")),
+                    (Some(Outcome::Ignored), name) => Some(format!(
                         "incomplete comparison: the base ignored {name}, which fails at the tip"
                     )),
-                    None => Some(format!(
+                    (None, name) => Some(format!(
                         "incomplete comparison: the base ran no case {name}, which fails at the tip"
                     )),
                 })
                 .collect(),
             _ => vec!["incomplete comparison: the tip and the base report different checks".into()],
+        }
+    }
+
+    /// `standing` returns shared findings or shared failed case names in [`Report::refusals`]
+    /// order.
+    pub(super) fn standing(&self, base: &Self) -> Vec<String> {
+        match (self, base) {
+            (Self::Findings(tip), Self::Findings(base)) => tip
+                .intersection(base)
+                .map(|finding| plain(&finding.to_string()))
+                .collect(),
+            (Self::Cases(tip), Self::Cases(base)) => tip
+                .iter()
+                .filter(|(name, outcome)| {
+                    **outcome == Outcome::Failed && base.get(*name) == Some(&Outcome::Failed)
+                })
+                .map(|(name, _)| plain(name))
+                .collect(),
+            _ => Vec::new(),
         }
     }
 }
@@ -500,5 +521,49 @@ mod tests {
             tip.refusals(&old),
             ["incomplete comparison: the tip and the base report different checks"]
         );
+        assert_eq!(
+            both.standing(&old),
+            ["chaos/ledger.json: old: rule: detail"]
+        );
+        assert_eq!(
+            old.standing(&both),
+            ["chaos/ledger.json: old: rule: detail"]
+        );
+        assert_eq!(
+            both.standing(&both),
+            [
+                "chaos/ledger.json: new: rule: detail",
+                "chaos/ledger.json: old: rule: detail"
+            ]
+        );
+        let none = Report::Findings(BTreeSet::new());
+        assert_eq!(both.standing(&none), [""; 0]);
+        let cases = |base: &[(&str, Outcome)]| tip.standing(&Report::Cases(outcomes(base)));
+        assert_eq!(
+            cases(&[("fails", Failed), ("passes", Failed), ("skipped", Failed)]),
+            ["fails"]
+        );
+        assert_eq!(cases(&[("fails", Passed)]), [""; 0]);
+        let bell = || Report::Findings(BTreeSet::from([finding("a\u{7}b")]));
+        let shown = "'chaos/ledger.json: a\\x07b: rule: detail'";
+        assert_eq!(bell().refusals(&none), [format!("new: {shown}")]);
+        assert_eq!(bell().standing(&bell()), [shown]);
+        let rung = || Report::Cases(outcomes(&[("a\u{7}b", Failed)]));
+        assert_eq!(
+            rung().refusals(&Report::Cases(outcomes(&[("a\u{7}b", Passed)]))),
+            ["new: 'a\\x07b'"]
+        );
+        assert_eq!(rung().standing(&rung()), ["'a\\x07b'"]);
+        assert_eq!(
+            rung().refusals(&Report::Cases(outcomes(&[("a\u{7}b", Ignored)]))),
+            ["incomplete comparison: the base ignored 'a\\x07b', which fails at the tip"]
+        );
+        assert_eq!(
+            rung().refusals(&Report::Cases(outcomes(&[]))),
+            ["incomplete comparison: the base ran no case 'a\\x07b', which fails at the tip"]
+        );
+        assert_eq!(cases(&[("fails", Ignored)]), [""; 0]);
+        assert_eq!(cases(&[("other", Failed)]), [""; 0]);
+        assert_eq!(tip.standing(&old), [""; 0]);
     }
 }

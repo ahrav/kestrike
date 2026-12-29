@@ -1,0 +1,9 @@
+diff --git a/crates/kestrike-c/include/kestrike.h b/crates/kestrike-c/include/kestrike.h
+--- a/crates/kestrike-c/include/kestrike.h
++++ b/crates/kestrike-c/include/kestrike.h
+@@ -550,4 +550,4 @@
+ typedef struct kestrike_stop_report {
+-	uint32_t outcome_present;
+ 	uint32_t held_present;
++	uint32_t outcome_present;
+ 	uint32_t held;

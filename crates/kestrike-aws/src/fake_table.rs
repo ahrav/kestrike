@@ -5,6 +5,13 @@
 //! `ValidationException`; logs every commit with its `ver` and `wid`; and
 //! lets a test plant, for the next request, a lost request, a lost reply,
 //! a second delivery, or a reply of its choice.
+//!
+//! When `PutItem` replaces an item and `ReturnValues` is `ALL_OLD`, the
+//! reply includes the old item in `Attributes`. When
+//! `ReturnConsumedCapacity` is `TOTAL`, the reply includes
+//! `ConsumedCapacity` with the request's `TableName` and, as
+//! `CapacityUnits`, the size of the larger of the old and the new item in
+//! whole 1,024-byte units, rounded up.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::ErrorKind;
@@ -39,6 +46,9 @@ pub(crate) enum Plant {
     /// The table applies a `PutItem` twice, and the sender receives the
     /// first reply.
     Duplicate,
+    /// The table applies a `PutItem` whether or not its condition holds,
+    /// and the sender receives the table's reply.
+    Unconditioned,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,22 +153,22 @@ impl FakeTable {
                 };
                 (200, reply.to_string())
             }
-            "PutItem" => state.put(body),
+            "PutItem" => state.put(body, false),
             other => panic!("unexpected action {other}"),
         }
     }
 }
 
 impl State {
-    fn put(&mut self, body: &Value) -> (u16, String) {
+    fn put(&mut self, body: &Value, unconditioned: bool) -> (u16, String) {
         let item = &body["Item"];
         let key = item["pk"]["S"].as_str().expect("a string pk").to_owned();
-        if size(item).is_none_or(|size| size > self.limit) {
+        let Some(bytes) = size(item).filter(|size| *size <= self.limit) else {
             return error(
                 "com.amazon.coral.validate#ValidationException",
                 "Item size has exceeded the maximum allowed size",
             );
-        }
+        };
         let old = self.items.get(&key);
         let holds = match body["ConditionExpression"].as_str() {
             Some("attribute_not_exists(pk)") => old.is_none(),
@@ -167,16 +177,24 @@ impl State {
             }
             other => panic!("unexpected condition {other:?}"),
         };
-        if !holds {
+        if !holds && !unconditioned {
             return error(
                 "com.amazonaws.dynamodb.v20120810#ConditionalCheckFailedException",
                 "The conditional request failed",
             );
         }
-        let reply = match (old, body["ReturnValues"].as_str()) {
+        let mut reply = match (old, body["ReturnValues"].as_str()) {
             (Some(old), Some("ALL_OLD")) => json!({ "Attributes": old }),
             _ => json!({}),
         };
+        if body["ReturnConsumedCapacity"] == "TOTAL" {
+            let larger = old.and_then(size).map_or(bytes, |old| old.max(bytes));
+            let units = u32::try_from(larger.div_ceil(1024)).expect("an item's write units");
+            reply["ConsumedCapacity"] = json!({
+                "TableName": body["TableName"],
+                "CapacityUnits": f64::from(units),
+            });
+        }
         self.commits.push(Commit {
             key: key.clone(),
             ver: item["ver"]["N"]
@@ -237,6 +255,7 @@ impl Wire for FakeTable {
         };
         let lost = Lost {
             at: LostAt::Exchange,
+            step: None,
             kind: ErrorKind::TimedOut,
         };
         match plant {
@@ -263,6 +282,10 @@ impl Wire for FakeTable {
                 let second = self.apply(&action, &body);
                 self.state.lock().unwrap().redeliveries.push(second);
                 Ok(reply(first))
+            }
+            Some(Plant::Unconditioned) => {
+                assert_eq!(action, "PutItem", "a write applied against its condition");
+                Ok(reply(self.state.lock().unwrap().put(&body, true)))
             }
         }
     }

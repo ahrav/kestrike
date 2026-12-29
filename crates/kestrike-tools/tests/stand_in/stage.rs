@@ -3,8 +3,11 @@
 use std::ffi::OsStr;
 use std::fs::{File, Permissions};
 use std::io;
+use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rustix::fs::{self, AtFlags, Mode, OFlags};
@@ -22,6 +25,8 @@ const CREATE: OFlags = OFlags::WRONLY
     .union(OFlags::CLOEXEC);
 const DIRECTORY_MODE: Mode = Mode::RWXU;
 const FILE_MODE: Mode = Mode::RUSR.union(Mode::WUSR);
+/// The least number of a staging directory's descriptor: above the standard streams.
+const FLOOR: RawFd = 3;
 
 pub(super) struct Stage {
     parent: File,
@@ -53,11 +58,17 @@ impl Stage {
                     return Err(error.into());
                 }
             };
-            let stage = Self {
+            let mut stage = Self {
                 parent,
                 directory,
                 name,
             };
+            // A writer's start puts the writer's standard streams at the descriptors 0, 1 and 2
+            // ahead of its change of directory, and `anchor` names the directory by the number
+            // of its descriptor.
+            if stage.directory.as_raw_fd() < FLOOR {
+                stage.directory = rustix::io::fcntl_dupfd_cloexec(&stage.directory, FLOOR)?.into();
+            }
             fs::fchmod(&stage.directory, DIRECTORY_MODE)?;
             return Ok(stage);
         }
@@ -67,6 +78,22 @@ impl Stage {
         ))
     }
 
+    /// `anchor` returns `/proc/self/fd/<descriptor>` for the descriptor of the staging directory,
+    /// which [`Stage::beside`] holds at `FLOOR` or above. A process whose descriptor table holds
+    /// a copy of that descriptor under the same number reaches the open directory itself through
+    /// that path: the kernel follows the entry to the directory the descriptor holds and looks
+    /// up no name of it. A child's table holds such a copy from its start to its `exec` for a
+    /// number above 2 alone, since the start puts the child's standard streams at 0, 1 and 2.
+    /// The path names the descriptor by its number, so it stands for the directory only while
+    /// this stage lives.
+    #[cfg(target_os = "linux")]
+    pub(super) fn anchor(&self) -> PathBuf {
+        PathBuf::from(format!("/proc/self/fd/{}", self.directory.as_raw_fd()))
+    }
+
+    /// `directory` returns the open staging directory. On a target other than Linux the writer's
+    /// start enters the directory through a copy of this descriptor.
+    #[cfg(not(target_os = "linux"))]
     pub(super) fn directory(&self) -> &File {
         &self.directory
     }

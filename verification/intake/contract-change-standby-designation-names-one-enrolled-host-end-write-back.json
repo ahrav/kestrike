@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-standby-designation-names-one-enrolled-host-end-write-back",
+  "kind": "contract-change",
+  "changed": "Reconciler::end reads the shard record, writes the volume record and now writes the shard record back unchanged at the version of that first read (SHARD-BARRIER in failover::reconcile); it returns its witness behind that commit alone, and Conflict where another write moved the record. It had read the shard record a second time and written nothing. A designation that commits between the end's volume write and its write-back so leaves the end with Conflict in place of a witness that reported the named host, and the retry over the ended entry, which writes the shard record back, reports it. A designation computed ahead of the end and sent behind both of its writes had committed and named an ended host; the store now refuses it.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "standby-designation-names-one-enrolled-host",
+    "reason": "The invariant states the change in \"leaves end_attach returning Conflict with the entry ended\". failover::reconcile_tests::a_designation_racing_the_end_is_reported_and_retires_nothing plants the designation behind the end's volume write and reads the Conflict, the retry's witness with the host named, and the volume record's commit count unchanged over the retry. failover::reconcile_tests::a_designation_sent_behind_both_writes_of_an_end_is_refused_and_names_no_ended_host parks a designation, ends the host's attach and finds the released write refused and no standby named."
+  }
+}

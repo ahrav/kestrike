@@ -14,7 +14,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use kestrike_tools::temp_dir::make_temp_dir;
-use kestrike_tools::tools::lane_supervise::{GRACE, REAP, TIMED_OUT, UNREAD, USAGE};
+use kestrike_tools::tools::lane_supervise::{GRACE, LAUNCH, PROBE, REAP, TIMED_OUT, UNREAD, USAGE};
 
 use crate::process_support::{Pinned, Stat};
 use crate::restart::own_proc;
@@ -28,6 +28,26 @@ const HANG: Duration = Duration::from_secs(60);
 /// The bound on one run of the tool to its end: the tool's grace and reap, and [`HANG`] for the
 /// command's limit and the tool's lines.
 const RUN: Duration = Duration::from_secs(GRACE.as_secs() + REAP.as_secs() + HANG.as_secs());
+
+/// The command's limit, in seconds, of the drain-stop case, whose wait for its marker is
+/// [`Case::awaited_beside`]. [`OUTLASTED`] holds this limit and no longer one.
+const LIMIT: u64 = 600;
+
+/// The bound of [`Case::awaited_beside`] on a run of the tool whose command's limit is [`LIMIT`]:
+/// the sum of the tool's timed waits on such a run, which are its two probe waits ([`PROBE`]
+/// each), the launch ([`LAUNCH`]), the command's limit, and the grace ([`GRACE`]) and the reap
+/// ([`REAP`]) of the stop or the drain behind it, with [`HANG`] on top. [`HANG`] covers what the
+/// sum leaves out: the tool's wait of up to a second for each line it writes outside those waits,
+/// and its start, its fork and the steps between its waits, which no timer bounds. A run with
+/// `--end` has further waits, which the sum does not hold.
+const OUTLASTED: Duration = Duration::from_secs(
+    2 * PROBE.as_secs()
+        + LAUNCH.as_secs()
+        + LIMIT
+        + GRACE.as_secs()
+        + REAP.as_secs()
+        + HANG.as_secs(),
+);
 
 const LOOK: Duration = Duration::from_millis(10);
 
@@ -156,6 +176,37 @@ impl Case {
             match self.text(name) {
                 Some(text) if text.ends_with('\n') => return text,
                 _ => assert!(began.elapsed() < HANG, "{name} was not written"),
+            }
+            thread::sleep(LOOK);
+        }
+    }
+
+    /// `awaited_beside` reads the tool's state and the file `name` in turn, until a reading finds
+    /// a line feed at the file's end. Its one cutoff is [`OUTLASTED`], above the sum of the tool's
+    /// timed waits: where the command's setup never completes, a tool that keeps those waits and
+    /// spends less than [`HANG`] outside them ends first, and the wait fails at that end.
+    ///
+    /// # Panics
+    ///
+    /// `awaited_beside` panics where a reading finds the tool ended and no such line feed, with the
+    /// tool's status and the text of the case's log, and where [`OUTLASTED`] passes with the tool
+    /// running and no such reading, with the text of that log. A reading that finds the line feed
+    /// returns the file's text whatever the tool's state.
+    fn awaited_beside(&self, tool: &mut Tool, name: &str) -> String {
+        let began = Instant::now();
+        loop {
+            let ended = tool.0.try_wait().expect("the tool is polled");
+            match (self.text(name), ended) {
+                (Some(text), _) if text.ends_with('\n') => return text,
+                (_, Some(status)) => panic!(
+                    "the tool ended ahead of {name} with {status}: {:?}",
+                    self.text("err")
+                ),
+                _ => assert!(
+                    began.elapsed() < OUTLASTED,
+                    "{name} was not written while the tool ran on {OUTLASTED:?}: {:?}",
+                    self.text("err")
+                ),
             }
             thread::sleep(LOOK);
         }
@@ -692,15 +743,18 @@ const MEMBER: &str = "#!/bin/bash\ntrap ': > \"$SCRATCH/termed\"' TERM\necho $$ 
 fn a_stop_inside_a_drain_kills_the_group_at_once_with_the_leader_held_unreaped() {
     let case = Case::new();
     let member = case.path("member.sh");
-    fs::write(&member, MEMBER).expect("the member's script is written");
-    fs::set_permissions(&member, fs::Permissions::from_mode(0o700)).expect("the mode is set");
-    let leaving = "\"$SCRATCH/member.sh\" > /dev/null 2>&1 &\n\
+    crate::stand_in::executable_private(&member, MEMBER);
+    // `set +m` keeps the member in the leader's group under a shell whose job control an exported
+    // `SHELLOPTS` turns on.
+    let leaving = "set +m\n\"$SCRATCH/member.sh\" > /dev/null 2>&1 &\n\
                    until [ -s \"$SCRATCH/member\" ]; do sleep 0.01; done\n\
                    echo $$ > \"$SCRATCH/leader\"\nexit 6\n";
-    let mut command = case.tool(&["--drain", "600", "bash", "-c", leaving]);
-    command.stdout(Stdio::null()).stderr(Stdio::null());
+    let limit = LIMIT.to_string();
+    let mut command = case.tool(&["--drain", &limit, "bash", "-c", leaving]);
+    command.stdout(Stdio::null()).stderr(case.log());
     let mut tool = Tool::started(command);
-    let (leader, member) = (case.awaited("leader"), case.awaited("member"));
+    let leader = case.awaited_beside(&mut tool, "leader");
+    let member = case.awaited_beside(&mut tool, "member");
     until("the drain's TERM reaches the member", || {
         case.path("termed").exists()
     });
@@ -773,6 +827,35 @@ fn a_marker_that_is_no_process_id_fails_the_look_at_its_process() {
     let reaped = format!("{}\n", child.id());
     child.ended();
     assert!(!running(&reaped), "a reaped child reads as running");
+}
+
+/// The child stands in for the tool: it writes one line to the case's log, exits 23 where that
+/// write succeeded, and writes no `leader`. The wait ends at the child's exit, and its failure is
+/// the child's status and that line, whole. The failure comes inside [`HANG`], which a wait that
+/// reads the child's state at its own bound alone does not keep; the time does not show which
+/// reading of the wait found the exit.
+#[test]
+fn a_tool_that_ends_ahead_of_an_awaited_file_fails_the_wait_with_its_status_and_error_text() {
+    let case = Case::new();
+    let mut command = Command::new("sh");
+    command
+        .args(["-c", "echo kept >&2 && exit 23"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(case.log());
+    let mut tool = Tool::started(command);
+    let began = Instant::now();
+    let wait = std::panic::AssertUnwindSafe(|| case.awaited_beside(&mut tool, "leader"));
+    let failed = std::panic::catch_unwind(wait).expect_err("the wait fails");
+    let took = began.elapsed();
+    let said = failed
+        .downcast_ref::<String>()
+        .expect("the failure is a sentence");
+    assert_eq!(
+        said,
+        "the tool ended ahead of leader with exit status: 23: Some(\"kept\\n\")"
+    );
+    assert!(took < HANG, "the wait failed {took:?} behind its start");
 }
 
 /// The run's bound is two seconds and the command's limit ten minutes. The case fails at the

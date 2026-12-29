@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use super::super::coverage::release;
 use super::super::device::BlockWrite;
 use super::durable::{LSN_LIMIT, LSN_READ_LIMIT, LSN_SHIFT, NO_RECORD, RESERVED};
-use crate::failover::records::Layout;
+use crate::failover::records::{Layout, delta_blocks};
 use crate::net::ownership::Shard;
 
 /// The position word a parking thread stores for a retirement registered under epoch 0 or 1 before its park's exchange, which service reads from a slot word carrying `ANCHORED` and `ABANDONED` without `RETIRED`.
@@ -47,6 +47,8 @@ pub(crate) struct JournalWords {
     pub(crate) halted: AtomicBool,
     /// Set by the claim of the words' one publication ([`JournalWords::claim`]) and never cleared.
     claimed: AtomicBool,
+    /// `strayed` stays true after the first metadata-area write whose terminal result differs from `Written`.
+    strayed: AtomicBool,
     /// The block-write verdict word: `ATOMIC` and `SEALED` encode the `BlockWrite` variants, and readers read every other value, zero included, as `None`.
     block_write: std::sync::atomic::AtomicU8,
     /// The shard of the attached authority; zero reads as absent.
@@ -98,12 +100,26 @@ impl JournalWords {
         self.store_block_write(write);
     }
 
+    pub(crate) fn stray(&self) {
+        self.strayed.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn strayed(&self) -> bool {
+        self.strayed.load(Ordering::Relaxed)
+    }
+
     pub(crate) fn block_write(&self) -> Option<BlockWrite> {
         match self.block_write.load(Ordering::Acquire) {
             ATOMIC => Some(BlockWrite::Atomic),
             SEALED => Some(BlockWrite::Sealed),
             _ => None,
         }
+    }
+
+    /// The probe leaves synchronization with verdict publication to the reader under test.
+    #[cfg(test)]
+    pub(crate) fn verdict_stored_relaxed(&self) -> bool {
+        matches!(self.block_write.load(Ordering::Relaxed), ATOMIC | SEALED)
     }
 
     fn store_attached(&self, (shard, session): (Shard, u64)) {
@@ -166,9 +182,19 @@ impl JournalWords {
         (self.bound()).is_some_and(|bound| bound.units == units && bound == *layout)
     }
 
-    /// Whether an attach published these words and bound no layout over `units` metadata units, the storage's own: it recorded none, or one over other units. [`admits`](Self::admits) then admits no layout, so the attached volume stages no checkpoint unit and no suffix opens over it. `false` until a verdict is stored, on a storage with no attached volume.
+    /// Returns `true` when an attach has published a block-write verdict and layout admission fails for a mutation suffix on a storage of `units` metadata units. Admission requires a bound layout that spans `units`, passes [`Layout::check_floor`] and holds at least one delta block. A pending verdict returns `false`.
     pub(crate) fn admits_none(&self, units: u64) -> bool {
-        self.block_write().is_some() && !self.bound().is_some_and(|bound| bound.units == units)
+        let opens = |bound: Layout| {
+            bound.units == units && bound.check_floor().is_ok() && delta_blocks(&bound) > 0
+        };
+        self.block_write().is_some() && !self.bound().is_some_and(opens)
+    }
+
+    /// The bound layout reserves its trailing `delta_blocks` units for delta blocks.
+    pub(crate) fn delta_region(&self, units: u64) -> Option<std::ops::Range<u64>> {
+        let bound = self.bound().filter(|bound| bound.units == units)?;
+        let blocks = delta_blocks(&bound);
+        (blocks > 0).then(|| units - blocks..units)
     }
 }
 

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-standbys-trace-correspondence-third",
+  "kind": "contract-change",
+  "changed": "The invariant of standbys-trace-correspondence adds two clauses. The replay now matches the shard write-back of record_standby and enroll_standby as a request, under every answer the step gives it, a commit with no reply, a loss and a hold among them: it must be an exact-version write of the value the operation's shard read returned, at that read's version, whose record holds the generation, owner, attempt and standby, and expects the version, of the record the model's process holds ahead of the step (failover/standbys_replay_tests.rs). The record had matched every write by its key and compared its condition and value through the stored records alone, so a write-back at another version that the store refused either way, or one that changed a field the compared records leave out, matched the model. The directed traces now also carry each binder's write-back, at the first attempt and at a retry that starts after that write-back was lost, to a commit with no reply, a hold delivered committed and delivered refused, and a refusal where the owner's bump alone moved the version; the sixteen recipes stand in the standbys writer's declaration and the traces in failover/standbys_replay_fixtures/.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "standbys-trace-correspondence",
+    "reason": "The invariant states the change in the clause \"the shard write-back of record_standby and enroll_standby is also matched as a request\" and in the coverage clause \"reach each binder's write-back at the first attempt\". failover::reconcile_tests::standbys_replay::the_directed_traces_reach_each_end_of_both_binders_write_backs holds the directed traces to each end of each binder's write-back by binder, retry, event act and result, and to each binder's held write-back delivered committed and refused; failover::reconcile_tests::standbys_replay::negative_control_a_write_back_off_its_shard_read_fails_the_standbys_replay plants a write-back two versions past its read, in traces where the store refuses or loses it as it does the faithful one, and a write-back whose record raises the page cap, and each fails at the write-back's step."
+  }
+}

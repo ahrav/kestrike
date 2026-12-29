@@ -22,9 +22,7 @@ use std::cell::Cell;
 use std::io;
 
 use super::vector_tests::{IDENTITY, Vector, vector};
-use super::{
-    Crc32c, Finding, HeaderMismatch, Image, RecordConfig, Report, Verdict, Window, inspect,
-};
+use super::{Crc32c, Finding, HeaderMismatch, Image, Report, Verdict, Window, inspect};
 
 const UNIT: u64 = 4096;
 const CHUNK: u32 = 4096;
@@ -91,7 +89,6 @@ impl Seen {
 
 /// Scans `[start, end)` of an image of `len` bytes that holds `bytes` at `base`.
 fn scan(bytes: &[u8], base: u64, (start, end, len): (u64, u64, u64)) -> Seen {
-    let config = RecordConfig { chunk_len: CHUNK }.validate().unwrap();
     let image = Ranged {
         base,
         bytes,
@@ -102,7 +99,7 @@ fn scan(bytes: &[u8], base: u64, (start, end, len): (u64, u64, u64)) -> Seen {
     };
     let window = Window::new(start, end, len).expect("premise: the window lies within the image");
     let mut findings = Vec::new();
-    let report = inspect(&image, window, Crc32c::detect(), &config, |finding| {
+    let report = inspect(&image, window, Crc32c::detect(), |finding| {
         findings.push(finding);
         Ok(())
     })
@@ -136,6 +133,7 @@ fn truncated(record: &Vector, at: u64, end: u64) -> Finding {
         verdict: Verdict::Truncated { end },
         identity: Some(IDENTITY),
         lengths: Some((record.metadata_len, record.body_len)),
+        chunk_len: Some(CHUNK),
         record_len: Some(record.bytes.len() as u64),
         header_crc: Some(record.header_crc),
         chunk_crcs: Vec::new(),

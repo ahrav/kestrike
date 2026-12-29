@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-volume-replacement-actuation-late-listing",
+  "kind": "contract-change",
+  "changed": "The invariant of zone-loop-volume-replacement-actuation has a whole survey listing that its source reports late (VolumeSource::late) count as neither listing of the loss fence and drop a first listing already held. The record gave that rule to a listing that fails, to a survey with no whole volume listing and to a whole listing that omits the displaced volume, so a late listing that reads clean stood as the second listing of the flip. ZoneLoop::observe (failover/zone_loop/observe.rs) marks unread, through ZoneLoop::unread, each volume that a late listing holds a row of, so the fence step drops its first listing, waits Unlisted on that tick and keeps no first listing on it. A listing is late where the loop stood still for longer than the source's bound ahead of its answer. Its survey time is the start of that tick, so as the second listing of a pair it joins a listing from before the standstill to one behind it, and as the first it makes the settle time to the next listing read longer than the time between the two answers. The steps run in the zone-loop and fleet worlds; the shipped reconciler surveys only.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-volume-replacement-actuation",
+    "reason": "The invariant states the change in the clause that ends \"and as one does that its source reports late (VolumeSource::late)\". failover::zone_loop::tests::replace::fence::an_unlisted_answer_between_the_two_clean_listings_restarts_the_flip_s_pair keeps a first listing, returns one clean listing that the source reports late, and asserts the flip a tick and a settle time or more behind that survey. It fails where the late listing counts as the second of the pair, and where it drops the kept listing and starts a pair of its own."
+  }
+}

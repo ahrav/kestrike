@@ -41,14 +41,16 @@ impl From<ReconcileError> for StepError {
             ReconcileError::Store(_) => Self::Store,
             ReconcileError::Conflict
             | ReconcileError::SingleReach
-            | ReconcileError::RowUnlisted => Self::Conflict,
+            | ReconcileError::RowUnlisted
+            | ReconcileError::RowMismatch
+            | ReconcileError::VolumeRecorded(_) => Self::Conflict,
             ReconcileError::Stale => Self::Stale,
             ReconcileError::Retry => Self::Retry,
             ReconcileError::Named => Self::Named,
             ReconcileError::Unclean => Self::Unclean,
             ReconcileError::Layout(_) | ReconcileError::Unlisted => Self::Layout,
             ReconcileError::Population(_) => Self::Population,
-            ReconcileError::Held => Self::Held,
+            ReconcileError::Held | ReconcileError::HoldLost => Self::Held,
             ReconcileError::Exhausted => Self::Exhausted,
             ReconcileError::Create(_) | ReconcileError::Settle(_) => Self::Create,
             ReconcileError::ForeignVolume => Self::ForeignVolume,
@@ -166,8 +168,11 @@ impl Events {
         count_one(&mut self.reclaims[at(RECLAIMS, outcome)]);
     }
 
-    /// The status counts zone loop step alarms by reason.
-    pub fn alarmed(&mut self, reason: Alarmed) {
+    pub(super) fn alarmed(&mut self, reason: Alarmed) {
         count_one(&mut self.alarms[at(ALARMS, reason)]);
+    }
+
+    pub(super) fn began(&mut self, reason: Alarmed) {
+        count_one(&mut self.begun[at(ALARMS, reason)]);
     }
 }

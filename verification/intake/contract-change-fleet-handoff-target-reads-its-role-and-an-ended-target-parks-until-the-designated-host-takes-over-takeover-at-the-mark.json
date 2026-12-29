@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-handoff-target-reads-its-role-and-an-ended-target-parks-until-the-designated-host-takes-over-takeover-at-the-mark",
+  "kind": "contract-change",
+  "changed": "The invariant of fleet-handoff-target-reads-its-role-and-an-ended-target-parks-until-the-designated-host-takes-over, in the ended-target form. The designated host took the shard over behind a nomination, once the parked target's health bit had dropped; it now takes the shard over at the fence's mark of the target, with no nomination and with every health bit standing. The road through the health bit stays, with the takeover at the mark planted out, and so does the control under the production grace.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-handoff-target-reads-its-role-and-an-ended-target-parks-until-the-designated-host-takes-over",
+    "reason": "The invariant states the change in the clauses that begin \"the loop detaches H1's ended attach\" and \"with the takeover at the mark planted out\". net::takeover_history_tests::fleet::handoff_tests::a_transfer_to_an_ended_target_parks_it_and_the_designated_host_takes_the_shard_over_warm runs both roads on root 1: the first with no nomination and no exempt shard, the second with the shard exempt and a nomination."
+  }
+}

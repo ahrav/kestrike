@@ -32,8 +32,9 @@ pub use measurement::{
 pub use records::{RowsGap, archive_rows_gap};
 pub use refusal::{Refusal, WriterFault};
 pub use writer::{
-    Accel, ArchiveRows, Args, AsanArgs, QemuArgs, REFERENCE_LINE, Run, UNPROTECTED_REFERENCE,
-    envelope, envelope_text, protected_reference, reference_rows,
+    Accel, ArchiveRows, Args, AsanArgs, MEASURED_LINE, QemuArgs, REFERENCE_LINE, Run,
+    UNPROTECTED_REFERENCE, envelope, envelope_text, measured_line, measured_rows,
+    protected_reference, reference_rows,
 };
 
 #[cfg(test)]

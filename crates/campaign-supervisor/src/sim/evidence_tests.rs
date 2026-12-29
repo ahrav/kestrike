@@ -112,6 +112,21 @@ fn a_partial_raw_record_is_incomplete_evidence() {
 }
 
 #[test]
+fn a_refused_evidence_path_prints_the_store_sentence_for_its_refusal() {
+    use crate::store::{Error, Refusal};
+    let path = std::path::Path::new("/evidence");
+    let refused = super::evidence::evidence_read_error(path, Error::Refused(Refusal::Mode(0o755)));
+    assert_eq!(
+        (refused.0, refused.1.as_str()),
+        (
+            Sim::Incomplete,
+            "/evidence evidence path is refused: its permission bits are 0755, and the store \
+             takes 0700"
+        )
+    );
+}
+
+#[test]
 fn unknown_record_tags_refuse_semantic_evidence() {
     let case = Case::new();
     let path = case.state.join("unknown");

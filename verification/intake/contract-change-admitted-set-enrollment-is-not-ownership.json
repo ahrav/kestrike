@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-admitted-set-enrollment-is-not-ownership",
+  "kind": "contract-change",
+  "changed": "The invariant of admitted-set-enrollment-is-not-ownership states the step behind a standby's attach record or enrollment as the exact-version write-back of the shard record at the version of its first shard read, which refuses once any shard write moved that version, a version-only move among them, where it had stated a second read of the shard record that judged its active volume and owner.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "admitted-set-enrollment-is-not-ownership",
+    "reason": "The invariant states the change in the clause \"each writes the shard record back unchanged at the version of its first shard read\". Reconciler::record_standby and Reconciler::enroll_standby make that write-back behind their volume write; failover::zone_loop::tests::replace::barrier::a_record_step_whose_shard_moved_its_version_alone_behind_the_volume_write_waits_with_its_entry_recorded and an_enrollment_whose_shard_moved_its_version_alone_behind_the_enrollment_write_refuses_tenure hold the version-only refusal."
+  }
+}

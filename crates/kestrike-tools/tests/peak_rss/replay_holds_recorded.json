@@ -140,6 +140,12 @@
     "stream": "stderr",
     "script": "",
     "tool": "peak-rss: Not a directory: '{dir}/evidence/file/peak-rss.holds.{random}'\n"
+   },
+   "usage": {
+    "why": "the usage line names the command own, which holds a test process's own peak and its tree's peak each to a bound and which the script lacked",
+    "stream": "stderr",
+    "script": "[WHAT] | holds DIRECTORY",
+    "tool": "[WHAT] | own RECORD NAME BOUND_MIB TREE_BOUND_MIB | holds DIRECTORY"
    }
   }
  },
@@ -742,7 +748,8 @@
    "peaks": [],
    "landlock": false,
    "differences": [
-    "name"
+    "name",
+    "usage"
    ],
    "refusal": "usage: peak-rss.py run BINARY [ARGS...] | check RECORD NAME BOUND_MIB [WHAT] | holds DIRECTORY",
    "stdout": "",
@@ -803,7 +810,8 @@
    "peaks": [],
    "landlock": false,
    "differences": [
-    "name"
+    "name",
+    "usage"
    ],
    "refusal": "usage: peak-rss.py run BINARY [ARGS...] | check RECORD NAME BOUND_MIB [WHAT] | holds DIRECTORY",
    "stdout": "",

@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-no-holder-park-publishes-its-parked-status",
+  "kind": "contract-change",
+  "changed": "The invariants of four records, three of them in the sentences that said a restart parked for want of a holder publishes nothing. A restart that refuses Unheld now parks on a parked status that carries its refusal, which its park republishes each status period, and the host agent reads that status silent once its receipt is older than the restart grace. The invariant of a-incarnation-ends-through-one-exit names that park as one more exception to the rule that a park with no served tenure publishes nothing, from its start and under another shard's name on the volume record too. The invariant of fleet-alarm-oracle-judges-every-scenario-on-its-sealed-reports-and-statuses keeps its sentence for a restart refused SuffixOnly and says of a restart refused Unheld that its parked process hands its agent the status its begin built, that no listed scenario ends a registration, and that hold-no-holder fires in cases of fleet::ended_tests alone; it counts two builders of an entry for a restart refused before its tenure, held_status and unheld_status, where it counted the first alone. The invariant of takeover-history-alarm-sets-match-five-single-shard-histories names unheld_status beside held_status among the builders of a status ahead of a tenure. The invariant of fleet-handoff-target-reads-its-role-and-an-ended-target-parks-until-the-designated-host-takes-over changes in two places: the host rule PARKED_STATUS sets a second status aside, the parked status begin built for a restart refused for want of a holder, and a no-holder park that ran a view period and published nothing fails UNHELD_SILENT; and of the incarnation sites that model a parking exit as an ended process, the takeover's next incarnation now parks where its restart refuses for want of a holder, with Agent::healthy setting aside a Parked row other than a no-holder park's.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "no-holder-park-publishes-its-parked-status"
+  }
+}

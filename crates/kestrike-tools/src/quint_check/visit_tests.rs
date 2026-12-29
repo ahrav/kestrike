@@ -20,7 +20,7 @@ fn the_visit_refusals_settings_and_reads_are_the_recorded_rows() {
 
 #[test]
 fn the_witness_table_is_the_models_declarations_in_file_order() {
-    let model = std::fs::read_to_string(source().join("visit.qnt")).unwrap();
+    let model = crate::quint_check::sweep_tests::source_text(&source(), "visit.qnt");
     assert_eq!(forms::witnesses(&model).collect::<Vec<_>>(), WITNESSES);
 }
 
@@ -33,7 +33,7 @@ fn the_visit_cases_list_with_no_model_text_and_from_a_source_without_the_model()
         if let Some(WitnessModel { file: model, .. }) = family.module.witness_model
             && model != "visit.qnt"
         {
-            std::fs::copy(source().join(model), scratch.0.join(model)).unwrap();
+            crate::quint_check::sweep_tests::staged(&source(), model, &scratch.0).unwrap();
         }
     }
     let listed = DISPATCH.cases(&scratch.0).unwrap();

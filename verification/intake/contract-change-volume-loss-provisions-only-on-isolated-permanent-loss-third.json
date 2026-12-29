@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-volume-loss-provisions-only-on-isolated-permanent-loss-third",
+  "kind": "contract-change",
+  "changed": "The invariant of volume-loss-provisions-only-on-isolated-permanent-loss adds the correlated hold's shard write-back: Reconciler::latch writes the receipt held and then writes the shard record back unchanged by an exact-version write of a read behind the hold (HOLD-BARRIER), so a flip commit read at an earlier shard version fails its condition. The record had the latch write the receipt alone, and a hold that latched after the flip's receipt read did not stop the flip's write.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "volume-loss-provisions-only-on-isolated-permanent-loss",
+    "reason": "The invariant states the change in the clause \"and then writes the shard record back unchanged by an exact-version write of a read behind the hold (HOLD-BARRIER), so a flip commit read at an earlier shard version fails its condition\". failover::zone_loop::tests::replace::barrier::a_peer_s_hold_latched_after_the_flip_s_last_receipt_read_refuses_the_flip_s_shard_commit latches a peer's hold ahead of the flip's shard commit and asserts no flip, the hold's write-back as the step's one shard commit, and the flip once behind the release."
+  }
+}

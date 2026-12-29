@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-attach-closed-reclaims-the-third-attach-to-gone-fenced-detach",
+  "kind": "contract-change",
+  "changed": "The control of the attach-closed scenario whose serving duties run with no control plane. The owner drops no pair there, so H1's ended entry keeps its pair. The loop had logged its End of H1 and no Detach. The takeover fence of the fresh standby's takeover now takes H1's ended entry as a displaced host: the loop logs the End, then the Detach of H1 with its pair recorded, and the mark; the entry stays ended behind its mark and is not released to Gone, so the run still stalls with the reclaim due. The kind is ebs, a shared Multi-Attach volume. nvme and hdd take no change: the scenario's volume holds three attaches, which a shard record of Instance or Attached reach refuses (SINGLE-REACH-ONE-HOST in failover::reconcile).",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-attach-closed-reclaims-the-third-attach-to-gone",
+    "reason": "The invariant states the change in \"then, under the takeover fence, its Detach of H1 with H1's pair recorded, and no release of H1's entry to Gone\". net::takeover_history_tests::fleet::tests::control_s2_s_duties_without_a_control_plane_leave_the_third_attach_unreclaimed reads the two logged phases, the ended entry and the kept pair."
+  }
+}

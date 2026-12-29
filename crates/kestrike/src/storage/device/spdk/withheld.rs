@@ -25,7 +25,7 @@
 //!   entry with no mark, and a function that shows another mark or none, are refused ahead of every probe,
 //!   reset and connect. The caller's stage takes that claim, with the look at the PCI pair, ahead of the
 //!   environment's initialization, which is given the recorded address, and the attach connects under the same
-//!   device lock: a refused claim keeps the environment's stage from the device as well. The mappings file's format holds no mark and no host reads one, so an entry read from the
+//!   device lock: a refused claim keeps the environment's stage from the device as well. The mappings file's format holds no mark, so an entry read from the
 //!   file is refused on every host: the withheld attach connects once a bind records the mark, and what a mark
 //!   is and what proves it across a hot replacement is that bind's to settle. In order: the function is reset where the library opens
 //!   it through VFIO, ahead of the library's initialization; a controller the library finds enabled is disabled
@@ -88,6 +88,7 @@ use crate::bind::{AttachAuthority, Host, Mappings, Metadata, NvmeBinding, OwnerL
 use crate::failover::record::LocalRecord;
 use crate::failover::restart::LocalSource;
 use crate::native::{ArenaRegistration, DeviceStopped, Unregistered};
+use crate::storage::device::disk::Disk;
 use crate::storage::device::{
     CommandTable, DeviceAcceptance, QuiesceProgress, ReservationLimits, SubmitRefusal,
 };
@@ -132,8 +133,8 @@ impl<'l, N: Native> Pending<'l, N> {
     /// `Authority(AdmissionError::Binding)` for an entry of a kind whose ownership mechanism is not NVMe
     /// reservations, both ahead of every native call; then the refusals of the standing attach's connect for an
     /// inspection, in its order, among them `Authority(AdmissionError::Binding)` for a claim of another address. A
-    /// refusal whose rollback detach SPDK refused leaves the controller attached with its lease counted on
-    /// `registration`, as [`SpdkAttachError`] describes.
+    /// refusal whose rollback leaves the stop unproven or the detach refused keeps the controller attached, with
+    /// its lease counted on `registration`, as [`SpdkAttachError`] describes.
     pub(crate) fn attach(
         host: &Host,
         lock: &'l OwnerLock,
@@ -157,6 +158,14 @@ impl<'l, N: Native> Pending<'l, N> {
     /// The acceptance record the attach formed.
     pub fn acceptance(&self) -> &DeviceAcceptance {
         self.disk.acceptance()
+    }
+
+    /// `short_pairs` returns `Some((requested, granted))` when the granted queue-pair count is below the
+    /// requested count.
+    pub fn short_pairs(&self) -> Option<(u32, u32)> {
+        let queue = Disk::attach_facts(&self.disk).and_then(|facts| facts.identify.queue());
+        let granted = queue.map_or(0, |queue| queue.pairs);
+        (granted < self.config.queue_pairs).then_some((self.config.queue_pairs, granted))
     }
 
     /// The stage's check over the verified registration (CHECK-RECORDS-RANGE).
@@ -222,7 +231,8 @@ impl<'l, N: Native> Pending<'l, N> {
     ) -> Connected<SpdkDisk<'l, N>> {
         let (host, lock, entry) = (self.host.clone(), self.lock, self.entry.clone());
         self.install(registration, || {
-            super::disk::fresh_authority(&host, lock, metadata, Some(&entry), true)
+            let rule = super::disk::Rule::Serving;
+            super::disk::fresh_authority(&host, lock, metadata, Some(&entry), true, rule)
         })
     }
 
@@ -429,8 +439,8 @@ impl<N: Native> Stopped<'_, N> {
 /// `Identity(IdentityPart::Record)` for an inventory that records no device entry, and
 /// `Authority(AdmissionError::Binding)` for an entry of a kind whose ownership mechanism is not NVMe
 /// reservations, both ahead of every native call; then the refusals of an inspection's connect, in its order. A
-/// refusal whose rollback detach SPDK refused leaves the controller attached with its lease counted on
-/// `registration`, as [`SpdkAttachError`] describes.
+/// refusal whose rollback leaves the stop unproven or the detach refused keeps the controller attached, with
+/// its lease counted on `registration`, as [`SpdkAttachError`] describes.
 #[cfg(kestrike_lab)]
 pub fn lab_withheld_attach<'l>(
     host: &Host,

@@ -33,7 +33,7 @@ use crate::host::lane::hold::{self, LaneHook, Point, Stage};
 use crate::host::lane::{Done, Job, Lane, Publish};
 use crate::storage::VolumeReport;
 use crate::storage::checkpoint::tests::{SESSION, layout};
-use crate::storage::checkpoint::{PossiblyNamed, StagedCheckpoint};
+use crate::storage::checkpoint::{LostTries, PossiblyNamed, StagedCheckpoint};
 use crate::storage::device::sim::{SimControl, Stage as Device};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::checkpoint::UNIT_LEN;
@@ -138,6 +138,26 @@ fn hits(remote: &mut Clocked, acts: &Acts) -> Result<Vec<Answer>, String> {
     Ok(hits)
 }
 
+/// `changed` has the owner acknowledge one act behind the cut of the pass that came back idle: one put of a key
+/// that keeps its first fill, at the version above the one the pattern issued. The duties start no pass that the
+/// time ceiling alone makes due while the log holds no block behind the cut of the tenure's checkpoint, so a case
+/// that waits for a further pass of one tenure sends one act between the two.
+fn changed(remote: &mut Clocked, acts: &Acts) -> Result<(), String> {
+    let key = kept(acts)[0];
+    let put = Request {
+        op: Op::Fill,
+        key,
+        version: acts.issued(key) + 1,
+        class: acts.class(key),
+    };
+    match remote.call(put)?.replied {
+        Replied::Acked => Ok(()),
+        other => Err(format!(
+            "the owner answered {other:?} to the put of key {key}"
+        )),
+    }
+}
+
 /// What wraps the lane's hook that the watch of a pass instant installed, ahead of the lane's start.
 type Wrap = Box<dyn FnOnce(LaneHook) -> LaneHook>;
 
@@ -205,8 +225,9 @@ struct Ran<T> {
 }
 
 /// `counting` counts into `units` each write and each read of a checkpoint slot's unit that the device of `rig`
-/// is handed, ahead of the device hook that [`Held::hook`] installed, which it keeps. A read that the device is
-/// handed while `units.withheld` stands stays unexecuted until the flag is lowered.
+/// is handed from the tenure's first such write on, ahead of the device hook that [`Held::hook`] installed, which
+/// it keeps. A read that the device is handed while `units.withheld` stands stays unexecuted until the flag is
+/// lowered.
 fn counting(rig: &mut Sim<'_>, acts: &Acts, units: Arc<Handed>) {
     let slots = FIRST_SLOT_UNIT..delta_region(acts).start;
     let attached = Rc::new(RefCell::new(None::<SimControl>));
@@ -236,6 +257,12 @@ fn counting(rig: &mut Sim<'_>, acts: &Acts, units: Arc<Handed>) {
                 let ordinal: [u8; 8] = bytes[2..10].try_into().expect("an ordinal of 8 bytes");
                 if slots.contains(&start) && counted.insert(ordinal) {
                     let written = bytes[10] == 1;
+                    // The count starts at the tenure's first unit write. Ahead of it the device is handed reads
+                    // that no capture pass makes, the look of a fresh acquisition at the volume and the read of
+                    // the volume's own bring-up, and the unit they read can lie among the slots.
+                    if !written && units.written.load(Ordering::Acquire) == 0 {
+                        continue;
+                    }
                     let count = match written {
                         true => &units.written,
                         false => &units.read,
@@ -404,7 +431,7 @@ impl Drop for Windowed {
 
 #[test]
 fn a_lane_held_for_longer_than_one_serving_window_leaves_the_owner_serving_exact_hits() {
-    const WINDOW_US: u64 = 1_500_000;
+    const WINDOW_US: u64 = 2_500_000;
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
@@ -650,6 +677,7 @@ fn the_loaded_record_names_the_checkpoint_the_restart_s_own_read_gave_its_load_w
     let (mut rig, _) = rig(&arena);
     let mut doubled = Doubled::new();
     let instant = Instant::PublishSubmitted;
+    let acts = acts();
     // Start 1 publishes twice, its first Publish and the pass that a release frees, and is killed with a further
     // pass held ahead of its store write: that pass's units stand on the device, and the store names the
     // released pass's checkpoint.
@@ -658,13 +686,14 @@ fn the_loaded_record_names_the_checkpoint_the_restart_s_own_read_gave_its_load_w
         &mut rig,
         &mut doubled,
         Scene::of(instant),
-        |_, seen| {
+        |remote, seen| {
             let held = held(seen.dir, instant)?;
             // The released pass's units are written: every unit the device is handed from here on is the next
             // pass's.
             let handed = seen.units();
             answered(seen.dir, Want::Release)?;
             answered(seen.dir, Want::Pass)?;
+            changed(remote, &acts)?;
             let published = |record: &Record| pass(record).before != pass(&held).before;
             let second = recorded(
                 seen.dir,
@@ -680,9 +709,10 @@ fn the_loaded_record_names_the_checkpoint_the_restart_s_own_read_gave_its_load_w
     let named = stored.checkpoint.expect("the released pass's Publish");
     assert_eq!(pass(&held).before, Some(named.into()), "{held:?}");
     // The held pass's checkpoint, as its Publish would have named it: the next capture of the tenure, in the slot
-    // of the last unit the device was handed, over the units the pass wrote. The client sent nothing between the
-    // two passes, so the held pass cut the journal where the released one did.
-    let slots = FIRST_SLOT_UNIT..delta_region(&acts()).start;
+    // of the last unit the device was handed, over the units the pass wrote. The client sent one put between the
+    // two passes, without which the duties defer the further pass; the record that lands below keeps the released
+    // pass's cut.
+    let slots = FIRST_SLOT_UNIT..delta_region(&acts).start;
     let staged = NamedCheckpoint {
         slot: u32::try_from((last - slots.start) * 3 / (slots.end - slots.start)).unwrap(),
         capture: named.capture + 1,
@@ -933,17 +963,20 @@ fn a_release_lets_the_held_pass_publish_and_the_idle_pass_then_waits_for_the_nex
         let (mut rig, _) = rig(&arena);
         let mut doubled = Doubled::new();
         let word = instant.word();
+        let acts = acts();
         let ran = armed(
             &setup,
             &mut rig,
             &mut doubled,
             Scene::of(instant),
-            |_, seen| {
+            |remote, seen| {
                 let held = held(seen.dir, instant)?;
                 let released = answered(seen.dir, Want::Release)?;
                 // The ask finds the released pass still running or idle, and is owed the next pass either way; the
-                // hook's case shows that it stands beside a released pass.
+                // hook's case shows that it stands beside a released pass. The pass it lets go starts behind the
+                // act that follows the ask's answer.
                 answered(seen.dir, Want::Pass)?;
+                changed(remote, &acts)?;
                 let committed = |record: &Record| pass(record).before != pass(&held).before;
                 let second = recorded(
                     seen.dir,
@@ -1364,7 +1397,8 @@ fn a_publish_left_unanswered_is_settled_ahead_of_the_next_pass_which_starts_from
             lane: Some(wrap),
             ..Scene::of(instant)
         };
-        let ran = armed(&setup, &mut rig, &mut doubled, scene, |_, seen| {
+        let acts = acts();
+        let ran = armed(&setup, &mut rig, &mut doubled, scene, |remote, seen| {
             let first = held(seen.dir, instant)?;
             if unanswered == 1 {
                 return Ok((first, None, None));
@@ -1375,6 +1409,7 @@ fn a_publish_left_unanswered_is_settled_ahead_of_the_next_pass_which_starts_from
                 false => Some(settled(seen.dir)?),
             };
             ask_for(seen.dir, &based(seen.dir), 1, Want::Pass)?;
+            changed(remote, &acts)?;
             let next = |record: &Record| pass(record).before != pass(&first).before;
             let second = recorded(
                 seen.dir,
@@ -1617,6 +1652,13 @@ fn a_record_s_word_pairs_with_its_ask_s_number_as_an_answer_a_hold_or_a_pass_ins
             "instant": word, "ask": ask, "session": 7,
             "outstanding": {"payload_writes": 1, "metadata_commands": 1, "table_commands": 0},
             "journal": {"certified": 0, "persisted": 0, "head": 1},
+            "tries": {
+                "pool_gate": 0, "shard_gates": 0, "capture_owner": 0,
+                "capture_lane": {
+                    "sample": 0, "continuation": 0, "certification": 0, "extension": 0, "placement": 0,
+                    "open": 0,
+                },
+            },
             "acked": 0, "owed": 0, "in_flight": null, "ranges": [], "unlisted_rise": 0,
             "reuse": null, "pass": null, "removal": null,
         }))
@@ -2105,6 +2147,7 @@ fn lane_held(dir: &Path) {
             acts: Counts::default(),
             report: VolumeReport::default(),
             table_commands: 0,
+            capture_lost: (LostTries::default(), 0),
             named: &named,
             storage: &storage,
             session: checkpoint(1).session,
@@ -2175,44 +2218,39 @@ fn a_watch_s_removal_leaves_neither_hook_of_its_pass_instant_on_the_thread() {
 }
 
 #[test]
-fn a_watch_installed_over_a_standing_one_unwinds_the_lane_s_job_that_the_replaced_watch_holds() {
+fn a_watch_refused_over_a_standing_one_leaves_that_one_its_hold_of_the_lane_s_job_until_its_own_guard_drops()
+ {
     let setup = owner_setup();
     let (dir, base) = (setup.state.clone(), based(&setup.state));
-    let watch = |armed| Watch::of(&dir, &base, (1, KEYS), armed, Box::new(|| ())).unwrap();
-    let _watching = watching(watch(Some(Instant::PublishSubmitted)));
+    let armed = Some(Instant::PublishSubmitted);
+    let watch = || Watch::of(&dir, &base, (1, KEYS), armed, Box::new(|| ())).unwrap();
+    let standing = watching(watch());
     assert!(shown(Stage::Idle, 1), "a Publish of the tenure committed");
+    // The refused watch is armed as the standing one is, and the lane's hook is taken behind the refusal: hooks
+    // that a refused watch installed would be the ones taken here, and the standing watch's record would state
+    // no hold of theirs.
+    let second = watch();
+    let installed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| watching(second)));
+    assert!(
+        installed.is_err(),
+        "every build refuses a second watch on one thread"
+    );
     let mut lane = hold::LANE
         .take()
-        .expect("the lane's hook of the first watch");
-    // The thread that calls the hook is unscoped and tells its end on a channel, so a hold that the second
-    // install does not end fails the case at the bound in place of hanging it.
+        .expect("the lane's hook of the standing watch");
+    // The thread that calls the hook is unscoped and tells its end on a channel, so a hold that the standing
+    // guard's drop does not end fails the case at the bound in place of hanging it.
     let (told, heard) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = told.send(unwound(&mut lane));
     });
     lane_held(&dir);
     assert!(heard.try_recv().is_err(), "the lane ran on under its hold");
-    // A build with debug assertions fails the second install, so the boundary contains that unwind. In either
-    // build the first guard's drop removes the watch that the second install left on the thread.
-    let second = watch(None);
-    let installed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| watching(second)));
-    assert_eq!(
-        (
-            hold::PASS.with_borrow(Option::is_some),
-            hold::LANE.with_borrow(Option::is_some),
-        ),
-        (false, false),
-        "the install over a standing watch takes both hooks of the replaced watch off the thread"
-    );
+    drop(standing);
     assert_eq!(
         heard.recv_timeout(SPAN),
         Ok(true),
-        "the install over a standing watch ends the replaced watch's hold by unwinding the lane's job"
-    );
-    assert_eq!(
-        installed.is_err(),
-        cfg!(debug_assertions),
-        "a build with debug assertions refuses a second watch on one thread"
+        "the drop of the standing watch's own guard ends its hold by unwinding the lane's job"
     );
 }
 
@@ -2244,6 +2282,7 @@ fn a_pass_instant_s_hold_is_recorded_on_no_turn_that_is_ending_or_whose_stop_its
                 acts: Counts::default(),
                 report: VolumeReport::default(),
                 table_commands: 0,
+                capture_lost: (LostTries::default(), 0),
                 named: &named,
                 storage: &storage,
                 session: checkpoint(1).session,
@@ -2374,6 +2413,7 @@ fn an_ask_for_a_pass_stands_while_the_owner_s_view_names_a_checkpoint_of_another
             acts: Counts::default(),
             report: VolumeReport::default(),
             table_commands: 0,
+            capture_lost: (LostTries::default(), 0),
             named: &named,
             storage: &storage,
             session: own.session,

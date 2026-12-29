@@ -7,11 +7,9 @@
 //!   size, capacity), copies the controller and namespace Identify data
 //!   into the driver's [`AttachFacts`](super::AttachFacts) before any later
 //!   native call, refuses a namespace with metadata or protection
-//!   information or a sector size that does not divide 4 KiB, forms the
+//!   information, a sector size that does not divide 4 KiB or an optimal
+//!   I/O boundary that is no power of two, forms the
 //!   [`DeviceAcceptance`](super::DeviceAcceptance) record from that copy,
-//!   and, once `confirm_host_id` and then `namespace_unchanged` pass, allocates
-//!   one I/O qpair sized so every accepted command, split at the namespace's
-//!   boundary, fits SPDK's trackers and request pool.
 //! - A submit is refused before SPDK sees it at the admission depth, for a
 //!   range past the capacity or the transfer limit, once the driver is
 //!   gone or stopping, and `NotVerified` while no verified arena range is
@@ -21,14 +19,12 @@
 //!   do not encode it; a buffer outside the installed range is
 //!   `InvalidRange`. SPDK's `-ENOMEM` is `QueueFull`, `-ENXIO` latches
 //!   `DeviceGone`, any other error is `InvalidRange`; 0 is accepted custody.
-//!   An accepted submit writes its queue entry, and the next completion poll
-//!   rings the submission doorbell once for all entries written since the
-//!   previous ring.
 //! - Native callbacks write terminals into preallocated staging records. A
 //!   pick with a full sink returns before any native call. Otherwise it
 //!   delivers at most the sink's room, polls SPDK with a nonzero limit no
 //!   larger than that room, and delivers only terminals a healthy poll
-//!   observed. A pick polls only the I/O qpair. A service call on a running
+//!   observed. A pick polls only the I/O qpair. Every
+//!   `PICKS_PER_REMOVAL_READ`th pick calls `read_removal_flag`. A service call on a running
 //!   driver submits the EBS statistics log-page command once a
 //!   [`StatisticsHandle`] asked for it, and polls the admin queue once per
 //!   call while that command is outstanding; quiesce polls it during the
@@ -94,6 +90,8 @@ mod connect_tests;
 mod ctratt_attach_tests;
 #[cfg(test)]
 mod deposition_tests;
+#[cfg(test)]
+mod device_request_tests;
 mod disk;
 #[cfg(test)]
 mod disk_tests;
@@ -106,11 +104,17 @@ mod inline_refusal_tests;
 mod limits;
 #[cfg(test)]
 mod limits_tests;
+#[cfg(any(test, kestrike_lab))]
+mod marked_start;
 mod native;
 #[cfg(test)]
 mod notice_tests;
 #[cfg(test)]
 mod outstanding_tests;
+#[cfg(test)]
+mod pairs_tests;
+#[cfg(any(test, feature = "measure", kestrike_lab))]
+mod quiet;
 #[cfg(test)]
 mod reach_tests;
 #[cfg(test)]
@@ -139,11 +143,14 @@ pub(crate) mod withheld;
 mod withheld_tests;
 
 #[cfg(test)]
-pub(crate) use attach_tests::{Live, bind_driver, on_detach, recorded_attach};
+pub(crate) use attach_tests::{
+    Live, bind_driver, grant_transfer, granted_transfer, on_detach, recorded_attach,
+    recorded_serving_attach,
+};
 pub use checks::IdentityPart;
 pub(crate) use checks::{Unattached, attaches_binding, recorded_identity, unattached};
 #[cfg(test)]
-pub(crate) use connect_tests::isolated;
+pub(crate) use connect_tests::{isolated, scripted_park};
 #[cfg(any(test, kestrike_lab))]
 pub use disk::BoundClaim;
 #[cfg(test)]
@@ -159,17 +166,21 @@ pub(crate) use hardware_tests::cpus_of as cell_cpus_of;
 #[doc(hidden)]
 pub use hardware_tests::measure;
 pub use limits::LimitsError;
-#[cfg(test)]
-pub(super) use limits::MAX_COMMAND;
+pub(crate) use limits::MAX_COMMAND;
+#[cfg(any(test, kestrike_lab))]
+pub use marked_start::{Ahead as MarkAhead, marked_ahead, quiet_boot};
 pub(crate) use native::{Native, Spdk};
 #[cfg(test)]
 pub(crate) use outstanding_tests::{
-    scripted_attached, scripted_connect_host_id, scripted_device_commanded, scripted_registers,
-    scripted_silent, scripted_silent_over, scripted_table,
+    scripted_attached, scripted_connect_host_id, scripted_device_commanded,
+    scripted_qpair_requests, scripted_registers, scripted_silent, scripted_silent_over,
+    scripted_table,
 };
+#[cfg(any(test, kestrike_lab))]
+pub(crate) use quiet::Certificate as QuietCertificate;
 #[cfg(test)]
 pub(crate) use reservation_tests::{scripted_reserving, withdraw_with};
 pub use statistics::{
     EbsStatistics, LatencyBin, LatencyHistogram, Reading, StatisticsError, StatisticsFailure,
-    StatisticsHandle,
+    StatisticsHandle, StatisticsReceipt,
 };

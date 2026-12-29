@@ -17,7 +17,10 @@ use std::sync::LazyLock;
 
 use sha1::Sha1;
 
-use super::{Key, Registry, judge_registry, load_registry, policy_gaps};
+use super::{
+    Key, MAX_QUARANTINE_DAYS, QUARANTINE_FIELDS, Registry, judge_registry, load_registry,
+    policy_gaps,
+};
 use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::red_green::tree::blob_id;
@@ -835,6 +838,26 @@ fn an_expiry_before_today_is_a_gap() {
 #[test]
 fn an_expiry_more_than_90_days_after_the_date_is_a_gap() {
     assert_eq!(holds("policy_gaps", policy_rule, "beyond"), 3);
+}
+
+#[test]
+fn the_ci_guide_states_the_members_and_the_longest_expiry_that_a_quarantine_row_is_held_to() {
+    let guide = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/agents/ci.md");
+    let guide = crate::selector::check::read(&guide).unwrap_or_else(|error| panic!("{error:?}"));
+    let guide = guide.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (last, others) = QUARANTINE_FIELDS.split_last().unwrap();
+    let others: Vec<String> = others.iter().map(|field| format!("`{field}`")).collect();
+    let days = MAX_QUARANTINE_DAYS;
+    for sentence in [
+        format!(
+            "the five members {} and `{last}`, each a nonempty string",
+            others.join(", ")
+        ),
+        format!("an expiry at most {days} days from the row's date"),
+        format!("the expiry at most {days} days after the date"),
+    ] {
+        assert!(guide.contains(&sentence), "{sentence}");
+    }
 }
 
 #[test]

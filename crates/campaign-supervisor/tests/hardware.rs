@@ -911,7 +911,7 @@ fn platform_status_support_and_machine_gate_without_spawn() {
     ] {
         let case = Case::new(&format!("gate-{index}"));
         fs::write(&case.manifest, json!({"platforms": {"local": {"supported": supported, "machine": machine}}, "profiles": {"profile": {"platforms": {"local": status}, "roles": {"owner": {}}}}}).to_string()).unwrap();
-        let row = result(&case.run("exit", 0), 0);
+        let row = result(&case.run("exit", 0), 1);
         assert_eq!(row["class"], "gated");
         assert!(row["reason"].as_str().unwrap().contains(status));
         assert!(!case.dir(1).join("ready").exists());
@@ -925,11 +925,11 @@ fn platform_status_support_and_machine_gate_without_spawn() {
 fn controller_exit_and_signal_are_authoritative() {
     for (code, class, supervisor_code) in [
         (0, "completed", 0),
-        (1, "uncredited", 0),
-        (2, "rejected", 0),
+        (1, "uncredited", 1),
+        (2, "rejected", 1),
         (4, "held", 4),
-        (5, "interrupted", 0),
-        (9, "infrastructure", 0),
+        (5, "interrupted", 1),
+        (9, "infrastructure", 1),
     ] {
         let case = Case::new(&format!("exit-{code}"));
         let row = result(&case.run("exit", code), supervisor_code);
@@ -939,7 +939,7 @@ fn controller_exit_and_signal_are_authoritative() {
         assert_eq!(stored["phase"], "finished");
         assert_eq!(stored["exit"], code);
         assert_eq!(stored["class"], class);
-        if supervisor_code == 0 {
+        if supervisor_code != 4 {
             assert_eq!(result(&case.run("exit", 0), 0)["class"], "completed");
             assert!(case.dir(2).join("ready").exists());
         }
@@ -948,11 +948,38 @@ fn controller_exit_and_signal_are_authoritative() {
     let row = result(&case.run("signal", 0), 4);
     assert_eq!(row["signal"], 10);
     assert_eq!(row["class"], "held");
+    let reason = row["reason"].as_str().unwrap();
+    assert!(
+        reason.starts_with("controller exit=none, signal=10, stopped=false, "),
+        "{reason}"
+    );
     let stored = &case.report()["hardware"][0];
     assert_eq!(stored["phase"], "finished");
     assert_eq!(stored["signal"], 10);
     assert_eq!(stored["exit"], Value::Null);
     assert_eq!(stored["class"], "held");
+}
+
+#[test]
+fn a_run_behind_a_held_run_is_refused_with_the_disposition_command() {
+    let case = Case::new("held-line");
+    let row = result(&case.run("exit", 4), 4);
+    let reason = row["reason"].as_str().unwrap();
+    assert!(
+        reason.starts_with("controller exit=4, signal=none, stopped=false, "),
+        "{reason}"
+    );
+    let refused = case.run("exit", 0);
+    assert_eq!(refused.status.code(), Some(4));
+    assert!(refused.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&refused.stderr),
+        format!(
+            "campaign hardware: hardware run 0001 requires evidence-backed disposition: {reason}; \
+             record one with `campaign hardware dispose --state DIR --run 1 --evidence TEXT`\n"
+        )
+    );
+    assert!(!case.dir(2).exists());
 }
 
 #[test]

@@ -1466,6 +1466,11 @@ fn renamed_finding_identity_and_legacy_archive_metadata_are_held() {
         .record()
         .clone();
     record.artifact.as_mut().unwrap().archive = None;
+    let rebound = |record: &mut Finding| {
+        let digest = crate::record::Record::encoded_digest(record.artifact.as_ref().unwrap());
+        record.finished.bound.as_mut().unwrap().artifact = digest;
+    };
+    rebound(&mut record);
     f.store
         .replace_record(&directory, &name("finding.json"), &record)
         .unwrap();
@@ -1480,6 +1485,7 @@ fn renamed_finding_identity_and_legacy_archive_metadata_are_held() {
     let artifact = record.artifact.as_mut().unwrap();
     artifact.archive = Digest::parse(f.job.job().experiment().pins.build.as_str());
     artifact.command = text("replay");
+    rebound(&mut record);
     f.store
         .replace_record(&directory, &name("finding.json"), &record)
         .unwrap();
@@ -2116,5 +2122,81 @@ fn pending_held_entries_preserve_intact_findings_and_unbound_watchdogs_are_visib
     assert_eq!(
         listed["release_blockers"],
         serde_json::json!([finished.attempt.as_str()])
+    );
+}
+
+/// A resolved disposition whose evidence holds a placeholder is refused
+/// ahead of any read of the state, so the line is the same for a state
+/// that does not stand, and a finding's entries stay as they were. The
+/// placeholder opens with `<` at the text's start or behind a character
+/// that is no letter, digit or `_`, so `Vec<u8>` is evidence.
+#[test]
+fn a_resolved_disposition_whose_evidence_holds_a_placeholder_is_refused_before_any_read() {
+    use crate::campaign::Error;
+    use crate::record::{Decision, Disposition};
+    let case = crate::store::fixture::Case::new();
+    let absent = case.root.join("absent");
+    let refusal = |decision, evidence: &str| {
+        crate::campaign::dispose(&absent, text("f-0001"), decision, text(evidence))
+            .expect_err("no state stands at the path")
+    };
+    for (evidence, word) in [
+        ("fixed in <commit>", "<commit>"),
+        ("<path>", "<path>"),
+        ("see (<run-id>) and <b_1>", "<run-id>"),
+        ("Vec<u8> then <2>", "<2>"),
+    ] {
+        let line = format!(
+            "--evidence holds the placeholder {word}; a resolved disposition names the \
+             evidence itself"
+        );
+        let refused = refusal(Decision::Resolved, evidence);
+        assert!(
+            matches!(&refused, Error::Rejected(reason) if *reason == line),
+            "{evidence}: {refused:?}"
+        );
+    }
+    let read = |decision, evidence: &str| {
+        let refused = refusal(decision, evidence);
+        assert!(
+            matches!(refused, Error::Store(_)),
+            "{evidence}: {refused:?}"
+        );
+    };
+    for evidence in [
+        "evidence",
+        "the fix returns Vec<u8>",
+        "a_<b>",
+        "1 < 2 > 0",
+        "<>",
+        "< commit >",
+        "<a b>",
+        "<commit",
+        "commit>",
+    ] {
+        read(Decision::Resolved, evidence);
+    }
+    for decision in [Decision::Harness, Decision::ReleaseBlocker] {
+        read(decision, "fixed in <commit>");
+    }
+    assert!(!absent.exists());
+
+    let f = fixture(FindingKind::Violation);
+    f.settle().unwrap();
+    let id = format!("{}-0001", f.job.job().id());
+    drop(f.store);
+    let before = snapshot(&f.case.state);
+    assert_eq!(
+        dispose(&f.case.state, &id, "resolved", "fixed in <commit>"),
+        Supervisor::Rejected
+    );
+    assert_eq!(snapshot(&f.case.state), before);
+
+    let stored = Disposition::new(text(&id), 1, Decision::Resolved, text("fixed in <commit>"));
+    let stored = stored.expect("a stored disposition keeps its reading");
+    let bytes = serde_json::to_vec(&stored).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Disposition>(&bytes).unwrap(),
+        stored
     );
 }

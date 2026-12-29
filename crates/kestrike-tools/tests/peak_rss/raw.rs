@@ -58,13 +58,17 @@ fn the_exec_image_drops_a_nameless_entry_and_orders_the_remaining_names() {
     assert_eq!(out.stderr, b"");
     let prefix = b"\nrunning 1 test\n";
     let after = out.stdout.strip_prefix(prefix).unwrap();
-    assert_eq!(
-        after,
-        [
-            b"A=first\0PEAK_CASE_RAW=".as_slice(),
-            dir.0.as_os_str().as_bytes(),
-            b"\0Z=last\0"
-        ]
-        .concat()
-    );
+    let head = [
+        b"A=first\0PEAK_CASE_RAW=".as_slice(),
+        dir.0.as_os_str().as_bytes(),
+        b"\0PEAK_RSS_OWN=/tmp/peak-rss-own-",
+    ]
+    .concat();
+    let own = after.strip_prefix(head.as_slice()).unwrap();
+    let tail = str::from_utf8(&own[8..]).unwrap();
+    let runner = tail
+        .strip_prefix("/own\0PEAK_RSS_RUNNER=")
+        .and_then(|rest| rest.strip_suffix("\0Z=last\0"))
+        .unwrap();
+    assert!(runner.parse::<u32>().is_ok_and(|id| id > 1), "{runner}");
 }

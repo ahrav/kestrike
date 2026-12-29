@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use super::super::cell::measure::{inside, tagged};
 use super::super::cell::ops::{Local, Op, Outcome, STAGED_LIMIT, overstaged};
 use super::super::cell::owner::{
-    CellRig, Cut, OpenRecord, Opened, Refused, Storages, Tenure, clean_stop, open, stop, zero,
-    zero_held,
+    Attach, CellRig, Cut, OpenRecord, Opened, Refused, Storages, Tenure, Turn, clean_stop, open,
+    stop, zero, zero_held,
 };
 use super::super::cell::timed::{self, Bounds, Ends, Mode, Sample};
 use super::requests::{Batch, Row, fills, hits};
@@ -73,6 +73,22 @@ fn timely(clock: &mut impl FnMut() -> Option<u64>, limit_us: u64) -> Result<(), 
     }
 }
 
+/// During `open`, admission checks and warm-load wait turns share the deadline `batch.limit_us` on the run's clock.
+struct Limited<'c, C> {
+    clock: &'c mut C,
+    limit_us: u64,
+}
+
+impl<C: FnMut() -> Option<u64>> Attach for Limited<'_, C> {
+    fn admit(&mut self) -> Result<(), Cut> {
+        timely(self.clock, self.limit_us)
+    }
+
+    fn turn(&mut self) -> Turn {
+        Turn::within((self.clock)(), self.limit_us)
+    }
+}
+
 /// A sample of a batch ends acknowledged, for a fill, or hit, for a get.
 pub(super) fn served(phase: &str, sample: &Sample) -> Result<(), Cut> {
     match (sample.op, sample.outcome) {
@@ -86,7 +102,7 @@ pub(super) fn served(phase: &str, sample: &Sample) -> Result<(), Cut> {
     }
 }
 
-/// The cut of an open that gave no tenure, made by the cell's own conversion of a refusal. It reads the text of the admission's cut that refused the open, or else the code `open refused` with the record's reason code and its reason. Where a teardown step failed, it stands behind either, and the cut is unproven where the record or the admission's cut is.
+/// `refused` uses `record.cut.what` when the record contains a cut. Otherwise it uses `open refused` with the record's reason code and reason. In either case, `refused` appends any teardown-step failure and marks the result unproven if the record or its cut is unproven.
 pub(super) fn refused(record: &OpenRecord) -> Cut {
     let (code, reason, unproven) = match &record.cut {
         Some(cut) => (cut.what.clone(), None, cut.unproven),
@@ -133,8 +149,11 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         let batch = self.batch;
         let held = self.held.as_deref().map(held_form);
         let dir = held.as_deref().unwrap_or(&self.dir);
-        let mut admit = || timely(&mut self.clock, batch.limit_us);
-        let (record, tenure) = open(rig, dir, &batch.shape, storages, &mut admit);
+        let mut limited = Limited {
+            clock: &mut self.clock,
+            limit_us: batch.limit_us,
+        };
+        let (record, tenure) = open(rig, dir, &batch.shape, storages, &mut limited);
         let read = record.open;
         let tenure = tenure.ok_or_else(|| refused(&record));
         self.opens.push(record);

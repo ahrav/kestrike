@@ -11,6 +11,7 @@
 //! one whose name holds its outcome's word, and one that the listing holds twice. A model `n`
 //! and the joined model hold a control of the first replacement each.
 
+use std::cell::Cell;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -18,6 +19,7 @@ use std::path::Path;
 use super::super::admit::Checkout;
 use super::super::command::Judged;
 use super::super::credit::Refused;
+use super::super::credit_tests::{World, credited, honest, planted};
 use super::super::pointer_links::{Judge, Selection};
 use super::super::pointer_sides::Tree;
 use super::super::quint_cases::Runner;
@@ -26,13 +28,15 @@ use super::super::quint_declaration::QuintDeclaration;
 use super::super::row::{Arm, Mutant, Run, verdict};
 use super::super::row_copy::Scratch as Worktree;
 use super::super::row_copy_tests::Temporary;
-use super::super::row_receipt::Outcome;
+use super::super::row_receipt::{Outcome, Receipt, identity, placed_by, written};
+use super::super::row_workspace::Workspace;
 use super::{Quint, rejection};
 use crate::environ::{self, Environ};
 use crate::json::{self, Value};
 use crate::measurement_frame::tracked_tree::{self, commit, repository};
 use crate::ownership::foreign_toolchain_paths;
 use crate::paths::tests::Scratch;
+use crate::python::hexdigest;
 use crate::quint_check::listing::listed_fields;
 use crate::temp_dir::make_temp_dir;
 
@@ -585,12 +589,35 @@ fn a_row_over_a_quint_record_ends_in_each_outcome_by_the_lane_s_judgment() {
         &[],
         unbound,
     );
+    // An arm that names no refusal as a mismatch's passes none over by the receipt: under the
+    // workspace arm, which takes that default, the join that the Quint arm reports as a
+    // mismatch ends as the tool failure of its missing provenance. A judgment that passes the
+    // refusal over for every arm ends it as the mismatch.
+    let defaulted = ended_by_a_mismatch(receipt("completed", joined, ""));
+    let defaulted = verdict(&own, &Workspace, &defaulted, &[], false);
+    let defaulted = defaulted.unwrap_or_else(|fault| panic!("{}", fault.reason()));
+    assert_eq!(
+        (
+            defaulted.outcome,
+            defaulted.detail.as_str(),
+            defaulted.said.as_str()
+        ),
+        unbound,
+        "an arm with the default passes no missing provenance over"
+    );
     let stopped = "the lane stopped at its limit";
     ends(
         "incomplete",
         lane(&[], vec![refused("timeout", None, stopped)]),
         &[],
         (Outcome::Incomplete, "m-model: quint timeout", stopped),
+    );
+    let unended = "the lane's judge saved a credited receipt and the lane's own end gives it no verdict: the evidence holds failure.txt, which the lane writes where it fails";
+    ends(
+        "tool failure: a lane that failed behind its judge's credit",
+        lane(&["m-model"], vec![refused("tool-failure", None, unended)]),
+        &[],
+        (Outcome::Failure, "m-model: quint tool-failure", unended),
     );
     let unjudged = "the lane's run did not judge the record";
     ends(
@@ -755,19 +782,21 @@ fn a_stored_run_that_states_no_revision_is_refused() {
         fs::write(directory.join("results.json"), "no JSON").expect("the results are written");
     };
     let bound = |evidence: &Path| {
-        let bound = Quint.bound(evidence);
+        let bound = Quint.bound(COMMIT, evidence);
         bound.map_err(|refused| refused.reason().to_string())
     };
     let stopped = made("stopped");
     fs::write(stopped.join("quint.exit"), "124\n").expect("the exit is written");
     let refused = bound(&stopped).expect_err("no results");
     assert!(
-        refused.starts_with("the stored lane run states no revision: it holds no results.json"),
+        refused.starts_with(
+            "the stored lane run states no revision: it holds no regular file results.json there"
+        ),
         "{refused}"
     );
     assert!(!refused.contains("row-quint-bound"), "{refused}");
     results(&stopped);
-    assert_eq!(bound(&stopped), Ok(()));
+    assert_eq!(bound(&stopped), Ok(None));
     let join = made("join");
     let (first, second) = (made("join/shards/first"), made("join/shards/second"));
     results(&first);
@@ -778,7 +807,7 @@ fn a_stored_run_that_states_no_revision_is_refused() {
     );
     assert!(!refused.contains("row-quint-bound"), "{refused}");
     results(&second);
-    assert_eq!(bound(&join), Ok(()));
+    assert_eq!(bound(&join), Ok(None));
     let (empty, lone) = (made("empty"), made("lone"));
     made("empty/shards");
     let refused = bound(&empty).expect_err("a join with no shard");
@@ -795,7 +824,11 @@ fn a_stored_run_that_states_no_revision_is_refused() {
         "results beside the shards are none of a join"
     );
     results(&made("lone/shards/first"));
-    assert_eq!(bound(&lone), Ok(()), "a join of one shard with its results");
+    assert_eq!(
+        bound(&lone),
+        Ok(None),
+        "a join of one shard with its results"
+    );
     let directory = made("directory");
     fs::create_dir(directory.join("results.json")).expect("a directory of the results' name");
     assert!(bound(&directory).is_err(), "a directory is no results");
@@ -814,7 +847,7 @@ fn a_stored_run_that_states_no_revision_is_refused() {
     let (lists, taken) = (fs::read_dir(&shards).is_ok(), bound(&locked));
     mode(0o700).expect("the mode is given back");
     match lists {
-        true => assert_eq!(taken, Ok(())),
+        true => assert_eq!(taken, Ok(None)),
         false => {
             let refused = taken.expect_err("shards that cannot be listed");
             let unlisted = "the shards of the stored lane run cannot be listed: ";
@@ -822,4 +855,164 @@ fn a_stored_run_that_states_no_revision_is_refused() {
             assert!(!refused.contains("row-quint-bound"), "{refused}");
         }
     }
+}
+
+/// The arm tests each entry of a join's `shards` as the directory lists it, by the entry's own
+/// kind. A regular file among the shards is no shard's directory: a join whose shards each
+/// hold their results is taken beside one, where an arm that asks every entry for results
+/// refuses the join by the file's name as a shard that was stopped, and a `shards` of such
+/// files alone lists no shard. Of two shards with no results the refusal names the least,
+/// `a` ahead of `b`, whatever order a file system lists them in, and a directory of the
+/// results' name is no results: the refusal says that no regular file stands there.
+#[test]
+fn a_join_s_entries_are_tested_by_their_kind_and_the_least_shard_with_no_results_is_named() {
+    let scratch = Scratch::new("row-quint-entries");
+    let made = |path: &str| {
+        let directory = scratch.0.join(path);
+        fs::create_dir_all(&directory).expect("a directory is made");
+        directory
+    };
+    let results = |directory: &Path| {
+        fs::write(directory.join("results.json"), "no JSON").expect("the results are written");
+    };
+    let bound = |evidence: &Path| {
+        let bound = Quint.bound(COMMIT, evidence);
+        bound.map_err(|refused| refused.reason().to_string())
+    };
+    let join = made("join");
+    results(&made("join/shards/first"));
+    results(&made("join/shards/second"));
+    fs::write(join.join("shards/notes.txt"), "no shard").expect("a file among the shards");
+    assert_eq!(bound(&join), Ok(None), "a regular file among the shards");
+    let filed = made("filed");
+    made("filed/shards");
+    fs::write(filed.join("shards/notes.txt"), "no shard").expect("a file among the shards");
+    let refused = bound(&filed).expect_err("a join of no shard's directory");
+    let none = "the stored lane run states no revision: its shards lists no directory of a shard, ";
+    assert!(refused.starts_with(none), "{refused}");
+    let pair = made("pair");
+    for shard in ["pair/shards/b", "pair/shards/a", "pair/shards/c"] {
+        made(shard);
+    }
+    results(&scratch.0.join("pair/shards/c"));
+    fs::create_dir(scratch.0.join("pair/shards/b/results.json")).expect("a directory");
+    let refused = bound(&pair).expect_err("two shards with no results");
+    let least = "the stored lane run states no revision in its shard a: it holds no regular file results.json there";
+    assert!(refused.starts_with(least), "{refused}");
+    assert!(!refused.contains("row-quint-entries"), "{refused}");
+}
+
+/// A first-shard mismatch from `credit` to a written receipt. The lane's receipt is shaped as
+/// the lane's judge derives it for a join that a mismatch ended in its first shard: a
+/// completed run whose selection is not credited and names the judge's reason, no execution,
+/// no line of tool provenance, and the join's `quint-shards.json` and `pins.txt` bound by the
+/// digests of the texts the judge writes where no shard passed, an empty object and an empty
+/// line. `credit` refuses that receipt by its selection, by the missing provenance, by the
+/// zero executions and, under the record, by its case with no `ok` outcome, in that order.
+/// The command's judgment of those refusals over that receipt is the record's mismatch under
+/// the Quint arm, with the case's refusal as its detail, and the receipt written for it holds
+/// that outcome and that detail in its key. Under an arm that passes nothing over, the same
+/// refusals end as the tool failure of the missing provenance, which leaves no receipt of a
+/// mismatch: so the mismatch rests on the arm's reading of the receipt and on the order of
+/// `credit`'s refusals together.
+#[test]
+fn a_first_shard_mismatch_runs_from_credit_s_refusals_to_a_written_receipt() {
+    let world = World::new("row-quint-first-shard");
+    let (manifest, pins) = ("{}\n", "\n");
+    fs::write(world.evidence().join("quint-shards.json"), manifest).expect("the manifest");
+    fs::write(world.evidence().join("pins.txt"), pins).expect("the pins");
+    let digest = |text: &str| format!(r#""{}""#, hexdigest(text.as_bytes()));
+    let reason = "the runner exited 1: it refused q1 by its outcome: its outcome";
+    let (manifest, pins, reason) = (digest(manifest), digest(pins), format!(r#""{reason}""#));
+    let receipt = planted(
+        honest("quint", "null", "null"),
+        &[
+            ("inputs:quint-shards.json", &manifest),
+            ("inputs:pins.txt", &pins),
+            ("tool.provenance", "[]"),
+            ("selection.credited", "false"),
+            ("selection.reason", &reason),
+            ("executions", "0"),
+            ("executed", "[]"),
+        ],
+    );
+    let (records, refusals) =
+        credited(&world, ("quint", None), &receipt, None, &Cell::new(0), true)
+            .expect("credit judges the receipt");
+    let codes: Vec<(&str, String)> = refusals
+        .iter()
+        .map(|refused| (refused.code, json::line(&refused.record)))
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            ("selection-refused", "null".to_owned()),
+            ("missing-provenance", "null".to_owned()),
+            ("zero-executions", "null".to_owned()),
+            ("missing-result", r#""open""#.to_owned()),
+        ]
+    );
+    let lane = Judged {
+        records,
+        refusals,
+        receipt,
+        passed: Vec::new(),
+    };
+    let scratch = Scratch::new("row-quint-first-shard-run");
+    let checkout = checkout(&scratch.0, listing(&scratch, &cases()));
+    let environ = Environ::new();
+    let judge = Judge {
+        row: "e-open-holds",
+        ..judge(Selection::Record("open"))
+    };
+    let run = run(
+        &checkout,
+        &environ,
+        &judge,
+        [MODEL, DROP[0], DROP[1], "Safe"],
+    );
+    let said = |fault: super::Fault| fault.reason().to_string();
+    let ended = verdict(&run, &Quint, &lane, &[], false).map_err(said);
+    let ended = ended.expect("the judgment ends");
+    let detail = "open: quint missing-result: q1 has no ok outcome";
+    assert_eq!(
+        (ended.outcome, ended.detail.as_str(), ended.said.as_str()),
+        (Outcome::Mismatch, detail, "")
+    );
+    let other = verdict(&run, &Workspace, &lane, &[], false).map_err(said);
+    let other = other.expect("the judgment ends");
+    assert_eq!(
+        (other.outcome, other.detail.as_str()),
+        (Outcome::Failure, "open: quint missing-provenance")
+    );
+    let place = scratch.0.join("r.json");
+    // Each directory above the place is read as the caller's alone, whoever owns the temporary
+    // directory of the host the case runs on.
+    let place = placed_by(&place, &[], &|_| Ok(Vec::new()), identity);
+    let place = place.map_err(said).expect("the place");
+    let written = written(
+        &place,
+        &Receipt {
+            row: judge.row,
+            mode: "live",
+            command: &judge.words(),
+            inputs: &[],
+            outcome: ended.outcome,
+            detail: &ended.detail,
+            started: "2026-01-01T00:00:00Z",
+            seconds: 0.0,
+            commit: COMMIT,
+        },
+    );
+    written.map_err(said).expect("the receipt is written");
+    let text = fs::read_to_string(scratch.0.join("r.json")).expect("the receipt reads");
+    let Ok(Value::Object(receipt)) = json::parse(&text) else {
+        panic!("the receipt is an object: {text}");
+    };
+    let Some(Value::Object(key)) = receipt.get("key") else {
+        panic!("the receipt holds its key: {text}");
+    };
+    let held = |name: &str| key.get(name).map(json::line);
+    assert_eq!(held("outcome").as_deref(), Some(r#""mismatch""#));
+    assert_eq!(held("detail"), Some(format!(r#""{detail}""#)));
 }

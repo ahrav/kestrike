@@ -11,6 +11,7 @@ use crate::failover::report::RecoveryStatus;
 use crate::failover::restart::tests::shard_now;
 use crate::host::fallback::{Fallback, Held, Verdict, fall_back};
 use crate::host::recover_tests::own_holds;
+use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate};
 use crate::storage::device::sim::{Captured, Media, SimControl};
 use crate::storage::device::{BlockWrite, CommandToken, Operation};
@@ -26,7 +27,7 @@ const T0: u64 = 9_000_000_000;
 const PAST: u64 = T0 + 3_600_000_000_000;
 const ROOT_BYTES: u64 = crate::failover::records::ROOT_UNITS * IO_UNIT as u64;
 
-fn beyond_root(control: &SimControl) -> usize {
+pub(super) fn beyond_root(control: &SimControl) -> usize {
     (control.capture().events.iter())
         .filter(|event| {
             matches!(event, Captured::Submitted { operation: Operation::Read, device, .. }
@@ -87,7 +88,7 @@ fn held_bring_up(store: &Shared, media: &Media, nth_root_read: usize) -> Seen {
     let mut budget = EngineBudget::new(1 << 26);
     let brought = inline(|| {
         bring_up(
-            &HostGate::qualified(),
+            (&HostGate::qualified(), &Source::INITIAL),
             tenure,
             attachment(&volume_storage),
             endpoint(&wire, &receive),

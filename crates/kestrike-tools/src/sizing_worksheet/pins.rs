@@ -1,17 +1,19 @@
 use std::ffi::OsStr;
-use std::fs::{File, OpenOptions};
+use std::fs::{self, File};
 use std::io;
 use std::ops::Range;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use super::WORKSHEET;
 use super::spans::members;
 use crate::hit_gate::{Form, Refusal, read_open};
-use crate::json::{self, Object, Value};
+use crate::json::{Object, Value};
 use crate::plants::files::strerror;
 use crate::python::hexdigest;
+use crate::recovery_packages;
 use crate::text::{Text, text};
+use crate::verify_receipts::{Link, open_nowait};
 
 /// The acceptance record's path under the checkout's top.
 pub const ACCEPTANCE: &str = "verification/measurement/acceptance.json";
@@ -36,13 +38,15 @@ impl Record {
     ) -> Result<Option<Self>, Refusal> {
         let place = top.join(path);
         let named = Text::from(what);
-        let file = match OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-            .open(&place)
-        {
+        let file = match open_nowait(&place, Link::Followed) {
             Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error)
+                if error.kind() == io::ErrorKind::NotFound
+                    && fs::symlink_metadata(&place)
+                        .is_err_and(|lookup| lookup.kind() == io::ErrorKind::NotFound) =>
+            {
+                return Ok(None);
+            }
             Err(error) => {
                 return Err(Refusal::refused(text!(
                     what,
@@ -54,6 +58,7 @@ impl Record {
             }
         };
         let data = read_open(file, &place, Form::Text, &named, None)?;
+        recovery_packages::parse(&data, &named)?;
         let unpinned = || {
             Refusal::refused(text!(
                 what,
@@ -67,10 +72,6 @@ impl Record {
             ))
         };
         let text = String::from_utf8(data).map_err(|_| unpinned())?;
-        let document = text.strip_prefix(MARK).unwrap_or(&text);
-        if json::try_parse_unique(document)?.is_err() {
-            return Err(unpinned());
-        }
         let pin = span(&text, owner, pin)?.ok_or_else(unpinned)?;
         Ok(Some(Self { text, pin }))
     }

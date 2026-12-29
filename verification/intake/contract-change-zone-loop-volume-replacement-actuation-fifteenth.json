@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-volume-replacement-actuation-fifteenth",
+  "kind": "contract-change",
+  "changed": "The invariant of zone-loop-volume-replacement-actuation restates the loss fence's settle origin on a moved shard version: the fence raises its origin to a tick behind each survey whose witness reads a shard version another writer moved, the origin a fence made at that survey takes, where it had raised it to that survey's time. A second reconciler that sends the fence's detach and then waits ahead of its own fence on each survey behind it writes no barrier at its detach's return, so the first reconciler read only the moved version of the second's first barrier and held its first listing a settle period behind its own survey of the detach's tick, one tick short of the settle period behind the detach's return that the record states. ZoneLoop::fence (failover/zone_loop/reclaim.rs) now takes made.max(floor) in place of at.max(floor) on a moved read. Each step that writes the flip takes the test-only StandbyGate, so the change reaches the zone-loop and fleet worlds and no step of the shipped reconciler.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-volume-replacement-actuation",
+    "reason": "The invariant states the change in the clause \"and a tick behind each survey where it read a shard version another writer moved, the origin a fence made at that survey takes\" and in the clause \"holds the flip at least a tick and two settle periods behind that detach, the second reconciler's waits ahead of its fence behind its detach, which write no barrier at its return, among them\". failover::zone_loop::tests::replace::barrier::a_second_loop_that_waits_ahead_of_its_fence_behind_its_detach_holds_the_flip_a_tick_and_two_settle_periods_behind_it runs two loops over one store, the second detaching the relisted owner, and asserts the flip at least a tick and two settle periods behind that detach where the second loop reads the loss and a healthy spare on each later survey and where it waits Unconfirmed, Unhealthy or Unlisted on each; with the origin at the survey's time the Unconfirmed arm fails with the flip 600 s behind the detach, where the bound is 610 s."
+  }
+}

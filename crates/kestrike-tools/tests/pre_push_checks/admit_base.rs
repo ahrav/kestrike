@@ -189,56 +189,71 @@ fn image(parent: u32, tool: &str) -> Option<Vec<String>> {
 
 /// The hook sets the admission's `argv[0]` to `/proc/self/exe`, `argv[1]` to the worktree's path and
 /// `argv[2..4]` to `verify-receipts`, `admit`. Where the tip's argument rules take a base, `--base`
-/// and the merge base follow as two further arguments. The tip holds a link at `scripts` to a
-/// directory outside the repository whose `test-inventory.json` is a FIFO. The image blocks while
-/// opening the FIFO for reading until the case opens the write end, and the case reads the image's
-/// argument vector from `/proc` before it does. The image then reads an empty inventory through the
-/// FIFO and crashes. The weakened-test scan refuses the link, so the push lists the scan and
-/// then the admission as its failures.
+/// and the merge base follow. The case fills the push's standard output pipe before the hook
+/// starts, so the image blocks writing its document while the case reads its argument vector
+/// from `/proc`. The image refuses the fixture's tree, so the admission is the push's one failure.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_admission_s_image_starts_with_the_tip_s_worktree_the_tool_s_words_and_the_base() {
-    use super::push::{directory, finished, waited};
-    use std::os::unix::ffi::OsStrExt;
+    use super::push::{Tool, filled, finished, waited};
+    use std::io::{Read, Write};
+    use std::os::fd::AsRawFd;
     use std::os::unix::fs::OpenOptionsExt;
+    use std::process::Stdio;
     let fx = Fixture::admitting();
-    let held = fx.temp.join("held");
-    directory(&held, 0o700);
-    let fifo = held.join("test-inventory.json");
-    let named = std::ffi::CString::new(fifo.as_os_str().as_bytes()).expect("a path");
-    // SAFETY: `mkfifo` reads the NUL-terminated `named`, which outlives the call.
-    let made = unsafe { libc::mkfifo(named.as_ptr(), 0o600) };
-    assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
-    let target = held.to_str().expect("the fixture's path is UTF-8");
-    let bare = fx.link("scripts", target);
-    fx.git(&["checkout", "-q", "--detach", &fx.base]);
-    let first = fx.commit(&[(ADMISSION, &taught())]);
-    let head = fx.link("scripts", target);
+    let plain = fx.commit(&[("verification/control-less.json", "{}")]);
+    let (first, head) = first_and_head(&fx);
     let parents = [
         fx.tmp.clone(),
         std::fs::canonicalize(&fx.tmp).expect("the tool's TMPDIR resolves"),
     ];
     let rows = [
-        (&bare, &fx.base, vec!["--base", fx.base.as_str()]),
+        (&plain, &fx.base, vec!["--base", fx.base.as_str()]),
         (&head, &first, vec!["--base", fx.base.as_str()]),
     ];
     for (tip, remote, based) in rows {
-        let tool = fx.start(&Fixture::input(&[(tip, remote)]));
+        let (mut reader, writer) = std::io::pipe().expect("the pipe is made");
+        let filler = std::fs::File::options()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(format!("/proc/self/fd/{}", writer.as_raw_fd()))
+            .expect("the pipe's writing end opens again");
+        let held = filled(&filler);
+        drop(filler);
+        let tool = {
+            let mut command = fx.tool();
+            let mut child = command
+                .stdin(Stdio::piped())
+                .stdout(writer)
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("the tool starts");
+            let mut stdin = child.stdin.take().expect("standard input is piped");
+            stdin
+                .write_all(Fixture::input(&[(tip, remote)]).as_bytes())
+                .expect("the ref lines are written");
+            Tool::from(child)
+        };
         let mut argv = None;
         let found = waited(|| {
             argv = image(tool.id(), "verify-receipts");
             argv.is_some()
         });
-        let released = waited(|| {
-            std::fs::OpenOptions::new()
-                .write(true)
-                .custom_flags(libc::O_NONBLOCK)
-                .open(&fifo)
-                .is_ok()
+        let drained = std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            reader
+                .read_to_end(&mut bytes)
+                .expect("the tool's standard output reads");
+            bytes
         });
-        let run = finished(tool);
+        let mut run = finished(tool);
+        assert!(
+            waited(|| drained.is_finished()),
+            "{based:?}: a process the tool started holds its standard output"
+        );
+        let bytes = drained.join().expect("the reading thread ends");
+        assert!(held > 0, "{based:?}: the case fills the pipe");
         assert!(found, "{based:?}: no image waits: {}", run.stderr);
-        assert!(released, "{based:?}: no image opens the FIFO");
         let argv = argv.expect("the image's argument vector is read");
         let tree = std::path::Path::new(&argv[1]);
         assert!(
@@ -248,10 +263,14 @@ fn the_admission_s_image_starts_with_the_tip_s_worktree_the_tool_s_words_and_the
         assert_eq!(argv[0], "/proc/self/exe", "{argv:?}");
         assert_eq!(argv[2..4], ["verify-receipts", "admit"], "{argv:?}");
         assert_eq!(argv[4..], based, "{argv:?}");
+        let (zeros, document) = bytes
+            .split_at_checked(held)
+            .expect("the pipe held the case's bytes");
+        assert!(zeros.iter().all(|byte| *byte == 0), "{based:?}");
+        run.stdout = String::from_utf8(document.to_vec()).expect("the document is UTF-8");
         let command = [&[ADMIT][..], &based].concat().join(" ");
         admits(&run, &[&command]);
-        let scan = format!("scripts/tool.sh scan-weakened-tests --base {remote} --head {tip}");
-        assert_eq!(run.failures(), [scan.as_str(), command.as_str()]);
+        assert_eq!(run.failures(), [command.as_str()]);
         assert!(fx.ran().is_empty(), "{based:?}: {:?}", fx.ran());
     }
 }

@@ -1,30 +1,48 @@
 //! The module declares suffix recovery and planned-exit checks.
 //!
 //! A run is a recipe of model actions that restricts the scheduler to one schedule. Its safety case checks
-//! `safety` over the whole recipe and the run's outcome in its last state; its `-reached` twin shows the recipe
-//! ends in a state holding that outcome. A mutant replaces model text and declares a violating trace of its
-//! recipe's length plus one states. A case concatenates a recipe's parts in turn order, so related recipes
-//! share turns.
+//! `safety` over the whole recipe and the run's outcome in its last state. Its `-reached` twin witnesses the
+//! final outcome with a violating trace of exactly one more state than the recipe has actions. A mutant
+//! replaces model text and declares a violating trace with one more state than its recipe has actions. A
+//! case concatenates a recipe's parts in turn order, so related recipes share turns.
 //!
 //! A trace of a recipe's length plus one states holds the initial state and the state after each action.
+//!
+//! The replay case comes last and binds one committed trace for each run, the recipe as the unchanged model
+//! takes it under the run's settings. The replay against the suffix log and its store steps drives each trace's
+//! leading steps.
 
 use std::ffi::{OsStr, OsString};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::dispatch::{InputTexts, Module, read_model_closing as read};
 use super::tenure::prefixed;
-use super::{Case, CaseFields, Command, Depth, Expected, Family, Refusal, Settings, Traces, forms};
+use super::{
+    Case, CaseFields, Command, Declaration, Depth, Expected, Family, Refusal, Settings, Trace,
+    Traces, forms,
+};
 use crate::fixtures::case::{grouped, module};
-use crate::fixtures::close;
-use crate::json::Integer;
-use crate::paths;
+use crate::fixtures::{self, close};
+use crate::json::{Integer, Object, Value};
 
 #[cfg(test)]
 #[path = "suffix_tests.rs"]
 mod tests;
 
-const FAMILY: &str = "suffix";
+pub(super) const FAMILY: &str = "suffix";
+const MODEL: &str = "suffix.qnt";
+const FIXTURES: &str = "crates/kestrike/src/storage/suffix_replay_fixtures";
+const REPLAY_TEST: &str = "storage::suffix_replay_tests::generated_suffix_traces_replay";
+/// The seed of every replay trace.
+const REPLAY_SEED: u64 = 0x5f00;
+/// The actions the replay has a call for. It compares each trace up to its first step of another action, and the run of
+/// [`LANDS_BEHIND_THE_FRONT`] up to an earlier one.
+#[rustfmt::skip]
+const DRIVEN: &[&str] = &["fill", "evict", "replace", "seal", "land", "complete", "certify", "extend", "publish",
+                          "startPass", "publishPass"];
+/// The run the replay stops ahead of a step of those actions, and the steps it drives of it: the next one lands a block
+/// behind the front pending one, and the log hands its writer the front block alone.
+const LANDS_BEHIND_THE_FRONT: (&str, usize) = ("frontierBehindHole", 8);
 
 const CONSTANTS: &[(&str, &str)] = &[("BOUND", "12"), ("UNCERTIFIED", "4")];
 const SEARCH_BOUND: usize = 9;
@@ -308,8 +326,98 @@ pub(super) const SUFFIX: Family = Family {
     },
     inputs,
     argv: command,
-    binds_traces: Traces::None,
+    binds_traces: Traces::Bound(|_| declaration()),
 };
+
+/// A run that a trace replays: its name, its recipe and the settings its case binds.
+type Replayed = (&'static str, Vec<&'static str>, Settings);
+
+/// Each run with its settings, which [`recipe_settings`] checks as it does the registered run's: one replay trace a
+/// run.
+fn replayed() -> Result<Vec<Replayed>, Refusal> {
+    let runs = RUNS.iter().chain(HANDOFF_RUNS);
+    runs.map(|&(name, recipe, _)| {
+        let recipe = recipe.concat();
+        let settings = recipe_settings(name, recipe.len(), run_settings(name))?;
+        Ok((name, recipe, settings))
+    })
+    .collect()
+}
+
+/// The model's `UNCERTIFIED` under a run's `settings`, the value its case text binds. A trace records it beside its
+/// recipe, and the replay opens its log under that limit.
+fn uncertified(settings: &Settings) -> Value {
+    let bound = Settings::overlaid(CONSTANTS, settings);
+    let limit = bound
+        .entries()
+        .iter()
+        .find(|(name, _)| name == "UNCERTIFIED");
+    let (_, value) = limit.expect("the constants bind UNCERTIFIED");
+    Value::Integer(Integer::from_digits(false, value).expect("a limit is a count of blocks"))
+}
+
+/// # Panics
+///
+/// Where [`replayed`] refuses a run, as the listing of the family's cases does.
+pub(crate) fn writer_traces() -> Vec<fixtures::Trace> {
+    let runs = replayed().unwrap_or_else(|refusal| panic!("{refusal}"));
+    runs.into_iter()
+        .map(|(name, recipe, settings)| {
+            let case = case_text(&settings, "", &recipe);
+            let meta = vec![("uncertified", uncertified(&settings))];
+            let recipe = recipe.into_iter().map(String::from).collect();
+            fixtures::Trace::directed(name.into(), REPLAY_SEED, recipe, case, meta)
+        })
+        .collect()
+}
+
+/// The leading actions of `recipe`, the one of the run `name`, that the replay drives. A recipe's entry may pick
+/// arguments ahead of its action.
+fn driven(name: &str, recipe: &[&str]) -> usize {
+    let taken = |entry: &&&str| {
+        let call = entry
+            .rsplit_once(".oneOf() ")
+            .map_or(**entry, |(_, call)| call);
+        let action = call.split_once('(').map_or(call, |(action, _)| action);
+        DRIVEN.contains(&action)
+    };
+    let (run, stop) = LANDS_BEHIND_THE_FRONT;
+    let most = if name == run { stop } else { recipe.len() };
+    recipe.iter().take(most).take_while(taken).count()
+}
+
+/// What each trace of `declared` ran under, by its name: the bound its case text binds, which is its recipe's length,
+/// and its uncertified limit, beside the count of `driven` that the replay drives of it.
+pub(super) fn trace_bounds(declared: &Declaration, driven: &[Integer]) -> Object {
+    let mut bounds = Object::new();
+    for (trace, driven) in declared.traces().iter().zip(driven) {
+        let limit = trace.metadata().get("uncertified");
+        let limit = limit.expect("the declaration gives each trace its limit");
+        let mut own = Object::new();
+        own.insert("BOUND", Value::Integer(trace.steps().clone()));
+        own.insert("UNCERTIFIED", limit.clone());
+        own.insert("driven", Value::Integer(driven.clone()));
+        bounds.insert(trace.name(), Value::Object(own));
+    }
+    bounds
+}
+
+/// Each committed trace binds by its recipe, its count of steps, its uncertified limit and the model's digest, and
+/// declares the steps the replay drives of it.
+fn declaration() -> Result<Declaration, Refusal> {
+    let traces = replayed()?
+        .into_iter()
+        .map(|(name, recipe, settings)| {
+            let actions = recipe.iter().map(|&action| Value::String(action.into()));
+            let mut metadata = Object::new();
+            metadata.insert("recipe", Value::Array(actions.collect()));
+            metadata.insert("steps", Value::Integer(Integer::from(recipe.len())));
+            metadata.insert("uncertified", uncertified(&settings));
+            Trace::new(name, MODEL, metadata)?.driven(driven(name, &recipe))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Declaration::new(FIXTURES, FAMILY, traces)
+}
 
 fn settings(bound: usize, more: &[(&str, &str)]) -> Settings {
     let mut settings = Settings::default();
@@ -318,6 +426,18 @@ fn settings(bound: usize, more: &[(&str, &str)]) -> Settings {
         settings.insert(name.into(), value.into());
     }
     settings
+}
+
+fn recipe_settings(name: &str, len: usize, more: Pairs) -> Result<Settings, Refusal> {
+    if more.iter().any(|&(key, _)| key == "BOUND") {
+        return Err(Refusal(format!(
+            "{name}: BOUND comes from the recipe's length"
+        )));
+    }
+    if len == 0 {
+        return Err(Refusal(format!("{name}: a recipe holds an action")));
+    }
+    Ok(settings(len, more))
 }
 
 fn run_settings(run: &str) -> Pairs {
@@ -350,8 +470,7 @@ fn cases(_witness_model: Option<&str>) -> Result<Vec<Case>, Refusal> {
     }
     for &(name, recipe, outcome) in RUNS {
         let recipe = recipe.concat();
-        let bound = settings(recipe.len(), run_settings(name));
-        cases.extend(run_cases(name, &recipe, outcome, bound)?);
+        cases.extend(run_cases(name, &recipe, outcome, run_settings(name))?);
     }
     for &(name, run, property, mutations) in MUTANTS {
         let Some(&(_, run_recipe, _)) = RUNS.iter().find(|row| row.0 == run) else {
@@ -373,6 +492,12 @@ fn cases(_witness_model: Option<&str>) -> Result<Vec<Case>, Refusal> {
     }
     handoff_cases(&mut cases)?;
     fallback_cases(&mut cases)?;
+    let replay = CaseFields {
+        command: Command::Replay,
+        family: FAMILY.into(),
+        ..CaseFields::new("suffix-replay")
+    };
+    cases.push(Case::try_from(replay)?);
     Ok(cases)
 }
 
@@ -430,8 +555,7 @@ fn handoff_cases(cases: &mut Vec<Case>) -> Result<(), Refusal> {
     }
     for &(name, recipe, outcome) in HANDOFF_RUNS {
         let recipe = recipe.concat();
-        let bound = settings(recipe.len(), &[]);
-        cases.extend(run_cases(name, &recipe, outcome, bound)?);
+        cases.extend(run_cases(name, &recipe, outcome, run_settings(name))?);
     }
     for &(name, property, recipe, mutations) in HANDOFF_MUTANTS {
         cases.push(mutant(name, property, recipe, mutations, &[])?);
@@ -450,7 +574,7 @@ fn mutant(
     let mut f = forms::declaration(FAMILY, format!("{FAMILY}-mutant-{name}"));
     f.invariant = Some(property.into());
     f.expected = Expected::Violation;
-    f.settings = settings(recipe.len(), more);
+    f.settings = recipe_settings(&f.name, recipe.len(), more)?;
     f.trace = Some(Integer::from(recipe.len() + 1));
     f.recipe = recipe.into_iter().map(String::from).collect();
     f.mutations = mutations
@@ -460,18 +584,18 @@ fn mutant(
     Case::try_from(f)
 }
 
-/// A run's safety case and its `-reached` twin share the recipe and `settings`. The twin checks `unreached`.
+/// A run's safety case and its `-reached` twin share the recipe and settings. The twin checks `unreached`.
 /// A trace shorter than the twin's declared length ends before the recipe's last action.
 fn run_cases(
     name: &str,
     recipe: &[&str],
     outcome: &str,
-    settings: Settings,
+    more: Pairs,
 ) -> Result<[Case; 2], Refusal> {
     let len = recipe.len();
     let mut run = forms::declaration(FAMILY, format!("{FAMILY}-run-{name}"));
     run.recipe = recipe.iter().map(|&action| action.into()).collect();
-    run.settings = settings;
+    run.settings = recipe_settings(&run.name, len, more)?;
     let mut reached = run.clone();
     run.invariant = Some("runSafety".into());
     run.extra = format!("  val runSafety = safety and (turn == {len} implies ({outcome}))\n");
@@ -483,38 +607,38 @@ fn run_cases(
     Ok([Case::try_from(run)?, Case::try_from(reached)?])
 }
 
-/// `inputs` relies on the caller to trust `source` when opening `source/suffix.qnt`.
-pub(super) fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
-    let f = case.fields();
-    let path = PathBuf::from(OsString::from_vec(paths::pure_bytes(&paths::join(
-        source.as_os_str().as_bytes(),
-        b"suffix.qnt",
-    ))));
-    let model =
-        read(&path, close).map_err(|e| Refusal(format!("{}: {}: {e}", f.name, path.display())))?;
-    let model = forms::mutate(case, model)?;
+/// The text of `case.qnt`: the model with each constant bound to its entry of `settings` or to its default, then
+/// `extra`, then the action `recipe` where `recipe` holds an action. An entry that names no constant is left out.
+fn case_text(settings: &Settings, extra: &str, recipe: &[&str]) -> String {
     let bindings = CONSTANTS
         .iter()
         .map(|&(name, default)| {
-            let set = f.settings.entries().iter().find(|(key, _)| key == name);
+            let set = settings.entries().iter().find(|(key, _)| key == name);
             format!("{name} = {}", set.map_or(default, |(_, value)| value))
         })
         .collect::<Vec<_>>()
         .join(", ");
+    let extra = extra.to_owned() + &grouped(Some(recipe));
+    module("suffixCase", FAMILY, &bindings, &extra)
+}
+
+/// `inputs` relies on the caller to trust `source` when opening `source/suffix.qnt`.
+pub(super) fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
+    let f = case.fields();
+    let path = forms::pure_joined(source, MODEL);
+    let model =
+        read(&path, close).map_err(|e| Refusal(format!("{}: {}: {e}", f.name, path.display())))?;
+    let model = forms::mutate(case, model)?;
     let recipe: Vec<&str> = f.recipe.iter().map(String::as_str).collect();
-    let extra = f.extra.clone() + &grouped(Some(&recipe));
     Ok(vec![
-        ("suffix.qnt".into(), model),
-        (
-            "case.qnt".into(),
-            module("suffixCase", FAMILY, &bindings, &extra),
-        ),
+        (MODEL.into(), model),
+        ("case.qnt".into(), case_text(&f.settings, &f.extra, &recipe)),
     ])
 }
 
 /// # Errors
 ///
-/// `command` returns an error when a non-typecheck suffix command has invariant `None`.
+/// `command` returns an error when a suffix command other than a typecheck or a replay has invariant `None`.
 fn command(
     case: &Case,
     quint: &OsStr,
@@ -524,11 +648,14 @@ fn command(
 ) -> Result<Vec<OsString>, Refusal> {
     let f = case.fields();
     if f.command == Command::Typecheck {
-        return Ok(forms::typecheck_argv(quint, "suffix.qnt"));
+        return Ok(forms::typecheck_argv(quint, MODEL));
+    }
+    if f.command == Command::Replay {
+        return Ok(forms::replay_argv(REPLAY_TEST));
     }
     let Some(invariant) = f.invariant.as_deref() else {
         return Err(Refusal(format!(
-            "{}: a {FAMILY} command other than a typecheck needs an invariant",
+            "{}: a {FAMILY} command needs an invariant",
             f.name
         )));
     };

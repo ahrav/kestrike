@@ -17,19 +17,15 @@
 //!   both findings are `Valid` at the two offsets with every chunk crc of the fixtures, and no read is
 //!   refused.
 //!
-//! The offsets the first test refuses are the chunk reads the unrefused scan makes inside the second record:
-//! its reads that start past the record's first byte, one per chunk of the header's table, tiling the payload.
-//!
 //! Each test copies what the scan returned and what the image saw into plain values and asserts afterwards.
 
 use std::cell::RefCell;
 use std::io;
 
 use super::vector_tests::{Vector, vector};
-use super::{Crc32c, Image, RecordConfig, Report, Verdict, Window, inspect};
+use super::{Crc32c, Image, Report, Verdict, Window, inspect};
 
 const UNIT: usize = 4096;
-const CHUNK: u32 = 4096;
 
 /// The payload of the error a refused read returns: the offset the read started at.
 #[derive(Debug, PartialEq, Eq)]
@@ -83,9 +79,6 @@ struct Observed {
 }
 
 fn observe(bytes: &[u8], refuse: Option<u64>) -> Observed {
-    let config = RecordConfig { chunk_len: CHUNK }
-        .validate()
-        .expect("a valid chunk length");
     let window = Window::new(0, bytes.len() as u64, bytes.len() as u64).expect("the whole image");
     let image = Refusing {
         bytes,
@@ -93,7 +86,7 @@ fn observe(bytes: &[u8], refuse: Option<u64>) -> Observed {
         reads: RefCell::new(Vec::new()),
     };
     let mut findings = Vec::new();
-    let outcome = inspect(&image, window, Crc32c::detect(), &config, |finding| {
+    let outcome = inspect(&image, window, Crc32c::detect(), |finding| {
         findings.push((finding.offset, finding.verdict, finding.chunk_crcs));
         Ok(())
     })
@@ -111,14 +104,14 @@ fn observe(bytes: &[u8], refuse: Option<u64>) -> Observed {
     }
 }
 
-/// The offset and length of each chunk read of `record`, whose header starts at `offset`, as a scan with
-/// no refused read made them: the reads that start past the header's first byte. They are one read per
-/// chunk of the header's table and tile the record's payload in order.
+/// The offset and length of each chunk read of `record`, whose header starts at `offset`. In `clean`, all
+/// reads succeed. Each chunk listed in the header accounts for one read; together the reads cover the
+/// payload contiguously in table order.
 fn chunk_reads(clean: &Observed, record: &Vector, offset: u64) -> Vec<(u64, usize)> {
     let chunks: Vec<(u64, usize)> = clean
         .reads
         .iter()
-        .filter(|&&(read, ..)| read > offset)
+        .filter(|&&(read, ..)| read >= offset + record.header_bytes as u64)
         .map(|&(read, len, _)| (read, len))
         .collect();
     assert_eq!(chunks.len(), record.chunk_count as usize, "{chunks:?}");

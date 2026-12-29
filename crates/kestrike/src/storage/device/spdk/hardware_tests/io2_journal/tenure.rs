@@ -21,8 +21,9 @@ use super::super::io2::tenure::held_form;
 use super::layout::Planned;
 use crate::failover::records::{Layout, ShardRecord};
 use crate::failover::retire::Target;
+use crate::storage::checkpoint::tests::open_suffix_under_refused_bounds;
 use crate::storage::checkpoint::{
-    Checkpoint, PossiblyNamed, StagedCheckpoint, SuffixBounds, open_suffix, publish,
+    Checkpoint, PossiblyNamed, StagedCheckpoint, SuffixBounds, publish,
 };
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::suffix::SuffixLog;
@@ -325,8 +326,8 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
             return Err(Cut::new("state-directory"));
         }
         let dir = lock.map_or_else(|| Ok(dir.to_owned()), |lock| held_form(lock, dir))?;
-        let device = rig.device_dir().map_err(Cut::from)?.to_owned();
-        if overlap(&dir, &device) != Overlap::Apart {
+        let (device, held) = rig.device_dir().map_err(Cut::from)?;
+        if overlap(&dir, device) != Overlap::Apart {
             return Err(Cut::new("state-directory"));
         }
         let cap = rig.cap();
@@ -337,7 +338,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
         admit()?;
         let authority = rig.authority().map_err(Cut::from)?;
         session = Some(authority.session().get());
-        revoke(&device, rig.serial())
+        revoke(held.as_ref(), rig.serial())
             .and_then(|()| state::retire(&dir, state::OWNER))
             .map_err(|error| Cut::new(format!("owner-file {:?}", error.kind())))?;
         // The cold tenure writes its checkpoint under the plan's layout, which its attach binds.
@@ -573,7 +574,9 @@ impl<'s, 'a, D: Disk> Tenure<'s, 'a, D> {
         checkpointed?;
         finished.map_err(|error| Cut::new(format!("capture-finish {error:?}")))?;
         let (set, held) = (&mut store.possible, (store.read, store.own));
-        let opened = open_suffix(&mut store.client, set, held, (storage, &[]), bounds).0;
+        let opened =
+            open_suffix_under_refused_bounds(&mut store.client, set, held, (storage, &[]), bounds)
+                .0;
         let (read, opened) = opened.map_err(|refused| Cut::new(format!("suffix {refused:?}")))?;
         self.record = Some(*read.value());
         match opened {

@@ -13,10 +13,12 @@
 //! [`run`] and [`serve`] read the checkout under the supplied root, standard input for `summaries`
 //! without `--output`, the clock for a default `--today`, and, for `check`, the output of
 //! `git ls-files`; [`judged_through`] reads the committed inventory, registry and catalog under the
-//! supplied root and the clock for a default `--today`, and takes its three inputs' texts from its
-//! caller; [`read_stream`] reads one stream; [`custom_harnesses`], [`libtest_lane`] and
-//! [`judge_rows`] read a crate's manifest under the supplied root. Each other function computes its
-//! result from its arguments alone.
+//! supplied root and the clock for a default `--today`, and takes the texts of its three inputs, and of
+//! each record under `--outcomes`, from its caller; [`read_stream`] reads one stream; [`custom_harnesses`], [`libtest_lane`] and
+//! [`judge_rows`] read a crate's manifest under the supplied root, and [`harnesses_at`] the manifest it
+//! is given; [`recorded`] and [`record_names`] list the directory they are given, and [`recorded`] reads
+//! each record through its caller's `Inputs`. Each other function computes its result from its
+//! arguments alone.
 //! `check` uses the local date to evaluate policy gaps.
 
 mod catalog_form;
@@ -30,6 +32,7 @@ mod inventory;
 mod judges;
 mod lane;
 mod listing;
+mod outcomes;
 mod pattern;
 mod registry;
 mod report;
@@ -58,6 +61,7 @@ pub use judges::{
 };
 pub use lane::{members_of, selection_of, unbuilt};
 pub use listing::parse_listing;
+pub use outcomes::{record_names, recorded};
 pub use pattern::{
     GrammarRefusal, Group, MAX_COUNT, MAX_COUNT_DIGITS, MAX_NESTING, MAX_STEPS, Match, Pattern,
     StepsExceeded,
@@ -71,15 +75,17 @@ pub use report::{
 };
 pub use rows::{
     FLEET_CYCLE_RECONCILERS, FLEET_CYCLE_ROUNDS, FLEET_CYCLE_ZONES, FLEET_JUDGES,
-    FLEET_LINK_ROUNDS, custom_harnesses, judge_fleet_cycle_set, judge_fleet_cycles, judge_rows,
-    libtest_lane, runs_custom_harness, test_outputs,
+    FLEET_LINK_ROUNDS, custom_harnesses, harnesses_at, judge_fleet_cycle_set, judge_fleet_cycles,
+    judge_rows, libtest_lane, runs_custom_harness, test_outputs,
 };
 pub use summaries::{
-    EXECUTION_MISMATCH, Error, INVENTORY_MISMATCH, Refusal, Summary, TOOL_FAILURE, new_summary,
-    parse_summaries, target_of,
+    EXECUTION_MISMATCH, Error, INVENTORY_MISMATCH, Refusal, Summary, TOOL_FAILURE, executable_of,
+    new_summary, parse_summaries, target_of,
 };
 pub(crate) use summaries::{Line, STARTED};
 
+#[cfg(test)]
+pub(crate) use fleet_scenarios::tests::head_inventory;
 #[cfg(test)]
 #[path = "lane_build_tests.rs"]
 mod lane_build_tests;
