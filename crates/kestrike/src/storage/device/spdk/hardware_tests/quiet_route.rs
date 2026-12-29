@@ -259,6 +259,10 @@ impl<P: quiet_port::Port> quiet_port::Port for Traced<P> {
     fn mark(&self) -> Option<InstanceMark> {
         self.said("function: mark", self.0.mark())
     }
+
+    fn address(&self) -> &str {
+        self.0.address()
+    }
 }
 
 impl<R: quiet_port::Registers> quiet_port::Registers for Traced<R> {

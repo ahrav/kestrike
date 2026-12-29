@@ -140,6 +140,13 @@ impl fmt::Display for Refusal {
 
 #[derive(Debug)]
 pub(crate) struct Certificate {
+    address: String,
+    mark: InstanceMark,
+    reads: Reads,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Reads {
     reset: u32,
     status: u32,
     command: u16,
@@ -148,13 +155,18 @@ pub(crate) struct Certificate {
 impl fmt::Display for Certificate {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Self {
-            reset,
-            status,
-            command,
+            address,
+            mark: _,
+            reads:
+                Reads {
+                    reset,
+                    status,
+                    command,
+                },
         } = self;
         write!(
             f,
-            "status {reset:#010x} in the reset and {status:#010x} behind it, the admin queue addresses 0, command {command:#06x}"
+            "{address}: status {reset:#010x} in the reset and {status:#010x} behind it, the admin queue addresses 0, command {command:#06x}"
         )
     }
 }
@@ -168,6 +180,8 @@ pub(crate) trait Port {
     fn registers(&self) -> Result<Self::Registers, Unopened>;
 
     fn mark(&self) -> Option<InstanceMark>;
+
+    fn address(&self) -> &str;
 }
 
 pub(crate) trait Registers {
@@ -211,7 +225,11 @@ pub(crate) fn admitted<P: Port>(
             return Err(Refusal::at(Step::DeviceFile, why));
         }
     }
-    let certificate = certified(&config, &registers, &mut pause)?;
+    let certificate = Certificate {
+        reads: certified(&config, &registers, &mut pause)?,
+        address: port.address().to_owned(),
+        mark: bound,
+    };
     let closes = [registers.close(), config.close()];
     (closes.into_iter().collect::<io::Result<()>>())
         .map_err(|error| Refusal::at(Step::Close, error))?;
@@ -222,8 +240,9 @@ fn certified(
     config: &impl Config,
     registers: &impl Registers,
     pause: &mut impl FnMut(Duration),
-) -> Result<Certificate, Refusal> {
+) -> Result<Reads, Refusal> {
     quiet_command(config).map_err(|why| Refusal::at(Step::Command, why))?;
+    nothing_pending(config).map_err(|why| Refusal::at(Step::Command, why))?;
     let read = |step, register: Register| match registers.read(register) {
         Ok(u32::MAX) => {
             let why = format!("{} reads all ones", register.name());
@@ -290,7 +309,7 @@ fn certified(
     }
     let command = quiet_command(config).map_err(|why| Refusal::at(Step::Certificate, why))?;
     nothing_pending(config).map_err(|why| Refusal::at(Step::Certificate, why))?;
-    Ok(Certificate {
+    Ok(Reads {
         reset,
         status,
         command,
@@ -318,6 +337,10 @@ impl<K: Kernel> Port for OnHost<'_, K> {
 
     fn mark(&self) -> Option<InstanceMark> {
         self.host.instance_mark(self.bdf)
+    }
+
+    fn address(&self) -> &str {
+        self.bdf
     }
 }
 

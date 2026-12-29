@@ -6,11 +6,11 @@ use std::time::Duration;
 
 use super::super::quiet::Config;
 use super::{
-    Certificate, DEV_RESET, Port, QUEUE_ADDRESSES, READS, RESET_IN_PROGRESS, Refusal, Register,
-    Registers, Step, admitted,
+    Certificate, DEV_RESET, Port, QUEUE_ADDRESSES, READS, RESET_IN_PROGRESS, Reads, Refusal,
+    Register, Registers, Step, admitted,
 };
 use crate::bind::InstanceMark;
-use crate::native::pci_tests::Dir;
+use crate::native::pci_tests::{Dir, set_pending};
 use crate::native::{Command, DeviceFile, Unopened};
 
 pub(crate) const LEFT: u16 = 0x0016;
@@ -30,6 +30,7 @@ const SERVING: [u32; 6] = [
 ];
 const BOOT: &str = "0f2c7e9a-5b1d-4c3e-8a6f-9d0b1c2e3f4a";
 pub(crate) const MARK: u64 = 0x5eed;
+pub(crate) const ADDRESS: &str = "0000:00:06.0";
 const EXCHANGED: &str =
     "the function behind the open shows another instance mark than its bind recorded";
 
@@ -89,6 +90,8 @@ pub(crate) struct Scene {
     pub(crate) ends: Option<Duration>,
     planted: Vec<(Register, usize, Planted)>,
     recommanded: Option<(usize, u16)>,
+    pending_behind_open: bool,
+    pending_from: Option<usize>,
     write_fails: Option<usize>,
     close_fails: Option<Closing>,
     config_fails: Option<usize>,
@@ -116,6 +119,8 @@ impl Scene {
             ends: Some(Duration::from_millis(25)),
             planted: Vec::new(),
             recommanded: None,
+            pending_behind_open: false,
+            pending_from: None,
             write_fails: None,
             close_fails: None,
             config_fails: None,
@@ -175,8 +180,10 @@ impl Port for Double {
 
     fn config(&self) -> io::Result<Opened> {
         self.seen.note("config: open");
+        let command = Command::file_backed(self.dir.path())?;
+        command.pause_with(|| ());
         Ok(Opened {
-            command: Command::file_backed(self.dir.path())?,
+            command,
             seen: Rc::clone(&self.seen),
             close_fails: self.scene.close_fails == Some(Closing::Config),
             reads: Cell::new(0),
@@ -191,6 +198,9 @@ impl Port for Double {
         }
         self.dir.set_command(self.scene.behind_open);
         self.seen.opened.set(true);
+        if self.scene.pending_behind_open {
+            set_pending(self.dir.path(), true);
+        }
         Ok(Scripted {
             scene: self.scene.clone(),
             seen: Rc::clone(&self.seen),
@@ -205,6 +215,10 @@ impl Port for Double {
             false => Some(MARK),
         };
         shown.map(InstanceMark::of)
+    }
+
+    fn address(&self) -> &str {
+        ADDRESS
     }
 }
 
@@ -322,6 +336,9 @@ impl Registers for Scripted {
         {
             self.function.set_command(command);
         }
+        if register == Register::DevSts && self.scene.pending_from == Some(nth) {
+            set_pending(self.function.path(), true);
+        }
         let mut planted = self.scene.planted.iter();
         match planted.find(|(of, at, _)| (*of, *at) == (register, nth)) {
             Some((_, _, Planted::Reads(value))) => Ok(*value),
@@ -378,9 +395,13 @@ fn certified_unread(
     lift: &mut dyn FnMut(Certificate) -> io::Result<()>,
 ) -> Result<(), Refusal> {
     let certificate = Certificate {
-        reset: RESETTING,
-        status: READY,
-        command: OPENED,
+        address: ADDRESS.to_owned(),
+        mark: InstanceMark::of(MARK),
+        reads: Reads {
+            reset: RESETTING,
+            status: READY,
+            command: OPENED,
+        },
     };
     lift(certificate).map_err(|error| Refusal::at(Step::Mark, error))
 }
@@ -414,7 +435,17 @@ fn left_by(scene: Scene, prove: Proof) -> Left {
     let mut certificate = None;
     let mut lift = |handed: Certificate| {
         seen.note("mark: removal");
-        certificate = Some((handed.reset, handed.status, handed.command));
+        assert_eq!(
+            (handed.address.as_str(), handed.mark),
+            (ADDRESS, InstanceMark::of(MARK)),
+            "the certificate names its function"
+        );
+        let Reads {
+            reset,
+            status,
+            command,
+        } = handed.reads;
+        certificate = Some((reset, status, command));
         if scene.lift_fails {
             return Err(failed());
         }
@@ -457,13 +488,14 @@ fn refuses(scene: Scene, refusal: (Step, &str), writes: &[u32]) -> Left {
     refuses_by(proved, scene, refusal, writes, command)
 }
 
-pub(crate) const ORDER: [&str; 27] = [
+pub(crate) const ORDER: [&str; 28] = [
     "config: open",
     "config: shape",
     "device file: open",
     "function: mark",
     "device file: reset flag",
     "config: command",
+    "config: pending",
     "registers: VERSION",
     "registers: CONTROLLER_VERSION",
     "registers: CAPS",
@@ -496,7 +528,7 @@ fn order() -> Vec<&'static str> {
 }
 
 pub(crate) fn calls() -> Vec<&'static str> {
-    ORDER.into_iter().chain(CLOSES).take(29).collect()
+    ORDER.into_iter().chain(CLOSES).take(30).collect()
 }
 
 fn read_backs() -> Option<(u32, u32, u16)> {
@@ -633,10 +665,12 @@ fn a_failed_read_of_the_configuration_space_is_refused_at_its_step() {
     let why = "the command register: broken pipe";
     let left = refuses(scene(1), (Step::Command, why), &[]);
     assert_eq!(left.log, ORDER[..6]);
-    let left = refuses(scene(2), (Step::Certificate, why), &WRITES);
-    assert_eq!(left.log, ORDER[..26]);
-    let why = "Transactions Pending: broken pipe";
+    let pending = "Transactions Pending: broken pipe";
+    let left = refuses(scene(2), (Step::Command, pending), &[]);
+    assert_eq!(left.log, ORDER[..7]);
     let left = refuses(scene(3), (Step::Certificate, why), &WRITES);
+    assert_eq!(left.log, ORDER[..27]);
+    let left = refuses(scene(4), (Step::Certificate, pending), &WRITES);
     assert_eq!(left.log, ORDER);
 }
 
@@ -706,12 +740,23 @@ fn a_command_register_that_is_invalid_or_not_quiet_behind_the_open_is_refused() 
 }
 
 #[test]
+fn a_request_that_stays_pending_behind_the_open_is_refused_ahead_of_every_register() {
+    let scene = Scene {
+        pending_behind_open: true,
+        ..Scene::killed()
+    };
+    let why = "Transactions Pending stayed set through its wait";
+    let left = refuses(scene, (Step::Command, why), &[]);
+    assert_eq!(left.log, ORDER[..7]);
+}
+
+#[test]
 fn registers_that_read_all_ones_or_do_not_read_behind_the_open_are_refused() {
     let registers = [
-        (Register::Version, "VERSION", 7),
-        (Register::ControllerVersion, "CONTROLLER_VERSION", 8),
-        (Register::Caps, "CAPS", 9),
-        (Register::DevSts, "DEV_STS", 10),
+        (Register::Version, "VERSION", 8),
+        (Register::ControllerVersion, "CONTROLLER_VERSION", 9),
+        (Register::Caps, "CAPS", 10),
+        (Register::DevSts, "DEV_STS", 11),
     ];
     for (register, name, calls) in registers {
         for (planted, read) in [
@@ -793,7 +838,7 @@ fn registers_that_read_all_zeroes_are_refused_with_nothing_written() {
     };
     let why = "CONTROLLER_VERSION 0x00000000 is below the driver's least";
     let left = refuses(scene, (Step::Registers, why), &[]);
-    assert_eq!(left.log, ORDER[..8]);
+    assert_eq!(left.log, ORDER[..9]);
 }
 
 #[test]
@@ -869,14 +914,14 @@ fn an_invalid_or_failed_access_inside_the_reset_is_refused_where_it_is_made() {
     };
     let why = "the reset's write: broken pipe";
     let left = refuses(scene, (Step::Reset, why), &[]);
-    assert_eq!(left.log, ORDER[..11]);
+    assert_eq!(left.log, ORDER[..12]);
     let scene = Scene {
         write_fails: Some(1),
         ..Scene::killed()
     };
     let why = "the write of DEV_CTL 0: broken pipe";
     let left = refuses(scene, (Step::Reset, why), &[DEV_RESET]);
-    assert_eq!(left.log, ORDER[..15]);
+    assert_eq!(left.log, ORDER[..16]);
 }
 
 #[test]
@@ -899,7 +944,7 @@ fn a_status_that_does_not_read_ready_with_no_reset_in_progress_is_refused_at_the
             ..Scene::killed()
         };
         let left = refuses(scene, (Step::Certificate, &why), &WRITES);
-        assert_eq!(left.log, ORDER[..19], "{why}");
+        assert_eq!(left.log, ORDER[..20], "{why}");
     }
 }
 
@@ -920,7 +965,7 @@ fn a_queue_address_that_does_not_read_zero_behind_the_reset_is_refused_at_the_ce
                 ..Scene::killed()
             };
             let left = refuses(scene, (Step::Certificate, &why), &WRITES);
-            assert_eq!(left.log, ORDER[..20 + at], "{why}");
+            assert_eq!(left.log, ORDER[..21 + at], "{why}");
         }
     }
     let scene = Scene {
@@ -939,26 +984,14 @@ fn a_command_register_or_a_pending_request_behind_the_reset_is_refused_at_the_ce
     };
     let refusal = (Step::Certificate, "bus mastering reads set");
     let left = refuses_by(proved, scene, refusal, &WRITES, LEFT);
-    assert_eq!(left.log, ORDER[..26]);
-    let double = Double::over(Scene::killed());
-    crate::native::pci_tests::set_pending(double.dir.path(), true);
-    let mut lifted = false;
-    let lift = |_| {
-        lifted = true;
-        Ok(())
+    assert_eq!(left.log, ORDER[..27]);
+    let scene = Scene {
+        pending_from: Some(7),
+        ..Scene::killed()
     };
-    let pause = |interval| double.paused(interval);
-    let refused = admitted(&double, InstanceMark::of(MARK), pause, lift).unwrap_err();
     let why = "Transactions Pending stayed set through its wait";
-    assert_eq!(
-        (refused.step, refused.why.as_str()),
-        (Step::Certificate, why)
-    );
-    assert!(!lifted, "the certificate is handed to no removal");
-    assert_eq!(
-        (double.log(), double.writes()),
-        (ORDER.to_vec(), WRITES.to_vec())
-    );
+    let left = refuses(scene, (Step::Certificate, why), &WRITES);
+    assert_eq!(left.log, ORDER);
 }
 
 #[test]
