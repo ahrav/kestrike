@@ -648,10 +648,12 @@ const PARKED_FOR: Duration = Duration::from_secs(1);
 /// The life of a child of the finish cases that no parent reaps. A parent that a signal ended leaves its parked
 /// children behind, and each then ends by itself.
 const STRAY: Duration = Duration::from_secs(600);
-/// Four of the five ends of the restart's form that its last stop takes: a successor's driver, the driver of a
-/// restart that failed, a fencer released unconnected, and no stop. The fifth, a restart that failed and released
-/// a table that still owns a command, shares the failed release's arm of the last stop and has no child here, and
-/// no child runs an unregistration that outlasts its deadline.
+/// Four of the six ends of the restart's form that its last stop takes: a successor's driver, the driver of a
+/// restart that failed, a fencer released unconnected, and no stop. The other two have no child here. A restart
+/// that failed and released a table that still owns a command shares the failed release's arm of the last stop.
+/// A fencer released with the word that its connect refused shares the unconnected release's arm, and the last
+/// stop's control runs it beside these four as `refused`. No child runs an unregistration that outlasts its
+/// deadline.
 const ENDS: [&str; 4] = ["successor", "failed", "unconnected", "none"];
 
 /// Ends the calling child with status 4 behind [`STRAY`], from a thread of its own.
