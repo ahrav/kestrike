@@ -520,6 +520,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             most.min(u64::from(self.journal_run)) as usize,
             kind.map_or(0, AttachShape::suffix_wait_ns),
         );
+        log.joins(kind.is_some_and(AttachShape::suffix_joins));
         let mut failures = self.metadata.delta_retry.1;
         if let Some((lsn, written)) = self.metadata.delta.take() {
             if written {

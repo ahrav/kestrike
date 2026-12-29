@@ -898,6 +898,15 @@ impl AttachShape {
         }
     }
 
+    /// On a device of `kind`, a journal command that takes every sealed block may also carry the open block when
+    /// `suffix_joins` returns `true` and the block has waited its flush interval and its pace (`SuffixLog::joins`).
+    pub(crate) const fn suffix_joins(kind: DeviceKind) -> bool {
+        match kind {
+            DeviceKind::Ebs => true,
+            DeviceKind::Nvme | DeviceKind::Hdd => false,
+        }
+    }
+
     /// The most blocks a tenure's suffix log holds above its certified end on a device of `kind`.
     pub(crate) const fn suffix_uncertified(kind: DeviceKind) -> u64 {
         match kind {
