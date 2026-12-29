@@ -93,7 +93,7 @@ use kestrike::host::lab::{LabStop, lab_client, lab_provision};
 use kestrike::host::link::Incarnation;
 use kestrike::host::plan::{self, Plan};
 use kestrike::host::time_namespace::{self, Source};
-use kestrike::host::{HostGate, Inputs, LabQualification};
+use kestrike::host::{HostGate, LabQualification};
 use kestrike::native::{Ended, MarkKeeper, bring_up, short_pool};
 use kestrike::net::OwnerConfig;
 use kestrike::storage::device::{MarkAhead, marked_ahead, quiet_boot};
@@ -675,8 +675,7 @@ impl Start<'_> {
             .as_ref()
             .map(|(instance, boot)| (instance.as_str(), boot.as_str()));
         let pool = dataplane.hugepage_dir;
-        let recorded = lock.mappings().ok().and_then(|record| record.marks.nvme);
-        if let Err(ended) = quiet_boot(host, &lock, shown, recorded, ahead, pool) {
+        if let Err(ended) = quiet_boot(host, &lock, shown, ahead, pool) {
             return (End::Marked, ended);
         }
         if let Some(stands) = lock.held_note(pool) {
@@ -743,8 +742,8 @@ impl Start<'_> {
                 host: serving,
                 instance,
             };
-            let (bounds, limits) = (config.bounds, config.limits);
-            let Some(inputs) = Inputs::new(shard, holder, bounds, limits, plan::INTERVALS) else {
+            let limits = config.limits;
+            let Some(inputs) = plan.inputs(shard, holder, (storage, Some(mapped))) else {
                 return short("the reservation limits and the bounds disagree".to_owned());
             };
             let local = FreshRecords {

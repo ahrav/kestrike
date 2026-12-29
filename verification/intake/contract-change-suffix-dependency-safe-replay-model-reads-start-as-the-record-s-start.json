@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-suffix-dependency-safe-replay-model-reads-start-as-the-record-s-start",
+  "kind": "contract-change",
+  "changed": "The invariant of suffix-dependency-safe-replay-model says of the capacity's bound, start + J, that start is the start of the tenure's suffix in the stored record and that no step of the record's cases moves it inside a tenure. The text of InTenureCapacity in quint/suffix.qnt stands. The model's ring moves that start to the cut of a publication that landed, under a scheduler which no case of this record takes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "suffix-ring-model",
+    "reason": "The record holds the cases under ringStep, where a publication of a turning tenure moves the start and raises the capacity, and the four mutants that each break HistoryNotReused at a late landing."
+  }
+}

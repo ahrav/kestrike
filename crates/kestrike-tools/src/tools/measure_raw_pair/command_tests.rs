@@ -513,7 +513,8 @@ mod on_files {
     /// The record is created with the mode 0644 whatever the umask leaves of a default mode: no group and no
     /// other account is given write on it. A umask is process-wide, so the case runs again in a child that
     /// `/bin/sh` starts behind `umask 0`, where a record created with the default mode would hold 0666, and
-    /// asserts the mode there.
+    /// asserts the mode there. A default ACL of the scratch directory would filter the record's mode in the
+    /// umask's place, so the child clears that list ahead of the record: the umask of 0 then decides.
     #[test]
     fn the_record_is_created_with_no_write_bit_of_the_group_or_of_others() {
         const NAME: &str = "the_record_is_created_with_no_write_bit_of_the_group_or_of_others";
@@ -528,6 +529,7 @@ mod on_files {
             return rerun(command, module_path!(), NAME, MODE_CHILD);
         }
         let scratch = Scratch::new("raw-pair-mode");
+        crate::paths::tests::clear_default_list(&scratch.0);
         let path = scratch.0.join("record.json");
         assert_eq!(recorded(&path, "{}\n"), Ok(()));
         let held = fs::metadata(&path).expect("the record's entry");
@@ -571,7 +573,9 @@ mod on_files {
     /// output unwritten and the
     /// entry's bytes kept. Where standard output takes no write the run ends at status 3 with the record written
     /// whole, and its sentence stands between the notes and the observations. A usage fault ends at status 2
-    /// with the usage behind its sentence.
+    /// with the usage behind its sentence. The record that the run writes states the paired figures ahead of
+    /// the reference, for the fixture pair with every position paired and none left out, and the usage
+    /// states the member, its rule and what a row leaves out.
     #[test]
     fn a_run_of_lines_writes_its_notes_then_the_record_then_the_lines() {
         let (scratch, paths) = planted("raw-pair-ran");
@@ -615,6 +619,29 @@ mod on_files {
         );
         assert_eq!(out, printed());
         assert_eq!(fs::read_to_string(&fresh).unwrap(), held);
+        let paired = ",\"paired\":{\"by\":\"tape-position\",\"unpaired\":null,\"rows\":{\
+                      \"hit-latency-p50\":{\"us\":7268,\"paired\":2211,\"left_out\":0},";
+        let closing =
+            "\"fill-latency-p99\":{\"us\":16343,\"paired\":789,\"left_out\":0}}},\"reference\":{";
+        assert!(held.contains(paired) && held.contains(closing), "{held}");
+        for sentence in [
+            "Ahead of reference the record states, under paired, one figure over both files for each of \
+             the five latency rows, which no MEASURE line and no bound reads.",
+            "The pairing is by the tape's position, and by states that rule's word, tape-position",
+            "left_out, the count of the row's positions left out, which are each position whose row did \
+             not end ok in one file or in both and each position that the volume's file does not hold",
+            "A held read is no row, stands at no position and enters neither count.",
+            "an object of reason, the word row-count, and the two counts, volume_rows and positions",
+            "each row leaves out every position it counts and each figure is null",
+            "lines refuses a volume's file of another count ahead of the record, so a record that it \
+             writes states unpaired as null",
+            "The reads of a run that wrote nothing ran with no write beside them, so a pair of such a \
+             run states figures of another run than a pair whose volume's file holds every row, in the \
+             hits' rows as well: the volume's header names the arm under reads_only, and the figures \
+             of the two are never pooled",
+        ] {
+            assert!(usage().contains(sentence), "the usage states: {sentence}");
+        }
         assert_eq!((notes.lines().count(), observed.lines().count()), (3, 9));
         assert!(
             !notes.contains("MEASURE") && !observed.contains("MEASURE"),
@@ -975,18 +1002,12 @@ mod on_files {
         fs::write(&flush[1], renamed(Which::Volume)).unwrap();
         fs::write(&flush[2], renamed(Which::Wire)).unwrap();
         let record = scratch.0.join("flush-record.json");
-        let (mut out, mut err) = (String::new(), Vec::new());
-        let written = |text: &str| {
-            out.push_str(text);
-            Ok(())
-        };
-        let outcome = decided("linux", "aarch64", &lines(&flush, Some(&record)));
-        let status = ran(outcome, written, &mut err);
+        let (status, out, err) = recorded_run(&flush, &record);
         assert_eq!((status, out.as_str()), (1, ""));
         let reason =
             "belongs to a workload that asks for a flush, which the raw volume case refuses";
         assert_eq!(
-            String::from_utf8(err).expect("UTF-8"),
+            err,
             format!("measure-raw-pair: {:?}: line 1: {reason}\n", flush[1])
         );
         assert!(absent(&record), "no record for a refused pair");
@@ -1255,16 +1276,7 @@ mod on_files {
         let digest = |saturation_s: u64| sha256::hex(plan_text(4, saturation_s).as_bytes());
         let (planned, other) = (digest(1), digest(2));
         let record = scratch.0.join("record.json");
-        let run = |paths: &[PathBuf; 3]| {
-            let (mut out, mut err) = (String::new(), Vec::new());
-            let outcome = decided("linux", "aarch64", &lines(paths, Some(&record)));
-            let written = |text: &str| {
-                out.push_str(text);
-                Ok(())
-            };
-            let status = ran(outcome, written, &mut err);
-            (status, out, String::from_utf8(err).expect("UTF-8"))
-        };
+        let run = |paths: &[PathBuf; 3]| recorded_run(paths, &record);
         for (at, which) in [(1, Which::Volume), (2, Which::Wire)] {
             let text = samples(which, 3);
             let header = text.lines().next().expect("the header");
@@ -1297,16 +1309,7 @@ mod on_files {
         let (taped, other) = (tape_sha256(&workload(), 3), tape_sha256(&workload(), 5));
         assert_ne!(taped, other, "two seeds give two tapes");
         let record = scratch.0.join("record.json");
-        let run = |paths: &[PathBuf; 3]| {
-            let (mut out, mut err) = (String::new(), Vec::new());
-            let outcome = decided("linux", "aarch64", &lines(paths, Some(&record)));
-            let written = |text: &str| {
-                out.push_str(text);
-                Ok(())
-            };
-            let status = ran(outcome, written, &mut err);
-            (status, out, String::from_utf8(err).expect("UTF-8"))
-        };
+        let run = |paths: &[PathBuf; 3]| recorded_run(paths, &record);
         for (at, which) in [(1, Which::Volume), (2, Which::Wire)] {
             let text = samples(which, 3);
             let header = text.lines().next().expect("the header");

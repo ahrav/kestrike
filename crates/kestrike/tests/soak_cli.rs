@@ -2598,9 +2598,9 @@ fn the_acceptance_selector_beside_an_input_of_the_soak_run_is_a_usage_error_that
 fn other_format_refusal(state: &std::path::Path, format: u32) -> String {
     let state = fs::canonicalize(state).unwrap();
     format!(
-        "kestrike-soak: mappings: OtherVersion {{ record: {format}, build: 4 }}\n\
+        "kestrike-soak: mappings: OtherVersion {{ record: {format}, build: 5 }}\n\
          kestrike-soak: remedy: the record holds mappings format {format} in its format= line, and this build \
-         reads formats 4 to 5 and writes format 4; this line clears no release and no bind: run no reset and take no \
+         reads formats 4 to 5 and writes format 5; this line clears no release and no bind: run no reset and take no \
          other state directory to get past it; step 9 of RB-wave states when a host crosses and when it is \
          withheld, a host on which a hosted client ran on this boot and a host whose record names a network \
          interface among them; this build did not write the record, and that step withholds a host whose \
