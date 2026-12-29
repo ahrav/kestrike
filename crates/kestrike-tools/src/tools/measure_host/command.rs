@@ -39,8 +39,8 @@ generator share, of saturation alone, 1 to 1000000 and 250000 where unset. No RU
 A drive can serve a burst to the first load that asks for more than it holds. Beside each phase's own rate
 the record states under settled the rate behind the burst: behind --burst-s seconds of the shared window, 5
 to 86400 and 20 where unset, or for load behind the microsecond by which --burst-bytes bytes had ended in it,
-where given. It is null where fewer than five seconds stand behind them. For saturation it counts the hits
-alone.
+where given. A completion at settled.begin_us itself counts behind seconds and is left out behind bytes. It
+is null where fewer than five seconds stand behind them. For saturation it counts the hits alone.
 A refusal prints one word, the unit's serial and the reason:
   missing        another count of units than N, or an N of 0 (no unit); a directory that is absent or not
                  read, a link at DIR being followed; one of its three files that is absent, not read or a

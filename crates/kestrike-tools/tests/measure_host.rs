@@ -568,6 +568,7 @@ fn a_row_that_failed_inside_a_window_counts_in_no_sum() {
                 ("phases.1.owners.0.bytes", 3_149_824),
                 ("phases.1.latency.fills.count", 2),
                 ("phases.2.owners.0.bytes", 6_303_744),
+                ("phases.2.requests.all", 18),
                 ("phases.2.requests.refused", refused),
                 ("phases.2.requests.failed", failed),
                 ("delivered.requests", 10),
@@ -2236,14 +2237,14 @@ fn a_load_of_thirty_seconds_states_its_rate_behind_the_burst_s_seconds_or_bytes(
     }
 }
 
-fn steady_counts(change: impl FnOnce(&mut Case)) -> [u64; 3] {
+fn counts(phase: usize, change: impl FnOnce(&mut Case)) -> [u64; 3] {
     let mut case = Case::new();
     change(&mut case);
     case.write();
     let (code, _, err, record) = case.run();
     assert_eq!((code, err.as_str()), (Some(0), ""));
     ["all", "refused", "failed"].map(|name| {
-        let path = format!("phases.1.requests.{name}");
+        let path = format!("phases.{phase}.requests.{name}");
         match at(&record, &path) {
             Value::Integer(count) => *count,
             other => panic!("{path} is {other:?}"),
@@ -2253,8 +2254,8 @@ fn steady_counts(change: impl FnOnce(&mut Case)) -> [u64; 3] {
 
 #[test]
 fn a_miss_counts_once_at_the_end_of_its_fill_at_either_edge_of_a_window() {
-    assert_eq!(steady_counts(|_| ()), [10, 1, 0]);
-    let closing = steady_counts(|case| {
+    assert_eq!(counts(1, |_| ()), [10, 1, 0]);
+    let closing = counts(1, |case| {
         let samples = &case.units[0].samples;
         let samples = changed(samples, "7666950,\"get\",9", "7667340,\"get\",9");
         case.units[0].samples = changed(&samples, "\"end_us\":7666950", "\"end_us\":7667340");
@@ -2264,17 +2265,57 @@ fn a_miss_counts_once_at_the_end_of_its_fill_at_either_edge_of_a_window() {
         [10, 1, 0],
         "a miss inside the window whose fill ends behind it"
     );
-    let opening = steady_counts(|case| {
-        let hit = "[6000000,6000004,6000284,\"get\",4,4096,\"hit\"]\n";
-        let miss = hit.replace("hit", "miss");
-        let fill = "[6000000,6000294,6000500,\"fill\",4,4096,\"refused\"]\n";
-        let samples = changed(&case.units[0].samples, hit, &format!("{miss}{fill}"));
-        case.units[0].samples = samples;
-    });
-    assert_eq!(
-        opening,
-        [11, 2, 0],
-        "a fill inside the window whose miss ended ahead of it"
+    for (outcome, own) in [("refused", [11, 2, 0]), ("error", [11, 1, 1])] {
+        let opening = counts(1, |case| {
+            let hit = "[6000000,6000004,6000284,\"get\",4,4096,\"hit\"]\n";
+            let miss = hit.replace("hit", "miss");
+            let fill = format!("[6000000,6000294,6000500,\"fill\",4,4096,\"{outcome}\"]\n");
+            let samples = changed(&case.units[0].samples, hit, &format!("{miss}{fill}"));
+            case.units[0].samples = samples;
+        });
+        let why = "a fill inside the window whose miss ended ahead of it";
+        assert_eq!(opening, own, "{why}: {outcome}");
+    }
+}
+
+#[test]
+fn a_miss_of_the_saturation_counts_with_its_fill_and_an_unanswered_one_in_none() {
+    let missed = |at: usize, answered: [u64; 2], own: [u64; 3], why: &str| {
+        let found = counts(2, |case| {
+            let unit = &mut case.units[at];
+            let by = [0, 357][at];
+            let [start, end] = [8_900_000 + by, 9_100_000 + by];
+            let hit = format!("[{start},{start},{end},\"get\",1,1048576,\"hit\"]\n");
+            let [missed, filled] = answered;
+            let miss = format!("[{start},{start},{missed},\"get\",1,1048576,\"miss\"]\n");
+            let fill = format!("[{start},{missed},{filled},\"fill\",1,1048576,\"acked\"]\n");
+            let rows = if filled > missed { miss + &fill } else { miss };
+            unit.samples = changed(&unit.samples, &hit, &rows);
+            let hits = "\"hit_bytes\":6303744";
+            let generator = changed(GENERATOR, hits, "\"hit_bytes\":5255168");
+            set(&mut unit.record, "generator", &generator);
+        });
+        assert_eq!(found, own, "{why}");
+    };
+    assert_eq!(counts(2, |_| ()), [18, 2, 0]);
+    let miss = 9_000_357;
+    missed(
+        1,
+        [miss, 9_100_000],
+        [19, 2, 0],
+        "a fill at the window's end",
+    );
+    missed(
+        1,
+        [miss, 9_100_001],
+        [18, 2, 0],
+        "a fill one microsecond behind it",
+    );
+    missed(
+        0,
+        [9_100_000; 2],
+        [17, 2, 0],
+        "a miss at the cutoff with no fill",
     );
 }
 
@@ -2303,15 +2344,26 @@ fn an_owner_s_drive_is_its_identity_s_and_its_queue_its_two_counts() {
         assert_eq!(*at(&record, path), text(FIRST), "{path}");
     }
     assert_eq!(*at(&record, "owners.0.namespace"), text("nvme2n1"));
-    numbers(
-        &record,
-        &[("bytes", 1 << 30), ("extent.begin_us", 4_999_000)],
-    );
+    numbers(&record, &[("bytes", 1 << 30)]);
     let counts = ["pairs_requested", "pairs"].map(|name| (name.to_owned(), Value::Integer(2)));
     assert_eq!(*at(&record, "owners.0.queue"), Value::Object(counts.into()));
     assert_eq!(*at(&record, "owners.1.queue"), Value::Null);
-    let Value::Integer(end) = at(&record, "extent.end_us") else {
-        panic!("the extent has no end");
-    };
-    assert_eq!(*end, 12_403_360 + 357);
+}
+
+#[test]
+fn the_extent_is_the_first_begin_and_the_last_end_in_either_order_of_the_units() {
+    let mut case = Case::new();
+    case.write();
+    for first in [FIRST, SECOND] {
+        let (code, _, err, record) = case.run();
+        assert_eq!((code, err.as_str()), (Some(0), ""));
+        let named = Value::Text(first.to_owned());
+        assert_eq!(*at(&record, "owners.0.serial"), named);
+        let extent = [
+            ("extent.begin_us", 4_999_000),
+            ("extent.end_us", 12_403_360 + 357),
+        ];
+        numbers(&record, &extent);
+        case.units.reverse();
+    }
 }

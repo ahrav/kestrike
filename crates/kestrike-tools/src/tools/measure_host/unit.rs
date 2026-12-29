@@ -217,13 +217,17 @@ impl Members {
         let queue = self.object("queue")?;
         let (asked, held) = (queue.number("pairs_requested")?, queue.number("pairs")?);
         if asked != held {
-            let why = format!("{} states {held} queue pairs where {asked} were asked", self.0);
+            let why = format!(
+                "{} states {held} queue pairs where {asked} were asked",
+                self.0
+            );
             return Err(refusal("queue", why));
         }
         let counts = [("pairs_requested", asked), ("pairs", held)];
         let counts = counts.map(|(name, count)| (name.to_owned(), Value::Integer(count)));
         self.1.retain(|(name, _)| name != "queue");
-        self.1.push(("queue".to_owned(), Value::Object(counts.into())));
+        self.1
+            .push(("queue".to_owned(), Value::Object(counts.into())));
         Ok(())
     }
 
