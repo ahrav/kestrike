@@ -1,6 +1,7 @@
 //! These tests check the owner's turn order for fills.
 
 use super::frame::{Header, Kind, Status};
+use super::geometry::FRAGMENT_LEN;
 use super::owner::{
     DrainStage, DropReason, HAND_OVER_AT, HOLD_VERDICTS, MAINTAIN_PASS_TURNS, MAINTAIN_PASS_US,
     OwnerConfig, Step, TURN_STEPS,
@@ -13,9 +14,13 @@ use super::put_tests::{
     scene_roomy_windowed,
 };
 use super::serve::ServeConfig;
+use super::session::Caps;
 use crate::storage::Operation;
+use crate::storage::WorkBudget;
 use crate::storage::device::sim::Event;
-use crate::storage::owner_fixture::{Shape, sequence_storage_for_puts, storage_filling_watched};
+use crate::storage::owner_fixture::{
+    Shape, sequence_storage_for_puts, sequence_storage_retiring, storage_filling_watched,
+};
 
 const PEER: usize = 1;
 const OTHER: usize = 0;
@@ -26,7 +31,7 @@ pub(super) struct Upload {
     pub(super) at: u64,
     pub(super) serial: u64,
     name: u8,
-    first: usize,
+    pub(super) first: usize,
 }
 
 pub(super) fn ready(
@@ -108,7 +113,7 @@ fn writes_out(scene: &Scene<'_, '_>) -> u64 {
     report.writes_submitted - report.writes_done
 }
 
-fn results(replies: &[Header]) -> usize {
+pub(super) fn results(replies: &[Header]) -> usize {
     let published = replies.iter().filter(|reply| reply.kind == Kind::PutResult);
     published.count()
 }
@@ -902,7 +907,7 @@ fn the_fragments_of_one_burst_behind_the_first_are_lent_in_one_offer() {
     });
 }
 
-fn forged(frame: &[u8]) -> Vec<u8> {
+pub(super) fn forged(frame: &[u8]) -> Vec<u8> {
     let mut copy = frame.to_vec();
     let last = copy.len() - 1;
     copy[last] ^= 1;
@@ -954,7 +959,7 @@ fn a_copy_with_a_changed_body_ahead_of_the_genuine_frame_leaves_the_upload_to_en
     });
 }
 
-fn errors(replies: &[Header]) -> Vec<u16> {
+pub(super) fn errors(replies: &[Header]) -> Vec<u16> {
     let errors = replies.iter().filter(|reply| reply.kind == Kind::PutError);
     errors.map(|reply| reply.status).collect()
 }
@@ -1128,6 +1133,56 @@ fn a_begin_in_every_turn_defers_the_maintenance_stage_four_turns_or_fifteen_micr
 const FLOOD_TURN_US: u64 = 5;
 const FLOOD_TURNS: u64 = 1_000_000 / FLOOD_TURN_US;
 
+fn left(scene: &Scene<'_, '_>) -> Option<u64> {
+    use crate::storage::{FillHold, HeldCause};
+    scene.owner.fills_held().map(|FillHold { cause, units }| {
+        assert_eq!(cause, HeldCause::LeftOut);
+        units
+    })
+}
+
+#[test]
+fn a_turn_whose_begin_defers_the_maintenance_stage_returns_no_left_run_and_the_turn_that_reaches_it_returns()
+ {
+    scene_roomy_over(roomy(), OWNER, &PRINCIPALS, |mut scene| {
+        scene.begin(OTHER, request(1, 1), 9);
+        let mut now = scene.turn * 100;
+        let mut begun_turn = |scene: &mut Scene<'_, '_>| {
+            now += 1;
+            let begin = scene.frame(OTHER, Kind::PutBegin, request(1, 1), 9, |_| {});
+            scene.inject(OTHER, &begin);
+            turn_at(scene, now);
+            scene.owner.maintain_passed()
+        };
+        let mut passed = (0, 0);
+        for _ in 0..400 {
+            passed = (passed.1, begun_turn(&mut scene));
+            if passed == (MAINTAIN_PASS_TURNS, 0) {
+                break;
+            }
+        }
+        assert_eq!(
+            passed,
+            (MAINTAIN_PASS_TURNS, 0),
+            "premise: a turn reaches the stage behind four that deferred it"
+        );
+        scene.owner.lay_left(3, 3);
+        assert_eq!(left(&scene), Some(3));
+        for turn in 1..=MAINTAIN_PASS_TURNS {
+            assert_eq!(
+                (begun_turn(&mut scene), left(&scene)),
+                (turn, Some(3)),
+                "turn {turn} takes a BEGIN and returns no run"
+            );
+        }
+        assert_eq!(
+            (begun_turn(&mut scene), left(&scene)),
+            (0, None),
+            "the turn that reaches the stage returns the runs"
+        );
+    });
+}
+
 fn flooded(mut scene: Scene<'_, '_>) -> u32 {
     scene.begin(OTHER, request(1, 1), 9);
     let object = payload(900, 4220);
@@ -1232,6 +1287,184 @@ fn the_flood_on_a_volume_whose_slot_mark_is_its_floor_draws_no_refusal() {
     scene_roomy_over(lending_storage(6, 4, 6), THREE, &PRINCIPALS, |scene| {
         flooded(scene);
     });
+}
+
+const EIGHT: OwnerConfig = OwnerConfig {
+    caps: Caps {
+        slots: 4,
+        ..OWNER.caps
+    },
+    request_slots: 10,
+    peer_requests: 5,
+    serve: ServeConfig {
+        slots: 10,
+        replies: 16,
+        ..OWNER.serve
+    },
+    put: PutConfig {
+        puts: 8,
+        peer_puts: 4,
+        run_waiters: 8,
+        ..OWNER.put
+    },
+    ..OWNER
+};
+
+const CALLER_TURNS: u64 = 16;
+
+struct Closed {
+    peer: usize,
+    slot: u16,
+    generation: u64,
+    serial: u64,
+    wait: Kind,
+}
+
+impl Closed {
+    fn at(&self) -> u64 {
+        request(self.slot, self.generation)
+    }
+
+    fn name(&self, per_peer: u16) -> u8 {
+        let lane = self.peer as u64 * u64::from(per_peer) + u64::from(self.slot);
+        (10 + lane * 3 + self.generation % 3) as u8
+    }
+}
+
+fn closed_uploads(mut scene: Scene<'_, '_>, per_peer: u16, begins: u64) {
+    let cap = 2 * u32::from(per_peer);
+    let object = payload(900, 4223);
+    let mut uploads: Vec<Closed> = (0..2)
+        .flat_map(|peer| (0..per_peer).map(move |slot| (peer, slot)))
+        .map(|(peer, slot)| Closed {
+            peer,
+            slot,
+            generation: 1,
+            serial: 0,
+            wait: Kind::PutBegin,
+        })
+        .collect();
+    let mut now = scene.turn * 100;
+    let (mut begun, mut published, mut refused) = (0_u64, 0_u64, Vec::new());
+    let last = scene.turn + 40 * begins;
+    while published + (refused.len() as u64) < begins {
+        assert!(scene.turn < last, "{published} of {begins} uploads ended");
+        now += FLOOD_TURN_US;
+        for (lane, upload) in uploads.iter_mut().enumerate() {
+            if upload.wait == Kind::PutBegin && begun < begins && begun >= lane as u64 {
+                let name = upload.name(per_peer);
+                let begin = scene.frame(upload.peer, Kind::PutBegin, upload.at(), name, |_| {});
+                scene.inject(upload.peer, &begin);
+                upload.wait = Kind::PutAuthority;
+                begun += 1;
+            }
+        }
+        turn_at(&mut scene, now);
+        if scene.turn.is_multiple_of(CALLER_TURNS) {
+            let maintained = scene.storage.maintain(&mut WorkBudget::new(1 << 16));
+            assert!(maintained.is_ok(), "{maintained:?}");
+        }
+        for peer in 0..2 {
+            for reply in scene.replies(peer) {
+                let slot = (reply.request >> 48) as usize;
+                let upload = &mut uploads[peer * usize::from(per_peer) + slot];
+                if reply.request != upload.at() {
+                    continue;
+                }
+                let name = upload.name(per_peer);
+                match reply.kind {
+                    Kind::PutAuthority if upload.wait == Kind::PutAuthority => {
+                        upload.serial = reply.allocation;
+                        let prepare = prepare(upload.serial, object.len() as u32, 60_000);
+                        let header =
+                            scene.frame(peer, Kind::PutPrepare, upload.at(), name, prepare);
+                        scene.inject(peer, &header);
+                        upload.wait = Kind::PutReady;
+                    }
+                    Kind::PutReady if upload.wait == Kind::PutReady => {
+                        let sent = Upload {
+                            peer,
+                            at: upload.at(),
+                            serial: upload.serial,
+                            name,
+                            first: 8192 - reply.offset as usize,
+                        };
+                        let (header, body) = piece(&mut scene, sent, &object, 0);
+                        scene.inject_edited(peer, &header, &body, |_| {});
+                        upload.wait = Kind::PutResult;
+                    }
+                    Kind::PutResult if upload.wait == Kind::PutResult => {
+                        published += 1;
+                        upload.generation += 1;
+                        upload.wait = Kind::PutBegin;
+                    }
+                    Kind::PutError => {
+                        refused.push((upload.wait, reply.status));
+                        upload.generation += 1;
+                        upload.wait = Kind::PutBegin;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    let report = scene.owner.put_report();
+    assert_eq!(
+        report.live_peak, cap,
+        "premise: the uploads hold the owner at its cap: {report:?}"
+    );
+    assert_eq!(
+        scene.storage.maintain_totals().evicted,
+        0,
+        "premise: the volume stays short of its marks"
+    );
+    assert_eq!(
+        refused.len(),
+        0,
+        "the first refusals of {begins} uploads: {:?}, {report:?}",
+        &refused[..refused.len().min(4)]
+    );
+    assert_eq!(
+        (published, report.published, report.refused_fill_slots),
+        (begins, begins, 0),
+        "{report:?}"
+    );
+}
+
+fn closed_on_a_fresh_volume(per_peer: u16, config: OwnerConfig, shape: Shape) {
+    let puts = 2 * u32::from(per_peer);
+    let storage = sequence_storage_retiring(
+        2 * FRAGMENT_LEN as usize,
+        shape,
+        (6, puts, puts as usize),
+        (u64::from(puts) + 4, 1),
+    );
+    let config = OwnerConfig {
+        maintain_work: 0,
+        caller_maintains: true,
+        ..config
+    };
+    scene_roomy_over(storage, config, &PRINCIPALS, |scene| {
+        closed_uploads(scene, per_peer, 60_000);
+    });
+}
+
+#[test]
+fn four_uploads_that_begin_behind_each_answer_find_a_fill_record_on_a_fresh_volume() {
+    let shape = Shape {
+        units: 512,
+        slots: 64,
+    };
+    closed_on_a_fresh_volume(2, THREE, shape);
+}
+
+#[test]
+fn eight_uploads_that_begin_behind_each_answer_find_a_fill_record_on_a_fresh_volume() {
+    let shape = Shape {
+        units: 1000,
+        slots: 128,
+    };
+    closed_on_a_fresh_volume(4, EIGHT, shape);
 }
 
 fn authorities(scene: &mut Scene<'_, '_>) -> usize {

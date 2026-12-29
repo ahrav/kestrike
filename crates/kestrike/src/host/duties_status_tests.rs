@@ -2027,6 +2027,57 @@ struct Owing {
 /// Serves a tenure of duties under `policy` over [`refusing_volume`] until `limit` statuses carried an entry or the
 /// tenure ended. The tenure serves no request, and a capture pass's helpers run on the test thread, so the pass
 /// takes the same turns in every run.
+fn lines_of(early: bool) -> (Vec<String>, String) {
+    let serve = || staged(|mut stage| lines_on(&mut stage, early));
+    crate::host::serve::tests::inline(serve)
+}
+
+fn lines_on(stage: &mut Stage<'_>, early: bool) -> (Vec<String>, String) {
+    let mut duties = linked_duties(stage, leaked());
+    let storage = stage.storage;
+    let open = || storage.with_suffix(|log| log.is_open()) == Ok(true);
+    let (written, mut get, mut left) = (Cell::new(false), None, 8);
+    let mut opened = None;
+    let (served, record) = stage.serve_until(
+        |rounds, _, stop| {
+            written.set(!rounds.lines().is_empty());
+            let active = rounds.client.borrow().state() == SessionState::Active;
+            if get.is_none() && active && open() == early {
+                get = Some(rounds.get(1));
+            }
+            left -= u32::from(written.get() && open());
+            stop.store(left == 0, Ordering::Release);
+        },
+        |owner, now| {
+            let exit = (early || written.get()).then(|| duties.turn(owner, now));
+            if opened.is_none() && open() {
+                let (g, a) = owner.authority_report().tenure;
+                opened = Some(format!("fills-open g {} a {} at {now}", g.get(), a.get()));
+            }
+            exit.flatten()
+        },
+    );
+    assert_eq!(served.exit, Exit::Stopped);
+    let lines = record.lines().map(str::to_owned).collect();
+    (lines, opened.expect("the log opened"))
+}
+
+#[test]
+fn a_recovery_line_that_names_a_hold_is_followed_by_one_line_at_the_turn_that_ends_it() {
+    let (lines, opened) = lines_of(false);
+    let [recovery, open] = &lines[..] else {
+        panic!("{lines:?}");
+    };
+    assert!(recovery.contains(" until-log-opens "), "{recovery}");
+    assert_eq!(*open, opened);
+
+    let (lines, _) = lines_of(true);
+    let [recovery] = &lines[..] else {
+        panic!("{lines:?}");
+    };
+    assert!(recovery.contains(" fills-held 0 none "), "{recovery}");
+}
+
 fn owing(refused: Refused, policy: Option<crate::storage::CapturePolicy>, limit: usize) -> Owing {
     let volume = refusing_volume(refused);
     let serve = || staged_over(volume, |stage| owed_on(stage, policy, limit));
@@ -2221,8 +2272,8 @@ fn a_held_publication_at_a_full_delta_region_gives_the_publication_stuck_row() {
 /// waits for the open ahead of its grant: the owner counts one PREPARE that began a wait for journal room and no
 /// reservation refused under a cause of the log, so the PUT reached its PREPARE and was granted nothing, and from
 /// its start to its end the volume submits no payload write, where a granted PUT of an empty object submits the
-/// write of its record's header. This stage's owner waits longer for the room than the client waits for an
-/// answer, so the client's upload ends `Unknown` at the end of its own span.
+/// write of its record's header. The owner answers each PREPARE that comes again with the PUT's AUTHORITY, so the
+/// client's resend count stands and its upload ends `Unknown` at its own deadline.
 #[test]
 fn a_put_under_a_refused_suffix_reservation_waits_ahead_of_its_grant_while_the_publish_is_owed() {
     use super::capture_tests::policy_bounded;
@@ -2232,6 +2283,8 @@ fn a_put_under_a_refused_suffix_reservation_waits_ahead_of_its_grant_while_the_p
     use crate::storage::warm_sim::object_key;
     /// Rounds the upload gets from its start.
     const ROUNDS: u64 = 4_000;
+    /// The upload's wait. The owner's deadline counts whole milliseconds from the BEGIN, so it follows the client's.
+    const WAIT_US: u64 = 200_500;
     let volume = refusing_volume(Refused::Region);
     let serve = || {
         staged_over(volume, |mut stage| {
@@ -2248,6 +2301,7 @@ fn a_put_under_a_refused_suffix_reservation_waits_ahead_of_its_grant_while_the_p
             // The upload, with whether it is prepared, its first round and the three counts at its start.
             let mut upload = None;
             let mut ended = None;
+            let mut waited = None;
             let (served, _) = stage.serve_until(
                 |rounds, turn, stop| {
                     let mut client = rounds.client.borrow_mut();
@@ -2255,12 +2309,8 @@ fn a_put_under_a_refused_suffix_reservation_waits_ahead_of_its_grant_while_the_p
                         return;
                     }
                     let (id, prepared, from, before) = upload.get_or_insert_with(|| {
-                        let begun = client.put(
-                            object_key(200),
-                            CacheVersion(0),
-                            turn * ROUND_US,
-                            30_000_000,
-                        );
+                        let begun =
+                            client.put(object_key(200), CacheVersion(0), turn * ROUND_US, WAIT_US);
                         let id = begun.expect("premise: the client starts its PUT");
                         (id, false, turn, counts.get())
                     });
@@ -2269,6 +2319,7 @@ fn a_put_under_a_refused_suffix_reservation_waits_ahead_of_its_grant_while_the_p
                         let (writes, waits, causes) = counts.get();
                         let rose = (writes - before.0, waits - before.1, causes - before.2);
                         ended = Some((outcome, rose, owed.get(), log.get(), due.get()));
+                        waited = Some(turn - *from);
                         stop.store(true, Ordering::Release);
                     }
                     assert!(turn < *from + ROUNDS, "the client decides its PUT");
@@ -2289,11 +2340,18 @@ fn a_put_under_a_refused_suffix_reservation_waits_ahead_of_its_grant_while_the_p
                     exit
                 },
             );
-            (served.exit, ended)
+            (served.exit, ended, waited)
         })
     };
-    let (exit, ended) = crate::host::serve::tests::inline(serve);
+    let (exit, ended, waited) = crate::host::serve::tests::inline(serve);
     assert_eq!(exit, Exit::Stopped);
+    let deadline = WAIT_US.div_ceil(ROUND_US);
+    assert!(
+        waited.is_some_and(|rounds| (deadline..=deadline + 2).contains(&rounds)),
+        "the owner answers each PREPARE that comes again, so the upload ends at its own deadline, {deadline} rounds \
+         from its start; the wrong form leaves them unanswered and the upload ends at the client's resend budget, \
+         63 ms: {waited:?}"
+    );
     assert_eq!(
         ended,
         Some((

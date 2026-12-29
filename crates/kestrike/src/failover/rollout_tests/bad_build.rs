@@ -163,9 +163,15 @@ impl Zone {
     }
 
     fn wave(&mut self, ticks: usize) -> Told {
+        self.watched(ticks, 0)
+    }
+
+    fn watched(&mut self, ticks: usize, mut look: usize) -> Told {
         let mut commands = vec![lasting(A)];
         let (mut done, mut alarmed) = (0, false);
         for _ in 0..ticks {
+            self.world.inputs.operator = self.restarts == 1 && look > 0;
+            look -= usize::from(self.world.inputs.operator);
             let read = self.tick(std::mem::take(&mut commands));
             assert!((read.decisions.iter()).all(|decision| *decision == Decision::Accepted));
             alarmed |= read.hold_alarm;
@@ -226,4 +232,32 @@ fn a_build_whose_owners_end_halts_the_wave_and_one_whose_owners_roll_does_not() 
         let mut zone = Zone::new(build, first);
         assert_eq!(zone.wave(400), wanted, "{build:?} from restart {first}");
     }
+}
+
+#[test]
+fn a_zone_hold_of_two_lives_behind_the_first_restart_bounds_a_build_whose_owners_end_to_one_shard()
+{
+    let told = |halt, reached, done, alarmed| Told {
+        halt,
+        reached,
+        done,
+        alarmed,
+    };
+    let ended = Some(Reason::OwnerEnded);
+    let lives = [(100, 7), (300, 13)];
+    for (life, reached) in lives {
+        let build = Build::Ends { after_us: life * S };
+        let look = 2 * (life * S + DARK) / TICK + 2;
+        let free = Zone::new(build, 1).wave(800);
+        assert_eq!(
+            (free.halt, free.reached),
+            (ended, reached),
+            "a life of {life} s"
+        );
+        let held = Zone::new(build, 1).watched(800, look as usize);
+        let alarmed = look * TICK > 300 * S;
+        assert_eq!(held, told(ended, 1, 0, alarmed), "a life of {life} s");
+    }
+    let good = Zone::new(Build::Good, 1).watched(800, 122);
+    assert_eq!(good, told(None, 0, 2, true));
 }

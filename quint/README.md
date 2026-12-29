@@ -14495,6 +14495,251 @@ rows up to date.
   tenure, held `safety` in 44,135,360 distinct states and took 932 seconds, which
   leaves a slower host no room under the runner's 1,100 seconds a case.
 
+## Shared tail page model
+
+[tail.qnt](tail.qnt) models one tail page that several objects share. An object of
+this form lies on a first page of its own, which holds its header with its name and
+its checks and the start of its body, and on a row of a tail page, which holds its
+allocation word and the end of its body. The fills that share a tail page send their
+first pages each by itself, and one write carries every row. The form has no code
+yet, and the model states its rules ahead of it.
+
+An instance is a drive of four units. At the start the objects 1 and 2 share the
+tail page on unit 0 and have their first pages on the units 2 and 3, and unit 1 is
+free. One or two new objects come, and two or three tenures follow one another. The
+last tenure of an instance serves reads alone. Two owners of a page stand for the up
+to 32 of the form.
+
+| Step | What it does |
+|---|---|
+| `begin` | A fill takes a free unit for its first page, sends that page, and joins a tail page that is open or opens one on a free unit. No row joins a page behind its send. |
+| `end`, `giveBack` | A cancel, a deadline, an INVALIDATE of the key or a lost authority takes a fill's right to publish at any step ahead of its publication, with its first page's write ended or not and its tail page open, sent or written. Its first page comes back behind its own write's terminal, whatever the tail page does. |
+| `send`, `drop` | A tail page leaves at any step or never, with the rows of ended fills or without them. A page that leaves by no step ends with its tenure. An open page with no owner left can go back unsent. |
+| `turnEnds` | With `TURNS`, and in the place of `send`: at the end of a turn each open page leaves, but for one that waited for no turn yet while the device is busy. |
+| `endFirst`, `endTail`, `land` | The terminals of a fill's two writes, in either order, each with success or badly. Behind a bad end, and behind the owner's end, a write can still land, whole or in part. |
+| `publish` | The entry and its INSERT, behind the success of both writes and while the fill has its right. |
+| `ask`, `answered` | A hit reads both pages of an entry, at any step until its answer. |
+| `evict`, `flush`, `reuse` | An object leaves the index with a removal in the journal. It gives up its first page and its part of the tail page once no later start can name it and no hit reads it. |
+| `askEnd`, `openLog`, `askPublish`, `answer` | The store writes of [the payload-ahead model](#payload-ahead-model), as they stand there. |
+| `crash`, `cease`, `recover` | The owner ends at any step, its writes end, and the next start loads what the shard record names. The start can take a damaged block for the journal's tail, leave out the rows of a checkpoint unit that fails its read, omit an entry for a reason of its own, and find a tail page that it cannot read or reads damaged. A later start can read all of it whole. |
+
+### When a shared page comes back
+
+The rule on units is the one of [the payload-ahead model](#the-rules-of-the-form): a
+unit is handed out again only when nothing that a later start can read still names
+the object that left it. It takes a unit with many owners under one condition: **each
+owner's own wait is counted.**
+
+- An owner leaves the count of its page once its own removal lies below the
+  acknowledged certified end, or once an acknowledged Publish leaves it out. At its
+  removal the count stays as it is.
+- A load counts the owners that it omitted, and the ones that it lost with the page,
+  beside the ones that it installed. They leave the count behind an acknowledged
+  Publish that leaves them out, or a lost one behind a removal of its own.
+- A checkpoint unit that fails its read names owners that the load cannot know, and no
+  count holds them. As for every unit, nothing is handed out behind it until the
+  tenure's first acknowledged Publish
+  (`tail-control-count-at-zero-behind-a-damaged-checkpoint-unit`).
+- The wait of the last owner stands for no other one. A start can omit entry 1 of a
+  page with no block of its own, while the removal of entry 2 lies below the certified
+  end. A count of the installed owners is then at zero, and the checkpoint's row still
+  names entry 1 (`tail-control-page-count-from-the-installed-owners-alone`,
+  `tail-control-last-owner-s-wait-taken-for-every-owner`).
+- A first page comes back by its own object alone. Another object can lie on it while
+  the old tail page still serves the owners that stayed. That tail page is never
+  written again, so it keeps the row of the owner that left.
+
+A hit compares two names exactly, ahead of any byte: the header of the first page and
+the allocation word of the row. With every wait of the rule on units off, each hit
+that finds another object's page is still refused by one of the two
+(`tail-names-alone`). Without the header's name a hit hands out the first page of the
+object that took the unit, and without the row's word it hands out the end of another
+object's body. The rule on units keeps the object itself: where it holds, each object
+that a later start can name has both of its pages (`OtherOwnersStand`).
+
+### What a waiting page costs
+
+A tail page stays taken for its last owner, and nothing copies that owner's row
+elsewhere. The count is by hand, for objects of 4,096 bytes with 32 rows a page:
+
+| A full volume of N units | Units an object | Objects |
+|---|---|---|
+| Every tail page has its 32 owners. | 33 / 32 | 0.970 N |
+| Every tail page has one owner left. | 2 | 0.500 N |
+
+So the worst case holds 48 percent fewer objects than the best one, and half of the
+volume is tail pages with 124 live bytes in 4,096. The bound comes from one rule: a
+page with no owner left goes back. There are then no more tail pages at rest than
+objects, and an object never takes more than the two units that a record of this size
+takes with a tail of its own. A fill that opens a page needs one unit more than it has
+objects. Where each removal on a full volume gives back a first page alone, n fills
+of one page wait for n + 1 removals.
+
+That rule bounds no page without an owner. A tail page whose write failed is held for
+the attach together with its owners' first pages, up to 33 units, where a failed fill
+with a tail of its own holds two. The model names no bound on the number of such pages.
+
+### What the shared tail page keeps
+
+| Property | Guarantee |
+|---|---|
+| `HandedOutIsUnnamed` | No unit that an unpublished fill has, that an open or sent tail page has, or that a write can still reach lies under an object that a later load can name. Owners of one tail page share it. |
+| `HitServesItsOwnBytes` | A hit hands out bytes of its own object alone, one under way on an object that left the index among them. |
+| `ListedIsWritten` | Every live entry, row and INSERT is of an object whose first page and whose tail page were both written with success. |
+| `EndedFillIsUnlisted` | A fill that lost its right publishes nothing. |
+| `FailedPageIsKept` | A tail page whose write ended badly or in part publishes none of its owners, and in that attach no fill gets the page or their first pages. A first page whose write ended badly is held as well. |
+| `UnitWaitsForItsWrites` | A unit with a write still to land is held by the objects of that write alone. |
+| `TailIsWrittenOnce` | A tail page has one write in its life, and its rows are the ones that this write carried. |
+| `LostPageLosesItsOwnersAlone` | A start that cannot read a tail page, or reads it damaged, takes each owner of it out of the index, reports it, and takes out no other one. |
+| `LostPageIsHeld` | While a later load can name a lost owner, neither the page nor that owner's first page is handed out. |
+| `OtherOwnersStand` | An object that leaves takes no other one out of the index. Every object that is listed, under a hit or within reach of a later load has both of its pages on the drive. |
+| `PageWaitsOneTurnAtMost` | Under the rule on turns a page stays open behind the end of one turn at most, and only while the device is busy. |
+| `progress` | Where turns end and each write has its terminal, every fill is published or ends. The rule holds with no later fill and on a device that stays busy. |
+
+`safety` is the conjunction of the eleven properties ahead of the last one, which is
+temporal.
+
+Premises, which the model takes as given: COMPLETED-LANDS-NO-LATER and DURABLE of
+[the storage assumptions](../docs/storage-assumptions.md), a page that landed in part
+fails its check, and no write of an ended owner lands behind the fence.
+
+What the form asks of a model ahead of its writer, and where it stands:
+
+- One write with the rows of many fills: every search with two fills.
+- Either write ending first: every search. `page-back-behind-both-owners` has the tail
+  page's terminal first, and `start-loses-one-page-and-serves-the-other` the first
+  page's.
+- A page lost or torn with all its members: `recover` and `land`, under
+  `LostPageLosesItsOwnersAlone`, `LostPageIsHeld` and `FailedPageIsKept`.
+- An INVALIDATE while the fill is pending: `end`, under `EndedFillIsUnlisted`.
+- A unit used again while one member's removal stands above the certified end and a
+  start follows: `HandedOutIsUnnamed` rules it out.
+  `unit-freed-at-the-last-removal-s-flush` lets it happen, and in
+  `row-s-allocation-word-not-compared` the start follows.
+- The controls that free the unit at the first member's removal, publish early, add a
+  row behind the seal and leave the row's allocation word uncompared: the table below.
+- A count that each member leaves behind its own certified removal and that a load
+  takes from the omitted and lost members as well, until an acknowledged checkpoint
+  leaves them out: `reuse` and `recover`.
+- A failed page that is kept for the attach with its members' first pages:
+  `FailedPageIsKept`. The bound on their number is no part of the model.
+- A wait of one turn at most, only while the device is busy, under which a lone fill on
+  an idle device publishes with no later fill: `PageWaitsOneTurnAtMost` and `progress`.
+  A case on the code stays owed.
+
+The model says nothing of the record's format and the order in which builds learn to
+read it, the header's size, kills on a device, the latency of the fills, the gain on a
+full volume that turns over, and hits that find no kept copy of their row.
+
+### The cases of the shared tail page
+
+[The tail family](../crates/kestrike-tools/src/quint_check/tail.rs) declares 50 cases.
+A case with no recipe binds `BOUND` to 0, where the model counts no step, so a search
+that passes held its property in every state of the instance and not up to a depth. T
+counts the tenures and F the new objects.
+
+| Case | T, F | Instance | Outcome | Seconds |
+|---|---|---|---|---|
+| `tail-safety` | 2, 1 | The base: a page of the checkpoint names the first two objects. | `safety` holds in 22,908 distinct states. | 8 |
+| `tail-block-safety` | 2, 1 | The last two blocks of the journal name them, below no certified end. | `safety` holds in 28,126 distinct states. | 8 |
+| `tail-hit-safety` | 2, 1 | A hit can be under way. | `safety` holds in 33,364 distinct states. | 8 |
+| `tail-two-fills-safety` | 2, 2 | Two fills, on one tail page or on two. | `safety` holds in 1,113,597 distinct states. | 39 |
+| `tail-turns-safety` | 2, 1 | A page leaves by the rule on turns. | `safety` holds in 24,476 distinct states. | 8 |
+| `tail-third-tenure-safety` | 3, 1 | The second tenure fills, and the third one reads. | `safety` holds in 1,860,486 distinct states. | 61 |
+| `tail-names-alone` | 2, 1 | A hit can be under way, and every wait of the rule on units is off. | `HitServesItsOwnBytes` holds in 173,917 distinct states. | 11 |
+| `tail-progress` | 2, 1 | A page leaves by the rule on turns. | `progress` holds in 24,476 distinct states. | 8 |
+| `tail-broad-two-fills-hit-safety` | 2, 2 | A hit can be under way. | `safety` holds in 1,474,135 distinct states. | 47 |
+| `tail-broad-two-fills-turns-safety` | 2, 2 | Pages leave by the rule on turns. | `safety` holds in 1,246,831 distinct states. | 42 |
+| `tail-broad-block-third-tenure-safety` | 3, 1 | The journal names the first two objects, and a hit can be under way. | `safety` holds in 3,011,316 distinct states. | 108 |
+| `tail-broad-any-role-two-fills-safety` | 2, 2 | Every unit takes either kind of page. | `safety` holds in 6,566,507 distinct states. | 213 |
+| `tail-broad-any-role-third-tenure-safety` | 3, 1 | Every unit takes either kind of page. | `safety` holds in 4,555,416 distinct states. | 143 |
+
+Run the searches ahead of the broad ones, `tail-progress`, the directed runs and the
+controls on every change of the model or of the family. The searches with
+`tail-progress` took 150 seconds and the directed runs and the controls 233, one case
+at a time at eight workers on eight CPUs, beside three such runs on the other CPUs of
+the host. The five broad searches took 553, and the scheduled lane runs them with the
+rest.
+
+Thirteen directed runs reach what their names say, each behind `tail-reach-`:
+`lone-fill-on-an-idle-device-leaves-with-its-turn`,
+`page-waits-one-turn-and-takes-the-next-turn-s-fill`,
+`one-owner-left-and-the-other-is-hit`, `page-back-behind-both-owners`,
+`start-loses-one-page-and-serves-the-other`,
+`lost-page-read-whole-at-the-next-start`,
+`lost-page-used-again-behind-its-owners-removals`,
+`omitted-owner-s-page-used-again-behind-the-Publish`,
+`page-under-a-damaged-checkpoint-unit-used-again-behind-the-Publish`,
+`first-page-used-again-beside-the-open-tail-page`, `open-tail-page-never-leaves`,
+`one-first-page-fails-and-the-other-owner-is-published` and
+`failed-page-lands-in-part-and-the-next-tenure-uses-it`.
+
+Each control changes one place of the model, and the two on the names a hit compares
+also let the units come back at a removal's flush. A recipe ends at the first state
+that breaks the property of its row. A search with no recipe on the control's instance
+ended in the same violation for each of the 22 that have a recipe. Each recipe was also
+run against the ten other properties of `safety`. The two on the names break
+`HandedOutIsUnnamed` and `OtherOwnersStand` at earlier steps, where the unit is taken
+again and where the new page lands. At its last step, each early publication breaks
+`OtherOwnersStand` as well, `lost-page-s-first-pages-handed-out` breaks
+`HandedOutIsUnnamed`, `failed-tail-page-given-back` and `row-added-behind-the-seal`
+break `UnitWaitsForItsWrites`, and `tail-page-written-again-for-an-owner-that-left`
+breaks both. A control's name stands behind `tail-control-`.
+
+| Control | What a writer changed | Property that fails |
+|---|---|---|
+| `unit-freed-at-the-first-member-s-removal` | A tail page is taken only while every one of its owners holds it. | `HandedOutIsUnnamed` |
+| `unit-freed-at-the-last-removal-s-flush` | An owner's wait ends at the flush of its removal, below no certified end. | `HandedOutIsUnnamed` |
+| `page-count-from-the-installed-owners-alone` | A load rebuilds the page's count from the entries that it installed. | `HandedOutIsUnnamed` |
+| `last-owner-s-wait-taken-for-every-owner` | The end of one owner's wait frees every owner that left the index with no later removal. | `HandedOutIsUnnamed` |
+| `owner-of-a-misread-INSERT-forgotten` | The tenure hands out units ahead of its own suffix in the record. | `HandedOutIsUnnamed` |
+| `count-at-zero-behind-a-damaged-checkpoint-unit` | Behind a checkpoint unit that failed its read the tenure hands out units ahead of its Publish. The page's count reads zero, and the unit names an owner that no count holds. | `HandedOutIsUnnamed` |
+| `header-s-name-not-compared` | A hit does not compare the header's name, and the units come back at a removal's flush. | `HitServesItsOwnBytes` |
+| `row-s-allocation-word-not-compared` | A hit does not compare the row's word, and the units come back at a removal's flush. | `HitServesItsOwnBytes` |
+| `early-publication-behind-the-first-page-alone`, `-behind-the-tail-page-alone` | The entry waits for one of the two writes. | `ListedIsWritten` |
+| `ended-fill-published` | The publication does not ask whether the fill has its right. | `EndedFillIsUnlisted` |
+| `failed-tail-page-given-back` | The failed page alone comes back. | `FailedPageIsKept` |
+| `failed-tail-page-s-first-pages-given-back` | The first pages of its owners come back behind their own terminals. | `FailedPageIsKept` |
+| `ended-fill-s-first-page-back-ahead-of-its-terminal` | The first page of an ended fill comes back at once. | `UnitWaitsForItsWrites` |
+| `row-added-behind-the-seal` | A fill joins a page that was sent. | `TailIsWrittenOnce` |
+| `tail-page-written-again-for-an-owner-that-left` | A removal writes the page once more without the row. | `TailIsWrittenOnce` |
+| `lost-page-s-first-pages-handed-out` | A start holds the units of the entries that it installed alone. | `LostPageIsHeld` |
+| `lost-page-takes-another-page-s-owners` | A lost page takes every entry out. | `LostPageLosesItsOwnersAlone` |
+| `lost-page-s-owners-stay-listed` | The start leaves the owners of a lost page in the index. | `LostPageLosesItsOwnersAlone` |
+| `removal-takes-the-page-s-other-owners` | A removal takes every owner of the page out of the index. | `OtherOwnersStand` |
+| `units-back-under-an-open-hit` | The return of an object's units does not wait for its hit. | `OtherOwnersStand` |
+| `page-waits-as-long-as-the-device-is-busy` | A page on a busy device waits for a second turn. | `PageWaitsOneTurnAtMost` |
+| `page-waits-for-a-second-fill` | A page with one owner stays open at the end of every turn. | `progress` |
+
+Where the first pages of a failed tail page come back behind their own terminals, the
+ten other properties hold in the whole graph of that control's instance (1,201,659
+distinct states). So the hold of those pages is the rule's own while each write has a
+terminal of its own. Where one command carries a tail page and its owners' first pages,
+its bad end is theirs as well.
+
+### What the shared tail page model leaves out
+
+- **A tie to the code.** The form has no code yet. The functions that hold the steps
+  of the metadata today are in the payload-ahead model's
+  [table](#the-functions-at-the-models-steps).
+- A page with more than two owners, and the limit of its rows.
+- Three tenures with two new objects. One search of that instance, outside the cases,
+  was stopped with 64,648,889 distinct states found and 11,153,963 of them still to
+  expand. No property had broken. That is a bound and no result for the whole graph.
+- The row's number in its page. A hit takes the row by its object, where the form's
+  entry names the number and the hit compares the word that stands there.
+- The copy of a row's bytes in the owner's memory, by which a hit reads one page. Each
+  hit reads both here.
+- A tail page that leaves in one command with its owners' first pages. Here each write
+  has a terminal of its own, which allows more.
+- A REPLACE. Its old half leaves the index as a removed object does, in one block with
+  the INSERT.
+- The four causes that take a fill's right, apart from one another, and a tenure that
+  goes on without its authority.
+- What makes a device busy. The search chooses the answer at each turn's end and ties it
+  to no count of commands.
+- Two hits at a time, and a read whose command outlives its answer.
+
 ## Displaced writer model
 
 [displaced.qnt](displaced.qnt) models a takeover and a restart of one shard
@@ -14543,6 +14788,18 @@ the place ended in a success that the device posted.
   the tenure's first region and no further. A slot gets no such exception: each
   slot is used once, and a slot in its second use is not published. The tenure
   ends at the end of its room by its roll.
+- **A publication with no answer.** The store took it, or can still take it
+  while the record has the version that it was sent on (`commits`). The owner
+  keeps both slots possible and gains no room. Its next own write of the record
+  (`confirms`) keeps the checkpoint that it read and commits on that read's
+  version alone. An answer to it settles the set. Where the publication had
+  landed, the write commits on the publication's version, and the record names
+  the new slot. Where it had not, the write takes the version that the
+  publication needs, so the record keeps the old slot for good. The other slot
+  is free from then on, and the named cut gives room. A write with no answer
+  settles nothing, and neither does a read or a deadline: behind each of them
+  the owner cannot tell whether the publication will still land.
+  `NamedSlotIsNotWritten` holds the rule at each state.
 - **The stop is the metadata area's.** A payload write that ends badly stops no
   second use of a block, of a slot or of another payload unit, since a payload
   place has a rule of its own, which the last point of this list states.
@@ -14556,8 +14813,9 @@ the place ended in a success that the device posted.
   tenure. A slot unit goes out once.
 - **A payload unit** is taken again within a tenure on every kind of volume,
   shared volumes too, once its object's REMOVE is durable and no command on it
-  is open. This is the code's rule today, and it needs no settled cut. A second
-  command beside an open one serves no wrong byte, since the late chunk ends in
+  is open, and it needs no settled cut. The code's wait behind that REMOVE for the
+  store's answer, the certified end's among them, is left out here. The
+  [payload-ahead model](#payload-ahead-model) holds it. A second command beside an open one serves no wrong byte, since the late chunk ends in
   a miss, so `SecondUseIsGated` alone holds the last gate: no place has two
   commands without a terminal. A unit whose write ended badly stays out of the
   pool until the attach ends. The pool takes it back at once where one of four
@@ -14622,10 +14880,11 @@ can lie inside it.
 An entry that one load took for part of the tail can come back at the next one.
 That ends at the record of the next tenure's own suffix or at a publication
 that the store took from it. A publication that committed with no answer ends
-the return as well, and it gives the owner no room. Until then that tenure's
-journal is closed, so it acknowledged no fill and no removal of an entry that
-it held. Where it wrote a fill's payload over the late entry's unit, the entry
-comes back and its GET answers a miss.
+the return as well, and it gives the owner no room ahead of the own write that
+settles it. Until the return ends that tenure's journal is closed, so it
+acknowledged no fill and no removal of an entry that it held. Where it wrote a
+fill's payload over the late entry's unit, the entry comes back and its GET
+answers a miss.
 
 ### What each rule rests on
 
@@ -14644,6 +14903,7 @@ rules that hold with every switch off.
 | Rule of `checksHold` | What it says |
 |---|---|
 | `SecondUseIsGated` | Each block, slot and payload unit is taken behind its gates, as the history has them. Each grant of room over a block and each publication of a slot in its second use stand behind the same gates, a bad end anywhere in the metadata area among them, and each new record lies in the room that was granted. No place has two commands without a terminal. |
+| `NamedSlotIsNotWritten` | No command is out on a slot that the record names, or that a publication with no answer can still make it name. |
 | `ResendHoldsTheSameBytes` | A block that goes out again holds the bytes of each attempt of it that can still land. |
 | `HitIsOwn` | A GET answers with the bytes of the entry's own PUT, or it misses. |
 | `LoadTakesItsOwn` | Each record and each row that a load took is the one that its owner wrote for that place. |
@@ -14697,11 +14957,11 @@ publication's among them.
 | `restart-by-end-self` | 2, 3, 1, 2 | `safety` would hold with `END_SELF` in the place of `DISABLE`. |
 
 With eight workers on eight CPUs, every search but `bad-end-no-end` and
-`cleared-no-end` took 853 seconds together. A change of the model runs those
-searches and the directed cases, 564 seconds more, ahead of its push. The two
+`cleared-no-end` took 907 seconds together. A change of the model runs those
+searches and the directed cases, 635 seconds more, ahead of its push. The two
 others are left to the lane's scheduled run, which runs every case. Over the
-bounds of their rows `bad-end-no-end` has 10,935,008 states and took 325
-seconds. `cleared-no-end` has 54,914,131 and took 2,019, past the 1,100 that the
+bounds of their rows `bad-end-no-end` has 11,405,686 states and took 322
+seconds. `cleared-no-end` has 57,392,069 and took 2,109, past the 1,100 that the
 runner gives a case, so it sets a deadline of 5,400.
 
 Each `reach-` case but one is a run inside the bounds of a root: `turned`,
@@ -14709,6 +14969,9 @@ Each `reach-` case but one is a run inside the bounds of a root: `turned`,
 `no-resend-behind-a-made-up-end`,
 `slot-across`, `slot-across-late-unit`, `slot-within`,
 `slot-behind-a-bad-end`, `slot-behind-an-unanswered-publication`,
+`slot-behind-the-write-that-settles`,
+`slot-of-a-publication-that-can-land-no-more`,
+`writes-with-no-answer-settle-nothing`,
 `block-again-beside-an-unseen-attempt`,
 `payload-again-behind-a-durable-remove`, `invalidation-beside-a-second-use`,
 `granted-room-behind-the-bad-end-of-an-earlier-block`,
@@ -14751,6 +15014,8 @@ violation of `LoadTakesItsOwn`.
 | `slot-past-the-bad-end-of-a-block` | `bad-end` | `SecondUseIsGated`: a pass asks for a bad end of that slot alone, and a block of the tenure ended badly. |
 | `slot-published-behind-a-bad-end` | `bad-end` | `SecondUseIsGated`: a slot in its second use is published once a block ended badly. |
 | `slot-with-a-child-open`, `slot-of-an-unanswered-publication` | `slot-within` | `SecondUseIsGated`: a slot is taken with one of its gates open. |
+| `settled-by-a-write-with-no-answer` | `slot-within` | `NamedSlotIsNotWritten`: the publication can still land, the owner's next write has no answer, and a pass takes the slot of that publication. |
+| `settled-to-the-other-slot` | `slot-within` | `NamedSlotIsNotWritten`: the publication landed, the next write is answered, and a pass takes the slot that the record names. |
 | `room-behind-the-bad-end-of-another-block` | `bad-end` | `SecondUseIsGated`: a settled cut gives the room over a block that ended well, and the block behind that one ended badly ahead of the grant. |
 | `room-over-a-block-that-ended-badly` | `bad-end` | `SecondUseIsGated`: a posted error counts as the end of a block, and the settled cut gives the room over it. |
 | `resend-clears-the-bad-end` | `bad-end` | `SecondUseIsGated`: grants go on behind the resend's success. |
@@ -14778,7 +15043,7 @@ violation of `LoadTakesItsOwn`.
 ### Where the displaced writer model meets the code
 
 The replay below ties the journal's room and the checkpoint's slots to the code
-on eleven runs. No trace ties the payload units (`freeUnit`, `HOLDS_GRANTED`,
+on fourteen runs. No trace ties the payload units (`freeUnit`, `HOLDS_GRANTED`,
 `answer`), the coverage pages or `clears` to it. Each row pairs a line of the
 model with the item that carries it, or says that none does.
 
@@ -14791,6 +15056,7 @@ model with the item that carries it, or says that none does.
 | `resends`, `RETRIES` | `SuffixLog::take_within`, which encodes each attempt from the block's kept payload, and `metadata_retries` of `crates/kestrike/src/storage/volume/config.rs`. Behind a deadline, a stop or a reservation conflict the log still offers the block, and the volume holds its writer shut (`delta_shut` of `crates/kestrike/src/storage/volume/metadata.rs`). |
 | `freeUnit`, `HOLDS_GRANTED` | `reusable` of `crates/kestrike/src/storage/recovery/durable.rs`, and `ExtentAllocator::hold` with its four checks, of `crates/kestrike/src/storage/extent/allocator.rs` |
 | `publish`, `leastCut` | `publish` of `crates/kestrike/src/storage/checkpoint.rs` |
+| `confirms`, `settled` | `write` and `PossiblyNamed::succeeded` of the same file, for every own write of the record: `confirm`, `certify`, the raised end, a reservation and a later `publish`. The model takes a write that also certifies or opens as `confirms` and then that step. |
 | `starts`, its reads | `replayed` under CLOSED-TAIL and CHECK-BEFORE-APPLY of `crates/kestrike/src/storage/recovery/delta_replay.rs`, the unit's identity in `crates/kestrike/src/storage/recovery/checkpoint.rs`, and `Volume::stage_warm` of `crates/kestrike/src/storage/volume/warm.rs`, which installs what a damaged slot leaves |
 | `clears` | `fall_back` of `crates/kestrike/src/host/fallback.rs` and `dropped` of `crates/kestrike/src/failover/flip.rs` |
 | `raises`, `opens`, `takesRecords` | `open_suffix` of `crates/kestrike/src/storage/checkpoint.rs`, and `SuffixLog::require`, under which an unopened log refuses each change |
@@ -14805,7 +15071,7 @@ model with the item that carries it, or says that none does.
 journal and the checkpoint slots alone. The model's payload units (`freeUnit`,
 `HOLDS_GRANTED`, `answer`) stay with the table above.
 
-`crates/kestrike/src/storage/displaced_replay_fixtures` holds eleven traces, 197
+`crates/kestrike/src/storage/displaced_replay_fixtures` holds fourteen traces, 247
 steps in all. Each is a `reach-` run of the family under that run's bounds and
 switches, and records its recipe, its seed, its constants, its count of steps
 and the model's SHA-256. `displaced_fixtures` writes them. Two attempts of one
@@ -14818,6 +15084,9 @@ block can be in flight at once, so the seed picks the one that lands.
 | `no-resend-behind-a-made-up-end` | 10 | An end that the driver made up opens no resend, for the queued block either. The attempt lands torn and is the tail of the next load. |
 | `slot-behind-a-bad-end` | 12 | A slot in its second use, whose publication is refused behind a block's bad end. |
 | `slot-behind-an-unanswered-publication` | 19 | The store takes a publication and its answer is lost. No slot is free and there is no settled cut. A takeover loads that checkpoint and writes both slots again. |
+| `slot-behind-the-write-that-settles` | 17 | The same publication, then a REMOVE whose block stays out. The next own write is answered: the slot that the record no longer names is free, and the cut gives room. A pass takes that slot again and a takeover loads it. |
+| `slot-of-a-publication-that-can-land-no-more` | 15 | The store holds the publication back. The next own write takes its version, so the store refuses it from then on. A pass takes its slot again and a takeover loads it. |
+| `writes-with-no-answer-settle-nothing` | 18 | The store holds the publication and the next own write back, then takes the publication. A second own write lands with its answer lost. Both slots stay possible until the third is answered. |
 | `granted-room-behind-the-bad-end-of-an-earlier-block` | 18 | A bad end behind a grant. The next record takes the room that was granted. |
 | `granted-room-behind-the-bad-end-of-a-slot` | 19 | The same behind the bad end of a slot unit. |
 | `granted-room-over-an-earlier-tenure-s-place` | 32 | A restart that raises the earlier suffix's end and opens its own, then two grants, a bad end, and a record over the unit of the first tenure's block. |
@@ -14831,14 +15100,16 @@ calls:
 
 | Model step | Calls |
 |---|---|
-| `insert`, `remove` | `reserve_unbound` for one more block, `SuffixLog::extend`, `frame`, `record` and `seal`, and `take_within` where the log was idle |
+| `insert`, `remove` | `reserve_unbound` for one more block where the head has reached the reserved end, `SuffixLog::extend`, `frame`, `record` and `seal`, and `take_within` where the log was idle |
 | `sendNext`, `resends` | `take_within` |
 | `succeeds` of a block | The bytes are copied to the block's unit, then `written`, then `covered` at the settled floor |
 | `fails` of a block | `JournalWords::stray`, `SuffixLog::strayed`, `PossiblyNamed::stray` and `SuffixLog::failed` |
 | `lands` | The bytes of the attempt that the trace picked are copied to its unit |
 | `startPass` | `Capture::start` and `StagedCheckpoint::new` |
 | `succeeds`, `fails` of a slot unit | The unit lands and is read back, or the stage is abandoned behind the calls of a bad end |
-| `publish`, `abandonPass` | `checkpoint::publish`, which commits, commits with its answer lost (`Unknown`), or answers `Superseded` |
+| `publish`, `abandonPass` | `checkpoint::publish`, which commits, commits with its answer lost or is held back by the store (`Unknown` both), or answers `Superseded` |
+| `commits` | The store double applies the publication that it held back |
+| `confirms` | `checkpoint::confirm` over a fresh read, answered, with its answer lost, or held back, and then `covered` at the settled floor. Behind an answered one the store double applies what it held back, and none of it commits |
 | `starts` | A `SlotReader` over the image, then `Client::bump` or `Client::take_over`, a new set and a new log that is required |
 | `raises`, `opens` | `certify_suffixes` with the end that the load gave; `place`, `reserve_unbound`, `open` and `turns` |
 
@@ -14876,39 +15147,38 @@ What one side holds and the other does not:
 - **A third slot.** A layout has three slots at least. The set takes the lowest
   free one, so no pass takes the third, and behind a bad end it can be free
   where the model has none.
-- **The end of an unanswered publication.** The model keeps both slots possible
-  and gives no room until the tenure ends. In the code the next own shard write
-  that the store answers settles the set (`PossiblyNamed::succeeded` of
-  `crates/kestrike/src/storage/checkpoint.rs`): the slot that the record does
-  not name is free, and the room follows the record's cut. The driver makes such
-  a write for each record, so the trace takes no record there, and neither the
-  model nor a trace covers a second use behind that write.
 - **A slot unit** of the model holds the rows of one payload unit. Part 1 stands
   for the stage's first unit, which holds the counts, and part 2 for the rest.
 - **The reserved end.** The driver reserves one block at a time, so the end is
-  the head. Behind an opening with no record yet it is one past the head.
+  the head. Behind an opening with no record yet it is one past the head. A
+  reservation is an own write of the record and settles the set. Where a trace
+  takes a record between a publication with no answer and the write that settles
+  it, the driver reserves that block ahead of the publication.
 - **A full queue** is compared at no state, since the reserved end refuses a
   record ahead of it.
 - **`book`**, the rules, the pages and the payload are the model's alone.
 
-No trace takes `certify`, `invalidate` or `clears`, sends a publication that
-the store never takes, or loads a damaged slot unit.
+No trace takes `certify`, `invalidate` or `clears`, or loads a damaged slot
+unit.
 
 A driver that breaks one rule fails at a named state: room given on the settled
 cut alone at state 7 of `room-at-the-late-success` on `capacity`; a bad end that
 is told to nobody at state 4 of `bound-and-roll` on `turns`; a set that never
 hears of it at state 11 of `slot-behind-a-bad-end` on `admitted`; and a resend
 with one other byte at state 8 of `resend-beside-its-first-attempt` on
-`attempt`. Five more, a block or an attempt that never lands, a resend behind a
-made-up end, an end that is not raised and a set that forgets an unanswered
-publication, fail as well. So does one edit of a
+`attempt`. A set that settles to the slot of its read behind a write with no
+answer fails at state 9 of `writes-with-no-answer-settle-nothing` on
+`possible`, and a settling write that is never sent at state 10 of
+`slot-behind-the-write-that-settles` on `capacity`. Five more, a block or an
+attempt that never lands, a resend behind a made-up end, an end that is not
+raised and a set that forgets an unanswered publication, fail as well. So does one edit of a
 recorded state for each compared quantity, and a trace of another model text,
 length, recipe or pick.
 
 The `displaced-replay` case makes the traces again with `displaced_fixtures`,
 requires each to equal its committed file byte for byte and replays them, so a
 changed model fails it. The replay is a simulation result: it shows agreement on
-these eleven schedules.
+these fourteen schedules.
 
 LIMITS: a finite instance of a model written by hand. A block holds one
 record. A load's read of the medium is one step, so a landing between two
@@ -14927,15 +15197,24 @@ that is being filled out of the model.
 The three searches of one road each take a journal unit again, and no slot and
 no payload unit.
 
-Three larger instances were searched outside the cases, each to its end:
+Five larger instances were searched outside the cases, each to its end:
 
 - `safety` over the bounds of `granted-room-over-an-earlier-tenure-s-place`,
-  with one bad end and one resend: 60,779,255 states.
+  with one bad end and one resend: 62,923,565 states.
 - `safety` over three tenures, three blocks, two PUTs and two stages, with an
   INVALIDATE, one bad end, one resend and a cut offered below an inherited end:
-  3,112,667 states.
+  3,217,262 states.
 - `safety` over three tenures, two blocks, two PUTs and three stages, with one bad
-  end, one resend and one unseen attempt: 42,777,350 states.
+  end, one resend and one unseen attempt: 43,740,411 states.
+- `safety` over three tenures, one block, one PUT and four stages, with one
+  unseen attempt: 421,183 states. `checksHold` over the same bounds with no
+  switch on: 9,070,849. A displaced owner's slot write can stay open there while
+  the next tenure settles a publication with no answer and takes a slot again.
+
+An own write that certifies or raises an end behind a publication with no answer,
+and whose own answer is lost, has no step in the model. With those two steps
+added so, `bad-end`, `two-writes` and `two-writes-no-end` end with no violation
+at 4,162,534, 127,526 and 237,460 states.
 
 One history lies in no root and in none of these: a named slot's unit is
 damaged at one load and whole again at a later one, by the unseen attempt of its

@@ -2378,6 +2378,13 @@ pub(crate) fn buffers(kind: &str, rated: Option<&Rated>) -> Result<Option<(u32, 
     Ok(Some((shaped.read_buffers, shaped.write_buffers)))
 }
 
+pub(crate) fn read_buffer(kind: &str, rated: Option<&Rated>) -> Result<Option<u32>, String> {
+    let Some(kind) = DeviceKind::parse(kind) else {
+        return Ok(None);
+    };
+    Ok(Some(planned(kind, rated)?.shaped().read_buffer_bytes))
+}
+
 /// # Errors
 ///
 /// The refusal of [`planned`].
