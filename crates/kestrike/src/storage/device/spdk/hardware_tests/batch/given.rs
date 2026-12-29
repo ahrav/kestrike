@@ -70,14 +70,19 @@ Optional: KESTRIKE_CELL_SHAPE, a shape record, an absolute path: a regular file 
 last name no symbolic link, that holds the one JSON object the cell's measure command's text states for its
 shape record. Every attach of the run then takes the record's values. The input check runs the build's attach
 checks on them, as the cell's measure command does, and refuses with exit 2 a record those checks refuse, a
-file that holds no such object and a longer file: no refusal falls back to the default. With the variable unset
-the run attaches at the harness's default: read_ops the larger of the workload's concurrency and 2, read_commands
-4, read_ahead 0, buffer_bytes 16384, table_depth 8 and metadata_commands 1. The record of a run that ran whole
-states the shape the run attached at in its member shape: the six values, with write_join where a named record
-states one that is not 0, and for a named record the SHA-256 of the file's bytes as sha256; the default's shape
-has no sha256. A named record gives the run its values alone: the storage poll and the counts of the buffer
-pools stay the harness's own, and are not the host plan's poll, buffer counts and bound on open writes, so a
-record of the product's ebs members is not the product's whole attach.
+file that holds no such object and a longer file: no refusal falls back to the default. A record that the input
+check refuses is refused ahead of any act; one that only the host or the live device refuses, as where the
+host's hugepages do not hold its arena, the driver grants fewer table entries than table_depth or write_join is
+above the device's largest transfer, ends the run with exit 1 behind the bind, with no attach at another shape
+and no record. With the variable unset the run attaches at the harness's default: read_ops the larger of the
+workload's concurrency and 2, read_commands 4, read_ahead 0, buffer_bytes 16384, table_depth 8 and
+metadata_commands 1. The record of a run that ran whole states the shape the run attached at in its member
+shape: the six values, with write_join where a named record states one that is not 0, and for a named record
+the SHA-256 of the file's bytes as sha256; the default's shape has no sha256. A named record gives the run its
+values alone: the storage poll stays the harness's own, and the buffer pools hold the counts that the harness's
+rule gives over the record's values, as the cell's measure command's text states that rule. The run takes
+neither the host plan's poll, nor its buffer counts, nor its bound on open writes, so a record of the product's
+ebs members is not the product's whole attach.
 The manifest, the workload file and a named shape file are each opened ahead of any act, by a walk of the path
 from the root that follows at most 40 links: each must stand as a regular file whose last name is no symbolic
 link, and one that is absent is refused with exit 2 under its variable. A file whose last name starts with

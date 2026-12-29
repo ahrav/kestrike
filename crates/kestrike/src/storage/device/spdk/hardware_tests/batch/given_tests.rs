@@ -1570,7 +1570,7 @@ fn a_missing_or_refused_variable_is_named() {
     assert!(refused.starts_with("KESTRIKE_CELL_WORKLOAD: "), "{refused}");
 }
 
-/// A shape record that a run names is used or refused, and no refusal falls back to the default. `given` refuses a path that is relative or empty by the path's rule; a file that is absent, or whose last name starts as a batch record's does, in the words of the walk; a file that holds no shape record under the shape's variable, with the ends the cell's reader gives; a file of one byte past 1 MiB under the shape's variable, where the workload's reader would name the workload's; and a record that the build's attach checks refuse, in the words of the cell's input check. Each refusal leaves the state directory unmade. The case gathers every row that is not refused as stated and names them together. A file of exactly 1 MiB is read whole, by the digest of its bytes, and the record of the `ebs` members is taken: the shape then holds its values and the digest of the file's bytes.
+/// A shape record that a run names is used or refused, and no refusal falls back to the default. `given` refuses a path that is relative or empty by the path's rule; a file that is absent, or whose last name starts as a batch record's does, in the words of the walk; a file that holds no shape record under the shape's variable, with the ends the cell's reader gives; a file of one byte past 1 MiB under the shape's variable, where the workload's reader would name the workload's; and a record that the build's attach checks refuse, in the words of the cell's input check. The row of `read_ops` 0 holds the place at which the record enters the shape: the storage's plan refuses that value, so a record that entered ahead of the prefix check would be refused there under the workload's variable, and the row asks the attach checks' words. Each refusal leaves the state directory unmade. The case gathers every row that is not refused as stated and names them together. A file of exactly 1 MiB is read whole, by the digest of its bytes, and the record of the `ebs` members is taken: the shape then holds its values and the digest of the file's bytes.
 #[test]
 fn a_named_shape_record_is_used_or_refused_ahead_of_any_act() {
     let variable = "KESTRIKE_CELL_SHAPE";
@@ -1632,6 +1632,11 @@ fn a_named_shape_record_is_used_or_refused_ahead_of_any_act() {
             r#""read_ops":2"#,
             r#""read_ops":1"#,
             "shape-record: read_ops 1 is below rates.concurrency 2",
+        ),
+        (
+            r#""read_ops":2"#,
+            r#""read_ops":0"#,
+            "shape-record: read_ops 0 is below rates.concurrency 2",
         ),
     ];
     for (from, to, reason) in attach {
