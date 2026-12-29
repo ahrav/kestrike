@@ -25265,7 +25265,16 @@
         "storage::volume::single_reach_gate_tests::a_single_reach_gate_passes_the_pending_value_the_authority_holds",
         "storage::volume::single_reach_gate_tests::a_pending_value_of_the_other_basis_ends_unfenced_unsupported_on_either_driver"
       ],
-      "controls": [],
+      "controls": [
+        {
+          "test": "failover::restart::tests::negative_control_a_restart_whose_fb_value_is_dropped_sends_the_gate_its_commands",
+          "violation": "no Register, Acquire or Preempt-and-Abort at the gate"
+        },
+        {
+          "test": "storage::volume::attach::tests::negative_control_a_gate_that_passes_any_pending_value_opens_a_driver_without_reservations",
+          "violation": "a driver that states neither statement refuses Unsupported"
+        }
+      ],
       "reference": "ServingAuthority::restarted and fence.rs gate_step and single_reach_arm"
     },
     {

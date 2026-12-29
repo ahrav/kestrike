@@ -140,7 +140,6 @@
   "reset-writes-first-to-the-slot-without-the-highest-root-verified",
   "restart-crash-at-each-step",
   "restart-device-failure-holds",
-  "restart-fb-value-passes-the-gate",
   "retained-bootstrap-rebases-before-it-serves",
   "retirement-registrations-end-at-their-position",
   "reuse-needs-no-refs-and-a-durable-retire-verified",
