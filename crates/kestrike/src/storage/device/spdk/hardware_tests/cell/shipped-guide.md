@@ -4,9 +4,9 @@ Read this before you measure a row with the product's owner on a cell, or change
 `counted.rs`, `shipped.rs`, `loads.rs`, `loads_tape.rs`, `memory.rs`, `peer.rs` and `ahead.rs` in this directory.
 
 The run starts the owner that the owner program starts: `host::incarnate` over the bound device, with the product's
-plan, storage, checking threads, duties and store lane. Three things stand in for what a served host has outside the
-owner's process: rings in memory for the network card, a peer on processors of its own for the clients, and a record
-store in memory that answers behind a stated time.
+plan, storage, checking threads, duties and store lane. Four things stand in for what a served host has outside the
+owner's process: rings in memory for the network card, a peer on processors of its own for the clients, a record store in
+memory that answers behind a stated time, and a listing of the volume's attachment that answers at once or behind one.
 
 ## 1. Build
 
@@ -74,7 +74,9 @@ name and its rule, and the device stays with its driver.
 | sends at their instants on a host whose processors stand still at a tick | `WATCH=second` or `WATCH=<processor>`: one thread hands each datagram over at its instant |
 | the plan of a volume with stated rates | `VOLUME_IOPS` and `VOLUME_BYTES_PER_SEC`, both or neither |
 | every byte of every hit compared | `COMPARE=whole`. Unset, the peer compares the first and the last 64 bytes of each hit and one hit in 64 whole, and `CLASS` has to be `characterization` |
-| each answer on its own | `ANSWERS=<dir>`, 48 bytes a send |
+| each answer on its own | `ANSWERS=<dir>`, 56 bytes a send. The last 8 hold the reading of the clock ahead of the send's first write |
+| an attachment listing that takes its time | `LISTING_MS=<ms>`, 0 to 1000 |
+| the owner's check of a body that lay in its buffers | `CHANGED_BYTE=1`: one fill of each paced phase carries one changed byte. `changed_byte` states how the owner dropped it, and no phase of the run is a row |
 | 2 to 8 owners of one local drive in one process | `OWNERS=<n>` with `OWNERS_STATE`, `OWNERS_SEATS` and `OWNERS_RECORD`. Each owner's life ends in its `cell-shipped`, and the line `cell-owners` states the process |
 | several owners in step, a process each | `KESTRIKE_CELL_STEP`, one pair of pipes an owner, and `KESTRIKE_CELL_TURN_CPU`, the processor of each owner's turn |
 
@@ -98,6 +100,9 @@ Read these first:
   `left_out.over_shortest_ns` bounds the work that they may hold: a row adds it to the busy time;
 - `phases[i].late_by_peer` and `waited_for_a_place`: sends that began late by the peer's fault, and sends that fell due
   while the owner's places for them were taken. The wait of the second kind stands in their latency;
+- `phases[i].begins`: the late begins by both readings of the clock, `wrote` ahead of a send's first write and `sent` behind
+  its hand-over. The phase is judged by `sent`;
+- `phases[i].laid_ahead`: what stood in the owner's buffers ahead of the fills' instants;
 - `phases[i].evicted` and `standing_missed`: the owner's evictions in the phase, and gets of laid keys that missed;
 - `phases[i].commands`, `passes`, `drain` and `turned_away`: the device's commands with their times, the journal's
   passes, the time from the last answer of the phase before, and the refusals as the client and the owner count them;
