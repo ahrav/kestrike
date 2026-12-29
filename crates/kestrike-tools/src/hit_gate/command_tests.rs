@@ -902,23 +902,53 @@ const CASES_ADDED_SINCE_THE_RECORDING: [&str; 2] = [
 ];
 
 /// `manifest` with the one line of the case `id` taken out: the line that opens at the cases'
-/// indent with the case's `id` member.
+/// indent with the case's `id` member and holds that one case whole, with at most the comma that
+/// parts it from the next case behind it.
 ///
 /// # Panics
 ///
-/// Where `manifest` holds no such line, or holds it twice.
+/// Where `manifest` holds no such line, or holds it twice, or the line holds anything beside that
+/// one case and its comma: a second case on the line would leave with it and reach no comparison
+/// with the recorded manifest.
 fn without_case(manifest: &str, id: &str) -> String {
     let opening = format!("        {{\"id\": \"{id}\", ");
-    let kept: Vec<&str> = manifest
-        .split_inclusive('\n')
-        .filter(|line| !line.starts_with(&opening))
+    let lines: Vec<&str> = manifest.split_inclusive('\n').collect();
+    let declared: Vec<usize> = (0..lines.len())
+        .filter(|&place| lines[place].starts_with(&opening))
         .collect();
     assert_eq!(
-        kept.len() + 1,
-        manifest.split_inclusive('\n').count(),
+        declared.len(),
+        1,
         "the manifest holds the case {id} on one line"
     );
-    kept.concat()
+    let place = declared[0];
+    let line = lines[place].trim_end_matches('\n');
+    let case = line.strip_suffix(',').unwrap_or(line);
+    assert!(
+        matches!(json::parse_unique(case), Ok(Value::Object(_))),
+        "the line of the case {id} holds that one case and no more: {line}"
+    );
+    let ahead = lines[..place].iter().copied();
+    let behind = lines[place + 1..].iter().copied();
+    ahead.chain(behind).collect()
+}
+
+/// A line that holds a listed case and a second case behind it fails [`without_case`]. Taken out
+/// whole, the line would carry the second case past the comparison with the recorded manifest,
+/// also where another role names that case on a line of its own.
+#[test]
+#[should_panic(expected = "holds that one case and no more")]
+fn a_second_case_on_the_line_of_a_listed_case_is_refused() {
+    let manifest = concat!(
+        "      \"host\": {\"cases\": [\n",
+        "        {\"id\": \"listed\", \"expected\": 1}, {\"id\": \"other\", \"expected\": 1},\n",
+        "        {\"id\": \"kept\", \"expected\": 1}\n",
+        "      ]},\n",
+        "      \"owner\": {\"cases\": [\n",
+        "        {\"id\": \"other\", \"expected\": 1}\n",
+        "      ]}\n",
+    );
+    without_case(manifest, "listed");
 }
 
 #[test]
