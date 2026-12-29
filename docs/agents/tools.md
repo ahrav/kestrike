@@ -5486,7 +5486,11 @@ without words prints the rows, the states, the words of a void pair and of a ref
 - A rung of the same depth and queues can reach half a drive where its device queues are of one parity. The ceiling
   and the raw sides agree in the count of distinct device queues and of the odd ones, which does not show equal rates.
   A cache side states no count of device queues, so none is asked of it. `queue spread` holds the two counts over the
-  first N processors of a drive's slice, for a rung of N queues, and not the order of the queues. Over several drives
+  first N processors of a drive's slice, for a rung of N queues, and not the order of the queues. A ceiling's counts
+  are of the queues that its climb states: the first N pairs of the climb's own `processor_queues` on the kernel's
+  road, and the `queue_ids` of its held rung through SPDK, each less one, since SPDK counts its queues from 1 and the
+  kernel from 0. A sweep that states neither at its climb gives them from
+  the drive's `processor_queues`, as a point does. Over several drives
   a slice whose counts differ from those of the ceiling's climb refuses the series as `unlike`.
 - Several drives, and a sweep of an earlier boot, take the ceiling from a raw point over all drives at once: unpaced,
   behind a condition record of its own, with the series' `burst_s` left out and no drive under half of an even

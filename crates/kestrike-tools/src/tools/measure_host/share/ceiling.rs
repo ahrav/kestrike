@@ -181,7 +181,7 @@ impl Series {
         for sweep in &self.sweeps {
             let climbed = climb(self.metric, sweep)?;
             let of = format!("the ceiling {}", sweep.name);
-            let settings = settings::climbed((of, sweep, &climbed.rung), self).map_err(unread)?;
+            let settings = settings::climbed((of, sweep, &climbed), self).map_err(unread)?;
             if settings.get("count of drives") != "1" {
                 return Err(refused(&format!("{} is of several drives", sweep.name)));
             }
