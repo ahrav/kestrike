@@ -1753,16 +1753,19 @@ behind such a write:
   above its cut. A pass that lets in the whole region or more is due that
   margin of 1,024, 128 or 32 blocks ahead of that last block alone: the log fills during
   such a pass wherever it starts, and the cut of a pass that starts there
-  gives the tenure the region less those blocks. On an EBS volume the pass
-  is counted at its paced share there and runs at twice and at four times
-  that share once under half the region is left, so such a pass is due half
-  the region's blocks ahead of that last block, and the log keeps room
-  through it while the pressed pass lets in no more than that half. That
-  holds while the
+  gives the tenure the region less those blocks. That holds while the
   log's head rises: once the head has stood for a view period such a pass
   is due as every other is, by the blocks it lets in, so a burst that ends
   short of those last blocks gets its pass in the quiet behind it and the
-  next burst finds the region whole. The first pass that a tenure starts
+  next burst finds the region whole. On an EBS volume a pass is counted at its
+  paced share and runs at twice and at four times that share once under half
+  the region is left, so there a pass behind the tenure's own checkpoint that
+  lets in more than half the region's blocks is due that half ahead of the
+  last block, and none is due earlier. The log keeps room through it while the
+  pressed pass lets in no more than that half. On a simulated volume of 2.2 ms
+  a unit command an owner of 1,532,000 objects that wrote 2,400 blocks a
+  second had some 3,500 of them left at the least, about 1.5 seconds of a
+  volume that stalls beside the pass. The first pass that a tenure starts
   while its log's head rises is due half the region's blocks ahead of that
   last block, where the blocks it lets in and the margin are fewer: the
   tenure has measured no pass beside its changes until that pass ends, and
