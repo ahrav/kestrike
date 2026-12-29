@@ -325,7 +325,7 @@ impl ZoneView {
         if bound.peek().is_none() {
             return false;
         }
-        let hosts = self.directory.hosts().iter();
+        let hosts = self.directory.zone_hosts();
         let listed: BTreeSet<InstanceId> = hosts.map(|entry| entry.instance).collect();
         !bound.any(|instance| listed.contains(&instance))
     }

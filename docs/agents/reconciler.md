@@ -2844,8 +2844,11 @@ its own, which ends `; no file stood there before`.
 `shards` lists this zone's shards alone. A row holds a shard's number and
 its layout and names no zone, so the load holds no row to the zone: a file
 that keeps the rows of another zone, as one made from that zone's file
-does, loads, and no line of the start or of a tick names it. Its sign
-stands in `status.json`. `part.volumes.unknown` counts each such row on
+does, loads, and no line of the start names it. Where the live entries that
+those rows' records hold bind no host of this zone, and no other listed row
+binds one, the loop holds every step and one line names the table
+([State directory](#state-directory)). Beside one row of this zone's own no
+line comes, and the sign stands in `status.json`. `part.volumes.unknown` counts each such row on
 every tick while `complete.volumes` reads true, since the zone's volume
 listing shows no volume that the records of the row's shard name, and the
 ticket `volume-unjudged` fires at the thirty-sixth such status in a row. A lost
@@ -3800,18 +3803,19 @@ step W1 names.
 The table is the zone. A loop that starts over a table that holds records
 takes them for its own zone's, over an empty watermark too, once one live
 attach entry of a shard's active volume binds an instance that its
-directory lists, in any state, or once none of those entries binds an
-instance: the key of a shard record holds the shard's number and
+directory lists in its own zone, in any state, or once none of those
+entries binds an instance: the key of a shard record holds the shard's number and
 no zone, and a record made in the table that the loop opened passes the
 client's `Namespace` check
 ([Store restore](../runbooks/failover/RB-store-degraded.md#store-restore)).
 A zone that shall begin empty needs a table of its own.
 
-A loop whose table binds instances, and none that its directory lists,
-holds every step: its warm-up hold stays on, `warm-up-unended` fires,
-`shard-unserved` pages for each shard whose owner's report it reads and
-finds not serving, and the journal reads once
-`tick <n>: no live attach entry in store table "<table>" names an instance of directory file <path>, so the loop holds every step`.
+A loop whose table binds instances, and none that its directory lists in
+its own zone, holds every step: a host that the file lists in another zone
+counts for nothing here. While that lasts, its warm-up hold stays on,
+`warm-up-unended` fires, `shard-unserved` pages for each shard whose owner's
+report it reads and finds not serving, and the journal reads once
+`tick <n>: no live attach entry in store table "<table>" names an instance of this zone in directory file <path>, so the loop holds every step`.
 The `table` or `region` word then names another fleet's table, or the
 directory file is another zone's or was written anew without the zone's
 retired hosts. A zone's own directory passes, since each later version
@@ -3820,8 +3824,8 @@ keeps every host with its instance.
 Settle first whose table it is, by the operator's own record of the zone's
 table and Region. Where it is another fleet's, stop the unit and set the
 word right: the watermark then holds that table's marks, as below. Add no
-row to the directory there. One listed instance ends the hold for every
-record of the table, and a loop that writes then moves that fleet's
+row to the directory there. One instance listed in the zone ends the hold
+for every record of the table, and a loop that writes then moves that fleet's
 standbys. Where the table is the zone's own, the hold ends in the same run
 at a directory that lists one of those instances, and a retired host
 counts. List each host that the entries bind, since the end of the hold

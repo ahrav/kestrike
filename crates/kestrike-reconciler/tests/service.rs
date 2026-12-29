@@ -6808,7 +6808,7 @@ mod unread_shards {
             let log = ran(&scratch, name, &history);
             let line = format!(
                 "kestrike-reconciler: tick 1: no live attach entry in store table \"kestrike-store\" names an instance \
-                 of directory file {}, so the loop holds every step\n",
+                 of this zone in directory file {}, so the loop holds every step\n",
                 scratch.path().join("directory.json").display()
             );
             assert_eq!(log.matches(&line).count(), named, "{name}: {log}");

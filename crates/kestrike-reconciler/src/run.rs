@@ -523,8 +523,8 @@ where
         if !foreign && warming && tick.survey.observation().records_foreign() == Some(true) {
             foreign = true;
             cli::report(format_args!(
-                "tick {}: no live attach entry in store table {:?} names an instance of directory file {}, so the \
-                 loop holds every step",
+                "tick {}: no live attach entry in store table {:?} names an instance of this zone in directory file \
+                 {}, so the loop holds every step",
                 tick.survey.status().tick,
                 service.table,
                 directory_path.display()
