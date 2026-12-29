@@ -419,22 +419,16 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             let known = (read.value().checkpoint).filter(|named| possible.contains(named.slot));
             let published = match loss.as_ref().is_some_and(crate::storage::LossWord::is_lost) {
                 true => Err(WriteRefused::Lost),
-                false => {
-                    let mut publish = |client: &mut Client<S, L>| {
-                        checkpoint::publish(
-                            client,
-                            &mut possible,
-                            &read,
-                            (own, known),
-                            (&cut, epoch),
-                            &mut staged,
-                        )
-                    };
-                    match read.value().checkpoint {
-                        None => client.again(holds, publish),
-                        Some(_) => publish(client),
-                    }
-                }
+                false => client.again(holds, |client| {
+                    checkpoint::publish(
+                        client,
+                        &mut possible,
+                        &read,
+                        (own, known),
+                        (&cut, epoch),
+                        &mut staged,
+                    )
+                }),
             };
             Done::Publish {
                 possible,
