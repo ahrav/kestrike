@@ -4658,3 +4658,6 @@ mod holds;
 
 #[path = "write_mark_tests.rs"]
 mod marks;
+
+#[path = "write_place_tests.rs"]
+mod places;
