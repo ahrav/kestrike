@@ -626,6 +626,12 @@ impl Capture {
             epoch,
         })
     }
+    #[cfg(test)]
+    pub(crate) fn step_at(&mut self, t0: u64) {
+        if let Some(pass) = self.pass.running_mut() {
+            pass.t0 = t0;
+        }
+    }
     /// Records `cut` as the pass's suffix cut.
     #[cfg(test)]
     pub(crate) fn cut_at(&mut self, cut: u64) {

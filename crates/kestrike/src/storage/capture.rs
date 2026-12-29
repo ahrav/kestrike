@@ -568,6 +568,8 @@ impl<P: Platform> Storage<P> {
         if unopenable {
             return Err(CaptureError::NoFreeCheckpointSlot);
         }
+        // `begin_capture` reads `t0` and seals the suffix's cut while holding the `capture` mutex, so an INSERT at or
+        // above the cut has a step above `t0`.
         let t0 = pool.insert_step.load(Ordering::Relaxed);
         let counter = capture.start(
             (t0, epoch),
@@ -580,6 +582,12 @@ impl<P: Platform> Storage<P> {
         // The start sealed the open block, which now waits for its write.
         pool.suffix_wake(&capture.suffix);
         Ok(super::recovery::CaptureStarted { counter, t0 })
+    }
+    #[cfg(test)]
+    pub(crate) fn step_read_again(&self) {
+        let pool = self.live_pool().expect("a live pool");
+        let mut capture = pool.capture_lock().expect("the capture mutex is free");
+        capture.step_at(pool.insert_step.load(Ordering::Relaxed));
     }
     #[cfg(any(test, feature = "measure"))]
     pub fn capture_next(&self, counter: u32) -> Result<Option<CaptureEntry>, CaptureError> {

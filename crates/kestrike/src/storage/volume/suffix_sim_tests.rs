@@ -8985,3 +8985,6 @@ fn a_caller_that_asks_the_word_returns_each_removed_slot_in_the_turn_of_a_caller
         "premise: the word leaves out more than half of the calls: {calls:?}"
     );
 }
+
+#[path = "cut_identity_tests.rs"]
+mod cut_identity;

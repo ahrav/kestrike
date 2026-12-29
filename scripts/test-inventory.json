@@ -10037,6 +10037,8 @@
             "storage::volume::warm::suffix_sim_tests::an_eviction_and_an_expiry_record_their_removes_and_hold_their_slots_until_durable",
             "storage::volume::warm::suffix_sim_tests::an_open_block_wakes_the_tick_once_its_flush_interval_passes_and_no_earlier_call_tries_the_mutex",
             "storage::volume::warm::suffix_sim_tests::control_with_the_closed_suffix_read_the_next_load_applies_the_inserts_of_the_late_block",
+            "storage::volume::warm::suffix_sim_tests::cut_identity::control_a_step_read_again_behind_the_seal_puts_an_insert_on_both_sides_of_the_cut_in_either_tenure",
+            "storage::volume::warm::suffix_sim_tests::cut_identity::no_checkpoint_of_two_tenures_holds_an_identity_whose_insert_stands_at_or_above_its_cut",
             "storage::volume::warm::suffix_sim_tests::entry_cap::a_fill_behind_a_misread_suffix_block_whose_unit_would_pass_the_capacity_is_served",
             "storage::volume::warm::suffix_sim_tests::entry_cap::a_fill_beside_a_covered_entry_that_brings_the_restored_set_to_the_unit_capacity_is_served",
             "storage::volume::warm::suffix_sim_tests::entry_cap::a_fill_beside_a_covered_entry_whose_removal_stands_in_a_closed_block_is_served_at_the_unit_capacity",

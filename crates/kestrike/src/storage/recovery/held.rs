@@ -325,6 +325,7 @@ impl Table {
         }
     }
 
+    /// `exclude` consumes the exclusion when it removes matching held entries.
     pub fn exclude(&mut self, identity: &Identity, paired: &mut u64) -> bool {
         let bucket = bucket_of(identity, self.buckets.len());
         let (mut behind, mut node, mut found) = (0, self.buckets[bucket], false);
