@@ -8087,7 +8087,7 @@ fn a_checkpoint_unit_asks_for_a_journal_command_s_room_beside_its_own_on_ebs_alo
     {
         let _kind = of_kind(kind);
         let storage = storage(1);
-        let buffers = arena_with(4, 9);
+        let buffers = run_arena();
         let mut dev = tenure(&storage, &buffers, 16);
         settle(&storage, &mut dev.volume, &dev.control);
         dev.volume.price_units(price, false);
@@ -8107,6 +8107,11 @@ fn a_checkpoint_unit_asks_for_a_journal_command_s_room_beside_its_own_on_ebs_alo
             dev.volume.unit_share_holds(units),
             goes,
             "{kind} {price:?}: room for 16"
+        );
+        dev.volume.bound_journal_run(false);
+        assert!(
+            dev.volume.unit_share_holds(units),
+            "{kind} {price:?}: a volume that states no rate sends one block a command, or the kind keeps no such room"
         );
     }
 }

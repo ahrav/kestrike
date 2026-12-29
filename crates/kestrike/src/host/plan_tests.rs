@@ -1418,6 +1418,36 @@ fn the_serving_gate_refuses_a_single_host_kind_s_own_plan_by_its_kind_with_no_as
     }
 }
 
+/// A pass's command holds as many units as the driver's transfer. Under a transfer of 32,768 bytes its commands of 8 units
+/// would go ahead of the journal's 16 blocks in the recovery share, so no such owner may start.
+#[test]
+fn an_ebs_plan_is_refused_over_a_driver_that_grants_less_than_its_pass_s_command_of_64_units() {
+    let ebs = Composed::of(DeviceKind::Ebs);
+    assert_eq!(ebs.admitted(DeviceKind::Ebs, 262_144), Ok(()), "premise");
+    for granted in [131_072, 65_536, 32_768] {
+        let refused = ebs.admitted(DeviceKind::Ebs, granted);
+        assert!(
+            matches!(refused, Err(ShapeRefusal::Departs { .. })),
+            "{granted}: {refused:?}"
+        );
+    }
+}
+
+/// An owner's least volume drains 64 MiB a second. Its empty share holds a 64th of that and a command of 64 units, 320
+/// units, where a pass's command asks for 64 and the journal's 16 blocks. A pass that asks for more than an empty share
+/// holds never ends.
+#[test]
+fn the_smallest_ebs_plan_s_empty_share_holds_a_pass_s_command_and_the_journal_s_beside_it() {
+    let least = Composed::over(&six_keys(), &mapped(DeviceKind::Ebs));
+    let io = crate::storage::warm_sim::share_of(&least.storage);
+    assert_eq!((io.bytes, io.interval, io.owners), (64 << 20, 1_000_000, 1));
+    let empty = (io.bytes / 64 + 262_144) / IO_UNIT as u64;
+    assert_eq!(
+        (empty, AttachShape::unit_beside(DeviceKind::Ebs, 64)),
+        (320, 16)
+    );
+}
+
 #[test]
 fn the_serving_gate_refuses_a_plan_over_a_device_of_another_shape_by_the_member_that_differs() {
     let departs = |member, held, shape| {
@@ -4815,8 +4845,8 @@ mod flush;
 #[path = "plan_ring_tests.rs"]
 mod ring;
 
-#[path = "plan_age_tests.rs"]
-mod age;
+#[path = "plan_burst_tests.rs"]
+mod burst;
 
 #[path = "plan_small_first_tests.rs"]
 mod small_first;
@@ -10649,7 +10679,7 @@ fn the_plan_admits_a_sizing_at_an_engine_bytes_of_its_charge_and_refuses_it_one_
     assert!(past.refusal.contains(lifted), "{}", past.refusal);
     let most = keyed(1_834_944, ENGINE_BYTES).expect("the default's most keys");
     let lane = if cfg!(target_arch = "x86_64") { 8 } else { 0 };
-    assert_eq!(most.budgets(), 3_061_973_316 + lane);
+    assert_eq!(most.budgets(), 3_061_871_940 + lane);
     let plan = keyed(1_835_008, 303_971_680).expect("the sizing plans at its charge");
     assert_eq!(plan.storage.engine_budget().limit(), 303_971_680);
     let start = plan.allowance() as u64;
@@ -10696,10 +10726,10 @@ fn the_capture_s_headroom_stands_at_one_gib_under_the_absent_key_the_start_s_all
     assert_eq!(
         found,
         [
-            1_719_690_436 + lane[0],
-            1_713_644_577 + lane[1],
-            1_709_155_897 + lane[2],
-            1_709_155_897 + lane[3]
+            1_719_589_060 + lane[0],
+            1_713_543_201 + lane[1],
+            1_709_054_521 + lane[2],
+            1_709_054_521 + lane[3]
         ]
     );
     let small = sized(1 << 30, KIB, 100_000).expect("the sizing plans");
@@ -11069,6 +11099,9 @@ mod outside_used_media;
 
 #[path = "plan_lay_tests.rs"]
 mod lay;
+
+#[path = "plan_age_tests.rs"]
+mod age;
 
 #[path = "plan_pace_tests.rs"]
 mod pace;
