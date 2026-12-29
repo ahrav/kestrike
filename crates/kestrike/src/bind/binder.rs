@@ -235,6 +235,9 @@ pub enum BindError {
     /// entry on the way to it. A mappings file is named as its state directory, as the binder or
     /// `others` gives it, joined with the record's name. The refusal comes ahead of every driver write:
     /// a file that another user can write records nothing to restore and shows no device as free.
+    /// A bind also returns it, with its own record's path and `Owner` or `Overflow` with the calling
+    /// thread's effective user, where the rule does not trust the user that would write the record: the
+    /// binder's own release would refuse that record.
     Untrusted(Untrusted),
     /// The first or the confirming lookup of another owner's mappings record
     /// finds an entry, and the read returns `NotFound`. `state_dir` is the
@@ -436,7 +439,8 @@ pub struct Binder<K: Kernel> {
     pub state_dir: PathBuf,
     /// The user the state directory's rule trusts beside root, as [`prepare_state_dir`] takes it for
     /// `state_dir`. A release reads its own mappings file, and a bind and a release each other
-    /// owner's, only where root or this user owns the file.
+    /// owner's, only where root or this user owns the file. A bind writes its record as the calling
+    /// thread's effective user, so it refuses where that user is neither root nor this one.
     pub owner: u32,
 }
 
@@ -588,17 +592,25 @@ impl Trusted {
     ///
     /// `Overflow` or `Owner` with the entry's user, then `Writable` with the entry's permission bits.
     pub(crate) fn admits_entry(self, entry: &fs::Metadata) -> Result<(), PathFault> {
-        let uid = entry.uid();
-        if !self.admits(uid) {
-            return Err(match uid == self.overflow {
-                true => PathFault::Overflow(uid),
-                false => PathFault::Owner(uid),
-            });
-        }
+        self.admits_owner(entry.uid())?;
         if entry.mode() & 0o022 != 0 {
             return Err(PathFault::Writable(entry.mode() & 0o7777));
         }
         Ok(())
+    }
+
+    /// The owner half of [`admits_entry`](Self::admits_entry), for the user `uid` that owns an entry or
+    /// would own one it writes.
+    ///
+    /// # Errors
+    ///
+    /// `Overflow` or `Owner` with `uid`.
+    fn admits_owner(self, uid: u32) -> Result<(), PathFault> {
+        match self.admits(uid) {
+            true => Ok(()),
+            false if uid == self.overflow => Err(PathFault::Overflow(uid)),
+            false => Err(PathFault::Owner(uid)),
+        }
     }
 }
 
@@ -1024,6 +1036,23 @@ impl<K: Kernel> Binder<K> {
         Trusted::read(self.owner).map_err(BindError::Lock)
     }
 
+    /// Refuses a bind whose record the binder's own release would refuse. The bind writes its record as
+    /// the calling thread's effective user, read as the owner of `/proc/thread-self` as the locks read it,
+    /// and a release reads that record only where `trusted` admits its owner.
+    ///
+    /// # Errors
+    ///
+    /// `Lock` with the error of the read of `/proc/thread-self`; `Untrusted` with the record's path and
+    /// `Owner` or `Overflow` with the calling thread's effective user.
+    fn trusted_writer(&self, trusted: Trusted) -> Result<(), BindError> {
+        let caller = fs::metadata("/proc/thread-self")
+            .map_err(BindError::Lock)?
+            .uid();
+        trusted.admits_owner(caller).map_err(|fault| {
+            BindError::Untrusted(Untrusted::at(&mappings_path(&self.state_dir), fault))
+        })
+    }
+
     fn state(&self, bdf: &str) -> DeviceState {
         DeviceState {
             bdf: bdf.to_owned(),
@@ -1317,7 +1346,10 @@ impl<K: Kernel> Binder<K> {
     /// record finds an entry and its read returns `NotFound`,
     /// `Untrusted` with the entry when a directory of `request.others`, an
     /// entry on the way to it or the mappings file in it fails the state
-    /// directory's rule under the binder's user,
+    /// directory's rule under the binder's user, and, behind that check,
+    /// `Untrusted` with the bind's own record's path when the rule does
+    /// not trust the calling thread's effective user, which would own the
+    /// record the bind writes,
     /// and `Mappings` when one of `request.others` is not a readable
     /// directory or holds an unreadable, malformed or other-version file,
     /// or when, around a read that finds no record in a directory of
@@ -1583,6 +1615,7 @@ impl<K: Kernel> Binder<K> {
         checkpoint::step("consultRecords", "", || {
             self.check_unrecorded(lock, &bdfs, request.others, trusted)
         })?;
+        self.trusted_writer(trusted)?;
         // Resolving the next hops can remove and refresh neighbor entries,
         // a change to the ENI's network state, so it runs once the ownership
         // check passed, under the ENI's device lock, while the ENI is still

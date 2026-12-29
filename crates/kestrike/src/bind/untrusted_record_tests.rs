@@ -430,8 +430,9 @@ fn a_release_whose_rule_cannot_read_the_overflow_user_id_refuses_as_its_lock_doe
 
 /// The rule refuses an entry of any user other than root and the binder's, whatever the entry's mode. A
 /// binder given another user than the one that owns the case's entries refuses another owner's 0700
-/// directory and its own 0600 record by their owner. Root owns what it makes and is always trusted, so
-/// the case needs another user.
+/// directory at its consult, and its own 0600 record at a release, by their owner. The record is one a
+/// binder of the case's own user wrote, since the stranger's bind refuses its own writer. Root owns what
+/// it makes and is always trusted, so the case needs another user.
 #[test]
 fn a_consult_and_a_release_refuse_an_entry_of_a_user_the_rule_does_not_trust() {
     let user = euid();
@@ -452,7 +453,7 @@ fn a_consult_and_a_release_refuse_an_entry_of_a_user_the_rule_does_not_trust() {
         "another owner's directory"
     );
     assert!(nothing, "the bind recorded, wrote or moved");
-    bind_eni(&stranger, None, &FakeMetadata::new()).expect("premise: the ENI binds");
+    bind_eni(&binder(&fixture), None, &FakeMetadata::new()).expect("premise: the ENI binds");
     let (refused, nothing) = refused_release(&fixture, &stranger, &[]);
     assert_eq!(
         refused,
@@ -460,6 +461,36 @@ fn a_consult_and_a_release_refuse_an_entry_of_a_user_the_rule_does_not_trust() {
         "the release's own record"
     );
     assert!(nothing, "the release wrote or moved");
+}
+
+/// A bind writes its record as the calling thread's user, and the binder's own release reads that
+/// record under the rule. A binder given another user than the one that runs the case would move the
+/// ENI under a record its release refuses, with no way back through the same binder. The bind refuses
+/// first, behind its consult, with its own record's path and the user that would write it, ahead of its
+/// record, of every neighbor change and of every driver write. A bind that judged the other owners alone
+/// would go on and bind. Root is always trusted, so the case needs another user.
+#[test]
+fn a_bind_refuses_where_the_rule_does_not_trust_the_user_that_writes_its_record() {
+    let user = euid();
+    if user == 0 {
+        not_run("root writes every record the case makes, and the rule trusts root");
+        return;
+    }
+    let fixture = fixture();
+    let stranger = Binder {
+        owner: user + 1,
+        ..binder(&fixture)
+    };
+    let own = mappings_path(&fixture.state_dir());
+    let (refused, nothing) = refused_bind(&fixture, &stranger, &[]);
+    assert_eq!(
+        refused,
+        untrusted(&own, PathFault::Owner(user)),
+        "a bind beside no other owner"
+    );
+    assert!(nothing, "the bind recorded, wrote or moved");
+    bind_eni(&binder(&fixture), None, &FakeMetadata::new())
+        .expect("the control: a binder given the user that runs the case binds");
 }
 
 /// The rule on one file's metadata, half by half. The mode half reads the two write bits of group and
