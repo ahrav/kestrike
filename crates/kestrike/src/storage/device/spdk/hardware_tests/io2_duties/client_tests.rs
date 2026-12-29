@@ -65,8 +65,8 @@ pub(super) fn watched(
 ) {
     let setup = owner_setup();
     let plan = Plan::new(shape, residents, 2 * shape.keys, 32).unwrap();
-    let arena = shape.arena(TestPlatform::heap(4096));
-    let mut rig = Sim::shaped(&arena, shape);
+    let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
+    let mut rig = Sim::shaped(&arena, plan.shape());
     let (stop, mut done) = (AtomicBool::new(false), false);
     let mut serving = None;
     let records = owner_records(&setup);

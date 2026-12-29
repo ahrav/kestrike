@@ -1,4 +1,4 @@
-//! The thirteen calls whose form differs between the two trees that the module is built in, in this tree's form.
+//! The fourteen calls whose form differs between the two trees that the module is built in, in this tree's form.
 //! `host_form.start.rs` holds the same functions in the start commit's form. This tree's form alone holds cases, of the
 //! literal answers that `endpoint` and `mismatched` give here and of the cut of a fill that `data_packets` brings.
 
@@ -6,7 +6,12 @@ use std::io::Write;
 use std::ops::Range;
 use std::thread::Scope;
 
+use super::super::cell::binding::Rated;
 use super::super::cell::ops::Outcome;
+use super::super::cell::owner::Shape;
+use super::super::cell::shape::{Record, Values};
+use super::sizing::{Asked, Host};
+use crate::bind::DeviceKind;
 use crate::failover::poll::Holder;
 use crate::failover::report::RecoveryStatus;
 use crate::host::link::{Run, StatusCell};
@@ -39,10 +44,115 @@ where
     Lane::start(gate, scope, &mut Some(client), storage, cpus)
 }
 
-/// The storage's test volume with `cpus` for its recovery helpers. It reads no affinity of the calling thread, where
-/// `test_volume_with` does.
-pub(super) fn volume_on(cpus: CpuSet, payload: usize, units: u64, slots: usize) -> VolumeConfig {
-    crate::storage::test_volume_on(cpus, payload, units, slots)
+/// The kind that the module's owner serves, as the product's names have it. The measure's name for it is `io2`.
+const KIND: DeviceKind = DeviceKind::Ebs;
+
+/// The start of this tree's owner over a volume of the module's kind, which the host's side of a plan is read from.
+mod deployed {
+    use std::net::{Ipv4Addr, SocketAddrV4};
+    use std::path::PathBuf;
+
+    use super::super::super::cell::owner::{ENGINE_BUDGET, Shape};
+    use super::super::sizing::{Asked, caps};
+    use super::super::tenure::timed;
+    use super::KIND;
+    use crate::bind::{NvmeBinding, identities};
+    use crate::failover::attachments::InstanceId;
+    use crate::host::config::{Client, Config};
+    use crate::host::plan::Plan;
+    use crate::storage::CpuSet;
+
+    /// The plan that [`Plan::starting`] makes of a volume of `shape`'s bytes for its keys and its largest body, at the
+    /// rates of `asked` and for one client. The members that no count of the plan rests on hold any value.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of the limits, or the plan's own, in its words.
+    pub(super) fn plan(shape: &Shape, asked: &Asked) -> Result<Plan, String> {
+        let (bounds, periods) = timed(asked.limits).map_err(|cut| cut.what)?;
+        let (_, body) = caps(&shape.classes);
+        let config = Config {
+            state: PathBuf::new(),
+            keys: PathBuf::new(),
+            endpoint: 0,
+            port: 4000,
+            clients: vec![Client {
+                principal: 0,
+                address: SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, 2), 4100),
+            }],
+            put: Vec::new(),
+            hugepages: PathBuf::new(),
+            no_iommu: false,
+            limits: asked.limits,
+            bounds,
+            clock_error_us: 0,
+            periods,
+            volume_bytes: shape.bytes,
+            keys_max: shape.keys,
+            object_bytes: body as u64,
+            engine_bytes: ENGINE_BUDGET as u64,
+            volume_iops: Some(asked.rates.0),
+            volume_bytes_per_sec: Some(asked.rates.1),
+            attachment: InstanceId::new("i-00000000000000000")
+                .ok_or("the attachment's instance")?,
+        };
+        let row = identities().find(|&(kind, _, _)| kind == KIND);
+        let mapped = NvmeBinding {
+            volume: String::new(),
+            bdf: String::new(),
+            nsid: 1,
+            sector_size: 512,
+            capacity: 0,
+            original_driver: String::new(),
+            original_override: None,
+            kind: KIND,
+            serial: String::new(),
+            pci: row.map_or((0, 0), |(_, _, pci)| pci),
+        };
+        let plan = Plan::starting(&config, CpuSet::empty(), Some(&mapped))
+            .map_err(|refused| format!("the host's plan: {refused}"))?;
+        match shape.cpus {
+            Some(cpus) => plan.seated(cpus.recovery(), cpus.node()),
+            None => Ok(plan),
+        }
+    }
+}
+
+/// The host's side of a plan for `shape`: the attach that this tree's owner of the kind plans at the rates of `asked`, whole
+/// and with its join, and the pools of its arena. It takes the place of a record that `shape` states. The start commit has no owner that starts, so
+/// its form keeps the shape's own record.
+pub(super) fn host(shape: &Shape, asked: &Asked) -> Result<Host, String> {
+    let plan = deployed::plan(shape, asked)?;
+    let rated = Rated {
+        host: plan.grant(),
+        limits: asked.limits,
+    };
+    let record = Record::selected(KIND.name(), Some(&rated))?;
+    let arena = plan.dataplane().arena.validate();
+    Ok(Host {
+        shape: Shape {
+            record,
+            ..shape.clone()
+        },
+        arena: arena.map_err(|error| format!("arena config: {error:?}"))?,
+    })
+}
+
+/// The storage's test volume with `cpus` for its recovery helpers and the write rules of `values`, which the start
+/// commit's volume has none of. It reads no affinity of the calling thread, where `test_volume_with` does.
+pub(super) fn volume_on(
+    cpus: CpuSet,
+    payload: usize,
+    units: u64,
+    slots: usize,
+    values: &Values,
+) -> VolumeConfig {
+    VolumeConfig {
+        write_join: values.write_join,
+        best_fit: values.best_fit,
+        hold_full: values.hold_full,
+        ..crate::storage::test_volume_on(cpus, payload, units, slots)
+    }
 }
 
 /// The hand-over of a bring-up's final status, in one try. The start commit's [`Handover`] lacks two of the members set
@@ -126,8 +236,7 @@ pub(super) fn attachment(
 /// - The host plan's pool has 1,024 packets or more, 600 of them kept from data use, and this one 256 beside a batch.
 /// - The host plan's two windows are 16 fragments, and the endpoint's are 4.
 /// - The packets stand in an arena apart from the rig's, whose command table takes no piece of it, so the volume copies each
-///   lent piece and writes none from its packet. The host plan joins the kind's writes, and a volume that joins copies each
-///   piece as well. The tenure's storage joins none.
+///   lent piece and writes none from its packet.
 pub(super) fn data_packets(put: &PutConfig) -> u32 {
     u32::try_from(put.lent_packets()).unwrap_or(u32::MAX)
 }
@@ -184,6 +293,37 @@ pub(super) fn stray(storage: &Storage<TestPlatform>) {
     storage.stray();
 }
 
+mod deployed_tests {
+    use super::super::sizing::{Plan, RECORD};
+    use super::super::sizing_tests::{asked, small};
+    use crate::storage::AttachShape;
+
+    /// A plan runs the attach that the host plans at the same rates: the rig's shape and storage poll, the pools of its
+    /// arena, and the join of its storage. The case takes each value from the host's own plan and states none, so a form
+    /// that keeps the case's record or leaves the join out fails here.
+    #[test]
+    fn a_plan_runs_the_host_s_own_attach_whole_and_with_its_join() {
+        let shape = small(24, &[(48, 241_011)], RECORD).unwrap();
+        let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
+        let host = super::deployed::plan(&shape, &asked()).unwrap();
+        let values = plan.shape().values();
+        let ran = AttachShape {
+            read_ops: values.read_ops,
+            read_commands: values.read_commands,
+            read_ahead: values.read_ahead,
+            buffer_bytes: values.buffer_bytes,
+            table_depth: values.table_depth,
+            metadata_commands: values.metadata_commands,
+            write_join: values.write_join,
+        };
+        assert_eq!(ran, host.shaped().shape);
+        assert!(ran.write_join > 0, "premise: the kind joins");
+        assert_eq!(plan.shape().tick(), host.tick());
+        assert_eq!(Ok(plan.host.arena), host.dataplane().arena.validate());
+        assert_eq!(plan.storage().unwrap().write_join, ran.write_join);
+    }
+}
+
 mod lent_tests {
     use std::collections::BTreeMap;
 
@@ -221,12 +361,13 @@ mod lent_tests {
             false
         });
     }
-    /// An object of one whole extent, the largest that a class of the module can have: 253,952 bytes, which are 31 fragments
+    /// An object of one whole extent, the largest that a class of the module can have: 64 bytes of metadata and 253,888 of
+    /// body, the host's bound of each, are 253,952 bytes, which are 31 fragments
     /// of 8,192 bytes and 32 where the first one is short. The fill sends index 31 with the object's last bytes and no index
     /// behind it, each fragment starts where the one ahead of it ends, and the owner acknowledges the object.
     #[test]
     fn a_fill_of_a_whole_extent_sends_its_32nd_fragment_last() {
-        let sized = (small(4, &[(0, 253_952)], RECORD).unwrap(), vec![4]);
+        let sized = (small(4, &[(64, 253_888)], RECORD).unwrap(), vec![4]);
         let objects = Objects {
             seed: SEED,
             classes: &sized.0.classes,

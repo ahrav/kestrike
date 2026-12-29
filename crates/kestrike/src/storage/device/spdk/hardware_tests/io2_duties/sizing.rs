@@ -19,7 +19,7 @@
 
 use super::super::cell::ops::{Class, SHARDS};
 use super::super::cell::owner::{CHUNK_LEN, ENGINE_BUDGET, Shape};
-use super::super::cell::shape::{Dry, Planner, Record};
+use super::super::cell::shape::{Dry, Planner};
 use super::super::gated::owner::BOUNDS;
 use super::host_form;
 use crate::failover::records::{Layout, MAX_ROOT_UNIT, MIN_SLOTS, prefix_floor, slot_units};
@@ -31,10 +31,11 @@ use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::{
     BufferArena, CaptureConfig, CapturePolicy, CpuSet, EXTENT_PAYLOAD, EngineBudget, IO_UNIT,
     PlacementConfig, PoolKind, RecordConfig, ReservationLimits, ServingAuthority, Storage,
-    StorageConfig, Volume,
+    StorageConfig, ValidatedBufferConfig, Volume,
 };
 
-/// The shape record of a tenure at a concurrency of 8, in working values. Its 16 read operations take 20 response
+/// The shape record of a tenure at a concurrency of 8, in working values, which a plan runs in the start commit's tree. In
+/// this one the attach of the host's plan takes its place ([`host_form::host`]). Its 16 read operations take 20 response
 /// buffers, which back 10 request slots at two buffers a read: 8 PUTs and a reserve of 2 for GETs. The cell's values
 /// for a shape with no record back 6 slots at that concurrency.
 pub(super) const RECORD: &str = r#"{"read_ops":16,"read_commands":4,"read_ahead":0,"buffer_bytes":16384,"table_depth":16,"metadata_commands":1}"#;
@@ -96,9 +97,27 @@ fn charges(shape: &Shape) -> Result<Charges, String> {
     })
 }
 
+/// What the caller of a plan states of its volume and of the driver. A measure takes the rates from its gate and a case
+/// states its own.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Asked {
+    /// The operations and the bytes that the volume is provisioned to complete in a second.
+    pub(super) rates: (u64, u64),
+    pub(super) limits: ReservationLimits,
+}
+
+/// The host's side of a plan: what the owner that the module's tree deploys for the kind gives a shape.
+#[derive(Debug, Clone)]
+pub(super) struct Host {
+    /// The shape under the record of the attach that this owner runs, which the rig is built from too.
+    pub(super) shape: Shape,
+    /// The pools of this owner's arena, on the node of the shape's owner CPU.
+    pub(super) arena: ValidatedBufferConfig,
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct Plan {
-    shape: Shape,
+    pub(super) host: Host,
     /// The volume record's layout. Its entries are the pool's slots.
     pub(super) layout: Layout,
     /// The units of retired objects at which the storage refuses a fill: one largest object for each PUT in flight.
@@ -122,22 +141,20 @@ impl Plan {
     /// holds one block for each fill, since the log may seal a block behind every record, and the margins of the
     /// suffix bounds.
     ///
+    /// The host's side of the plan comes from the tree that the module is built in ([`host_form::host`]), for the shape and
+    /// what its caller states in `asked`.
+    ///
     /// # Errors
     ///
-    /// The text names the shape's member or the count that no layout holds, resident counts that are not the shape's, a
-    /// record that asks joined writes, which the plan's storage makes none of, or the payload that the residents fill
-    /// past the low watermark.
-    pub(super) fn new(
+    /// The text names the shape's member or the count that no layout holds, resident counts that are not the shape's, the
+    /// host's refusal of the shape at the rates of `asked`, or the payload that the residents fill past the low watermark.
+    pub(super) fn over(
         shape: &Shape,
         residents: &[u64],
         fills: u64,
         passes: u32,
+        asked: &Asked,
     ) -> Result<Self, String> {
-        // The record's JSON holds the member only where it asks a join, and the start commit's `Values` has no such field.
-        let joins = |record: &Record| record.json().get("write_join").is_some();
-        if shape.record.as_ref().is_some_and(joins) {
-            return Err("write_join: the plan's storage joins no writes".to_owned());
-        }
         let largest = shape.largest()? as u64;
         if largest > EXTENT_PAYLOAD {
             return Err(format!(
@@ -153,6 +170,7 @@ impl Plan {
                 shape.classes.len()
             ));
         }
+        let host = host_form::host(shape, asked)?;
         let puts = u64::from(shape.concurrency);
         let retired_units = puts * charges.capped;
         let entries = (shape.keys)
@@ -185,10 +203,32 @@ impl Plan {
             ));
         }
         Ok(Self {
-            shape: shape.clone(),
+            host,
             layout,
             retired_units,
         })
+    }
+
+    /// The shape that the plan runs, which its rig is built from.
+    pub(super) fn shape(&self) -> &Shape {
+        &self.host.shape
+    }
+
+    /// The arena of a rig for this plan, on `platform`: a case's on a heap and a device's on huge pages.
+    ///
+    /// # Errors
+    ///
+    /// The text names the arena's refusal.
+    pub(super) fn arena(
+        &self,
+        platform: TestPlatform,
+    ) -> Result<BufferArena<TestPlatform>, String> {
+        BufferArena::initialize(
+            &self.host.arena,
+            platform,
+            &mut EngineBudget::new(usize::MAX),
+        )
+        .map_err(|error| format!("arena: {error:?}"))
     }
 
     /// Holds a rig to what the plan and a driver of `limits` ask of it: `cap`, the bytes the owner may write, its
@@ -206,13 +246,13 @@ impl Plan {
         arena: &BufferArena<TestPlatform>,
         limits: ReservationLimits,
     ) -> Result<(), String> {
-        let bytes = self.shape.bytes;
+        let bytes = self.host.shape.bytes;
         if bytes > cap {
             return Err(format!(
                 "bytes: the plan's {bytes} pass the rig's cap of {cap}"
             ));
         }
-        let (values, reserving) = (self.shape.values(), limits.commands());
+        let (values, reserving) = (self.host.shape.values(), limits.commands());
         let depth = u64::from(planner.table_depth);
         let burst = u64::from(planner.tick.submit_burst.max(planner.tick.terminal_burst));
         // A write needs a slot beside every read, metadata and reservation command.
@@ -229,9 +269,10 @@ impl Plan {
                 values.table_depth
             ));
         }
-        let (asked, pools) = (self.shape.pools()?, arena.config());
-        for kind in PoolKind::STORAGE {
-            let (asked, held) = (asked.pool(kind), pools.pool(kind));
+        let pools = arena.config();
+        let asked = PoolKind::ALL.map(|kind| self.host.arena.pool(kind));
+        for asked in asked.into_iter().filter(|asked| asked.count > 0) {
+            let held = pools.pool(asked.kind);
             if held.count < asked.count || held.buffer_len != asked.buffer_len {
                 return Err(format!(
                     "arena: the plan asks {asked:?}, and the rig holds {held:?}"
@@ -277,7 +318,7 @@ impl Plan {
         arena: &BufferArena<TestPlatform>,
         (planner, limits): (&Planner, ReservationLimits),
     ) -> Result<(), String> {
-        let disk = Dry::new(self.shape.bytes, &self.shape.values(), limits)
+        let disk = Dry::new(self.host.shape.bytes, &self.host.shape.values(), limits)
             .map_err(|error| format!("attach: {error}"))?;
         let charge = Volume::attach_charge(
             storage,
@@ -302,18 +343,18 @@ impl Plan {
     /// The text names the read of the thread's affinity, or the refusal of the shape's payload under the layout, of a
     /// configuration, or of the storage's initialization.
     pub(super) fn storage(&self) -> Result<Storage<TestPlatform>, String> {
-        let (shape, slots) = (&self.shape, self.layout.entries as usize);
+        let (shape, slots) = (&self.host.shape, self.layout.entries as usize);
         let payload = shape.payload(&self.layout)?;
         let cpus = match shape.cpus {
             Some(cpus) => cpus.recovery(),
             None => CpuSet::current().map_err(|error| format!("cpus: the affinity: {error}"))?,
         };
-        let mut volume = host_form::volume_on(cpus, payload, self.layout.units, slots);
+        let values = shape.values();
+        let mut volume = host_form::volume_on(cpus, payload, self.layout.units, slots, &values);
         volume.record.chunk_len = CHUNK_LEN;
         volume.reserve_units = RESERVE_UNITS;
         let retired = self.retired_units;
         volume.maintenance = Some(host_form::watermarks(low_units(retired), retired));
-        let values = shape.values();
         volume.read_ops = values.read_ops;
         volume.read_commands = values.read_commands;
         volume.read_ahead = values.read_ahead;
@@ -395,7 +436,7 @@ impl Plan {
     /// table's bound leaves no slot beside the PUTs, or `buffer_bytes`, where one write of the record's buffers passes
     /// the bytes that the endpoint submits in a turn, which the owner's start refuses.
     pub(super) fn endpoint(&self, buffers: u32) -> Result<OwnerConfig, String> {
-        let (values, puts) = (self.shape.values(), self.shape.concurrency);
+        let (values, puts) = (self.host.shape.values(), self.host.shape.concurrency);
         let held = BUFFERS_PER_READ + u32::from(values.read_ahead);
         let backed = values.read_ops.min(buffers / held);
         let slots = backed.min(MAX_REQUEST_SLOTS);

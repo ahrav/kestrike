@@ -1,4 +1,4 @@
-//! The thirteen calls whose form differs between the two trees that the module is built in, in the start commit's form.
+//! The fourteen calls whose form differs between the two trees that the module is built in, in the start commit's form.
 //! The lay copies this file over `host_form.rs`, which holds the same functions in the measured tree's form.
 
 use std::io::Write;
@@ -6,6 +6,9 @@ use std::ops::Range;
 use std::thread::Scope;
 
 use super::super::cell::ops::Outcome;
+use super::super::cell::owner::Shape;
+use super::super::cell::shape::Values;
+use super::sizing::{Asked, Host};
 use crate::failover::poll::Holder;
 use crate::failover::report::RecoveryStatus;
 use crate::host::link::{Run, StatusCell};
@@ -38,9 +41,27 @@ where
     Lane::start(gate, scope, client, storage, cpus)
 }
 
+/// The host's side of a plan for `shape`: the shape under its own record. This tree has no owner that starts, so nothing
+/// here plans from a rate, and `asked` is unused.
+pub(super) fn host(shape: &Shape, asked: &Asked) -> Result<Host, String> {
+    let _ = asked;
+    Ok(Host {
+        shape: shape.clone(),
+        arena: shape.pools()?,
+    })
+}
+
 /// The storage's test volume with `cpus` for its recovery helpers. The start commit's `test_volume_with` reads the
-/// calling thread's affinity and takes no set of its caller's, so this holds that function's values.
-pub(super) fn volume_on(cpus: CpuSet, payload: usize, units: u64, slots: usize) -> VolumeConfig {
+/// calling thread's affinity and takes no set of its caller's, so this holds that function's values. This volume has no
+/// write rule of `values`.
+pub(super) fn volume_on(
+    cpus: CpuSet,
+    payload: usize,
+    units: u64,
+    slots: usize,
+    values: &Values,
+) -> VolumeConfig {
+    let _ = values;
     VolumeConfig {
         raw_bytes: payload + units as usize * IO_UNIT,
         metadata_units: units,
