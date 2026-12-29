@@ -666,7 +666,7 @@ fn a_plan_takes_the_body_check_cpus_its_volume_asks_out_of_the_recovery_set_and_
     assert_eq!((checks, left), (vec![5, 9], vec![3]));
     assert_eq!(
         lacks.expect("two threads of three"),
-        "body checks: 2 of 3 threads: the CPUs the owner is permitted beside its own and one for its recovery helpers \
+        "body checks: 2 of 3 threads: the CPUs free for them beside the owner's own and one for its recovery helpers \
          number 2, so a fill's last verdict comes later"
     );
     let (checks, left, lacks) = planned(&[3, 5], nvme);
