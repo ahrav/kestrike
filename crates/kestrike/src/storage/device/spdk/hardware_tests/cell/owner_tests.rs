@@ -9808,17 +9808,32 @@ const RESPLIT: Class = Class {
 
 /// `Relabel` selects how [`Relabeled`] modifies outgoing read events.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Relabel {
-    Nothing,
-    /// `Later` replaces `info` on each `ReadEvent::Chunk` behind a read's first chunk.
-    Later(VerifiedReadInfo),
-    /// `Done` replaces `info` on `ReadEvent::Done` when `info` is `Some`.
-    Done(VerifiedReadInfo),
-    /// `FirstRange` adds 1 to both ends of the range of a read's first chunk.
-    FirstRange,
-    /// `LaterRange` adds 1 to both ends of the range of each chunk behind a read's first chunk.
-    LaterRange,
+struct Relabel {
+    /// `first` replaces `info` on a read's first chunk.
+    first: Option<VerifiedReadInfo>,
+    /// `later` replaces `info` on each chunk behind a read's first chunk.
+    later: Option<VerifiedReadInfo>,
+    /// `done` replaces `info` on `ReadEvent::Done`, and `Some(None)` removes it.
+    done: Option<Option<VerifiedReadInfo>>,
+    /// `status` replaces `status` on `ReadEvent::Done`.
+    status: Option<ReadStatus>,
+    /// `first_range` adds 1 to both ends of the range of a read's first chunk.
+    first_range: bool,
+    /// `later_range` adds 1 to both ends of the range of each chunk behind a read's first chunk.
+    later_range: bool,
+    /// `unread` removes each `ReadEvent::Chunk`.
+    unread: bool,
 }
+
+const PLAIN: Relabel = Relabel {
+    first: None,
+    later: None,
+    done: None,
+    status: None,
+    first_range: false,
+    later_range: false,
+    unread: false,
+};
 
 /// `first` holds the `info` that the newest read's first chunk carried. `own` holds each replaced `info`, and `moved` counts the changed ranges.
 struct Relabeled<'r, 'a> {
@@ -9846,6 +9861,7 @@ impl<'a> Rig<'a> for Relabeled<'_, 'a> {
     fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
         let from = out.len();
         self.sim.step(volume, out);
+        let relabel = self.relabel;
         for event in &mut out[from..] {
             match event {
                 ReadEvent::Chunk {
@@ -9855,30 +9871,32 @@ impl<'a> Rig<'a> for Relabeled<'_, 'a> {
                     if !behind {
                         self.first = Some(*info);
                     }
-                    match self.relabel {
-                        Relabel::Later(lent) if behind => {
-                            self.own.push(std::mem::replace(info, lent));
-                        }
-                        Relabel::FirstRange if !behind => {
-                            *range = range.start + 1..range.end + 1;
-                            self.moved += 1;
-                        }
-                        Relabel::LaterRange if behind => {
-                            *range = range.start + 1..range.end + 1;
-                            self.moved += 1;
-                        }
-                        _ => {}
-                    }
-                }
-                ReadEvent::Done {
-                    info: Some(info), ..
-                } => {
-                    if let Relabel::Done(lent) = self.relabel {
+                    let (lent, moves) = match behind {
+                        false => (relabel.first, relabel.first_range),
+                        true => (relabel.later, relabel.later_range),
+                    };
+                    if let Some(lent) = lent {
                         self.own.push(std::mem::replace(info, lent));
                     }
+                    if moves {
+                        *range = range.start + 1..range.end + 1;
+                        self.moved += 1;
+                    }
                 }
-                ReadEvent::Done { info: None, .. } => {}
+                ReadEvent::Done { info, status, .. } => {
+                    if let Some(lent) = relabel.done {
+                        self.own.extend(std::mem::replace(info, lent));
+                    }
+                    if let Some(failed) = relabel.status {
+                        *status = failed;
+                    }
+                }
             }
+        }
+        if relabel.unread {
+            let chunk = |event: &ReadEvent<'a>| matches!(event, ReadEvent::Chunk { .. });
+            let kept: Vec<_> = out.drain(from..).filter(|event| !chunk(event)).collect();
+            out.extend(kept);
         }
     }
 
@@ -9919,47 +9937,145 @@ fn a_later_chunk_of_right_bytes_under_another_split_makes_its_get_mismatched() {
 
 #[test]
 fn a_done_under_another_allocation_than_its_chunks_makes_its_get_mismatched() {
-    let (_, own, ..) = relabeled(Relabel::Nothing, OBJECT, false);
-    let (_, lent, ..) = relabeled(Relabel::Nothing, Read { ahead: 1, ..OBJECT }, false);
+    let own = relabeled(PLAIN, OBJECT).first;
+    let lent = relabeled(PLAIN, Read { ahead: 1, ..OBJECT }).first;
     assert_eq!(differing(&lent, &own), ["allocation"]);
-    let (outcome, _, replaced, _) = relabeled(Relabel::Done(lent), OBJECT, false);
-    assert_eq!(replaced, [own]);
-    assert_eq!(outcome, Outcome::Mismatched);
+    let relabel = Relabel {
+        done: Some(Some(lent)),
+        ..PLAIN
+    };
+    let judged = relabeled(relabel, OBJECT);
+    assert_eq!(judged.own, [own]);
+    assert_eq!(judged.outcome, Outcome::Mismatched);
+}
+
+#[test]
+fn a_complete_done_with_no_info_behind_a_right_chunk_makes_its_get_mismatched() {
+    uninformed(None);
+}
+
+#[test]
+fn a_failed_done_with_no_info_behind_a_right_chunk_makes_its_get_mismatched() {
+    uninformed(Some(ReadStatus::DeviceError));
+}
+
+fn uninformed(status: Option<ReadStatus>) {
+    let own = relabeled(PLAIN, OBJECT).first;
+    let relabel = Relabel {
+        done: Some(None),
+        status,
+        ..PLAIN
+    };
+    let judged = relabeled(relabel, OBJECT);
+    assert_eq!(judged.own, [own], "{status:?}");
+    assert_eq!(judged.outcome, Outcome::Mismatched, "{status:?}");
+}
+
+#[test]
+fn a_failed_done_with_no_info_and_no_chunk_reads_error() {
+    let small = Read { class: 0, ..OBJECT };
+    let plain = relabeled(PLAIN, small);
+    assert_eq!(plain.outcome, Outcome::Hit);
+    let relabel = Relabel {
+        unread: true,
+        done: Some(None),
+        status: Some(ReadStatus::DeviceError),
+        ..PLAIN
+    };
+    let judged = relabeled(relabel, small);
+    assert_eq!(judged.own, [plain.first]);
+    assert_eq!(judged.outcome, Outcome::Error);
+}
+
+#[test]
+fn a_failed_read_whose_chunk_passes_the_payload_its_info_states_is_mismatched() {
+    let failed = Relabel {
+        status: Some(ReadStatus::DeviceError),
+        ..PLAIN
+    };
+    assert_eq!(relabeled(failed, OBJECT).outcome, Outcome::Error);
+    let own = relabeled(PLAIN, OBJECT).first;
+    let short = relabeled(PLAIN, Read { class: 0, ..OBJECT }).first;
+    assert_eq!(differing(&short, &own), ["body_len"]);
+    assert!(short.payload_len() < own.payload_len());
+    let relabel = Relabel {
+        first: Some(short),
+        later: Some(short),
+        done: Some(Some(short)),
+        ..failed
+    };
+    let judged = relabeled(relabel, OBJECT);
+    assert_eq!(judged.own, [own; 3]);
+    assert_eq!(judged.outcome, Outcome::Mismatched);
+}
+
+#[test]
+fn under_keep_hits_a_get_whose_chunk_states_another_range_leaves_no_verified_bytes() {
+    let keeps = Read {
+        keep: true,
+        ..OBJECT
+    };
+    let plain = relabeled(PLAIN, keeps);
+    let whole = Some(TWO_COMMANDS.staged());
+    assert_eq!((plain.outcome, plain.kept), (Outcome::Hit, whole));
+    let relabel = Relabel {
+        later_range: true,
+        ..PLAIN
+    };
+    let judged = relabeled(relabel, keeps);
+    assert_eq!(judged.moved, 1);
+    assert_eq!((judged.outcome, judged.kept), (Outcome::Mismatched, None));
 }
 
 #[test]
 fn a_later_chunk_of_right_bytes_that_states_another_range_makes_its_get_mismatched() {
-    moved_range(Relabel::LaterRange, false);
+    moved_range(false, OBJECT);
 }
 
 #[test]
 fn under_the_pool_a_later_chunk_of_right_bytes_that_states_another_range_makes_its_get_mismatched()
 {
-    moved_range(Relabel::LaterRange, true);
+    let pooled = Read {
+        pooled: true,
+        ..OBJECT
+    };
+    moved_range(false, pooled);
 }
 
 #[test]
 fn a_first_chunk_of_right_bytes_that_states_another_range_makes_its_get_mismatched() {
-    moved_range(Relabel::FirstRange, false);
+    moved_range(true, OBJECT);
 }
 
-fn moved_range(relabel: Relabel, pooled: bool) {
-    let (plain, ..) = relabeled(Relabel::Nothing, OBJECT, pooled);
-    assert_eq!(plain, Outcome::Hit, "pooled {pooled}");
-    let (outcome, .., moved) = relabeled(relabel, OBJECT, pooled);
-    assert_eq!(moved, 1, "{relabel:?}, pooled {pooled}");
-    assert_eq!(outcome, Outcome::Mismatched, "{relabel:?}, pooled {pooled}");
+fn moved_range(first: bool, read: Read) {
+    assert_eq!(relabeled(PLAIN, read).outcome, Outcome::Hit, "{read:?}");
+    let relabel = Relabel {
+        first_range: first,
+        later_range: !first,
+        ..PLAIN
+    };
+    let judged = relabeled(relabel, read);
+    assert_eq!(judged.moved, 1, "first {first}, {read:?}");
+    assert_eq!(
+        judged.outcome,
+        Outcome::Mismatched,
+        "first {first}, {read:?}"
+    );
 }
 
 /// `lent_to_later_chunks` requires `Mismatched` for the get of [`OBJECT`] whose later chunks carry the first-chunk `info` of `lender`'s get. The two infos must differ in exactly `members`.
 fn lent_to_later_chunks(lender: Read, members: &[&str]) {
-    let (plain, own, ..) = relabeled(Relabel::Nothing, OBJECT, false);
-    assert_eq!(plain, Outcome::Hit, "{members:?}");
-    let (_, lent, ..) = relabeled(Relabel::Nothing, lender, false);
-    assert_eq!(differing(&lent, &own), members);
-    let (outcome, _, replaced, _) = relabeled(Relabel::Later(lent), OBJECT, false);
-    assert_eq!(replaced, [own], "{members:?}");
-    assert_eq!(outcome, Outcome::Mismatched, "{members:?}");
+    let plain = relabeled(PLAIN, OBJECT);
+    assert_eq!(plain.outcome, Outcome::Hit, "{members:?}");
+    let lent = relabeled(PLAIN, lender).first;
+    assert_eq!(differing(&lent, &plain.first), members);
+    let relabel = Relabel {
+        later: Some(lent),
+        ..PLAIN
+    };
+    let judged = relabeled(relabel, OBJECT);
+    assert_eq!(judged.own, [plain.first], "{members:?}");
+    assert_eq!(judged.outcome, Outcome::Mismatched, "{members:?}");
 }
 
 fn differing(one: &VerifiedReadInfo, other: &VerifiedReadInfo) -> Vec<&'static str> {
@@ -9984,6 +10100,8 @@ struct Read {
     key: u64,
     version: u64,
     class: usize,
+    pooled: bool,
+    keep: bool,
 }
 
 const OBJECT: Read = Read {
@@ -9991,13 +10109,19 @@ const OBJECT: Read = Read {
     key: 2,
     version: 1,
     class: 2,
+    pooled: false,
+    keep: false,
 };
 
-fn relabeled(
-    relabel: Relabel,
-    read: Read,
-    pooled: bool,
-) -> (Outcome, VerifiedReadInfo, Vec<VerifiedReadInfo>, usize) {
+struct Judged {
+    outcome: Outcome,
+    first: VerifiedReadInfo,
+    own: Vec<VerifiedReadInfo>,
+    moved: usize,
+    kept: Option<usize>,
+}
+
+fn relabeled(relabel: Relabel, read: Read) -> Judged {
     // With three slots, `window_of` returns `None` because `WINDOW` is four.
     let mut tuned = Shape { keys: 2, ..wide(1) };
     assert!(tuned.keys + 1 < crate::storage::free::WINDOW as u64);
@@ -10019,13 +10143,16 @@ fn relabeled(
         moved: 0,
     };
     let mut ops = Local::new(&mut relabeled, &mut tenure, SEED, &tuned.classes).unwrap();
-    ops.pool = pooled.then_some(&pool);
     let Read {
         ahead,
         key,
         version,
         class,
+        pooled,
+        keep,
     } = read;
+    ops.pool = pooled.then_some(&pool);
+    ops.keep_hits = keep;
     let fills = (0..ahead).map(|other| Request {
         op: Op::Fill,
         key: 100 + other,
@@ -10057,12 +10184,19 @@ fn relabeled(
         );
         outcome = ended;
     }
+    let kept = ops.verified.take().map(|verified| verified.bytes.len());
     drop(ops);
     let Relabeled {
         first, own, moved, ..
     } = relabeled;
     let _ = stop(&mut rig, tenure);
-    (outcome, first.expect("the get's first chunk"), own, moved)
+    Judged {
+        outcome,
+        first: first.expect("the get's first chunk"),
+        own,
+        moved,
+        kept,
+    }
 }
 
 #[test]

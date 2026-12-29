@@ -544,12 +544,20 @@ struct Reading {
     asked: Option<u64>,
     whole: bool,
     matched: bool,
+    /// `labeled` stays true while every chunk has the requested key and the first chunk's `info`, and its range starts at `reading.seen`, spans its bytes, and ends within `info.payload_len()`.
+    labeled: bool,
     /// `ahead` counts the grants the read still wants: the read-ahead grants of its get, and one for each grant behind a chunk that merged into a kept grant, up to the plan's read-ahead.
     ahead: u8,
     kept: Vec<u8>,
 }
 
 impl Reading {
+    /// After the first chunk, `Done` must carry that chunk's `info`; `relabeled` treats `None` as a mismatch.
+    fn relabeled(&self, info: Option<VerifiedReadInfo>) -> bool {
+        let first = self.first.as_ref().map(|(first, _)| *first);
+        first.is_some_and(|first| info != Some(first))
+    }
+
     /// A result other than `Ok(Grant::Added)` or `Ok(Grant::Exhausted)` defers the remaining read-ahead demand to the next `grant` call.
     fn grant<D: crate::storage::Disk>(&mut self, volume: &mut RigVolume<'_, '_, D>) {
         while self.ahead > 0 {
@@ -562,7 +570,7 @@ impl Reading {
     }
 }
 
-/// [`Ops`] over an open volume. A tenure that opened warm removes the owner file, synced, before its first fill or invalidation starts; a fill or an invalidation is acknowledged once its call returned and the journal settled while the volume is live and its metadata is open, and once the volume is lost, its readiness leaves `Live` or the metadata ends, each pending fill and invalidation reads `Error`. A get is a hit only on `Done { Complete }` with the pattern's bytes under the verified key. Whether the read completes or fails, its `Done` reads `Mismatched` if a delivered chunk differs from the pattern, carries a key other than the get's key, carries an `info` other than the first chunk's `info`, or states a range that does not start at the count of bytes delivered before it and end its own length further on. More delivered bytes than the requested class holds, or a `Done` whose `info` differs from the first chunk's `info`, read `Mismatched` as well. A `Done { Complete }` also reads `Mismatched` if its key differs from the get's key, its version differs from the get's version under `holds_version`, or its metadata length, body length or delivered byte count differs from the requested class's. Every other `Done` reads `Error`. `start` passes a get to `Volume::read` and asks for up to `read_ahead` grants in the same call.
+/// [`Ops`] over an open volume. A tenure that opened warm removes the owner file, synced, before its first fill or invalidation starts; a fill or an invalidation is acknowledged once its call returned and the journal settled while the volume is live and its metadata is open, and once the volume is lost, its readiness leaves `Live` or the metadata ends, each pending fill and invalidation reads `Error`. A get is a hit only on `Done { Complete }` with the pattern's bytes under the verified key. Whether the read completes or fails, its `Done` reads `Mismatched` if a delivered chunk differs from the pattern, carries a key other than the get's key, carries an `info` other than the first chunk's `info`, or states a range that does not start at the count of bytes delivered before it, end its own length further on, and end within the payload length of its own `info`. More delivered bytes than the requested class holds, or a `Done` behind a chunk that does not carry the first chunk's `info`, read `Mismatched` as well. A `Done { Complete }` also reads `Mismatched` if its key differs from the get's key, its version differs from the get's version under `holds_version`, or its metadata length, body length or delivered byte count differs from the requested class's. Every other `Done` reads `Error`. `start` passes a get to `Volume::read` and asks for up to `read_ahead` grants in the same call.
 pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     rig: &'t mut R,
     storage: &'s Storage<TestPlatform>,
@@ -764,6 +772,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                     asked: self.holds_version.then_some(version),
                     whole: self.pool.is_some_and(|pool| pool.whole(id)),
                     matched: true,
+                    labeled: true,
                     ahead: self.storage.read_ahead,
                     kept: Vec::new(),
                 });
@@ -977,7 +986,9 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                         let bytes = chunk.bytes();
                         let start = reading.seen as u64;
                         let end = start.checked_add(bytes.len() as u64);
-                        let placed = range.start == start && Some(range.end) == end;
+                        let placed = range.start == start
+                            && Some(range.end) == end
+                            && range.end <= info.payload_len();
                         let alike =
                             *first == info && info.identity().key == key_bytes(key) && placed;
                         let (matched, read) = match (check, pool) {
@@ -998,7 +1009,8 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                             }
                             (Check::Pooled(_), _) => (false, 0),
                         };
-                        reading.matched &= matched && alike;
+                        reading.labeled &= alike;
+                        reading.matched &= matched;
                         compared.bytes = compared.bytes.saturating_add(read as u64);
                         reading.seen += bytes.len();
                         if keep {
@@ -1031,6 +1043,8 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                         let read = info.filter(|info| {
                             status == ReadStatus::Complete
                                 && info.identity().key == key_bytes(reading.key)
+                                && reading.labeled
+                                && !reading.relabeled(Some(*info))
                         });
                         let Class { metadata, body } = reading.class;
                         self.verified = read.map(|info| {
@@ -1060,13 +1074,12 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     }
 }
 
-/// `judge` returns `Mismatched` at every `status` when a chunk failed its compare, the chunks hold more bytes than the class, or `info` differs from the first chunk's `info`.
+/// `judge` returns `Mismatched` regardless of `status` if a chunk fails comparison or labeling, `reading.seen` exceeds `reading.class.staged()`, or `reading.relabeled(info)` is true.
 fn judge(reading: &Reading, info: Option<VerifiedReadInfo>, status: ReadStatus) -> Outcome {
     let Class { metadata, body } = reading.class;
     let length = reading.class.staged();
-    let first = reading.first.as_ref().map(|(first, _)| *first);
-    let relabeled = first.zip(info).is_some_and(|(first, info)| first != info);
-    if !reading.matched || reading.seen > length || relabeled {
+    let kept = reading.matched && reading.labeled && !reading.relabeled(info);
+    if !kept || reading.seen > length {
         return Outcome::Mismatched;
     }
     let Some(info) = info.filter(|_| status == ReadStatus::Complete) else {
