@@ -3741,6 +3741,15 @@ impl<'m> PutCore<'m> {
         self.fail(requests, serve, table, Status::IntegrityError, now_us);
     }
 
+    /// A missing PUT at `table` satisfies the grant check.
+    pub(super) fn holds_granted<C, P: Platform>(
+        &self,
+        requests: &mut Requests<C, Put<'_, '_, P>>,
+        table: RequestId,
+    ) -> bool {
+        (requests.put_mut(table)).is_none_or(|put| put.consumed + put.held >= put.granted)
+    }
+
     pub(super) fn offer<'s, 'a, C, P: Platform, D: Disk>(
         &mut self,
         requests: &mut Requests<C, Put<'s, 'a, P>>,

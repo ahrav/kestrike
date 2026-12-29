@@ -787,6 +787,8 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     meta: Box<[Received]>,
     deferred: usize,
     offered: [Option<RequestId>; DATA_GROUP],
+    unoffered: [Option<RequestId>; HAND_OVER],
+    unoffered_len: usize,
     /// `handing` holds placed fragments pending [`hand_over`](Self::hand_over).
     handing: [Option<(Place, NicHold<'a>, PeerId)>; HAND_OVER],
     handed: usize,
@@ -2038,6 +2040,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             meta: vec![Received::default(); batch].into_boxed_slice(),
             deferred: 0,
             offered: [None; DATA_GROUP],
+            unoffered: [None; HAND_OVER],
+            unoffered_len: 0,
             handing: [const { None }; HAND_OVER],
             handed: 0,
             window: vec![[0; 32]; window].into_boxed_slice(),
@@ -3904,17 +3908,35 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             if self.offered[at..].contains(&Some(table)) {
                 continue;
             }
-            #[cfg(test)]
-            step(Step::Offered);
-            self.put.offer(
-                &mut self.requests,
-                &mut self.serve,
-                &mut self.volume,
-                self.receive,
-                table,
-                now_us,
-            );
+            let kept =
+                (self.unoffered[..self.unoffered_len].iter()).position(|kept| *kept == Some(table));
+            if self.put.holds_granted(&mut self.requests, table) {
+                if let Some(kept) = kept {
+                    self.unoffered_len -= 1;
+                    self.unoffered.swap(kept, self.unoffered_len);
+                }
+            } else if kept.is_some() {
+                continue;
+            } else if self.unoffered_len < HAND_OVER {
+                self.unoffered[self.unoffered_len] = Some(table);
+                self.unoffered_len += 1;
+                continue;
+            }
+            self.offer(table, now_us);
         }
+    }
+
+    fn offer(&mut self, table: RequestId, now_us: u64) {
+        #[cfg(test)]
+        step(Step::Offered);
+        self.put.offer(
+            &mut self.requests,
+            &mut self.serve,
+            &mut self.volume,
+            self.receive,
+            table,
+            now_us,
+        );
     }
 
     fn receive_behind_deferred(&mut self) -> usize {
@@ -4174,6 +4196,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     /// `hand_over` processes pending fragments in reverse insertion order.
     fn hand_over(&mut self, now_us: u64) {
+        for at in 0..std::mem::take(&mut self.unoffered_len) {
+            if let Some(table) = self.unoffered[at] {
+                self.offer(table, now_us);
+            }
+        }
         let (key_epoch, endpoint) = (self.ring.epoch(), self.config.endpoint);
         #[cfg(test)]
         if self.handed > 0 {
