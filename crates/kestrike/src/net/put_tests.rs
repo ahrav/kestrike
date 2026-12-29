@@ -7525,6 +7525,7 @@ fn the_put_core_charges_exactly_the_bytes_it_allocates() {
         fragments: 7,
         write_cap: 8,
         lends: false,
+        posted: u32::MAX,
     };
     let charge = PutCore::charge(&config, (peers, slots), limits.fragments).unwrap();
     let mut exact = EngineBudget::new(charge);
@@ -7626,6 +7627,7 @@ fn the_reserve_tally_counts_each_refusal_once_and_a_pressure_cause_in_its_one_pa
         fragments: 7,
         write_cap: 8,
         lends: false,
+        posted: u32::MAX,
     };
     for (refusal, status, part) in rows {
         let mut core = PutCore::new(
