@@ -12,6 +12,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::os::unix::fs::symlink;
+use std::panic::{AssertUnwindSafe, catch_unwind, panic_any};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -2107,4 +2108,148 @@ fn the_inspector_s_read_tells_another_function_at_the_address_from_the_one_the_b
     world.unmark(Owner::A);
     let unstated = format!("{X} function: unstated: the record states no mark");
     assert_eq!(inspected(&world)[4..], [unstated], "a record of format 4");
+}
+
+fn a_like_function_takes(world: &World, bdf: &'static str) -> impl FnOnce() + 'static {
+    let (root, host) = (world.fixture.root.clone(), world.fixture.host.clone());
+    move || {
+        let (address, left) = (host.pci(bdf), root.join("left"));
+        fs::rename(&address, &left).unwrap();
+        fs::create_dir(&address).unwrap();
+        for entry in fs::read_dir(&left).unwrap() {
+            let (from, to) = {
+                let entry = entry.unwrap();
+                (entry.path(), address.join(entry.file_name()))
+            };
+            match fs::read_link(&from) {
+                Ok(target) => symlink(target, to).unwrap(),
+                Err(_) => drop(fs::copy(from, to).unwrap()),
+            }
+        }
+        fs::write(address.join(INSTANCE_MARK), "7\n").unwrap();
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Killed;
+
+fn killed_behind_its_record<T>(
+    world: &World,
+    bdf: &'static str,
+    exchanged: Option<&'static str>,
+    bind: impl FnOnce() -> T,
+) {
+    let takes = a_like_function_takes(world, bdf);
+    let kill = Rc::new(Cell::new(None));
+    let slot = Rc::clone(&kill);
+    let exchange = ahead_of(exchanged.unwrap_or("consultRecords"), move || {
+        if exchanged.is_some() {
+            takes();
+        }
+        slot.set(Some(ahead_of("secondCapture", || panic_any(Killed))));
+    });
+    let ended = catch_unwind(AssertUnwindSafe(bind));
+    drop((exchange, kill.take()));
+    let payload = ended.err().expect("premise: the bind ends by an unwind");
+    assert_eq!(payload.downcast_ref::<Killed>(), Some(&Killed));
+    assert!(
+        !world.gone(Owner::A),
+        "premise: the record stands behind the kill"
+    );
+}
+
+#[test]
+fn a_bind_moves_nothing_where_a_like_function_took_the_address_behind_its_first_capture() {
+    let world = World::new();
+    let exchange = ahead_of("consultRecords", a_like_function_takes(&world, X));
+    let outcome = world.call(Op::Bind(Owner::A), true);
+    drop(exchange);
+    assert!(outcome.refused("Exchanged"), "{outcome:?}");
+    assert!(world.gone(Owner::A), "the record is removed");
+    assert_eq!(world.driver(X).as_deref(), Some("nvme"));
+
+    let world = World::new();
+    let binder = world.tool(Owner::A);
+    let exchange = ahead_of("consultRecords", a_like_function_takes(&world, ENI_BDF));
+    let refused = bind_eni(&binder, None, &FakeMetadata::new());
+    drop(exchange);
+    let at = ENI_BDF.to_owned();
+    assert!(
+        matches!(&refused, Err(BindError::Exchanged { bdf }) if *bdf == at),
+        "{refused:?}"
+    );
+    assert_eq!(binder.kernel.writes.take(), []);
+    assert!(world.gone(Owner::A), "the record is removed");
+    assert_eq!(world.driver(ENI_BDF).as_deref(), Some("ena"));
+}
+
+#[test]
+fn a_release_passes_over_a_like_function_that_took_the_address_ahead_of_a_killed_bind_s_record() {
+    for exchanged in [true, false] {
+        let behind = exchanged.then_some("consultRecords");
+        let world = World::new();
+        let binder = world.tool(Owner::A);
+        killed_behind_its_record(&world, X, behind, || {
+            world.run(&binder, Op::Bind(Owner::A), true)
+        });
+        assert_eq!(binder.kernel.writes.take(), [], "premise: nothing moved");
+        let outcome = world.release(Owner::A, true);
+        let restored = released(&[(override_of(X), "\n".to_owned())]);
+        let expected = if exchanged { taken(X, false) } else { restored };
+        assert_eq!(outcome, expected, "exchanged {exchanged}");
+        assert!(world.gone(Owner::A), "exchanged {exchanged}: the record");
+        assert_eq!(world.driver(X).as_deref(), Some("nvme"));
+
+        let world = World::new();
+        let binder = world.tool(Owner::A);
+        let metadata = FakeMetadata::new();
+        killed_behind_its_record(&world, ENI_BDF, behind, || {
+            bind_eni(&binder, None, &metadata)
+        });
+        assert_eq!(binder.kernel.writes.take(), [], "premise: nothing moved");
+        let outcome = world.release(Owner::A, true);
+        let wrote = outcome.writes.iter().any(on_eni);
+        let end = match exchanged {
+            true => Released::Skipped {
+                left: vec![left(ENI_BDF, true, true)],
+            },
+            false => Released::Restored,
+        };
+        assert_eq!(outcome.end, Some(end), "exchanged {exchanged}: {outcome:?}");
+        assert_eq!(wrote, !exchanged, "exchanged {exchanged}: {outcome:?}");
+        assert!(world.gone(Owner::A), "exchanged {exchanged}: the record");
+        assert_eq!(world.driver(ENI_BDF).as_deref(), Some("ena"));
+    }
+}
+
+#[test]
+fn a_bind_records_the_mark_of_the_function_that_its_first_capture_opened() {
+    let world = World::new();
+    world.mark(X, 41);
+    let binder = world.tool(Owner::A);
+    killed_behind_its_record(&world, X, Some("functionHeld"), || {
+        world.run(&binder, Op::Bind(Owner::A), true)
+    });
+    assert_eq!(binder.kernel.writes.take(), [], "premise: nothing moved");
+    let shown = world.fixture.host.instance_mark(X);
+    assert_eq!(shown, Some(InstanceMark::of(7)), "premise: the exchange");
+    let record = Mappings::read(&mappings_path(&world.dir(Owner::A))).unwrap();
+    let opened = Some(InstanceMark::of(41));
+    assert_eq!(record.marks.nvme, opened, "the record's mark");
+}
+
+#[test]
+fn a_bind_refuses_an_interface_whose_function_is_exchanged_behind_its_first_check_s_open() {
+    let world = World::new();
+    world.mark(ENI_BDF, 42);
+    let binder = world.tool(Owner::A);
+    let exchange = ahead_of("functionHeld", a_like_function_takes(&world, ENI_BDF));
+    let refused = bind_eni(&binder, None, &FakeMetadata::new());
+    drop(exchange);
+    let shown = world.fixture.host.instance_mark(ENI_BDF);
+    assert_eq!(shown, Some(InstanceMark::of(7)), "premise: the exchange");
+    assert!(matches!(refused, Err(BindError::Changed)), "{refused:?}");
+    assert_eq!(binder.kernel.writes.take(), []);
+    assert!(world.gone(Owner::A), "no record is written");
+    assert_eq!(world.driver(ENI_BDF).as_deref(), Some("ena"));
 }

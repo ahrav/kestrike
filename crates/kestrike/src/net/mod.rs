@@ -444,6 +444,8 @@ mod serving_sigterm_tests;
 mod serving_terminal_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod serving_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod serving_words_tests;
 mod session;
 #[cfg(test)]
 mod session_bootstrap_floor_tests;
@@ -598,7 +600,7 @@ pub use packet::{
 };
 pub use parked::{FollowConfig, ParkedReport};
 pub(crate) use permit::PutPermits;
-pub use put::{PutConfig, PutReport};
+pub use put::{PutConfig, PutReport, SMALL_FRAGMENTS};
 pub use requests::{
     GENERATION_LIMIT, MAX_REQUEST_SLOTS, PeerCensus, RequestCensus, RequestId, RequestPressure,
     RequestTable,

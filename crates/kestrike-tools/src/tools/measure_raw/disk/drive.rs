@@ -1,6 +1,8 @@
 //! `Drive` is a whole block device whose serial the caller named. While a `Drive` lives, the command
 //! holds the device open with `O_EXCL` and holds its `flock`.
 
+use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::ErrorKind::{NotADirectory, NotFound};
 use std::io::{self, Read};
@@ -11,21 +13,26 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::super::bounded::until;
+use super::super::state::pinned;
 use super::asked::SIZE_LEAST;
+use super::settle::{Limits, OVERWRITE_S};
+use crate::measure::input;
 use crate::process::INTERRUPT;
 use crate::tools::measure_judge::{self, DeviceHold};
 
 const TEXT_MAX_BYTES: u64 = 1 << 16;
-const LOCKED_WITHIN: Duration = Duration::from_secs(10);
+const LOCKED_WITHIN: Duration = Duration::from_secs(60);
 
-/// `root` is the parent of `sys` and `proc`. Tests supply the tree, the device numbers and the open
-/// that claims the device.
+/// `root` is the parent of `sys` and `proc`. `moved` counts 512-byte sectors read and written by the
+/// command's reaped children.
 pub(super) struct Host {
     pub(super) root: PathBuf,
     pub(super) number: fn(&Path) -> Result<u64, String>,
     pub(super) hold: fn(&Path) -> Result<(DeviceHold, u64), String>,
     pub(super) moved: fn(&Path) -> io::Result<[u64; 2]>,
     pub(super) program: fn(&Path) -> Result<(), String>,
+    pub(super) read: fn(&Path, u64) -> Result<Vec<u8>, String>,
+    pub(super) overwrites: Limits,
     pub(super) clock: fn(Instant, Duration) -> Duration,
 }
 
@@ -37,6 +44,11 @@ impl Host {
             hold: measure_judge::admitted,
             moved: |_| reaped_sectors(),
             program: elf,
+            read: input::file,
+            overwrites: Limits {
+                runs_least: (1_800 / OVERWRITE_S) as usize,
+                most: Duration::from_secs(5_400),
+            },
             clock: |begun, _| begun.elapsed(),
         }
     }
@@ -103,6 +115,17 @@ fn locked(path: &str, file: &File, end: Instant) -> Result<(), String> {
     }
 }
 
+pub(super) fn held_name(file: &File) -> io::Result<PathBuf> {
+    let own = Path::new("/proc").join(fs::read_link("/proc/self")?);
+    Ok(own.join("fd").join(file.as_raw_fd().to_string()))
+}
+
+fn numbered(name: &OsStr, ahead: &str) -> Option<u32> {
+    let text = name.to_str()?.strip_prefix(ahead)?;
+    let number: u32 = text.parse().ok()?;
+    (number.to_string() == text).then_some(number)
+}
+
 fn block_device(place: &Path) -> Result<u64, String> {
     let status = fs::metadata(place).map_err(|error| format!("does not read: {error}"))?;
     match status.file_type().is_block_device() {
@@ -118,6 +141,7 @@ pub(super) struct Facts {
     pub(super) nsid: u64,
     pub(super) write_cache: String,
     pub(super) queue_entries: u64,
+    pub(super) command_bytes: u64,
     discard_max_bytes: u64,
 }
 
@@ -190,6 +214,7 @@ impl Facts {
             nsid: counted("nsid")?,
             write_cache: stated("queue/write_cache")?,
             queue_entries: counted("device/sqsize")?.saturating_add(1),
+            command_bytes: counted("queue/max_sectors_kb")?.saturating_mul(1_024),
             discard_max_bytes: counted("queue/discard_max_bytes")?,
             node,
         })
@@ -222,35 +247,30 @@ impl Drive {
         end: Instant,
     ) -> Result<Drive, String> {
         let unopened = |error: io::Error| format!("{path:?} does not open: {error}");
-        let pin = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_PATH)
-            .open(path)
-            .map_err(unopened)?;
-        let own = fs::read_link("/proc/self").map_err(unopened)?;
-        let pinned = Path::new("/proc").join(own).join("fd");
-        let pinned = pinned.join(pin.as_raw_fd().to_string());
-        let facts = Facts::of(host, path, &pinned)?;
+        let pin = fs::canonicalize(path).and_then(|place| pinned(&place));
+        let pin = pin.map_err(unopened)?;
+        let name = held_name(&pin).map_err(unopened)?;
+        let facts = Facts::of(host, path, &name)?;
         if facts.serial != serial {
             return Err(format!(
                 "{path:?} is the drive of serial {:?}, and --drive names {serial:?}",
                 facts.serial
             ));
         }
-        let held = (host.hold)(&pinned);
+        let held = (host.hold)(&name);
         let (hold, bytes) = held.map_err(|why| format!("{path:?}: {why}"))?;
         let file = OpenOptions::new()
             .read(true)
             .write(true)
             .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-            .open(&pinned)
+            .open(&name)
             .map_err(unopened)?;
         locked(path, &file, end)?;
         let drive = Drive {
             path: path.to_owned(),
             facts,
             bytes,
-            pinned: pinned.display().to_string(),
+            pinned: name.display().to_string(),
             hold,
             _locked: file,
             _pin: pin,
@@ -260,6 +280,34 @@ impl Drive {
 
     pub(super) fn word(&self) -> &str {
         &self.pinned
+    }
+
+    pub(super) fn queues(&self, cpus: &[u32]) -> Result<Vec<u64>, String> {
+        let unread = |error: io::Error| format!("{:?}: its queues do not read: {error}", self.path);
+        let mut serves = HashMap::new();
+        for entry in fs::read_dir(self.facts.node.join("mq")).map_err(unread)? {
+            let entry = entry.map_err(unread)?;
+            let Some(queue) = numbered(&entry.file_name(), "").map(u64::from) else {
+                return Err(format!("{:?} is no queue", entry.path()));
+            };
+            for served in fs::read_dir(entry.path()).map_err(unread)? {
+                let served = numbered(&served.map_err(unread)?.file_name(), "cpu");
+                let Some(cpu) = served.filter(|cpu| cpus.contains(cpu)) else {
+                    continue;
+                };
+                if let Some(other) = serves.insert(cpu, queue) {
+                    return Err(format!(
+                        "{:?} gives processor {cpu} its queues {} and {}, and the record names one",
+                        self.path,
+                        queue.min(other),
+                        queue.max(other)
+                    ));
+                }
+            }
+        }
+        let queue = |cpu: &u32| serves.get(cpu).copied();
+        let queues = cpus.iter().map(queue).collect::<Option<_>>();
+        queues.ok_or_else(|| format!("{:?} has no queue for one of {cpus:?}", self.path))
     }
 
     pub(super) fn discards(&self) -> bool {

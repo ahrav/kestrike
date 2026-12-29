@@ -131,9 +131,37 @@ pub(crate) struct ShapeHeld {
     pub(crate) chunk: u32,
 }
 
-/// The most PUTs a result holds. The retired allowance a plan sizes for its PUT cap is twice the cap's largest
-/// charges, and a layout keeps 64 spare object slots for the objects those charges retire, two for each PUT.
 pub const PUTS_MAX: u32 = 32;
+
+/// `PUTS_ALL` bounds the sum of a result's `puts` and `small_puts`.
+pub const PUTS_ALL: u32 = 256;
+
+/// `SMALL_EXTENT` is the maximum record length in bytes for [`PutClass::Small`].
+pub const SMALL_EXTENT: u32 = 16_384;
+
+/// The record's length in bytes determines its `PutClass`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PutClass {
+    Small,
+    Large,
+}
+
+impl PutClass {
+    pub const fn of(extent_bytes: u64) -> Self {
+        if extent_bytes <= SMALL_EXTENT as u64 {
+            Self::Small
+        } else {
+            Self::Large
+        }
+    }
+
+    pub const fn pool(self) -> PoolKind {
+        match self {
+            Self::Small => PoolKind::ReceiveSmall,
+            Self::Large => PoolKind::ReceiveWrite,
+        }
+    }
+}
 
 /// The counts beside the shape of [`AttachShape::granted`]: the read-response and the receive-write buffers of
 /// an owner's arena and its PUTs.
@@ -158,6 +186,8 @@ pub(crate) struct KindFacts {
     pub(crate) write_join: u32,
     /// When `whole_unit` is true, a read of a one-unit extent covers the full unit.
     pub(crate) whole_unit: bool,
+    pub(crate) classes: bool,
+    pub(crate) one_copy: bool,
 }
 
 /// Where a kind's shape follows its grants.
@@ -242,6 +272,9 @@ pub struct HostGrant {
     /// The most writes the host lets stand open at once, lent read slots counted. `None` leaves the count to the
     /// rule. A caller sets it below the table's write share where a full table of writes delays a Report.
     pub open_writes: Option<u32>,
+    /// `free_slots` counts the object slots the storage's maintenance keeps free. `None` gives the result zero
+    /// small PUTs.
+    pub free_slots: Option<u32>,
 }
 
 impl HostGrant {
@@ -255,6 +288,7 @@ impl HostGrant {
         clients: 0,
         extents: 1,
         open_writes: None,
+        free_slots: None,
     };
 
     pub(crate) const fn planned(kind: DeviceKind) -> Self {
@@ -292,6 +326,8 @@ pub struct Shaped {
     pub gets: u32,
     /// PUTs the owner holds at once.
     pub puts: u32,
+    /// `small_puts` counts the PUTs of [`PutClass::Small`] the owner holds at once beside `puts`.
+    pub small_puts: u32,
     /// The most writes that stand open at the device at once, lent read slots counted. For the kind's shape of
     /// [`AttachShape::granted`] it is what the lending gives: the write share, the metadata slots a write may
     /// take while no metadata command claims them and, on a kind that lends them, the idle read slots but one.
@@ -325,6 +361,7 @@ impl Shaped {
             write_buffers,
             gets: shape.read_ops,
             puts,
+            small_puts: 0,
             open_writes: lent_to(&shape, write_commands, read_share),
             maintain,
         }
@@ -365,12 +402,27 @@ pub const REPORT_SERVICE_US: u64 = 5_000;
 /// inside that half. A Report past its deadline renews no serving window, so an owner whose Reports stay late
 /// serves to its window's end and nothing behind it, and writes nothing: the bound sizes the table so that a
 /// full table is no cause of that, and no safety property rests on it. Half the deadline is the rule's target
-/// and no promise of a Report's time: the stated rate is taken as a lower bound on what the volume completes,
-/// which holds where the provider provisions it and the volume keeps to it.
+/// and no promise of a Report's time. The bound assumes the volume sustains `rate` commands a second. Where the
+/// volume sustains less than `rate`, a Report behind a full table can wait longer than half the deadline, so
+/// [`rate_need`] holds the table to the commands the volume needs to reach its rate.
 fn report_bound(deadline_us: u64, rate: u64) -> u32 {
     // A deadline of twice the service or less leaves the table no time, and the bound is 0.
     let table_us = deadline_us.saturating_sub(2 * REPORT_SERVICE_US);
     let commands = u128::from(table_us) * u128::from(rate) / 2_000_000;
+    u32::try_from(commands).unwrap_or(u32::MAX)
+}
+
+/// [`rate_need`] sizes the table for 6 ms of commands at the stated operation rate.
+/// Two `io2` volumes of 16,000 operations a second reached that rate with some 47 commands of 241,664 bytes
+/// open, and with 16 to 32 where writes alone stood open, in the runs of one night. 6 ms of 16,000 operations
+/// a second are 96 commands. The observed depths apply to one volume kind at one rate and one command size,
+/// and the provider guarantees no such depth.
+pub const RATE_NEED_US: u64 = 6_000;
+
+/// `operations` is the stated operation rate, since a volume ends small commands at that rate, and the rate
+/// [`report_bound`] takes where a grant states bytes alone.
+fn rate_need(operations: u64) -> u32 {
+    let commands = u128::from(operations) * u128::from(RATE_NEED_US) / 1_000_000;
     u32::try_from(commands).unwrap_or(u32::MAX)
 }
 
@@ -558,6 +610,8 @@ impl AttachShape {
                 reads: None,
                 write_join: 0,
                 whole_unit: false,
+                classes: true,
+                one_copy: false,
             },
             DeviceKind::Nvme => KindFacts {
                 transfer: 131_072,
@@ -568,6 +622,8 @@ impl AttachShape {
                 reads: None,
                 write_join: 0,
                 whole_unit: true,
+                classes: false,
+                one_copy: true,
             },
             DeviceKind::Hdd => KindFacts {
                 transfer: 262_144,
@@ -578,6 +634,8 @@ impl AttachShape {
                 reads: Some(8),
                 write_join: 262_144,
                 whole_unit: false,
+                classes: true,
+                one_copy: true,
             },
         }
     }
@@ -627,15 +685,23 @@ impl AttachShape {
     pub(crate) const fn suffix_flush_ns(kind: DeviceKind) -> u64 {
         match kind {
             DeviceKind::Nvme => 250_000,
-            DeviceKind::Ebs | DeviceKind::Hdd => 1,
+            DeviceKind::Ebs => 2_000_000,
+            DeviceKind::Hdd => 1,
+        }
+    }
+
+    pub(crate) const fn suffix_rest_ns(kind: DeviceKind) -> u64 {
+        match kind {
+            DeviceKind::Nvme | DeviceKind::Hdd => 50_000_000,
+            DeviceKind::Ebs => 10_000_000,
         }
     }
 
     /// The most blocks a tenure's suffix log holds above its certified end on a device of `kind`.
     pub(crate) const fn suffix_uncertified(kind: DeviceKind) -> u64 {
         match kind {
-            DeviceKind::Nvme => 2_048,
-            DeviceKind::Ebs | DeviceKind::Hdd => 256,
+            DeviceKind::Nvme | DeviceKind::Hdd => 2_048,
+            DeviceKind::Ebs => 256,
         }
     }
 
@@ -651,15 +717,16 @@ impl AttachShape {
     /// The most blocks of a tenure's suffix log that one write command carries on a device of `kind`.
     pub(crate) const fn suffix_run(kind: DeviceKind) -> u64 {
         match kind {
-            DeviceKind::Hdd | DeviceKind::Nvme | DeviceKind::Ebs => 1,
+            DeviceKind::Hdd => 64,
+            DeviceKind::Nvme | DeviceKind::Ebs => 1,
         }
     }
 
     /// Maintenance keeps one object slot free for each `free_slot_share` slots on a device of `kind`.
     pub(crate) const fn free_slot_share(kind: DeviceKind) -> usize {
         match kind {
-            DeviceKind::Nvme => 256,
-            DeviceKind::Ebs | DeviceKind::Hdd => 1_024,
+            DeviceKind::Nvme | DeviceKind::Hdd => 256,
+            DeviceKind::Ebs => 1_024,
         }
     }
 
@@ -675,11 +742,19 @@ impl AttachShape {
     pub(crate) const fn suffix_queue(kind: DeviceKind) -> usize {
         match kind {
             DeviceKind::Nvme => 128,
-            DeviceKind::Ebs | DeviceKind::Hdd => 8,
+            DeviceKind::Hdd => 144,
+            DeviceKind::Ebs => 8,
         }
     }
 
-    pub(crate) const RUN_FORM_WRITTEN: u32 = 0;
+    pub(crate) const fn splits(kind: DeviceKind) -> bool {
+        match kind {
+            DeviceKind::Nvme => true,
+            DeviceKind::Ebs | DeviceKind::Hdd => false,
+        }
+    }
+
+    pub(crate) const RUN_FORM_WRITTEN: u32 = 2;
 
     pub(crate) const RUN_FORMS_READ: (u32, u32) = (0, 2);
 
@@ -758,8 +833,20 @@ impl AttachShape {
                 today: 1,
             });
         }
+        let small_puts = match (facts, host.free_slots) {
+            (Some(facts), Some(free)) if facts.classes => {
+                let room = PUTS_ALL - shaped.puts.min(PUTS_ALL);
+                // A client holds half the class, so a class of one place would admit no small PUT.
+                match room.min(free.saturating_sub(2 * PUTS_MAX) / 2) {
+                    1 => 0,
+                    places => places,
+                }
+            }
+            _ => 0,
+        };
         Ok(Shaped {
             open_writes,
+            small_puts,
             ..shaped
         })
     }
@@ -772,6 +859,8 @@ impl AttachShape {
     ///
     /// - The table holds at most the driver's queue and, on a device with Reports, [`report_bound`] of the
     ///   stated rate.
+    /// - On that device the table also holds at most [`rate_need`] of `host.operations`, and of the stated rate
+    ///   where `host.operations` is `None`. A need under `today`'s table depth gives that depth.
     /// - A read holds ahead as many commands as the largest object the host admits has beyond its first, those of
     ///   one extent for each of its extents, at most [`MAX_READ_AHEAD`]. The read buffers back a GET for each
     ///   [`BUFFERS_PER_READ`] of them and one for each command ahead.
@@ -806,8 +895,8 @@ impl AttachShape {
         if !follows || shape.write_join != facts.write_join {
             return Ok(today);
         }
-        let bound =
-            (driver.report.zip(rate)).map(|(report, rate)| report_bound(report.deadline_us, rate));
+        let rated = driver.report.zip(rate);
+        let bound = rated.map(|(report, rate)| report_bound(report.deadline_us, rate));
         let floor = u32::from(shape.table_depth);
         if let Some(bound) = bound.filter(|bound| *bound < floor) {
             return Err(ShapeRefusal::ReportBound {
@@ -824,8 +913,10 @@ impl AttachShape {
             false => Ok(()),
         };
         below(ShapeMember::TableDepth, driver.queue, floor)?;
+        let need = rated.map(|(_, rate)| rate_need(host.operations.unwrap_or(rate)).max(floor));
         let table = (driver.queue)
             .min(bound.unwrap_or(u32::MAX))
+            .min(need.unwrap_or(u32::MAX))
             .min(u32::from(u16::MAX));
         let buffer = u64::from(shape.buffer_bytes.max(1));
         let buffers = |bytes: u64| u32::try_from(bytes / buffer).unwrap_or(u32::MAX);
@@ -879,6 +970,7 @@ impl AttachShape {
             write_buffers,
             gets,
             puts,
+            small_puts: 0,
             open_writes,
             maintain: today.maintain,
         })

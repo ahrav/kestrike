@@ -1222,6 +1222,16 @@
      "path": "crates/kestrike/src/host/incarnation.rs",
      "symbol": "fn parked",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/serve.rs",
+     "symbol": "pub fn teardown",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/net/owner.rs",
+     "symbol": "pub fn drain",
+     "sha256": null
     }
    ],
    "alarms": [],
@@ -2677,7 +2687,7 @@
     },
     {
      "path": "crates/kestrike/src/host/agent.rs",
-     "symbol": "fn keep_refused",
+     "symbol": "fn keep_last",
      "sha256": null
     },
     {

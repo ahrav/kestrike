@@ -1273,7 +1273,7 @@ fn an_unwind_inside_the_owner_s_start_reaches_the_caller_behind_the_bundle_s_dro
 mod served;
 
 /// Under a stated rate the serving gate holds a start to the shape its kind's queue of 192 gives and returns
-/// the shape the start attaches with. The volume ends 16,000 operations a second, 720 in the 45 ms that half
+/// the shape the start attaches with. The volume ends 64,000 operations a second, 2,880 in the 45 ms that half
 /// the Report deadline of 100 ms leaves its table, so the queue binds: 128 reads in a table of 192. A driver that keeps 192 commands
 /// returns that shape. One that keeps 64 returns 46 reads in a table of 64, and one that keeps 48 returns 34 in
 /// 48, each worked by hand in the rule's own cases, with the buffers of the asked shape. A start composed for
@@ -1291,11 +1291,12 @@ fn the_serving_gate_holds_a_start_to_the_shape_it_asked_and_returns_the_counts_i
     let io2 = HostGrant {
         read_bytes: 64 << 20,
         write_bytes: 24 << 20,
-        operations: Some(16_000),
+        operations: Some(64_000),
         bytes: None,
         clients: 2,
         extents: 1,
         open_writes: None,
+        free_slots: None,
     };
     let shape = |reads, table_depth| AttachShape {
         read_ops: reads,
