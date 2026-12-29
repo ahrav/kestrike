@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 45 |
+| Revision | 46 |
 | Status | DRAFT |
 | Outcome | Each orphan that carries a token tag and each retired volume is found and proven by its tag and by the store's records, and is deleted under two-person control once the delete step names its command; until then the procedure ends with the proof recorded. A tagged volume left `Provisioning` is found and proven the same way, and joins the retired volumes once its record reads retired: by step 4 under two-person control, which names no command yet, or by [RB-volume-unnamed](RB-volume-unnamed.md) for one that lists impaired or lost. |
 | Applies to / excludes | A cache volume that no volume record or receipt records (an orphan), a tagged volume whose record still reads `Provisioning` as its create wrote it, which no shard record names and no pending receipt records (a volume left `Provisioning`), and a volume whose record reads retired. Excludes a displaced volume still recorded active ([RB-volume-unnamed](RB-volume-unnamed.md)); the retirement of a volume left `Provisioning` that lists impaired or lost, which the same runbook holds, so that such a volume enters here once its record reads retired; and an untagged volume that no volume record holds: neither its tag nor a record ties it to this cache, so step 1 records it and escalates. |
@@ -95,8 +95,11 @@
 - **Effect:** READ-ONLY
 - **Precondition:** the entry conditions.
 - **Target proof:** `{zone_name}` in `{region}`.
-- **Action:** `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --filters Name=availability-zone,Values={zone_name} Name=tag-key,Values=kestrike:create-token --query 'Volumes[].{id:VolumeId,state:State,created:CreateTime,tags:Tags,attachments:Attachments}'`.
-  Group the volumes by the tag's value. Then run the same command without the tag filter and set aside the volumes
+- **Action:** `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --output json --filters Name=availability-zone,Values={zone_name} Name=tag-key,Values=kestrike:create-token --query 'Volumes[].{id:VolumeId,state:State,created:CreateTime,tags:Tags,attachments:Attachments}'`.
+  Read the listing only where the command exits 0 and its output is one JSON array: an empty array is a zone that
+  holds no such volume, and an absent output, an output of another form or another exit status is unread. Stop at
+  an unread listing: it names no candidate and shows no zone empty.
+  Group the volumes by the tag's value. Then run the same command without the tag filter, read it by the same rule, and set aside the volumes
   the first listing lacks: a shard's first volume carries no token, so a retired first volume shows only here. Each
   of them whose record `volume#<volume id>` reads retired goes to step 2 as a retired candidate. One with no
   volume record is outside this runbook's scope: it may be foreign, or a shard's first volume whose record was
@@ -108,10 +111,12 @@
   attach event and names a shard whose record is absent or names another volume active. No step of this runbook retires that one, and
   the reconciler's retirement reads the shard record first and finds none while its shard has no record
   (`StoreError::Absent`): record its id, its volume record and the
-  read of that shard's record and escalate to `{escalation_owner}`. Run both listings as written and add no
+  read of that shard's record and escalate to `{escalation_owner}`. Ahead of the first listing, record the file
+  that `PATH` resolves for `aws` (`type -P aws` in bash). Run both listings as written and add no
   option to them: each ignores the endpoint URLs that the shell's environment and the profile's configuration set
-  and runs the AWS CLI on `PATH`, as step 2's scan does, so the volumes and the records come from the own
-  endpoints of `{region}`, and `--query` prints the volumes alone, so a listing that `--max-items` cut carries no
+  and runs the AWS CLI on `PATH`, as step 2's scan does. That selects the endpoints of `{region}` where the
+  recorded file is the AWS CLI that the site installed, and authenticates no account; where it is another file,
+  or cannot be shown to be that one, both listings are unread. `--query` prints the volumes alone, so a listing that `--max-items` cut carries no
   `NextToken` to show it. For each token value, with one volume under it or more, read the receipt `replacement#<shard>` and
   the shard record `shard#<shard>` of the token's shard ([reading a store record](README.md#reading-a-store-record)),
   with the shard taken from the token as step 2's Target proof reads it: the Deviation's cases turn on those two
@@ -136,7 +141,8 @@
   evidence says which volumes stayed unread.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the listing, and the two records read for each token value.
+- **Evidence:** the file recorded for `aws`, each listing with its exit status, and the two records read for
+  each token value.
 
 ### Step 2: Prove the target by the store's records
 
@@ -343,9 +349,13 @@
 - **Precondition:** step 2.
 - **Target proof:** the volume's `Attachments` from step 1.
 - **Action:** compare each attached instance with the hosts of `{directory_file}`: their `instance` and `state`.
+  For a volume that waits for a detach, look again with
+  `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --output json --volume-ids <volume id> --query 'Volumes[].{id:VolumeId,state:State,attachments:Attachments}'`,
+  run as written, under step 1's rules for the file recorded for `aws` and for an unread listing. The look counts
+  only where its array holds one volume whose `id` is the volume asked for.
 - **Expected invariant:** no attachment, or only instances of hosts the directory lists `retired`. A volume with any
-  attachment waits for the detach and enters step 5 only once a fresh `describe-volumes` reads `State` `available`
-  and an empty `Attachments` list (EC2 refuses to delete an attached volume). A volume left `Provisioning` enters
+  attachment waits for the detach and enters step 5 only once the Action's fresh look reads `state` `available`
+  and an empty `attachments` list (EC2 refuses to delete an attached volume); an unread look shows no detach. A volume left `Provisioning` enters
   step 4 also while it is attached to a retired host's instance: its retirement writes the store's records and
   detaches nothing.
 - **Timeout:** none.
@@ -359,7 +369,7 @@
   `TBD - BLOCKS EXECUTION` (O-13; no production command sends a detach or a force-detach).
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the attachments.
+- **Evidence:** the attachments, and each fresh look with its exit status.
 
 ### Step 4: Retire a volume left `Provisioning`
 
