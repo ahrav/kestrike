@@ -803,7 +803,7 @@ fn return_held(
     phase: HeldPhase,
     failed: u64,
 ) -> Returned {
-    let tail = tables.tails[slot];
+    let tail = tables.tail(slot);
     let returned = match tables.held(slot) {
         Held::Direct(locator) => {
             let payload = pool.extent_payload(locator, Some(tail));
@@ -958,7 +958,7 @@ pub(crate) fn return_last(
         "an extent returned while a right or the anchor is outstanding, or with a malformed word"
     );
     let owner = AllocationId::new(SlotIndex(slot), word::incarnation(current));
-    let tail = tables.tails[slot];
+    let tail = tables.tail(slot);
     let (mut arena, mut extents) = tables.blocks_and_extents();
     let mut prefix = arena.open(block, owner, count).expect(SEQUENCE_REFUSED);
     // A prefix of one is left for the final return.
