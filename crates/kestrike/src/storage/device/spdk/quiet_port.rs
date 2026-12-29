@@ -6,7 +6,7 @@ use super::quiet::{Config, OnHost};
 use crate::bind::{InstanceMark, Kernel};
 use crate::native::{
     At, Command, DEV_CTL, DeviceFile, DeviceRegisters, Register, Unopened, nothing_pending,
-    quiet_command, reset_shown,
+    quiet_command, reset_awaited, reset_shown,
 };
 
 const EXCHANGED: &str =
@@ -139,26 +139,43 @@ pub(crate) fn admitted<P: Port>(
 fn reset(
     config: &impl Config,
     registers: &impl Registers,
-    pause: &mut impl FnMut(Duration),
+    pause: &mut dyn FnMut(Duration),
 ) -> Result<(), Refusal> {
     let ahead =
         quiet_command(config.command()).and_then(|_| nothing_pending(config.no_request_pending()));
     ahead.map_err(|why| Refusal::at(Step::Command, why))?;
-    let shown = reset_shown(
-        || config.command(),
-        || config.no_request_pending(),
-        registers,
-        pause,
-    );
+    let walked = |pause: &mut dyn FnMut(Duration)| {
+        reset_shown(
+            || config.command(),
+            || config.no_request_pending(),
+            registers,
+            pause,
+        )
+    };
+    let mut shown = walked(pause);
+    if let Err((At::Standing(timeout), _)) = shown {
+        standing_ended(registers, timeout, pause)?;
+        shown = walked(pause);
+    }
     shown.map_err(|(at, why)| {
         let step = match at {
             At::Command => Step::Command,
-            At::Registers => Step::Registers,
+            At::Registers | At::Standing(_) => Step::Registers,
             At::Reset => Step::Reset,
             At::ReadBack => Step::Certificate,
         };
         Refusal::at(step, why)
     })
+}
+
+fn standing_ended(
+    registers: &impl Registers,
+    timeout: Duration,
+    pause: &mut dyn FnMut(Duration),
+) -> Result<(), Refusal> {
+    let refused = |why| Refusal::at(Step::Reset, format!("the reset that stood on entry: {why}"));
+    (registers.control(0)).map_err(|error| refused(format!("the write of DEV_CTL 0: {error}")))?;
+    reset_awaited(registers, timeout, false, pause).map_err(refused)
 }
 
 impl<K: Kernel> Port for OnHost<'_, K> {

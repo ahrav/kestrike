@@ -4,8 +4,7 @@
 //!
 //! - [`reset_shown`] returns `Ok` only after `DEV_STS` showed the reset in progress, then showed it ended, and the six admin and event queue address registers read 0.
 //! - [`reset_shown`] writes to the device only after all pre-write checks pass.
-//! - If `DEV_STS` reports `RESET_IN_PROGRESS` on entry, [`reset_shown`] writes 0 to `DEV_CTL` and starts a new reset only after it observes the bit clear.
-//! - [`reset_shown`] pauses before each `DEV_STS` read of a wait and stops polling when `RESET_IN_PROGRESS` matches the requested state. It reports a timeout if the bit still differs on the read that exhausts the `CAPS` delay budget (at most 3.1 s).
+//! - Each of the two waits pauses ahead of each read of `DEV_STS` and ends behind the read at which its pauses sum to the reset timeout that the device states in `CAPS`, 3.1 s at most.
 //! - The reset requires the bus-master enable bit to read clear.
 //! - [`kernel_reset_behind`] verifies the reset by reading the device registers after the write to sysfs `reset` returns.
 
@@ -116,6 +115,7 @@ fn valid(registers: &(impl DeviceRegisters + ?Sized), register: Register) -> Res
 pub(crate) enum At {
     Command,
     Registers,
+    Standing(Duration),
     Reset,
     ReadBack,
 }
@@ -150,34 +150,41 @@ pub(crate) fn reset_shown(
         let why = format!("DEV_STS {status:#010x} reads ready clear");
         return Err((At::Registers, why));
     }
-    let mut asked = |value: u32| {
-        let set = value == DEV_RESET;
-        let write = if set {
-            "the reset's write"
-        } else {
-            "the write of DEV_CTL 0"
-        };
-        (registers.control(value)).map_err(|error| (At::Reset, format!("{write}: {error}")))?;
-        let (mut waited, mut next) = (Duration::ZERO, FIRST);
-        while waited < timeout {
-            pause(next);
-            waited += next;
-            next = INTERVAL.min(next * 2);
-            let status = read(At::Reset, Register::DevSts)?;
-            if (status & RESET_IN_PROGRESS != 0) == set {
-                return Ok(());
-            }
-        }
-        let stayed = if set { "clear" } else { "set" };
-        let why = format!("reset in progress stayed {stayed} in DEV_STS for {timeout:?}");
-        Err((At::Reset, why))
-    };
     if status & RESET_IN_PROGRESS != 0 {
-        asked(0)?;
+        let why = format!("DEV_STS {status:#010x} reads a reset in progress ahead of the write");
+        return Err((At::Standing(timeout), why));
     }
-    asked(DEV_RESET)?;
-    asked(0)?;
+    let mut awaited =
+        |set| reset_awaited(registers, timeout, set, &mut pause).map_err(|why| (At::Reset, why));
+    (registers.control(DEV_RESET))
+        .map_err(|error| (At::Reset, format!("the reset's write: {error}")))?;
+    awaited(true)?;
+    (registers.control(0))
+        .map_err(|error| (At::Reset, format!("the write of DEV_CTL 0: {error}")))?;
+    awaited(false)?;
     read_back(command, pending, registers).map_err(|why| (At::ReadBack, why))
+}
+
+pub(crate) fn reset_awaited(
+    registers: &(impl DeviceRegisters + ?Sized),
+    timeout: Duration,
+    set: bool,
+    mut pause: impl FnMut(Duration),
+) -> Result<(), String> {
+    let (mut waited, mut next) = (Duration::ZERO, FIRST);
+    while waited < timeout {
+        pause(next);
+        waited += next;
+        next = INTERVAL.min(next * 2);
+        let status = valid(registers, Register::DevSts)?;
+        if (status & RESET_IN_PROGRESS != 0) == set {
+            return Ok(());
+        }
+    }
+    let stayed = if set { "clear" } else { "set" };
+    Err(format!(
+        "reset in progress stayed {stayed} in DEV_STS for {timeout:?}"
+    ))
 }
 
 fn read_back(
