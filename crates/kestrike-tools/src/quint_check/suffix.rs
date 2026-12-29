@@ -246,7 +246,7 @@ const MUTANTS: &[(&str, &str, &str, Pairs)] = &[
     ("wrap-before-floor", "wrapRefused", "HistoryNotReused",
      &[("val capacityNext = (if (floor < reserved) floor else reserved) + J", "val capacityNext = reserved + J")]),
     ("rebase-past-start", "tombLost", "InTenureCapacity",
-     &[("val raised = (if (lsnHead < start) lsnHead else start) + J", "val raised = lsnHead + J")]),
+     &[("capacity' = room(lower(c, moved), durable)", "capacity' = c + J")]),
     ("recover-installs-nothing", "tombLost", "ReplayReflectsCut",
      &[(LOADED, "val loaded = candidates.filter(p => false)")]),
     ("drop-intact", "staleUnit", "Retained",

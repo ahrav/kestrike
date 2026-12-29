@@ -847,10 +847,10 @@ of its copy of the model from the tool's `quint-check cases` at that commit, the
 copy's byte length as well, and each keeps every other part of its first record.
 The suffix model that holds the closed end, the three roads of a planned transfer, the steps of a tenure
 whose ring turns and a journal command of up to two blocks whose blocks name it was laid this way under
-four recordings, with the `quint/joins.qnt` that carries its fourteen further variables and also holds the
+four recordings, with the `quint/joins.qnt` that carries its fifteen further variables and also holds the
 module `coverageReplacement`. In `suffix_recorded.json`: the 119 input rows and the refusal rows that
-render the model; the fields of eleven case rows, of which three runs with their reach twins and two mutants
-take other recipes or outcomes, two further mutants replace other text and `suffix-safety` takes another bound; the whole row of one mutant
+render the model; the fields of twelve case rows, of which three runs with their reach twins and two mutants
+take other recipes or outcomes, three further mutants replace other text and `suffix-safety` takes another bound; the whole row of one mutant
 that takes another recipe, replacement and property; and the row of
 `suffix-mutant-transfer-on-earlier-publish` taken out. In `suffix_run_recorded.json`: each digest of the
 model's copy, with the probes and results of the seven cases of other recipes in its roster and the bound of
