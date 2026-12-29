@@ -1895,6 +1895,9 @@ Two readings wait on a tick that leaves a shard unread:
   Each start of the service counts a volume's
   `error` observations from its own first complete listing, so a run
   counts none lost until its `loss_ticks`-th complete listing in a row.
+  A run that keeps the refusal of the run before it reads no listing
+  and counts, until it admits a directory, what that run's last status
+  counted.
   The firing ends, and the volume pages again, where the evaluator
   accepts one of those statuses that counts none lost. So one volume that
   stays lost can page once

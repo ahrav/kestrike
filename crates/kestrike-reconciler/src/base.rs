@@ -10,7 +10,8 @@
 //!
 //! REFUSAL-OUTLIVES-RUN: [`left`] reads the document at the start of a run. Where the run that wrote it refused the
 //! bytes at the directory file by succession, the new run refuses the same bytes until it admits others, and states
-//! what that run held.
+//! what that run held. Its statuses count what that run's last status counted of the lost volumes and the stale
+//! entries, as each refused tick of one run does (LOST-CARRIED in `failover/report/status/build.rs`).
 //!
 //! NO-DOCUMENT-TEXT: an [`Unbased`] prints numbers of the document, an outcome word of [`Outcome`], and digests
 //! that [`read`] checked to be 64 lowercase hexadecimal digits. It prints no other text of the file. A [`Left`] holds
@@ -20,6 +21,8 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use kestrike::failover::loss::Health;
+use kestrike::failover::report::status::{ZonePart, health_at};
 use serde::Deserialize;
 
 use crate::config::Target;
@@ -42,6 +45,23 @@ struct File {
     run: Run,
     directory_read: Option<Read>,
     directory_held: Option<Held>,
+    #[serde(default)]
+    part: Counts,
+}
+
+/// The counts of the document's zone part that a tick with no directory carries.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub(crate) struct Counts {
+    pub volumes: Lost,
+    pub stale_serving: u32,
+    pub stale_oldest_us: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub(crate) struct Lost {
+    pub lost: u32,
 }
 
 #[derive(Deserialize)]
@@ -96,6 +116,7 @@ pub struct Document {
     pub succession: Option<String>,
     /// The version and the SHA-256 of `directory_held`.
     pub held: Option<(u64, String)>,
+    pub(crate) counts: Counts,
 }
 
 #[derive(Debug)]
@@ -308,6 +329,7 @@ pub(crate) fn read(target: &Target) -> Result<Document, Unbased> {
             read,
             succession,
             held,
+            counts: file.part,
         }),
         (Err(shape), ..) | (_, Err(shape), _) | (.., Err(shape)) => {
             Err(Unbased::Shape(path, shape))
@@ -321,6 +343,18 @@ pub(crate) struct Left {
     pub sha256: String,
     pub succession: String,
     pub held: status::Held,
+    pub counts: Counts,
+}
+
+impl Left {
+    /// States the earlier run's counts in the part of a tick that read no shard.
+    pub(crate) fn count(&self, part: &mut ZonePart) {
+        part.volumes[health_at(Some(Health::Lost))] = self.counts.volumes.lost;
+        if let (1.., Some(oldest_us)) = (self.counts.stale_serving, self.counts.stale_oldest_us) {
+            part.stale_serving = self.counts.stale_serving;
+            part.stale_oldest_us = Some(oldest_us);
+        }
+    }
 }
 
 /// The refusal by succession that the last document in the state directory of `target` states, of whatever age.
@@ -337,6 +371,7 @@ pub(crate) fn left(target: &Target) -> Option<Left> {
         sha256: document.read?,
         succession: document.succession.filter(word)?,
         held: status::Held { version, sha256 },
+        counts: document.counts,
     })
 }
 
@@ -362,6 +397,7 @@ impl Document {
             read,
             held,
             succession: _,
+            counts: _,
         } = self;
         let bound_us = PERIODS.saturating_mul(target.tick_us);
         let age_us = now_us.checked_sub(observed_at_us);

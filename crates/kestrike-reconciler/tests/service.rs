@@ -58,9 +58,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use fixture::Scratch;
 use kestrike::failover::attachments::Unlisted;
+use kestrike::failover::loss::Health;
 use kestrike::failover::records::{Host, Namespace, Reach, Record, ShardRecord, VolumeId};
 use kestrike::failover::report::Members;
-use kestrike::failover::report::status::{CLASSES, SCHEMA, StatusKey, StatusReader, StoreAlarm};
+use kestrike::failover::report::status::{
+    CLASSES, SCHEMA, StatusKey, StatusReader, StoreAlarm, health_at,
+};
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::evidence::{
     Instance, ListedVolumeState, VolumeCondition, VolumeMemory, VolumeStatus,
@@ -5030,8 +5033,11 @@ mod runs {
     }
 
     /// REFUSAL-OUTLIVES-RUN: a run that starts over the bytes which the run before it refused by succession refuses
-    /// them under the same rule, states the directory that run held and reads no store record. The run behind it
-    /// does the same, and admits the file once its bytes are others.
+    /// them under the same rule, states the directory that run held and reads no store record. Its status counts the
+    /// lost volumes and the stale entry that the run before it counted last, so a restart ends no firing of
+    /// `volume-lost` or `stale-serving`, which state no guard. The run behind it does the same. It admits the file
+    /// once its bytes are others, and counts by its own reads from there. The counts are written into the first run's
+    /// last document, since the fixture's zone has no lost volume.
     #[test]
     fn a_run_refuses_the_file_that_the_run_before_it_refused_by_succession_until_its_bytes_change()
     {
@@ -5055,9 +5061,39 @@ mod runs {
             log.matches(text).count()
         };
         let first = "admitted version";
+        let last_path = scratch.path().join("state").join("status.json");
+        let counts = |document: &Value| {
+            let part = &document["part"];
+            json!([
+                part["volumes"]["lost"],
+                part["stale_serving"],
+                part["stale_oldest_us"]
+            ])
+        };
         for run in 0..2 {
             child.signal(libc::SIGTERM);
             assert_eq!(exit_code(&mut child), Some(0));
+            if run == 0 {
+                let mut last: Value =
+                    serde_json::from_slice(&fs::read(&last_path).unwrap()).unwrap();
+                assert_eq!(counts(&last), json!([0, 0, null]));
+                last["part"]["volumes"]["lost"] = json!(2);
+                last["part"]["stale_serving"] = json!(1);
+                last["part"]["stale_oldest_us"] = json!(7_000_000);
+                fs::write(&last_path, last.to_string()).unwrap();
+            } else {
+                let bytes = fs::read(last_path.with_file_name("status.sealed")).unwrap();
+                let key = StatusKey::derive(&[0x99; 32]);
+                let sealed = StatusReader::default()
+                    .accept(&bytes, |host| (host.get() == 900).then_some(key))
+                    .unwrap();
+                let part = &sealed.zones[0];
+                let lost = part.volumes[health_at(Some(Health::Lost))];
+                assert_eq!(
+                    (lost, part.stale_serving, part.stale_oldest_us),
+                    (2, 1, Some(7_000_000))
+                );
+            }
             for entry in fs::read_dir(scratch.path()).unwrap() {
                 let path = entry.unwrap().path();
                 let name = path.file_name().unwrap().to_str().unwrap();
@@ -5073,6 +5109,11 @@ mod runs {
                 assert_eq!(
                     document["directory_version"],
                     Value::Null,
+                    "{run}: {document}"
+                );
+                assert_eq!(
+                    counts(&document),
+                    json!([2, 1, 7_000_000]),
                     "{run}: {document}"
                 );
             }
@@ -5092,6 +5133,7 @@ mod runs {
         assert_eq!(admitted["directory_version"], json!(2), "{admitted}");
         let digest = json!({ "version": 2, "sha256": sha256sum(&file) });
         assert_eq!(admitted["directory_held"], digest, "{admitted}");
+        assert_eq!(counts(&admitted), json!([0, 0, null]), "{admitted}");
         assert_eq!(printed(first), 1);
         child.signal(libc::SIGTERM);
         assert_eq!(exit_code(&mut child), Some(0));

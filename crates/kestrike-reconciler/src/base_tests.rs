@@ -310,6 +310,7 @@ fn a_run_takes_over_a_refusal_by_succession_alone_whatever_its_age() {
             version: 5,
             sha256: HELD.to_owned(),
         },
+        counts: super::Counts::default(),
     };
     assert_eq!(left(&refused(Some(STANDS)), &held(HELD)), Some(taken));
     let word = |succession: &str| json!({ "outcome": "refused", "succession": succession, "sha256": STANDS });

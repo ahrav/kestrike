@@ -404,7 +404,10 @@ where
             Err(unread) => (Err(Unreachable), None, Some(unread)),
         };
         let version = read.as_ref().ok().map(Directory::version);
-        let tick = zone_loop.tick(read, sources, now_us);
+        let mut tick = zone_loop.tick(read, sources, now_us);
+        if let Some(before) = refused_before {
+            before.count(&mut tick.part);
+        }
         // The loop admits the directory before reading the stores, so a store read failure still updates `held`
         // with the admitted directory's version and SHA-256.
         let unadmitted = matches!(

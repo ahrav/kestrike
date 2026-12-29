@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 69 |
+| Revision | 70 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost, its served reads fail checks or a warm load read it twice with two answers, or a serving owner's Report has aged past its bound, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -168,7 +168,8 @@ the store. Record the recovery line and the counts, and where a minute passes wi
   such status. A new run of the
   reconciler keeps no volume from the run before it and counts the `error` observations from its own first
   complete listing: it counts none lost until its `loss_ticks`-th complete listing in a row, the second by
-  default, which counts the volume lost again. A restart resets the loop's observations and leaves the alarm's
+  default, which counts the volume lost again. One run is apart: a run that keeps refusing the directory file which the run
+  before it refused counts what that run's last status counted, until it admits a file. A restart resets the loop's observations and leaves the alarm's
   firing as it stands: the row fires again at a status whose count is above the last one that the evaluator read, so
   where it accepts one of those statuses that counts none lost ahead of one that counts
   the volume lost. So one volume that stays
