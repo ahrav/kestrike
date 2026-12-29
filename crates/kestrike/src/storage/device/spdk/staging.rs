@@ -29,6 +29,10 @@ use super::certify::{self, Record};
 
 const NO_READ: (u64, u64) = (u64::MAX, u64::MAX);
 
+const PINS: usize = 256;
+
+pub(crate) const LIST_PIECES: usize = crate::storage::device::LIST_HOLDS + 2;
+
 /// The driver holds an accepted read pending native submission.
 #[derive(Clone, Copy)]
 pub(crate) struct Held {
@@ -56,6 +60,10 @@ pub(crate) struct Staging {
     out: Box<[u32]>,
     ranges: Box<[(u64, u64)]>,
     commands: u32,
+    pieces: Box<[(*mut c_void, u32)]>,
+    listed: Box<[u8]>,
+    cursors: Box<[(u8, u32)]>,
+    pins: Box<[((u32, u64), u32)]>,
     /// The cell retains accepted reads pending native submission so `drop_held` can release their records.
     pub(crate) held: Vec<Held>,
     /// `failed_write` is `true` once a write accepted since the last `discard` staged an error status.
@@ -112,6 +120,11 @@ impl Slots {
             out: vec![0; pairs as usize].into_boxed_slice(),
             ranges: vec![NO_READ; depth as usize].into_boxed_slice(),
             commands,
+            pieces: vec![(std::ptr::null_mut(), 0); depth as usize * LIST_PIECES]
+                .into_boxed_slice(),
+            listed: vec![0; depth as usize].into_boxed_slice(),
+            cursors: vec![(0, 0); depth as usize].into_boxed_slice(),
+            pins: vec![((u32::MAX, u64::MAX), 0); PINS].into_boxed_slice(),
             held: Vec::with_capacity(depth as usize),
             failed_write: false,
             polled: None,
@@ -198,6 +211,25 @@ impl Staging {
         self.accept_on(token, pair)
     }
 
+    /// `accept_write` reuses a lane's qpair while its pin matches. On a pin mismatch, it chooses a qpair with the fewest outstanding commands. It returns `None` if the chosen qpair has at least `commands` outstanding commands or all records are in use. For `lane == None`, it delegates to `accept`.
+    pub(crate) fn accept_write(&mut self, token: u64, lane: Option<(u32, u64)>) -> Option<u32> {
+        let Some(lane) = lane else {
+            return self.accept(token);
+        };
+        let at = lane.0 as usize % PINS;
+        let (pinned, kept) = self.pins[at];
+        let pair = match pinned == lane {
+            true => kept as usize,
+            false => self.least(),
+        };
+        if self.out[pair] >= self.commands {
+            return None;
+        }
+        let index = self.accept_on(token, pair)?;
+        self.pins[at] = (lane, pair as u32);
+        Some(index)
+    }
+
     pub(crate) fn accept_read(&mut self, token: u64, (start, end): (u64, u64)) -> Option<u32> {
         let joins = |&(began, ended): &(u64, u64)| ended == start || began == end;
         let beside = (self.ranges.iter().zip(&self.placed))
@@ -208,6 +240,43 @@ impl Staging {
 
     pub(crate) fn keep_read(&mut self, index: u32, range: (u64, u64)) {
         self.ranges[index as usize] = range;
+    }
+
+    pub(crate) fn list(&mut self, index: u32, pieces: impl Iterator<Item = (*mut c_void, u32)>) {
+        let first = index as usize * LIST_PIECES;
+        let mut count = 0;
+        for (place, piece) in self.pieces[first..first + LIST_PIECES]
+            .iter_mut()
+            .zip(pieces)
+        {
+            *place = piece;
+            count += 1;
+        }
+        self.listed[index as usize] = count;
+        self.cursors[index as usize] = (0, 0);
+    }
+
+    fn reset(&mut self, index: u32, offset: u32) {
+        let Some(&count) = self.listed.get(index as usize) else {
+            return;
+        };
+        let first = index as usize * LIST_PIECES;
+        let (mut piece, mut within) = (0, offset);
+        while piece < count && within >= self.pieces[first + usize::from(piece)].1 {
+            within -= self.pieces[first + usize::from(piece)].1;
+            piece += 1;
+        }
+        self.cursors[index as usize] = (piece, within);
+    }
+
+    fn next(&mut self, index: u32) -> Option<(*mut c_void, u32)> {
+        let (piece, within) = *self.cursors.get(index as usize)?;
+        if piece >= self.listed[index as usize] {
+            return None;
+        }
+        let (address, len) = self.pieces[index as usize * LIST_PIECES + usize::from(piece)];
+        self.cursors[index as usize] = (piece + 1, 0);
+        Some((address.wrapping_byte_add(within as usize), len - within))
     }
 
     /// The qpair with the fewest commands out, the lowest index among equals. While a record is free, fewer than
@@ -372,6 +441,48 @@ pub(crate) unsafe extern "C" fn complete(arg: *mut c_void, cpl: *const sys::spdk
             return;
         };
         staging.stage(context.index, cpl.__bindgen_anon_1.status_raw);
+    }
+}
+
+/// SPDK calls `reset_list` to set the read position to byte `offset` in the write list identified by `arg`.
+///
+/// # Safety
+///
+/// `arg` is a [`Slots::context`] whose slots are alive. The driver is inside the native call that runs this callback and holds no reference into the staging.
+pub(crate) unsafe extern "C" fn reset_list(arg: *mut c_void, offset: u32) {
+    // SAFETY: `arg` points at a live context, its staging cell is alive, and the driver holds no reference into the cell during the native call.
+    unsafe {
+        let Some(context) = arg.cast::<Context>().as_ref() else {
+            return;
+        };
+        (*(*context.staging).get()).reset(context.index, offset);
+    }
+}
+
+/// On success, `next_piece` stores the address at the read position and the number of bytes remaining in that piece, advances to the next piece, and returns 0. It returns -1 if any pointer argument is null or the cursor identifies no piece.
+///
+/// # Safety
+///
+/// `arg` meets the requirements of [`reset_list`], and `address` and `length` are null or valid for one write each.
+pub(crate) unsafe extern "C" fn next_piece(
+    arg: *mut c_void,
+    address: *mut *mut c_void,
+    length: *mut u32,
+) -> std::ffi::c_int {
+    // SAFETY: `arg` points at a live context whose staging cell the driver leaves unreferenced during the native call, and the null checks precede the two writes.
+    unsafe {
+        let Some(context) = arg.cast::<Context>().as_ref() else {
+            return -1;
+        };
+        if address.is_null() || length.is_null() {
+            return -1;
+        }
+        let Some((piece, len)) = (*(*context.staging).get()).next(context.index) else {
+            return -1;
+        };
+        address.write(piece);
+        length.write(len);
+        0
     }
 }
 

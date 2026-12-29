@@ -1629,6 +1629,83 @@ fn a_clock_fault_between_deadline_samples_refuses_the_write_before_the_checks_th
     dev.volume.close();
 }
 
+#[test]
+fn a_clock_fault_behind_a_lent_fill_s_admission_refuses_the_segment_s_command_on_its_own_reading() {
+    use super::super::volume_fixture::{BUFFER, ample_io};
+    use super::super::writable_tests::{bytes, reserve, wide};
+    use crate::storage::ReceiveError;
+    use crate::storage::device::{IO_UNIT, PoolKind};
+    let crc = crate::storage::record::Crc32c::detect();
+    let len = 2 * BUFFER as usize + 6000;
+    for ahead in [false, true] {
+        let storage = wide(2, 8);
+        let arena = arena_with(8, 4);
+        let mut dev = Device::new(&storage, &arena);
+        if ahead {
+            dev.volume.replaced();
+        }
+        let time = clock(&mut dev);
+        time.set(10);
+        dev.volume.authority_deadlines();
+        let payload = bytes(len, 98);
+        let mut fill = reserve(&storage, &[5; 32], 0, len).unwrap();
+        let first = fill.lends(&dev.volume).unwrap();
+        let (mut packets, mut pieces, mut places) = (Vec::new(), Vec::new(), Vec::new());
+        let mut at = 0;
+        for n in 0..4 {
+            let end = at + if n == 0 { first } else { 8192 };
+            let fragment = &payload[at..end];
+            let mut packet = arena.acquire(PoolKind::ReadResponse).unwrap();
+            packet.bytes_mut()[IO_UNIT..IO_UNIT + fragment.len()].copy_from_slice(fragment);
+            let piece = packet.source(IO_UNIT..IO_UNIT + fragment.len()).unwrap();
+            let checksum = crc.checksum(fragment);
+            pieces.push((piece.hold().unwrap(), checksum));
+            places.push((at as u64, checksum));
+            packets.push(packet);
+            at = end;
+        }
+        let mut io = ample_io();
+        let mut offer = pieces.into_iter().enumerate().map(|(n, piece)| {
+            if ahead && n == 3 {
+                time.set(9);
+            }
+            piece
+        });
+        let offered = fill.lend_offer(&mut dev.volume, &mut offer, &mut io);
+        assert_eq!(
+            (
+                offered.map_err(|(taken, _, refusal)| (taken, refusal)),
+                fill.submit_refused(),
+                dev.volume.report().writes_submitted
+            ),
+            (Ok(4), true, 0),
+            "ahead {ahead}: the offer takes its four pieces and the full segment stays staged"
+        );
+        time.set(9);
+        for (place, checksum) in places {
+            assert!(fill.verified(place, checksum), "ahead {ahead}");
+        }
+        assert!(
+            !fill.progress(&dev.volume).failed,
+            "ahead {ahead}: progress passes at the latest deadline sample"
+        );
+        assert_eq!(
+            fill.receive(&mut dev.volume, &[], &mut io),
+            Err(ReceiveError::Closed),
+            "ahead {ahead}: the segment's command is refused on its own reading"
+        );
+        assert_eq!(dev.volume.report().writes_submitted, 0, "ahead {ahead}");
+        drop(fill);
+        let mut out = Vec::with_capacity(16);
+        let _ = dev.volume.poll_storage(0, &mut out);
+        assert!(
+            packets.iter().all(|packet| !packet.device_held()),
+            "ahead {ahead}: the ended fill's references return"
+        );
+        dev.volume.close();
+    }
+}
+
 /// A periodic Report after the fencing boundary with a foreign holder withdraws the tenure. A holder the authority's last volume-record read records withdraws with no flip request (RECORDED-HOLDER-HOLD), beside an unrecorded registrant inside its deferral window as well, which stays pending for the owner poll; an unrecorded holder triggers a flip request naming the tenure's own `(g, owner, E)`. A non-holding registrant outside the pairs of the authority's volume-record read keeps the tenure `Recovering` or `Serving`, renews the window and marks the authority pending for the next owner poll; a recorded one, or the own holder alone, renews the window and leaves nothing pending. An authority with no volume-record read judges by the own pair alone, so the same registrant withdraws it.
 #[test]
 fn a_foreign_holder_withdraws_and_an_unrecorded_registrant_waits_for_the_poll() {
