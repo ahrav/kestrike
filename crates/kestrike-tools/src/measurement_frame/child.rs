@@ -280,14 +280,11 @@ impl Unstopped {
             .as_ref()
             .map(|error| fault(program, "it cannot be killed", error));
         let wait = self.wait.as_ref().map(|error| unwaited(program, error));
-        let mut sentence = Text::new();
-        for part in [look, kill, wait].iter().flatten() {
-            if !sentence.is_empty() {
-                sentence.push_str("; ");
-            }
-            sentence.push_text(part.sentence());
-        }
-        Refusal::fault(sentence)
+        let parts = [look, kill, wait];
+        Refusal::fault(Text::join(
+            "; ",
+            parts.iter().flatten().map(Refusal::sentence),
+        ))
     }
 }
 
