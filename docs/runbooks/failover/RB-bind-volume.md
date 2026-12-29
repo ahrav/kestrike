@@ -920,9 +920,10 @@ What the read does not see:
   then prints no `Kernel driver in use:` line for it, and `kestrike-inspect bind-record` prints
   `function: another one than the bind moved` for the address where the record stands. A record of format 4 prints `unstated` there and
   a mark that cannot be read `unread`, which name no exchange. Keep the exclusion of attachment changes until the
-  repair and its read-back have ended, since the write goes by the same address. First confirm at the provider
-  which volume or interface stands at the address, by its serial or its ID, and that its driver is the one named here;
-  where the identity, the mark or the exclusion is not shown, write nothing and escalate to `{escalation_owner}`. The act that puts it
+  repair and its read-back have ended, since the write goes by the same address. First show which volume or
+  interface stands at this address of this host, by evidence that ties its ID to the address, and that its driver is the
+  one named here. The provider's attachment names the host and no address, and a controller on no driver shows no serial.
+  Where the ID, the mark or the exclusion is not shown, write nothing and escalate to `{escalation_owner}`. The act that puts it
   back is one write as root, of the address to the `bind` file of that device's kernel driver,
   `/sys/bus/pci/drivers/nvme/bind` for a volume's controller and `/sys/bus/pci/drivers/ena/bind` for an
   interface, read back by the same `lspci -k -s <address>`; where the write fails or the line stays absent,
@@ -1318,8 +1319,9 @@ What the read does not see:
     ([What has been run](#what-has-been-run)); with no other open file, the next open sets the size again, so no read shows what the tool left. Run no
     bind and no release on the record alone: take the Timeout's read, confirm that no `kestrike-bind` process of
     this owner runs, keep the services stopped and escalate to `{escalation_owner}` with both and the tool's output.
-    Where the command named an ENI, change no address, route, MTU or link state of its interface until the release
-    that the escalation orders has returned: that release writes the record's values back.
+    Where the command named an ENI, change no address, route, MTU or link state of its interface until
+    `{escalation_owner}` has read the end of the release that he orders, and the driver and the network settings behind
+    it: a release writes the record's values back, and its return alone does not show that it did.
   - The Timeout's read, `kestrike-inspect bind-record`, is made from a second root shell on `{bind_host}`, over a
     connection of its own or in another window of the session, with no key sent to the tool's window. It is a word
     of the inspector and no word of `kestrike-bind`: it changes nothing, takes no lock, and runs beside a bind that

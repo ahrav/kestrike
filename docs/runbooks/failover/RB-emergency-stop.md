@@ -286,8 +286,8 @@ Beside this step: [what the code does](#the-code-at-step-4).
   2. a shard-record read issued now ([reading a store record](README.md#reading-a-store-record)) names a tenure
      later than the action's, a higher generation or the same generation at a higher attempt counter, and the
      host that record names owner reports the shard serving at the record's tenure in a report issued after the
-     read, in its own entry for the action's shard, whose `entries.phase` reads neither `held` nor `parked` with
-     nothing withheld and no refusal: a restart or transfer the request started has
+     read, in its owner entry for the action's shard and the record's active volume, whose `entries.phase` reads
+     neither `held` nor `parked` with nothing withheld and no refusal: a restart or transfer the request started has
      finished, or a takeover has committed, and no copy withdraws a tenure the record has left
      (`Planned::refusal` in `failover/planned/machine.rs`);
   3. the owner's instance reads terminated, or stopped with hibernation ruled out, by the instance proof of

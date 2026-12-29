@@ -72,17 +72,18 @@ the lab build at `/usr/local/bin/kestrike-owner` over the configuration `/etc/ke
 `systemctl start kestrike-owner@NAME` returns once the supervisor runs, ahead of any serving. The file `open` in the
 owner's state directory holds the newest line of an open, such as `opened fresh` or `opened warm`; until a start of
 this run opens, it is missing or tells of an earlier one. The owner binary's word `status`, given the same
-configuration, prints the newest start with its phase and the newest end: read the serving phase there and not from the
-return of `start`.
+configuration, prints the newest start with its phase and the newest end, each with its incarnation: the shard serves
+where the start's phase says so and no end of that incarnation stands.
 
-`systemctl stop kestrike-owner@NAME` asks the owner to end. Behind a stop, read the end's status ahead of the next
-start: behind 0 the devices were proven stopped, and the next start tries a warm open where a checkpoint stands;
-2 and 9 wait for an operator, 2 for a correction and 9 for a `reset`, as the unit's rules below state; behind any other
-status read the end's line first. An owner that cannot prove its devices stopped runs on, and the
-unit ends it by force at its stop timeout of 40 s, which on a host with no IOMMU is a kill as below.
+`systemctl stop kestrike-owner@NAME` asks the owner to end. Ahead of the next start, read the printed end and hold its
+incarnation to the one that ran; the exit of `stop` and of `status` shows nothing of it. Status 0 there: the devices
+were proven stopped, and the next start tries a warm open where a checkpoint stands. Statuses 2 and 9 wait for an
+operator, as the unit's rules below state. An end that is missing, that a signal made or that names another incarnation
+proves nothing: reset nothing on it; a start makes its own checks. An owner that cannot prove its devices stopped runs
+on, and the unit ends it by force at its stop timeout of 40 s, which on a host with no IOMMU is a kill as below.
 
-`systemctl restart kestrike-owner@NAME` does both and shows no status between them, so take it only where the end
-needs no look. The owner's devices stay bound, so it takes no release and no bind.
+So the stop and the start go out as two commands with that read between them, and not as one `restart`. The owner's
+devices stay bound, so neither takes a release or a bind.
 
 An owner that was killed on a host with no IOMMU leaves the mark of the boot, and each start under it is refused: take
 [RB-hold-device](RB-hold-device.md).
@@ -228,46 +229,46 @@ blocked for an x86-64 host that lacks a condition of its Pass.
 
 | What the mark waits for | Step | Line | The read, proof or condition |
 | --- | --- | --- | --- |
-| Step 1's receipt times | Step 1 | 312 | the instrument that reads the host agent's receipt times of two statuses |
-| Step 4's refusal age | Step 4 | 726 | the read of the detector window a host agent is built with, of the longest local record read of a standby, of the longest time between two turns of an agent, and of a sealed report with a refused takeover |
-| Steps 7, 9 and 10's conditions | Step 7 | 981 | a bound on a planned request in transit, or an absolute expiry its owner checks at receipt |
-| Steps 7, 9 and 10's conditions | Step 9 | 1292 | the carrier that hands a cold incarnation the recovery status of the one that cleared its checkpoint |
-| Steps 7, 9 and 10's conditions | Step 9 | 1299 | the bound of a recovery on `1d0f:cd02`, adopted against its measured figure with its margin |
-| Steps 7, 9 and 10's conditions | Step 10 | 1354 | the stated rollout of a change of the report schema |
-| Step 7's entry read | Step 7 | 991 | the read that shows an owner entry's status published after the bound |
-| Step 7's entry read | Step 7 | 1000 | the read of the send the bound counts from |
+| Step 1's receipt times | Step 1 | 313 | the instrument that reads the host agent's receipt times of two statuses |
+| Step 4's refusal age | Step 4 | 727 | the read of the detector window a host agent is built with, of the longest local record read of a standby, of the longest time between two turns of an agent, and of a sealed report with a refused takeover |
+| Steps 7, 9 and 10's conditions | Step 7 | 982 | a bound on a planned request in transit, or an absolute expiry its owner checks at receipt |
+| Steps 7, 9 and 10's conditions | Step 9 | 1293 | the carrier that hands a cold incarnation the recovery status of the one that cleared its checkpoint |
+| Steps 7, 9 and 10's conditions | Step 9 | 1300 | the bound of a recovery on `1d0f:cd02`, adopted against its measured figure with its margin |
+| Steps 7, 9 and 10's conditions | Step 10 | 1355 | the stated rollout of a change of the report schema |
+| Step 7's entry read | Step 7 | 992 | the read that shows an owner entry's status published after the bound |
+| Step 7's entry read | Step 7 | 1001 | the read of the send the bound counts from |
 | Step 11's launch records | Required access | 12 | the access to each listed host's launch record |
 | Step 11's launch records | Required access | 12 | the access to each listed host's deployment record, to each zone's set of retired hosts and to each retired host's deployment record |
-| Step 11's launch records | Step 11 | 1404 | the read of a host's launch record |
+| Step 11's launch records | Step 11 | 1405 | the read of a host's launch record |
 | Step 11's format sets | Required access | 12 | the release descriptor, the executables, each build's `kestrike-inspect` file and the command that prints a release's listed sets, with their access |
 | Step 11's format sets | Required access | 12 | the declared set of a build whose program answers no word `format-set` |
-| Step 11's format sets | Step 11 | 1572 | the read of a release's listed sets, the read of the declared set of a build whose program answers no word `format-set`, and the read that binds an entry's digest to the build whose program printed a set |
+| Step 11's format sets | Step 11 | 1573 | the read of a release's listed sets, the read of the declared set of a build whose program answers no word `format-set`, and the read that binds an entry's digest to the build whose program printed a set |
 | Step 11's reconciler builds | Required access | 12 | the reconciler service's running build and the executables its deployment can start, and the read of a report-sealing build's revision, with their access |
-| Step 11's reconciler builds | Step 11 | 1407 | the read of which build each zone's reconciler service runs |
-| Step 11's reconciler builds | Step 11 | 1473 | the read of which build the reconciler service runs and of the executables its deployment can start |
-| Step 11's gate and controller evidence | Step 11 | 1633 | the evidence that each send carries the builds this step read |
-| Step 11's gate and controller evidence | Step 11 | 1660 | the controller's evidence that a sent descriptor equals, in every field, the descriptor the gate installed |
-| Step 11's gate and controller evidence | Step 11 | 1687 | the controller's evidence of a restart's target, and the read of a restarted owner's executable |
-| Step 11's gate and controller evidence | Step 11 | 1695 | the evidence that the checked builds hold through the tick that decides the queued command |
-| Step 11's gate and controller evidence | Step 11 | 1697 | the evidence that the shard record read holds until the sending step's hold ends |
-| Step 11's gate and controller evidence | Step 11 | 1704 | the evidence that the shard record read holds until a move has ended |
-| Step 11's executables | Step 11 | 1646 | the read that binds a deployed build's digest to its source revision |
-| Step 11's executables | Step 11 | 1497 | the read of the evaluator's readers for the status schema an executable seals |
-| Step 11's descriptor reads | Step 11 | 1708 | the reads of the descriptor, the comparison record and the deployment evidence |
-| Step 12's digest revisions | Step 12 | 1821 | the read that binds an executable's digest to its source revision (checks 12.1 and 12.14) |
-| Step 12's time source | Step 12 | 2025 | the read of a host's time source and its leap-second policy (check 12.6) |
+| Step 11's reconciler builds | Step 11 | 1408 | the read of which build each zone's reconciler service runs |
+| Step 11's reconciler builds | Step 11 | 1474 | the read of which build the reconciler service runs and of the executables its deployment can start |
+| Step 11's gate and controller evidence | Step 11 | 1634 | the evidence that each send carries the builds this step read |
+| Step 11's gate and controller evidence | Step 11 | 1661 | the controller's evidence that a sent descriptor equals, in every field, the descriptor the gate installed |
+| Step 11's gate and controller evidence | Step 11 | 1688 | the controller's evidence of a restart's target, and the read of a restarted owner's executable |
+| Step 11's gate and controller evidence | Step 11 | 1696 | the evidence that the checked builds hold through the tick that decides the queued command |
+| Step 11's gate and controller evidence | Step 11 | 1698 | the evidence that the shard record read holds until the sending step's hold ends |
+| Step 11's gate and controller evidence | Step 11 | 1705 | the evidence that the shard record read holds until a move has ended |
+| Step 11's executables | Step 11 | 1647 | the read that binds a deployed build's digest to its source revision |
+| Step 11's executables | Step 11 | 1498 | the read of the evaluator's readers for the status schema an executable seals |
+| Step 11's descriptor reads | Step 11 | 1709 | the reads of the descriptor, the comparison record and the deployment evidence |
+| Step 12's digest revisions | Step 12 | 1822 | the read that binds an executable's digest to its source revision (checks 12.1 and 12.14) |
+| Step 12's time source | Step 12 | 2026 | the read of a host's time source and its leap-second policy (check 12.6) |
 | Step 12's clock contract | Required access | 12 | the access to step 12's reads on each host (its architecture and daemon, the writer's reading, each executable's revision and repair, the segment's evidence, the bounds' sources and the preflight's reads) and to their reread at step 13's signature; checks 12.1 to 12.3 and 12.7 to 12.14 wait on it as well |
 | Step 12's clock contract | Required access | 12 | the access to each owner reader's reading, the read of the objects the paths resolve to, each host's time source, the contract records across the lineage and the maintainers' decision (checks 12.2 to 12.9) |
-| Step 12's clock contract | Step 12 | 2018 | the read of the contract's record across the lineage (check 12.5) |
-| Step 12's clock contract | Step 12 | 2019 | the read of that record for the writers' time namespaces (check 12.5) |
-| Step 12's clock contract | Step 12 | 2040 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
-| Step 12's clock contract | Step 12 | 2057 | the read of a source for a daemon's declared values (check 12.8) |
-| Step 12's clock contract | Step 12 | 2075 | the read of a source for a host's suspends (check 12.9) |
-| Step 12's preflight reads | Step 12 | 1968 | the read of the objects the probe's paths and an owner's paths resolve to (check 12.2) |
+| Step 12's clock contract | Step 12 | 2019 | the read of the contract's record across the lineage (check 12.5) |
+| Step 12's clock contract | Step 12 | 2020 | the read of that record for the writers' time namespaces (check 12.5) |
+| Step 12's clock contract | Step 12 | 2041 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
+| Step 12's clock contract | Step 12 | 2058 | the read of a source for a daemon's declared values (check 12.8) |
+| Step 12's clock contract | Step 12 | 2076 | the read of a source for a host's suspends (check 12.9) |
+| Step 12's preflight reads | Step 12 | 1969 | the read of the objects the probe's paths and an owner's paths resolve to (check 12.2) |
 | Step 12's owner hosts | Required access | 12 | the access to the read of the hosts that run or can start an owner process |
-| Step 12's owner hosts | Step 12 | 2087 | the read of the hosts that run or can start an owner process (check 12.10) |
-| Step 12's segment evidence | Step 12 | 2104 | the evidence that binds the segment's path and the marker device (check 12.11) |
-| Step 12's architecture condition | Step 12 | 2162 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
+| Step 12's owner hosts | Step 12 | 2088 | the read of the hosts that run or can start an owner process (check 12.10) |
+| Step 12's segment evidence | Step 12 | 2105 | the evidence that binds the segment's path and the marker device (check 12.11) |
+| Step 12's architecture condition | Step 12 | 2163 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
 
 ### Step 1: The supervisor backs off and keeps retrying
 
@@ -338,8 +339,8 @@ blocked for an x86-64 host that lacks a condition of its Pass.
     whatever the child's last status says. Behind a death by signal the supervisor hands nothing over, the
     cell keeps the status it held, and the next start carries no label. Behind its own stop the supervisor
     hands nothing over either: it ends at the stopped child's end, and a status of that child that the cell
-    refused is dropped. A `run` of a default build ends at its device claim, ahead of its first status, so none of its ends
-    is a served one, and a lab build's `run` goes on behind a claim that succeeds: the core counts each of them but a planned one and the end of a run longer than the restart grace, and the backoff stands
+    refused is dropped. A default build ends with status 2 ahead of any claim of a device, and a lab build's `run` goes on behind a
+    claim that succeeds. Of the ends ahead of a served status the core counts each but a planned one and the end of a run longer than the restart grace, and the backoff stands
     at the cap from the fourth counted end in a row on. Without a core dump the 42 s derive from the status period (`STATUS_US` of
     `host/duties_status.rs`, 1 s) and the unit's stop time (`TimeoutStopSec=40`), 41 s together. A core dump's
     collector, where one runs under the unit's core limit of 1 byte, adds a term of its own to the
