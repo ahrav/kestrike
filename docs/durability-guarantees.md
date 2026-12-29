@@ -386,7 +386,7 @@ head of this record gives to every guarantee, holds beside every list as well.
   the roads and what a late landing costs where a premise fails. No cell names END-self, which was measured
   false.
 - Across a crash the step is the disable of the controller in the restart's connect, and the cell names
-  STOPPED-ENDS-LANDING; on a host that its configuration lists as one that may run with no IOMMU, the mark of the
+  STOPPED-ENDS-LANDING; on a host with no IOMMU, which its configuration then lists as such, the mark of the
   boot holds that restart until the host boots again (`docs/runbooks/failover/RB-hold-device.md`, the section on
   a start that the mark of the boot refuses). Behind an orderly end the step is the ended owner's own drain, on the same premise. The
   self preempt behind either settles who holds. It
