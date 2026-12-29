@@ -272,8 +272,15 @@ pub(super) fn started<R>(
 
 /// The run of `order` behind the client's start, over `hosted`: waits for the first active
 /// session as ACTIVATION FIRST holds it, creates the samples file, drives the tape through an
-/// adapter and prints the run's lines on `out`.
-pub(super) fn ran<H: Hosted>(hosted: H, order: &Order, out: &mut dyn Write) -> Ended {
+/// adapter and prints the run's lines on `out`. The adapter asks `children`, where the run
+/// has them, for the volume's page at the two bounds of the saturation's span; they end with
+/// the adapter, as this call returns, at every end of it.
+pub(super) fn ran<H: Hosted>(
+    hosted: H,
+    order: &Order,
+    children: Option<Children>,
+    out: &mut dyn Write,
+) -> Ended {
     let (settings, began_us) = (&order.settings, hosted.now_us());
     loop {
         let rows = hosted.active();
@@ -302,7 +309,8 @@ pub(super) fn ran<H: Hosted>(hosted: H, order: &Order, out: &mut dyn Write) -> E
             return (2, Some(reason));
         }
     };
-    let mut adapter = Adapter::new(hosted, settings.tuning, settings.members.clone());
+    let adapter = Adapter::new(hosted, settings.tuning, settings.members.clone());
+    let mut adapter = adapter.asking(children);
     let mut hashed = Hashed {
         out: &file,
         hash: Sha256::new(),
@@ -337,7 +345,16 @@ pub(super) fn ran<H: Hosted>(hosted: H, order: &Order, out: &mut dyn Write) -> E
                 ..
             },
         ) if order.load => (0, Some(stop.to_string())),
-        Err(stop) => (1, Some(stop.to_string())),
+        // An open of the saturation's span that got no answer stopped the run ahead of the
+        // span, under `load` as well: its reason stands in the place of the driver's sentence
+        // on an answer of no line.
+        Err(stop) => match adapter.unopened() {
+            Some(reason) => (
+                1,
+                Some(format!("the run stopped ahead of saturation: {reason}")),
+            ),
+            None => (1, Some(stop.to_string())),
+        },
     };
     match out.write_all(lines.as_bytes()).and_then(|()| out.flush()) {
         Ok(()) => (status, said),
@@ -437,9 +454,7 @@ pub(crate) fn main() -> ExitCode {
         };
         // The run's lines and its sentence are written ahead of the stop: behind a stop that
         // returns no release the program writes its one sentence more and stays.
-        let ended = ran(runtime.handle(), &order, &mut io::stdout());
-        // Both children end here, ahead of the client's stop.
-        drop(children);
+        let ended = ran(runtime.handle(), &order, children, &mut io::stdout());
         let status = closed(ended, &mut err);
         match behind(Ok((&runtime.stop(), status))) {
             Behind::Ends(status) => status,

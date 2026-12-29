@@ -78,6 +78,9 @@ pub(super) struct Table {
     /// The count of the poll's turns that the snapshot of each call states, by the call's
     /// place among the snapshots.
     pub(super) turns: Option<fn(u64) -> Option<u64>>,
+    /// The place of one snapshot among the snapshots, and the reading the clock is set to as
+    /// that snapshot is taken.
+    pub(super) set: Option<(u64, u64)>,
     pub(super) requests: Vec<Request>,
     pub(super) calls: Vec<Call>,
     loans: usize,
@@ -279,6 +282,9 @@ impl Hosted for Double {
             .filter(|call| **call == Call::Snapshot)
             .count() as u64;
         table.calls.push(Call::Snapshot);
+        if let Some((_, now_us)) = table.set.filter(|(at, _)| *at == call) {
+            table.now_us = now_us;
+        }
         let mut snapshot = match table.snapshots.len() {
             0 | 1 => table.snapshots.front().cloned().unwrap_or_default(),
             _ => table.snapshots.pop_front().unwrap_or_default(),

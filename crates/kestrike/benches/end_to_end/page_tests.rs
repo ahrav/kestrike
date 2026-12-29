@@ -78,14 +78,18 @@ pub(super) fn gone(children: &[(u32, Vec<String>)]) -> bool {
 }
 
 /// Ends the process `pid` by a signal and returns once it has ended and is not reaped: its
-/// command line reads empty.
+/// state reads `Z`, which the system sets behind the close of the process's descriptors.
 pub(super) fn killed(pid: u32) {
     let kill = Command::new("/bin/sh")
         .args(["-c", "kill -9 \"$1\"", "sh", &pid.to_string()])
         .status();
     assert!(kill.is_ok_and(|kill| kill.success()), "premise: the signal");
     for _ in 0..10_000 {
-        if fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|line| line.is_empty()) {
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+        if stat
+            .rsplit_once(") ")
+            .is_some_and(|(_, state)| state.starts_with('Z'))
+        {
             return;
         }
         std::thread::park_timeout(Duration::from_millis(1));
