@@ -173,10 +173,17 @@ impl Started {
         let (out, err) = (unnamed().map_err(failed)?, unnamed().map_err(failed)?);
         let reserved = libc::off_t::try_from(room).map_err(io::Error::other);
         let reserved = reserved.and_then(|room| {
-            // SAFETY: `fallocate` takes the descriptor that `err` holds open and three integers.
-            match unsafe { libc::fallocate(err.as_raw_fd(), libc::FALLOC_FL_KEEP_SIZE, 0, room) } {
-                0 => Ok(()),
-                _ => Err(io::Error::last_os_error()),
+            loop {
+                // SAFETY: `fallocate` takes the descriptor that `err` holds open and three integers.
+                match unsafe {
+                    libc::fallocate(err.as_raw_fd(), libc::FALLOC_FL_KEEP_SIZE, 0, room)
+                } {
+                    0 => return Ok(()),
+                    _ => match io::Error::last_os_error() {
+                        error if error.kind() == io::ErrorKind::Interrupted => {}
+                        error => return Err(error),
+                    },
+                }
             }
         });
         reserved.map_err(|error| {
