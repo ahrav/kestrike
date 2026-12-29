@@ -1664,10 +1664,11 @@ impl Composes for Next {
     }
 }
 
-/// The packet receive pool reserves `RECEIVE.1` buffers for control traffic and holds the data buffers that
-/// [`PutConfig::lent_buffers`] counts for the shape's PUTs, at least `RECEIVE.0` buffers in all.
 fn receive(shaped: &Shaped) -> u32 {
-    let lent = PutConfig::lent_buffers(shaped.puts, WINDOW);
+    let lent = match shaped.shape.write_join {
+        0 => PutConfig::lent_buffers(shaped.puts, WINDOW),
+        _ => u64::from(shaped.puts) * u64::from(WINDOW),
+    };
     let data = u32::try_from(lent).unwrap_or(u32::MAX);
     RECEIVE.0.max(RECEIVE.1.saturating_add(data))
 }
