@@ -63,26 +63,13 @@ fn refused(why: &str, status: i32) -> i32 {
     status
 }
 
-fn printed(tag: &str, line: &serde_json::Value, status: i32) -> i32 {
-    match tagged(&mut Printed, tag, &line.to_string()) {
-        Ok(()) => status,
-        Err(error) => refused(&format!("standard output: {:?}", error.kind()), 1),
-    }
-}
-
 pub(crate) fn client_command(var: Var<'_>) -> i32 {
     let given = match given(var) {
         Ok(given) => given,
         Err(why) => return refused(&why, 2),
     };
     match run(&given) {
-        Ok(tally) => {
-            let line = serde_json::json!({
-                "acked_fills": tally.acked_fills, "hits": tally.hits,
-                "acked_invalidations": tally.acked_invalidations, "ended": tally.ended,
-            });
-            printed("CUT-CLIENT", &line, 0)
-        }
+        Ok(()) => 0,
         Err(why) => refused(&why, 1),
     }
 }
@@ -99,9 +86,8 @@ fn read(path: &Path) -> Result<Vec<u8>, String> {
     std::fs::read(path).map_err(refused)
 }
 
-fn text(var: Var<'_>, name: &str) -> Result<String, String> {
-    let path: PathBuf = required(var, name)?;
-    String::from_utf8(read(&path)?).map_err(|_| format!("{}: text in UTF-8", path.display()))
+fn text(path: &Path) -> Result<String, String> {
+    String::from_utf8(read(path)?).map_err(|_| format!("{}: text in UTF-8", path.display()))
 }
 
 /// The run and the cycle that `record` states, beside its word `name`.
@@ -120,7 +106,7 @@ struct Read {
     load: String,
     verify: String,
     ring: Result<Stated, String>,
-    full: Held,
+    shape: (Held, u32, u32),
     cut: Cut,
     open: Option<(Named, String)>,
 }
@@ -134,7 +120,7 @@ fn evidence(var: Var<'_>) -> Result<Read, String> {
         "takeover" => Cut::Takeover {
             // A went record that does not read states no way out of the hold, which the judge voids.
             went: match stated::<PathBuf>(var, "WENT")? {
-                Some(_) => stated_by(&text(var, "WENT")?, "by").ok(),
+                Some(path) => stated_by(&text(&path)?, "by").ok(),
                 None => None,
             },
             accepted: required::<u8>(var, "ACCEPTED")? == 1,
@@ -143,23 +129,24 @@ fn evidence(var: Var<'_>) -> Result<Read, String> {
     };
     let ring: PathBuf = required(var, "RING")?;
     let ring = read(&ring).and_then(|bytes| Stated::read(&bytes));
-    let full = super::full_of(&text(var, "RECORD")?)?;
-    let load = text(var, "LOG")?;
+    let path = |name| required::<PathBuf>(var, name);
+    let shape = super::shape_of(&text(&path("RECORD")?)?)?;
+    let load = text(&path("LOG")?)?;
     // A successor whose start was refused leaves no open record and answers no verification.
     let (verify, open) = match cut {
         Cut::Takeover {
             accepted: false, ..
         } => (String::new(), None),
         Cut::Kill { .. } | Cut::Takeover { .. } => (
-            text(var, "VERIFIED")?,
-            Some(stated_by(&text(var, "OPEN")?, "open")?),
+            text(&path("VERIFIED")?)?,
+            Some(stated_by(&text(&path("OPEN")?)?, "open")?),
         ),
     };
     Ok(Read {
         load,
         verify,
         ring,
-        full,
+        shape,
         cut,
         open,
     })
@@ -177,7 +164,7 @@ pub(crate) fn check_command(var: Var<'_>) -> i32 {
         Ok(read) => read,
         Err(why) => return refused(&why, 2),
     };
-    let full = read.full;
+    let (full, queue, table) = read.shape;
     let (verdict, judged) = judge(&Evidence {
         load: &read.load,
         verify: &read.verify,
@@ -194,12 +181,14 @@ pub(crate) fn check_command(var: Var<'_>) -> i32 {
     let (acked, burst) = (judged.acked, judged.burst);
     let line = serde_json::json!({
         "verdict": word, "point": point, "reason": reason,
-        "open": judged.open.map(counts), "full": counts(full),
+        "open": judged.open.map(counts), "full": counts(full), "queue": queue, "table": table,
         "look_to_signal_ns": judged.look_to_signal_ns,
         "ahead_to_shut_ns": judged.ahead_to_shut_ns, "told_to_shut_ns": judged.told_to_shut_ns,
-        "acked_fills": acked.fills, "acked_invalidations": acked.invalidations, "hits": acked.hits,
-        "burst": [burst.fills, burst.invalidations, burst.hits],
+        "acked_fills": acked[0], "acked_invalidations": acked[1], "hits": acked[2], "burst": burst,
         "lost": judged.lost, "most_lost": most_lost(),
     });
-    printed("CUT", &line, status)
+    match tagged(&mut Printed, "CUT", &line.to_string()) {
+        Ok(()) => status,
+        Err(error) => refused(&format!("standard output: {:?}", error.kind()), 1),
+    }
 }

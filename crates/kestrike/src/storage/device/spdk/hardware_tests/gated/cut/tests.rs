@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use super::judge::{Cut, Evidence, Judged, Verdict, judge, most_lost};
-use super::load::Line;
+use super::load::{Ended, Line, Profile, Sent};
 use super::ring::{At, ENTRIES, Held, Kind, LEN, Named, Ring, Stated, UNSET};
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::net::owner_tests::packet_arena;
@@ -14,7 +14,7 @@ use crate::storage::{CommandToken, Completion, DeviceStatus, PoolKind};
 
 const DONE: DeviceStatus = DeviceStatus::Nvme(0);
 const PREEMPTED: DeviceStatus = DeviceStatus::Nvme(0x4000 | (0x1b << 1));
-/// More keys than a cut can take fills: [`most_lost`] is 332.
+/// More keys than a cut can take fills: [`most_lost`] is 330.
 const KEYS: u64 = 344;
 const RATED: &str = r#"{"queue":48,"operations":16000,"bytes":4194304000,"gets":160,"puts":32}"#;
 
@@ -164,10 +164,11 @@ fn a_ring_file_of_another_length_or_form_or_with_partial_words_is_refused() {
 }
 
 /// The writer keeps the last `ENTRIES` polls. Behind `ENTRIES + 4` polls the first kept index is 4, the
-/// word's entry 4,095 is overwritten, and the judge reads the word from the header.
+/// word's entry 1 is overwritten, and the judge reads the word from the header: a judge that read the word's
+/// time at its entry would take the time of entry 4,097.
 #[test]
 fn a_wrapped_ring_keeps_its_last_polls_and_is_judged_by_their_indices() {
-    let (tell, _told) = counting(ENTRIES as u64);
+    let (tell, _told) = counting(2);
     let (ring, path, _setup) = ring(full(), Some(tell), None);
     for token in 1..=3 {
         ring.submitted(
@@ -188,17 +189,14 @@ fn a_wrapped_ring_keeps_its_last_polls_and_is_judged_by_their_indices() {
     );
     assert_eq!(
         (stated.told, stated.shut),
-        (
-            Some((ENTRIES as u64 - 1, 4_195, full())),
-            Some((last, 0x4036))
-        )
+        (Some((1, 101, full())), Some((last, 0x4036)))
     );
     let mut scene = Scene::taken();
     scene.ring = Ok(stated);
     let (verdict, judged) = scene.judged();
     assert_eq!(verdict, Verdict::Pass);
     let times = (judged.told_to_shut_ns, judged.ahead_to_shut_ns);
-    assert_eq!(times, (Some(5_000 - 4_195), Some(5_000 - 4_198)));
+    assert_eq!(times, (Some(5_000 - 101), Some(5_000 - 4_198)));
 }
 
 /// The expected counts are those `docs/sizing.md` states under a stated rate for queues of 192 and of 48.
@@ -247,7 +245,8 @@ fn an_arming_gives_the_tenure_the_derived_shape_its_bound_and_its_ring_from_one_
         writes: 11,
         ..Held::default()
     };
-    assert_eq!((stated.full, super::full_of(&text)), (derived, Ok(derived)));
+    let derives = super::shape_of(&text);
+    assert_eq!((stated.full, derives), (derived, Ok((derived, 48, 48))));
     std::fs::write(setup.state.join(super::ARMING), "{\"listen\":1}").unwrap();
     let again = super::shaped(&setup.state, shape()).unwrap().1;
     assert_eq!(again, Some((32, 7)), "the armed thread reads its arming");
@@ -332,40 +331,38 @@ fn a_udp_transport_carries_a_datagram_whole_and_names_its_peer_by_address() {
 }
 
 fn sent(seq: u64, op: &str, key: u64, version: u64) -> Line {
-    Line::Sent {
+    let op = op.to_owned();
+    Line::Sent(Sent {
         seq,
-        op: op.to_owned(),
+        op,
         key,
         version,
-        at_ns: seq,
-    }
+    })
 }
 
 fn told(seq: u64, op: &str, (key, version): (u64, u64), out: &str, at_ns: u64) -> Line {
-    Line::Ended {
+    let (op, out) = (op.to_owned(), out.to_owned());
+    Line::Ended(Ended {
         seq,
-        op: op.to_owned(),
+        op,
         key,
         version,
-        out: out.to_owned(),
+        out,
         at_ns,
-    }
+    })
 }
 
 /// A log of `rows` under the profile of `named` and `seed`, with the boundary `end` where that is not empty.
-fn log((named, seed): &(Named, u64), verify: Option<u64>, rows: &[Line], end: &str) -> String {
-    let profile = Line::Profile {
+fn log((named, seed): &(Named, u64), rows: &[Line], end: &str) -> String {
+    let profile = Line::Profile(Profile {
         run: named.0.clone(),
         cycle: named.1,
         seed: *seed,
         keys: KEYS,
         class: (48, 8192),
-        verify,
-        at_ns: 0,
-    };
+    });
     let boundary = Line::Boundary {
         word: end.to_owned(),
-        at_ns: 0,
     };
     let lines = [&profile].into_iter().chain(rows);
     let lines = lines.chain((!end.is_empty()).then_some(&boundary));
@@ -375,10 +372,22 @@ fn log((named, seed): &(Named, u64), verify: Option<u64>, rows: &[Line], end: &s
     text.join("\n")
 }
 
+/// One key's rows of the next owner: operation, outcome and version.
+type Rows = Vec<(&'static str, &'static str, u64)>;
+
+fn hit(version: u64) -> Rows {
+    vec![("get", "hit", version)]
+}
+
+/// A miss, the fill of version 1 behind it with its end `put`, and the GET behind that fill with `after`.
+fn probed(put: &'static str, after: &'static str) -> Rows {
+    vec![("get", "miss", 0), ("fill", put, 1), ("get", after, 0)]
+}
+
 struct Scene {
     load: Vec<Line>,
-    /// Each key's answer of the next owner, and the run and seed its log states.
-    answers: BTreeMap<u64, (&'static str, u64)>,
+    /// Each key's rows of the next owner, and the run and seed its log states.
+    answers: BTreeMap<u64, Rows>,
     verifier: (Named, u64),
     ends: (&'static str, &'static str),
     ring: Result<Stated, String>,
@@ -412,8 +421,9 @@ impl Scene {
             told(at + 4, "invalidate", (7, 1), "acked", 7_000),
             sent(at + 5, "fill", 4, 2),
         ]);
-        let mut answers: BTreeMap<_, _> = (0..KEYS).map(|key| (key, ("hit", 1))).collect();
-        answers.extend([(2, ("hit", 2)), (3, ("miss", 0)), (7, ("miss", 0))]);
+        let mut answers: BTreeMap<_, _> = (0..KEYS).map(|key| (key, hit(1))).collect();
+        let fenced = || probed("refused", "miss");
+        answers.extend([(2, hit(2)), (3, fenced()), (7, fenced())]);
         let ring = Stated {
             named: named(),
             full: full(),
@@ -434,9 +444,13 @@ impl Scene {
         }
     }
 
-    /// A takeover: the former owner's word at entry 0, and its shut-out at entry 2 by a preempt abort.
+    /// A takeover: the former owner's word at entry 0, and its shut-out at entry 2 by a preempt abort. Its
+    /// load invalidates no key from the burst on.
     fn taken() -> Self {
         let mut scene = Self::killed();
+        let at = burst(&scene);
+        scene.load.drain(at + 5..at + 7);
+        scene.answers.insert(7, hit(1));
         let ring = scene.ring.as_mut().unwrap();
         (ring.end, ring.told, ring.shut) = (None, Some((0, 10, full())), Some((2, 0x4036)));
         ring.entries.push((30, Held { reads: 1, ..full() }));
@@ -452,16 +466,18 @@ impl Scene {
     }
 
     fn logs(&self) -> (String, String) {
-        let answer = |(at, (key, (out, version))): (usize, (&u64, &(&str, u64)))| {
-            let seq = at as u64;
+        let rows =
+            (self.answers.iter()).flat_map(|(key, rows)| rows.iter().map(move |row| (key, row)));
+        let answer = |(at, (key, (op, out, version))): (usize, (&u64, &(&str, &str, u64)))| {
+            let (seq, sent_as) = (at as u64, [0, *version][usize::from(*op == "fill")]);
             [
-                sent(seq, "get", *key, 0),
-                told(seq, "get", (*key, *version), out, 9_000),
+                sent(seq, op, *key, sent_as),
+                told(seq, op, (*key, *version), out, 9_000),
             ]
         };
-        let verify: Vec<Line> = self.answers.iter().enumerate().flat_map(answer).collect();
-        let load = log(&(named(), 1), None, &self.load, self.ends.0);
-        (load, log(&self.verifier, Some(64), &verify, self.ends.1))
+        let verify: Vec<Line> = rows.enumerate().flat_map(answer).collect();
+        let load = log(&(named(), 1), &self.load, self.ends.0);
+        (load, log(&self.verifier, &verify, self.ends.1))
     }
 
     fn judged(&self) -> (Verdict, Judged) {
@@ -477,21 +493,21 @@ impl Scene {
     }
 }
 
-/// 8 blocks of 3,980 payload bytes hold 331 whole records of 96 bytes, and one record more ends in the first.
+/// A block's payload of 3,980 bytes leaves 3,970 behind its head, and a fill's record takes 96 at the least, 16
+/// of them the part's header. Packed from one carried body byte on, 8 blocks end 42, 41, 41, 41, 41, 42, 41
+/// and 41 records: the first carries 79 body bytes into the second, the next four carry 61, 43, 25 and 7, the
+/// sixth ends with 11 bytes, too few for a header and a byte, and the seventh carries 62.
 #[test]
 fn a_cut_whose_records_and_answers_agree_with_what_the_client_was_told_passes() {
-    assert_eq!((crate::storage::delta_room(), most_lost()), (3_980, 332));
+    assert_eq!(42 + 4 * 41 + 42 + 41 + 41, 330);
+    assert_eq!((crate::storage::delta_room(), most_lost()), (3_980, 330));
     let (verdict, judged) = Scene::killed().judged();
     assert_eq!(verdict, Verdict::Pass);
     assert_eq!(
         (judged.open, judged.look_to_signal_ns),
         (Some(full()), Some(500))
     );
-    let counts = |counts: super::judge::Counts| (counts.fills, counts.invalidations, counts.hits);
-    assert_eq!(
-        (counts(judged.acked), counts(judged.burst)),
-        ((KEYS + 1, 2, 2), (1, 1, 1))
-    );
+    assert_eq!((judged.acked, judged.burst), ([KEYS + 1, 2, 2], [1, 1, 1]));
     assert_eq!(judged.lost, vec![]);
     let (verdict, judged) = Scene::taken().judged();
     let times = (judged.told_to_shut_ns, judged.ahead_to_shut_ns);
@@ -576,13 +592,25 @@ fn a_record_whose_inputs_disagree_or_leave_a_rule_unread_is_void() {
         killed |s| s.load.push(told(9_999, "invalidate", (5, 1), "acked", 8_000)) => "pairs with no row";
         killed |s| s.load.push(told(KEYS + 3, "fill", (2, 2), "acked", 8_000)) => "pairs with no row";
         killed |s| { let burst = s.load.remove(burst(&s)); s.load.push(burst) } => "the load holds no burst";
-        killed |s| { let at = burst(&s); s.load.drain(at + 5..at + 7); s.answers.insert(7, ("hit", 1)) }
-            => "the load holds no burst";
-        killed |s| { s.load.drain(2 * 331..2 * 344); s.answers.extend((331..344).map(|key| (key, ("miss", 0)))) }
-            => "no more than the 332";
-        killed |s| s.answers.retain(|key, _| *key != 9) => "key 9: the next owner's answer reads None";
-        killed |s| s.answers.insert(1, ("error", 0)) => "key 1: the next owner's answer reads";
-        killed |s| s.open = None => "the next owner left no open record";
+        killed |s| { let at = burst(&s); s.load.drain(at + 5..at + 7); s.answers.insert(7, hit(1)) }
+            => "for a kill, no acknowledged invalidation";
+        taken |s| { let at = burst(&s); s.load.insert(at, sent(9_000, "invalidate", 11, 1)) }
+            => "not each acknowledged ahead of it";
+        taken |s| { s.load.extend([sent(9_000, "invalidate", 11, 1), told(9_000, "invalidate", (11, 1), "acked", 8_000)]); s.answers.insert(11, probed("refused", "miss")) }
+            => "not each acknowledged ahead of it";
+        killed |s| { s.load.drain(2 * 329..2 * 344); s.answers.extend((329..344).map(|key| (key, probed("acked", "hit")))) }
+            => "no more than the 330";
+        killed |s| s.load.extend([sent(1, "fill", 0, 1), told(1, "fill", (0, 1), "acked", 8_000)])
+            => "pairs with no row";
+        killed |s| s.load.push(sent(9_000, "get", KEYS, 0)) => "names a key beyond the profile's";
+        killed |s| s.answers.insert(KEYS, hit(1)) => "names a key beyond the profile's";
+        killed |s| s.answers.retain(|key, _| *key != 9) => "key 9: the next owner's rows read []";
+        killed |s| s.answers.insert(1, vec![("get", "error", 0)]) => "key 1: the next owner's rows read";
+        killed |s| s.answers.insert(1, [hit(1), hit(1)].concat()) => "key 1: the next owner's rows read";
+        killed |s| s.answers.insert(1, vec![("fill", "hit", 1)]) => "key 1: the next owner's rows read";
+        killed |s| s.answers.insert(3, vec![("get", "miss", 0)]) => "key 3: the next owner's rows read";
+        killed |s| s.answers.insert(3, probed("unsent", "miss")) => r#"ending ("unsent", "miss")"#;
+        killed |s| s.answers.insert(3, probed("error", "miss")) => r#"key 3: the next owner's rows read a miss, with a fill of version 1 and the GET behind it ending ("error", "miss")"#;
     }
 }
 
@@ -595,25 +623,43 @@ fn each_broken_promise_fails_under_its_point() {
             => "the successor's start was refused";
     }
     planted! { "fail:4":
-        killed |s| s.answers.insert(1, ("miss", 0)) => "a fill sent behind its acknowledgment is kept";
-        killed |s| s.answers.insert(3, ("hit", 1)) => "at or below its acknowledged invalidation";
+        killed |s| s.answers.insert(1, probed("acked", "hit")) => "a fill sent behind its acknowledgment is kept";
+        killed |s| s.answers.insert(3, hit(1)) => "key 3, invalidated through 1, answers version 1";
+        killed |s| s.answers.insert(3, probed("acked", "miss")) => r#"key 3, invalidated through 1, answers a miss, with a fill of version 1 and the GET behind it ending ("acked", "miss")"#;
+        killed |s| s.answers.insert(3, probed("refused", "hit")) => r#"ending ("refused", "hit")"#;
         killed |s| s.open = Some((named(), "cold")) => "open reads cold";
         killed |s| s.load.extend([sent(9_000, "get", 3, 0), told(9_000, "get", (3, 1), "hit", 7_500)])
-            => "an invalidation acknowledged ahead of the GET";
-        killed |s| { s.load.push(told(KEYS + 6, "fill", (4, 2), "acked", 8_000)); s.answers.extend([(2, ("hit", 1)), (4, ("hit", 2))]) }
+            => "key 3 at version 1, below what it acknowledged ahead of that GET";
+        killed |s| s.load.extend([sent(9_000, "get", 2, 0), told(9_000, "get", (2, 1), "hit", 7_500)])
+            => "key 2 at version 1, below what it acknowledged ahead of that GET";
+        killed |s| { s.load.push(told(KEYS + 6, "fill", (4, 2), "acked", 8_000)); s.answers.extend([(2, hit(1)), (4, hit(2))]) }
             => "a fill sent behind its acknowledgment is kept";
-        killed |s| s.answers.values_mut().for_each(|answer| *answer = ("miss", 0))
-            => "343 acknowledged fills are missing, more than the 332";
-        killed |s| { s.ring().end = None; s.answers.insert(3, ("hit", 1)) }
+        killed |s| { s.load.extend([told(KEYS + 6, "fill", (4, 2), "acked", 8_000), sent(9_000, "invalidate", 2, 2)]); s.answers.extend([(2, hit(1)), (4, hit(2))]) }
+            => "a fill sent behind its acknowledgment is kept";
+        killed |s| s.answers.iter_mut().for_each(|(key, rows)| if ![3, 7].contains(key) { *rows = probed("acked", "hit") })
+            => "345 fills are lost or were sent behind the first lost fill's acknowledgment and acknowledged, more than the 330";
+        killed |s| {
+            let refill = |seq, key, version| [sent(seq, "fill", key, version), told(seq, "fill", (key, version), "acked", 7_500)];
+            s.load.extend(refill(9_000, 5, 2));
+            s.load.extend((2..=335).flat_map(|version| refill(9_000 + version, 15, version)));
+            s.load.extend([sent(9_900, "invalidate", 15, 335), told(9_900, "invalidate", (15, 335), "acked", 7_600)]);
+            s.answers.insert(15, probed("refused", "miss"));
+        } => "335 fills are lost or were sent behind the first lost fill's acknowledgment and acknowledged";
+        killed |s| { s.answers.extend((13..KEYS).map(|key| (key, probed("acked", "hit")))); s.answers.insert(2, hit(1)) }
+            => "332 fills are lost or were sent behind the first lost fill's acknowledgment and acknowledged";
+        killed |s| { s.ring().end = None; s.answers.insert(3, hit(1)) }
             => "also void: the ring states no end of the owner";
     }
     planted! { "fail:5":
-        killed |s| s.answers.insert(2, ("mismatched", 0)) => "bytes of no whole version";
-        killed |s| s.answers.insert(2, ("hit", 9)) => "key 2 answers version 9, which no fill sent";
-        killed |s| { s.load.push(sent(9_000, "fill", 9, 3)); s.answers.insert(9, ("hit", 2)) }
-            => "key 9 answers version 2, which no fill sent";
-        killed |s| { s.load.extend([sent(9_000, "fill", 5, 2), told(9_000, "fill", (5, 2), "refused", 7_500)]); s.answers.insert(5, ("hit", 2)) }
-            => "key 5 answers version 2, which no fill sent";
+        killed |s| s.answers.insert(2, vec![("get", "mismatched", 0)]) => "bytes of no whole version";
+        killed |s| s.answers.insert(2, hit(9)) => "answers version 9, which no fill sent";
+        killed |s| s.answers.insert(9, hit(2)) => "key 9, invalidated through 0, answers version 2, which no fill sent";
+        killed |s| { s.load.extend([sent(9_000, "fill", 5, 2), told(9_000, "fill", (5, 2), "refused", 7_500)]); s.answers.insert(5, hit(2)) }
+            => "answers version 2, which no fill sent";
+        killed |s| s.load.extend([sent(9_000, "get", 4, 0), told(9_000, "get", (4, 2), "hit", 7_500), told(KEYS + 6, "fill", (4, 2), "refused", 8_000)])
+            => "the former owner served key 4 at version 2, which no fill sent or which it refused";
+        killed |s| s.load.extend([sent(9_000, "get", 4, 0), told(9_000, "get", (4, 2), "hit", 7_500), told(KEYS + 6, "fill", (4, 2), "unsent", 8_000)])
+            => "the former owner served key 4 at version 2, which no fill sent or which it refused";
         killed |s| s.load.extend([sent(9_000, "get", 6, 0), told(9_000, "get", (6, 5), "hit", 7_500)])
             => "the former owner served key 6 at version 5, which no fill sent";
         killed |s| s.load.extend([sent(9_000, "get", 6, 0), told(9_000, "get", (6, 0), "mismatched", 7_500)])
@@ -626,16 +672,17 @@ fn each_broken_promise_fails_under_its_point() {
 #[test]
 fn the_last_acknowledged_fills_may_be_missing_and_are_counted_with_their_time() {
     let mut scene = Scene::killed();
-    scene.answers.insert(4, ("hit", 2));
+    scene.answers.insert(4, hit(2));
     assert_eq!(
         scene.judged(),
         (Verdict::Pass, Scene::killed().judged().1),
         "a fill in flight landed"
     );
-    scene.answers.extend([(2, ("hit", 1)), (4, ("hit", 1))]);
+    scene.answers.extend([(2, hit(1)), (4, hit(1))]);
     let (verdict, judged) = scene.judged();
-    assert_eq!((verdict, judged.lost), (Verdict::Pass, vec![(2, 2, 2_000)]));
-    scene.answers.insert(2, ("miss", 0));
+    let lost = vec![(2, 2, 1, 2_000)];
+    assert_eq!((verdict, judged.lost), (Verdict::Pass, lost));
+    scene.answers.insert(2, probed("acked", "hit"));
     let missed = scene.judged().0;
     assert!(
         matches!(missed, Verdict::Fail(4, _)),
@@ -672,7 +719,6 @@ fn a_hold_writes_the_went_record_that_the_judge_reads() {
     let went = std::fs::read_to_string(setup.state.join("cell-cut-went.1")).unwrap();
     let read = super::commands::stated_by(&went, "by");
     assert_eq!(read, Ok((named(), "signal".to_owned())));
-    assert!(setup.state.join("cell-cut-held.1").exists());
 }
 
 /// `cut_check` over the files of one kill: 0 for a pass, 1 for a failure, 3 for a void record and 2 for an

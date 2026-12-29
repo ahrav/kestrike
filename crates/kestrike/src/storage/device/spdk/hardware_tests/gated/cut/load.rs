@@ -8,7 +8,7 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 
 use super::super::super::cell::ops::{Class, Op, Outcome, Request, Verified, content};
-use super::super::ops::{Deadlines, Retire, Stage};
+use super::super::ops::{Deadlines, Limits, Retire, Stage, limits};
 use super::ring::{Named, now_ns};
 use super::wire::Udp;
 use crate::net::owner_tests::{OWNER, PRINCIPALS, entries, packet_arena};
@@ -27,40 +27,48 @@ const SILENCE_US: u64 = 1_500_000;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "e", rename_all = "lowercase", deny_unknown_fields)]
 pub(crate) enum Line {
-    /// A log's first line: the run it belongs to and the workload it states.
-    Profile {
-        run: String,
-        cycle: u64,
-        seed: u64,
-        keys: u64,
-        class: (usize, usize),
-        verify: Option<u64>,
-        at_ns: u64,
-    },
-    /// A fill or a GET that the load scheduled, or an invalidation whose first frame the client took.
-    Sent {
-        seq: u64,
-        op: String,
-        key: u64,
-        version: u64,
-        at_ns: u64,
-    },
-    Ended {
-        seq: u64,
-        op: String,
-        key: u64,
-        version: u64,
-        out: String,
-        at_ns: u64,
-    },
+    Profile(Profile),
+    /// The wire client took the operation: a fill's PUT, a GET, or the first frame of an invalidation.
+    Sent(Sent),
+    Ended(Ended),
     Burst {
         at_ns: u64,
     },
     /// A log's last line, with the word of how the run ended.
     Boundary {
         word: String,
-        at_ns: u64,
     },
+}
+
+/// A log's first line: the run it belongs to and the workload it states.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Profile {
+    pub(crate) run: String,
+    pub(crate) cycle: u64,
+    pub(crate) seed: u64,
+    pub(crate) keys: u64,
+    pub(crate) class: (usize, usize),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Sent {
+    pub(crate) seq: u64,
+    pub(crate) op: String,
+    pub(crate) key: u64,
+    pub(crate) version: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Ended {
+    pub(crate) seq: u64,
+    pub(crate) op: String,
+    pub(crate) key: u64,
+    pub(crate) version: u64,
+    pub(crate) out: String,
+    pub(crate) at_ns: u64,
 }
 
 pub(crate) struct Given {
@@ -77,7 +85,7 @@ pub(crate) struct Given {
     pub(crate) control: Option<SocketAddr>,
     pub(crate) steady_ms: u64,
     pub(crate) limit_s: u64,
-    pub(crate) verify: Option<u64>,
+    pub(crate) verify: Option<PathBuf>,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -96,19 +104,13 @@ struct Flight {
     doing: Stage,
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Tally {
-    pub(crate) acked_fills: u64,
-    pub(crate) hits: u64,
-    pub(crate) acked_invalidations: u64,
-    pub(crate) ended: u64,
-}
-
 struct Load<'g> {
     given: &'g Given,
+    limits: Limits,
     log: std::io::BufWriter<std::fs::File>,
     keys: Vec<Key>,
     flights: Vec<Flight>,
+    probes: Vec<(Op, u64)>,
     retiring: Vec<Retire>,
     asked: u64,
     seq: u64,
@@ -117,7 +119,6 @@ struct Load<'g> {
     refill: u64,
     seeded_us: Option<u64>,
     burst: bool,
-    tally: Tally,
     failed: Option<String>,
 }
 
@@ -129,16 +130,6 @@ impl Load<'_> {
         if let Err(error) = written {
             self.failed.get_or_insert(format!("log: {error}"));
         }
-    }
-
-    fn sent(&mut self, seq: u64, request: Request) {
-        self.line(&Line::Sent {
-            seq,
-            op: request.op.word().to_owned(),
-            key: request.key,
-            version: request.version,
-            at_ns: now_ns(),
-        });
     }
 
     fn in_flight(&self, op: Op) -> u32 {
@@ -155,74 +146,70 @@ impl Load<'_> {
             version,
             class: 0,
         };
-        let classes = std::slice::from_ref(&self.given.class);
-        let Some(doing) = Stage::of(request, classes, self.given.seed, now_us) else {
+        let shape = (std::slice::from_ref(&self.given.class), self.limits);
+        let Some(doing) = Stage::of(request, shape, self.given.seed, now_us) else {
             (self.failed).get_or_insert(format!("the class admits no {}", op.word()));
             return;
         };
         self.seq += 1;
-        let (seq, logged) = (self.seq, op != Op::Invalidate);
-        if logged {
-            self.sent(seq, request);
-        }
         let state = &mut self.keys[key as usize];
         match op {
             Op::Fill => {
-                (state.busy, state.sent) = (true, version);
+                (state.busy, state.sent) = (true, state.sent.max(version));
                 self.fills_left = self.fills_left.saturating_sub(1);
             }
             Op::Invalidate => (state.busy, state.invalidated) = (true, true),
             Op::Get => {}
         }
         self.flights.push(Flight {
-            seq,
-            logged,
+            seq: self.seq,
+            logged: false,
             request,
             end_us: now_us.saturating_add(WAIT_US),
             doing,
         });
     }
 
-    fn end(&mut self, at: usize, outcome: Outcome, verified: Option<Verified>) {
+    fn end(&mut self, at: usize, outcome: Outcome, verified: Option<Verified>, unsent: bool) {
         let flight = self.flights.swap_remove(at);
         let Request {
             op, key, version, ..
         } = flight.request;
         let (seed, staged) = (self.given.seed, self.given.class.staged());
-        let top = self.given.verify.unwrap_or(self.keys[key as usize].sent);
-        let taken = verified.is_some();
-        let found = verified.and_then(|verified| {
-            let equal = |version: &u64| content(seed, key, *version, staged) == verified.bytes;
-            (1..=top).rev().find(equal)
-        });
-        // A GET whose bytes equal no version's, or whose answer has another shape than the class, is mismatched.
+        let state = &mut self.keys[key as usize];
+        let (ordered, part) = flight.doing.taken().unwrap_or((true, &[]));
+        let seen = verified.as_ref().map_or(part, |verified| &verified.bytes);
+        let of = |version: &u64| content(seed, key, *version, staged).starts_with(seen);
+        let found = (1..=state.sent).rev().filter(|_| op == Op::Get).find(of);
+        let torn = !ordered || verified.is_some() || (found.is_none() && !seen.is_empty());
         let (outcome, version) = match (op, outcome, found) {
-            (Op::Get, Outcome::Hit, Some(found)) => (outcome, found),
-            (Op::Get, Outcome::Hit, None) => (Outcome::Mismatched, 0),
-            (Op::Get, Outcome::Error, _) if taken => (Outcome::Mismatched, 0),
+            (Op::Get, Outcome::Hit, Some(found)) if seen.len() == staged => (outcome, found),
+            (Op::Get, Outcome::Hit, _) => (Outcome::Mismatched, 0),
+            (Op::Get, Outcome::Error, _) if torn => (Outcome::Mismatched, 0),
             _ => (outcome, version),
         };
-        let state = &mut self.keys[key as usize];
         state.busy &= op == Op::Get;
-        match (op, outcome) {
-            (Op::Fill, Outcome::Acked) => {
-                state.acked = state.acked.max(version);
-                self.tally.acked_fills += 1;
+        match (op, outcome, self.given.verify.is_some()) {
+            (Op::Fill, Outcome::Acked, false) => state.acked = state.acked.max(version),
+            (Op::Get, Outcome::Miss, true) if !state.invalidated => {
+                state.invalidated = true;
+                self.probes.push((Op::Fill, key));
             }
-            (Op::Invalidate, Outcome::Acked) => self.tally.acked_invalidations += 1,
-            (Op::Get, Outcome::Hit) => self.tally.hits += 1,
+            (Op::Fill, _, true) => self.probes.push((Op::Get, key)),
             _ => {}
         }
-        self.tally.ended += 1;
         if flight.logged {
-            self.line(&Line::Ended {
-                seq: flight.seq,
-                op: op.word().to_owned(),
+            let out = if unsent { "unsent" } else { outcome.word() }.to_owned();
+            let (seq, op) = (flight.seq, op.word().to_owned());
+            let at_ns = now_ns();
+            self.line(&Line::Ended(Ended {
+                seq,
+                op,
                 key,
                 version,
-                out: outcome.word().to_owned(),
-                at_ns: now_ns(),
-            });
+                out,
+                at_ns,
+            }));
         }
     }
 
@@ -231,7 +218,7 @@ impl Load<'_> {
         while let Some(invalidated) = client.take_invalidated() {
             let asked = |flight: &Flight| flight.doing.acknowledged(&invalidated);
             if let Some(at) = self.flights.iter().position(asked) {
-                self.end(at, Outcome::Acked, None);
+                self.end(at, Outcome::Acked, None, false);
             }
         }
         self.retiring.retain(|retire| !retire.retired(client));
@@ -243,16 +230,20 @@ impl Load<'_> {
                 end_us: flight.end_us,
             };
             let step = flight.doing.step(client, flight.request, deadlines, (0, 0));
-            let offered = !flight.logged && flight.doing.offered();
-            flight.logged |= offered;
-            let (seq, request) = (flight.seq, flight.request);
-            if offered {
-                self.sent(seq, request);
+            if !flight.logged && flight.doing.offered() {
+                flight.logged = true;
+                let (seq, request) = (flight.seq, flight.request);
+                self.line(&Line::Sent(Sent {
+                    seq,
+                    op: request.op.word().to_owned(),
+                    key: request.key,
+                    version: request.version,
+                }));
             }
             self.retiring.extend(step.retire);
-            match step.outcome {
-                Some(outcome) => self.end(at, outcome, step.verified),
-                None => at += 1,
+            match (step.outcome, step.unsent()) {
+                (Some(outcome), unsent) => self.end(at, outcome, step.verified, unsent),
+                (None, _) => at += 1,
             }
         }
         report.accepted
@@ -268,6 +259,11 @@ impl Load<'_> {
         while self.cursor < keys && self.in_flight(op) < most {
             self.start(op, self.cursor, u64::from(seeding), now_us);
             self.cursor += 1;
+        }
+        while self.flights.len() < given.gets as usize
+            && let Some((op, key)) = self.probes.pop()
+        {
+            self.start(op, key, u64::from(op == Op::Fill), now_us);
         }
         if !seeding || self.cursor < keys {
             return;
@@ -315,7 +311,7 @@ impl Load<'_> {
     }
 }
 
-pub(crate) fn run(given: &Given) -> Result<Tally, String> {
+pub(crate) fn run(given: &Given) -> Result<(), String> {
     let slots = given.gets.saturating_add(given.puts).saturating_add(2);
     let mut budget = EngineBudget::new(1 << 26);
     let releases = Releases::new(slots, &mut budget).map_err(|error| format!("{error:?}"))?;
@@ -387,9 +383,11 @@ pub(crate) fn run(given: &Given) -> Result<Tally, String> {
         .map_err(|error| format!("{}: {error}", given.log.display()))?;
     let mut load = Load {
         given,
+        limits: limits(std::slice::from_ref(&given.class)),
         log: std::io::BufWriter::new(log),
         keys: vec![Key::default(); usize::try_from(given.keys).unwrap_or(0)],
         flights: Vec::new(),
+        probes: Vec::new(),
         retiring: Vec::new(),
         asked: 0,
         seq: 0,
@@ -398,18 +396,36 @@ pub(crate) fn run(given: &Given) -> Result<Tally, String> {
         refill: 0,
         seeded_us: None,
         burst: false,
-        tally: Tally::default(),
         failed: None,
     };
-    load.line(&Line::Profile {
-        run: given.named.0.clone(),
-        cycle: given.named.1,
-        seed: given.seed,
-        keys: given.keys,
-        class: (given.class.metadata, given.class.body),
-        verify: given.verify,
-        at_ns: now_ns(),
-    });
+    if let Some(path) = &given.verify {
+        let log = std::fs::read_to_string(path)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        for line in log.lines() {
+            let line =
+                serde_json::from_str(line).map_err(|error| format!("the load's log: {error}"))?;
+            if let Line::Sent(Sent {
+                op, key, version, ..
+            }) = line
+                && let Some(state) = load.keys.get_mut(key as usize).filter(|_| op == "fill")
+            {
+                state.sent = state.sent.max(version);
+            }
+        }
+    }
+    let (run, cycle) = given.named.clone();
+    let (seed, keys, class) = (
+        given.seed,
+        given.keys,
+        (given.class.metadata, given.class.body),
+    );
+    load.line(&Line::Profile(Profile {
+        run,
+        cycle,
+        seed,
+        keys,
+        class,
+    }));
     let held = super::word("held", &given.named);
     let started = Instant::now();
     let (mut heard, limit_us) = (None, given.limit_s.saturating_mul(1_000_000));
@@ -438,7 +454,8 @@ pub(crate) fn run(given: &Given) -> Result<Tally, String> {
             }
             _ => {}
         }
-        if given.verify.is_some() && load.cursor >= given.keys && load.flights.is_empty() {
+        let read = load.cursor >= given.keys && load.flights.is_empty() && load.probes.is_empty();
+        if given.verify.is_some() && read {
             break "verified";
         }
         if heard.is_some_and(|heard| now_us.saturating_sub(heard) > SILENCE_US) {
@@ -448,15 +465,13 @@ pub(crate) fn run(given: &Given) -> Result<Tally, String> {
             break "limit";
         }
     };
-    load.line(&Line::Boundary {
-        word: word.to_owned(),
-        at_ns: now_ns(),
-    });
+    let word = word.to_owned();
+    load.line(&Line::Boundary { word: word.clone() });
     (load.log.flush()).map_err(|error| format!("log: {error}"))?;
     let unfinished = word == "session-failed" || (given.verify.is_some() && word != "verified");
     match load.failed.take() {
         Some(why) => Err(why),
         None if unfinished => Err(format!("the client ended by {word}")),
-        None => Ok(load.tally),
+        None => Ok(()),
     }
 }

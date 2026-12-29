@@ -6,8 +6,8 @@
 //!   serves over its in-memory link alone.
 //! - ONE-ARMING: [`arming`] installs one [`Armed`] on a thread, and the guard it returns removes that value on
 //!   drop.
-//! - HELD-BEFORE-PREEMPT: [`Hold::park`] sends `held` only after it created `cell-cut-went.<ordinal>` and
-//!   published `cell-cut-held.<ordinal>`, and waits for the former owner's word only after the send succeeds.
+//! - HELD-BEFORE-PREEMPT: [`Hold::park`] sends `held` only after it created `cell-cut-went.<ordinal>`, and
+//!   waits for the former owner's word only after the send succeeds.
 //! - OWN-RUN-WORD: a datagram releases a hold or starts a client's burst only where its bytes are [`word`] for
 //!   the receiver's own run and cycle.
 //! - ONE-READ: a thread that holds an arming takes the shape, the PUT cap and the fills from it, so one start
@@ -146,21 +146,14 @@ impl Hold {
             return;
         }
         let went = created(&self.dir.join(format!("cell-cut-went.{}", self.ordinal)));
-        let held_ns = ring::now_ns();
-        let name = format!("cell-cut-held.{}", self.ordinal);
-        let line = format!("{{\"held_ns\":{held_ns}}}\n");
-        let told_held = went.is_ok()
-            && state::publish(&self.dir, &name, line.as_bytes()).is_ok()
-            && (self.socket.send_to(&word("held", &self.named), self.tell)).is_ok();
+        let held = word("held", &self.named);
+        let told_held = went.is_ok() && self.socket.send_to(&held, self.tell).is_ok();
         let until = Instant::now() + self.wait;
         let by = match told_held && heard(&self.socket, &word("full", &self.named), Some(until)) {
             true => "signal",
             false => "limit",
         };
-        let line = serde_json::json!({
-            "run": self.named.0, "cycle": self.named.1, "held_ns": held_ns,
-            "went_ns": ring::now_ns(), "by": by,
-        });
+        let line = serde_json::json!({"run": self.named.0, "cycle": self.named.1, "by": by});
         let written =
             went.and_then(|mut file| writeln!(file, "{line}").map_err(|error| error.to_string()));
         if let Err(why) = written {
@@ -308,10 +301,15 @@ fn full((shape, open_writes): (AttachShape, u32)) -> Result<ring::Held, String> 
     })
 }
 
-/// The full load that the record `text` derives: the shape's read commands and its open writes.
-pub(crate) fn full_of(text: &str) -> Result<ring::Held, String> {
-    let stated = serde_json::from_str(text).map_err(|error| format!("{ARMING}: {error}"))?;
-    full(planned(&stated)?)
+pub(crate) fn shape_of(text: &str) -> Result<(ring::Held, u32, u32), String> {
+    let stated: Stated =
+        serde_json::from_str(text).map_err(|error| format!("{ARMING}: {error}"))?;
+    let planned = planned(&stated)?;
+    Ok((
+        full(planned)?,
+        stated.rated.queue,
+        u32::from(planned.0.table_depth),
+    ))
 }
 
 /// A start's shape under the directory's record, with the PUT cap and the fills the journal is sized for

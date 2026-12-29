@@ -6,13 +6,16 @@
 //!   workload than the load's log, or that leaves a rule unread is void.
 //! - FAIL-OVER-VOID: a broken promise is a failure under its point, also in a record that is void, and the
 //!   reason then states both.
-//! - LOSS-BOUND: a cut takes at most [`most_lost`] acknowledged fills, and none whose acknowledgment the log
-//!   holds ahead of the `sent` row of a fill that is kept.
+//! - ACKED-AHEAD: a former-owner GET hit returns a version at least as recent as every fill version and
+//!   strictly newer than every invalidation version acknowledged before the GET's `sent` row. Both comparisons
+//!   use log order.
+//! - LOSS-BOUND: the next owner answers with a fill's version only when that fill's `sent` row precedes the
+//!   first lost fill's acknowledgment. The lost fills and the acknowledged fills whose `sent` row follows that
+//!   acknowledgment number at most [`most_lost`] together.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use super::super::owner::BOUNDS;
-use super::load::Line;
+use super::load::{Line, Profile};
 use super::ring::{Held, Named, Stated, UNSET};
 use crate::failover::evidence::PREEMPT_ABORTED;
 use crate::storage::{DeviceStatus, delta_room};
@@ -20,15 +23,26 @@ use crate::storage::{DeviceStatus, delta_room};
 /// The most nanoseconds between the count a cut is credited with and the cut: a kill's look and its signal, a
 /// takeover's entry ahead of the shut-out and the shut-out's entry.
 const COUNT_AGE_NS: u64 = 1_000_000;
-/// A fill's journal record at its least: a part header of 16 bytes and an INSERT body of 72 with one extent
-/// of 8.
-const FILL_RECORD: usize = 96;
+/// `BLOCK_HEAD` is the payload bytes of a journal block ahead of its first part, `PART` a part's header, and
+/// `FILL_BODY` the least body of a fill's record: an INSERT of 72 bytes with one extent of 8.
+const BLOCK_HEAD: usize = 10;
+const PART: usize = 16;
+const FILL_BODY: usize = 80;
 
-/// The most acknowledged fills a cut can take. An acknowledged fill is lost where its record lies in a
-/// journal block that is not durable, the suffix holds at most `queue_blocks` such blocks, and one record
-/// more can end in the first of them.
+/// `most_lost` returns the maximum number of fill records that can end in the nondurable suffix, which contains
+/// at most `queue_blocks` journal blocks. The first block opens with the last body byte of a record begun
+/// ahead of it. Each block packs whole records and begins one more when a header and a body byte fit.
 pub(crate) fn most_lost() -> u64 {
-    1 + (BOUNDS.limits.queue_blocks * delta_room() / FILL_RECORD) as u64
+    let (record, mut ends, mut carried) = (PART + FILL_BODY, 0, 1);
+    for _ in 0..crate::host::plan::SUFFIX.limits.queue_blocks {
+        let opening = if carried > 0 { PART + carried } else { 0 };
+        let room = (delta_room() - BLOCK_HEAD).saturating_sub(opening);
+        ends += usize::from(carried > 0) + room / record;
+        carried = (room % record)
+            .checked_sub(PART + 1)
+            .map_or(0, |body| FILL_BODY - 1 - body);
+    }
+    ends as u64
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,12 +74,11 @@ pub(crate) enum Verdict {
     Fail(u8, String),
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Counts {
-    pub(crate) fills: u64,
-    pub(crate) invalidations: u64,
-    pub(crate) hits: u64,
-}
+/// Acknowledged fills, acknowledged invalidations and hits, at [`FILLS`], [`INVALIDATIONS`] and [`HITS`].
+pub(crate) type Counts = [u64; 3];
+pub(crate) const FILLS: usize = 0;
+pub(crate) const INVALIDATIONS: usize = 1;
+pub(crate) const HITS: usize = 2;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct Judged {
@@ -76,8 +89,9 @@ pub(crate) struct Judged {
     /// What the former owner acknowledged and served over the whole load, and from the burst's start on.
     pub(crate) acked: Counts,
     pub(crate) burst: Counts,
-    /// Each lost fill's key and version, and the nanoseconds from its acknowledgment to the last reply.
-    pub(crate) lost: Vec<(u64, u64, u64)>,
+    /// Each entry records the lost fill's key and version, the version returned for that key (0 for a miss),
+    /// and the elapsed nanoseconds from the fill's acknowledgment to the load's last `acked`, `hit` or `miss`.
+    pub(crate) lost: Vec<(u64, u64, u64, u64)>,
 }
 
 /// The first void reason and the first failure of one judgment.
@@ -110,7 +124,6 @@ fn counted(ring: &Stated, evidence: &Evidence<'_>, judged: &mut Judged) -> Resul
         let kept = usize::try_from(at.checked_sub(ring.first)?).ok()?;
         (ring.entries.get(kept).copied()).filter(|(at_ns, _)| *at_ns != UNSET)
     };
-    let since = |from: u64, to: u64| (to != UNSET).then(|| to.checked_sub(from)).flatten();
     let held = match &evidence.cut {
         Cut::Kill { .. } => {
             if ring.shut.is_some() {
@@ -120,7 +133,9 @@ fn counted(ring: &Stated, evidence: &Evidence<'_>, judged: &mut Judged) -> Resul
             if ring.entries.last() != Some(&(look, held)) {
                 return Err("the end's look and count are not the ring's last entry".to_owned());
             }
-            let took = since(look, signal).ok_or("the signal's time stands ahead of the look's")?;
+            let took = signal
+                .checked_sub(look)
+                .ok_or("the signal's time stands ahead of the look's")?;
             judged.look_to_signal_ns = Some(took);
             if took > COUNT_AGE_NS {
                 return Err(format!("{took} ns lie between the look and the signal"));
@@ -152,8 +167,10 @@ fn counted(ring: &Stated, evidence: &Evidence<'_>, judged: &mut Judged) -> Resul
                     "the former owner's word stands at {told:?}, below the full load"
                 ));
             }
-            judged.told_to_shut_ns = since(told_ns, shut_ns);
-            judged.ahead_to_shut_ns = since(told_ns, ahead_ns).and(since(ahead_ns, shut_ns));
+            judged.told_to_shut_ns = shut_ns.checked_sub(told_ns);
+            judged.ahead_to_shut_ns = ahead_ns
+                .checked_sub(told_ns)
+                .and(shut_ns.checked_sub(ahead_ns));
             match judged.ahead_to_shut_ns {
                 Some(age) if age <= COUNT_AGE_NS => held,
                 age => {
@@ -171,80 +188,55 @@ fn counted(ring: &Stated, evidence: &Evidence<'_>, judged: &mut Judged) -> Resul
     }
 }
 
-/// A log's run, its seed, keys and class, and its rows between the profile and the boundary.
-type Log = (Named, (u64, u64, (usize, usize)), Vec<Line>);
-
-/// The log `log`, which opens with a profile and ends with the boundary `end`.
-fn read(log: &str, end: &str) -> Result<Log, String> {
+fn read(log: &str, end: &str) -> Result<(Profile, Vec<Line>), String> {
     let parsed = |(at, line): (usize, &str)| {
         serde_json::from_str(line).map_err(|error| format!("log line {}: {error}", at + 1))
     };
     let mut rows: Vec<Line> = (log.lines().enumerate().map(parsed)).collect::<Result<_, _>>()?;
     match rows.pop() {
-        Some(Line::Boundary { word, .. }) if word == end => {}
+        Some(Line::Boundary { word }) if word == end => {}
         last => {
             return Err(format!(
                 "log ends with {last:?} and not with the boundary {end}"
             ));
         }
     }
-    let first = (!rows.is_empty()).then(|| rows.remove(0));
-    let Some(Line::Profile {
-        run,
-        cycle,
-        seed,
-        keys,
-        class,
-        ..
-    }) = first
-    else {
-        return Err("log opens with no profile".to_owned());
-    };
-    Ok(((run, cycle), (seed, keys, class), rows))
+    match (!rows.is_empty()).then(|| rows.remove(0)) {
+        Some(Line::Profile(profile)) => Ok((profile, rows)),
+        _ => Err("log opens with no profile".to_owned()),
+    }
 }
 
-/// Calls `each` with every row whose pair stands: a `sent` row opens its sequence number once, and an
-/// `ended` row closes the open row of its sequence number, operation and key, and for a fill or an
-/// invalidation of its version.
 fn paired<'l>(
-    rows: &'l [Line],
+    (rows, keys): (&'l [Line], u64),
     mut each: impl FnMut(&'l Line) -> Result<(), String>,
 ) -> Result<(), String> {
     let mut open = BTreeMap::new();
     for row in rows {
         let paired = match row {
-            Line::Sent {
-                seq,
-                op,
-                key,
-                version,
-                ..
-            } => open.insert(*seq, (op, *key, *version)).is_none(),
-            Line::Ended {
-                seq,
-                op,
-                key,
-                version,
-                ..
-            } => (open.remove(seq)).is_some_and(|sent| {
-                (sent.0, sent.1) == (op, *key) && (op == "get" || sent.2 == *version)
-            }),
+            Line::Sent(sent) => sent.key < keys && open.insert(sent.seq, Some(sent)).is_none(),
+            Line::Ended(end) => {
+                (open.get_mut(&end.seq).and_then(Option::take)).is_some_and(|sent| {
+                    (&sent.op, sent.key) == (&end.op, end.key)
+                        && (end.op == "get" || sent.version == end.version)
+                })
+            }
             Line::Burst { .. } => true,
-            Line::Profile { .. } | Line::Boundary { .. } => false,
+            Line::Profile(_) | Line::Boundary { .. } => false,
         };
         if !paired {
-            return Err(format!("log row {row:?} pairs with no row"));
+            return Err(format!(
+                "log row {row:?} names a key beyond the profile's or pairs with no row"
+            ));
         }
         each(row)?;
     }
     Ok(())
 }
 
-/// One fill of a key: the fill acknowledgments the log held at its `sent` row, and its end.
 struct Fill {
     version: u64,
     behind: u64,
-    /// The acknowledgment's order among the load's fill acknowledgments and its time.
     acked: Option<(u64, u64)>,
     refused: bool,
 }
@@ -252,9 +244,15 @@ struct Fill {
 #[derive(Default)]
 struct Key {
     fills: Vec<Fill>,
-    /// The highest version of an acknowledged invalidation, and of one whose frame the client sent.
+    filled: u64,
     invalidated: u64,
     asked: u64,
+}
+
+impl Key {
+    fn sent(&self, version: u64) -> bool {
+        (self.fills.iter()).any(|fill| fill.version == version && !fill.refused)
+    }
 }
 
 #[derive(Default)]
@@ -262,81 +260,67 @@ struct Load {
     keys: BTreeMap<u64, Key>,
     acked: Counts,
     burst: Option<Counts>,
+    unsettled: bool,
+    served: BTreeSet<(u64, u64)>,
     last_reply: u64,
-    /// The first broken promise among the former owner's own answers.
     fail: Option<(u8, String)>,
 }
 
-fn walked(rows: &[Line]) -> Result<Load, String> {
+fn walked(rows: &[Line], keys: u64) -> Result<Load, String> {
     let mut load = Load::default();
-    // The acknowledged invalidation of a GET's key at that GET's `sent` row, by sequence number.
-    let mut levels = BTreeMap::new();
-    paired(rows, |row| {
-        let (seq, op, key, version) = match row {
-            Line::Sent {
-                seq,
-                op,
-                key,
-                version,
-                ..
-            } => {
-                let told = load.keys.entry(*key).or_default();
-                match op.as_str() {
+    // `floors` records each GET's minimum valid hit version by sequence number at send time.
+    let mut floors = BTreeMap::new();
+    paired((rows, keys), |row| {
+        let end = match row {
+            Line::Sent(sent) => {
+                let told = load.keys.entry(sent.key).or_default();
+                match sent.op.as_str() {
                     "fill" => told.fills.push(Fill {
-                        version: *version,
-                        behind: load.acked.fills,
+                        version: sent.version,
+                        behind: load.acked[FILLS],
                         acked: None,
                         refused: false,
                     }),
-                    "invalidate" => told.asked = told.asked.max(*version),
-                    _ => drop(levels.insert(*seq, told.invalidated)),
+                    "invalidate" => told.asked = told.asked.max(sent.version),
+                    _ => drop(floors.insert(
+                        sent.seq,
+                        told.filled.max(told.invalidated.saturating_add(1)),
+                    )),
                 }
                 return Ok(());
             }
-            Line::Ended {
-                seq,
-                op,
-                key,
-                version,
-                ..
-            } => (seq, op.as_str(), *key, *version),
+            Line::Ended(end) => end,
             Line::Burst { .. } if load.burst.is_none() => {
                 load.burst = Some(Counts::default());
+                load.unsettled = (load.keys.values()).any(|told| told.asked > told.invalidated);
                 return Ok(());
             }
             _ => return Err("log holds a second burst".to_owned()),
         };
-        let Line::Ended { out, at_ns, .. } = row else {
-            return Ok(());
-        };
+        let (key, version) = (end.key, end.version);
         let told = load.keys.entry(key).or_default();
         let fill = (told.fills.iter_mut().rev()).find(|fill| fill.version == version);
-        let mut counted = Counts::default();
-        match (op, out.as_str(), fill) {
+        let mut counted = None;
+        match (end.op.as_str(), end.out.as_str(), fill) {
             ("fill", "acked", Some(fill)) => {
-                counted.fills = 1;
-                fill.acked = Some((load.acked.fills + 1, *at_ns));
+                counted = Some(FILLS);
+                fill.acked = Some((load.acked[FILLS] + 1, end.at_ns));
+                told.filled = told.filled.max(version);
             }
-            ("fill", "refused", Some(fill)) => fill.refused = true,
+            ("fill", "refused" | "unsent", Some(fill)) => fill.refused = true,
             ("invalidate", "acked", _) => {
-                counted.invalidations = 1;
+                counted = Some(INVALIDATIONS);
                 told.invalidated = told.invalidated.max(version);
             }
-            ("get", "hit", fill) => {
-                counted.hits = 1;
-                let level = levels.remove(seq).unwrap_or(0);
-                let broken = match fill {
-                    _ if version <= level => Some((
-                        4,
-                        "at or below an invalidation acknowledged ahead of the GET",
-                    )),
-                    Some(fill) if !fill.refused => None,
-                    _ => Some((5, "which no fill sent")),
-                };
-                if let Some((point, how)) = broken {
-                    let why =
-                        format!("the former owner served key {key} at version {version}, {how}");
-                    load.fail.get_or_insert((point, why));
+            ("get", "hit", _) => {
+                counted = Some(HITS);
+                load.served.insert((key, version));
+                if floors.remove(&end.seq).is_some_and(|floor| version < floor) {
+                    let why = format!(
+                        "the former owner served key {key} at version {version}, below what it \
+                         acknowledged ahead of that GET"
+                    );
+                    load.fail.get_or_insert((4, why));
                 }
             }
             ("get", "mismatched", _) => {
@@ -346,34 +330,24 @@ fn walked(rows: &[Line]) -> Result<Load, String> {
             }
             _ => {}
         }
-        for counts in [Some(&mut load.acked), load.burst.as_mut()]
-            .into_iter()
-            .flatten()
-        {
-            counts.fills += counted.fills;
-            counts.invalidations += counted.invalidations;
-            counts.hits += counted.hits;
+        if let Some(at) = counted {
+            load.acked[at] += 1;
+            load.burst.iter_mut().for_each(|burst| burst[at] += 1);
         }
-        if matches!(out.as_str(), "acked" | "hit" | "miss") {
-            load.last_reply = load.last_reply.max(*at_ns);
+        if matches!(end.out.as_str(), "acked" | "hit" | "miss") {
+            load.last_reply = load.last_reply.max(end.at_ns);
         }
         Ok(())
     })?;
+    // `walked` checks served versions after the walk because a fill's refusal can follow a hit for that version.
+    let unsent = |(key, version): &&(u64, u64)| !load.keys[key].sent(*version);
+    if let Some((key, version)) = load.served.iter().find(unsent) {
+        let why = format!(
+            "the former owner served key {key} at version {version}, which no fill sent or which it refused"
+        );
+        load.fail.get_or_insert((5, why));
+    }
     Ok(load)
-}
-
-/// Each key's one answer of the next owner: its outcome and its version.
-fn answered(rows: &[Line]) -> Result<BTreeMap<u64, (&str, u64)>, String> {
-    let mut answers = BTreeMap::new();
-    paired(rows, |row| match row {
-        Line::Ended {
-            key, version, out, ..
-        } if answers.insert(*key, (out.as_str(), *version)).is_some() => {
-            Err(format!("log answers key {key} twice"))
-        }
-        _ => Ok(()),
-    })?;
-    Ok(answers)
 }
 
 pub(crate) fn judge(evidence: &Evidence<'_>) -> (Verdict, Judged) {
@@ -403,14 +377,16 @@ fn judged_of(evidence: &Evidence<'_>, judged: &mut Judged, found: &mut Found) {
             None
         }
     };
-    let read_load = read(evidence.load, "silent");
-    let walked =
-        read_load.and_then(|(named, workload, rows)| Ok((named, workload, walked(&rows)?)));
-    let (named, workload, mut load) = match walked {
+    let walked = read(evidence.load, "silent")
+        .and_then(|(profile, rows)| Ok((walked(&rows, profile.keys)?, profile)));
+    let (mut load, profile) = match walked {
         Ok(load) => load,
         Err(why) => return found.void(format!("the load's {why}")),
     };
-    let burst = load.burst.unwrap_or_default();
+    let (named, burst) = (
+        (profile.run.clone(), profile.cycle),
+        load.burst.unwrap_or_default(),
+    );
     (judged.acked, judged.burst) = (load.acked, burst);
     if let Some((point, why)) = load.fail.take() {
         found.fail(point, why);
@@ -427,18 +403,19 @@ fn judged_of(evidence: &Evidence<'_>, judged: &mut Judged, found: &mut Found) {
             ));
         }
     }
-    let invalidations = match evidence.cut {
-        Cut::Kill { .. } => burst.invalidations,
-        Cut::Takeover { .. } => load.acked.invalidations,
+    let unsettled = match evidence.cut {
+        Cut::Kill { .. } => burst[INVALIDATIONS] == 0,
+        Cut::Takeover { .. } => {
+            load.acked[INVALIDATIONS] == 0 || load.unsettled || burst[INVALIDATIONS] > 0
+        }
     };
-    if burst.fills == 0 || burst.hits == 0 || invalidations == 0 {
-        let why = "the load holds no burst, or behind its start no acknowledged fill, no hit or, for a kill, \
-                   no acknowledged invalidation";
+    if burst[FILLS] == 0 || burst[HITS] == 0 || unsettled {
+        let why = "the load holds no burst, or behind it no acknowledged fill, no hit or, for a kill, no \
+                   acknowledged invalidation; or a takeover's invalidations are not each acknowledged ahead of it";
         found.void(why.to_owned());
     }
-    let most = most_lost();
-    if load.acked.fills <= most {
-        let acked = load.acked.fills;
+    let (most, acked) = (most_lost(), load.acked[FILLS]);
+    if acked <= most {
         found.void(format!(
             "the load acknowledged {acked} fills, no more than the {most} a cut can take"
         ));
@@ -452,86 +429,96 @@ fn judged_of(evidence: &Evidence<'_>, judged: &mut Judged, found: &mut Found) {
         } => return found.fail(2, "the successor's start was refused".to_owned()),
         Cut::Kill { .. } | Cut::Takeover { .. } => {}
     }
-    let verified = read(evidence.verify, "verified");
-    let (told, rows) = match verified {
-        Ok((other, stated, rows)) => ((other, stated), rows),
+    let rows = match read(evidence.verify, "verified") {
+        Ok((told, rows)) if told == profile => rows,
+        Ok((told, _)) => {
+            return found.void(format!(
+                "the verification's log states {told:?} and the load's another"
+            ));
+        }
         Err(why) => return found.void(format!("the verification's {why}")),
     };
-    if told != (named, workload) {
-        return found.void(format!(
-            "the verification's log states {told:?} and the load's another"
-        ));
+    let mut answers = BTreeMap::<u64, Vec<(&str, &str, u64)>>::new();
+    let answered = paired((&rows, profile.keys), |row| {
+        if let Line::Ended(end) = row {
+            let rows = answers.entry(end.key).or_default();
+            rows.push((end.op.as_str(), end.out.as_str(), end.version));
+        }
+        Ok(())
+    });
+    if let Err(why) = answered {
+        return found.void(format!("the verification's {why}"));
     }
-    let answers = match answered(&rows) {
-        Ok(answers) => answers,
-        Err(why) => return found.void(format!("the verification's {why}")),
-    };
     let (unsent, mut kept, mut lost) = (Key::default(), 0, Vec::new());
-    for key in 0..workload.1 {
+    for key in 0..profile.keys {
         let told = load.keys.get(&key).unwrap_or(&unsent);
-        let sent =
-            |version| (told.fills.iter()).any(|fill| fill.version == version && !fill.refused);
-        let at = match answers.get(&key).copied() {
-            Some(("miss", _)) => 0,
-            Some(("hit", at)) if at <= told.invalidated => {
-                let below = told.invalidated;
-                let why = format!(
-                    "key {key} answers version {at} at or below its acknowledged invalidation of {below}"
-                );
-                found.fail(4, why);
+        let below = told.invalidated;
+        let at = match answers.get(&key).map_or(&[][..], Vec::as_slice) {
+            [("get", "hit", at)] if *at > below && told.sent(*at) => Ok(*at),
+            [("get", "hit", at)] if *at > below => {
+                Err((5, format!("version {at}, which no fill sent")))
+            }
+            [("get", "hit", at)] => Err((4, format!("version {at}"))),
+            [("get", "mismatched", _)] => Err((5, "bytes of no whole version".to_owned())),
+            [("get", "miss", _), ("fill", put, 1), ("get", after, _)] => match (*put, *after) {
+                ("refused", "miss") => Ok(0),
+                _ if below == 0 => Ok(0),
+                ends => {
+                    let taken = u8::from(matches!(ends, ("acked", _) | (_, "hit")));
+                    let how = "a miss, with a fill of version 1 and the GET behind it ending";
+                    Err((4 * taken, format!("{how} {ends:?}")))
+                }
+            },
+            other => Err((0, format!("{other:?}"))),
+        };
+        let at = match at {
+            Ok(at) => at,
+            Err((0, how)) => {
+                found.void(format!("key {key}: the next owner's rows read {how}"));
                 continue;
             }
-            Some(("hit", at)) if sent(at) => at,
-            Some(("hit", at)) => {
+            Err((point, how)) => {
                 found.fail(
-                    5,
-                    format!("key {key} answers version {at}, which no fill sent"),
+                    point,
+                    format!("key {key}, invalidated through {below}, answers {how}"),
                 );
-                continue;
-            }
-            Some(("mismatched", _)) => {
-                found.fail(5, format!("key {key} answers bytes of no whole version"));
-                continue;
-            }
-            other => {
-                found.void(format!(
-                    "key {key}: the next owner's answer reads {other:?}"
-                ));
                 continue;
             }
         };
-        // An invalidation that the client sent may have removed the key's versions at or below its own.
-        let excused = told.invalidated.max(told.asked);
+        let floor = if at == 0 { told.asked } else { at };
         for fill in &told.fills {
             match fill.acked {
                 _ if fill.version == at => kept = kept.max(fill.behind),
-                Some((order, at_ns)) if fill.version > at.max(excused) => {
-                    lost.push((order, key, fill.version, at_ns));
+                Some((order, at_ns)) if fill.version > floor => {
+                    let since = load.last_reply.saturating_sub(at_ns);
+                    lost.push((order, fill.behind, (key, fill.version, at, since)));
                 }
                 Some(_) | None => {}
             }
         }
     }
-    let first = lost.iter().map(|(order, ..)| *order).min();
-    if first.is_some_and(|first| kept >= first) {
-        let why =
-            "an acknowledged fill is missing and a fill sent behind its acknowledgment is kept";
-        found.fail(4, why.to_owned());
+    if let Some(first) = lost.iter().map(|(order, ..)| *order).min() {
+        if kept >= first {
+            let why =
+                "an acknowledged fill is missing and a fill sent behind its acknowledgment is kept";
+            found.fail(4, why.to_owned());
+        }
+        let behind = |fill: &&Fill| fill.acked.is_some() && fill.behind >= first;
+        let fills = load.keys.values().flat_map(|told| &told.fills);
+        let ahead = lost.iter().filter(|(_, behind, _)| *behind < first);
+        let tail = (fills.filter(behind).count() + ahead.count()) as u64;
+        if tail > most {
+            let why = format!(
+                "{tail} fills are lost or were sent behind the first lost fill's acknowledgment and \
+                 acknowledged, more than the {most} a cut can take"
+            );
+            found.fail(4, why);
+        }
     }
-    if lost.len() as u64 > most {
-        let lost = lost.len();
-        found.fail(
-            4,
-            format!("{lost} acknowledged fills are missing, more than the {most} a cut can take"),
-        );
-    }
-    let since = |(_, key, version, at_ns): &(u64, u64, u64, u64)| {
-        (*key, *version, load.last_reply.saturating_sub(*at_ns))
-    };
-    judged.lost = lost.iter().map(since).collect();
-    match evidence.open {
-        Some((_, "warm")) => {}
-        Some((_, open)) => found.fail(4, format!("the next owner's open reads {open}")),
-        None => found.void("the next owner left no open record".to_owned()),
+    judged.lost = lost.iter().map(|lost| lost.2).collect();
+    if let Some((_, open)) = &evidence.open
+        && *open != "warm"
+    {
+        found.fail(4, format!("the next owner's open reads {open}"));
     }
 }

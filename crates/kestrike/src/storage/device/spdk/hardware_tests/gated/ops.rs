@@ -152,7 +152,9 @@ pub(super) enum Stage {
     Get(Getting),
 }
 
-fn limits(classes: &[Class]) -> ((u32, u32), usize) {
+pub(super) type Limits = ((u32, u32), usize);
+
+pub(super) fn limits(classes: &[Class]) -> Limits {
     let caps = (classes.iter().copied().filter_map(lengths))
         .fold((0, 0), |(metadata, body), (m, b)| {
             (metadata.max(m), body.max(b))
@@ -162,10 +164,14 @@ fn limits(classes: &[Class]) -> ((u32, u32), usize) {
 }
 
 impl Stage {
-    pub(super) fn of(request: Request, classes: &[Class], seed: u64, now_us: u64) -> Option<Self> {
+    pub(super) fn of(
+        request: Request,
+        (classes, (caps, largest)): (&[Class], Limits),
+        seed: u64,
+        now_us: u64,
+    ) -> Option<Self> {
         let class = classes.get(request.class).copied();
         let shaped = class.and_then(|class| Some((class, lengths(class)?)));
-        let (caps, largest) = limits(classes);
         match (request.op, class, shaped) {
             (Op::Invalidate, Some(_), _) => Some(Self::Invalidate(Invalidating {
                 key: key_bytes(request.key),
@@ -205,11 +211,19 @@ impl Stage {
         }
     }
 
-    /// Whether the client took a frame of this operation's INVALIDATE. A fill and a GET read true.
+    /// Whether the client took this operation: a fill's PUT, a GET, or a frame of an INVALIDATE.
     pub(super) fn offered(&self) -> bool {
         match self {
             Self::Invalidate(asked) => !asked.sent.is_empty(),
-            Self::Fill(_) | Self::Get(_) => true,
+            Self::Fill(filling) => filling.put.is_some(),
+            Self::Get(getting) => getting.get.is_some(),
+        }
+    }
+
+    pub(super) fn taken(&self) -> Option<(bool, &[u8])> {
+        match self {
+            Self::Get(getting) => Some((getting.taken.ordered, &getting.taken.bytes)),
+            Self::Fill(_) | Self::Invalidate(_) => None,
         }
     }
 
@@ -289,6 +303,10 @@ impl Step {
             retire,
             ..Self::default()
         }
+    }
+
+    pub(super) fn unsent(&self) -> bool {
+        matches!(self.seen, Some(Seen::Uploaded(UploadOutcome::NotStarted)))
     }
 }
 
@@ -592,6 +610,7 @@ pub(super) struct Wire<'m, 'c> {
     shard: Shard,
     seed: u64,
     classes: &'c [Class],
+    limits: Limits,
     plant: Plant,
     wait_us: u64,
     turn: u64,
@@ -653,6 +672,7 @@ impl<'m, 'c> Wire<'m, 'c> {
             shard,
             seed,
             classes,
+            limits: limits(classes),
             wait_us: plant.wait_us.unwrap_or(WAIT_US),
             plant,
             turn: 0,
@@ -811,7 +831,8 @@ impl Ops for Wire<'_, '_> {
         self.verified = None;
         self.refused_as = None;
         let end_us = self.now_us.saturating_add(self.wait_us);
-        let Some(doing) = Stage::of(request, self.classes, self.seed, self.now_us) else {
+        let shape = (self.classes, self.limits);
+        let Some(doing) = Stage::of(request, shape, self.seed, self.now_us) else {
             self.last = Some(request);
             self.ended = Some((id, Outcome::Error));
             self.ending = (request.op != Op::Get).then_some(Ended {
