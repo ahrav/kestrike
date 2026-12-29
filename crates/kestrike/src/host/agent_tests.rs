@@ -7644,7 +7644,7 @@ fn a_status_s_schema_10_values_seal_as_the_status_carries_them() {
         let report = Reader::default()
             .accept(out.report.as_ref().expect(name), reader_key)
             .unwrap();
-        assert_eq!(report.schema, 13, "{name}");
+        assert_eq!(report.schema, 14, "{name}");
         let shards: Vec<_> = report.entries.iter().map(|e| e.shard.get()).collect();
         assert_eq!(shards, [1, 2], "{name}");
         let sealed = VolumeEntry {
@@ -7677,7 +7677,7 @@ fn a_status_whose_entry_states_a_count_of_schema_13_seals_its_volume_with_the_co
         );
         let sealed = out.report.as_ref().expect("a report");
         let report = Reader::default().accept(sealed, reader_key).unwrap();
-        assert_eq!(report.schema, 13);
+        assert_eq!(report.schema, 14);
         let shards: Vec<_> = report.entries.iter().map(|e| e.shard.get()).collect();
         assert_eq!(shards, [1, 2], "{count}");
         let carried = VolumeEntry {

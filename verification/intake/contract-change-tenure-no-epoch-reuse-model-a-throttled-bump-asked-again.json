@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-tenure-no-epoch-reuse-model-a-throttled-bump-asked-again",
+  "kind": "contract-change",
+  "changed": "The invariant of tenure-no-epoch-reuse-model gains the further ask of a throttled bump. A restart whose bump the store answered with a throttle may send the same request again with no read between the two and activates on the acknowledged commit of the later ask alone. Where the throttled ask committed, the store refuses the later one and the restart activates nothing. A variant that reads the record between the two asks and goes on activates a reused epoch beside a twin of its host. The record stated a restart's bump as one request.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "tenure-no-epoch-reuse-model",
+    "reason": "The restart schedule's searches step the further ask, three directed runs hold its ends, and one control breaks the property."
+  }
+}

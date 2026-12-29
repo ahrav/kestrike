@@ -168,6 +168,10 @@ impl<'l, N: Native> Pending<'l, N> {
         (granted < self.config.queue_pairs).then_some((self.config.queue_pairs, granted))
     }
 
+    pub fn part_grant(&self) -> Option<(u32, u32)> {
+        Disk::attach_facts(&self.disk).and_then(|facts| facts.part_grant())
+    }
+
     /// The stage's check over the verified registration (CHECK-RECORDS-RANGE).
     ///
     /// # Errors

@@ -1,7 +1,8 @@
 use super::Cause;
 use crate::failover::fresh::tests::{self as fresh_tests, registrant};
 use crate::failover::fresh::{self, Refusals};
-use crate::failover::report::RecoveryRefusal;
+use crate::failover::report::alarm_tests::{controls, fired_on_entries, view_of_entry};
+use crate::failover::report::{RecoveryKind, RecoveryRefusal, RecoveryStatus, VolumeEntry};
 use crate::failover::restart::tests::own;
 use crate::failover::restart::{self, Driver, Failed};
 use crate::failover::takeover;
@@ -384,6 +385,71 @@ fn a_preempt_that_passed_its_deadline_reads_deadline_passed_behind_its_check() {
     );
     assert_eq!(commands, ["report"]);
     assert!(!outstanding, "a refused submit leaves the table idle");
+}
+
+/// An owner entry that carries the recovery part a status reads for a restart that `refusal` ended.
+fn held_entry(refusal: RecoveryRefusal) -> VolumeEntry {
+    let mut status = RecoveryStatus::NO_ATTEMPT;
+    status.start(RecoveryKind::Restart, 0);
+    status.refuse(refusal);
+    VolumeEntry {
+        recovery: status.recovery(0),
+        ..controls::owner()
+    }
+}
+
+/// A restart of the owner its record names, whose attach refuses for a recorded size or sector size other than
+/// the volume's, holds, and its report alone names the cause: the entry of the refusal, sealed in a report,
+/// accepted and decoded, reads the check `geometry-mismatch` with the next step `hold` and fires `hold-device`
+/// once, and the restart's own check is its typed cause. Controls: a kernel binding and a held device lock read `driver`, and a connect that the
+/// transport fails reads `ready`, the label of the ready wait that fails behind it; each holds and fires the row
+/// once. A sequence that reads the size error as no driver condition reports it as `ready`, and a mapping that
+/// gives every driver condition one label reports it as `driver`.
+#[test]
+fn a_restart_whose_attach_refuses_a_changed_size_holds_and_its_sealed_entry_names_the_mismatch() {
+    let rows = [
+        (
+            SpdkAttachError::KernelBinding,
+            "driver",
+            "restart::Check::Driver driver=KernelBinding",
+        ),
+        (
+            SpdkAttachError::DeviceLock(std::io::ErrorKind::WouldBlock),
+            "driver",
+            "restart::Check::Driver driver=LiveQueues",
+        ),
+        (
+            SpdkAttachError::Connect,
+            "ready",
+            "SpdkAttachError::Connect",
+        ),
+        (
+            SpdkAttachError::Geometry,
+            "geometry-mismatch",
+            "restart::Check::Driver driver=GeometryMismatch",
+        ),
+    ];
+    for (refused, check, text) in rows {
+        let store = warm_volume_with(false).0;
+        let (exit, cause, refusal, said) =
+            refused_over(Role::Restart, &store, refused.clone(), false);
+        assert!(
+            matches!(exit, Exit::Held { recovery } if recovery.attempts == 4),
+            "{refused:?}: {exit:?}"
+        );
+        assert!(
+            said,
+            "{refused:?}: the release says that the connect ran and refused"
+        );
+        let entry = held_entry(refusal.expect("a refused restart names its class"));
+        let view = view_of_entry("a refused restart", entry);
+        let part = &view["entries"][0]["recovery"];
+        assert_eq!(part["check"], check, "{refused:?}");
+        assert_eq!(part["next"], "hold", "{refused:?}");
+        assert_eq!(fired_on_entries("hold-device", &[entry]), 1, "{refused:?}");
+        let cause = cause.expect("a refused restart names its cause");
+        assert_eq!(cause.to_string(), text, "{refused:?}");
+    }
 }
 
 /// CAUSE-KEPT on the fresh path, whose host-ID step refuses behind every failed connect with no cause of its own:

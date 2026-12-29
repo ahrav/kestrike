@@ -6,9 +6,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use super::{
-    Announce, Begun, Composition, Device, Ending, Fell, Held, OPEN, OpenLine, Opening, Point,
-    Serving, Stopped, UNANNOUNCED, UNCOMPOSED, UNVETTED, UNWINDOWED, Unbegun, Waiting, begin,
-    dutied, incarnate, settle, unserved, written,
+    Announce, Begun, Composition, Device, Ending, Fell, Held, OPEN, OpenLine, Opening, PassShape,
+    Point, Serving, Stopped, UNANNOUNCED, UNCOMPOSED, UNVETTED, UNWINDOWED, Unbegun, Waiting,
+    begin, dutied, incarnate, settle, unserved, written,
 };
 use crate::failover::admission::AdmissionError;
 use crate::failover::arbiter::Partition;
@@ -964,6 +964,7 @@ fn incarnation_over(
         execution: Execution::new([0; EXECUTION]),
         client,
         local: &mut local,
+        state: std::path::Path::new("/srv/state"),
         plane: &mut plane,
         refusals: &mut refusals,
         device: Device {
@@ -3264,7 +3265,12 @@ fn builder(mask: [bool; 4]) -> Serving {
 
 /// The inputs of the capture builder alone.
 /// A pass of one unit a command and one unit's entries a walk turn.
-const ONE_UNIT: (u32, u32, u64) = (1, crate::failover::records::UNIT_ENTRIES as u32, 0);
+const ONE_UNIT: PassShape = PassShape {
+    run_units: 1,
+    walk_slots: crate::failover::records::UNIT_ENTRIES as u32,
+    defer_blocks: 0,
+    stated_blocks: 0,
+};
 
 fn capturing() -> Serving {
     builder([true, false, false, false])
@@ -3970,12 +3976,44 @@ fn the_open_line_prints_the_incarnation_the_generation_and_the_epoch_each_in_its
     let line = OpenLine {
         volume: inputs().holder().volume,
         incarnation: crate::host::link::tests::incarnation(6),
+        state: std::path::Path::new("/srv/state"),
         open: &open,
     };
     assert_eq!(
         line.to_string(),
         "open volume=vol-0123456789abcdef0 incarnation=7 opened warm tenure=5.4"
     );
+}
+
+#[test]
+fn a_first_start_kept_from_its_local_record_prints_the_file_s_path_the_failed_step_and_the_cause() {
+    use crate::failover::admission::{AdmissionError, IoCause, LocalEntry, LocalStep, Unwritten};
+    use crate::failover::fresh::Check;
+    let unwritten =
+        |entry, step, cause| AdmissionError::DurableWrite(Unwritten { entry, step, cause });
+    let full = IoCause::Os(libc::ENOSPC);
+    let taken = IoCause::Kind(std::io::ErrorKind::AlreadyExists);
+    let head =
+        "open volume=vol-0123456789abcdef0 incarnation=3 refused fresh::Check::Persist error=";
+    for (error, tail) in [
+        (
+            unwritten(LocalEntry::Authority, LocalStep::Sync, full),
+            "DurableWrite(authority: sync: No space left on device (os error 28)) file=/srv/state/authority",
+        ),
+        (
+            unwritten(LocalEntry::Staged, LocalStep::Write, taken),
+            "DurableWrite(another entry at authority.tmp: write: entity already exists) file=/srv/state/authority.tmp",
+        ),
+        (AdmissionError::Retained, "Retained"),
+    ] {
+        let line = OpenLine {
+            volume: inputs().holder().volume,
+            incarnation: run(2).1,
+            state: std::path::Path::new("/srv/state"),
+            open: &Opening::Refused(Cause::Fresh(Check::Persist(error))),
+        };
+        assert_eq!(line.to_string(), format!("{head}{tail}"));
+    }
 }
 
 /// The driver prints the incarnation of the run it was announced with, at its full width. This run's
@@ -4262,6 +4300,7 @@ fn a_line_feed_inside_a_fault_s_text_is_written_as_a_space() {
     let line = OpenLine {
         volume: inputs().holder().volume,
         incarnation: run(2).1,
+        state: std::path::Path::new("/srv/state"),
         open: &open,
     };
     let text =

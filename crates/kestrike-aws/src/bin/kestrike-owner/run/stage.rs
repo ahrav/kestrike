@@ -100,10 +100,9 @@ impl<'l> Stage<'l> {
     }
 }
 
-/// The stage answers the default of `CallerStage::holds`, that it holds no device claim of the controller, so
-/// the stop of the allowed functions that a release makes for a start refused with no port attached reads
-/// the controller's command register and writes nothing: a controller that reads bus mastering on holds
-/// that release as unproven, and `run` keeps the process.
+/// The stop of the allowed functions that a release makes for a start refused with no port attached reads and
+/// writes no controller. Behind an attach, the release goes past this stage's stop only with the controller's
+/// own disable read back, and behind a refused attach only where the registration counts no lease of it.
 impl<'l> CallerStage<LinuxPlatform> for Stage<'l> {
     type Error = String;
 

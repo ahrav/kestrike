@@ -176,6 +176,22 @@ fn whole() -> Served {
     }
 }
 
+#[test]
+fn a_first_start_on_a_full_disk_writes_the_path_of_its_local_record_on_its_open_line() {
+    use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
+    let volume = awaiting();
+    let full = [(RecordStep::FileSync, Scripted::Errno(libc::ENOSPC))];
+    let (later, _) = scripted_run(&full, |_| {}, || later_start(&volume));
+    assert_eq!(later.exit, Exit::Rerun(Rerun::Unactivated));
+    let path = volume.setup.state.join("authority");
+    let line = format!(
+        "open volume=vol-0123456789abcdef0 incarnation=3 refused fresh::Check::Persist \
+         error=DurableWrite(authority: sync: No space left on device (os error 28)) file={}\n",
+        path.display()
+    );
+    assert_eq!(later.opened, line);
+}
+
 fn awaiting() -> Volume {
     Volume {
         setup: owner_setup(),

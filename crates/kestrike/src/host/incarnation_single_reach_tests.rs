@@ -174,7 +174,7 @@ impl Drive {
         }
     }
 
-    fn capture(self) -> Option<(CaptureConfig, EngineBudget, (u32, u32, u64))> {
+    fn capture(self) -> Option<(CaptureConfig, EngineBudget, super::PassShape)> {
         let names = self.steps().contains(&Step::Names);
         names.then(|| {
             let (config, headroom, pass) = super::capturing().capture.expect("a capture policy");
@@ -445,6 +445,7 @@ where
         execution: execution_bytes(),
         client,
         local,
+        state: std::path::Path::new("/srv/state"),
         plane: &mut plane,
         refusals: &mut refusals,
         device: Device {

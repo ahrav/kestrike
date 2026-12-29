@@ -575,6 +575,24 @@ pub(crate) fn calls() -> Vec<Call> {
     SCRIPT.with_borrow(|script| script.calls.clone())
 }
 
+/// Whether this thread's scripted controller may still write host memory. The script holds the form that runs on a
+/// device showed of a volume's controller: it takes no notice of its bus master bit, goes on writing the pages of
+/// the reads it holds, and ends that at its own disable alone. So this reads true until the last register read
+/// stands behind a disconnect and shows CC.EN and CSTS.RDY clear.
+pub(crate) fn scripted_writes() -> bool {
+    let (enabled, ready) = ready_masks();
+    SCRIPT.with_borrow(|script| {
+        let stopping = (script.calls.iter()).rposition(|call| *call == Call::Disconnect);
+        let read = script.answers.iter().rev().find_map(|&(call, answer)| {
+            let Answer::Registers(cc, csts) = answer else {
+                return None;
+            };
+            Some((call, cc & enabled == 0 && csts & ready == 0))
+        });
+        !matches!((stopping, read), (Some(stopping), Some((call, true))) if call > stopping)
+    })
+}
+
 /// Runs `submission`'s callback inside the native call recorded last, logging its origin first. A reservation Report's first callback finds its scripted bytes in its payload.
 fn run_io(submission: usize, status: Option<u16>) {
     let (callback, arg, report) = SCRIPT.with_borrow_mut(|script| {
