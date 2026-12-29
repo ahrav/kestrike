@@ -19,14 +19,14 @@ const REGION: u64 = 16_387;
 const BLOCKS_A_SECOND: u64 = 2_440;
 const SPAN_US: u64 = 60_000_000;
 
-type Steps = &'static [(u64, u64)];
+pub(super) type Steps = &'static [(u64, u64)];
 
 fn at(steps: Steps, now: u64) -> u64 {
     let step = steps.iter().rev().find(|(from_us, _)| *from_us <= now);
     step.map_or(0, |(_, value)| *value)
 }
 
-fn sum(steps: Steps, now: u64) -> u64 {
+pub(super) fn sum(steps: Steps, now: u64) -> u64 {
     let ends = steps.iter().skip(1).map(|step| step.0).chain([u64::MAX]);
     (steps.iter().zip(ends))
         .map(|((from_us, rate), end_us)| now.min(end_us).saturating_sub(*from_us) * rate)
@@ -102,7 +102,7 @@ const HUGE: Table = Table {
 };
 
 #[derive(Debug, Default)]
-struct UnitCommands {
+pub(super) struct UnitCommands {
     stall_us: Option<u64>,
     open: Vec<(u64, bool, u64)>,
     most_open: usize,
@@ -113,7 +113,7 @@ struct UnitCommands {
 }
 
 impl UnitCommands {
-    fn answer(&mut self, round: &Round<'_, '_>, unit_us: u64, late: bool) {
+    pub(super) fn answer(&mut self, round: &Round<'_, '_>, unit_us: u64, late: bool) {
         let (now, control) = (round.now, round.control);
         control.advance_to(now);
         self.open.retain(|(until, ..)| *until >= now);
@@ -158,7 +158,7 @@ struct Turned {
     commands: UnitCommands,
 }
 
-struct Projected;
+pub(super) struct Projected;
 
 impl Drop for Projected {
     fn drop(&mut self) {

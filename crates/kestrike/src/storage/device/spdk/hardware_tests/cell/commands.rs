@@ -136,7 +136,7 @@ pub(crate) fn closed(why: &str, usage: &str) -> String {
     format!("{why}\n{usage}\ncell: refused with 2: {reason}")
 }
 
-fn usage(why: &str) -> i32 {
+pub(crate) fn usage(why: &str) -> i32 {
     told(format_args!("{}", closed(why, USAGE)));
     2
 }

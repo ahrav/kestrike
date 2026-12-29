@@ -30,6 +30,7 @@ const DIGESTS: usize = CRCS + FRAGMENTS / 2;
 
 const _: () = assert!(DIGESTS + 2 * FRAGMENTS == crate::storage::RESULT_WORDS);
 const _: () = assert!(DATA_DIGEST_LEN == 16 && crate::storage::NOTE_WORDS == 6);
+const _: () = assert!(crate::storage::CUT_EDGE == super::geometry::FRAGMENT_LEN as u64);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Named {
@@ -107,6 +108,28 @@ impl Made<'_> {
 
     pub(super) fn digest(&self, at: usize) -> [u8; DATA_DIGEST_LEN] {
         bytes([self.0[DIGESTS + 2 * at], self.0[DIGESTS + 2 * at + 1]])
+    }
+
+    pub(super) fn joined(&self, rest: Made<'_>) -> HitResult {
+        let (first, later) = (self.count(), rest.count());
+        let count = first + later;
+        let made = first > 0 && later > 0 && self.epoch() == rest.epoch();
+        if !made || count > FRAGMENTS {
+            return [0; crate::storage::RESULT_WORDS];
+        }
+        let mut joined = *self.0;
+        joined[0] += later as u64;
+        joined[1] |= rest.whole() << first;
+        for (at, to) in (first..count).enumerate() {
+            let (word, crc) = (&mut joined[CRCS + to / 2], u64::from(rest.crc(at)));
+            *word = if to % 2 == 0 {
+                crc
+            } else {
+                *word & u64::from(u32::MAX) | crc << 32
+            };
+            joined[DIGESTS + 2 * to..][..2].copy_from_slice(&rest.0[DIGESTS + 2 * at..][..2]);
+        }
+        joined
     }
 }
 
