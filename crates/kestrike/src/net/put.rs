@@ -3850,7 +3850,8 @@ impl<'m> PutCore<'m> {
                 }
             }
         }
-        if moved {
+        let open = |put: &mut Put<'s, 'a, P>| put.base < put.count();
+        if moved && requests.put_mut(table).is_some_and(open) {
             self.owe_ack(table.slot());
         }
     }
