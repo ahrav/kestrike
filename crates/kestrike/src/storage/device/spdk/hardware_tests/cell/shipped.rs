@@ -56,9 +56,9 @@ use crate::storage::store::{
     Client, FileLog, Item, Key, Outcome, Store, Unavailable, Watermark, WatermarkLog, Write,
 };
 use crate::storage::{
-    AttachShape, BootClock, BufferArena, CpuSet, Disk, EngineBudget, LinuxPlatform, PhysicalClock,
-    Platform, PoolKind, QuiesceStatus, ReservationLimits, ServingClock, Shaped, SpdkAttachError,
-    SpdkConfig, Storage,
+    AttachShape, BootClock, BufferArena, CpuSet, Disk, EngineBudget, HeadSlots, LinuxPlatform,
+    PhysicalClock, Platform, PoolKind, QuiesceStatus, ReservationLimits, ServingClock, Shaped,
+    SpdkAttachError, SpdkConfig, Storage,
 };
 
 pub(super) use super::record::OWNER_CODE;
@@ -211,15 +211,28 @@ pub(super) struct Plan {
     mapped: NvmeBinding,
     seats: Seats,
     store_ms: u64,
+    shard: u32,
 }
 
 impl Plan {
     pub(super) fn of(
         sizes: &Sizes,
         mapped: &NvmeBinding,
+        placed: (&std::path::Path, InstanceId),
+        seats: Seats,
+        store_ms: u64,
+    ) -> Result<Self, String> {
+        let whole = (crate::host::config::OWNERS, 0);
+        Self::of_owner(sizes, mapped, placed, seats, store_ms, whole)
+    }
+
+    pub(super) fn of_owner(
+        sizes: &Sizes,
+        drive: &NvmeBinding,
         (state, instance): (&std::path::Path, InstanceId),
         seats: Seats,
         store_ms: u64,
+        (owners, index): (u8, u8),
     ) -> Result<Self, String> {
         use crate::failover::bounds::Bounds;
         use crate::host::config::RESERVATION_COMMANDS;
@@ -262,9 +275,10 @@ impl Plan {
             engine_bytes: sizes.engine_bytes,
             volume_iops: None,
             volume_bytes_per_sec: None,
+            owners,
             attachment: instance,
         };
-        let product = Product::starting(&config, seats.recovery, Some(mapped))
+        let product = Product::of_owner(&config, seats.recovery, Some(drive), index)
             .map_err(|refused| format!("the product's plan: {refused}"))?;
         let product = match seats.owner {
             Some(_) => product.seated(seats.recovery, seats.node)?,
@@ -276,12 +290,19 @@ impl Plan {
                 seats.recovery.remove(cpu);
             }
         }
+        let config = config.owner(index).ok_or("the owner's index")?;
+        let range = product.range().and_then(|range| range.name(&drive.volume));
+        let mapped = NvmeBinding {
+            volume: range.unwrap_or_else(|| drive.volume.clone()),
+            ..drive.clone()
+        };
         Ok(Self {
             product,
             config,
-            mapped: mapped.clone(),
+            mapped,
             seats,
             store_ms,
+            shard: SHARD + u32::from(index),
         })
     }
 
@@ -385,6 +406,10 @@ pub(super) trait Device<'a, P: Platform> {
     fn admit(&mut self, reach: Reach) -> Result<FreshAdmission, SpdkAttachError>;
 
     fn connect(&mut self, kept: Kept, arena: &'a BufferArena<P>) -> SingleConnected<Self::Disk>;
+
+    fn head(&self) -> Option<HeadSlots> {
+        None
+    }
 
     fn turn(&mut self, _ticks_ns: u64) {}
 
@@ -692,7 +717,7 @@ fn gates(_: &FreshRecords<'_>) -> Result<(HostGate, StandbyGate), String> {
 }
 
 fn seeded(plan: &Plan, (store, marks): (&Behind, &Marks), holder: &Holder) -> Result<(), String> {
-    let shard = Shard::new(SHARD).ok_or("the shard")?;
+    let shard = Shard::new(plan.shard).ok_or("the shard")?;
     let unopened = |error: std::io::Error| format!("the store's client: {error}");
     let log = marks.log().map_err(unopened)?;
     let mut client = Client::open(store.clone(), log).map_err(unopened)?;
@@ -765,14 +790,20 @@ where
         instance: plan.config.attachment,
     };
     seeded(plan, (&store, &marks), &holder)?;
-    let shard = Shard::new(SHARD).ok_or("the shard")?;
-    let inputs = product
-        .inputs(shard, holder, (storage, Some(mapped)))
-        .ok_or("the reservation limits and the bounds disagree")?;
-    let caps = product.owner(storage)?;
+    let shard = Shard::new(plan.shard).ok_or("the shard")?;
     let unopened = |error: std::io::Error| format!("the store's client: {error}");
     let log = marks.log().map_err(unopened)?;
-    let client = Client::open(store.clone(), log).map_err(unopened)?;
+    let mut client = Client::open(store.clone(), log).map_err(unopened)?;
+    let head = device.borrow().head();
+    let inputs = match head {
+        Some(slots) => {
+            let places = (storage, mapped);
+            crate::host::ranges::inputs(product, &mut client, (shard, holder), places, slots)?
+        }
+        None => product.inputs(shard, holder, (storage, Some(mapped))),
+    };
+    let inputs = inputs.ok_or("the reservation limits and the bounds disagree")?;
+    let caps = product.owner(storage)?;
     let keyed = PRINCIPALS.map(peer_key);
     let entries: Vec<KeyEntry<'_>> = (PRINCIPALS.iter().zip(&keyed))
         .map(|(&principal, key)| KeyEntry { principal, key })
