@@ -87,6 +87,7 @@ pub(crate) fn begin() {
     TALLY.set(Some(Tally::new()));
 }
 
+#[inline]
 pub(crate) fn turn(at_us: u64) {
     if PHASE.get() != 0 {
         NOW.set(at_us);
@@ -283,10 +284,20 @@ struct Passed<'p, 's, 'v> {
     sink: &'s mut CompletionSink<'v>,
 }
 
-impl Drop for Passed<'_, '_, '_> {
-    fn drop(&mut self) {
+impl Passed<'_, '_, '_> {
+    #[inline(never)]
+    fn pass(&mut self) {
         for done in self.picked.drain(..) {
             let _ = self.sink.push(done);
+        }
+    }
+}
+
+impl Drop for Passed<'_, '_, '_> {
+    #[inline]
+    fn drop(&mut self) {
+        if !self.picked.is_empty() {
+            self.pass();
         }
     }
 }
@@ -299,49 +310,67 @@ pub(crate) struct Out {
 }
 
 impl Out {
-    fn open(&mut self, depth: impl FnOnce() -> u32) -> bool {
-        let phase = PHASE.get();
-        if phase != 0 && self.phase != phase {
-            self.phase = phase;
-            self.table.slots.clear();
-            self.table
-                .sized((depth() as usize).max(4).saturating_mul(2));
-        }
-        phase != 0
+    #[cold]
+    fn reopened(&mut self, phase: u64, depth: u32) {
+        self.phase = phase;
+        self.table.slots.clear();
+        self.table.sized((depth as usize).max(4).saturating_mul(2));
     }
 
+    #[inline]
     pub(crate) fn sent(&mut self, token: CommandToken, bytes: u32, depth: impl FnOnce() -> u32) {
-        if self.open(depth) {
-            self.table.put(Sent {
-                token: token.raw(),
-                at_us: NOW.get(),
-                bytes,
-                live: true,
-            });
+        let phase = PHASE.get();
+        if phase == 0 {
+            return;
+        }
+        if self.phase != phase {
+            self.reopened(phase, depth());
+        }
+        self.table.put(Sent {
+            token: token.raw(),
+            at_us: NOW.get(),
+            bytes,
+            live: true,
+        });
+    }
+
+    #[inline]
+    pub(crate) fn polled<D: Disk>(&mut self, disk: &mut D, sink: &mut CompletionSink<'_>) {
+        match PHASE.get() {
+            0 => disk.pick_completions(sink),
+            phase => self.read(phase, disk, sink),
         }
     }
 
-    pub(crate) fn polled<D: Disk>(&mut self, disk: &mut D, sink: &mut CompletionSink<'_>) {
-        if !self.open(|| disk.geometry().queue_depth) {
-            return disk.pick_completions(sink);
+    #[inline(never)]
+    fn read<D: Disk>(&mut self, phase: u64, disk: &mut D, sink: &mut CompletionSink<'_>) {
+        if self.phase != phase {
+            self.reopened(phase, disk.geometry().queue_depth);
         }
         let (held, at_us) = (self.table.held, NOW.get());
         if at_us != UNREAD {
             TALLY.with_borrow_mut(|tally| {
-                tally.iter_mut().for_each(|tally| tally.polled(at_us, held))
+                if let Some(tally) = tally {
+                    tally.polled(at_us, held);
+                }
             });
         }
         let room = sink.remaining();
-        self.picked.reserve(room);
+        if self.picked.capacity() < room {
+            self.picked.reserve(room);
+        }
         let passed = Passed {
             picked: &mut self.picked,
             sink,
         };
         disk.pick_completions(&mut CompletionSink::new(passed.picked, room));
-        if passed.picked.is_empty() {
-            return;
+        if !passed.picked.is_empty() {
+            Self::ended(&mut self.table, passed);
         }
-        let table = &mut self.table;
+    }
+
+    #[inline(never)]
+    fn ended(table: &mut Table, passed: Passed<'_, '_, '_>) {
         TALLY.with_borrow_mut(|tally| {
             for done in passed.picked.iter() {
                 if let (Some(sent), Some(tally)) = (table.take(done.token.raw()), tally.as_mut()) {
