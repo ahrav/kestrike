@@ -576,6 +576,8 @@
             "failover::rollout::tests::cap_rolls::a_rolling_host_with_an_abandoned_action_a_slot_or_a_move_counts",
             "failover::rollout::tests::cap_rolls::a_roll_counts_once_its_tenure_has_shown_it_past_its_longest_time",
             "failover::rollout::tests::cap_rolls::a_rollback_restarts_each_owner_whose_roll_outlasted_its_longest_time",
+            "failover::rollout::tests::cap_rolls::a_rolling_host_counts_beside_an_owner_entry_that_states_no_roll",
+            "failover::rollout::tests::cap_rolls::an_ended_exit_neither_counts_a_rolling_host_nor_leaves_it_out",
             "failover::rollout::tests::standstill::a_step_of_the_wave_starts_the_count_and_a_handoff_or_a_host_that_rolls_does_not",
             "failover::rollout::tests::standstill::an_admission_in_the_place_of_a_restart_that_its_owner_outran_is_no_step_of_the_wave",
             "failover::rollout::tests::standstill::a_wave_that_stands_still_raises_the_hold_alarm_whatever_it_waits_for",
