@@ -82,7 +82,6 @@ pub(crate) struct Staging {
     pub(crate) last_timeout: Option<(usize, u16)>,
     /// `event` retains the first controller event reported by a staged status.
     pub(crate) event: Option<ControllerEvent>,
-    /// The long writes whose parts hold records (PARTS-ONE-TERMINAL of `parts`).
     pub(crate) parts: Parts,
 }
 
