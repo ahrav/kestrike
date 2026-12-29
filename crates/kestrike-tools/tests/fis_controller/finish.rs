@@ -631,10 +631,19 @@ fn a_death_by_a_signal_goes_ahead_of_an_unread_result_and_the_lane_s_declared_ki
 /// entries whose fields say other than the lane writes them. An exit of -6 beside an exit event
 /// of status 101, an object as the summary whose one key is a failed summary line, and an exit
 /// that is the negative of no signal each stand in an entry with no other fault, and the exit
-/// of -6 beside the status 101 stands once more behind an entry with a failed summary line. A
+/// of -6 beside the status 101 stands once more behind an entry with a failed summary line. So
+/// do the other shapes the lane does not write: a summary that is a text, which holds a failed
+/// line, ahead of an entry with a failed line and behind one; an exit above 255; and an exit
+/// event with no exit. A
 /// controller that scans for a failed line or a negative exit ahead of these reads calls each
-/// of the four DISPROVEN; the control, an exit of -6 beside an exit event of the same status,
-/// is DISPROVEN by signal 6 in the case of the declared kill.
+/// of the first four and the text summaries DISPROVEN, and one that passes the other two
+/// shapes gives another reason; the control, an exit of -6 beside an exit event of the same
+/// status, is DISPROVEN by signal 6 in the case of the declared kill. A receipt that claims
+/// credit is held to the same reads ahead of the judge: with an exit event of status 101
+/// beside an exit of 0, or an exit of 256, in an entry that is a passing case otherwise, under
+/// a supervisor that exited 0 and a judge that would credit, the verdict is INCONCLUSIVE with
+/// no call of the judge and no digest of a credit. A controller that holds only an uncredited
+/// receipt to these reads gives both HELD.
 #[test]
 fn a_lane_receipt_with_malformed_cases_is_inconclusive_and_still_written() {
     for cases in [
@@ -645,6 +654,12 @@ fn a_lane_receipt_with_malformed_cases_is_inconclusive_and_still_written() {
         r#"[{"id": "case", "exit": -99999999999999999999999}]"#,
         r#"[{"id": "first", "exit": 101, "summary": ["test result: FAILED. 0 passed"]},
         {"id": "case", "exit": -6, "end": {"kind": "exit", "status": 101}}]"#,
+        r#"[{"id": "case", "exit": 101, "summary": "test result: FAILED. 0 passed"},
+        {"id": "last", "exit": 101, "summary": ["test result: FAILED. 0 passed"]}]"#,
+        r#"[{"id": "first", "exit": 101, "summary": ["test result: FAILED. 0 passed"]},
+        {"id": "case", "exit": 101, "summary": "test result: FAILED. 0 passed"}]"#,
+        r#"[{"id": "case", "exit": 256, "summary": []}]"#,
+        r#"[{"id": "case", "end": {"kind": "exit"}, "summary": []}]"#,
     ] {
         let close = |closing: &mut Closing| {
             closing.credited = "false";
@@ -666,6 +681,31 @@ fn a_lane_receipt_with_malformed_cases_is_inconclusive_and_still_written() {
             told.ended.failure(),
             "the case wrote no readable lane receipt"
         );
+        told.receipt_recorded();
+        told.uncredited(0);
+    }
+    for cases in [
+        r#"[{"id": "case", "exit": 0, "end": {"kind": "exit", "status": 101},
+        "summary": ["test result: ok. 1 passed; 0 failed"]}]"#,
+        r#"[{"id": "case", "exit": 256, "summary": ["test result: ok. 1 passed; 0 failed"]}]"#,
+    ] {
+        let close = |closing: &mut Closing| closing.cases = Some(cases);
+        let lane = LanePlan::default();
+        let told = told(
+            "end-malformed-credited",
+            LATENCY,
+            &[],
+            Plan::default(),
+            lane,
+            close,
+            credit(),
+        );
+        assert_eq!(told.ended.verdict(), "INCONCLUSIVE", "{cases}");
+        assert_eq!(
+            told.ended.failure(),
+            "the case wrote no readable lane receipt"
+        );
+        assert_eq!(told.ended.exit(), Some(whole(0)), "{cases}");
         told.receipt_recorded();
         told.uncredited(0);
     }

@@ -418,10 +418,15 @@ fn last_receipt(mut log: impl BufRead, line: &mut Vec<u8>) -> io::Result<Option<
 /// UTF-8, malformed JSON, or a missing or null `hardware.credited` also yields `None`. So does
 /// an entry of `cases` that the lane does not write, which is read in every entry ahead of the
 /// scans for a failed test and for a death by a signal: one that is no object, one whose
-/// `summary` is an object that holds a member, one whose `exit` is an integer below -64, the
-/// negative of the kernel's last signal, and one whose exit event `end` holds a `status` that
-/// is not the entry's `exit`. An `end` that is no object, or that holds no `status`, is held to
-/// nothing. The scan for a failed test still ends at the first failed summary line, so a
+/// `summary` stands and is no array, one whose `exit` stands and is neither null nor an integer
+/// from -64, the negative of the kernel's last signal, to 255, one that holds an `end` and no
+/// `exit`, and one whose exit event `end` holds a `status` that is not the entry's `exit`. An
+/// `end` that is no object, or that holds no `status`, is held to nothing more. The entries of
+/// a case the lane ended early read: one with no `exit` and no `end`, one with an `exit` and no
+/// `end`, as a failed append of the exit event leaves it, one with a null `end`, as a role with
+/// no observer log writes it, and one with a null `exit` beside a null `status`. A summary of
+/// no line is an array and reads, apart from an entry with no `summary`. The scan for a failed
+/// test still ends at the first failed summary line, so a
 /// summary line that is no text makes the receipt unreadable only ahead of that line.
 fn read_receipt(
     receipt: Option<&Text>,
@@ -445,22 +450,28 @@ fn read_receipt(
         Some(_) => return None,
         None => &[],
     };
-    // The lane writes a summary as an array of lines, a death as the negative of one of the
-    // kernel's 64 signals, and its exit event's status from the entry's exit. An entry that says
-    // otherwise shows no failed test and no death, so the receipt is unreadable.
-    let lowest = whole(-64);
+    // The lane writes a summary as an array of lines, an exit as null, an exit code or the
+    // negative of one of the kernel's 64 signals, an exit event only behind the entry's exit,
+    // and that event's status from the exit. An entry that says otherwise shows no failed test
+    // and no death, so the receipt is unreadable.
+    let (lowest, highest) = (whole(-64), whole(255));
     for entry in cases {
         let Value::Object(entry) = entry else {
             return None;
         };
-        let exit = entry.get("exit");
-        let keyed = matches!(entry.get("summary"), Some(Value::Object(lines)) if !lines.is_empty());
-        let signal = !matches!(exit, Some(Value::Integer(exit)) if *exit < lowest);
-        let status = match entry.get("end") {
+        let (exit, end) = (entry.get("exit"), entry.get("end"));
+        let lines = matches!(entry.get("summary"), None | Some(Value::Array(_)));
+        let code = match exit {
+            None | Some(Value::Null) => true,
+            Some(Value::Integer(exit)) => lowest <= *exit && *exit <= highest,
+            Some(_) => false,
+        };
+        let status = match end {
             Some(Value::Object(end)) => end.get("status"),
             _ => None,
         };
-        if keyed || !signal || status.is_some_and(|status| Some(status) != exit) {
+        let ended = end.is_none() || exit.is_some();
+        if !(lines && code && ended) || status.is_some_and(|status| Some(status) != exit) {
             return None;
         }
     }
