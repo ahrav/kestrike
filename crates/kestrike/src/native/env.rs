@@ -20,16 +20,16 @@
 //! initialization it admits, and clears it again where it is dropped
 //! unspent.
 
-use std::cell::Cell;
 use std::ffi::CString;
 use std::marker::PhantomData;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use spdk_sys as sys;
 
 use super::watchdog::{Disarm, Watchdog};
+use crate::bind::HeldStart;
 
 /// Runs before SPDK's environment init, in order. The native log's
 /// destination is set up first, ahead of every native call that can log.
@@ -58,6 +58,29 @@ pub struct EnvConfig<'a> {
     pub core: u32,
     pub hugepage_dir: &'a Path,
     pub allowed: &'a [PciAddress],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Files {
+    Unlinked,
+    Named,
+}
+
+pub(crate) fn placed<'a>(
+    config: &EnvConfig<'a>,
+    held: Option<&'a HeldStart>,
+) -> Result<(EnvConfig<'a>, Files), EnvError> {
+    match held.map(HeldStart::directory) {
+        None => Ok((config.clone(), Files::Unlinked)),
+        Some(Ok(made)) => {
+            let named = EnvConfig {
+                hugepage_dir: made.path(),
+                ..config.clone()
+            };
+            Ok((named, Files::Named))
+        }
+        Some(Err(_)) => Err(EnvError::Config),
+    }
 }
 
 /// A refused or failed initialization.
@@ -663,10 +686,62 @@ impl<S: EnvSteps> EnvSteps for Held<S> {
 /// The initialized environment, owned by the thread that initialized it.
 #[derive(Debug)]
 pub struct Environment {
-    /// Registrations made through the environment whose native state may still exist.
-    registrations: Cell<u32>,
+    registrations: Registrations,
     probe_log: String,
     _owner_thread: PhantomData<*mut ()>,
+}
+
+/// The part of an [`Environment`] that threads share. A registration and
+/// its undo proof borrow it on any thread, and the borrow keeps the
+/// environment from finishing. Its mutex holds the count of registrations
+/// whose native state may still exist, and serializes the native calls that
+/// write or read the libraries' table of external memory. SPDK's
+/// registration relies on this mutex to serialize its read of DPDK's table
+/// with writes to that table.
+///
+/// Construction of `Registrations` is private to its module:
+///
+/// ```compile_fail,E0599
+/// let _ = kestrike::native::Registrations::default();
+/// ```
+#[derive(Debug)]
+pub struct Registrations(Mutex<u32>);
+
+impl Registrations {
+    fn new() -> Self {
+        Self(Mutex::new(0))
+    }
+
+    /// Locks the table of external memory and the count. A panic under the
+    /// lock leaves the count valid, so `table` recovers the guard after
+    /// poisoning.
+    pub(crate) fn table(&self) -> Table<'_> {
+        Table(self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn get(&self) -> u32 {
+        *self.table().0
+    }
+}
+
+pub(crate) struct Table<'r>(MutexGuard<'r, u32>);
+
+impl Table<'_> {
+    /// Counts a registration that must end before [`Environment::finish`].
+    ///
+    /// # Panics
+    ///
+    /// `registered` panics if the count already equals `u32::MAX`.
+    pub(crate) fn registered(&mut self) {
+        let count = self.0.checked_add(1);
+        *self.0 = count
+            .unwrap_or_else(|| unreachable!("registrations are bounded by the process's arenas"));
+    }
+
+    /// Retires one registration whose undo succeeded.
+    pub(crate) fn unregistered(&mut self) {
+        *self.0 = self.0.saturating_sub(1);
+    }
 }
 
 impl Environment {
@@ -786,6 +861,27 @@ impl Environment {
         reserved: Option<&mut Option<Reservation<'_>>>,
         kept: Option<&mut String>,
     ) -> Result<Self, EnvError> {
+        Self::initialize_files(config, steps, reserved, kept, Files::Unlinked)
+    }
+
+    pub(crate) fn initialize_placed(
+        config: &EnvConfig<'_>,
+        held: Option<&HeldStart>,
+        reservation: &mut Option<Reservation<'static>>,
+        kept: Option<&mut String>,
+    ) -> Result<Self, EnvError> {
+        let (config, files) = placed(config, held)?;
+        Self::initialize_files(&config, &mut Native, Some(reservation), kept, files)
+            .inspect_err(|_| super::log::written())
+    }
+
+    fn initialize_files(
+        config: &EnvConfig<'_>,
+        steps: &mut impl EnvSteps,
+        reserved: Option<&mut Option<Reservation<'_>>>,
+        kept: Option<&mut String>,
+        files: Files,
+    ) -> Result<Self, EnvError> {
         let dir = hugedir(config.hugepage_dir).ok_or(EnvError::Config)?;
         if config.core >= sys::RTE_MAX_LCORE {
             return Err(EnvError::Config);
@@ -828,6 +924,7 @@ impl Environment {
         opts.core_mask = core_mask.as_ptr();
         opts.main_core = main_core;
         opts.shm_id = -1;
+        opts.hugepage_single_segments = files == Files::Named;
         opts.hugedir = dir.as_ptr();
         opts.env_context = PROBE_LOG_LEVEL.as_ptr().cast_mut().cast();
         opts.no_pci = allowed.is_empty();
@@ -870,7 +967,7 @@ impl Environment {
             });
         }
         Ok(Self {
-            registrations: Cell::new(0),
+            registrations: Registrations::new(),
             probe_log,
             _owner_thread: PhantomData,
         })
@@ -881,34 +978,25 @@ impl Environment {
         &self.probe_log
     }
 
+    /// The part of the environment that a registration borrows.
+    pub fn registrations(&self) -> &Registrations {
+        &self.registrations
+    }
+
     /// An environment for unit tests of registration bookkeeping; it makes no native call.
     #[cfg(test)]
     pub(crate) fn detached() -> Self {
         Self {
-            registrations: Cell::new(0),
+            registrations: Registrations::new(),
             probe_log: String::new(),
             _owner_thread: PhantomData,
         }
     }
 
-    /// Counts a registration that must end before [`finish`](Self::finish).
-    ///
-    /// # Panics
-    ///
-    /// If the count exceeds `u32::MAX`.
+    /// Simulates a successful registration for bookkeeping tests.
+    #[cfg(test)]
     pub(crate) fn registered(&self) {
-        let count = self.registrations.get().checked_add(1);
-        self.registrations.set(
-            count.unwrap_or_else(|| {
-                unreachable!("registrations are bounded by the process's arenas")
-            }),
-        );
-    }
-
-    /// Retires one registration whose undo succeeded.
-    pub(crate) fn unregistered(&self) {
-        self.registrations
-            .set(self.registrations.get().saturating_sub(1));
+        self.registrations.table().registered();
     }
 
     /// Finalizes the timer subsystem and then the environment, each only

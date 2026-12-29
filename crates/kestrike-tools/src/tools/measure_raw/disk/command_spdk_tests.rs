@@ -63,7 +63,7 @@ for block in "$dir"/sys/block/*; do
   flock -x -w 0.5 "$dir/drive$minor" true || { echo "kestrike-bind: identity: in-use device=drive$minor" >&2; exit 1; }
   echo "$minor" > "$state/minor"
   {
-    echo "format=4"
+    echo "format=5"
     echo "nvme.volume=$volume"
     echo "nvme.bdf=$(cat "$block/device/address")"
     echo "nvme.nsid=$(cat "$block/nsid")"
@@ -74,6 +74,7 @@ for block in "$dir"/sys/block/*; do
     echo "nvme.kind=$kind"
     echo "nvme.serial=$serial"
     echo "nvme.pci=1d0f:8061"
+    echo "nvme.mark=7"
   } > "$state/mappings"
   rm "$block" "$dir/dev/${block##*/}"
   mv "$dir/sys/dev/block/259:$minor" "$dir/bound$minor"
@@ -1398,12 +1399,14 @@ fn the_words_that_this_road_takes_of_kestrike_bind_stand_in_the_binder_s_sources
         let keys = keys.filter_map(|key| key.split_once(['=', '"']));
         keys.map(|(key, _)| key.to_owned()).collect()
     };
-    let declared = mappings.split_once("const NVME: [&str; 10] = [");
+    let declared = mappings.split_once("const NVME: [&str; 11] = [");
     let declared = declared.and_then(|(_, list)| list.split_once("];"));
-    let declared = keys(declared.expect("the binder's keys").0, "\"nvme.");
+    holds(&mappings, "const NVME_MARK: &str = \"nvme.mark\";");
+    let declared = declared.expect("the binder's keys").0;
+    let declared = keys(&declared.replace("NVME_MARK", "\"nvme.mark\""), "\"nvme.");
     assert_eq!(keys(BINDER, "echo \"nvme."), declared);
-    holds(&mappings, "const FORMAT: &str = \"4\";");
-    holds(BINDER, "echo \"format=4\"");
+    holds(&mappings, "const FORMAT: &str = \"5\";");
+    holds(BINDER, "echo \"format=5\"");
     let compared = keys(include_str!("spdk.rs"), "(\"nvme.");
     assert_eq!(compared, ["bdf", "nsid", "serial", "capacity"]);
     assert!(compared.iter().all(|key| declared.contains(key)));

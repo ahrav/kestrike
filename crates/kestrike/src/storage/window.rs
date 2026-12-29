@@ -132,6 +132,14 @@ impl Window {
         }
     }
 
+    pub(super) fn chosen(&self) -> bool {
+        matches!(self.phase, Phase::Commit | Phase::Wait)
+    }
+
+    pub(super) fn resting(&self) -> bool {
+        self.phase == Phase::Rest
+    }
+
     pub(super) fn end(&mut self) {
         self.phase = Phase::Idle;
         self.tried = 0;
@@ -149,6 +157,19 @@ impl Window {
         self.chosen = 0;
         self.rest();
     }
+}
+
+/// The span of a window that makes a kept run of `wide` units beside the free run of `run` units at `at`: its first unit and its length. `low..high` is the part that holds the run and at least `wide` units. The span holds every position of `wide` units that takes a unit of the run's first `wide` units and lies inside the part, so the run the window makes joins no unit across a part's edge.
+pub(super) fn span_around(at: u64, run: u64, wide: u64, (low, high): (u64, u64)) -> (u64, u32) {
+    let run = run.min(wide);
+    let start = (at + run).saturating_sub(wide).max(low);
+    let last = at.min(high - wide);
+    (start, (last + wide - start) as u32)
+}
+
+/// The first unit of the rotor's next span of `wide` units: `rotor`, or `high`, the end of the rotor's part and the first unit of the next, where the span at `rotor` would cross it.
+pub(super) fn rotor_span(rotor: u64, wide: u64, high: u64) -> u64 {
+    if rotor + wide > high { high } else { rotor }
 }
 
 impl Window {
@@ -177,12 +198,10 @@ impl Window {
             return;
         }
         let (at, run) = extents.longest_run_at().unwrap_or((0, 0));
-        let run = run.min(wide);
-        let start = (at + run).saturating_sub(wide);
-        let last = at.min(payload - wide);
-        self.span(start, (last + wide - start) as u32);
+        let (start, len) = span_around(at, run, wide, extents.part_of(at));
+        self.span(start, len);
         let low = (at - start) as u32;
-        self.origin = (low, low + run as u32);
+        self.origin = (low, low + run.min(wide) as u32);
     }
 
     fn pass_over(&mut self, tables: &mut Tables<'_>, slots: usize) {
@@ -200,7 +219,8 @@ impl Window {
         if self.rotor.saturating_add(wide) > self.payload {
             self.rotor = 0;
         }
-        let start = self.rotor;
+        let high = tables.extents().part_of(self.rotor).1;
+        let start = rotor_span(self.rotor, wide, high);
         self.rotor = start + wide;
         self.span(start, self.units);
     }
@@ -319,22 +339,23 @@ impl Window {
         &mut self,
         tables: &mut Tables<'_>,
         live: &Pool,
-        (met, barred): (u64, &dyn Fn(u64) -> bool),
+        (old, barred): (u64, &dyn Fn(u64) -> bool),
     ) {
         let (records, steps) = (live.records(), live.steps());
         let free = tables.extents().free_in(self.start, self.len);
         let (mut evictable, mut in_flight, mut read) = (0u128, 0u128, 0u128);
-        let (mut newest, mut spared) = (0u128, false);
+        let (mut young, mut spared) = ([0u64; SPAN], false);
         for (index, holder) in self.holders[..self.count].iter().enumerate() {
             let slot = holder.slot as usize;
             let record = &records[slot];
             let current = record.ident.load(Ordering::Relaxed);
+            let step = steps[slot].load(Ordering::Relaxed);
             match standing(current, holder.incarnation) {
                 Standing::Evictable if barred(record.fingerprint()) => {}
-                Standing::Evictable if steps[slot].load(Ordering::Relaxed) > met => {
+                Standing::Evictable if step > old => {
                     if self.yielding {
                         evictable |= 1 << index;
-                        newest |= 1 << index;
+                        young[index] = step;
                     } else {
                         spared = true;
                     }
@@ -349,7 +370,7 @@ impl Window {
         }
         self.spared |= spared;
         let wide = self.units as usize;
-        let mut best: Option<((u32, u32, u32, usize), u128)> = None;
+        let mut best: Option<((u64, u32, u32, usize), u128)> = None;
         for position in 0..=self.len as usize - wide {
             let mut holders = 0u128;
             let fixed = (position..position + wide).any(|unit| {
@@ -367,8 +388,13 @@ impl Window {
                 continue;
             }
             let victims = holders & evictable;
+            let youngest = (0..self.count)
+                .filter(|index| victims >> index & 1 == 1)
+                .map(|index| young[index])
+                .max()
+                .unwrap_or(0);
             let cost = (
-                (victims & newest).count_ones(),
+                youngest,
                 victims.count_ones(),
                 (victims & read).count_ones(),
                 position,
@@ -482,7 +508,12 @@ impl Window {
                     if self.in_flight(live) || scanned == steps {
                         return (Stepped::Waiting, scanned, None);
                     }
+                    // A position that names no holder is free already: its window has no victim and no return to wait for, so the step ends with the window. The index of a volume of several parts can have dropped such a run.
+                    let free = self.chosen == 0;
                     self.end();
+                    if free {
+                        return (Stepped::Waiting, scanned, None);
+                    }
                 }
                 Phase::Rest => {
                     self.rest = self.rest.saturating_sub(1);
