@@ -1378,9 +1378,13 @@ fn an_install_refuses_a_namespace_that_changed_behind_the_attach_or_under_its_ow
     let serial = SpdkAttachError::Identity(IdentityPart::Serial {
         read: Some(format!("X{}", &SERIAL[1..])),
     });
-    let rows: [(&str, Change, bool, SpdkAttachError); 8] = [
+    let bounded: Change = |script| script.facts.as_mut().unwrap().boundary = 256;
+    let boundary = SpdkAttachError::Limits(super::limits::LimitsError::Boundary(256));
+    let rows: [(&str, Change, bool, SpdkAttachError); 10] = [
         ("0000:b7:13.0", shrink, false, SpdkAttachError::Geometry),
         ("0000:b7:14.0", shrink, true, SpdkAttachError::Geometry),
+        ("0000:b8:11.0", bounded, false, boundary.clone()),
+        ("0000:b8:13.0", bounded, true, boundary),
         (
             "0000:b8:04.0",
             |script| script.controller.as_mut().unwrap().sn[0] = b'X' as i8,
@@ -1444,31 +1448,21 @@ fn an_install_refuses_a_namespace_that_changed_behind_the_attach_or_under_its_ow
     }
 }
 
-/// The limits the attach derived do not hold every fact they were derived from: a namespace whose largest
-/// transfer changes above the driver's largest command, or whose boundary moves within one command's split,
-/// derives the same limits. The install holds the transfer facts the attach kept to the ones it reads: it
-/// refuses a change that stands before the install ahead of the identifier, and one that a notice of its own
-/// admin polls brings at its second read. The rows with no notice change the scripted layer's cache itself, as
-/// in the case above: they hold the compare's two terms.
 #[test]
 fn an_install_refuses_a_transfer_fact_that_changed_under_equal_derived_limits() {
     use crate::storage::IdentityPart;
     type Change = fn(&mut super::disk_tests::Script);
     let larger: Change = |script| script.facts.as_mut().unwrap().max_transfer = 1024 << 10;
-    let moved: Change = |script| script.facts.as_mut().unwrap().boundary = 1024;
-    let rows: [(&str, Change, bool); 4] = [
+    let rows: [(&str, Change, bool); 2] = [
         ("0000:b8:0c.0", larger, false),
-        ("0000:b8:11.0", moved, false),
         ("0000:b8:12.0", larger, true),
-        ("0000:b8:13.0", moved, true),
     ];
     for (bdf, change, noticed) in rows {
         let rig = rig(bdf);
         let record = rig.local();
         let own = record.pair();
         SCRIPT.with_borrow_mut(|script| {
-            let facts = script.facts.as_mut().unwrap();
-            (facts.max_transfer, facts.boundary) = (512 << 10, 512);
+            script.facts.as_mut().unwrap().max_transfer = 512 << 10;
         });
         let mut registration = registration_tests::registered(&rig.env, &rig.arena);
         let pending = rig.checked(&mut registration);
