@@ -1,6 +1,10 @@
 //! Each [`REGION_UNITS`]-unit region has a doubly linked list of slots whose direct extents start there.
 //!
 //! Below the `built` cursor, the lists index slots that hold direct extents.
+//!
+//! The lists' allocation, which the volume's attach makes, also holds one word for each group of slots of the
+//! `deadline_groups` module. The words stand apart from the lists: a rebuild leaves them, and [`PlaceLists::bytes`]
+//! does not count them.
 
 use std::alloc::{Layout, alloc_zeroed};
 use std::ptr::NonNull;
@@ -20,6 +24,8 @@ pub(super) const REGION_UNITS: u64 = 256;
 struct Lists {
     heads: Box<[AtomicU32]>,
     links: Box<[AtomicU32]>,
+    /// The group words, zero at the allocation.
+    groups: Box<[AtomicU32]>,
 }
 
 #[derive(Debug)]
@@ -59,6 +65,7 @@ impl Lists {
         Some(Self {
             heads: zeroed(regions)?,
             links: zeroed(slots.checked_mul(2)?)?,
+            groups: zeroed(slots.div_ceil(super::deadline_groups::GROUP))?,
         })
     }
 
@@ -168,6 +175,12 @@ impl PlaceLists {
 
     pub(super) fn allocate(&self) -> bool {
         self.allocated().is_some()
+    }
+
+    /// The group words, `None` until the lists are allocated.
+    #[inline(always)]
+    pub(super) fn groups(&self) -> Option<&[AtomicU32]> {
+        self.lists.get().map(|lists| &*lists.groups)
     }
 
     /// Lists the holders of a direct extent among the next `run` slots and returns the count of slots read.

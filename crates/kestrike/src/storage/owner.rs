@@ -149,6 +149,10 @@ pub(super) struct Pool {
     /// hold when the bound says nothing can be expired; the gate-held copy
     /// in the pool state stays the one the sweep decides by.
     pub(super) deadline_bound: AtomicU32,
+    /// The expiry sweep's open walk of a group of slots and a warm load's
+    /// suspension of the group bounds, beside the bounds' words in `place`.
+    /// Read and written under the pool gate alone.
+    pub(super) group_walk: super::deadline_groups::GroupWalk,
     pub(super) sweep_owed: AtomicUsize,
     /// Whether a warm attempt holds the restored slots it installed. The
     /// attempt sets it under the pool gate, in the hold that precedes its
@@ -179,22 +183,48 @@ impl Pool {
     }
 
     /// Records that a warm attempt holds every restored slot it installs
-    /// from here to its commit. The caller holds the pool gate and has
-    /// installed no slot yet.
+    /// from here to its commit, and suspends the group bounds, which its
+    /// installs do not lower (STATED-AT-LOAD of the `deadline_groups`
+    /// module). The caller holds the pool gate and has installed no slot
+    /// yet.
     pub(super) fn hold_warm(&self) {
         self.warm_hold.store(true, Ordering::Release);
+        self.groups().suspend();
     }
 
     /// Ends the hold [`hold_warm`](Self::hold_warm) recorded: the attempt
-    /// committed, and its slots are the storage's own. The caller holds the
+    /// committed, and its slots are the storage's own. Every group takes
+    /// the volume's deadline bound as the load's folds published it, which
+    /// no installed resident's deadline lies below. The caller holds the
     /// pool gate.
     pub(super) fn commit_warm(&self) {
         self.warm_hold.store(false, Ordering::Release);
+        self.state_groups();
     }
 
-    /// `list_places` attempts to build place lists for every slot.
+    /// `list_places` attempts to build place lists for every slot, and
+    /// states the group bounds behind a load. The caller holds the pool gate.
     pub(super) fn list_places(&self) {
         let _ = self.place.build_allocated(self.records());
+        self.state_groups();
+    }
+
+    /// The group bounds: the words the place lists' allocation holds, and
+    /// the walk state. The caller holds the pool gate.
+    #[inline(always)]
+    pub(super) fn groups(&self) -> super::deadline_groups::Groups<'_> {
+        super::deadline_groups::Groups {
+            words: self.place.groups(),
+            walk: &self.group_walk,
+        }
+    }
+
+    /// Gives every group of slots the volume's deadline bound as its holder
+    /// last published it, which no resident's deadline lies below. The
+    /// caller holds the pool gate.
+    fn state_groups(&self) {
+        self.groups()
+            .state(self.deadline_bound.load(Ordering::Relaxed));
     }
 }
 

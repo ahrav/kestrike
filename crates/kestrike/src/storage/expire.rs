@@ -57,10 +57,34 @@
 //! bind that lowers the bound after the copy was read delays that resident's
 //! removal to the next call, which is the sweep's one error. Removal still
 //! follows the whole-second rule.
+//!
+//! Groups. Each group of 64 slots has a bound of its own under the same
+//! rule (GROUP-BOUND of the `deadline_groups` module): no resident of the
+//! group has a deadline below it. The bounds' words come with the volume's
+//! attach and are stated where a load ends and the pool lists its places;
+//! a group whose word no hand wrote reads as reached and is walked. A
+//! cursor that enters a
+//! group whose bound
+//! the sample has not reached passes the group's slots in one visit, reads
+//! no record of it and folds the bound into the pass's running least, so
+//! the volume's bound stays at or below every resident's deadline. A group
+//! whose bound the sample has reached is walked slot by slot as above, and
+//! a walk that began at the group's first slot ends by storing the least
+//! deadline it passed as the group's bound (WHOLE-WALK). `bind` folds the
+//! deadline it makes resident into its group's bound in the hold that folds
+//! it into the volume's. A warm load's installs lower no group's bound:
+//! from the load's first install to its commit every group reads as
+//! reached and is walked, and the commit gives each group the volume's
+//! bound (STATED-AT-LOAD). A removal leaves its
+//! group's bound, so the next pass walks that group once more and then
+//! passes it. The sweep therefore sights a parked retirement and counts a
+//! held or unpublished resident in the groups it walks alone; service's
+//! park pass and the eviction hand sight the others.
 
 use std::sync::atomic::Ordering;
 
 use super::budget::{WorkBudget, WorkKind};
+use super::deadline_groups::GROUP;
 use super::evict::{
     Commit, EvictError, Kept, Retained, SELECT_MIN, Victim, funded_visits, pay_visits,
     prefetch_retirement_lines, retention,
@@ -78,8 +102,12 @@ use super::word::{self, ABANDONED, RESERVED, STATE, WRITE_MARKS};
 /// One expiry step's exact counts, for this call only.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct ExpiryReport {
-    /// Slots the cursor passed over.
+    /// Visits the run debited: one for each slot it examined and one for
+    /// each group it passed by the group's bound.
     pub visited: usize,
+    /// Slots the cursor moved over, examined or passed by their group's
+    /// bound.
+    pub passed: usize,
     /// Residents retained because a lease holds them.
     pub held: usize,
     /// Residents retained because they are not published.
@@ -173,7 +201,7 @@ impl<P: Platform> Storage<P> {
             let chosen = sweep(tables, live, sample, visits, &mut report, &mut next);
             pay_visits(budget, report.visited);
             if owed != 0 {
-                live.pay_sweep(owed, report.visited);
+                live.pay_sweep(owed, report.passed);
             }
             chosen
         })?;
@@ -217,6 +245,15 @@ impl<P: Platform> Storage<P> {
 /// stopped at folds its deadline into the pass's running least, which the
 /// wrap publishes as the bound.
 ///
+/// A visit examines one slot or passes one group: where no walk of the
+/// cursor's group is open and the sample has not reached the group's bound,
+/// the run moves the cursor to the group's end for one visit and folds the
+/// bound into the running least in place of the group's deadlines. A group
+/// the run enters at its first slot with the bound reached is walked as an
+/// open walk, which the run's end leaves resting on the cursor and a later
+/// run resumes; a group entered behind its first slot with no walk resting
+/// there is walked to its end and keeps its bound.
+///
 /// Passes non-resident slots and only unflagged, anchored-only, unexpired
 /// residents. `retention` decides every stopped
 /// resident, as for eviction, so the scan filters never choose a removal.
@@ -242,15 +279,39 @@ pub(super) fn sweep(
     }
     let records = live.records();
     let count = records.len();
-    let run = visits.min(count);
+    let groups = live.groups();
     let start = tables.state.cursor_expiry;
-    let (mut cursor, mut left) = (start, run);
+    let (mut cursor, mut left, mut passed) = (start, visits, 0);
     let resident = tables.state.ledger.resident;
     let predictable = resident >= count - count / DENSE_SLACK || resident <= count / SPARSE_SLACK;
     let mut candidate = None;
     let mut pass_earliest = tables.state.pass_earliest;
-    while left > 0 {
-        let stretch = &records[cursor..count.min(cursor + left)];
+    while left > 0 && passed < count {
+        let group = cursor / GROUP;
+        let end = ((group + 1) * GROUP).min(count);
+        let mut walking = groups.resumes_at(cursor);
+        if !walking {
+            let bound = groups.bound(group);
+            if !expired(sample, bound) {
+                // No resident of the group has a deadline the sample has
+                // reached (GROUP-BOUND), so no slot from the cursor to the
+                // group's end holds a candidate, and the bound is at or
+                // below each of their deadlines.
+                pass_earliest = pass_earliest.min(bound);
+                left -= 1;
+                passed += end - cursor;
+                cursor = rest_at(tables, live, end, &mut pass_earliest);
+                continue;
+            }
+            if cursor.is_multiple_of(GROUP) {
+                groups.begin(cursor);
+                walking = true;
+            }
+        }
+        // The walk ends with the run's allowance or with one pass over the
+        // table, whichever comes first.
+        let funded = left.min(count - passed);
+        let stretch = &records[cursor..end.min(cursor + funded)];
         let len = stretch.len();
         // The stretch's first slot is tested here: a wave of expiry stops
         // every call there, and needs no out-of-line scan.
@@ -260,23 +321,23 @@ pub(super) fn sweep(
         } else {
             first_stop(&stretch[1..len], predictable, sample).map(|at| at + 1)
         };
-        let passed = stop.map_or(len, |at| at + 1);
+        let walked = stop.map_or(len, |at| at + 1);
         // The records just scanned are in cache; the fold over them is what
-        // the bound costs the walk.
-        for record in &stretch[..passed] {
+        // the bounds cost the walk.
+        let mut least = u32::MAX;
+        for record in &stretch[..walked] {
             if is_resident(record.ident.load(Ordering::Relaxed)) {
-                pass_earliest = pass_earliest.min(record.expires_at_s());
+                least = least.min(record.expires_at_s());
             }
         }
-        left -= passed;
-        let slot = cursor + passed - 1;
-        cursor = if slot + 1 == count {
-            tables.state.earliest_deadline = std::mem::replace(&mut pass_earliest, u32::MAX);
-            live.publish_deadline_bound(tables.state.earliest_deadline);
-            0
-        } else {
-            slot + 1
-        };
+        pass_earliest = pass_earliest.min(least);
+        left -= walked;
+        passed += walked;
+        let slot = cursor + walked - 1;
+        if walking {
+            groups.walked(group, least, slot + 1, end);
+        }
+        cursor = rest_at(tables, live, slot + 1, &mut pass_earliest);
         if stop.is_none() {
             continue;
         }
@@ -300,7 +361,6 @@ pub(super) fn sweep(
             }
         }
     }
-    let visited = run - left;
     if candidate.is_some()
         && let Some(after) = records.get(cursor)
         && stop_bit(after, sample) != 0
@@ -310,12 +370,27 @@ pub(super) fn sweep(
     }
     tables.state.cursor_expiry = cursor;
     tables.state.pass_earliest = pass_earliest;
-    report.visited = visited;
-    // The run passed the table's last slot exactly when it visited one and
-    // began within `visited` slots of the end.
-    report.wrapped = visited > 0 && start + visited >= count;
-    report.budget_exhausted = candidate.is_none() && visited < count;
+    report.visited = visits - left;
+    report.passed = passed;
+    // The run passed the table's last slot exactly when it moved and
+    // began within `passed` slots of the end.
+    report.wrapped = passed > 0 && start + passed >= count;
+    report.budget_exhausted = candidate.is_none() && passed < count;
     candidate
+}
+
+/// Where the cursor rests behind a run that ended in front of slot `to`: on
+/// `to`, or on the table's first slot when the run passed the last one. That
+/// wrap publishes the pass's running least as the volume's bound and starts
+/// the next pass at `u32::MAX`.
+#[inline(always)]
+fn rest_at(tables: &mut Tables<'_>, live: &Pool, to: usize, pass_earliest: &mut u32) -> usize {
+    if to < live.records().len() {
+        return to;
+    }
+    tables.state.earliest_deadline = std::mem::replace(pass_earliest, u32::MAX);
+    live.publish_deadline_bound(tables.state.earliest_deadline);
+    0
 }
 
 /// Asks the cache for the lines the removal of `slot` touches after the

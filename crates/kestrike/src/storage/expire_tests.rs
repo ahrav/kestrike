@@ -799,3 +799,189 @@ fn a_failed_write_mark_on_a_resident_word_stops_the_scan_and_poisons_the_gate() 
         }
     }
 }
+
+/// Slots of one deadline group.
+const GROUP: usize = super::deadline_groups::GROUP;
+
+/// A storage as [`roomy`] whose group bounds are allocated and stated, as
+/// the volume's attach and the end of its load do.
+fn grouped(slots: usize) -> Storage<TestPlatform> {
+    let storage = roomy(slots);
+    let live = storage.live_pool().unwrap();
+    assert!(live.place.allocate());
+    let access = live.lock().unwrap();
+    live.list_places();
+    access.release();
+    storage
+}
+
+/// Four groups hold 200 residents, of which slots 0, 63, 64 and 199 are
+/// expired: the first and the last slot of the first group, the first of
+/// the second and one of the fourth. Each funded call ends on the next of
+/// them in slot order.
+///
+/// With no bounds allocated every group is walked: the calls visit 1, 63, 1
+/// and 63 + 64 + 8 slots, and the pass that follows visits all 256.
+///
+/// With the bounds allocated and stated the third group, which holds no
+/// expired resident,
+/// costs one visit: the last call visits 63 + 1 + 8, and the pass that
+/// follows walks the three groups whose bounds the removals left, passes the
+/// third in one visit and removes nothing, 56 + 64 + 64 + 1 + 8 visits over
+/// the table's 256 slots. A sweep that passed a group on a bound above one
+/// of its residents' deadlines would leave one of the four in place.
+#[test]
+fn a_group_the_sample_has_not_reached_costs_one_visit_and_every_expired_resident_leaves() {
+    let rows = [
+        (false, GROUP - 1 + GROUP + 8, 4 * GROUP),
+        (true, GROUP - 1 + 1 + 8, 56 + GROUP + GROUP + 1 + 8),
+    ];
+    for (stated, last, pass) in rows {
+        let storage = if stated {
+            grouped(4 * GROUP)
+        } else {
+            roomy(4 * GROUP)
+        };
+        let early = [0, GROUP - 1, GROUP, 199];
+        for n in 0..200 {
+            let deadline = if early.contains(&n) { 10 } else { 100 };
+            assert_eq!(publish(&storage, n as u8 + 1, deadline), n);
+        }
+        ticks(&storage, &[Some(50)]);
+        let calls: Vec<_> = (0..4)
+            .map(|_| {
+                let report = expire(&storage);
+                (removed(&report), report.visited)
+            })
+            .collect();
+        assert_eq!(
+            calls,
+            [
+                (Some(0), 1),
+                (Some(GROUP - 1), GROUP - 1),
+                (Some(GROUP), 1),
+                (Some(199), last)
+            ],
+            "stated: {stated}"
+        );
+        let report = expire(&storage);
+        assert_eq!(
+            (report.commit, report.visited, report.passed),
+            (None, pass, 4 * GROUP),
+            "stated: {stated}"
+        );
+        assert!(report.wrapped && !report.budget_exhausted);
+        assert_eq!(storage.expired_in_place(), Some(0));
+        drain(&storage);
+    }
+}
+
+/// A resident bound behind the cursor of a resting walk is removed when its
+/// deadline comes. The first group's bound is 10, left by a resident that a
+/// removal took, so at 50 a walk of six visits passes slots 0 to 5, whose
+/// deadlines are 100, and rests on slot 6. Slot 3 is then freed and bound
+/// again with a deadline of 60, below every deadline the walk passed. The
+/// walk's end must leave the group's bound at or below 60: a walk that
+/// stored the least deadline it passed alone would store 100, the sweep at
+/// 70 would pass the group, and the resident in slot 3 would stay in place.
+#[test]
+fn a_resident_bound_behind_a_resting_walk_leaves_when_its_deadline_comes() {
+    let storage = grouped(2 * GROUP);
+    let ids: Vec<_> = (0..100u8)
+        .map(|n| {
+            let deadline = if n == 9 { 10 } else { 100 };
+            let id =
+                super::lookup_tests::publish(&storage, key(n + 1), deadline * SECOND, &body(n + 1));
+            assert_eq!(id.slot_index(), usize::from(n));
+            id
+        })
+        .collect();
+    super::lookup_tests::remove(&storage, &key(10), ids[9]);
+    drain(&storage);
+    ticks(&storage, &[Some(50)]);
+    let six = SELECT_MIN + storage.commit_bundle() + 5 * SELECT_PER_VISIT;
+    let report = storage.expire_step(&mut WorkBudget::new(six)).unwrap();
+    assert_eq!((report.commit, report.visited), (None, 6));
+    assert_eq!(in_flight_and_cursor(&storage).1, 6);
+    super::lookup_tests::remove(&storage, &key(4), ids[3]);
+    drain(&storage);
+    // Publications take the free slots in order, 100 to 127, and then the
+    // freed slot 3.
+    let mut late = Vec::new();
+    for n in 100..140u8 {
+        late.push(publish(&storage, n + 1, 60));
+        if late.last() == Some(&3) {
+            break;
+        }
+    }
+    assert_eq!(
+        late.last(),
+        Some(&3),
+        "a publication takes slot 3: {late:?}"
+    );
+    // At 50 nothing is expired: the walk ends, the pass wraps and the sweep
+    // rests.
+    loop {
+        let report = expire(&storage);
+        assert_eq!(removed(&report), None);
+        if report.visited == 0 {
+            break;
+        }
+    }
+    assert_eq!(storage.expired_in_place(), Some(0));
+    ticks(&storage, &[Some(70)]);
+    assert_eq!(storage.expired_in_place(), Some(late.len()));
+    let mut gone = Vec::new();
+    for _ in 0..4 * late.len() {
+        gone.extend(removed(&expire(&storage)));
+        drain(&storage);
+    }
+    gone.sort_unstable();
+    late.sort_unstable();
+    assert_eq!(gone, late);
+    assert_eq!(storage.expired_in_place(), Some(0));
+}
+
+/// A resident that a warm load installs leaves when its deadline comes, though
+/// no bind folded its deadline into its group's bound. Two groups hold
+/// residents of deadline 100. Between the calls that open and commit a warm
+/// load the fixture does to a slot what a restored install and its fold do:
+/// it stores a lower deadline in the slot's record and folds it into the
+/// volume's bound. During the load the sweep at 20 walks the second group,
+/// whose stored bound is 100, and removes the resident of slot 70; a load
+/// that left the bounds in force would pass that group. Behind the commit
+/// the sweep at 30 removes the resident of slot 5, which was installed after
+/// the first group's walk stored 100; a commit that kept the stored bounds
+/// would pass the first group and leave it in place.
+#[test]
+fn a_resident_a_warm_load_installs_leaves_when_its_deadline_comes() {
+    let storage = grouped(2 * GROUP);
+    for n in 0..100u8 {
+        assert_eq!(publish(&storage, n + 1, 100), usize::from(n));
+    }
+    let live = storage.live_pool().unwrap();
+    let install = |slot: usize, deadline: u32| {
+        let mut access = live.lock().unwrap();
+        let tables = access.tables();
+        live.records()[slot].set_expires_at_s(deadline);
+        if tables.state.note_deadline(deadline) {
+            live.publish_deadline_bound(tables.state.earliest_deadline);
+        }
+        access.release();
+    };
+    let access = live.lock().unwrap();
+    live.hold_warm();
+    access.release();
+    install(70, 20);
+    ticks(&storage, &[Some(20)]);
+    assert_eq!(removed(&expire(&storage)), Some(70));
+    install(5, 30);
+    let access = live.lock().unwrap();
+    live.commit_warm();
+    access.release();
+    ticks(&storage, &[Some(30)]);
+    let gone: Vec<_> = (0..8).filter_map(|_| removed(&expire(&storage))).collect();
+    assert_eq!(gone, [5]);
+    assert_eq!(storage.expired_in_place(), Some(0));
+    drain(&storage);
+}
