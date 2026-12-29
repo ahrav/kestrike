@@ -434,10 +434,26 @@ pub(super) struct Phase {
     /// The reading at the latest start.
     started: u64,
     /// Whether every place of a send's kind was taken at its planned instant, or earlier sends of the kind still waited for one.
-    waited: Vec<bool>,
+    pub(super) waited: Vec<bool>,
 }
 
 impl Phase {
+    pub(super) fn of(sends: Arc<[Planned]>, mine: Vec<u32>, closed: bool) -> Self {
+        Self {
+            begin: 0,
+            next: 0,
+            answers: vec![None; mine.len()],
+            waited: vec![false; mine.len()],
+            mine,
+            published: 0,
+            closed,
+            waiting: Default::default(),
+            full: [None; 3],
+            started: 0,
+            sends,
+        }
+    }
+
     pub(super) fn send(&self, at: usize) -> Planned {
         self.sends[self.mine[at] as usize]
     }
@@ -1103,19 +1119,7 @@ impl loads::Peer for Peer<'_> {
         let closed = sends.last().is_none_or(|last| last.at == 0);
         let sends: Arc<[Planned]> = sends.into();
         let mut phases: Vec<_> = (mine.into_iter())
-            .map(|mine| Phase {
-                begin: 0,
-                next: 0,
-                answers: vec![None; mine.len()],
-                waited: vec![false; mine.len()],
-                mine,
-                published: 0,
-                closed,
-                waiting: Default::default(),
-                full: [None; 3],
-                started: 0,
-                sends: Arc::clone(&sends),
-            })
+            .map(|mine| Phase::of(Arc::clone(&sends), mine, closed))
             .collect();
         let mut mails: Vec<_> = (self.threads.iter())
             .map(|(shared, _)| shared.mail())

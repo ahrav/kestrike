@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use super::loads::{self, Answer, End, Peer as _, Planned};
 use super::memory::{Far, Memory, Rings};
 use super::ops::{Class, Compare, Op};
-use super::peer::{Form, Peer, Setup, Wire};
+use super::peer::{Form, GETS, LARGE as LARGE_PUTS, Peer, Phase, Setup, Wire};
 use crate::net::owner_tests::{OWNER, PRINCIPALS, entries, packet_arena};
 use crate::net::put_tests::fenced_coverage;
 use crate::net::{
@@ -582,4 +582,44 @@ fn each_get_of_a_key_asked_four_times_at_once_has_its_own_instants() {
             }
         }
     });
+}
+
+/// One place for fills. The second fill waits for it from its instant on. The third waits for its get's miss, and the
+/// fourth finds the place free at its instant.
+#[test]
+fn a_fill_that_waits_for_its_get_s_miss_leaves_the_fill_behind_it_a_free_place() {
+    let planned = |(at, op, key, behind)| Planned {
+        at,
+        behind,
+        ..send(op, key, 0)
+    };
+    let sends = [
+        (0, Op::Fill, 1, false),
+        (10, Op::Fill, 2, false),
+        (20, Op::Get, 3, false),
+        (20, Op::Fill, 3, true),
+        (60, Op::Fill, 4, false),
+    ];
+    let mut phase = Phase::of(sends.map(planned).into(), (0..5).collect(), false);
+    phase.begin = 1_000;
+    let mut admit = |now: u64, mut places: usize| {
+        let mut started = Vec::new();
+        let kind = |send: &Planned| Ok(if send.op == Op::Get { GETS } else { LARGE_PUTS });
+        let start = |at: usize, _, kind: usize| {
+            let room = kind == GETS || places > 0;
+            if room {
+                places -= usize::from(kind == LARGE_PUTS);
+                started.push(at);
+            }
+            room
+        };
+        phase
+            .admit((now, now), kind, start)
+            .expect("the phase admits");
+        started
+    };
+    assert_eq!(admit(1_010, 1), [0]);
+    assert_eq!(admit(1_030, 1), [2, 1]);
+    assert_eq!(admit(1_060, 1), [4]);
+    assert_eq!(phase.waited, [false, true, false, false, false]);
 }
