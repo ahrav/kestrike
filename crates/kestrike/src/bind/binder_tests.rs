@@ -4326,6 +4326,73 @@ fn the_loader_reads_the_judged_parent() {
     );
 }
 
+/// The loader reads in the directory its walk opened, and in no directory it reached by the path's name ahead
+/// of that walk. Two private directories each hold a configuration that loads, with different ports. An act
+/// at the walk's open of the directory above the file's parent moves the parent aside and puts the second
+/// directory at its path, and an act at the walk's open of that second directory puts the first back. The
+/// walk judged the second, and the loader returns its configuration, though the first stands at the path
+/// ahead of the walk and behind it. A loader that held the parent by its name ahead of its walk, and one that
+/// opened the path behind it, would each return the first directory's configuration.
+#[test]
+fn the_loader_reads_in_the_parent_its_walk_opened_with_another_at_the_path_ahead_of_it_and_behind()
+{
+    use crate::host::config::Config;
+    use crate::host::config::tests::{Scratch, VALID, edited};
+    use std::cell::Cell;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use std::rc::Rc;
+    let scratch = Scratch::new("walked-parent");
+    let place = |parent: &Path, text: &str| {
+        fs::DirBuilder::new().mode(0o700).create(parent).unwrap();
+        let file = parent.join("owner.conf");
+        fs::write(&file, text).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        file
+    };
+    let file = place(&scratch.path("parent"), VALID);
+    let beside = place(
+        &scratch.path("stand-in"),
+        &edited(VALID, "port", Some("4001")),
+    );
+    let (first, second) = (Config::load(&file), Config::load(&beside));
+    assert!(
+        first.is_ok() && second.is_ok() && first != second,
+        "the premise: each directory's file loads, and the two configurations differ: {first:?}, {second:?}"
+    );
+    let from = fs::canonicalize(scratch.path("parent")).unwrap();
+    let above = from.parent().unwrap().to_owned();
+    let (aside, stand_in) = (above.join("aside"), above.join("stand-in"));
+    let acts = Rc::new(Cell::new(0_usize));
+    let (ran, at) = (Rc::clone(&acts), from.clone());
+    super::binder::OPENED.set(Some(Box::new(move |opened: &Path| {
+        if opened == above && ran.get() == 0 {
+            fs::rename(&from, &aside).unwrap();
+            fs::rename(&stand_in, &from).unwrap();
+            ran.set(1);
+        } else if opened == at && ran.get() == 1 {
+            fs::rename(&from, &stand_in).unwrap();
+            fs::rename(&aside, &from).unwrap();
+            ran.set(2);
+        }
+    })));
+
+    let loaded = Config::load(&file);
+
+    super::binder::OPENED.set(None);
+    let at_the_path = Config::load(&file);
+    assert_eq!(
+        (acts.get(), at_the_path == first),
+        (2, true),
+        "the premise: (the acts that ran in the loader's walk, the first directory's configuration loads by \
+         the path again behind them)"
+    );
+    assert_eq!(
+        loaded, second,
+        "the loader's configuration where its walk opened the second directory, with the first at the path \
+         ahead of the walk and behind it"
+    );
+}
+
 /// When an owner on the path reads as the overflow user ID, `prepare_state_dir` refuses and leaves the nearest
 /// existing ancestor empty. With [`UNBORNE`] as the ID, it creates every missing level.
 #[test]
