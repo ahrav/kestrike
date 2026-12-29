@@ -6306,13 +6306,12 @@ fn an_environment_s_refusal_asks_the_function_s_stop_once_and_only_behind_its_pr
 #[test]
 fn the_loan_hands_the_transport_the_count_of_a_datagram_s_earlier_sends() {
     let mut counts = Counts::default();
-    let loan = OnLoan::new(&mut counts);
     let datagram = Outgoing {
         peer: PeerId(0),
         header: &[0; 64],
         payload: [Payload::EMPTY, Payload::EMPTY],
     };
-    assert_eq!((&loan).send_counted(&[datagram; 2], &[0, 3]), Ok(2));
-    drop(loan);
+    let sent = (&OnLoan::new(&mut counts)).send_counted(&[datagram; 2], &[0, 3]);
+    assert_eq!(sent, Ok(2));
     assert_eq!(counts.0, [(PeerId(0), 0), (PeerId(0), 3)]);
 }
