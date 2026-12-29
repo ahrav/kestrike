@@ -5719,6 +5719,74 @@ fn a_request_that_is_its_park_s_reaches_nobody_behind_a_stop_that_is_not_proven(
     }
 }
 
+/// A restart role's resumed first acquisition whose Acquire passes its deadline asks to retire at the tenure of
+/// the resume's own bump, and the request is the park's and no intake's, as every request of a fresh acquisition
+/// is. The history is the one of the cases above: a fresh role whose connect refuses behind its bump leaves the
+/// record at `E = 1` with nobody registered. The registry then answers three commands of the restart's start,
+/// its Report, the resume's Report and its Register, and no fourth, so the resume's Acquire ends at its step's
+/// deadline: the open's cause reads the fresh check `acquire` under `Cause::Late`, and the fencer keeps its table,
+/// which the caller's stop refuses. No park follows a stop that is not proven, and the request goes to no intake:
+/// the caller's intake, which counts its calls and refuses, is never called, and the end holds no unreceived
+/// request. The case fails on a driver that knows a resumed acquisition by an unwrapped fresh cause alone, which
+/// takes this request for a restart's own and hands it to the intake.
+#[test]
+fn a_resumed_attempt_whose_acquire_passes_its_deadline_asks_to_retire_and_reaches_no_intake() {
+    let world = World::fresh();
+    let first = Drive {
+        refused: Some(SpdkAttachError::Connect),
+        ..Drive::plain()
+    };
+    let began = incarnation(&world, &Link::default(), first);
+    let began = began.ending.expect("a fresh role runs its sequence");
+    assert!(matches!(began.exit, Exit::Retire(_)), "{:?}", began.exit);
+    let read = shard_now(&world.store);
+    assert_eq!(
+        (read.attempts, commands(&world.registry).len()),
+        (1, 0),
+        "premise: the first start ended behind its bump with no reservation command issued"
+    );
+    world.registry.borrow_mut().budget = Some(3);
+    let link = Link::default();
+    let (intake, calls) = counting_intake();
+    let log = fresh_tests::Log::default();
+    let drive = Drive {
+        records: Some(fresh_tests::holding(&log, fresh_tests::local_record())),
+        intake,
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, &link, drive);
+    let ending = ran.ending.expect("a restart role runs its sequence");
+    let target = Target {
+        attempts: 2,
+        ..Target::of(&read)
+    };
+    assert_eq!(
+        (ending.role, &ending.exit),
+        (Some(Role::Restart), &Exit::Retire(target)),
+        "the request names the tenure of the resume's own bump"
+    );
+    let acquire = fresh::Check::Acquire(crate::failover::restart::Failed(None));
+    assert_eq!(
+        ending.open,
+        Opening::Refused(Cause::Late(Box::new(Cause::Fresh(acquire)))),
+        "premise: the Acquire passed its deadline"
+    );
+    assert_eq!(
+        commands(&world.registry),
+        ["report", "report", "register", "acquire"]
+    );
+    assert_eq!(
+        (ending.stopped, ending.left),
+        (Stopped::Custody(Err(())), None),
+        "the stop refuses the fencer's table, and no park follows it"
+    );
+    assert_eq!(
+        (calls.get(), ending.unreceived.as_deref()),
+        (0, None),
+        "a resumed fresh attempt's request is handed to no intake"
+    );
+}
+
 /// The control of the restart's handover: a restart refused with no request to retire hands its caller nothing.
 /// The owner's attach has ended here, as a handoff's target finds it whose attach ended inside the transfer, so
 /// the restart refuses at its record reads and parks. The intake is never called and the end holds no request;

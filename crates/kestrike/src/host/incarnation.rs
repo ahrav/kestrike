@@ -813,8 +813,12 @@ where
             // that refused with a flip target is the one end that the cause adds to the role. Every other request
             // of a restart role goes to the caller's intake (RETIRE-HANDED), and none goes both ways: `incarnate`
             // hands over no request whose status stands here. The reading stands behind that judgment, and the
-            // status is built once, at the reading, or at the start where it unwinds.
-            let fresh = role == Role::Fresh || matches!(cause, Some(Cause::Fresh(_)));
+            // status is built once, at the reading, or at the start where it unwinds. A refusal behind a command
+            // that passed its deadline holds its cause under `Cause::Late` (DEADLINE-NAMED in `cause`), so the
+            // fresh cause is read through that one wrapper.
+            let fresh = role == Role::Fresh
+                || matches!(&cause, Some(Cause::Fresh(_)))
+                || matches!(&cause, Some(Cause::Late(inner)) if matches!(**inner, Cause::Fresh(_)));
             let requested = (fresh && fresh_request(&exit, recovery))
                 .then(|| contain(&mut now_us).unwrap_or(started))
                 .and_then(|at| fresh_request_status(key, &exit, recovery, at));
