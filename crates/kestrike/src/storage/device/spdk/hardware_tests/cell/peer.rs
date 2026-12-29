@@ -225,7 +225,7 @@ const OPENING: u8 = 1;
 pub(super) const READY: u8 = 2;
 
 const LEAD_NS: u64 = 2_000_000;
-const NEAR_NS: u64 = 2_000;
+pub(super) const NEAR_NS: u64 = 2_000;
 const WAIT_US: u64 = 10_000_000;
 const INVALIDATE_WAIT_US: u64 = 1_000_000;
 const TTL_MS: u32 = 3_600_000;
@@ -397,7 +397,7 @@ struct Flight {
 
 /// One thread's sends of a phase: every `stride`-th of `sends` from `first` on.
 pub(super) struct Phase {
-    begin: u64,
+    pub(super) begin: u64,
     sends: Arc<[Planned]>,
     first: usize,
     stride: usize,

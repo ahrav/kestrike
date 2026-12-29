@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 use super::loads::{self, Answer, End, Planned};
 use super::memory::{Inside, Port, Posted};
 use super::ops::{Class, Compare, Op};
-use super::peer::{GETS, LARGE, Phase, READY, SMALL, Shared, Wire, seat};
+use super::peer::{GETS, LARGE, NEAR_NS, Phase, READY, SMALL, Shared, Wire, seat};
 use crate::net::{
     Bootstrap, Caps, Direction, FRAGMENT_LEN, FragmentGeometry, HEADER_LEN, HEADER_TAG_LEN, Header,
     KeyEntry, KeyRing, Kind, MAX_DATAGRAM, MAX_PACKED_GETS, PeerId, Role, Sessions, Status, encode,
@@ -93,6 +93,8 @@ struct Flight {
     retries: u32,
     moved: u64,
     begun: u64,
+    /// The planned instant, which the first frame leaves at or behind.
+    instant: u64,
     sent: u64,
     first_data: u64,
     ready: u64,
@@ -331,6 +333,11 @@ impl<'e> Ahead<'e> {
         })
     }
 
+    fn instant(&self, slot: u16) -> u64 {
+        let flight = self.flights[usize::from(slot)].as_ref();
+        flight.map_or(0, |flight| flight.instant)
+    }
+
     fn owes(&mut self, slot: u16) {
         if let Some(flight) = self.flights[usize::from(slot)].as_mut()
             && !flight.due
@@ -349,7 +356,7 @@ impl<'e> Ahead<'e> {
                 let get = self
                     .control(slot, now)
                     .is_some_and(|header| header.kind == Kind::Get);
-                if !get {
+                if !get || self.instant(slot) > now {
                     break;
                 }
                 slots[count] = slot;
@@ -363,6 +370,7 @@ impl<'e> Ahead<'e> {
             if !room {
                 return Ok(());
             }
+            let instant = self.instant(slot);
             let mut heads = [[0; HEADER_LEN]; MAX_PACKED_GETS];
             let mut made = 0;
             for &slot in &slots[..count] {
@@ -382,6 +390,9 @@ impl<'e> Ahead<'e> {
             let mut to = posted(&mut self.spare, &mut inside).ok_or("a posted buffer")?;
             let bytes = heads[..made].as_flattened();
             inside.write(&mut to, 0, bytes);
+            while loads::clock().is_some_and(|now| now < instant) {
+                std::hint::spin_loop();
+            }
             inside.hand(to, bytes.len());
             drop(inside);
             let at = loads::clock().unwrap_or(now);
@@ -410,7 +421,12 @@ impl<'e> Ahead<'e> {
         Ok(())
     }
 
-    pub(super) fn start(&mut self, send: usize, planned: Planned, kind: usize, now: u64) -> bool {
+    pub(super) fn start(
+        &mut self,
+        (send, planned): (usize, Planned),
+        kind: usize,
+        (now, instant): (u64, u64),
+    ) -> bool {
         let Some(slot) = self.free.pop() else {
             return false;
         };
@@ -455,6 +471,7 @@ impl<'e> Ahead<'e> {
             retries: 0,
             moved: now,
             begun: now,
+            instant,
             sent: 0,
             first_data: 0,
             ready: 0,
@@ -990,16 +1007,20 @@ pub(super) fn run(
             continue;
         };
         for unit in 0..3 {
-            let now = here.near(clock()?)?;
+            let (now, begin) = (clock()?, here.begin);
             here.admit(
-                now,
+                now.saturating_add(NEAR_NS),
                 |planned| wire.kind(classes, planned),
                 |send, planned, kind| {
                     (0..count).any(|turn| {
                         let session = &mut sessions[(send + turn) % count];
                         session.held.iter().sum::<u32>() < slots
                             && session.held[kind] < bounds[kind]
-                            && session.start(send, planned, kind, now)
+                            && session.start(
+                                (send, planned),
+                                kind,
+                                (now, begin.saturating_add(planned.at)),
+                            )
                     })
                 },
             )?;
