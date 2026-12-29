@@ -747,7 +747,7 @@ fn two_shipped_owners_under_the_loop_serve_the_product_s_client_and_one_stops_an
         [Vec::<String>::new(), Vec::new()],
         "a send ends stored, refused by its owner or as a hit of its bytes"
     );
-    let record = record(over, "apart", &parts).unwrap();
+    let record = record(over, "apart", &parts, (None, &[])).unwrap();
     let names: Vec<_> = (record["owners"].as_array().unwrap().iter())
         .map(|owner| owner["range"].as_str().unwrap())
         .collect();
@@ -763,6 +763,8 @@ fn two_shipped_owners_under_the_loop_serve_the_product_s_client_and_one_stops_an
     }
     assert_eq!(record["owners"][1]["base"], 2_u64 << 30);
     assert_eq!(record["owners_count"], 2);
+    let unplaced = (&record["seats"], &record["phases"]);
+    assert_eq!(unplaced, (&serde_json::Value::Null, &serde_json::json!([])));
     assert_eq!(record["selected"], true);
     assert_eq!(record["closed_cleanly"], true);
     let fills: u64 = parts.iter().map(|part| part.served.fills).sum();
