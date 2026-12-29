@@ -28,13 +28,14 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use kestrike::bind::{
-    BindError, BindRequest, Binder, CROSSING, DEVICE_LOCKS, DeviceKind, DeviceRequest, ESCALATE,
-    EarlierBoot, EarlierRecord, EniClass, EniClasses, EniError, EniRequest, Host, IdentityError,
-    Imds, KEPT_ACT, KeptStaging, KernelFault, LOCK_NAME, MANIFEST_BYTES, ManifestStep, Mappings,
-    MappingsError, ModuleLine, OtherRecord, PathFault, Rebound, Released, SESSION_SPAN,
-    StateDirFault, StateDirRefusal, SysfsKernel, Unmoved, VFIO_MODULES, VfioPosture, WcError,
-    WcManifest, admit_state_dir, escaped_path, identities, is_cache_volume, is_eni_id, is_serial,
-    is_volume_id, make_state_dir, mappings_path, move_kept, one_station, serial_of, shell_word,
+    BindError, BindRequest, Binder, BootMarkRefusal, CROSSING, DEVICE_LOCKS, DeviceKind,
+    DeviceRequest, ESCALATE, EarlierBoot, EarlierRecord, EniClass, EniClasses, EniError,
+    EniRequest, Host, IdentityError, Imds, KEPT_ACT, KeptStaging, KernelFault, LOCK_NAME, Left,
+    MANIFEST_BYTES, ManifestStep, Mappings, MappingsError, ModuleLine, OtherRecord, PathFault,
+    Rebound, Released, SESSION_SPAN, StateDirFault, StateDirRefusal, SysfsKernel, Unmoved,
+    VFIO_MODULES, VfioPosture, WcError, WcManifest, admit_state_dir, escaped_path, identities,
+    is_cache_volume, is_eni_id, is_serial, is_volume_id, make_state_dir, mappings_path, move_kept,
+    one_station, serial_of, shell_word,
 };
 use kestrike::failover::rollout::Family;
 use kestrike::net::MAX_PEERS;
@@ -1015,15 +1016,16 @@ fn unverifiable(what: &str) -> Option<String> {
         "deprecated" => "an IPv4 address of the interface is deprecated",
         "ipv6" => "the interface holds an IPv6 address other than one link-local address",
         "text" => {
-            "a line behind the routes of an ip listing opens with no index, as the words behind \
-             a newline in the device name of a rule print, or an alternative name of the \
-             interface holds a line feed"
+            "a line behind the routes of the IPv4 ip listing opens with no index, as the words \
+             behind a newline in the device name of an IPv4 rule print, or an alternative name \
+             of the interface holds a line feed"
         }
         "tables" => {
-            "the IPv4 route listings, or the IPv6 ones in a network namespace that holds an \
-             IPv6 address, or that holds none while the kernel's own listing of its IPv6 \
-             routes holds a route or could not be read, show no route with no encapsulation \
-             that lists a table, as where the host's table names file names a table all"
+            "the IPv4 route listings show no route with no encapsulation that lists a table, or \
+             the IPv6 route listing holds a route with no table, or, in a network namespace \
+             that holds an IPv6 address, or that holds none while the kernel's own listing of \
+             its IPv6 routes holds a route or could not be read, no route outside the main \
+             table, as where the host's table names file names a table all"
         }
         "network" => {
             "the tool could not show, from the mount table and the namespace files of /proc, \
@@ -1078,16 +1080,21 @@ fn eni_slip(error: &EniError, arguments: &Arguments, classes: &EniClasses) -> Op
             &format!(
                 "a route of the interface of --eni {eni} lies outside what a release restores, \
                  a route of the host stands beside one of its routes or could leave with the \
-                 interface or its addresses, the listing of every table holds a route under \
-                 the interface's name that the listing by device does not, or a route line \
-                 could not be read; kestrike-bind --help states the routes a bind admits"
+                 interface or its addresses, the IPv4 listing of every table holds a route \
+                 under the interface's name that the IPv4 listing by device does not, or a \
+                 route of a listing could not be read; kestrike-bind --help states the routes a \
+                 bind admits"
             ),
             classes,
         ),
         EniError::Unverifiable("rules") => classes_slip(
             &format!(
-                "a word of a line that the capture read as an IPv4 or IPv6 rule is the name \
-                 of the interface of --eni {eni}, one of its altnames or one of its addresses"
+                "a word behind the priority of an IPv4 rule that the capture read is the name of \
+                 the interface of --eni {eni}, a word of one of its altnames or one of its \
+                 addresses, as a table's or a protocol's name can be, or the iif or oif of an \
+                 IPv6 rule is, whole, that name or one of its altnames, or its src or dst the \
+                 interface's link-local address, or a rule of the IPv6 listing stands outside \
+                 the form the tool takes"
             ),
             classes,
         ),
@@ -1166,7 +1173,7 @@ fn bind_slip(
             ),
             format!(
                 "a release of a record of this boot restores every device the record names, except a \
-                 controller whose PCI function has left the host, which it skips, so \
+                 device whose PCI function has left the host, which it skips, so \
                  compare the record with the devices this bind meant, as RB-bind-volume step 3 \
                  states for a volume of kind ebs and with the owner of the host's bindings for any \
                  other bind, and keep every other bind, release and client start off the \
@@ -1287,6 +1294,7 @@ fn bind_slip(
             )
         }
         BindError::EarlierRecord(unmet) => earlier_record_slip(*unmet, arguments),
+        BindError::Marked(refusal) => marked_slip(refusal, arguments),
         BindError::OtherVolume { expected, recorded } => {
             let names = match recorded {
                 Some(volume) => format!("the volume {volume}"),
@@ -1297,6 +1305,30 @@ fn bind_slip(
                 left_in_place(&record),
             )
         }
+        BindError::Unmarked { bdf } => Slip::of(
+            format!(
+                "the bind read no inode number of a directory at /sys/bus/pci/devices/{bdf}, the mark \
+                 that its record states for the PCI function there; it wrote no record and no driver \
+                 file"
+            ),
+            format!(
+                "run the bind again once /sys/bus/pci/devices/{bdf} lists the function's directory \
+                 with no mount over it; where the bind refuses again, {ESCALATE}"
+            ),
+        ),
+        BindError::Exchanged { bdf } => Slip::of(
+            format!(
+                "behind the bind's move, /sys/bus/pci/devices/{bdf} showed another inode number than \
+                 the mark the bind recorded for that address, or none: the PCI function that the bind \
+                 resolved left the address while the bind ran; the bind restored each device it \
+                 moved, and no record of this boot stands at {record}; for a bind with \
+                 --earlier-boot a record of the earlier boot stands there"
+            ),
+            format!(
+                "run the bind again once the volume's or the ENI's attachment stands; where the bind \
+                 refuses again, {ESCALATE}"
+            ),
+        ),
         BindError::Wc(WcError::Kernel(fault)) => kernel_slip(fault, arguments),
         BindError::Wc(WcError::Interface(symbol)) => interface_slip(symbol, arguments, manifest),
         BindError::Wc(WcError::Loaded(name)) => loaded_slip(name, arguments, manifest),
@@ -1335,6 +1367,40 @@ fn contended(held: &io::Error) -> bool {
     held.kind() == io::ErrorKind::WouldBlock
         && held.raw_os_error().is_none()
         && held.get_ref().is_none()
+}
+
+fn marked_slip(refusal: &BootMarkRefusal, arguments: &Arguments) -> Option<Slip> {
+    let dir = escaped_path(&arguments.state_dir);
+    let judged = match refusal {
+        BootMarkRefusal::Aside(_, judged) => judged,
+        judged => judged,
+    };
+    let kept = "this command took no device lock, read no record and wrote no driver file, no network \
+                state and no record";
+    match judged {
+        BootMarkRefusal::Current => Slip::of(
+            format!(
+                "the owner of the state directory \"{dir}\" ended in this boot with no stop of its \
+                 devices proven, as a killed owner does, and its devices can still write its memory; \
+                 {kept}"
+            ),
+            "reboot the host, then bind with --earlier-boot; inside this boot release no device of \
+             this directory, bind none and remove no entry of the mark's name",
+        ),
+        _ => Slip::of(
+            format!(
+                "an entry of the state directory \"{dir}\" at the name of the mark of the boot, or at \
+                 a name a removal set that mark aside to, does not read as the mark of another boot, \
+                 so the command cannot tell that no killed owner's devices still write its memory; \
+                 {kept}"
+            ),
+            format!(
+                "where the line above asks for a reboot of the host, reboot it, remove the entry \
+                 behind the reboot where the line asks for that, then bind with --earlier-boot; where \
+                 the line names a step that failed, {ESCALATE}"
+            ),
+        ),
+    }
 }
 
 fn left_in_place(record: &str) -> String {
@@ -1378,7 +1444,11 @@ fn other_owner_slip(
                     "where the binding meant belongs to another directory, give that one as \
                      --state-dir; otherwise that owner's release, with the directories that its \
                      bind named and that stand on the host now, ends that binding and removes that record, and its \
-                     operator rules on it; {kept}"
+                     operator rules on it; a release over a record of mappings format 5 passes \
+                     an address that its bound function has left and asks no other record \
+                     about it, so this refusal of such a release shows that the function at \
+                     {bdf} is the one its own record's bind moved, or that it shows no mark; \
+                     {kept}"
                 ),
             )
         }
@@ -1405,7 +1475,8 @@ fn other_owner_slip(
             format!(
                 "{other} is of the earlier boot {boot} of this instance and names the PCI \
                  address {bdf}, which the record {own} of this release names for another \
-                 device, and this release does not hold what stands there to its record: the \
+                 device, and this release does not hold what stands there to its record: its \
+                 own record is of mappings format 4 and states no mark of the device, and the \
                  address is empty, or its function carries no vfio-pci override and is on no \
                  driver, on a driver that is neither vfio-pci nor the kernel driver of its \
                  kind, or a controller on nvme that the host does not show under the recorded \
@@ -2721,9 +2792,23 @@ fn released_line(
 fn verdict(released: Released) -> String {
     match released {
         Released::Restored => "released".to_owned(),
-        Released::Skipped { bdf } => format!(
-            "skipped the controller {bdf}, whose PCI function has left the host, and removed the record"
-        ),
+        Released::Skipped { left } => {
+            let line = |left: &Left| {
+                let function = match left.eni {
+                    true => "network interface",
+                    false => "controller",
+                };
+                let taken = match left.taken {
+                    true => " and whose address another PCI function holds",
+                    false => "",
+                };
+                let bdf = &left.bdf;
+                format!(
+                    "skipped the {function} {bdf}, whose PCI function has left the host{taken}, and removed the record"
+                )
+            };
+            left.iter().map(line).collect::<Vec<_>>().join("\n")
+        }
         Released::Cleared { boot } => format!("cleared the record of the earlier boot {boot}"),
     }
 }
@@ -5066,7 +5151,7 @@ mod tests {
                 "neither its contents nor its boot",
             ],
             &[
-                "a release of a record of this boot restores every device the record names, except a controller whose PCI function has left the host, which it skips, so compare the record with the devices this bind meant, as RB-bind-volume step 3 states for a volume of kind ebs and with the owner of the host's bindings for any other bind",
+                "a release of a record of this boot restores every device the record names, except a device whose PCI function has left the host, which it skips, so compare the record with the devices this bind meant, as RB-bind-volume step 3 states for a volume of kind ebs and with the owner of the host's bindings for any other bind",
                 "keep every other bind, release and client start off the directory from that compare until the release takes its lock",
                 "where the record names those devices and no other and their dataplane has stopped, release it with kestrike-bind --release --state-dir /run/kb --other-state-dir /run/b, and with --other-state-dir for each other owner's state directory that this command did not give;",
                 "make a release or a bind below only where no hosted client ran on this boot of the host, as the Entry conditions of RB-bind-volume ask ahead of each, and where one ran or that cannot be shown, release nothing, leave the file in place and escalate with this output to the owner of the host's bindings;",
@@ -5210,7 +5295,7 @@ mod tests {
         assert!(lines[1].ends_with(&format!(": {named}")), "{lines:#?}");
         let other = BindError::Mappings(MappingsError::OtherVersion {
             record: 3,
-            build: 4,
+            build: 5,
         });
         let lines = bind_lines(
             &other,
@@ -5332,7 +5417,7 @@ mod tests {
     fn a_named_release_over_a_record_of_another_format_is_sent_to_no_other_build_s_release() {
         let other = BindError::Mappings(MappingsError::OtherVersion {
             record: 3,
-            build: 4,
+            build: 5,
         });
         let rows = [
             (
@@ -5342,9 +5427,9 @@ mod tests {
             ),
             (
                 &other,
-                "kestrike-bind: Mappings(OtherVersion { record: 3, build: 4 })",
+                "kestrike-bind: Mappings(OtherVersion { record: 3, build: 5 })",
                 "holds mappings format 3 in its format= line, and this build reads formats 4 to 5 \
-                 and writes format 4",
+                 and writes format 5",
             ),
         ];
         let alone = ["--volume", VOLUME];
@@ -5390,8 +5475,8 @@ mod tests {
             lines[1],
             format!(
                 "kestrike-bind: cause: the record {record} holds mappings format 3 in its format= \
-                 line, and this build reads formats 4 to 5 and writes format 4: the first line of {record} \
-                 states format 3, and this build writes format 4"
+                 line, and this build reads formats 4 to 5 and writes format 5: the first line of {record} \
+                 states format 3, and this build writes format 5"
             )
         );
     }
@@ -5412,7 +5497,7 @@ mod tests {
             (
                 BindError::Mappings(MappingsError::OtherVersion {
                     record: 3,
-                    build: 4,
+                    build: 5,
                 }),
                 "state what wrote it",
             ),
@@ -5475,11 +5560,11 @@ mod tests {
         let step = || {
             BindError::Mappings(MappingsError::OtherVersion {
                 record: 3,
-                build: 4,
+                build: 5,
             })
         };
-        let first = "kestrike-bind: Mappings(OtherVersion { record: 3, build: 4 })";
-        let formats = "holds mappings format 3 in its format= line, and this build reads formats 4 to 5 and writes format 4";
+        let first = "kestrike-bind: Mappings(OtherVersion { record: 3, build: 5 })";
+        let formats = "holds mappings format 3 in its format= line, and this build reads formats 4 to 5 and writes format 5";
         let act = "this line clears no release and no bind: run no reset and take no other state directory to get past it; step 9 of RB-wave states when the host crosses and when it is withheld, as on a boot on which a hosted client ran; within that step the release is the act of the build that wrote the record: a binding that a kestrike-bind build of mappings format 3 made";
         let hold = "cannot be confirmed, where that hold cannot be kept, or where that build refuses a record of another owner's directory, release nothing and escalate with this output to the owner of the host's bindings";
         assert_slip(
@@ -5799,7 +5884,7 @@ mod tests {
             std::fs::write(state.join("mappings"), bytes).unwrap();
             state.to_str().unwrap().to_owned()
         };
-        let other = |record| BindError::Mappings(MappingsError::OtherVersion { record, build: 4 });
+        let other = |record| BindError::Mappings(MappingsError::OtherVersion { record, build: 5 });
         let version = || BindError::Mappings(MappingsError::Version);
         let lines = |error: &BindError, arguments: &Arguments| {
             let lines = bind_lines(error, arguments, None);
@@ -5877,7 +5962,7 @@ mod tests {
             let record = format!("{state}/mappings");
             let holds = match named {
                 Some(format) => format!(
-                    "holds mappings format {format} in its format= line, and this build reads formats 4 to 5 and writes format 4"
+                    "holds mappings format {format} in its format= line, and this build reads formats 4 to 5 and writes format 5"
                 ),
                 None => "holds no format= line of a format this build reads".to_owned(),
             };
@@ -5887,7 +5972,7 @@ mod tests {
                     assert_eq!(
                         cause,
                         format!(
-                            "{present}: the first line of {record} states format {format}, and this build writes format 4"
+                            "{present}: the first line of {record} states format {format}, and this build writes format 5"
                         ),
                         "{name}"
                     );
@@ -5901,7 +5986,7 @@ mod tests {
         }
         assert!(
             several.0.ends_with(&format!(
-                ": the first line of {sixth}/mappings states format 6, the first line of {third}/mappings states format 3, the first line of {again}/mappings states format 3, and this build writes format 4"
+                ": the first line of {sixth}/mappings states format 6, the first line of {third}/mappings states format 3, the first line of {again}/mappings states format 3, and this build writes format 5"
             )),
             "each other record once, in the command's order, and no clause for the own record of this build's format: {several:#?}"
         );
@@ -5915,7 +6000,7 @@ mod tests {
         );
         assert!(
             bound[1].ends_with(&format!(
-                ": the first line of {third}/mappings states format 3, and this build writes format 4"
+                ": the first line of {third}/mappings states format 3, and this build writes format 5"
             )),
             "{bound:#?}"
         );
@@ -5923,7 +6008,7 @@ mod tests {
         let own = version::text("kestrike-bind", None, &FORMATS);
         assert!(
             own.lines()
-                .any(|line| line.starts_with("family=Mappings ") && line.ends_with(" writes=4-4")),
+                .any(|line| line.starts_with("family=Mappings ") && line.ends_with(" writes=5-5")),
             "this build's own answer names the format the cause states: {own}"
         );
     }
@@ -6192,16 +6277,19 @@ mod tests {
                 "kestrike-bind: Eni(Unverifiable(\"routes\"))",
                 "a route of the interface of --eni eni-0123456789abcdef0 lies outside what a \
                  release restores, a route of the host stands beside one of its routes or could \
-                 leave with the interface or its addresses, the listing of every table holds a \
-                 route under the interface's name that the listing by device does not, or a \
-                 route line could not be read",
+                 leave with the interface or its addresses, the IPv4 listing of every table \
+                 holds a route under the interface's name that the IPv4 listing by device does \
+                 not, or a route of a listing could not be read",
             ),
             (
                 EniError::Unverifiable("rules"),
                 "kestrike-bind: Eni(Unverifiable(\"rules\"))",
-                "a word of a line that the capture read as an IPv4 or IPv6 rule is the name of \
-                 the interface of --eni eni-0123456789abcdef0, one of its altnames or one of its \
-                 addresses; of that interface",
+                "a word behind the priority of an IPv4 rule that the capture read is the name of \
+                 the interface of --eni eni-0123456789abcdef0, a word of one of its altnames or \
+                 one of its addresses, as a table's or a protocol's name can be, or the iif or \
+                 oif of an IPv6 rule is, whole, that name or one of its altnames, or its src or \
+                 dst the interface's link-local address, or a rule of the IPv6 listing stands \
+                 outside the form the tool takes; of that interface",
             ),
         ];
         let empty = EniClasses {
@@ -6423,7 +6511,7 @@ mod tests {
             (
                 "tables",
                 "or that holds none while the kernel's own listing of its IPv6 routes holds a route or \
-                 could not be read, show no route with no encapsulation that lists a table",
+                 could not be read, no route outside the main table",
             ),
             (
                 "network",
@@ -6663,7 +6751,8 @@ mod tests {
                 "is of the earlier boot 6f2a9a1c-0000-4000-8000-000000000001 of this instance \
                  and names the PCI address 0000:00:1f.0, which the record /run/kb/mappings of \
                  this release names for another device, and this release does not hold what \
-                 stands there to its record: the address is empty, or its function carries no \
+                 stands there to its record: its own record is of mappings format 4 and states \
+                 no mark of the device, and the address is empty, or its function carries no \
                  vfio-pci override and is on no driver, on a driver that is neither vfio-pci \
                  nor the kernel driver of its kind, or a controller on nvme that the host does \
                  not show under the recorded volume's serial",
@@ -6860,7 +6949,58 @@ mod tests {
         }
     }
 
-    const NAMED: [(&str, &str); 52] = [
+    #[test]
+    fn a_marked_directory_names_the_ended_owner_the_reboot_and_the_bind_behind_it() {
+        let held = "holds this boot's id: a process may have taken this state directory's device in \
+                    this boot, and no stop of it was proven; reboot the host before the next start";
+        let cause = [
+            "the owner of the state directory \"/run/kb\" ended in this boot with no stop of its \
+             devices proven, as a killed owner does",
+            "its devices can still write its memory",
+            "took no device lock, read no record and wrote no driver file, no network state and \
+             no record",
+        ];
+        let remedy = ["reboot the host, then bind with --earlier-boot"];
+        let aside = || {
+            let current = Box::new(BootMarkRefusal::Current);
+            BootMarkRefusal::Aside("cell-unstopped.7.aside".into(), current)
+        };
+        for request in [
+            bind_request(&[]),
+            bind_request(&["--earlier-boot"]),
+            release_request(&[]),
+        ] {
+            let marked = BindError::Marked(BootMarkRefusal::Current);
+            let first = format!("kestrike-bind: Marked: cell-unstopped {held}");
+            assert_slip(
+                &bind_lines(&marked, &request, None),
+                &first,
+                &cause,
+                &remedy,
+            );
+            let first = format!("kestrike-bind: Marked: cell-unstopped.7.aside {held}");
+            let set_aside = BindError::Marked(aside());
+            assert_slip(
+                &bind_lines(&set_aside, &request, None),
+                &first,
+                &cause,
+                &remedy,
+            );
+        }
+        let malformed = BindError::Marked(BootMarkRefusal::Malformed);
+        let lines = bind_lines(&malformed, &release_request(&[]), None);
+        let first = "kestrike-bind: Marked: cell-unstopped holds no boot's id; reboot the host before \
+                     the next start and remove the file";
+        let unread = ["does not read as the mark of another boot", cause[2]];
+        let asked = [
+            "remove the entry behind the reboot where the line asks for that",
+            "then bind with --earlier-boot",
+        ];
+        assert_slip(&lines, first, &unread, &asked);
+        assert!(!lines[1].contains("ended in this boot"), "{lines:#?}");
+    }
+
+    const NAMED: [(&str, &str); 55] = [
         ("`Lock(", "Lock("),
         ("`OtherOwner {", "OtherOwner { bdf: "),
         ("`RecordChanged {", "RecordChanged { state_dir: "),
@@ -6934,6 +7074,9 @@ mod tests {
         ),
         ("`OtherVolume {", "OtherVolume { expected: "),
         ("`Names(<refusal>)`", "Eni(Names(NamesRefusal { file: "),
+        ("`Unmarked {", "Unmarked { bdf: "),
+        ("`Exchanged {", "Exchanged { bdf: "),
+        ("`Marked: <refusal>`", "Marked: "),
     ];
 
     const fn named(error: &BindError) -> Result<usize, &'static str> {
@@ -7003,6 +7146,9 @@ mod tests {
             BindError::Step { .. } => Ok(46),
             BindError::EarlierRecord(_) => Ok(48),
             BindError::OtherVolume { .. } => Ok(50),
+            BindError::Unmarked { .. } => Ok(52),
+            BindError::Exchanged { .. } => Ok(53),
+            BindError::Marked(_) => Ok(54),
         }
     }
 
@@ -7101,7 +7247,7 @@ mod tests {
             MappingsError::Version,
             MappingsError::OtherVersion {
                 record: 3,
-                build: 4,
+                build: 5,
             },
             MappingsError::Instance,
             MappingsError::Boot,
@@ -7147,6 +7293,13 @@ mod tests {
                 expected: VOLUME.into(),
                 recorded: None,
             },
+            BindError::Unmarked {
+                bdf: "0000:00:1f.0".into(),
+            },
+            BindError::Exchanged {
+                bdf: "0000:00:1f.0".into(),
+            },
+            BindError::Marked(BootMarkRefusal::Current),
         ]);
         let mut covered = std::collections::BTreeSet::new();
         let mut elsewhere = 0;
@@ -7281,7 +7434,7 @@ mod tests {
         ("`released`", "\"released\".to_owned()"),
         (
             "`skipped the controller <address>, whose PCI function has left the host, and removed the record`",
-            "\"skipped the controller {bdf}, whose PCI function has left the host, and removed the record\"",
+            "\"skipped the {function} {bdf}, whose PCI function has left the host{taken}, and removed the record\"",
         ),
         (
             "`cleared the record of the earlier boot <boot>`",
@@ -7771,12 +7924,30 @@ mod tests {
     fn a_release_that_skipped_a_left_controller_prints_the_skip_s_line_on_standard_output_and_exits_0()
      {
         let id = "tests::a_release_that_skipped_a_left_controller_prints_the_skip_s_line_on_standard_output_and_exits_0";
-        let bdf = "0000:00:1f.0".to_owned();
+        let left = |bdf: &str, eni, taken| {
+            let bdf = bdf.to_owned();
+            Left { bdf, eni, taken }
+        };
+        let controller = vec![left("0000:00:1f.0", false, false)];
         let line = "skipped the controller 0000:00:1f.0, whose PCI function has left the host, and removed the record\n";
         assert_eq!(
-            verdict_printed(id, Released::Skipped { bdf }),
+            verdict_printed(id, Released::Skipped { left: controller }),
             (Some(0), Some(line.to_owned()), String::new()),
             "(the status, standard output behind the harness's own words, standard error)"
+        );
+        let both = vec![
+            left("0000:00:1f.0", false, true),
+            left("0000:00:06.0", true, false),
+        ];
+        assert_eq!(
+            verdict(Released::Skipped { left: both }),
+            "skipped the controller 0000:00:1f.0, whose PCI function has left the host and whose address another PCI function holds, and removed the record\n\
+             skipped the network interface 0000:00:06.0, whose PCI function has left the host, and removed the record"
+        );
+        let interface = vec![left("0000:00:06.0", true, true)];
+        assert_eq!(
+            verdict(Released::Skipped { left: interface }),
+            "skipped the network interface 0000:00:06.0, whose PCI function has left the host and whose address another PCI function holds, and removed the record"
         );
     }
 

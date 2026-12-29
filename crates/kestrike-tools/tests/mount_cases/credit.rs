@@ -164,6 +164,8 @@ impl Bench {
             .expect("the peak record takes its own figure");
         let log = super::lab::log(&passing(&lab_cases()));
         fs::write(work.join("e").join(super::lab::LOG), log).expect("lab-test.txt is written");
+        fs::write(work.join("e/commit.txt"), format!("{REVISION}\n"))
+            .expect("the lane's commit is written");
         Copy {
             checkout,
             evidence: work.join("e"),
