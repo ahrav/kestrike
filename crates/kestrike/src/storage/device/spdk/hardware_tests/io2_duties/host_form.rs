@@ -1,9 +1,10 @@
-//! The seven calls whose form differs between the two trees that the module is built in, in this tree's form.
+//! The eight calls whose form differs between the two trees that the module is built in, in this tree's form.
 //! `host_form.start.rs` holds the same functions in the start commit's form.
 
 use std::io::Write;
 use std::thread::Scope;
 
+use super::super::cell::ops::Outcome;
 use crate::failover::poll::Holder;
 use crate::failover::report::RecoveryStatus;
 use crate::host::link::{Run, StatusCell};
@@ -110,4 +111,10 @@ pub(super) fn attachment(
         grant: HostGrant::UNSTATED,
         tick,
     }
+}
+
+/// The cell's outcome of a get that ended complete with other bytes than the named object's. The start commit's cell has
+/// no outcome of its own for it. Over either tree the io2 module's count takes it for a failed get.
+pub(super) fn mismatched() -> Outcome {
+    Outcome::Mismatched
 }

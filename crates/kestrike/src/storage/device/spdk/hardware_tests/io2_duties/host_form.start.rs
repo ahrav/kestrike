@@ -1,9 +1,10 @@
-//! The seven calls whose form differs between the two trees that the module is built in, in the start commit's form.
+//! The eight calls whose form differs between the two trees that the module is built in, in the start commit's form.
 //! The lay copies this file over `host_form.rs`, which holds the same functions in the measured tree's form.
 
 use std::io::Write;
 use std::thread::Scope;
 
+use super::super::cell::ops::Outcome;
 use crate::failover::poll::Holder;
 use crate::failover::report::RecoveryStatus;
 use crate::host::link::{Run, StatusCell};
@@ -124,4 +125,10 @@ pub(super) fn attachment(
         depth,
         tick,
     }
+}
+
+/// The cell's outcome of a get that ended complete with other bytes than the named object's: an error, since this cell
+/// has no outcome of its own for it.
+pub(super) fn mismatched() -> Outcome {
+    Outcome::Error
 }

@@ -491,8 +491,8 @@ where
         unread: Cell::new(false),
     };
     let links = [Default::default(); 2];
-    let (near, transport, _) = crate::net::link::network(64, MAX_DATAGRAM, 21, links);
-    let wire = RefCell::new(TapeClient::new((&memory, &pool), near)?);
+    let (near, transport, net) = crate::net::link::network(64, MAX_DATAGRAM, 21, links);
+    let wire = RefCell::new(TapeClient::new((&memory, &pool), (near, net))?);
     OWN.set(0);
     turns.own()?;
     made(lock)?;
