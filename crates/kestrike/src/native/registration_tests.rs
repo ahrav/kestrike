@@ -10,7 +10,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use super::dma::{DmaMode, DmaObserved, DmaPolicy, DmaPort, DmaReport, IovaMode};
+use super::dma::{DmaMode, DmaObserved, DmaPolicy, DmaPort, DmaReport, IovaMode, PosturePort};
 use super::env::{Environment, Finalizer, Unfinished};
 use super::registration::{
     ArenaRegistration, CHECK_CHUNK, Capacity, DeviceLease, Memlock, RegistrationError,
@@ -278,10 +278,7 @@ impl Fake {
     }
 }
 
-impl DmaPort for Fake {
-    fn iova_mode(&self) -> IovaMode {
-        self.0.borrow().iova
-    }
+impl PosturePort for Fake {
     fn guest_iommu(&self) -> Option<bool> {
         self.0.borrow().guest_iommu
     }
@@ -297,6 +294,12 @@ impl DmaPort for Fake {
         let mut s = self.0.borrow_mut();
         s.asked += 1;
         (s.kernel.as_ref()).map_or(Ok(Some(false)), Host::soft_offline)
+    }
+}
+
+impl DmaPort for Fake {
+    fn iova_mode(&self) -> IovaMode {
+        self.0.borrow().iova
     }
     fn free_memseg_lists(&self) -> u32 {
         self.0.borrow().free_lists

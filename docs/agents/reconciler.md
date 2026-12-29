@@ -381,7 +381,12 @@ configuration, and no command ends by that signal.
   ``refused by the retirement rule: it sets host 13 to `retired` and no `--retire 13` names that host; every later directory keeps a retired host retired``.
   The directory file lists hosts and shards and no owner, and neither
   command reads the store, so neither knows which shards a host owns: the
-  rule holds for every retirement.
+  rule holds for every retirement. A host that is retired while it owns a
+  shard of single reach leaves that shard's row of the status document as
+  it read before the edit and fires no alarm of its own, so read the shard
+  records that name the host owner ahead of the retirement, as
+  [RB-host-replacement](../runbooks/failover/RB-host-replacement.md) step 4
+  does.
 
   `--uncompared` admits a candidate over a compared file that fails a
   check, as a unit stopped at its start over such a file needs. The first
@@ -1746,7 +1751,8 @@ In the example the row reads `Replacing` on 994 documents in 1,000 at 1,000
 shards and on three in four at 4,096. `volume-lost` and `shard-blocked`
 keep one firing each through those changes. At the last generation a
 replacement can activate the decided row reads `ReplacementExhausted`, and
-`replacement-exhausted` keeps one firing as well, on both roads into that
+`replacement-exhausted` keeps one firing as well, on each of the three
+roads into that
 state (EXHAUSTED-CARRIED in
 `crates/kestrike/src/failover/report/status/build.rs`). On the road of a
 lost volume the status counts the
@@ -1766,22 +1772,40 @@ whose own judgement reads the volume lost, whose row reads `Protected` and
 on which the owner's fresh report holds a serving entry for the shard at
 the record's tenure, as for a shard of single reach whose owner serves
 again, ends that count, and a later loss of the same tenure fires the row
-again. On the second road no volume is lost: a shard of single reach at
-that generation reads `ReplacementExhausted` where the instance listing
-shows its tenure's bound instance terminated, and `volume-lost` does not
-fire beside the page. A tick whose instance listing fails or comes late
-judges no instance. Such a shard keeps its row through that tick, the
+again. On the second and the third road no volume is lost, and
+`volume-lost` does not fire beside the page: a shard of single reach at
+that generation reads `ReplacementExhausted` on the evidence of its
+tenure. On the second road the instance listing
+shows its tenure's bound instance terminated. On the third road the
+owner's host reads `Live` and its report holds the shard's entry parked
+and refused on a device that is not the recorded one: `entries.phase`
+parked, `entries.ended` `refused` and `entries.metadata` `other-device`
+or, under a committed label, `blank-device`
+([RB-route-recovery](../runbooks/failover/RB-route-recovery.md#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device)).
+The volume and the instance can both read sound there, so a person who
+finds both sound reads that entry in the report of the owner's host. A tick judges
+the evidence where it reads each input the evidence rests on (`tick_judges`
+in `crates/kestrike/src/failover/loss.rs`). On the second road the input
+is an instance listing that is whole and in time. On the third road it is
+the verdict of the owner's host: `Live` and `Lost` judge it. A host
+that reads `Unknown` or `Conflict` leaves it unjudged, as behind a failed
+instance listing or a report that has not advanced inside the fresh
+window, and so does an instance listing that comes late. At `Attached` reach the evidence of both roads
+also rests on a volume listing that is whole and in time. A shard keeps
+its row through a tick that leaves an input unjudged, the
 state and the blocker, and with the row its count (`ZoneLoop::prove` in
 `crates/kestrike/src/failover/zone_loop/succession.rs`), so the path names
 the shard in that document as well. A shard of single reach whose volume
 counts lost beside that evidence is counted on the road of the lost
-volume: on a tick with no instance listing its row reads `Protected` or
+volume: on a tick that leaves the evidence unjudged its row reads
+`Protected` or
 `LossUnconfirmed` beside the kept count. A tick that leaves the
 shard's record unread prints its row `Unobserved` and keeps the shard for
 the tick behind it, on the road of a lost volume while LOST-CARRIED keeps
 the volume counted lost; a status of such a tick prints no `store` in
-`complete`, and the alarm row passes it by. On the second road the first
-tick that reads the record and a whole instance listing in time, and whose
+`complete`, and the alarm row passes it by. On the second and the third
+road the first
+tick that reads the record and judges the evidence, and whose
 row reads another state, ends the count, and a later reading of the state
 fires the row again.
 
@@ -3408,11 +3432,11 @@ zone's raised the marks.
 holds that read.
 
 The mount is one of two premises under the bytes a crash leaves, and the
-disk under the mount is the other. A raise rewrites the 64-byte slots of its
+disk under the mount is the other. A raise rewrites the 128-byte slots of its
 marks in place and syncs the file's data once, or replaces the file whole
 where it brings two or more new marks or finds no free slot, and each
-start's reload replaces the file whole, with a synced copy of a format 2 file
-and with the conversion of a format 3 file,
+start's reload replaces the file whole, with a synced copy of a format 3 file
+and with the conversion of a format 2 file,
 so the disk must write a 512-byte sector
 whole or not at all (the row SECTOR-ATOMIC of `docs/storage-assumptions.md`)
 and must hold what a returned sync wrote.
@@ -4350,7 +4374,7 @@ columns read this way:
 | `.part.gate.state` | is one of ["halted"] | 1 | - | - | - | `wave-halted` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | the zone's deploy gate: `.gate.state` and `.gate.reason` | decision table of RB-route-deploy: read gate, then RB-wave step 5 (a halted wave) |
 | `.part.hosts.self_suspect` | > 0 | 1 | - | - | - | `self-suspect-zone` (ticket) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | none: the document prints the count and no host | decision table of RB-route-network: record the count with the tick, then each host's report |
 | `.part.hosts.silent` | used / limit > 0 | 1 | `.part.flags["warm-up"]` true | - | - | `host-silent` (ticket) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | none: the document prints `used` and `limit` and no host | decision table of RB-route-telemetry: record the gauge with the tick; an observation |
-| `.part.moved_unserved` | > 0 | 1 | - | - | - | `moved-unserved` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | `.shards[] \| select(.moved != null) \| {shard, moved, blocker, class}` | decision table of RB-route-standby-capacity: read the shard rows whose moved is an object, each row's blocker and class, then the shard record and the report of the owner's host; the owner's entry goes to RB-blocker |
+| `.part.moved_unserved` | > 0 | 1 | - | - | - | `moved-unserved` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands, and again at each later one whose count is above the last one read. One document shows no rise | `.shards[] \| select(.moved != null) \| {shard, moved, blocker, class}` | decision table of RB-route-standby-capacity: read the shard rows whose moved is an object, each row's blocker and class, then the shard record and the report of the owner's host; the owner's entry goes to RB-blocker |
 | `.part.needs.fresh` | > 0 | 3 | - | `.part.flags.store` false | - | `need-fresh` (ticket) | the condition on this tick. The row needs 3 accepted statuses in a row that meet it: read 2 more documents one tick apart | near: `.shards[] \| select(.state == "Enrolling" and .need == "Fresh")`; a row in another state prints no `need` | decision table of RB-route-standby-capacity: record .part.needs.fresh with the tick, then the shard rows' state and blocker |
 | `.part.needs.fresh` | > 0 | 3 | `.part.flags["warm-up"]` true | `.part.flags.store` false | `.part.flags["zone-host"]` true | `fresh-held-zone-host` (ticket) | the condition on this tick. The row needs 3 accepted statuses in a row that meet it: read 2 more documents one tick apart | near: `.shards[] \| select(.state == "Enrolling" and .need == "Fresh")`; a row in another state prints no `need` | decision table of RB-route-standby-capacity: read holds.zone_host, verdicts and complete.instances |
 | `.part.needs.fresh` | > 0 | 3 | `.part.flags["warm-up"]` true | `.part.flags.store` false | `.part.flags.operator` true | `fresh-held-operator` (ticket) | the condition on this tick. The row needs 3 accepted statuses in a row that meet it: read 2 more documents one tick apart | near: `.shards[] \| select(.state == "Enrolling" and .need == "Fresh")`; a row in another state prints no `need` | decision table of RB-route-standby-capacity: read holds.operator, then RB-zone-hold |

@@ -2073,6 +2073,7 @@ mod tests {
         tables.queue().link(slot);
         let payload = live.held_charge(&mut tables, slot).0;
         tables.publish_payload(payload);
+        tables.record_in(slot);
         tables.state.ledger.filling -= 1;
         tables.state.ledger.resident += 1;
     }

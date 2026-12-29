@@ -131,8 +131,9 @@ pub(super) struct Pool {
     /// admission is open, the slot waits until that block is durable (HOLD-UNTIL-DURABLE); once a service call
     /// observed admission closed, the slot returns at zero rights whatever its position.
     pub(super) suffix_tail: std::sync::atomic::AtomicU64,
-    /// `suffix_due` encodes when the delta writer must next check the suffix, in nanoseconds: `0` while a sealed
-    /// block waits, the open block's flush time, and `u64::MAX` while nothing waits.
+    /// `suffix_due` encodes when the delta writer must next check the suffix, in nanoseconds: `0` while a write
+    /// command for sealed blocks is due, the write deadline for a shorter run of sealed blocks, the open block's
+    /// flush time, and `u64::MAX` while nothing waits.
     pub(super) suffix_due: std::sync::atomic::AtomicU64,
     pub(super) suffix_stamp: std::sync::atomic::AtomicU64,
     /// The [`CaptureEpoch`](super::recovery::CaptureEpoch): the count of wholesale membership replacements.
@@ -337,6 +338,7 @@ impl<P: Platform> Storage<P> {
     }
 
     /// The terms of [`ValidatedConfig::structural_floor`] as this storage recorded them from its configuration, or `None` unless the storage is live.
+    /// `ceiling` is the placeable units of an empty payload of one part. Validation held `low_units` to [`ValidatedConfig::placeable_ceiling`], which is at most that value.
     pub(crate) fn floor_terms(&self) -> Option<super::config::FloorTerms> {
         let pool = self.live_pool()?;
         Some(super::config::FloorTerms {
@@ -344,7 +346,9 @@ impl<P: Platform> Storage<P> {
             record_units: pool.image.largest_units,
             ceiling: super::extent::empty_placeable(
                 pool.descriptor().geometry.payload_units(),
+                0,
                 pool.image.largest.units(0),
+                1,
             ),
             marks: pool.watermarks(),
         })
@@ -817,6 +821,10 @@ impl Pool {
     /// One nonblocking attempt at the gate; a failed try is counted.
     #[inline(always)]
     pub(super) fn try_lock(&self) -> Result<PoolAccess<'_>, GateError> {
+        #[cfg(test)]
+        if let Ok(Some(interpose)) = INTERPOSE_BEFORE_GATE_TRY.try_with(|hook| hook.take()) {
+            interpose();
+        }
         // SAFETY: as for `descriptor`; the tables were initialized with it.
         let result = unsafe { self.image.tables.try_lock(&self.control) };
         match result {
@@ -1123,6 +1131,22 @@ impl Pool {
         Some(ExtentLocator::from_bits(bits))
     }
 
+    /// `sequence_hint` returns the locator at `index` of the prefix that `id`'s slot names, read under one [`try_lock_quiet`](Self::try_lock_quiet).
+    /// It returns `None` if `try_lock_quiet` fails, the slot's locator does not decode as `Held::Sequence`, `prefix(block, id, count)` fails, or `index` falls outside the returned prefix.
+    pub(super) fn sequence_hint(&self, id: AllocationId, index: u32) -> Option<ExtentLocator> {
+        let mut access = self.try_lock_quiet().ok()?;
+        let mut tables = access.tables();
+        let bits = match Held::decode(tables.held_locator(id.slot().0)) {
+            Some(Held::Sequence { block, count }) => {
+                (tables.blocks().prefix(block, id, count).ok())
+                    .and_then(|prefix| prefix.get(index as usize).copied())
+            }
+            _ => None,
+        };
+        access.release();
+        bits.map(ExtentLocator::from_bits)
+    }
+
     /// The headroom watermarks, or `None` for a storage configured without
     /// maintenance.
     pub(super) fn watermarks(&self) -> Option<VolumeWatermarks> {
@@ -1267,6 +1291,12 @@ impl Pool {
             .failed_tries
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static INTERPOSE_BEFORE_GATE_TRY: std::cell::Cell<Option<fn()>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// Test views of the lifetime words, and the tampering some tests apply to
