@@ -4853,6 +4853,7 @@ text of each `measure-` tool names the tool before it and the tool behind it on 
 Steps 1 to 4, 6 and 7 give a judged run of one cell, step 5 the figure of a host over several such
 runs, step 8 the raw measure of a cell, and steps 9 to 11 a judged pair. [The raw measure tools](#the-raw-measure-tools) states how to read a `MEASURE` line.
 Steps 1, 10 and 11 need no device: [A first line without a device](#a-first-line-without-a-device) gives their commands and the memory a dry run takes.
+No tool of the launcher writes the driver's file of a measured pair: between steps 10 and 11 the program `kestrike-end-to-end` of the cache crate runs the driver over a hosted client, and its usage text states its two words.
 
 `measure-raw-pair` refuses, for `plan` and for `lines`, a workload file whose `sizes.volume_gib` is
 above 95 or whose `rates.requests_per_second` is above 13,900: it prints the member, its value and

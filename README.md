@@ -80,7 +80,7 @@ install already under `PREFIX`.
 
 ```sh
 cargo build --locked --release -p kestrike-c           # target/release/libkestrike_c.so
-cargo build --locked --release -p kestrike --bins      # target/release/kestrike-bind, kestrike-client, kestrike-inspect, kestrike-record, kestrike-soak
+cargo build --locked --release -p kestrike --bins      # target/release/kestrike-bind, kestrike-client, kestrike-inspect, kestrike-record, kestrike-soak, kestrike-end-to-end
 cargo build --locked --release -p kestrike-aws --bins  # target/release/kestrike-owner
 ```
 
@@ -90,6 +90,15 @@ the second command answers `--version` with the word `unrecorded` and a
 receipt of `kestrike-soak` holds that word as its `revision`:
 `crates/kestrike/help/kestrike-bind.md` gives the build command that records
 the revision.
+
+The second command builds a sixth program beside those five,
+`kestrike-end-to-end`, the end-to-end benchmark's program, whose files stand
+under `crates/kestrike/benches/end_to_end/`. It runs the measuring driver over
+a hosted client, whose start needs a device. It takes no `--version`: with
+that word, with no word or with one it does not take, it prints its usage on
+the error stream and exits 2.
+[The measurement road](docs/agents/tools.md#the-measurement-road) names its
+place among the measuring tools.
 
 Build the C library with its own command, the first above, as
 `crates/kestrike-c/src/lib.rs` says: a build of the whole workspace can give
