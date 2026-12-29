@@ -17,7 +17,6 @@ const SLOTS: u32 = 968_000;
 const UNITS: u32 = 23_611;
 const REGION: u64 = 16_387;
 const BLOCKS_A_SECOND: u64 = 2_440;
-const FILLS_A_BLOCK: u64 = 6;
 const SPAN_US: u64 = 60_000_000;
 
 type Steps = &'static [(u64, u64)];
@@ -202,7 +201,7 @@ fn turned(table: &Table, store_us: Steps, blocks_a_second: Steps) -> Turned {
     WHOLE_SLOT.set(Some((units, each)));
     let (mut open, mut rounds) = (false, 0_u64);
     let mut began = None::<(u64, u64)>;
-    let (mut offered, mut taken, mut capacity, mut other) = (0_u64, 0_u64, 0_u64, 0_u64);
+    let (mut taken, mut capacity, mut other) = (0_u64, 0_u64, 0_u64);
     let (mut blocks, mut least_left) = (0_u64, u64::MAX);
     let mut commands = UnitCommands {
         stall_us: table.stall_us,
@@ -233,13 +232,20 @@ fn turned(table: &Table, store_us: Steps, blocks_a_second: Steps) -> Turned {
         let elapsed = now - from;
         (blocks, least_left) = (head - first, least_left.min(left));
         STORE_US.set(Some(at(store_us, elapsed)));
-        while offered < sum(blocks_a_second, elapsed) {
-            offered += 1;
-            for _ in 0..FILLS_A_BLOCK {
-                match round.storage.probe_fill(now * 1_000) {
-                    Some(Ok(_)) => taken += 1,
-                    Some(Err(SuffixRefusal::Capacity)) => capacity += 1,
-                    Some(Err(_)) | None => other += 1,
+        while blocks < sum(blocks_a_second, elapsed) {
+            match round.storage.probe_fill(now * 1_000) {
+                Some(Ok(_)) => {
+                    taken += 1;
+                    let head = round.storage.with_suffix(|log| log.head());
+                    blocks = head.expect("the log took a record") - first;
+                }
+                Some(Err(SuffixRefusal::Capacity)) => {
+                    capacity += 1;
+                    break;
+                }
+                Some(Err(_)) | None => {
+                    other += 1;
+                    break;
                 }
             }
         }
@@ -299,17 +305,17 @@ fn an_owner_of_968_000_slots_that_states_no_rate_fills_2_440_journal_blocks_a_se
     });
     for (store_us, run) in runs {
         assert_eq!(run.exit, Exit::Stopped, "a store of {store_us} us: {run:?}");
-        let fills = SPAN_US / 1_000_000 * BLOCKS_A_SECOND * FILLS_A_BLOCK;
         assert!(
-            run.blocks >= SPAN_US / 1_000_000 * BLOCKS_A_SECOND - 16 && run.passes >= 8,
-            "premise, a store of {store_us} us: the journal took a block for each offer and turned its region \
-             under passes of the whole table: {run:?}"
+            run.blocks >= SPAN_US / 1_000_000 * BLOCKS_A_SECOND - 16
+                && run.taken >= 23 * run.blocks
+                && run.passes >= 8,
+            "premise, a store of {store_us} us: the journal sealed the blocks of the rate, each as full with 23 \
+             fills, and turned its region under passes of the whole table: {run:?}"
         );
         assert_eq!(
-            (run.capacity, run.other, run.taken),
-            (0, 0, fills),
-            "a store of {store_us} us: each fill's two records are taken and none is refused, by the capacity \
-             or otherwise: {run:?}"
+            (run.capacity, run.other),
+            (0, 0),
+            "a store of {store_us} us: no fill is refused, by the capacity or otherwise: {run:?}"
         );
     }
 }
@@ -343,8 +349,8 @@ fn an_owner_of_1_500_000_objects_starts_each_pass_at_half_its_region_under_3_500
              at the margin of 1,024, and one reckoned at its pressed share at some 7,300: {run:?}"
         );
         assert_eq!(
-            (run.capacity, run.other, run.taken),
-            (0, 0, sum(load, SPAN_US) * FILLS_A_BLOCK),
+            (run.capacity, run.other),
+            (0, 0),
             "{row}: no fill is refused. A walk of 410 slots a turn takes 0.4 s, the fixture's own: {run:?}"
         );
     }
@@ -394,8 +400,10 @@ fn an_owner_of_1_532_000_objects_whose_unit_commands_take_2_2_ms_each_refuses_no
         assert_eq!(run.exit, Exit::Stopped, "{row}: {run:?}");
         assert!(run.passes >= 15, "premise, {row}: {run:?}");
         whole((&SLOW, 37_367), &run, &row);
-        let offered = SPAN_US / 1_000_000 * rate * FILLS_A_BLOCK;
-        assert_eq!(run.taken + run.capacity, offered, "{row}: {run:?}");
+        assert!(
+            run.blocks >= SPAN_US / 1_000_000 * rate - 16 && run.other == 0,
+            "premise, {row}: the journal sealed the blocks of the rate: {run:?}"
+        );
         refused.push((rate, run.capacity));
     }
     assert_eq!(
@@ -466,18 +474,39 @@ fn an_owner_of_3_000_000_objects_whose_unit_commands_take_2_2_ms_each_refuses_no
  {
     const RATE: u64 = 2_000;
     let run = turned(&HUGE, &[(0, 20_000)], &[(0, RATE)]);
-    assert!(run.passes >= 9, "premise: {run:?}");
+    assert!(
+        run.blocks >= SPAN_US / 1_000_000 * RATE - 16 && run.passes >= 9,
+        "premise: the journal sealed the blocks of the rate: {run:?}"
+    );
     whole((&HUGE, 73_172), &run, "2,000 blocks a second");
     assert_eq!(
-        (run.exit, run.taken, run.capacity, run.other),
-        (
-            Exit::Stopped,
-            SPAN_US / 1_000_000 * RATE * FILLS_A_BLOCK,
-            0,
-            0
-        ),
-        "the fills of a minute, and those refused for the journal's room or otherwise. One command at a time, a \
+        (run.exit, run.capacity, run.other),
+        (Exit::Stopped, 0, 0),
+        "the fills of a minute that are refused for the journal's room or otherwise. One command at a time, a \
          pass takes over 5 s, and the region of 16,387 blocks carries under 1,300 a second"
+    );
+}
+
+#[test]
+fn an_owner_of_3_000_000_objects_on_a_volume_that_states_4_gb_a_second_refuses_no_fill_at_3_200_journal_blocks_a_second()
+ {
+    const RATE: u64 = 3_200;
+    let table = Table {
+        stated: Some((256_000, 4_194_304_000)),
+        unit_us: Some(500),
+        ..HUGE
+    };
+    let run = turned(&table, &[(0, 20_000)], &[(0, RATE)]);
+    assert!(
+        run.blocks >= SPAN_US / 1_000_000 * RATE - 16 && run.passes >= 9,
+        "premise: the journal sealed the blocks of the rate: {run:?}"
+    );
+    whole((&table, 73_172), &run, "3,200 blocks a second");
+    assert_eq!(
+        (run.exit, run.capacity, run.other),
+        (Exit::Stopped, 0, 0),
+        "the fills of a minute that are refused for the journal's room or otherwise. An eighth of the stated bytes \
+         writes and reads back the 73,172 units in 1.2 s, and the 256 MiB of a volume that states none in 2.3 s"
     );
 }
 
@@ -607,11 +636,20 @@ fn the_plan_states_the_journal_blocks_a_second_that_a_pressed_pass_of_its_whole_
             "{kind:?}: a slot of 5,052 units"
         );
     }
-    for kind in [crate::bind::DeviceKind::Nvme, crate::bind::DeviceKind::Hdd] {
-        let (_, _, rate) = pressed(200_000, Some(kind));
+    let half = 65_539 / 2 * 1_000_000_000_u64;
+    assert_eq!(
+        (half / (5_052 * 20_480), half / (5_052 * 122_071)),
+        (316_715, 53_135)
+    );
+    for (kind, rate) in [
+        (crate::bind::DeviceKind::Nvme, 316_715),
+        (crate::bind::DeviceKind::Hdd, 53_135),
+    ] {
         assert_eq!(
-            rate, None,
-            "{kind}: a policy with no interval between its paced and its fast one"
+            pressed(200_000, Some(kind)),
+            (65_539, 5_052, Some(rate)),
+            "{kind}: half of the region over 5,052 units at the kind's pressed interval, 8,192 bytes at 400 MB and \
+             at 64 MiB a second"
         );
     }
 }

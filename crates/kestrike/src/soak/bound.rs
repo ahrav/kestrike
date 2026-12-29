@@ -643,6 +643,7 @@ pub(super) fn storage_config(
         read_ahead: shape.read_ahead,
         metadata_commands: shape.metadata_commands,
         write_join: shape.write_join,
+        write_cut: 0,
         payload_parts: 1,
         best_fit: false,
         hold_full: false,
@@ -2117,7 +2118,7 @@ pub(super) fn parks_behind(outcome: &Outcome) {
     connect::ahead_of_a_park(Some(lines));
 }
 
-pub(super) fn parked(failure: Option<SoakFailure>, why: &str) -> ! {
+fn parked(failure: Option<SoakFailure>, why: &str) -> ! {
     crate::net::serving::ignore_terminal_signals();
     connect::ahead_of_a_park(None);
     complain(park_lines(failure));
@@ -2427,6 +2428,9 @@ mod attach_refusal_tests {
 
     #[test]
     fn the_attach_line_stands_and_a_cause_line_names_the_state_file_at_fault() {
+        use crate::failover::admission::{
+            IoCause, LocalEntry, LocalStep, MetadataFault, Unwritten,
+        };
         use crate::failover::record::RecordError;
         let answered = Service(|| Ok("i-0123456789abcdef0".to_owned()));
         let silent = Service(|| Err(io::ErrorKind::TimedOut.into()));
@@ -2484,8 +2488,28 @@ mod attach_refusal_tests {
                 "the shard record counts an attempt of this attachment (E above 0), so the fresh path writes no authority",
             ),
             (
-                AdmissionError::DurableWrite,
-                "authority could not be written and synced in the state directory",
+                AdmissionError::DurableWrite(Unwritten {
+                    entry: LocalEntry::Authority,
+                    step: LocalStep::Write,
+                    cause: IoCause::Os(28),
+                }),
+                "authority in the state directory: its write failed: No space left on device (os error 28)",
+            ),
+            (
+                AdmissionError::Metadata(MetadataFault::NoAnswer(IoCause::Kind(
+                    io::ErrorKind::TimedOut,
+                ))),
+                "the instance metadata service gave no answer for instance-id: timed out",
+            ),
+            (
+                AdmissionError::Metadata(MetadataFault::Status(503)),
+                "the instance metadata service answered the read of instance-id with status 503",
+            ),
+            (
+                AdmissionError::Metadata(MetadataFault::NotUnderstood(IoCause::Kind(
+                    io::ErrorKind::InvalidData,
+                ))),
+                "the instance metadata service's answer for instance-id does not parse: invalid data",
             ),
             (
                 AdmissionError::StateDirectory,

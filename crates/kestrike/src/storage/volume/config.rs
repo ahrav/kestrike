@@ -36,8 +36,9 @@ pub struct VolumeConfig {
     /// A joined command that fails fails the fill of each of its members, so a payload unit whose writes the device
     /// keeps failing costs every fill of each joined command that covers it, for as long as that unit stands.
     pub write_join: u32,
-    /// The most parts the allocator divides the payload into: with 8, a payload whose eighth holds 6 GiB takes eight parts and a smaller payload one. Each part's first unit stands at its own step of 2 GiB of device address. A placement reads one leaf of the free-run index, up to 16 runs, and takes among its runs that hold the record the run whose part has the fewest records out, then the longest; runs of `2^24 - 1` units and more take turns by part. The host's plan gives 8 for the kind `nvme` and 1 for `ebs` and `hdd`.
-    /// Validation requires `payload_parts` to be 1 or 8, and exactly 1 when `write_join` is nonzero.
+    /// `write_cut` bounds the bytes of one write command of a record that leaves as lists of device references; 0 leaves the bound at the largest write command.
+    pub write_cut: u32,
+    /// The most parts the allocator divides the payload into: with 8, a payload whose eighth holds 6 GiB takes eight parts and a smaller payload one. Each part's first unit stands at its own step of 2 GiB of device address. A placement of two units or more reads one leaf of the free-run index, up to 16 runs, and takes among its runs that hold the record the run whose part has the fewest records out, then the longest; runs of `2^24 - 1` units and more take turns by part. The host's plan gives 8 for the kind `nvme` and 1 for `ebs` and `hdd`.
     pub payload_parts: u32,
     pub best_fit: bool,
     pub hold_full: bool,
@@ -275,6 +276,10 @@ pub enum AttachError {
         write_join: u32,
         write_max: u32,
     },
+    WriteCut {
+        write_cut: u32,
+        write_max: u32,
+    },
     /// This storage already attached a volume; attach succeeds once per storage.
     AlreadyAttached,
     /// A [`RecoveryLimits`](super::helpers::RecoveryLimits) count is zero, `helpers` exceeds `jobs`, the CPU set is empty, a byte bound holds less than one `unit`-byte metadata block's window charge (`unit` input bytes and `24 * unit` output bytes, the helpers' output factor), or the recovery I/O share's owner part holds less than one `unit`-byte metadata block plus one suffix block, or the share has a zero interval, no owner or more than 128 owners; with a warm source, less than one `unit`-byte slot read's charge or one destination guard's bytes, fewer `jobs` than the reader's windows and destinations, or an owner part below one slot read plus one suffix block. `unit` is the length the refusing check compared against: the metadata block length for the helper counts and byte bounds; the larger of the metadata block and a warm source's slot read for the recovery I/O share, its interval and owner count included; the slot read length for a warm source's window, guard and job bounds; and one `IO_UNIT` when the warm plan's estimate overflows, which no recovery limit fixes. Equal lengths identify no single check, so the caller tests every condition listed here against its limits.
@@ -349,6 +354,7 @@ pub(crate) fn test_volume_on(
         read_ahead: 0,
         metadata_commands: 1,
         write_join: 0,
+        write_cut: 0,
         payload_parts: 1,
         best_fit: false,
         hold_full: false,

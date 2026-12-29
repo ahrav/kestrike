@@ -1252,7 +1252,7 @@ one status (`ok`, `warning`, `impaired`, `insufficient-data`), the words the rec
 row of another shape, and an id that stands twice with two words, is printed on standard error as
 `refused row:` and fails the form. The check reads the id, the state and the status alone. A
 volume that the status listing leaves out prints `none` in the place of its status, and a step reads `none`
-as it reads `insufficient-data`: the volume has no health value. A status row for a volume that the first
+as it reads `insufficient-data`: the volume has no health value in every state but `error`. A status row for a volume that the first
 listing lacks prints no line. `listing failed`, with exit status 2, means that the unset of the form's names,
 the directory, a listing, a
 sort, a row's check, the join or the print of the joined lines failed, which the message on standard error
@@ -1786,14 +1786,16 @@ The parts change so:
   exit 0, a first line that opens with `zone <number>; ` for `{zone_name}`'s number, and a listing that is the
   approved file's, value by value.
 - Where the failing file's values read, as under an error that opens `refused: ` and names a host or a shard, both
-  parts hold the candidate to that file's hosts. Every host that it lists stays listed, a host that it lists twice once.
-  Every host but the one that the error names keeps its row and both its keys, and the candidate lists no further host.
-  Its `version` lies above the failing file's. A candidate that differs ends at exit 2 with a `candidate` count of 1 and
-  a line that names each host, as `it changes the instance of host 11` or `it leaves out host 13`, and one whose version
-  is not above reads `a repair takes a version above <n>`. Behind either stop, and make the candidate again from the
-  file as found, with the one change that the error names. Where that change belongs to another host than the error
-  names, as where the lower-numbered host of two that share an instance holds the wrong one, this rule gives no repair:
-  keep the unit stopped and escalate.
+  parts hold the candidate to that file's hosts and shards. Every host and every shard that it lists stays listed, one
+  that it lists twice once. Every host but the one that the error names keeps its row and both its keys, every shard
+  but the one that the error names keeps its layout, and the candidate lists no further host or shard. `zone_hold` and
+  `host_roles_max` stay, but for a `host_roles_max` that the error names. Its `version` lies above the failing file's.
+  A candidate that differs ends at exit 2 with a `candidate` count of 1 and a line that names what differs, as
+  `it changes the instance of host 11` or `it leaves out shard 2`, and one whose version is not above reads
+  `a repair takes a version above <n>`. Behind either stop, and make the candidate again from the file as found, with the one
+  change that the error names. Where that change belongs to another host than the error names, as where the
+  lower-numbered host of two that share an instance holds the wrong one, this rule gives no repair: keep the unit
+  stopped and escalate.
 - The repair ends at the `installed` line, exit 0 and the digest on disk, as a first file does.
 
 ### The zone's first file
@@ -1806,12 +1808,51 @@ Run part 1, and leave out part 2 and the reading of part 5. Part 3 writes the ap
 place of what `jq` prints. Go on from part 4 only where its first line reads, behind `candidate <path>: ` and
 `zone <number>; ` for `{zone_name}`'s number,
 `no directory file stands at`, names `{directory_file}` and lists the candidate whole. Hold every value to the approved
-file, since no later version sets right a host's instance or a host listed `retired`. Parts 4 and 5 take
-`--retire <host>` for each host that the file lists `retired`, and no `--lost`.
+file, since no later version sets right a host's instance or a host listed `retired`. Hold the SHA-256 of the second
+line to the one that `sha256sum` prints for the file that `{approver}` approved: the two are the same bytes, so a row
+lost on the way, a shard's among them, shows there, where the first line lacks its phrase and says nothing. A shard
+that no row lists gets no standby, no takeover, no status row and no alarm. Parts 4 and 5 take `--retire <host>` for
+each host that the file lists `retired`, and no `--lost`.
+
+A first file is compared with nothing, so a host's row with a wrong instance goes in at exit 0. The loop binds and
+attaches nothing for that row, and each shard that the host owns stays without a standby. So read the instances at
+the provider ahead of part 4:
+`aws ec2 describe-instances --profile {ec2_read_profile} --region {region} --filters Name=availability-zone,Values={zone_name} --query "Reservations[].Instances[].[InstanceId,Tags[?Key=='Name']|[0].Value,Placement.PartitionNumber,State.Name]" --output text`
+prints one line for each instance of the zone. Hold each host that the candidate lists in another state than `retired`
+to its line: the line of its `instance` reads `running`, carries the name of that host's machine, and shows one
+partition for all hosts that share a `partition` and another for every other. On a read that fails, on an `instance`
+with no line and on a value that differs, put no file in place and return the approved file to `{approver}`.
+A wrong value found behind the unit's start has
+[a road of its own](#a-first-file-with-a-wrong-value-that-no-edit-changes).
 
 The edit ends at the `installed` line, exit 0, and a `sha256sum` of `{directory_file}`, read as `{reconciler_user}`,
 that prints the digest of that line. Then remove `$new` and run part 6. The first admission is a reading of its own,
 behind the unit's start, by the step that starts the unit.
+
+### A first file with a wrong value that no edit changes
+
+A running loop refuses an edit that changes a listed host's `instance` or `zone`, that takes a listed host out, or that
+sets a `retired` host to another state: part 4 ends at exit 2 with a line that holds `refused by succession`. Where the
+wrong value went in with the zone's first file, the right file goes in as a first file again, behind a stop of the
+unit. `{oncall}` runs this and `{approver}` approves it. Take it only where `{host_change_record}` names one install
+for this zone, the first file's, and `directory_held` of the unit's own document reads the version and the SHA-256 of
+that install. In every other case escalate.
+
+1. Stop the unit (`sudo systemctl stop kestrike-reconciler`) and read `ActiveState=inactive`. The zone has no loop until
+   step 4, so a shard whose owner fails meanwhile waits for it.
+2. Run part 1. Then put the wrong file aside, under a name that is free:
+   `sudo -u {reconciler_user} mv -n -T -- {directory_file} {directory_file}.first`. Go on only where `{directory_file}`
+   is gone, and write the new name and its SHA-256 into `{host_change_record}`.
+3. Go by [the first file's rule](#the-zones-first-file) with the right file, whose `version` is one above the wrong
+   file's. Its condition on `status.json` is unmet here, since the first run wrote one, and this section stands in its
+   place. Run no `init`: the state directory keeps its watermark.
+4. Start the unit (`sudo systemctl start kestrike-reconciler`). The road ends at the journal's line
+   ``directory file <path>: admitted version <n> as this run's first directory`` under the start's `InvocationID` and
+   at a document whose `run.invocation` is that ID. Until the new run publishes, `status.json` is the first run's.
+
+A loop that acts on its plan can have attached a volume to the machine that the wrong row named, where that host's
+reports state no instance. The new run detaches it and ends its attach entry: in simulated zones inside 320 and 910
+seconds. Where such an attachment or a live entry stands half an hour behind the start, escalate.
 
 ### Where the file stands
 

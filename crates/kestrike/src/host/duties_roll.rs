@@ -1726,6 +1726,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             own: tenure.target(),
             session: tenure.get(),
             end,
+            holds: super::again_holds(self.periods.view_us),
         };
         (roll.certify, roll.certifying) = (None, Some(roll.attempt));
         (self.writing, self.stepping) = (true, true);

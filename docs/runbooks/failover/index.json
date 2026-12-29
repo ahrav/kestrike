@@ -2276,6 +2276,11 @@
      "path": "crates/kestrike/src/host/plan.rs",
      "symbol": "pub fn starting",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/gate/way_back.rs",
+     "symbol": "pub(super) fn admits",
+     "sha256": null
     }
    ],
    "alarms": [],
@@ -2580,9 +2585,11 @@
     "read-defect",
     "read-failed",
     "read-failed-byte",
+    "serving-window-closed",
     "unit-disputed",
     "volume-lost",
     "volume-slot-bound",
+    "volume-unjudged",
     "write-failed",
     "write-failed-byte"
    ],
@@ -3218,6 +3225,11 @@
     {
      "path": "crates/kestrike/src/net/owner.rs",
      "symbol": "pub const INVALIDATIONS",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/net/held.rs",
+     "symbol": "const REPEATED_KEYS",
      "sha256": null
     },
     {
@@ -4237,6 +4249,11 @@
     {
      "path": "crates/kestrike/src/failover/records.rs",
      "symbol": "pub(crate) fn within_limit",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/gate/spells.rs",
+     "symbol": "pub(super) fn hear",
      "sha256": null
     }
    ],
