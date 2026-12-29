@@ -900,7 +900,7 @@ impl AttachShape {
 
     pub(crate) const fn suffix_hastens(kind: DeviceKind) -> bool {
         match kind {
-            DeviceKind::Ebs => true,
+            DeviceKind::Ebs => false,
             DeviceKind::Nvme | DeviceKind::Hdd => false,
         }
     }
