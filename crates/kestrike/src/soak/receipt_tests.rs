@@ -3726,27 +3726,56 @@ fn a_look_at_the_receipt_s_kind_that_outlasts_the_deadline_leaves_an_earlier_rec
 
 #[test]
 fn a_receipt_s_truncation_its_first_line_and_its_first_record_share_one_deadline() {
+    use std::sync::mpsc::{RecvTimeoutError, channel};
     let state = state("receipt-one-deadline");
     let path = state.join("receipt");
-    fs::write(&path, b"an earlier receipt").unwrap();
-    let stall = Duration::from_millis(600);
-    AT_ATTEMPT.set(Some(Box::new(move |attempt| {
-        if attempt != Attempt::Kind {
-            std::thread::sleep(stall);
+    let mut held = Vec::new();
+    let judged = [1, 2, 4, 8].into_iter().find_map(|scale| {
+        fs::write(&path, b"an earlier receipt").unwrap();
+        let stall = Duration::from_millis(600) * scale;
+        let deadline = Duration::from_secs(1) * scale;
+        let (stalled, stalls) = channel();
+        AT_ATTEMPT.set(Some(Box::new(move |attempt| {
+            if attempt != Attempt::Kind {
+                std::thread::sleep(stall);
+                let _ = stalled.send(attempt);
+            }
+            Ok(())
+        })));
+        let mut slow = receipt(&path, deadline);
+        let begun = Instant::now();
+        let first = put(&mut slow, b"record 1\n").map_err(|error| error.kind());
+        let waited = begun.elapsed();
+        drop(slow);
+        let mut acts = Vec::new();
+        let ended = loop {
+            match stalls.recv_timeout(Duration::from_secs(20) + stall) {
+                Ok(act) => acts.push(act),
+                Err(ended) => break ended,
+            }
+        };
+        assert_eq!(
+            ended,
+            RecvTimeoutError::Disconnected,
+            "the output thread never ended"
+        );
+        let left = fs::read(&path).unwrap();
+        if acts == [Attempt::Emptying, Attempt::Part] {
+            return Some((first, waited, deadline, left));
         }
-        Ok(())
-    })));
-    let mut slow = receipt(&path, Duration::from_secs(1));
-    let begun = Instant::now();
-    let first = put(&mut slow, b"record 1\n").map_err(|error| error.kind());
-    let waited = begun.elapsed();
-    drop(slow);
-    super::super::acceptance_tests::until("the write never landed", || {
-        fs::read(&path).unwrap() == b"the first line\nrecord 1\n"
+        held.push((deadline, acts, first, waited));
+        None
     });
     remove(&state);
-    assert_eq!(first, Err(io::ErrorKind::TimedOut));
-    assert!(waited < Duration::from_secs(10), "{waited:?}");
+    let Some((first, waited, deadline, left)) = judged else {
+        panic!("premise: at no deadline did the write begin ahead of it: {held:?}");
+    };
+    assert_eq!(first, Err(io::ErrorKind::TimedOut), "{deadline:?}");
+    assert_eq!(
+        left, b"the first line\nrecord 1\n",
+        "{deadline:?}: the write that began ahead of the deadline lands whole behind it"
+    );
+    assert!(waited < deadline * 10, "{deadline:?}: {waited:?}");
 }
 
 #[test]
