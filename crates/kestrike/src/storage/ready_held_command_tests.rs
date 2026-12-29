@@ -289,6 +289,8 @@ fn a_fill_with_a_write_out_asks_no_authority_and_a_token_that_stops_behind_its_w
         (ready, SAMPLE_ASKS.get())
     };
     assert_eq!(asked(&dev, &fill), (false, 0), "a write is out");
+    assert!(!fill.holds_staged(&dev.volume), "every unit is submitted");
+    assert_eq!(SAMPLE_ASKS.get(), 0, "and that needs no authority");
     dev.control.release(first);
     settle(&mut dev.volume, &dev.control);
     assert_eq!(asked(&dev, &fill), (true, 1), "every write ended");
@@ -298,4 +300,22 @@ fn a_fill_with_a_write_out_asks_no_authority_and_a_token_that_stops_behind_its_w
     let late = publish(&storage, fill, &mut dev, &k);
     assert_eq!(late.refusal, Some(FillPublishError::Closed));
     assert_eq!((late.candidates, late.visible), (0, 0));
+}
+
+#[test]
+fn a_fill_whose_submit_found_no_budget_holds_a_segment_until_its_token_admits_no_fill() {
+    let storage = wide(8, 8);
+    let buffers = arena_with(4, 9);
+    let mut dev = Device::new(&storage, &buffers);
+    let time = std::rc::Rc::new(std::cell::Cell::new(0));
+    let clock = super::volume_fixture::ServingTime(std::rc::Rc::clone(&time));
+    dev.volume.set_serving_clock(Box::new(clock));
+    let mut fill = reserve(&storage, &key(1), 0, 1000).unwrap();
+    let mut none = crate::storage::WorkBudget::with_io(0, 0, 0);
+    let received = fill.receive(&mut dev.volume, &bytes(1000, 7), &mut none);
+    assert_eq!((received, fill.submit_refused()), (Ok(1000), true));
+    assert!(fill.holds_staged(&dev.volume));
+    time.set(u64::MAX);
+    dev.volume.authority_deadlines();
+    assert!(!fill.holds_staged(&dev.volume));
 }

@@ -1710,24 +1710,27 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     pub(crate) fn write_progress(&self, set: WriteSet) -> Option<WriteProgress> {
         self.writes.get(set.slot, set.generation).map(|record| {
             let mut progress = record.progress;
-            progress.failed |= self
-                .admit_authority_at_sample(
-                    crate::failover::serving::Operation::Fill,
-                    record.authority,
-                )
-                .is_err();
+            progress.failed |= !self.fills_admitted(record);
             progress
         })
     }
 
     pub(crate) fn write_ready(&self, set: WriteSet) -> bool {
-        let fills = crate::failover::serving::Operation::Fill;
         (self.writes.get(set.slot, set.generation))
-            .filter(|record| record.progress.is_ready())
-            .is_some_and(|record| {
-                self.admit_authority_at_sample(fills, record.authority)
-                    .is_ok()
-            })
+            .is_some_and(|record| record.progress.is_ready() && self.fills_admitted(record))
+    }
+
+    pub(crate) fn write_unsent(&self, set: WriteSet) -> Option<bool> {
+        let record = self.writes.get(set.slot, set.generation)?;
+        let progress = &record.progress;
+        let unsent = progress.submitted_units < progress.len_units && !progress.failed;
+        Some(unsent && self.fills_admitted(record))
+    }
+
+    #[inline]
+    fn fills_admitted(&self, record: &WriteRecord<'_>) -> bool {
+        let fills = crate::failover::serving::Operation::Fill;
+        (self.admit_authority_at_sample(fills, record.authority)).is_ok()
     }
 
     /// A live set reports whether a device terminal of the set failed or a submit of it unwound. `write_progress` also
