@@ -276,7 +276,7 @@ fn certified(
     })
 }
 
-/// The command register of a function that decodes its registers and cannot write memory: a valid read with memory decoding set and bus mastering clear.
+/// `quiet_command` returns the command register when it reads valid with memory decoding set and bus mastering clear.
 pub(super) fn quiet_command(config: &impl Config) -> Result<u16, String> {
     let command = match config.command() {
         Ok(command) => command,
