@@ -908,8 +908,7 @@ impl AttachShape {
     pub(crate) const fn suffix_run(kind: DeviceKind) -> u64 {
         match kind {
             DeviceKind::Hdd => 256,
-            DeviceKind::Nvme => 16,
-            DeviceKind::Ebs => 1,
+            DeviceKind::Nvme | DeviceKind::Ebs => 16,
         }
     }
 
@@ -920,6 +919,15 @@ impl AttachShape {
         match Self::suffix_wait_ns(kind) {
             0 => 1,
             _ => Self::suffix_run(kind),
+        }
+    }
+
+    /// The journal blocks whose room a checkpoint-unit command on a device of `kind` asks of the recovery share beside
+    /// its own: a whole journal command on a volume, and none on the other kinds.
+    pub(crate) const fn unit_beside(kind: DeviceKind) -> u64 {
+        match kind {
+            DeviceKind::Ebs => Self::suffix_run(kind),
+            DeviceKind::Nvme | DeviceKind::Hdd => 0,
         }
     }
 
@@ -962,7 +970,7 @@ impl AttachShape {
         match kind {
             DeviceKind::Nvme => 128,
             DeviceKind::Hdd => 1_100,
-            DeviceKind::Ebs => 8,
+            DeviceKind::Ebs => 32,
         }
     }
 

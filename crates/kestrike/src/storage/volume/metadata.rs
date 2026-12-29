@@ -243,6 +243,19 @@ pub(super) fn priced(price: Option<(u64, u64)>, bytes: u64) -> u64 {
     }
 }
 
+/// JOURNAL-ROOM: the room a checkpoint-unit command charged `bytes` asks of `share` on a device of `kind`. On a volume it
+/// is a whole journal command beside `bytes` (`AttachShape::unit_beside`), so the share holds the journal's next command
+/// behind the charge. It is at most what an empty share holds, so a pass on a small share still ends.
+pub(super) fn unit_room(
+    kind: Option<crate::bind::DeviceKind>,
+    share: &super::super::recovery::IoShare,
+    bytes: u64,
+) -> u64 {
+    let blocks = kind.map_or(0, super::super::device::AttachShape::unit_beside);
+    let room = bytes.saturating_add(blocks * super::super::recovery::UNIT_BYTES);
+    room.min(share.bulk_room()).max(bytes)
+}
+
 /// Boxing `Copies` lets its fields grow while preserving the size of `Metadata` and the offsets of its other fields.
 pub(super) struct Copies {
     /// `unit_bytes` holds the bytes of the last checkpoint-unit read-back. Attach allocates it for the longest run.
@@ -1251,6 +1264,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Target::Root | Target::Clear | Target::Survey | Target::Delta(_) => false,
         }
         .then(|| priced(price, u64::from(command.recorded.range.byte_len())));
+        let kind = self.table.attach_facts().map(|facts| facts.kind);
+        if let Some(bytes) = charged.filter(|_| unit) {
+            let room = unit_room(kind, &self.recovery_io, bytes);
+            if !self
+                .recovery_io
+                .holds(self.recovery.now(), room, IoClass::Bulk)
+            {
+                return 0;
+            }
+        }
         // When `recovery_io.admit` denies admission, `Volume::submit` returns 0 and leaves the command staged with its buffer.
         if let Some(bytes) = charged
             && !(self.recovery_io).admit(self.recovery.now(), bytes, IoClass::Bulk)

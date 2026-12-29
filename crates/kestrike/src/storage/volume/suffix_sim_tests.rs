@@ -8033,6 +8033,45 @@ fn three_sealed_blocks<'s, 'a>(
     (dev, possible, stage, first)
 }
 
+/// Each row charges the share until it holds one unit and 16 journal blocks, and then a block less. A pass whose
+/// command asks for its own room alone goes ahead of the journal's blocks there. A pressed pass pays for one unit in four, and
+/// a volume that adds the journal's blocks ahead of that price asks for 5 units where 17 stand here.
+#[test]
+fn a_checkpoint_unit_asks_for_a_journal_command_s_room_beside_its_own_on_ebs_alone() {
+    use super::super::super::recovery::IoClass;
+    use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
+    let rows = [(Ebs, false), (Nvme, true), (Hdd, true)];
+    let prices = [(1, None), (4, Some((1, 4)))];
+    for ((kind, goes), (units, price)) in rows
+        .into_iter()
+        .flat_map(|row| prices.map(|price| (row, price)))
+    {
+        let _kind = of_kind(kind);
+        let storage = storage(1);
+        let buffers = arena_with(4, 9);
+        let mut dev = tenure(&storage, &buffers, 16);
+        settle(&storage, &mut dev.volume, &dev.control);
+        dev.volume.price_units(price);
+        let (now, unit) = (dev.volume.recovery.now(), IO_UNIT as u64);
+        let share = &mut dev.volume.recovery_io;
+        let taken = share
+            .bulk_room()
+            .checked_sub(17 * unit)
+            .expect("premise: an empty share holds 17 units");
+        assert!(share.admit(now, taken, IoClass::Bulk));
+        assert!(
+            dev.volume.unit_share_holds(units),
+            "{kind} {price:?}: room for 17"
+        );
+        assert!(dev.volume.recovery_io.admit(now, unit, IoClass::Bulk));
+        assert_eq!(
+            dev.volume.unit_share_holds(units),
+            goes,
+            "{kind} {price:?}: room for 16"
+        );
+    }
+}
+
 fn unit_write_charge(price: Option<(u64, u64)>) -> u64 {
     let storage = storage(1);
     let buffers = arena_with(4, 9);
@@ -8208,6 +8247,21 @@ fn of_hdd() -> super::super::super::volume_fixture::OfKind {
     })
 }
 
+fn of_ebs() -> super::super::super::volume_fixture::OfKind {
+    super::super::super::volume_fixture::OfKind::hold(|facts| {
+        facts.kind = crate::bind::DeviceKind::Ebs;
+    })
+}
+
+fn of_kind(kind: crate::bind::DeviceKind) -> super::super::super::volume_fixture::OfKind {
+    use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
+    match kind {
+        Hdd => of_hdd(),
+        Nvme => of_nvme(),
+        Ebs => of_ebs(),
+    }
+}
+
 fn of_nvme() -> super::super::super::volume_fixture::OfKind {
     super::super::super::volume_fixture::OfKind::hold(|facts| {
         facts.kind = crate::bind::DeviceKind::Nvme;
@@ -8250,16 +8304,10 @@ fn log_ends(storage: &Storage<TestPlatform>) -> (u64, u64) {
 }
 
 #[test]
-fn on_hdd_and_on_nvme_the_sealed_blocks_go_in_one_command_and_on_ebs_each_block_takes_its_own() {
+fn on_every_kind_the_sealed_blocks_go_in_one_command() {
     use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
-    let one = vec![(DELTA, 3)];
-    let each = vec![(DELTA, 1), (DELTA + 1, 1), (DELTA + 2, 1)];
-    for (kind, commands) in [(Hdd, one.clone()), (Nvme, one), (Ebs, each)] {
-        let _kind = match kind {
-            Hdd => Some(of_hdd()),
-            Nvme => Some(of_nvme()),
-            Ebs => None,
-        };
+    for kind in [Ebs, Nvme, Hdd] {
+        let _kind = of_kind(kind);
         let storage = storage(1);
         let buffers = run_arena();
         let mut dev = tenure(&storage, &buffers, 16);
@@ -8270,7 +8318,7 @@ fn on_hdd_and_on_nvme_the_sealed_blocks_go_in_one_command_and_on_ebs_each_block_
         }
         assert_eq!(log_ends(&storage), (3, 0));
         settle(&storage, &mut dev.volume, &dev.control);
-        assert_eq!(delta_commands(&dev.control), commands, "{kind}");
+        assert_eq!(delta_commands(&dev.control), [(DELTA, 3)], "{kind}");
         assert_eq!(log_ends(&storage), (3, 3), "{kind}");
         for lsn in 0..3 {
             assert_eq!(
@@ -8283,15 +8331,15 @@ fn on_hdd_and_on_nvme_the_sealed_blocks_go_in_one_command_and_on_ebs_each_block_
 }
 
 #[test]
-fn a_failed_or_short_journal_command_on_hdd_and_on_nvme_is_outstanding_until_its_terminal_and_its_blocks_go_again()
+fn a_failed_or_short_journal_command_on_every_kind_is_outstanding_until_its_terminal_and_its_blocks_go_again()
  {
     let failed = Fault::Status(DeviceStatus::Kernel(-5));
-    let kinds: [fn() -> super::super::super::volume_fixture::OfKind; 2] = [of_hdd, of_nvme];
-    for (fault, of_kind) in [failed, Fault::Short { units: 1 }]
+    use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
+    for (fault, kind) in [failed, Fault::Short { units: 1 }]
         .into_iter()
-        .flat_map(|fault| kinds.map(|of_kind| (fault, of_kind)))
+        .flat_map(|fault| [Ebs, Nvme, Hdd].map(|kind| (fault, kind)))
     {
-        let _kind = of_kind();
+        let _kind = of_kind(kind);
         let storage = storage(1);
         let buffers = run_arena();
         let mut dev = tenure(&storage, &buffers, 16);
@@ -8727,13 +8775,7 @@ fn completed_commands_row(
     use super::super::super::publish_tests::{TRIES, budget};
     use super::super::super::store::Key;
     const BYSTANDER: u8 = 2;
-    use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
-    let runs = kind != Ebs;
-    let _kind = match kind {
-        Hdd => Some(of_hdd()),
-        Nvme => Some(of_nvme()),
-        Ebs => None,
-    };
+    let _kind = of_kind(kind);
     let storage = storage(1);
     let buffers = run_arena();
     let mut dev = tenure(&storage, &buffers, 16);
@@ -8810,10 +8852,7 @@ fn completed_commands_row(
         let commands = delta_commands(&dev.control);
         let ends = log_ends(&storage);
         sent.push(commands.last().copied());
-        let want = match runs {
-            true => Some(&(DELTA + lsn, blocks as u32)),
-            false => Some(&(DELTA + lsn + blocks - 1, 1)),
-        };
+        let want = Some(&(DELTA + lsn, blocks as u32));
         if commands.last() != want || ends != (lsn + blocks, lsn + blocks) {
             return Err(format!(
                 "the blocks went as {commands:?} and the log's ends read {ends:?}, from {lsn} over {blocks}"
@@ -8831,7 +8870,7 @@ fn completed_commands_row(
             let unit = &media.borrow()[at..at + IO_UNIT];
             assert_eq!(
                 super::super::super::recovery::delta::command(lsn, unit),
-                if runs { from } else { lsn },
+                from,
                 "{kind}: the volume's writer names in the block of LSN {lsn} the first LSN of its command"
             );
         }
@@ -8886,22 +8925,14 @@ fn a_block_lost_in_a_completed_command_is_damage_under_a_later_command_and_the_t
     use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
     let mut classes = [[0_u32; 3]; 3];
     for (at, kind) in [Ebs, Nvme, Hdd].into_iter().enumerate() {
-        let runs = kind != Ebs;
         for first in 2..=4_usize {
             for lost in 1..=first {
                 for second in 0..=4_usize {
                     let named = format!("{kind} first={first} lost={lost} second={second}");
                     let row = completed_commands_row((first, second), lost, kind)
                         .unwrap_or_else(|premise| panic!("premise, {named}: {premise}"));
-                    let behind = match runs {
-                        true => first - lost,
-                        false => 0,
-                    };
-                    let later = match runs {
-                        true => second > 0,
-                        false => second > 0 || lost < first,
-                    };
-                    if later {
+                    let behind = first - lost;
+                    if second > 0 {
                         classes[at][0] += 1;
                         assert_eq!((row.report.0, row.report.1), (1, 0), "{named}: {row:?}");
                         assert!(
@@ -8925,7 +8956,7 @@ fn a_block_lost_in_a_completed_command_is_damage_under_a_later_command_and_the_t
     }
     assert_eq!(
         classes,
-        [[42, 3, 0], [36, 3, 6], [36, 3, 6]],
+        [[36, 3, 6]; 3],
         "ebs, nvme, then hdd: damage, the tail at the last written block, the tail under blocks of the lost \
          block's own command"
     );
@@ -8955,14 +8986,9 @@ fn in_flight_row(
     use super::super::super::publication_tests::{DEADLINE, filled};
     use super::super::super::publish_tests::{TRIES, budget};
     use super::super::super::store::Key;
-    use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
     const BYSTANDER: u8 = 2;
     const BLOCKS: usize = 4;
-    let _kind = match kind {
-        Hdd => Some(of_hdd()),
-        Nvme => Some(of_nvme()),
-        Ebs => None,
-    };
+    let _kind = of_kind(kind);
     let storage = storage(1);
     let buffers = run_arena();
     let mut dev = tenure(&storage, &buffers, 16);
@@ -9141,8 +9167,8 @@ fn in_flight_row(
 #[test]
 fn a_journal_command_in_flight_at_its_owner_s_end_reads_as_the_tail_at_its_first_hole_to_the_restarted_owner_and_to_a_successor_for_each_set_of_its_blocks_that_landed()
  {
-    use crate::bind::DeviceKind::{Hdd, Nvme};
-    for kind in [Nvme, Hdd] {
+    use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
+    for kind in [Ebs, Nvme, Hdd] {
         for restart in [true, false] {
             for landed in 0..16_u8 {
                 let named = format!("{kind}, restart {restart}, landed {landed:#06b}");

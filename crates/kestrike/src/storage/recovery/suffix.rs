@@ -9,7 +9,10 @@
 //!   the command's first LSN (BLOCK-NAMES-COMMAND of `delta`). COMMAND-START: a command starts at LSN `S` only
 //!   after completed writes have covered every block below `S`. A valid block naming `S` therefore proves that
 //!   every block below `S` was written. RESEND-WHOLE: a failed command stays queued. Each resend writes the failed
-//!   command's exact LSN range, preserving each block's unit bytes across attempts.
+//!   command's exact LSN range, preserving each block's unit bytes across attempts. OPEN-JOINS: in a log that paces no
+//!   seal, a command that takes every sealed block seals the open block and carries it where that block already held a
+//!   record when the command before it was taken. A block that opened since then stays open. A command that ends at the
+//!   region's last unit, a resend, and a command whose next block the share refuses leave the open block open.
 //! - LSN-WITHIN-LIMIT: a log opens only at a start at or below `LSN_LIMIT` (`recovery::durable`), and an
 //!   append is admitted only when its last block lies below the tenure's bound, at most `LSN_LIMIT + 1`. The last
 //!   block is the head plus the record's block offset, computed with a saturating add: when the exact sum exceeds
@@ -206,6 +209,8 @@ pub struct SuffixLog {
     region: (u64, u64, u64),
     /// The block identity's crc and shard, kept after a close so the sealed blocks still encode.
     identity: Option<(Crc32c, Shard)>,
+    /// Whether the open block already held a record when the last command was taken.
+    waited: bool,
     /// The layout the log opened over, whose delta region maps each block to its prefix unit; kept after a close,
     /// so the delta writer checks it against the layout its volume admits for every block it drains.
     layout: Option<Layout>,
@@ -226,7 +231,8 @@ pub struct SuffixLog {
     opened: Option<u64>,
     sealed: VecDeque<Sealed>,
     outstanding: Option<u64>,
-    sent: usize,
+    /// The blocks of the outstanding or failed command.
+    sent: u32,
     run: (usize, u64),
     urged: u64,
     durable: u64,
@@ -873,6 +879,7 @@ impl SuffixLog {
                 payload,
             });
             self.head += 1;
+            self.waited = false;
             let (cost, lead) = self.pace;
             let most = since
                 .saturating_add(lead)
@@ -940,6 +947,13 @@ impl SuffixLog {
         (self.take_within(&mut share, 0, unit)).map(|(lsn, _)| lsn)
     }
 
+    /// Whether the open block goes with a command that takes every sealed block: `rest_ns` is 0, so the log paces no
+    /// seal, and the block already held a record when the command before this one was taken (OPEN-JOINS).
+    fn joins(&self) -> bool {
+        let unpaced = self.open.is_some_and(|(limits, _)| limits.rest_ns == 0);
+        unpaced && self.opened.is_some() && self.waited
+    }
+
     /// `now` is the volume's poll tick, the clock the share's
     /// other charges read, and differs from the nanosecond clock of [`record`](Self::record) and
     /// [`flush_due`](Self::flush_due). The caller holds the block's device write buffer before it calls, releases it on
@@ -959,7 +973,7 @@ impl SuffixLog {
         let first = self.sealed.front()?.lsn;
         let (write, session, j) = (self.packer.write(), self.session, self.region.0);
         let (units, _) = units.as_chunks_mut::<UNIT_LEN>();
-        let whole = self.sent;
+        let whole = self.sent as usize;
         if whole > 0 {
             // RESEND-WHOLE: one charge admits the failed command's blocks together.
             let bytes = whole as u64 * UNIT_LEN as u64;
@@ -973,12 +987,22 @@ impl SuffixLog {
             failed => failed,
         };
         let mut taken = 0;
-        for (sealed, unit) in (self.sealed.iter_mut().zip(units)).take(most) {
-            let turns = taken > 0 && j > 0 && sealed.lsn.is_multiple_of(j);
+        for unit in units.iter_mut().take(most) {
+            let opens = taken == self.sealed.len();
+            if opens && !self.joins() {
+                break;
+            }
+            let turns = taken > 0 && j > 0 && (first + taken as u64).is_multiple_of(j);
             let behind = taken >= whole;
             if behind && (turns || !share.admit(now, UNIT_LEN as u64, super::IoClass::Suffix)) {
                 break;
             }
+            if opens {
+                self.seal_open();
+            }
+            let Some(sealed) = self.sealed.get_mut(taken) else {
+                break;
+            };
             let block = Block {
                 shard,
                 session,
@@ -992,7 +1016,8 @@ impl SuffixLog {
         if taken == 0 {
             return None;
         }
-        (self.outstanding, self.sent) = (Some(first), taken);
+        (self.outstanding, self.sent) = (Some(first), taken as u32);
+        self.waited = self.opened.is_some();
         Some((first, taken))
     }
 
@@ -1001,7 +1026,7 @@ impl SuffixLog {
     pub fn written(&mut self, lsn: u64) {
         if self.outstanding == Some(lsn) {
             self.outstanding = None;
-            for at in 0..std::mem::take(&mut self.sent) as u64 {
+            for at in 0..u64::from(std::mem::take(&mut self.sent)) {
                 if let Some(written) = self.sealed.pop_front() {
                     self.packer.recycle(written.payload);
                 }
