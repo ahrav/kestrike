@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-host-report-schema-3-bounds-labels-and-readers-writes-schema-14",
+  "kind": "contract-change",
+  "changed": "The invariant spoke of a writer of report schema 13 with link version 14. It now states a writer of schema 14 with link version 15, whose owner's entry carries connect_us, and the ticket connect-slow above 2,000,000 that fires at the sixth of ten starts whose connect waits twice as long each time, ahead of the tenth, which is refused.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "host-report-schema-3-bounds-labels-and-readers",
+    "reason": "The entry states how long a start waited for its volume, so an operator sees the climb ahead of the refused host ID step. Two cases over the simulated device hold the member and the row."
+  }
+}

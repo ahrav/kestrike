@@ -315,6 +315,7 @@ fn owner_serving() -> (HostState, Vec<VolumeEntry>) {
             free_units: known(5_000, 262_144),
             slots_floor: Some(false),
         },
+        connect_us: Some(118_000),
         ..bare("vol-0a", RecordedRole::Owner)
     };
     (host, vec![entry])
@@ -726,6 +727,7 @@ fn entry_view(e: &VolumeEntry) -> Value {
             "members": e.holdings.members, "free_slots": e.holdings.free_slots,
             "free_units": gauge(e.holdings.free_units), "slots_floor": e.holdings.slots_floor,
         },
+        "connect_us": e.connect_us,
     });
     let mut view = authority;
     for part in [recovery, counts] {
@@ -1502,6 +1504,7 @@ fn fields_and_fixtures() {
         ("entry_disputed", DISPUTED),
         ("entry_counts", OWNER_COUNTS),
         ("entry_volume", VOLUME_COUNTS),
+        ("entry_connect", CONNECT),
         ("tag", TAG_LEN),
         ("max_entries", MAX_ENTRIES),
         ("max_len", report_len(MAX_ENTRIES, SCHEMA).unwrap()),
@@ -2666,6 +2669,7 @@ mod field_by_field {
             0x11 => Some(true),
             _ => return Err(ReportError::Flag),
         };
+        let connect_us = flagged(r.u8()?, r.u64()?)?;
         Ok(VolumeEntry {
             volume,
             shard,
@@ -2729,7 +2733,7 @@ mod field_by_field {
                 free_units,
                 slots_floor,
             },
-            connect_us: None,
+            connect_us,
         })
     }
     fn take_exit(r: &mut Bytes<'_>) -> Result<Option<Exit>, ReportError> {
@@ -2831,8 +2835,8 @@ fn mac_and_bounds() {
         flipped[at] ^= 1;
         let expected = match at {
             0..4 => ReportError::Magic,
-            4 => ReportError::Schema { found: 0x010d },
-            5 => ReportError::Length,
+            4 => ReportError::Schema { found: 0x010e },
+            5 => ReportError::Schema { found: 15 },
             _ if at == HEADER_LEN - 2 => ReportError::Length,
             _ => ReportError::Tag,
         };
@@ -3068,7 +3072,7 @@ fn mac_and_bounds() {
     };
     let checked = LABELS.iter().chain(&[
         0, 25, 34, 50, 55, 60, 85, 94, 103, 120, 129, 137, 206, 215, 224, 266, 270, 274, 275, 278,
-        343, 351, 412, 508, 510, 525, 529, 533, 576, 580, 593, 610,
+        343, 351, 412, 508, 510, 525, 529, 533, 576, 580, 593, 610, 611,
     ]);
     // Three more edits write the flip bit and the codes of `unverified` and `suspend`. Each kind then pairs each
     // label with every serving, flag and refusal byte, and the withdrawn kind pairs it with the flip bit.
@@ -6909,6 +6913,7 @@ fn the_withdrawal_suspend_stands_in_the_schema_11_table_alone() {
         write_failed: None,
         holds_refused: None,
         holdings: Holdings::UNAVAILABLE,
+        connect_us: None,
         ..owner_serving().1[0]
     };
     let suspended = withdrawn(Withdrawal::Suspend);
@@ -7044,10 +7049,10 @@ fn answers() -> (String, [usize; 3]) {
 }
 
 const ANSWERS: (u16, u16, u16, &str) = (
-    13,
     14,
     14,
-    "7d6b7c352dbdcb665ec4e6d8bdf2865e9c0c6054b7b8e9697ce977c925bd1993",
+    15,
+    "07bbce2fd9351cd471a58b36a58cadaf48f83cad67f40c7f18849500c9ada5a7",
 );
 
 #[test]
@@ -7121,8 +7126,8 @@ pub(crate) fn tables_digest(contract: &Value) -> String {
 }
 
 const TABLES: (u16, &str) = (
-    13,
-    "30133227875291255ea9c715a0eb7581b2d66528f566e557a65f1f25c49ac4bb",
+    14,
+    "f03138fe56be090781184f7f7d1d445028ef6c396f1e97c2ccdcb2474f6f966e",
 );
 
 #[test]
@@ -7247,7 +7252,7 @@ fn each_label_table_holds_its_pinned_labels_at_each_schema_and_link_version_this
     let contract = contract();
     assert_eq!(
         (READS, SCHEMA, link::READS, link::VERSION),
-        ((9, 14), 13, (10, 15), 14),
+        ((9, 14), 14, (10, 15), 15),
         "HELD states schemas 9 to 14, which statuses of link versions 10 to 15 carry"
     );
     let listed = contract["labels"].as_object().unwrap().keys();
@@ -7371,9 +7376,9 @@ fn each_label_table_holds_its_pinned_labels_at_each_schema_and_link_version_this
         let mut planted = contract.clone();
         let labels = planted["labels"][table].as_array_mut().unwrap();
         labels.push("a-later-label".into());
-        let (held, found) = (pins[4].0, pins[4].0 + 1);
+        let (held, found) = (pins[5].0, pins[5].0 + 1);
         let refusal = format!(
-            "`{table}` lists {found} labels where schema 13 holds {held}; a label joins a table under a new number \
+            "`{table}` lists {found} labels where schema 14 holds {held}; a label joins a table under a new number \
              alone: the report takes schema 15 and the link version 16, and `Tables::at` and `HELD` state each \
              table at that schema"
         );

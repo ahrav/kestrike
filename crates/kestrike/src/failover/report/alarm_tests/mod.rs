@@ -2048,7 +2048,7 @@ fn the_part_count_refuses_an_empty_slice() {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 105);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 106);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }
@@ -2403,8 +2403,8 @@ fn filter_twins() -> Vec<(&'static str, &'static str, Value)> {
             "entries.holdings.slots_floor",
             false.into(),
         ),
-        ("read-failed-byte", "schema", 13.into()),
-        ("write-failed-byte", "schema", 13.into()),
+        ("read-failed-byte", "schema", 14.into()),
+        ("write-failed-byte", "schema", 14.into()),
         ("capture-side-list", "entries.role", "standby".into()),
         ("census-near-cap", "zones.flags.cap-below", false.into()),
         ("sources-unread", "zones.flags.reports", true.into()),
@@ -2704,7 +2704,7 @@ fn each_planted_row_fails_validation() {
         ),
         ("head", "record or version", &|c| c["version"] = 2.into()),
         ("head", "report contract schema", &|c| {
-            c["contracts"]["report"]["schema"] = 14.into()
+            c["contracts"]["report"]["schema"] = 15.into()
         }),
         (first_row, "no history nothing", &|c| {
             c["rows"][0]["control"] = "nothing".into();
@@ -3021,10 +3021,10 @@ fn each_planted_row_fails_validation() {
         ),
         (
             "read-failed-byte",
-            "label 14 outside the table of schema",
+            "label 15 outside the table of schema",
             &|c| {
                 let at = row_at(c, "read-failed-byte");
-                c["rows"][at]["guard"][0]["in"] = json!([14]);
+                c["rows"][at]["guard"][0]["in"] = json!([15]);
             },
         ),
         (
@@ -3520,7 +3520,7 @@ fn a_failed_row_fires_at_the_step_to_254_and_on_each_report_behind_it() {
 }
 
 #[test]
-fn a_report_of_schema_13_fires_the_wide_row_once_a_rise_past_254_and_no_byte_row() {
+fn a_report_of_schema_14_fires_the_wide_row_once_a_rise_past_254_and_no_byte_row() {
     use crate::failover::report::command_errors;
     let failed = |read: u32, write: u32| {
         report(VolumeEntry {

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-reconciler-status-codec-bounded-labelled-and-authenticated-link-15-and-report-14",
+  "kind": "contract-change",
+  "changed": "The invariant's list of format breaks ended at the link step from 13 to 14 and the report step from 12 to 13. It now holds the link step from 14 to 15 and the report step from 13 to 14 as well.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "reconciler-status-codec-bounded-labelled-and-authenticated",
+    "reason": "The build writes report schema 14 and link version 15, so the format table's two rows moved and the list of breaks names each step with its owed migration."
+  }
+}

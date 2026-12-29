@@ -164,7 +164,7 @@ pub use headroom::{
 pub use observed::{Observed, absent_pairs, read_defects};
 pub use recovery::{Barrier, FellBack, RecoveryRefusal, RecoveryStatus};
 
-pub const SCHEMA: u16 = 13;
+pub const SCHEMA: u16 = 14;
 pub const READS: (u16, u16) = (9, 14);
 /// The most entries one report holds.
 pub const MAX_ENTRIES: usize = 128;

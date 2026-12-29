@@ -1,22 +1,23 @@
 {
-  "schema": 13,
+  "schema": 14,
   "key": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
   "report_key": "2d7e523074b34e4af4fcb79b6af0b493ed046bc5b3e38a88fe6984bf84470ca6",
   "report_key_derivation": "HMAC-SHA256 under the host key over the ASCII bytes \"ebs-host-report-key\"; readers hold the report key, and the tag is HMAC-SHA256 under it over \"ebs-host-report1\" and the body",
   "layout": {
     "header": 48,
     "host": 274,
-    "entry": 611,
+    "entry": 620,
     "entry_authority": 189,
     "entry_recovery": 329,
     "entry_ended_exit": 26,
     "entry_disputed": 4,
     "entry_counts": 25,
     "entry_volume": 38,
+    "entry_connect": 9,
     "tag": 32,
     "max_entries": 128,
-    "max_len": 78562,
-    "bound": "a report is 354 + 611 * n bytes for n entries; at 128 entries it is 78,562 bytes, within 81,920 bytes, 20 pages of 4,096 and one fifth of the store's 409,600-byte item limit; a reader also takes a report of schema 14, 354 + 620 * n bytes and 79,714 at 128 entries, which leaves 2,206 bytes of the bound, 17 an entry, so an entry that grows past them needs another form"
+    "max_len": 79714,
+    "bound": "a report is 354 + 620 * n bytes for n entries; at 128 entries it is 79,714 bytes, within 81,920 bytes, 20 pages of 4,096 and one fifth of the store's 409,600-byte item limit; 2,206 bytes are left at 128 entries, 17 an entry, so an entry that grows past them needs another form"
   },
   "wire": {
     "order": "a report is the header, the host part, one entry per volume and the tag; each part lists its fields in wire order with their widths in bytes, and a field's offset is the sum of the widths before it in its part; a row whose parent field is null holds zero bytes",
@@ -728,6 +729,11 @@
         "bits": [
           "entries.holdings.slots_floor"
         ]
+      },
+      {
+        "field": "entries.connect_us",
+        "bytes": 9,
+        "encoding": "flagged_u64"
       }
     ],
     "tag": [
@@ -774,7 +780,7 @@
     "counts": "entries.retention.installed, omitted and expired are 4 bytes each: 4,294,967,295 reads null, an unknown count, and a writer writes a count above 4,294,967,294 as unknown; the 4 bytes behind them are entries.retention.suffix_wide: 4,294,967,295 reads null, an unknown count, and a writer writes a count above 4,294,967,294 as 4,294,967,294, which reads that many or more; entries.retention.disputed_units and entries.retention.disputed_blocks are 2 bytes each, behind entries.ended_exit in that order: 65,535 reads null, an unknown count, and a writer writes a count above 65,534 as 65,534, which reads that many or more; a writer of this build seals the two beside each account; beside a null entries.retention the four bytes are 0, and a body carrying another byte there refuses; a known entries.retention.disputed_units is at most entries.retention.unread_units and a known entries.retention.disputed_blocks at most entries.retention.suffix_unread, and a body carrying a larger one refuses; entries.read_errors and entries.write_errors are 1 byte each, behind entries.reports_late in that order: 255 reads null, an unknown count, and a writer writes a count above 254 as 254, which reads that many or more; entries.read_failed, entries.write_failed, entries.holds_refused, entries.holdings.members and entries.holdings.free_slots are 4 bytes each, behind entries.write_errors in that order: 4,294,967,295 reads null, an unknown count, and a writer writes a count above 4,294,967,294 as 4,294,967,294, which reads that many or more; where entries.read_errors and entries.read_failed are both known, the byte is the count or 254, whichever is lower, and a body carrying another pair refuses; entries.write_errors and entries.write_failed hold to the same rule; a report of schema 12 or earlier carries none of the five and no entries.retention.suffix_wide, and a reader reads each as null",
     "witness": "entries.witness is bit 1 of the retention account's first byte: set reads true and clear reads null, which is unknown and not no; bits 2 to 7 of that byte hold the label of the owner's own read, whose one code is 0, unknown; a body carrying the witness bit beside no account, or a label code other than 0, refuses",
     "recovery": "entries.recovery.kind is present whenever outcome, check, next, store or age_us is, and a body carrying one of them without a kind refuses; attempts, a count since the writer boot, is known without a kind, so a volume with no attempt reads 0; check, next and store describe a refused attempt and appear only beside outcome refused or null, and store only beside a check, so a body carrying one beside outcome running or completed, or a store with no check, refuses",
-    "known_flags": "the second flags byte carries named, roll_due, roll_active and publication_due: bit i holds the value of the i-th and bit i + 4 marks it known; a clear known bit reads null, and a value bit set without its known bit refuses; the entry's last byte carries holdings.slots_floor the same way, its value in bit 0 and its known mark in bit 4, and a body carrying another bit there refuses; a report of schema 12 or earlier carries no such byte, and a reader reads holdings.slots_floor as null",
+    "known_flags": "the second flags byte carries named, roll_due, roll_active and publication_due: bit i holds the value of the i-th and bit i + 4 marks it known; a clear known bit reads null, and a value bit set without its known bit refuses; the byte behind the entry's first 610 carries holdings.slots_floor the same way, its value in bit 0 and its known mark in bit 4, and a body carrying another bit there refuses; a report of schema 12 or earlier carries no such byte, and a reader reads holdings.slots_floor as null",
     "members": "detector.peers and producer.missing are a flag byte, used (8) and limit (8): 1 carries a reading whose used is at most limit, 0 of 0 included, and 0 with zero bytes reads unavailable; anything else refuses",
     "times": "the entries.times values a body carries keep the recorder's order: loaded_us at most the live time, the live time at most first_hit_us and fill_us, and retained_us equal to live_us, where retained_us stands for the live time when live_us is null; a pair with a null side is unchecked, and a body breaking a checked pair refuses",
     "suffix": "a known entries.suffix.blocks of 0 used reads entries.suffix.flush_lag_us null or 0, and a body carrying a positive lag beside it refuses",
@@ -801,6 +807,7 @@
     "entries.checkpoint",
     "entries.checkpoint_age_us",
     "entries.clock_class",
+    "entries.connect_us",
     "entries.ended",
     "entries.ended_exit",
     "entries.ended_exit.withdrawal",
@@ -1177,6 +1184,7 @@
     "entries.checkpoint.units",
     "entries.checkpoint_age_us",
     "entries.clock_class",
+    "entries.connect_us",
     "entries.coverage",
     "entries.coverage.largest",
     "entries.coverage.largest.limit",
@@ -1346,7 +1354,7 @@
     "writer.host"
   ],
   "units": {
-    "schema": "report schema version; schema 12 fixes the layout, the label tables, the unavailable encodings, the decoder's field rules and every unit, rate window and counter reset point below; a label joins a table only with a new version; a production build's first sealed report freezes the rest, and after that a change to any of it takes a new version; a reader of this build also accepts a schema-9, a schema-10 and a schema-11 report, each of which it reads under the layout and the label tables of its schema: schema 9 with 15 exit labels, 48 recovery checks, 8 end labels and 18 withdrawal labels, schema 10 with 16 exit labels and 18 withdrawal labels, and schema 11 with 16 exit labels, the other label tables of schema 12 and no entries.missed, entries.evicted or entries.reports_late, each of which reads null there; it refuses the whole report of a host for an entry whose label code lies past those tables, whichever build sealed it",
+    "schema": "report schema version; schema 14 fixes the layout, the label tables, the unavailable encodings, the decoder's field rules and every unit, rate window and counter reset point below; a label joins a table only with a new version; a production build's first sealed report freezes the rest, and after that a change to any of it takes a new version; a reader of this build also accepts a schema-9, a schema-10, a schema-11, a schema-12 and a schema-13 report, each of which it reads under the layout and the label tables of its schema: schema 9 with 15 exit labels, 48 recovery checks, 8 end labels and 18 withdrawal labels, schema 10 with 16 exit labels and 18 withdrawal labels, schema 11 with 16 exit labels, the other label tables of schema 14 and no entries.missed, entries.evicted or entries.reports_late, each of which reads null there, schema 12 with the label tables of schema 14 and without the members that unavailable.counts, unavailable.gauge and unavailable.known_flags name for it, and schema 13 with the label tables of schema 14 and no entries.connect_us; it refuses the whole report of a host for an entry whose label code lies past those tables, whichever build sealed it",
     "writer.host": "fleet host identifier",
     "writer.boot": "16-byte nonce, hex, drawn when the writer starts; a new value restarts the sequence and every count whose reset identity is writer.boot",
     "sequence": "reports this writer boot sealed, counting from 1",
@@ -1473,7 +1481,8 @@
     "entries.holdings.members": "objects linked in the volume's eviction order when the producer builds the entry: the published objects that rest on the volume, from which maintenance selects its victims; 4,294,967,294 reads that many or more; null without a reading of the volume's domain",
     "entries.holdings.free_slots": "object slots of the volume in the free state when the producer builds the entry, read with entries.holdings.members in one reading of the volume's domain; a slot that a fill has claimed and not published counts in no part of this field; 4,294,967,294 reads that many or more; null without a reading of the volume's domain",
     "entries.holdings.free_units": "whole free units of the volume's payload, of the payload's units, when the producer builds the entry, read in the same reading as entries.holdings.members; the units of extents that evictions hold in flight join the free units when their extents return",
-    "entries.holdings.slots_floor": "the free slots of entries.holdings.free_slots stand at or below the volume's configured floor of free slots, the count below which maintenance evicts for slots; null without a reading of the volume's domain; bit 0 of the entry's last byte, known by bit 4",
+    "entries.holdings.slots_floor": "the free slots of entries.holdings.free_slots stand at or below the volume's configured floor of free slots, the count below which maintenance evicts for slots; null without a reading of the volume's domain; bit 0 of the byte behind the entry's first 610, known by bit 4",
+    "entries.connect_us": "microseconds on the clock that times the start's device steps, from the start's first reading of that clock to its reading behind the connect that the volume answered, so the time holds the wait of the connect's host identifier step beside what the start did ahead of the connect; the start's restart or fresh acquisition states it once and it stands for the tenure; null for a tenure that a takeover began, for a start whose clock gave no reading at either end, and on a report of schema 13 or earlier, which carries no such field",
     "entries.absent_pairs": "publications of the tenure that stored no portable expiry pair for a cause of the clock: a reading its provider reported untrusted, a reading wider than the clock contract's maximum uncertainty, an earliest bound of zero, a failed monotonic sample or a deadline past the largest value; a later warm load omits each such entry, so each object the count names starts cold at the tenure's next restart; a publication whose own live deadline had passed at the sample stores no pair either and counts in no part of this field",
     "instance": "the instance identifier the writer's host read for itself in the writer's boot, from the kernel's DMI text that the binder stamps its records with; null where the host could not read it or the text is no instance identifier; the zone loop refuses a directory row that names another instance for the writer's host, or this instance for another host, while the report is fresh, and the field admits no row",
     "detector.clock": "label: trusted where the detector's clock holds a trusted sample taken at most the arbiter's clock age before the seal, on the writer's elapsed clock, which is the clock check a nomination at the seal would pass; untrusted for an untrusted clock, an older sample and a sample after the seal; null where the writer states none",
@@ -1567,7 +1576,7 @@
   },
   "cases": {
     "owner-serving": {
-      "bytes": "48525054000d01020304050607085a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a00000000000000050006379da05b6000010000000002013c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c01000000018000000000000004000000000100000000000000960000000000000320010000000000002ee0000000000000fa00010000000019000000000000004000000001000000000000000300000000000000800100000000000000020000000000000008010000000000000001000000000000000202010000000000000001000000000000000c0100000000000000000100000000000000020100000000000000000000000000000001010000000000100000000000000800000013692d30313233343536373839616263646566300201000000000000000101000000000000000701000000000000000406766f6c2d306100000000000000000000000000000000000007010000000300000004030300000301010100000000000005dc0100000001010000000100000003000000040000000900000028010000000023c34600010000000000000002010000000000000001017777777777777777777777777777777701000000000000000a0000000000000040010000000000000002000000000000000401000000000000000100000000000000200100000000000000010000000000000003020105030002020000000502fa0100000003010000000035a4e900010000000000009c40010000000000015f90010000000000017318010000000000015f9001000000000001d4c0030200000025000000020000000100000005000000000000002800000001000000000000000000000004000000000000000300000000000000000000000000000004000000000000000001000000000000000200000000000000080100000000000002ee010000000000100000000000000040000001000000000000000101000000000000000200000000000000030100000000000000010100000000000000040100000000000000030100000000000000020100000000000000010000000000000010010000000000000bb8000000000000100001000000000000000500000000000000400100000000000000010100000000000030390100000000000000060d5555555555555555555555555555555500000003000000020c0000000001000000000000004d01000000000000000901000000020301000000030000000100000002000004b000000058010000000000001388000000000004000010e344eb5babef4acf161f61efb98c8e8a337a06797d6ffe2f2b1d7e5afe6c8efb",
+      "bytes": "48525054000e01020304050607085a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a00000000000000050006379da05b6000010000000002013c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c01000000018000000000000004000000000100000000000000960000000000000320010000000000002ee0000000000000fa00010000000019000000000000004000000001000000000000000300000000000000800100000000000000020000000000000008010000000000000001000000000000000202010000000000000001000000000000000c0100000000000000000100000000000000020100000000000000000000000000000001010000000000100000000000000800000013692d30313233343536373839616263646566300201000000000000000101000000000000000701000000000000000406766f6c2d306100000000000000000000000000000000000007010000000300000004030300000301010100000000000005dc0100000001010000000100000003000000040000000900000028010000000023c34600010000000000000002010000000000000001017777777777777777777777777777777701000000000000000a0000000000000040010000000000000002000000000000000401000000000000000100000000000000200100000000000000010000000000000003020105030002020000000502fa0100000003010000000035a4e900010000000000009c40010000000000015f90010000000000017318010000000000015f9001000000000001d4c0030200000025000000020000000100000005000000000000002800000001000000000000000000000004000000000000000300000000000000000000000000000004000000000000000001000000000000000200000000000000080100000000000002ee010000000000100000000000000040000001000000000000000101000000000000000200000000000000030100000000000000010100000000000000040100000000000000030100000000000000020100000000000000010000000000000010010000000000000bb8000000000000100001000000000000000500000000000000400100000000000000010100000000000030390100000000000000060d5555555555555555555555555555555500000003000000020c0000000001000000000000004d01000000000000000901000000020301000000030000000100000002000004b00000005801000000000000138800000000000400001001000000000001ccf086cccb05222dc6f0c857e0221d467df0adaa8b5f5256adab89483d164712e804",
       "report": {
         "build": {
           "digest": "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c",
@@ -1602,6 +1611,7 @@
             },
             "checkpoint_age_us": 600000000,
             "clock_class": null,
+            "connect_us": 118000,
             "coverage": {
               "largest": {
                 "limit": 4096,
@@ -1799,7 +1809,7 @@
           "limit": 134217728,
           "used": 1048576
         },
-        "schema": 13,
+        "schema": 14,
         "sealed_at_us": 1750000000000000,
         "sequence": 5,
         "writer": {
@@ -1809,7 +1819,7 @@
       }
     },
     "replacement-restarting": {
-      "bytes": "48525054000d01020304050607085a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a00000000000000090006379da05b600001000000000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000006766f6c2d3163000000000000000000000000000000000000070300000000000000000004000d00040200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000c42424242424242424242424242424242000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000103040200080510010000000101000000000000000a00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000ffffffffffffffffffffffffffffffffffffffffffff0000000000000000000000000000000000007bb96c001c389b35f05359ea1c8adaa292c3dba25bce2acbe837df25ae68399b",
+      "bytes": "48525054000e01020304050607085a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a00000000000000090006379da05b600001000000000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000006766f6c2d3163000000000000000000000000000000000000070300000000000000000004000d00040200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000c42424242424242424242424242424242000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000103040200080510010000000101000000000000000a00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000ffffffffffffffffffffffffffffffffffffffffffff000000000000000000000000000000000000000000000000000000e1a247f22046a1ee8052c550c327f035512ab1cb2b358379b4adc00b014abc9b",
       "report": {
         "build": {
           "digest": null,
@@ -1833,6 +1843,7 @@
             "checkpoint": null,
             "checkpoint_age_us": null,
             "clock_class": null,
+            "connect_us": null,
             "coverage": {
               "largest": "unavailable",
               "saturated": "unavailable"
@@ -1945,7 +1956,7 @@
           "missing": "unavailable"
         },
         "recovery_io": "unavailable",
-        "schema": 13,
+        "schema": 14,
         "sealed_at_us": 1750000000000000,
         "sequence": 9,
         "writer": {
@@ -1955,7 +1966,7 @@
       }
     },
     "standby-unavailable": {
-      "bytes": "48525054000d01020304050607085a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a00000000000000010006379da05b600001000000000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000006766f6c2d3062000000000000000000000000000000000000070200000000000000000000000000010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000ffffffffffffffffffffffffffffffffffffffffffff0000000000000000000000000000000000009058d1c89a9d8b1fbbc5e0d9a8910c446a1723bf4b8b4ca60b40eb1ebe54625a",
+      "bytes": "48525054000e01020304050607085a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a00000000000000010006379da05b600001000000000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000006766f6c2d3062000000000000000000000000000000000000070200000000000000000000000000010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000ffffffffffffffffffffffffffffffffffffffffffff000000000000000000000000000000000000000000000000000000ece38d27f6f9387a50be082fc119fbf98a845e980296af85effa466be3fb9bad",
       "report": {
         "build": {
           "digest": null,
@@ -1979,6 +1990,7 @@
             "checkpoint": null,
             "checkpoint_age_us": null,
             "clock_class": null,
+            "connect_us": null,
             "coverage": {
               "largest": "unavailable",
               "saturated": "unavailable"
@@ -2088,7 +2100,7 @@
           "missing": "unavailable"
         },
         "recovery_io": "unavailable",
-        "schema": 13,
+        "schema": 14,
         "sealed_at_us": 1750000000000000,
         "sequence": 1,
         "writer": {

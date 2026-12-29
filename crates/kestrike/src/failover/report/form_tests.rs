@@ -96,20 +96,31 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
     let nine = sealed_as::<ENTRY_9>(9, id, &counted, &[plain], (2, 0));
     let ten = sealed_as::<ENTRY_10>(10, id, &counted, &[carrying], (3, 0));
     let twelve = sealed_as::<ENTRY_12>(12, id, &counted, &[counting], (1, 0));
+    let thirteen = sealed_as::<ENTRY_13>(13, id, &counted, &[counting], (1, 0));
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
-    let thirteen = writer.seal(&counted, &[counting], 0, 0).unwrap();
+    let fourteen = writer.seal(&counted, &[counting], 0, 0).unwrap();
     assert_eq!(
         (
             nine.len(),
             ten.len(),
             eleven.len(),
             twelve.len(),
-            thirteen.len()
+            thirteen.len(),
+            fourteen.len()
         ),
-        (336 + 518, 336 + 544, 345 + 548, 354 + 573, 354 + 611)
+        (
+            336 + 518,
+            336 + 544,
+            345 + 548,
+            354 + 573,
+            354 + 611,
+            354 + 620
+        )
     );
     let fifth = Reader::default().accept(&thirteen, key).unwrap();
     assert_eq!((fifth.schema, fifth.entries), (13, vec![counting]));
+    let sixth = Reader::default().accept(&fourteen, key).unwrap();
+    assert_eq!((sixth.schema, sixth.entries), (14, vec![counting]));
     let mut reader = Reader::default();
     let third = reader.accept(&eleven, key).unwrap();
     let first = reader.accept(&nine, key).unwrap();
@@ -473,7 +484,7 @@ fn an_unread_first_damage_beside_a_failed_unit_reads_at_schemas_11_and_12_and_re
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
     let sealed = writer.seal(&state(), &[later], 0, 0).unwrap();
     let report = Reader::default().accept(&sealed, key).unwrap();
-    assert_eq!((report.schema, report.entries), (13, vec![later]));
+    assert_eq!((report.schema, report.entries), (14, vec![later]));
     let one = entry(1, Some(3));
     let id = (host(1), &KEY, [9; 16]);
     for (schema, sealed) in [
@@ -983,13 +994,6 @@ fn a_schema_13_entry_carries_three_wide_counts_and_the_volume_s_holdings_in_its_
     let earlier = sealed_as::<ENTRY_12>(12, id, &state(), &[held], (1, 0));
     let report = Reader::default().accept(&earlier, key).unwrap();
     assert_eq!((report.schema, report.entries), (12, vec![without(held)]));
-    let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
-    let written = writer.seal(&state(), &[held], 0, 0).unwrap();
-    assert_eq!(
-        written[48..],
-        sealed[48..],
-        "the writer seals the entry whole"
-    );
 }
 
 #[test]
@@ -1040,12 +1044,16 @@ fn a_schema_14_entry_carries_the_connect_time_in_its_last_9_bytes_and_the_earlie
     assert_eq!((report.schema, report.entries), (13, vec![plain]));
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
     let written = writer.seal(&state(), &[waited], 0, 0).unwrap();
-    let report = Reader::default().accept(&written, key).unwrap();
-    assert_eq!((report.schema, report.entries), (13, vec![plain]));
+    assert_eq!(
+        written[48..],
+        sealed[48..],
+        "the writer seals the entry whole"
+    );
 }
 
 const FORMER: &str = include_str!("../fixtures/report-schema-9-cases.json");
 const TENTH: &str = include_str!("../fixtures/report-schema-10-cases.json");
+const CONNECT_MEMBER: &str = ".entries[0].connect_us";
 /// The schema 9 and 10 fixture tests use these paths to identify later additions to the entry view.
 const VOLUME_MEMBERS: [&str; 8] = [
     ".entries[0].holdings.free_slots",
@@ -1124,22 +1132,71 @@ fn the_schema_9_writer_s_sealed_reports_read_as_that_writer_stated_them() {
         (
             "owner-serving",
             &[
-                exit, evicted, slots, free, members, floor, holds, missed, reads, read_wide, late,
-                blocks, units, expired, wide, witness, writes, write_wide, frames, statuses,
+                CONNECT_MEMBER,
+                exit,
+                evicted,
+                slots,
+                free,
+                members,
+                floor,
+                holds,
+                missed,
+                reads,
+                read_wide,
+                late,
+                blocks,
+                units,
+                expired,
+                wide,
+                witness,
+                writes,
+                write_wide,
+                frames,
+                statuses,
             ][..],
         ),
         (
             "replacement-restarting",
             &[
-                exit, evicted, slots, free, members, floor, holds, missed, reads, read_wide, late,
-                witness, writes, write_wide, frames, statuses,
+                CONNECT_MEMBER,
+                exit,
+                evicted,
+                slots,
+                free,
+                members,
+                floor,
+                holds,
+                missed,
+                reads,
+                read_wide,
+                late,
+                witness,
+                writes,
+                write_wide,
+                frames,
+                statuses,
             ][..],
         ),
         (
             "standby-unavailable",
             &[
-                exit, evicted, slots, free, members, floor, holds, missed, reads, read_wide, late,
-                witness, writes, write_wide, frames, statuses,
+                CONNECT_MEMBER,
+                exit,
+                evicted,
+                slots,
+                free,
+                members,
+                floor,
+                holds,
+                missed,
+                reads,
+                read_wide,
+                late,
+                witness,
+                writes,
+                write_wide,
+                frames,
+                statuses,
             ][..],
         ),
     ];
@@ -1184,22 +1241,64 @@ fn the_schema_10_writer_s_sealed_reports_read_as_that_writer_stated_them() {
         (
             "owner-serving",
             &[
-                evicted, slots, free, members, floor, holds, missed, reads, read_wide, late,
-                blocks, units, wide, writes, write_wide, frames, statuses,
+                CONNECT_MEMBER,
+                evicted,
+                slots,
+                free,
+                members,
+                floor,
+                holds,
+                missed,
+                reads,
+                read_wide,
+                late,
+                blocks,
+                units,
+                wide,
+                writes,
+                write_wide,
+                frames,
+                statuses,
             ][..],
         ),
         (
             "replacement-restarting",
             &[
-                evicted, slots, free, members, floor, holds, missed, reads, read_wide, late,
-                writes, write_wide, frames, statuses,
+                CONNECT_MEMBER,
+                evicted,
+                slots,
+                free,
+                members,
+                floor,
+                holds,
+                missed,
+                reads,
+                read_wide,
+                late,
+                writes,
+                write_wide,
+                frames,
+                statuses,
             ][..],
         ),
         (
             "standby-unavailable",
             &[
-                evicted, slots, free, members, floor, holds, missed, reads, read_wide, late,
-                writes, write_wide, frames, statuses,
+                CONNECT_MEMBER,
+                evicted,
+                slots,
+                free,
+                members,
+                floor,
+                holds,
+                missed,
+                reads,
+                read_wide,
+                late,
+                writes,
+                write_wide,
+                frames,
+                statuses,
             ][..],
         ),
     ];
