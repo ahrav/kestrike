@@ -2172,9 +2172,10 @@ fn receive(shaped: &Shaped, grant: &HostGrant, most: u32, lends_large: bool) -> 
     RECEIVE.0.max(RECEIVE.1.saturating_add(data))
 }
 
-/// The arena's pools: the read-response, the receive-write and the maintenance buffers of `shaped`, each of the
-/// attach shape's length, `commands` buffers for the reservation commands, each long enough for a report of
-/// `report` bytes, and the two packet kinds, with `receive` buffers in the packet receive pool.
+/// The arena's pools: the read-response and the receive-write buffers of `shaped`, each of the attach shape's
+/// length, its maintenance buffers of `maintenance` bytes each, `commands` buffers for the reservation commands,
+/// each long enough for a report of `report` bytes, and the two packet kinds, with `receive` buffers in the packet
+/// receive pool.
 fn pools(
     commands: u32,
     report: u32,
