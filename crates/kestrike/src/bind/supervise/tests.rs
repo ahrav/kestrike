@@ -71,9 +71,8 @@ const BACKOFF_US: u64 = 10_000;
 /// that holds a comma is a list of steps, run in their order: `t` traps `SIGTERM` with an exit of 0,
 /// `f=<name>` writes the frame the case laid out under that name to the status pipe in one write, `b`
 /// writes the start line, `w=<name>` waits for the file of that name, `x=<code>` exits, `i` idles until a
-/// signal ends the child, `s` ends the child by `SIGKILL`, and `k` starts a process that keeps the status
-/// pipe's write end, and neither of the child's output streams, for 90 s and writes its process ID to the
-/// file `keeper`. A list whose child
+/// signal ends the child, and `k` starts a process that keeps the status pipe's write end, and neither of
+/// the child's output streams, for 90 s and writes its process ID to the file `keeper`. A list whose child
 /// the case stops opens with `t`, so the stop finds the trap.
 const STUB: &str = r#"
 dir=$1 n=$2 label=$3 act=$4 fd=$5
@@ -1122,8 +1121,6 @@ fn the_start_behind_a_signal_takes_fault_and_one_behind_an_exit_with_no_label_ta
     );
 }
 
-/// The label and the unsettled state of each start's words over `acts`, with the program gone from the start
-/// `gone` on. A start finds its serving frame laid out under `serving`.
 fn asked_over(
     name: &str,
     acts: &[&str],
@@ -1218,9 +1215,6 @@ fn each_start_s_words_take_the_core_s_label_and_its_unsettled_state() {
     );
 }
 
-/// The label `fault` of a start behind a signal stands in the words of each start until a child names an end of
-/// its own, and the core reads the ends between them with no label: behind a served child it reads the
-/// takeovers settled, and behind a start that served nothing it reads them unsettled again.
 #[test]
 fn a_signal_s_label_stands_in_the_words_and_the_core_reads_no_label() {
     exact_child::run(
