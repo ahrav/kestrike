@@ -71,6 +71,7 @@ struct Seen {
     held: u64,
     acknowledged: u64,
     fills: u32,
+    fills_behind: u32,
     refused: usize,
     passes: u64,
     asks: Vec<((Ask, Pace), u64)>,
@@ -146,6 +147,7 @@ fn span(lengths: Lengths) -> Seen {
         let mut base = (0_u64, 0_u64, 0_u32, 0_usize, 0_usize);
         let (mut run, mut need_run, mut keys, mut warm) = (0_u64, 0_u64, 0_usize, 0_u64);
         let mut seen = Seen::default();
+        let mut stepped = None::<u32>;
         let (served, _) = stage.serve_until(
             |rounds, turn, _| {
                 if let Some(at) = jump.take() {
@@ -218,6 +220,9 @@ fn span(lengths: Lengths) -> Seen {
                     if stepping && !duties.stepping {
                         seen.steps += 1;
                         seen.committed += u64::from(duties.step_refusal.is_none());
+                        if duties.step_refusal.is_none() {
+                            stepped.get_or_insert(churn.published);
+                        }
                     }
                     seen.acknowledged += duties.acknowledged().len() as u64;
                 }
@@ -255,6 +260,7 @@ fn span(lengths: Lengths) -> Seen {
         seen.certified = certified_end(storage) - base.0;
         seen.passes = passes(&duties) - base.1;
         seen.fills = churn.published - base.2;
+        seen.fills_behind = churn.published - stepped.unwrap_or(churn.published);
         seen.refused = churn.refused.len() - base.3;
         seen.asks = tally(&asking.asks.borrow()[base.4..]);
         seen.exit = Some(served.exit);
@@ -283,8 +289,8 @@ fn each_duty_ran(lengths: Lengths) -> Seen {
         "the step and the page writes each have a third of the rounds: {lengths:?} {seen:?}"
     );
     assert!(
-        seen.passes >= 1 && u64::from(seen.fills) >= seen.committed,
-        "a pass publishes and the certified end admits FILLs: {lengths:?} {seen:?}"
+        seen.passes >= 1 && seen.fills_behind >= 1,
+        "a pass publishes and FILLs publish behind a committed step: {lengths:?} {seen:?}"
     );
     seen
 }
