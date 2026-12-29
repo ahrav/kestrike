@@ -5815,7 +5815,7 @@
             "host::ranges::tests::a_failed_read_refuses_the_first_start_and_the_next_start_reads_again",
             "host::ranges::tests::a_first_start_of_a_range_reads_each_other_layout_once_and_refuses_a_live_one_by_name",
             "host::ranges::tests::a_range_above_the_first_reads_the_first_range_s_label_from_the_shard_record_that_names_it_active",
-            "host::ranges::tests::a_range_names_its_drive_and_the_ranges_of_the_two_other_counts_and_a_whole_drive_its_nine_ranges",
+            "host::ranges::tests::a_range_names_its_drive_and_the_ranges_of_the_six_other_counts_and_a_whole_drive_its_35_ranges",
             "host::ranges::tests::a_start_that_is_no_first_start_and_a_start_of_another_kind_make_no_read",
             "host::ranges::tests::a_whole_drive_s_first_start_over_a_live_range_is_refused_with_the_other_range_never_formatted",
             "host::ranges::tests::the_vetting_step_holds_the_records_check_and_the_read_of_the_drive_s_other_layouts",
