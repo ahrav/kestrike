@@ -42,7 +42,7 @@ use super::held_directory::{HeldDirectory, Misplaced, reopened};
 use super::lock::{OwnerLock, owner_record};
 use super::mappings::{Mappings, staged_record, staging_name, staging_names};
 use super::record_step::{RecordStep, step};
-use super::{ASSIGNMENT_NAME, HOST_KEY_NAME};
+use super::{ASSIGNMENT_NAME, HELD_RECORD_NAME, HOST_KEY_NAME};
 use crate::native::hosted::state_record;
 use crate::soak::store::{DirectoryLock, shard_record, store_record};
 use crate::soak::{STORE_DIR, digested};
@@ -292,6 +292,7 @@ fn state_name(record: &[u8]) -> bool {
         || state_record(record)
         || record == HOST_KEY_NAME.as_bytes()
         || record == ASSIGNMENT_NAME.as_bytes()
+        || record == HELD_RECORD_NAME.as_bytes()
 }
 
 fn admitted(state_dir: &Path) -> Result<(), String> {
