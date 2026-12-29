@@ -696,6 +696,11 @@ impl<'a> ListRun<'a> {
         (self.bytes, self.front) = (0, 0);
         self.holds.clear();
     }
+
+    /// `fronts` returns `true` if the pending header length is zero or the first reference accepts a header of that length ([`NicHold::fronts`]).
+    pub fn fronts(&self) -> bool {
+        self.front == 0 || (self.holds.first()).is_some_and(|first| first.fronts(self.front))
+    }
 }
 
 /// The count of whole runs of [`RUN`] records at the start of `records` that hold no command.

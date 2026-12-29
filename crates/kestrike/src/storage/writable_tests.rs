@@ -4368,6 +4368,7 @@ fn sixteen_begun<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
     buffers: &'a super::device::BufferArena<TestPlatform>,
     seed: u64,
+    len: usize,
 ) -> (
     Device<'s, 'a>,
     WritableFill<'s, 'a, TestPlatform>,
@@ -4377,8 +4378,8 @@ fn sixteen_begun<'s, 'a>(
 ) {
     let mut dev = Device::granting(storage, buffers, (SIXTEEN.1, 8));
     dev.volume.lend_ahead(true);
-    let payload = bytes(SIXTEEN.0, seed);
-    let mut fill = reserve(storage, &key(1), 0, SIXTEEN.0).unwrap();
+    let payload = bytes(len, seed);
+    let mut fill = reserve(storage, &key(1), 0, len).unwrap();
     let first = fill.lends(&dev.volume).unwrap();
     let (packets, pieces) = frames(buffers, &payload, first, AROUND);
     let mut pieces = pieces.into_iter();
@@ -4400,8 +4401,8 @@ fn write_lens_behind(control: &SimControl, mark: u64) -> Vec<u32> {
         .collect()
 }
 
-fn sixteen_commands() -> [u32; 2] {
-    let record = header_bytes(SIXTEEN.0 as u64, CHUNK) as usize + SIXTEEN.0;
+fn sixteen_commands(len: usize) -> [u32; 2] {
+    let record = header_bytes(len as u64, CHUNK) as usize + len;
     let units = record.next_multiple_of(IO_UNIT) as u32;
     [units - SIXTEEN.1, SIXTEEN.1]
 }
@@ -4415,7 +4416,7 @@ fn sixteen_stored<'s, 'a>(
     let crc = Crc32c::detect();
     let locator = locator_of(storage, &fill);
     let first = fill.lends(&dev.volume).unwrap();
-    for range in cut(SIXTEEN.0, first) {
+    for range in cut(payload.len(), first) {
         let checksum = crc.checksum(&payload[range.clone()]);
         assert!(fill.verified(range.start as u64, checksum));
     }
@@ -4435,7 +4436,8 @@ fn sixteen_stored<'s, 'a>(
 fn a_run_that_reaches_a_two_command_body_s_end_sends_and_rings_the_second_segment_ahead_of_the_first_segment_s_lends()
  {
     let (storage, buffers) = sixteen_chunk_storage();
-    let (mut dev, mut fill, payload, packets, mut pieces) = sixteen_begun(&storage, &buffers, 36);
+    let (mut dev, mut fill, payload, packets, mut pieces) =
+        sixteen_begun(&storage, &buffers, 36, SIXTEEN.0);
     let mark = dev.control.logged();
     let before = super::volume_fixture::writes(&dev.control);
     let rings = dev.control.rung().len();
@@ -4466,7 +4468,7 @@ fn a_run_that_reaches_a_two_command_body_s_end_sends_and_rings_the_second_segmen
     settle(&mut dev.volume, &dev.control);
     assert_eq!(
         write_lens_behind(&dev.control, mark),
-        sixteen_commands(),
+        sixteen_commands(SIXTEEN.0),
         "the header segment's command is the last"
     );
     sixteen_stored(&storage, dev, fill, &payload);
@@ -4477,7 +4479,8 @@ fn a_run_that_reaches_a_two_command_body_s_end_sends_and_rings_the_second_segmen
 fn a_second_segment_refused_its_submit_stays_staged_behind_the_first_segment_s_lends_and_leaves_ahead_of_the_header()
  {
     let (storage, buffers) = sixteen_chunk_storage();
-    let (mut dev, mut fill, payload, packets, mut pieces) = sixteen_begun(&storage, &buffers, 37);
+    let (mut dev, mut fill, payload, packets, mut pieces) =
+        sixteen_begun(&storage, &buffers, 37, SIXTEEN.0);
     let mark = dev.control.logged();
     let before = super::volume_fixture::writes(&dev.control);
     let mut none = WorkBudget::with_io(0, 0, usize::MAX);
@@ -4499,13 +4502,16 @@ fn a_second_segment_refused_its_submit_stays_staged_behind_the_first_segment_s_l
     );
     assert_eq!(
         write_lens_behind(&dev.control, mark),
-        sixteen_commands()[..1],
+        sixteen_commands(SIXTEEN.0)[..1],
         "the retry's one command is the second segment's and the header's segment stays staged"
     );
     let mut one = WorkBudget::with_io(0, 1, usize::MAX);
     assert_eq!(fill.receive(&mut dev.volume, &[], &mut one), Ok(0));
     settle(&mut dev.volume, &dev.control);
-    assert_eq!(write_lens_behind(&dev.control, mark), sixteen_commands());
+    assert_eq!(
+        write_lens_behind(&dev.control, mark),
+        sixteen_commands(SIXTEEN.0)
+    );
     sixteen_stored(&storage, dev, fill, &payload);
     drop(packets);
 }
@@ -4513,41 +4519,124 @@ fn a_second_segment_refused_its_submit_stays_staged_behind_the_first_segment_s_l
 #[test]
 fn a_two_command_body_whose_last_run_ends_short_of_its_end_keeps_the_order_of_its_pieces_and_one_ring()
  {
-    let (storage, buffers) = sixteen_chunk_storage();
-    let (mut dev, mut fill, payload, packets, mut pieces) = sixteen_begun(&storage, &buffers, 38);
-    let mark = dev.control.logged();
-    let before = super::volume_fixture::writes(&dev.control);
-    let rings = dev.control.rung().len();
-    let mut short = pieces.by_ref().take(20);
-    let offered = fill.lend_offer(&mut dev.volume, &mut short, &mut ample_io());
+    let whole = 31 * CHUNK as usize - 236;
     assert_eq!(
-        (
+        header_bytes(whole as u64, CHUNK) as usize + whole,
+        31 * CHUNK as usize,
+        "premise: the second body's record ends at a chunk's end"
+    );
+    for len in [SIXTEEN.0, whole] {
+        let (storage, buffers) = sixteen_chunk_storage();
+        let (mut dev, mut fill, payload, packets, mut pieces) =
+            sixteen_begun(&storage, &buffers, 38, len);
+        let mark = dev.control.logged();
+        let before = super::volume_fixture::writes(&dev.control);
+        let rings = dev.control.rung().len();
+        let mut short = pieces.by_ref().take(20);
+        let offered = fill.lend_offer(&mut dev.volume, &mut short, &mut ample_io());
+        assert_eq!(
+            (
+                offered.map_err(|(taken, _, refusal)| (taken, refusal)),
+                super::volume_fixture::writes(&dev.control) - before
+            ),
+            (Ok(20), 0),
+            "{len} bytes: the run ends short of the record and sends nothing"
+        );
+        let offered = fill.lend_offer(&mut dev.volume, &mut pieces, &mut ample_io());
+        assert_eq!(
             offered.map_err(|(taken, _, refusal)| (taken, refusal)),
-            super::volume_fixture::writes(&dev.control) - before
-        ),
-        (Ok(20), 0),
-        "premise: the run ends eleven pieces short and sends nothing"
-    );
-    let offered = fill.lend_offer(&mut dev.volume, &mut pieces, &mut ample_io());
-    assert_eq!(
-        offered.map_err(|(taken, _, refusal)| (taken, refusal)),
-        Ok(11)
-    );
-    let rung: Vec<usize> = dev.control.rung()[rings..]
-        .iter()
-        .map(|writes| writes - before)
-        .collect();
-    assert_eq!(rung, [2], "one ring behind the two commands of one flush");
-    settle(&mut dev.volume, &dev.control);
-    assert_eq!(write_lens_behind(&dev.control, mark), sixteen_commands());
-    sixteen_stored(&storage, dev, fill, &payload);
-    drop(packets);
+            Ok(cut(len, fill.lends(&dev.volume).unwrap()).len() - 21)
+        );
+        let rung: Vec<usize> = dev.control.rung()[rings..]
+            .iter()
+            .map(|writes| writes - before)
+            .collect();
+        assert_eq!(rung, [2], "one ring behind the two commands of one flush");
+        settle(&mut dev.volume, &dev.control);
+        assert_eq!(write_lens_behind(&dev.control, mark), sixteen_commands(len));
+        sixteen_stored(&storage, dev, fill, &payload);
+        drop(packets);
+    }
+}
+
+#[test]
+fn a_revocation_or_a_cutoff_while_a_body_s_last_run_is_pulled_sends_no_command_and_refuses_the_run_s_first_piece()
+ {
+    for stop in [ReceiveError::Revoked, ReceiveError::Closed] {
+        let (storage, buffers) = sixteen_chunk_storage();
+        let (mut dev, mut fill, _, packets, pieces) =
+            sixteen_begun(&storage, &buffers, 41, SIXTEEN.0);
+        let before = super::volume_fixture::writes(&dev.control);
+        let mut offer = pieces.enumerate().map(|(n, piece)| {
+            match (n == 20, stop) {
+                (true, ReceiveError::Revoked) => {
+                    let ended = storage.invalidate(&key(1), TRIES, &mut budget());
+                    assert!(ended.is_ok(), "premise: the key's attempt is revoked");
+                }
+                (true, _) => storage.close(),
+                (false, _) => {}
+            }
+            piece
+        });
+        let offered = fill.lend_offer(&mut dev.volume, &mut offer, &mut ample_io());
+        settle(&mut dev.volume, &dev.control);
+        assert_eq!(
+            (
+                offered.map_err(|(taken, _, refusal)| (taken, refusal)),
+                super::volume_fixture::writes(&dev.control) - before
+            ),
+            (Err((0, stop)), 0),
+            "no piece of the run is taken and no command of the fill leaves"
+        );
+        drop(offer);
+        fill.abort();
+        let mut out = Vec::with_capacity(16);
+        let _ = dev.volume.poll_storage(0, &mut out);
+        assert!(packets.iter().all(|packet| !packet.device_held()));
+    }
+}
+
+#[test]
+fn a_body_whose_first_or_last_frame_another_reference_holds_keeps_the_order_of_its_pieces() {
+    for end in [0, SIXTEEN.2 - 1] {
+        let (storage, buffers) = sixteen_chunk_storage();
+        let (mut dev, mut fill, payload, packets, mut pieces) =
+            sixteen_begun(&storage, &buffers, 42, SIXTEEN.0);
+        let held = packets[end].source(IO_UNIT..2 * IO_UNIT).unwrap();
+        let other = held.hold().unwrap();
+        let mark = dev.control.logged();
+        let before = super::volume_fixture::writes(&dev.control);
+        let rings = dev.control.rung().len();
+        let offered = fill.lend_offer(&mut dev.volume, &mut pieces, &mut ample_io());
+        assert_eq!(
+            offered.map_err(|(taken, _, refusal)| (taken, refusal)),
+            Ok(31)
+        );
+        let rung: Vec<usize> = dev.control.rung()[rings..]
+            .iter()
+            .map(|writes| writes - before)
+            .collect();
+        assert_eq!(
+            rung,
+            [2],
+            "frame {end} held: both commands leave in the last flush"
+        );
+        settle(&mut dev.volume, &dev.control);
+        assert_eq!(
+            write_lens_behind(&dev.control, mark),
+            sixteen_commands(SIXTEEN.0)
+        );
+        drop(other);
+        sixteen_stored(&storage, dev, fill, &payload);
+        drop(packets);
+    }
 }
 
 #[test]
 fn a_second_segment_the_drive_refuses_once_leaves_with_the_header_s_flush_at_its_own_place() {
     let (storage, buffers) = sixteen_chunk_storage();
-    let (mut dev, mut fill, payload, packets, mut pieces) = sixteen_begun(&storage, &buffers, 39);
+    let (mut dev, mut fill, payload, packets, mut pieces) =
+        sixteen_begun(&storage, &buffers, 39, SIXTEEN.0);
     let mark = dev.control.logged();
     let before = super::volume_fixture::writes(&dev.control);
     let rings = dev.control.rung().len();
@@ -4570,7 +4659,10 @@ fn a_second_segment_the_drive_refuses_once_leaves_with_the_header_s_flush_at_its
         "one ring behind the two commands of the last flush"
     );
     settle(&mut dev.volume, &dev.control);
-    assert_eq!(write_lens_behind(&dev.control, mark), sixteen_commands());
+    assert_eq!(
+        write_lens_behind(&dev.control, mark),
+        sixteen_commands(SIXTEEN.0)
+    );
     sixteen_stored(&storage, dev, fill, &payload);
     drop(packets);
 }
@@ -4579,7 +4671,8 @@ fn a_second_segment_the_drive_refuses_once_leaves_with_the_header_s_flush_at_its
 fn a_second_segment_sent_first_behind_a_counted_piece_and_a_copied_chunk_is_counted_from_the_third_chunk()
  {
     let (storage, buffers) = sixteen_chunk_storage();
-    let (mut dev, mut fill, payload, packets, mut pieces) = sixteen_begun(&storage, &buffers, 40);
+    let (mut dev, mut fill, payload, packets, mut pieces) =
+        sixteen_begun(&storage, &buffers, 40, SIXTEEN.0);
     let crc = Crc32c::detect();
     let k = key(1);
     let locator = locator_of(&storage, &fill);

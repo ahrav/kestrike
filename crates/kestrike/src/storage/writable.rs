@@ -1066,6 +1066,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             && staging.index == 0
             && staging.current.is_none()
             && staging.lent[1].len == 0
+            && received > 0
             && layout.header_bytes() as u64 + received < segment;
         if !(two && starts && first && layout.chunk_count() as usize <= SUMS) {
             return None;
@@ -1152,6 +1153,10 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             let chunk = layout.chunk(chunk + n as u32);
             chunk.is_some_and(|range| Some(range.end - range.start) == span)
         });
+        // `fronts` succeeds if `staging.set` has no pair, the first run's pending header length is zero, or its first reference accepts a header of that length.
+        if !volume.fronts(staging.set) {
+            return false;
+        }
         let Ok(buffer) = volume.acquire_write_buffer() else {
             return false;
         };
