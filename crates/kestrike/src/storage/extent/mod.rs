@@ -46,7 +46,7 @@ mod partition;
 mod partition_tests;
 mod parts;
 #[cfg(test)]
-mod parts_tests;
+test_module! { mod parts_tests; }
 #[cfg(test)]
 test_module! { mod placeable_join_tests; }
 mod plan;
