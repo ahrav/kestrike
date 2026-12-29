@@ -302,7 +302,7 @@ pub fn supervise(supervision: Supervision<'_>) -> Result<Stopped, Failed> {
         wake: None,
         spaced: false,
         forward: false,
-        ended_by_signal: false,
+        signaled: false,
         last: None,
     };
     shell.run(stop)
@@ -341,7 +341,7 @@ struct Shell<'s> {
     spaced: bool,
     /// Whether the core's forwarded stop has yet to reach the child.
     forward: bool,
-    ended_by_signal: bool,
+    signaled: bool,
     /// The exit code of the volume's last end under this supervisor, once a child ended with one.
     last: Option<i32>,
 }
@@ -357,10 +357,7 @@ impl Shell<'_> {
                         incarnation,
                         ended,
                         unsettled,
-                    } => {
-                        let fault = self.ended_by_signal.then_some(Ended::Fault);
-                        self.start(incarnation, ended.or(fault), unsettled)?
-                    }
+                    } => self.start(incarnation, ended, unsettled)?,
                     // HAND-OVER-BY-THE-KEEPER: the keeper says which status the publish carries, and a
                     // publish it names none for is a refused try. A cell refuses a publication only while
                     // its other side holds it for a take, so the thread yields behind a refused try, ahead
@@ -462,7 +459,8 @@ impl Shell<'_> {
         ended: Option<Ended>,
         unsettled: bool,
     ) -> Result<Option<Output>, Failed> {
-        let words = |status: RawFd| (self.program.words)(incarnation, ended, unsettled, status);
+        let shown = ended.or(self.signaled.then_some(Ended::Fault));
+        let words = |status: RawFd| (self.program.words)(incarnation, shown, unsettled, status);
         match launch(self.program.path, &words, (incarnation, self.spaced), ended) {
             Launch::Started(child) => {
                 let at_us = self.now_us();
@@ -684,6 +682,10 @@ impl Shell<'_> {
         let (waited, ended, unpublished) = match status.code() {
             Some(code) => {
                 let exited = (self.program.exited)(code, child.carried);
+                let kept = (self.program.exited)(code, Some(Ended::Fault))
+                    .label
+                    .is_some();
+                self.signaled &= exited.label.is_none() && kept;
                 if exited.last {
                     self.last = Some(code);
                 }
@@ -693,6 +695,7 @@ impl Shell<'_> {
             }
             None => {
                 let signal = status.signal().unwrap_or_default();
+                self.signaled = true;
                 (Waited::Signal(signal), (None, false), None)
             }
         };
@@ -701,7 +704,6 @@ impl Shell<'_> {
             .ended(child.incarnation, now_us, waited, ended.0);
         self.noted(written, "end");
         self.forward = false;
-        self.ended_by_signal = matches!(waited, Waited::Signal(_));
         self.end(child.incarnation, now_us, ended, unpublished)
     }
 }
