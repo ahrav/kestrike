@@ -4,11 +4,13 @@
 //! A command exits 2 for a word it cannot take, a word that is not the form of the cycle's last start, a state
 //! directory it cannot hold, a last start whose records it refuses or that another of these commands asks, and 1 with no
 //! line at once behind a refused open
-//! and where the state it waits for does not come inside its limit, which bounds each of its waits by itself. It exits
-//! 1 with no line as well behind a record of the tenure that a named extent failed, behind one that is of another session
-//! or does not state the four named extents, where a readback has no overwrite to stand behind or came ahead of its wait,
-//! and where a restart took no interrupted start over or its fence shows no takeover. It exits 1 with its line where a
-//! named extent is not equal to its verified block, by a failed command or by another byte.
+//! and where the state it waits for does not come inside its limit, which bounds each of its waits by itself. A standing
+//! record of the stream or of a check that a command asks for ends it with 1 and no line as well, ahead of its ask, where
+//! that record is of another session or does not state the four named extents. The two checks end so behind either of
+//! their records, and behind one of this tenure that a named extent failed; a readback where it has no overwrite to stand
+//! behind or came ahead of its wait; and `successor` where the restart took no interrupted start over or its fence shows
+//! no takeover. A command exits 1 with its line where a named extent is not equal to its verified block, by a failed
+//! command or by another byte.
 
 use std::cell::RefCell;
 use std::fs::{File, OpenOptions, TryLockError};
@@ -301,7 +303,8 @@ fn answered<T: Answer>(asked: Result<T, Cut>, out: &mut impl Write) -> i32 {
 }
 
 /// `pending` asks the disk of the last start for its stream over the four named extents below `bound`, the owner's byte
-/// bound, and prints the record of one that runs.
+/// bound, and prints the record of one that runs. A stream's record that stands and is no such tenure's is refused ahead
+/// of both asks.
 pub(super) fn pending(
     exercise: &Exercise,
     by: (u32, Form),
@@ -310,8 +313,10 @@ pub(super) fn pending(
     out: &mut impl Write,
 ) -> i32 {
     let asked = Asked::of(exercise, by).and_then(|asked| {
+        let ranges = named(bound)?;
+        asked.stands::<Pending>(&ranges)?;
         asked.quiet((&mut *clock, &mut *pause))?;
-        whole(asked.ask::<Pending>((clock, pause))?, &named(bound)?)
+        whole(asked.ask::<Pending>((clock, pause))?, &ranges)
     });
     answered(asked, out)
 }

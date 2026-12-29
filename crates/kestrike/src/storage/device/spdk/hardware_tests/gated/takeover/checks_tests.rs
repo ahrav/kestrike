@@ -494,33 +494,69 @@ fn no_command_of_a_check_follows_a_status_that_deposes() {
     drop(disk.returned());
 }
 
-/// A lost driver takes no command and gives none back, so a check over it would hold its four buffers and keep the disk
-/// busy to the tenure's end. An ask behind the loss borrows none.
+/// A lost driver takes no command, so a check over it would hold its four buffers and keep the disk busy to the tenure's
+/// end. An ask behind the loss borrows none, for either check. One that is under way at the loss reads no extent: where
+/// the driver gives the terminals of its writes back, its record states each extent as unequal, and where it gives none
+/// the check stays under way, with no record.
 #[test]
-fn an_ask_for_a_check_over_a_lost_driver_borrows_no_buffer() {
-    let setup = owner_setup();
-    let arena = shape().arena(TestPlatform::heap(4096));
-    let whole = free(&arena);
-    let (device, control) = attached(config_for(7));
-    let mut disk = serving(device, &setup, (&arena, &Kept::default()));
-    asks(&setup.state, 1, Act::Overwrite);
-    turn(&disk.desk);
-    control.set_gone();
-    for _ in 0..2 {
+fn an_ask_for_a_check_over_a_lost_driver_borrows_no_buffer_and_a_running_check_goes_no_further() {
+    let (behind, landing, silent) = (0, 1, 2);
+    for (act, when) in [
+        (Act::Overwrite, behind),
+        (Act::Readback, behind),
+        (Act::Overwrite, landing),
+        (Act::Overwrite, silent),
+    ] {
+        let row = format!("{act:?}, {when}");
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let whole = free(&arena);
+        let (device, control) = attached(config_for(7));
+        let mut disk = serving(device, &setup, (&arena, &Kept::default()));
+        asks(&setup.state, 1, Act::Overwrite);
+        while when == behind && stated(&setup, "overwrite").is_none() {
+            turned(&mut disk, 8);
+            control.tick(64);
+        }
         turned(&mut disk, 8);
+        let counts = || [Operation::Write, Operation::Read].map(|kind| control.accepted(kind));
+        let accepted = counts();
+        assert_eq!(accepted, [4, if when == behind { 4 } else { 0 }], "{row}");
+        let records = || ["overwrite", "readback"].map(|kind| stated(&setup, kind));
+        let before = records();
+        if when == behind {
+            asks(&setup.state, 2, act);
+            turn(&disk.desk);
+        }
+        control.set_gone();
+        for _ in 0..3 {
+            turned(&mut disk, 8);
+            if when != silent {
+                control.tick(64);
+            }
+        }
+        assert_eq!(counts(), accepted, "{row}");
+        if when == landing {
+            let record = stated(&setup, "overwrite").unwrap();
+            assert_eq!(equal(&record), vec![false; EXTENTS], "{row}");
+        } else {
+            assert_eq!(records(), before, "{row}");
+        }
+        let lent = if when == silent { EXTENTS as u32 } else { 0 };
+        assert_eq!(free(&arena), whole - lent, "{row}");
+        drop(disk.returned());
     }
-    assert_eq!(control.accepted(Operation::Write), 0);
-    assert_eq!(stated(&setup, "overwrite"), None);
-    assert_eq!(free(&arena), whole);
-    drop(disk.returned());
 }
 
 /// A submit of a check that unwinds behind the driver's take leaves the check in its place: the terminal of that command
-/// lands on it, and a further ask waits until it has its record. A disk that dropped the check would take that ask and
-/// give the old terminal to its step. The readback's wait runs to the read whose submit unwound, the first of its four.
+/// lands on it, and a further ask of any kind waits until it has its record. A disk that dropped the check would take
+/// that ask and give the old terminal to its step or its stream. The readback's wait runs to the read whose submit
+/// unwound, the first of its four.
 #[test]
 fn a_check_whose_submit_unwound_takes_the_terminal_of_that_command_ahead_of_a_further_ask() {
-    for act in [Act::Overwrite, Act::Readback] {
+    let furthers = [Act::Overwrite, Act::Readback, Act::Pending];
+    let rows = [Act::Overwrite, Act::Readback].map(|act| furthers.map(|further| (act, further)));
+    for (act, further) in rows.into_iter().flatten() {
         let setup = owner_setup();
         let arena = shape().arena(TestPlatform::heap(4096));
         let (inner, dir) = (Handle::default(), setup.state.as_path());
@@ -540,7 +576,7 @@ fn a_check_whose_submit_unwound_takes_the_terminal_of_that_command_ahead_of_a_fu
             let block = blocks(Tag::Verified, SESSION, 5)[0].clone();
             inner.0.borrow_mut().medium.insert(STARTS[0], block);
         }
-        asks(dir, 3, Act::Overwrite);
+        asks(dir, 3, further);
         for _ in 0..2 {
             turned(&mut disk, 8);
         }
@@ -554,6 +590,7 @@ fn a_check_whose_submit_unwound_takes_the_terminal_of_that_command_ahead_of_a_fu
         let first = act == Act::Overwrite;
         let read = (record["ask"].clone(), equal(&record));
         assert_eq!(read, (json!(2), vec![first, true, true, true]), "{act:?}");
+        assert_eq!(stated(&setup, "pending"), None, "{act:?}, then {further:?}");
         match act {
             Act::Readback => assert_eq!(record["waited_us"], unwound_us - at_us.unwrap()),
             _ => assert_eq!(record["extents"][0]["sequence"], 5),

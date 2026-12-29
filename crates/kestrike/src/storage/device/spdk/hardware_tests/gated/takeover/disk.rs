@@ -22,9 +22,10 @@
 //!   its stop, whatever the driver answers it. Behind each of these the disk submits no further command of its own and
 //!   takes no ask for a stream, an overwrite or a readback. An ask for an overwrite ends the stream that runs, and a
 //!   later ask can begin another behind it. An ask for a readback beside a stream begins nothing.
-//! - CUT-SHORT: a check that is under way as the owner is deposed or the driver is lost ends behind its commands that
-//!   are out, and its record states each extent it did not read as unequal. Behind a request for the driver's stop or an
-//!   unwound pick it states no record.
+//! - CUT-SHORT: a check that is under way as the owner is deposed or the driver is lost ends behind the terminals of its
+//!   commands that are out, and its record states each extent it did not read as unequal. A lost driver can give no such
+//!   terminal: the check then stays under way to the hand-back and states no record. Behind a request for the driver's
+//!   stop or an unwound pick it states none either.
 //! - FAILED-STAYS: the first check of a tenure that finds an extent unequal is its last. The disk notes that ahead of
 //!   the record's publication, so it takes no ask for another check either where that ask stood before the record did.
 //! - COUNTED: a stream that ended still counts each terminal of its writes, once, until the last one or the driver's

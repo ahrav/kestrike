@@ -162,7 +162,8 @@ fn pending_asks_for_the_stream_only_behind_an_answer_that_shows_the_journal_idle
 /// line at once behind another record of that ask: one that has ended, one of another session, one of other extents
 /// and one with no first sequence number. The number of an ask is above the last ask's and the last answer's, so an
 /// answer that stands from before answers nothing, also where the ask it answered is lost, and the last number is
-/// used once.
+/// used once. A record that stands from before and is of another session or of other extents ends the command ahead of
+/// both asks and stays, since the next answer would take its name.
 #[test]
 fn pending_takes_the_answer_of_a_running_stream_to_its_own_ask_and_no_other() {
     let (cycle, idle) = idle();
@@ -192,6 +193,18 @@ fn pending_takes_the_answer_of_a_running_stream_to_its_own_ask_and_no_other() {
         };
         let (exit, out, _) = run(&changed);
         assert_eq!((exit, out.as_str()), (1, ""), "record {at}");
+        let stood = state::read(dir, "cell-pending.1").unwrap();
+        if matches!(at, 1..=4) {
+            let asks = || {
+                ["cell-takeover-ask.1", "cell-asked.1"].map(|name| state::read(dir, name).unwrap())
+            };
+            let before = asks();
+            let (exit, out, _) = run(&Some);
+            assert_eq!((exit, out.as_str()), (1, ""), "behind record {at}");
+            assert_eq!(asks(), before, "behind record {at}");
+            assert_eq!(state::read(dir, "cell-pending.1").unwrap(), stood);
+            std::fs::remove_file(dir.join("cell-pending.1")).unwrap();
+        }
     }
     let number = || {
         recorded::<Ask>(dir, ASK, 1, base)
