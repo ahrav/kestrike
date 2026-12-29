@@ -2063,7 +2063,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     let (paced_unit, _) = crate::storage::AttachShape::pass_share(DeviceKind::Nvme);
     let paced_unit = super::super::unit_ns(paced_unit);
-    let blocks = delta - SUFFIX.margin;
+    let blocks = delta - margin;
     let charged = |keys: u64| {
         let units = keys.div_ceil(UNIT_ENTRIES);
         let pass_ns = units * paced_unit;
@@ -2074,7 +2074,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(&format!(
         "A tenure that turns takes its region's blocks, less the {} that a pass starts ahead, over the time of \
          two passes",
-        SUFFIX.margin
+        grouped(margin)
     ));
     page.states(&format!(
         "an owner of 8,000,000 keys, whose pass of {} units is counted at {}.{:02} s, is charged {} microseconds \
@@ -2188,6 +2188,23 @@ fn the_sizing_page_states_the_plan_s_figures() {
         (above, step, ahead)
     );
     assert_eq!(bounds_at(Some(Ebs), 2048), volume);
+    let smaller = format!("{} to {} blocks", grouped(threshold), grouped(held - 1));
+    let (wide, small_ahead) = (grouped(row.margin), small.margin);
+    for sentence in [
+        format!(
+            "In a delta region of {smaller} that distance is {ahead} blocks, and in a smaller one {small_ahead}."
+        ),
+        format!(
+            "In a delta region of {smaller} each {wide} of this paragraph reads {ahead}, and in a smaller one \
+             {small_ahead}."
+        ),
+        format!(
+            "A checkpoint pass is due {wide} blocks, {ahead} in a delta region of {smaller} and {small_ahead} in a \
+             smaller one, and the blocks that a pass lets in ahead of the last block"
+        ),
+    ] {
+        page.states(&sentence);
+    }
     assert_eq!(bounds_at(Some(Ebs), 2047), ebs);
     assert_eq!(
         (volume.limits.uncertified, volume.step, volume.margin),
@@ -2358,7 +2375,6 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "Where the device answers a block's write in 500 microseconds the ages of one nanosecond and of \
          {wait} microseconds each wrote 1,998 to 2,001 blocks a second at each pace"
     ));
-    let margin = SUFFIX.margin;
     // A publication of one extent takes 16 bytes of part header and 80 of body, and a replay holds 865 bytes for
     // its record and 120 for its extent: the storage's own case works the same sums against its charge.
     let (room, taken, held) = (delta_room() as u64, 16 + 72 + 8, 865 + 120);
@@ -2463,7 +2479,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(&format!(
         "A tenure on an empty volume publishes at its open, and so does one that opens with its capacity more \
          than {} blocks under its last block.",
-        SUFFIX.margin
+        grouped(margin)
     ));
     // The roll comes due `margin` blocks before the last delta block. The preceding checkpoint pass admits one
     // block.
@@ -2967,11 +2983,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
         owners.div_ceil(u64::from(ATTACH_STARTS_PER_WINDOW))
     ));
     page.states(&format!(
-        "an owner of {} objects takes at least {} tenures, and {} where each rolls {margin} blocks ahead of \
-         the last",
+        "an owner of {} objects takes at least {} tenures, and {} where each rolls {} blocks ahead of the last",
         grouped(example.rest),
         grouped(example.rest.div_ceil(delta)),
-        grouped(example.rest.div_ceil(delta - margin))
+        grouped(example.rest.div_ceil(delta - margin)),
+        grouped(margin)
     ));
     let four = 4 * sized(1024 * GIB, most_keys(1024 * GIB, 20_000), 20_000).rest;
     page.states(&format!(
@@ -3113,7 +3129,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
         local(4_097, hdd, false).layout(),
         local(4_097, hdd, true).layout()
     );
-    let small = configured(16 * GIB, 1_831_821, 1_000, ENGINE_BYTES).expect("the sizing configures");
+    let small =
+        configured(16 * GIB, 1_831_821, 1_000, ENGINE_BYTES).expect("the sizing configures");
     let line = sized(16 * GIB, 1_831_821, 1_000).layout;
     for kind in [nvme, hdd] {
         let mapped = crate::host::recover_reach_tests::mapped(kind);
@@ -3128,7 +3145,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
         ] {
             let printed = sized(64 * GIB, keys, 1_024).layout;
             let units = printed.units + more;
-            assert_eq!(local(keys, kind, false).layout(), Layout { units, ..printed });
+            assert_eq!(
+                local(keys, kind, false).layout(),
+                Layout { units, ..printed }
+            );
         }
     }
     for sentence in [
@@ -3137,7 +3157,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "For 1,831,821 keys of 1,000 bytes on 16 GiB the line gives 195,124 units and the start of such an owner \
          plans 244,276.",
     ] {
-        assert!(guide.contains(sentence), "the reconciler's guide states: {sentence}");
+        assert!(
+            guide.contains(sentence),
+            "the reconciler's guide states: {sentence}"
+        );
     }
     page.states(&format!(
         "A new volume on a device of the kind `nvme` or `hdd` lays out four delta blocks a key up to {}, {} with \
@@ -3158,10 +3181,14 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let earlier_keys = |keys: u64, kind: DeviceKind| {
         let record = local(keys, kind, false).layout();
         let named = u64::from(record.entries) - 64;
-        let config = configured(64 * GIB, named, 1_024, ENGINE_BYTES).expect("the sizing configures");
+        let config =
+            configured(64 * GIB, named, 1_024, ENGINE_BYTES).expect("the sizing configures");
         let laid = |most| Plan::laid(&config, super::super::Form { most, top: false });
         let limits = [super::super::JOURNAL_MAX, super::super::JOURNAL_LONG];
-        limits.iter().any(|most| laid(*most) == Some(record)).then_some(named)
+        limits
+            .iter()
+            .any(|most| laid(*most) == Some(record))
+            .then_some(named)
     };
     for kind in [nvme, hdd] {
         assert_eq!(
@@ -3177,7 +3204,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "Its words name a `keys_max` of the record's entries less 64 where the record's delta region stands at a \
          limit that build admits: on `nvme` and `hdd` at 4,096 keys and from 16,384 on, and on `ebs` from 4,096 on.",
     );
-    page.states("At the other counts of 58 keys or more its words say that no `keys_max` plans the record");
+    page.states(
+        "At the other counts of 58 keys or more its words say that no `keys_max` plans the record",
+    );
     let prefix = |earlier: bool| local(million, hdd, earlier).layout().units * unit;
     let charged = |kind, earlier| local(million, kind, earlier).allowance() as u64;
     let more = charged(hdd, false) - charged(hdd, true);
@@ -3297,8 +3326,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let paced_s = ends / 6;
     page.states(&format!(
         "**The changes that end a tenure that takes each block once:** {}, one for each delta block ahead of the \
-         roll's {margin}, where each change takes a block of its own.",
-        grouped(ends)
+         roll's {}, where each change takes a block of its own.",
+        grouped(ends),
+        grouped(margin)
     ));
     page.states(
         "A rate of changes adds no owner to that count by an owner's restarts: a tenure takes each delta block and \

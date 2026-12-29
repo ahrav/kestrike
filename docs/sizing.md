@@ -1324,16 +1324,17 @@ every reach:
   256 keys and 64 at 64 keys. Four passes that far apart span the region, so
   the delta blocks end a tenure and its slots outlast them. A tenure on an
   empty volume publishes at its open, and so does one that opens with its
-  capacity more than 128 blocks under its last block. In a delta region of
-  fewer than 1,024 blocks that distance is 32 blocks. A tenure that starts
+  capacity more than 1,024 blocks under its last block. In a delta region of
+  1,024 to 8,191 blocks that distance is 128 blocks, and in a smaller one 32.
+  A tenure that starts
   warm on fewer publishes at its first ceiling, over its predecessor's
   checkpoint, where its load restored every entry of that checkpoint. A
   tenure whose load omitted an entry publishes at its open, and that
   Publish returns the omitted entries' units to the free set. A pass that
   the suffix asks takes a slot as well. An owner with no change behind its
   last checkpoint starts no pass, apart from that pass at an open.
-  At 4,096 keys or more and changes of a block each a tenure ends 16,258
-  blocks behind its open, 2,709.7 s at 6 blocks a second.
+  At 4,096 keys or more and changes of a block each a tenure ends 15,362
+  blocks behind its open, 2,560.3 s at 6 blocks a second.
   Runs of five tenures in a row on a simulated store and device, on a build
   whose roll came due 32 blocks ahead of the last, for a
   sizing of 4,096 keys and changes of a block each, ended every tenure
@@ -1617,16 +1618,16 @@ so an owner carries fewer: the entry below on the journal's region holds what
 a simulated owner took
 (`Plan::pressed_blocks_a_second` in `crates/kestrike/src/host/plan.rs`). A
 tenure publishes a checkpoint ahead of the end that comes first, while PUTs
-go on. A tenure that opens with its capacity more than 128 blocks under its
+go on. A tenure that opens with its capacity more than 1,024 blocks under its
 last block, because its predecessor's roll took a checkpoint that far
 behind, has published nothing of its own and starts a pass at its open,
 which gives it its whole region. Ahead of its last block a tenure whose own
 checkpoint lies more than half the delta blocks behind starts a pass where
-the blocks left are 128 and twice what a pass lets in, and at most half the
+the blocks left are 1,024 and twice what a pass lets in, and at most half the
 delta blocks; a tenure that has published nothing of its own counts the
 first of the two to its capacity.
-In a delta region of fewer
-than 1,024 blocks each 128 of this paragraph reads 32. What a pass lets in is its
+In a delta region of 1,024 to 8,191 blocks each 1,024 of this paragraph reads
+128, and in a smaller one 32. What a pass lets in is its
 time at the tenure's own pace, the highest of
 the last two view periods in which a change came and the one that runs, which
 counts once a quarter view period has passed since the turn before its first
@@ -1698,7 +1699,7 @@ two entries hold for a tenure that takes each block once, which is a tenure
 behind such a write:
 
 - **With a standby named** a tenure's blocks bound no rate. The owner takes
-  changes at the pace of its device and its store, and each 16,259 blocks
+  changes at the pace of its device and its store, and each 15,363 blocks
   end a tenure in a restart, which fences every page of the shard's
   coverage again.
 - **With no standby named**, on a shard of shared reach whose owner holds a
@@ -1715,12 +1716,12 @@ behind such a write:
 - **On a shard of every reach** a tenure takes each delta block and each
   checkpoint slot again once its own settled checkpoint no longer needs it,
   so neither the blocks nor the slots end the tenure. A checkpoint pass is
-  due 128 blocks, or 32 in a delta region of fewer than 1,024
-  blocks, and the blocks that a pass lets in ahead of the last block
+  due 1,024 blocks, 128 in a delta region of 1,024 to 8,191 blocks and 32 in
+  a smaller one, and the blocks that a pass lets in ahead of the last block
   the settled cut allows, and the
   settled publication of that pass gives the tenure the region's blocks
-  above its cut. A pass that lets in the whole region or more is due those
-  32 or 128 blocks ahead of that last block alone: the log fills during
+  above its cut. A pass that lets in the whole region or more is due that
+  margin of 1,024, 128 or 32 blocks ahead of that last block alone: the log fills during
   such a pass wherever it starts, and the cut of a pass that starts there
   gives the tenure the region less those blocks. On an EBS volume the pass
   is counted at its paced share there and runs at twice and at four times
@@ -1738,8 +1739,8 @@ behind such a write:
   half the region is the most a pass lets in while a second pass can follow
   it. A pass at the tenure's open starts ahead of every change and does not
   count as that pass. A pass over more than twice the units of the last
-  measured pass is due there as well. A tenure that opens with the settled cut more than those
-  32 or 128 blocks under its first block has published nothing of its own
+  measured pass is due there as well. A tenure that opens with the settled cut more than that
+  margin under its first block has published nothing of its own
   and starts a pass at its open. This rests on the premise
   COMPLETED-LANDS-NO-LATER of
   [the storage assumptions](storage-assumptions.md), which is taken for the
@@ -1755,7 +1756,7 @@ behind such a write:
   ahead of that write stay its own. A block whose write ended so is written
   again at its own place, with the same bytes, where the device posted an
   error status for it, and its place takes no other block in that tenure.
-  The tenure's roll is due those 32 or 128 blocks ahead of its last block.
+  The tenure's roll is due that margin ahead of its last block.
   A due roll of such a tenure starts whatever
   the tenure's age where the supervisor started its incarnation 50 seconds
   or more behind the start before it, or as its first: one failed write then
@@ -1791,7 +1792,7 @@ behind such a write:
   and where its process ends. No device ran for these figures, and a pass
   beside fills at a drive's pace is not in them.
 - **Near that bound a block gathers.** A tenure that turns takes its
-  region's blocks, less the 128 that a pass starts ahead, over the time of
+  region's blocks, less the 1,024 that a pass starts ahead, over the time of
   two passes: a pass cuts at the log's head, and its settled publication
   gives the tenure the region's blocks above that cut. Sealed at the kind's
   age a block carries about one change of a cached key, its removal and its
@@ -1808,10 +1809,10 @@ behind such a write:
   cut and a planned exit seal at once, and an INVALIDATE is acknowledged
   behind its stored page as before. By the paced writes of its units alone,
   an owner of 8,000,000 keys, whose pass of 195,122 units is counted at
-  7.99 s, is charged 1,310 microseconds a block, and one of 20,000,000 keys,
-  487,805 units and 19.98 s, is charged 3,277: 762 and 305 blocks a second,
+  7.99 s, is charged 1,387 microseconds a block, and one of 20,000,000 keys,
+  487,805 units and 19.98 s, is charged 3,468: 720 and 288 blocks a second,
   where the age of 250 microseconds seals 4,000. An owner of 4,096 keys or
-  more whose pass is counted under 1.52 s is charged less than the kind's
+  more whose pass is counted under 1.44 s is charged less than the kind's
   age and seals as before.
   On an EBS volume the log paces no seal, and a block that is not full
   seals at the kind's age near the bound as well. Where an owner's changes
@@ -1911,7 +1912,7 @@ load of its own, and one such write costs it one roll. The next sentence
 holds for an owner whose every tenure meets such a write.
 So an owner that rolls under a steady load restarts once for each region of
 delta blocks that its changes fill ([How a tenure ends](#how-a-tenure-ends)):
-each 45 minutes at 6 blocks a second and 4,096 keys or more, and about every
+each 43 minutes at 6 blocks a second and 4,096 keys or more, and about every
 50 seconds where no standby is named and each tenure fills its blocks. No
 document bounds the whole time an owner is dark across a restart. On one host
 with a full `io2` volume of 8 GiB, a restart by hand with no load took about
@@ -2176,7 +2177,7 @@ The tenure behind that roll takes them again. The figures below are of an
 owner whose every tenure meets such a write, and they bound what such
 writes can cost. A tenure behind such a write ends by its delta
 blocks ([How a tenure ends](#how-a-tenure-ends)), so an owner starts once
-for each region of blocks that its changes fill: 16,258 blocks at 4,096
+for each region of blocks that its changes fill: 15,362 blocks at 4,096
 keys or more. The two rules multiply: `B` page writes of the pages' size
 for each region.
 
@@ -2185,42 +2186,42 @@ with the plan's 4 slots at 4,096 keys and 6 blocks a second whose roll came
 due 32 blocks ahead of the last, ended each
 tenure 2,725.7 s behind its open, and each start wrote every page. That
 pace is 3 changes of a cached key a second where the removal and the
-refill take a block each. At this plan's 2,709.7 s a day holds 31 starts; under a
+refill take a block each. At this plan's 2,560.3 s a day holds 33 starts; under a
 ceiling that started a pass behind every change the same owner ended its
 tenures by its slots each 240.0 s, 360 starts a day. The price of the
 longer tenure is a longer replay at a start, 0.5 s at the most in the runs
 ([How a tenure ends](#how-a-tenure-ends)). By the two unit rules, on pages
-of equal counts, at 31 starts a day:
+of equal counts, at 33 starts a day:
 
 - 430 pages of 233 entries, 100,190 entries: 4.8 MB and 4,730 write units
-  a start, 0.15 GB and 0.15 million write units a day.
+  a start, 0.16 GB and 0.16 million write units a day.
 - 430 pages of 2,326 entries, 1,000,180 entries: 48.0 MB and 47,300 write
-  units a start, 1.5 GB and 1.5 million write units a day.
+  units a start, 1.6 GB and 1.6 million write units a day.
 - 430 pages of 6,401 entries, 2,752,430 entries: 132.1 MB, 129,430 write
-  units and 32,680 read units a start, 4.1 GB and 4.0 million write units
+  units and 32,680 read units a start, 4.4 GB and 4.3 million write units
   a day.
 - 1,024 pages of 2,688 entries, 2,752,512 entries: 132.1 MB and 130,048
-  write units a start, 4.1 GB and 4.0 million write units a day.
+  write units a start, 4.4 GB and 4.3 million write units a day.
 
 A shard whose 430 pages are full, 8,531 entries each and 3,668,330 in all,
 takes 176.1 MB and 172,000 write units a start.
 
-The starts follow the blocks: 5 a day at 1 block a second, 53 at 10, 286
-at 54 and 531 at 100, and up to 1,728 times a day on a shard of shared
+The starts follow the blocks: 5 a day at 1 block a second, 56 at 10, 303
+at 54 and 562 at 100, and up to 1,728 times a day on a shard of shared
 reach with no standby named,
-56 times these figures.
+52 times these figures.
 
-An entry of the third row costs 1.5 write units for each day it stands.
+An entry of the third row costs 1.6 write units for each day it stands.
 Its commit, alone in a page write, costs the 301 units of its page once, so
-the starts pass the commit's price after 206 days. The pages' shape sets that
+the starts pass the commit's price after 193 days. The pages' shape sets that
 price: at three quarters of its entries a page write costs 301 write units
 on 430 pages, 127 on 1,024 pages and 54 on 2,400 pages. Where each delete
 takes a page write of its own, the 2,500 deletes a second of the first
 projection cost 752,500, 317,500 and 135,000 write units a second on those
 shapes. The starts write more
 page bytes than the changes of their tenures wherever fewer than `B` of a
-tenure's 16,258 blocks each take a page write: 1 block in 38 on 430 pages
-and 1 in 16 on 1,024. No store of a provider was called for these figures, and a
+tenure's 15,362 blocks each take a page write: 1 block in 36 on 430 pages
+and 1 in 15 on 1,024. No store of a provider was called for these figures, and a
 start's store calls took no time in the runs.
 
 A warm start charges its budget nothing for the coverage: it reads the
@@ -2402,8 +2403,8 @@ the terms' values. An owner that meets no such write pays none of it.
 
 **The terms.**
 
-- **The changes that end a tenure that takes each block once:** 16,259, one
-  for each delta block ahead of the roll's 128, where each change takes a
+- **The changes that end a tenure that takes each block once:** 15,363, one
+  for each delta block ahead of the roll's 1,024, where each change takes a
   block of its own.
 - **The slots:** they end no such tenure. The capture ceiling starts a pass
   once a quarter of the delta blocks stands above the tenure's checkpoint,
@@ -2414,7 +2415,7 @@ the terms' values. An owner that meets no such write pays none of it.
   the delta blocks, two outstanding: the count of commands times the
   device's answer time, over two.
 - **The supervisor's wait:** none behind a tenure of 50 seconds or longer,
-  and 1 second behind a shorter one, which an owner of more than 325
+  and 1 second behind a shorter one, which an owner of more than 307
   changes a second has.
 
 **The rule,** for such an owner of `r` residents that takes `c` changes a
@@ -2439,19 +2440,19 @@ device answers a read command in 1 ms and in 10 ms.
 
 | Owners | Residents an owner | Changes a second an owner | Tenure, s | Restarts an hour | Read commands | At 1 ms | At 10 ms |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 28 | 1,785,715 | 178.6 | 91.1 | 39.4 | 681 | 0.37 | 3.60 |
-| 44 | 1,136,364 | 113.6 | 143.1 | 25.1 | 434 | 0.15 | 1.49 |
-| 56 | 892,858 | 89.3 | 182.1 | 19.8 | 341 | 0.09 | 0.93 |
-| 70 | 714,286 | 71.4 | 227.6 | 15.8 | 273 | 0.06 | 0.60 |
-| 100 | 500,000 | 50.0 | 325.2 | 11.1 | 191 | 0.03 | 0.29 |
-| 219 | 1,826,485 | 9.1 | 1780.4 | 2.0 | 697 | 0.02 | 0.20 |
-| 300 | 1,333,334 | 6.7 | 2438.9 | 1.5 | 509 | 0.01 | 0.10 |
-| 438 | 913,243 | 4.6 | 3560.7 | 1.0 | 349 | 0.00 | 0.05 |
+| 28 | 1,785,715 | 178.6 | 86.0 | 41.7 | 681 | 0.39 | 3.81 |
+| 44 | 1,136,364 | 113.6 | 135.2 | 26.6 | 434 | 0.16 | 1.58 |
+| 56 | 892,858 | 89.3 | 172.1 | 20.9 | 341 | 0.10 | 0.98 |
+| 70 | 714,286 | 71.4 | 215.1 | 16.7 | 273 | 0.06 | 0.63 |
+| 100 | 500,000 | 50.0 | 307.3 | 11.7 | 191 | 0.03 | 0.31 |
+| 219 | 1,826,485 | 9.1 | 1682.2 | 2.1 | 697 | 0.02 | 0.21 |
+| 300 | 1,333,334 | 6.7 | 2304.5 | 1.6 | 509 | 0.01 | 0.11 |
+| 438 | 913,243 | 4.6 | 3364.5 | 1.1 | 349 | 0.01 | 0.05 |
 
 The first five rows are the session store's and the last three the feature
 store's. Where the device answers in 1 ms the count by keys answers nothing
 for under 1 in 100 of the time on both workloads. Where it takes 10 ms a
-share under 1 in 100 takes 54 owners for the session store and 219 for the
+share under 1 in 100 takes 56 owners for the session store and 219 for the
 feature store. The read commands are the checkpoint slot's, and the
 restarts an hour are those at 1 ms.
 
@@ -2483,7 +2484,7 @@ tenure at 1,667 changes a second it refused 4,297 of 20,684.
   trip apart. Changes that share a block lengthen the tenure, and an
   eviction that takes a block of its own shortens it.
 - An owner whose objects have a lifetime needs room for the new keys of one
-  tenure beside the objects that live at once: 16,259 keys. With less it evicts residents that live while ended
+  tenure beside the objects that live at once: 15,363 keys. With less it evicts residents that live while ended
   ones stand: in the runs a tenure of a full owner evicted 4,565 residents
   while 8,832 stood expired.
 - The rule has no row for deletes, for an owner whose record names no
@@ -2533,8 +2534,8 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   one tenure. Where each tenure takes each block once, as behind a write of
   its metadata area that ended without a success the device posted, and one
   client fills it behind the log's opening, an owner of
-  1,815,014 objects takes at least 111 tenures, and 112 where each rolls
-  128 blocks ahead of the last. On a full owner each PUT also brings an
+  1,815,014 objects takes at least 111 tenures, and 119 where each rolls
+  1,024 blocks ahead of the last. On a full owner each PUT also brings an
   eviction. In runs on a simulated device the two records shared a block
   where no read fell between the PUTs, so a tenure took one PUT for each
   block it wrote. Where reads fell between PUTs sent as fast as the owner
@@ -2552,11 +2553,11 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   last `T` seconds ask the table `N x U / T` write units a second for
   their starts, where `U` is the write units of one start: 172,000 on 430
   full pages and 129,430 at three quarters. For the 111 owners at 6 blocks a
-  second, tenures of 2,709 s, that is 7,048 write units a second on full
-  pages and 5,303 at three quarters, beside the writes of their changes. The
+  second, tenures of 2,560 s, that is 7,458 write units a second on full
+  pages and 5,612 at three quarters, beside the writes of their changes. The
   provider's default quota for one table is 40,000 write units a second,
   by its quotas page as read on 28 December 2026, and it is adjustable: it
-  carries the starts of 630 such owners on full pages and of 837 at three
+  carries the starts of 595 such owners on full pages and of 791 at three
   quarters. Their starts follow the
   blocks, and at 54 blocks a second they ask
   nine times as much ([Invalidated keys](#invalidated-keys)).
