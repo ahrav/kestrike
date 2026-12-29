@@ -10889,6 +10889,9 @@ fn alone_at_a_gigabyte() -> std::sync::MutexGuard<'static, ()> {
 #[path = "outside_used_media_tests.rs"]
 mod outside_used_media;
 
+#[path = "plan_lay_tests.rs"]
+mod lay;
+
 #[path = "plan_pace_tests.rs"]
 mod pace;
 
