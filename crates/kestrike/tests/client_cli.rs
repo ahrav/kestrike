@@ -1519,12 +1519,6 @@ fn refused(step: &str, state: &Path, mappings: &Path, reason: &str) -> String {
     stderr
 }
 
-/// A start whose `--principal` names another principal than the one line
-/// of its key file holds ends at 1 at that file, ahead of its locks, with
-/// nothing on standard output and one line that gives both numbers: the
-/// principal of the file's line and the principal the word names. The
-/// loader's refusal alone names the file's principal, which reads as the
-/// word's own number to whoever typed the word.
 #[test]
 fn a_start_whose_principal_is_not_its_key_file_s_names_both_principals_on_its_line() {
     let dir = scratch("other-principal");

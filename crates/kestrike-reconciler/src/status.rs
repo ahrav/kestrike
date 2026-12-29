@@ -270,7 +270,7 @@ pub enum DirectoryRead {
     /// representation.
     Check(String),
     Succession(SuccessionRefusal),
-    /// The rule by which the run that wrote the state directory's last document refused the same bytes.
+    /// `Left` preserves the succession rule from an earlier run's last document when that run refused the same bytes.
     Left(String),
     /// `Unread` preserves the `io::ErrorKind` from `FileError::Io`.
     Unread(io::ErrorKind),
@@ -342,8 +342,7 @@ impl DirectoryRead {
 
 /// The directory a run's loop uses: the `version` it last admitted and the SHA-256 of the bytes of the
 /// directory file that the admitting tick read. A tick that admits a file holds that file; a tick whose read is
-/// refused or fails holds what the last admitting tick held. A run that starts over a file which the run before it
-/// refused by succession states what that run held until it admits a file (REFUSAL-OUTLIVES-RUN).
+/// refused or fails holds what the last admitting tick held.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Held {
     pub version: u64,

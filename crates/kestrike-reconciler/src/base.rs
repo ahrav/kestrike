@@ -8,14 +8,8 @@
 //! the copy's bytes. The loop compares its next read of the directory file with the directory it holds, so a
 //! repair that passes is judged against the same content.
 //!
-//! REFUSAL-OUTLIVES-RUN: [`left`] reads the document at the start of a run. Where the run that wrote it refused the
-//! bytes at the directory file by succession, the new run refuses the same bytes until it admits others, and states
-//! what that run held. Its statuses count what that run's last status counted of the lost volumes and the stale
-//! entries, as each refused tick of one run does (LOST-CARRIED in `failover/report/status/build.rs`).
-//!
 //! NO-DOCUMENT-TEXT: an [`Unbased`] prints numbers of the document, an outcome word of [`Outcome`], and digests
-//! that [`read`] checked to be 64 lowercase hexadecimal digits. It prints no other text of the file. A [`Left`] holds
-//! the succession rule's word, at most 64 letters, digits and parentheses.
+//! that [`read`] checked to be 64 lowercase hexadecimal digits. It prints no other text of the file.
 
 use std::fmt;
 use std::io;
@@ -49,7 +43,6 @@ struct File {
     part: Counts,
 }
 
-/// The counts of the document's zone part that a tick with no directory carries.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub(crate) struct Counts {
@@ -112,7 +105,6 @@ pub struct Document {
     pub outcome: Outcome,
     /// A refusal states the SHA-256 of the bytes its tick read, and `None` for a refusal ahead of the read.
     pub read: Option<String>,
-    /// The rule that refused the bytes by succession.
     pub succession: Option<String>,
     /// The version and the SHA-256 of `directory_held`.
     pub held: Option<(u64, String)>,
@@ -337,7 +329,6 @@ pub(crate) fn read(target: &Target) -> Result<Document, Unbased> {
     }
 }
 
-/// A directory file that an earlier run refused by succession, and the directory which that run held.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Left {
     pub sha256: String,
@@ -347,7 +338,6 @@ pub(crate) struct Left {
 }
 
 impl Left {
-    /// States the earlier run's counts in the part of a tick that read no shard.
     pub(crate) fn count(&self, part: &mut ZonePart) {
         part.volumes[health_at(Some(Health::Lost))] = self.counts.volumes.lost;
         if let (1.., Some(oldest_us)) = (self.counts.stale_serving, self.counts.stale_oldest_us) {
@@ -357,8 +347,6 @@ impl Left {
     }
 }
 
-/// The refusal by succession that the last document in the state directory of `target` states, of whatever age.
-/// `None` for any other document and for one that does not read.
 pub(crate) fn left(target: &Target) -> Option<Left> {
     let document = read(target).ok()?;
     let word = |text: &String| {

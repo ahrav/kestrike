@@ -7467,8 +7467,8 @@ fn warm_up_lasts_until_every_source_completes_after_the_settle_time() {
 fn warm_up_lasts_over_records_whose_live_attaches_bind_no_instance_of_the_directory() {
     let config = roomy_fixture(6, 2).zone.bounds.config().clone();
     let settle = (2 * config.report_period_us).max(config.attach_settle_us);
-    // The instance each shard's live attach entry binds, the instance of a host that the directory lists in another
-    // zone, and whether warm-up ends once the settle time passed.
+    // Each case gives the instance each shard's live attach entry binds, the directory's optional host instance from
+    // another zone, and whether warm-up ends after the settle time.
     let cases = [
         ([Some(900), Some(901)], None, false),
         ([Some(900), None], None, false),

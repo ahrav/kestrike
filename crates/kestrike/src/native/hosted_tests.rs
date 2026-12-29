@@ -6547,8 +6547,6 @@ fn a_served_start_sends_and_receives_nothing_from_ready_to_its_end_record() {
 /// the bring-up names an invalid arena, with no stage called either. A
 /// deadline word of zero is no row here: the words' reader refuses it, so
 /// it reaches no check of the configuration.
-/// The line of a shard number of zero names `--shard` ahead of the
-/// refusal's name, `Config(Slots)`, which reads as the word `--slots`.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"

@@ -179,8 +179,6 @@
 //! principal, a line or the rule of the file that refused it, and never a
 //! digit of a key, and no record changed. The loader takes a file closed to
 //! its group and to others, as one of mode 0600 is.
-//! The reason for a line of a principal that `--principal` does not name
-//! gives both numbers: the principal of that line, and the word's.
 //! The key's epoch is no word: it is the loader's, `kestrike::host::keys::EPOCH`.
 //!
 //! The size words, each required, give every field of the dataplane's
@@ -192,10 +190,7 @@
 //! pools. Words those checks refuse end the start at 1 with an `end`
 //! record whose `failed` reads `unstarted`, with one exception: where the
 //! words give the arena no valid configuration, `failed` reads `Arena`,
-//! the arena's stage, though no stage ran. The line of a `--shard` of zero
-//! reads `the start failed: --shard 0 is no shard number: Config(Slots)`:
-//! the word stands ahead of the refusal's name, which is the slot list's
-//! and reads as the word `--slots`. A `--recovery-ms` or a
+//! the arena's stage, though no stage ran. A `--recovery-ms` or a
 //! `--teardown-ms` of zero ends earlier: the program refuses it where it
 //! reads the word, by the rule the hosted configuration holds its
 //! deadlines to, and the start exits 2 with the usage line before any

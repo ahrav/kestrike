@@ -5032,12 +5032,6 @@ mod runs {
         }
     }
 
-    /// REFUSAL-OUTLIVES-RUN: a run that starts over the bytes which the run before it refused by succession refuses
-    /// them under the same rule, states the directory that run held and reads no store record. Its status counts the
-    /// lost volumes and the stale entry that the run before it counted last, so a restart ends no firing of
-    /// `volume-lost` or `stale-serving`, which state no guard. The run behind it does the same. It admits the file
-    /// once its bytes are others, and counts by its own reads from there. The counts are written into the first run's
-    /// last document, since the fixture's zone has no lost volume.
     #[test]
     fn a_run_refuses_the_file_that_the_run_before_it_refused_by_succession_until_its_bytes_change()
     {
