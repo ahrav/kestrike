@@ -107,7 +107,7 @@ impl Model {
         };
         let Some(volume) = best(None) else {
             let long = runs.iter().filter(|run| run.1 >= 256);
-            let longest = long.max_by_key(|run| (run.1, run.0));
+            let longest = long.max_by_key(|run| (self.counted(**run), run.1, run.0));
             return longest
                 .filter(|run| run.1 >= n)
                 .map(|run| run.0)
@@ -117,6 +117,16 @@ impl Model {
         let parts = self.begins.len();
         let turned = (0..parts).find_map(|step| best(Some((self.next + step) % parts)));
         vec![turned.expect("a part holds the volume's run"), volume]
+    }
+
+    /// The units a long run counts for the choice: its length, and for the run that ends at the payload's end
+    /// the units from its start to the last part's even end, one stride past that part's first unit.
+    fn counted(&self, (start, len): (u64, u64)) -> u64 {
+        let count = self.begins.len() as u64;
+        if count == 1 || start + len != self.units {
+            return len;
+        }
+        part_begin(self.units, METADATA_UNITS, count, count).saturating_sub(start)
     }
 
     fn placeable(&self) -> u64 {
@@ -313,17 +323,14 @@ fn histories_whose_index_drops_runs_keep_each_placement_in_one_part_and_the_plac
     }
 }
 
-/// Parts 1 to 6 hold the longest runs, so ten-unit placements take them from the highest start down. Part 0 then
-/// holds three units fewer than they held and seven more than they hold, so it takes the seventh placement, and
-/// the round begins again ten units on. Part 7 is the short one and waits.
 #[test]
 fn new_placements_go_round_the_parts() {
     let mut tables = Tables::new(UNITS, 4096);
     let mut allocator = tables.parted(8);
     let starts: Vec<_> = (0..14).map(|_| reserve(&mut allocator, 10)).collect();
-    let round = [6, 5, 4, 3, 2, 1].map(|part| part * STRIDE - 3);
+    let round = [6, 5, 4, 3, 2, 1, 7].map(|part| part * STRIDE - 3);
     let expected: Vec<u64> = (round.iter().copied().chain([0]))
-        .chain(round.iter().map(|start| start + 10).chain([10]))
+        .chain(round.iter().take(6).map(|start| start + 10))
         .collect();
     assert_eq!(starts, expected.into_iter().map(Some).collect::<Vec<_>>());
     allocator.check(METADATA_UNITS);
@@ -366,6 +373,26 @@ fn free_units_on_both_sides_of_an_edge_stay_two_runs_and_no_unit_leaves_the_ledg
     release(&mut allocator, EDGE, 100);
     release(&mut allocator, EDGE - 100, 100);
     assert_eq!(read(&allocator), two_runs);
+    allocator.check(METADATA_UNITS);
+}
+
+#[test]
+fn a_paced_fill_gives_each_half_of_a_period_half_of_its_records() {
+    let units = 49 * GIB;
+    let mut tables = Tables::new(units, 4096);
+    let mut allocator = tables.parted(8);
+    let even = part_begin(units, METADATA_UNITS, 8, 8);
+    assert_eq!(even - units, PERIOD_UNITS / 2 - 3, "premise: the even end");
+    let mut low = 0;
+    for record in 1..=(units - 8 * GIB) / 59 {
+        let start = reserve(&mut allocator, 59).expect("free units");
+        low += u64::from((METADATA_UNITS + start) % PERIOD_UNITS < PERIOD_UNITS / 2);
+        if record % 4096 == 0 {
+            let level = (2007..=2089).contains(&low);
+            assert!(level, "{low} of the 4,096 records to record {record}");
+            low = 0;
+        }
+    }
     allocator.check(METADATA_UNITS);
 }
 
@@ -559,8 +586,7 @@ fn an_index_miss_past_many_edge_stretches_ends_inside_the_work_bound() {
 /// 256 MiB longer. Parts 0 to 6 hold a free run longer than the `2^24 - 1` units an index key's length field
 /// counts, so their seven keys hold one length and the runs take turns by part; part 7 holds the remaining
 /// 16,318,467 units. The free units hold 2,274,876 charges of 59 units, 4 past a multiple of 8, so the turn
-/// begins at part 4 and steps one part down with each record of 59 units: parts 4 down to 0. Part 7's turn finds
-/// no such run at or above it and takes the largest key, part 6's run, which the next turn takes again.
+/// begins at part 4 and steps one part down with each record of 59 units: parts 4 down to 0.
 #[test]
 fn runs_of_2_24_units_and_more_take_turns_by_part() {
     let stride = (1 << 24) + 65_536;
@@ -575,15 +601,15 @@ fn runs_of_2_24_units_and_more_take_turns_by_part() {
         b(2),
         b(1),
         0,
+        b(7),
         b(6),
-        b(6) + 59,
         b(5),
         b(4) + 59,
         b(3) + 59,
         b(2) + 59,
         b(1) + 59,
         59,
-        b(6) + 118,
+        b(7) + 59,
     ];
     assert_eq!(starts, expected.map(Some));
     allocator.check(METADATA_UNITS);

@@ -11,6 +11,8 @@
 //! Spare nodes chain through word 0.
 //! A tree's first leaf changes only when the tree gains or frees its root leaf: a split keeps the lower keys in the split node, and a merge keeps the left node.
 
+use std::cmp::Reverse;
+
 use super::allocator::ExtentAllocator;
 use super::parts::PARTS;
 use super::plan::START_BITS;
@@ -487,22 +489,31 @@ impl ExtentAllocator<'_> {
             .unwrap_or(first)
     }
 
-    /// The run of `leaf`, a leaf of `tree` that [`index_part_fit`](Self::index_part_fit) read, for a new record of `n` units: among the leaf's runs that hold `n` units, the run whose part has the fewest records out, then the leaf's own order, the lowest start in an exact tree and the largest key in tree 0, which is the longest run. Where no run of the leaf holds `n` units, which only tree 0 allows, the result is `None`. With no record out, and outside a reservation whose limit funds its span's bound (`by_count`), the leaf's own order alone decides. The choice reads no node and counts no visit.
+    /// Selection reuses the leaf visit counted by [`index_part_fit`](Self::index_part_fit). With `by_count` set, `fewest_out` considers runs that fit `n` units and prefers the part with the fewest records out. An exact tree breaks ties by lowest start. Tree 0 breaks ties by greatest counted length, then largest key. Counted length equals the keyed length except for a run ending at `payload_units`, which counts through the last part's even end (exclusive). With `by_count` clear, `fewest_out` selects the lowest start in an exact tree or the largest key in tree 0. A tree 0 leaf whose largest key is too short yields `None`.
     #[inline(always)]
     fn fewest_out(&self, tree: usize, leaf: u32, n: u64) -> Option<Found> {
         let keys = &self.nodes[leaf as usize];
         let last = keys.len() - 1;
         let mut at = if tree == 0 { last } else { 0 };
-        if self.by_count && self.root.cursor != 0 {
-            let (out, mut least) = (self.root.cursor.to_le_bytes(), u8::MAX);
+        let counts = self.root.cursor != 0;
+        if self.by_count && (counts || tree == 0) {
+            let out = self.root.cursor.to_le_bytes();
             let part = self.part_of_unit();
+            let end = self.root.payload_units;
+            let even = self.part_begin(self.root.parts.into());
+            let mut least = None;
             for step in 0..=last {
                 let index = if tree == 0 { last - step } else { step };
                 let (start, keyed) = key_run(keys.0[index]);
-                let count = out[part(start)];
-                if keyed >= n && (count < least || least == u8::MAX) {
-                    (least, at) = (count, index);
-                    if count == 0 {
+                let count = if counts { out[part(start)] } else { 0 };
+                let counted = match tree == 0 && start + keyed == end {
+                    true => even.saturating_sub(start),
+                    false => keyed,
+                };
+                let rank = (count, Reverse(counted));
+                if keyed >= n && least.is_none_or(|least| rank < least) {
+                    (least, at) = (Some(rank), index);
+                    if count == 0 && tree != 0 {
                         break;
                     }
                 }
