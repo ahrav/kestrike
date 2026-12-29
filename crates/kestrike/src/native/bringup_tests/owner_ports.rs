@@ -295,6 +295,10 @@ fn new_arena_of_config() -> BufferArena<TestPlatform> {
     arena_of(&POOLS)
 }
 
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
 #[test]
 fn the_ladder_of_one_owner_and_the_port_of_an_owner_of_several_take_the_same_steps_in_one_order() {
     let mut process = Process::new();
@@ -316,7 +320,8 @@ fn no_step_of_a_neighbour_s_port_runs_inside_a_start_or_a_stop_and_an_owner_atta
     let records = [record(0x62, 0), record(0x62, 1)];
     let mut rigged = Rigged::new(env.registrations(), &records);
     let waits: Arc<[AtomicBool; 2]> = Arc::default();
-    let near = Arc::clone(&waits);
+    let inside: Arc<[AtomicBool; 2]> = Arc::default();
+    let (near, within) = (Arc::clone(&waits), Arc::clone(&inside));
     rigged.pause = Arc::new(move |act| {
         let held = [
             (0, Step::Up(Stage::PortStart)),
@@ -325,20 +330,25 @@ fn no_step_of_a_neighbour_s_port_runs_inside_a_start_or_a_stop_and_an_owner_atta
         let Some(at) = held.iter().position(|held| *held == act) else {
             return;
         };
+        within[at].store(true, Ordering::Release);
         while !near[at].load(Ordering::Acquire) {
             thread::yield_now();
         }
         thread::sleep(Duration::from_millis(100));
     });
     let (serial, serving, served) = (Serial::default(), Barrier::new(2), Barrier::new(2));
-    let started = AtomicBool::new(false);
+    let near = |at: usize| {
+        while !inside[at].load(Ordering::Acquire) {
+            thread::yield_now();
+        }
+        waits[at].store(true, Ordering::Release);
+    };
     thread::scope(|scope| {
-        let (rigged, serial, waits) = (&rigged, &serial, &waits);
-        let (serving, served, started) = (&serving, &served, &started);
+        let (rigged, serial, near) = (&rigged, &serial, &near);
+        let (serving, served) = (&serving, &served);
         scope.spawn(move || {
             let arena = new_arena_of_config();
             let mut registration = registered(rigged.shared.registrations, &arena);
-            started.store(true, Ordering::Release);
             let ran = tenure(rigged, serial, 0, &arena, &mut registration, |serve| {
                 serving.wait();
                 serve("owner 0 beside its neighbour's attach");
@@ -349,18 +359,12 @@ fn no_step_of_a_neighbour_s_port_runs_inside_a_start_or_a_stop_and_an_owner_atta
         scope.spawn(move || {
             let arena = new_arena_of_config();
             let mut registration = registered(rigged.shared.registrations, &arena);
-            while !started.load(Ordering::Acquire) || serial.holder() != Some(0) {
-                thread::yield_now();
-            }
-            waits[0].store(true, Ordering::Release);
+            near(0);
             let ran = tenure(rigged, serial, 1, &arena, &mut registration, |serve| {
                 serving.wait();
                 serve("owner 1 beside its neighbour");
                 served.wait();
-                while serial.holder() != Some(0) {
-                    thread::yield_now();
-                }
-                waits[1].store(true, Ordering::Release);
+                near(1);
             });
             assert_eq!(ran, Ok(PROVEN));
             let ran = tenure(rigged, serial, 1, &arena, &mut registration, |serve| {
@@ -384,6 +388,14 @@ fn no_step_of_a_neighbour_s_port_runs_inside_a_start_or_a_stop_and_an_owner_atta
         [0, 1, 0, 1],
         "each start and each stop is one span: {acts:?}"
     );
+}
+
+struct Ends<'o>(&'o AtomicBool);
+
+impl Drop for Ends<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
 }
 
 fn alone(owner: usize) -> Outcome {
@@ -458,6 +470,7 @@ fn a_failed_start_of_port_1_gives_its_own_pools_and_proof_back_and_leaves_port_0
         let arena = new_arena_of_config();
         let mut registration = registered(rigged.shared.registrations, &arena);
         serving.wait();
+        let ends = Ends(over);
         for (stage, pool, error, made) in failures {
             rigged.acts.lock().unwrap().retain(|(owner, _)| *owner == 0);
             let fail = Some(stage);
@@ -473,7 +486,7 @@ fn a_failed_start_of_port_1_gives_its_own_pools_and_proof_back_and_leaves_port_0
             let expected_refusal = PortRefused {
                 owner: 1,
                 pool: pool.cloned(),
-                why: Why::Step(error),
+                why: Why::Step(Box::new(error)),
                 kept: None,
             };
             assert_eq!(refused, Some(expected_refusal), "{stage:?}");
@@ -497,7 +510,7 @@ fn a_failed_start_of_port_1_gives_its_own_pools_and_proof_back_and_leaves_port_0
             serve("owner 1 over the arena of its failed starts");
         });
         assert_eq!(again, Ok(PROVEN));
-        over.store(true, Ordering::Release);
+        drop(ends);
         assert_eq!(neighbour.join().unwrap(), Ok(PROVEN));
     });
     assert_eq!(rigged.contained.requests(), 0);
@@ -638,11 +651,14 @@ fn behind_a_lost_port_no_port_attaches_and_the_neighbour_s_own_stop_still_proves
     assert_eq!(own.devices(), 0);
     let next = rigged.up(1, &arenas[1], &mut own, &mut budget).err();
     let Some(PortRefused {
-        why: Why::Step(StartError::PortAttach(DataplaneError::Port(PortError::LostPort(by)))),
+        why: Why::Step(error),
         owner: 1,
         ..
-    }) = next
+    }) = &next
     else {
+        panic!("the next start is refused at a step: {next:?}");
+    };
+    let StartError::PortAttach(DataplaneError::Port(PortError::LostPort(by))) = **error else {
         panic!("the next start is refused by the lost port's address: {next:?}");
     };
     assert_eq!((by, own.devices()), (address.as_str(), 0));
@@ -666,7 +682,7 @@ fn an_owner_that_the_ports_do_not_name_is_refused_with_no_step() {
     }
 }
 
-#[cfg_attr(miri, ignore = "starts a native environment in a child")]
+#[cfg_attr(miri, ignore = "the case initializes the native environment")]
 #[test]
 fn each_owner_s_thread_holds_an_lcore_of_its_own_and_keeps_its_processor_until_its_port_is_down() {
     const ID: &str = "native::bringup_tests::owner_ports::each_owner_s_thread_holds_an_lcore_of_its_own_and_keeps_its_processor_until_its_port_is_down";
@@ -785,4 +801,47 @@ fn a_port_dropped_behind_its_stop_leaves_its_proof_once_and_a_lost_one_leaves_no
         }
         assert_eq!(registration.devices(), u32::from(deaf));
     }
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_pool_still_in_use_behind_a_proven_stop_stays_and_its_owner_s_registration_gets_the_proof() {
+    let env = Environment::detached();
+    let records = [record(0x68, 0), record(0x68, 1)];
+    let rigged = Rigged::new(env.registrations(), &records);
+    let plant = Some(Plant::Refuse(ReleaseStage::HeaderPool));
+    rigged.tell(
+        0,
+        Told {
+            plant,
+            ..Told::default()
+        },
+    );
+    let arena = new_arena_of_config();
+    let mut registration = registered(env.registrations(), &arena);
+    let mut budget = EngineBudget::unlimited();
+    let up = rigged.up(0, &arena, &mut registration, &mut budget).ok();
+    let lowered = up.expect("a port").raised.lower(&mut registration);
+    let (proven, kept) = lowered;
+    assert!(
+        matches!(
+            kept,
+            Some((ReleaseStage::HeaderPool, Cause::Pool { outstanding: 1, .. }))
+        ),
+        "{kept:?}"
+    );
+    assert_eq!((proven, registration.devices()), (true, 0));
+    assert_eq!(env.registrations().lost_port(), None);
+    registration
+        .unregister(&watchdog())
+        .expect("a quiet card's map is undone");
+    let blocked = arena.release().map_err(|blocked| {
+        std::mem::forget(blocked.arena);
+        blocked.served
+    });
+    let served = blocked.expect_err("the pool's buffer keeps the arena mapped");
+    assert!(served.contains(&(PoolKind::PacketHeader, true)));
 }

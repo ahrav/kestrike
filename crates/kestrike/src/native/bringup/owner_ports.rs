@@ -25,7 +25,7 @@ pub enum Why {
     Owner,
     Lcore(i32),
     Down,
-    Step(StartError<Infallible>),
+    Step(Box<StartError<Infallible>>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,7 +33,7 @@ pub struct PortRefused {
     pub owner: usize,
     pub pool: Option<CString>,
     pub why: Why,
-    pub kept: Option<(ReleaseStage, Cause<Infallible>)>,
+    pub kept: Option<Box<(ReleaseStage, Cause<Infallible>)>>,
 }
 
 impl PortRefused {
@@ -46,7 +46,7 @@ impl PortRefused {
         };
         Self {
             pool,
-            ..Self::new(owner, Why::Step(error))
+            ..Self::new(owner, Why::Step(Box::new(error)))
         }
     }
 
@@ -70,7 +70,7 @@ impl fmt::Display for PortRefused {
         if let Some(pool) = &self.pool {
             write!(f, "; its pool {}", pool.to_string_lossy())?;
         }
-        if let Some((stage, cause)) = &self.kept {
+        if let Some((stage, cause)) = self.kept.as_deref() {
             write!(f, "; its release is held at {stage:?}: {cause:?}")?;
         }
         Ok(())
@@ -176,7 +176,7 @@ impl<'e, 't, S> Raised<'e, 't, S> {
                     registration,
                 );
                 Err(PortRefused {
-                    kept,
+                    kept: kept.map(Box::new),
                     ..PortRefused::step(owner, unrigged.error)
                 })
             }
