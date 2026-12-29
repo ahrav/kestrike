@@ -128,37 +128,58 @@
 //!   reply that the transport leaves goes back to its ring with its pacing
 //!   token refunded. The answers a
 //!   ring queues at one time take one pacing token each, at most one for
-//!   each parked GET. An answer and the peer's request frames take the
-//!   peer's pacing tokens in turn: a START, a fragment, a COMPLETE or an
-//!   ERROR of the peer that finds no token behind an answer is owed the
-//!   peer's next one. The answer that reaches that token first stands
-//!   aside, and the poll's reply rounds end where they come back to it:
-//!   each other peer's ring stages one reply at most behind it in that
-//!   poll, and a request frame that the poll's request round reaches
-//!   behind it takes the token; a frame that the transport
-//!   then leaves unsent is owed the token again. The answer stands aside
-//!   once: where the poll's request round reaches no frame of the peer
-//!   behind it, with none ready or with the batch or the shaper ending the
-//!   round first, the answer or a request frame takes the token in a later
-//!   poll, whichever that poll stages first. A request frame that finds no token behind
-//!   another request frame is owed nothing, so neither a transfer nor the
-//!   answers hold the other back for the transfer's length. A pacer
+//!   each parked GET. An answer and the peer's request frames share the
+//!   peer's pacing tokens by a turn, whose rule the module text of
+//!   [`ServeCore`](super::ServeCore)'s file states in full: a START, a
+//!   fragment, a COMPLETE or an ERROR of the peer that finds no token
+//!   behind an answer is owed the peer's next one. The answer that reaches
+//!   that token first stands aside, and the poll's reply rounds end where
+//!   they come back to it: each other peer's ring stages one reply at most
+//!   behind it in that poll, and a request frame that the poll's request
+//!   round reaches behind it takes the token. The answer stands aside once
+//!   for each owed turn: where the poll's request round reaches no frame
+//!   of the peer behind it, with none ready or with the batch or the
+//!   shaper ending the round first, the answer or a request frame takes
+//!   the token in a later poll, whichever that poll stages first, and the
+//!   frame is owed again only where a later request round reaches it with
+//!   no token behind an answer. A frame that the round does not reach in
+//!   the polls in which an answer stands aside can therefore get no token
+//!   while the answers take them, and its GET then ends by its reader's
+//!   wait on a healthy owner. The turn goes back with a frame that the
+//!   owner's send does not count as taken: an answer among them earns no
+//!   request frame a turn, and a request frame among them that staged
+//!   behind an answer's token or on an owed turn is owed the next token
+//!   and leads the next poll. A frame that the send counts as taken counts
+//!   as sent, also where it never reached the link. A request frame that
+//!   finds no token behind another request frame is owed nothing, so in
+//!   the polls that stage replies first a transfer that its pacer limits
+//!   holds no answer of its peer back for its length. An answer has no
+//!   turn of its
+//!   own: a poll that stages requests first gives the peer's token to a
+//!   request frame ahead of a queued answer, as stated above, and a
+//!   transfer whose refills fall in such polls holds the peer's answers
+//!   back. A pacer
 //!   that frees no more of the peer's frames in a capped retry wait than
 //!   its parked GETs draw answers there, by its rate or by a burst that
 //!   caps what one poll can spend, therefore leaves a ready START or ERROR
 //!   of the same peer each second token and the answers the others, where
-//!   the request round reaches that frame in the poll in which the answer
-//!   stands aside; the
+//!   each poll finds one token of the peer, the request round reaches that
+//!   frame in the poll in which the answer stands aside, and the send
+//!   takes it; the
 //!   retries ahead of the capped wait draw answers faster than one in each
-//!   capped wait. Where the batch or the shaper ends that round ahead of
-//!   the frame, the answer can take the token in a later poll, and the
-//!   frame is then owed again where it finds none. Beyond that, the bound
-//!   that remains is the pacer's own. Where it
+//!   capped wait. Where a poll finds several tokens of the peer, the
+//!   answers of its ring or the frames of one request visit can take
+//!   several of them before the other kind is reached. Beyond these, the
+//!   bound that remains is the pacer's own. Where it
 //!   frees fewer tokens inside a reader's ladder than the peer's ready
 //!   request frames and its parked GETs' answers both need there, one of
 //!   them ends by its reader's wait on a healthy owner. A reply of another
-//!   kind that the ring queues ahead takes its token ahead of both, and a
-//!   frame that was owed the token stays owed the next. Start refuses no
+//!   kind takes no part in the turn: it takes its token in its ring's
+//!   order, ahead of an answer queued behind it, a frame that was owed
+//!   the token stays owed the next, and a frame that finds no token behind
+//!   such a reply is owed the next one where the last of the peer's
+//!   answers and request frames to take a token was an answer. Start
+//!   refuses no
 //!   pacer for this: the bound rests
 //!   on the readers' ladders and on the frames their requests draw, and
 //!   the owner's configuration holds neither.
@@ -189,11 +210,16 @@
 //!   authority withholds reads.
 //! - A turn that unwinds inside a wake's acquisition drops the GET's
 //!   follower with the unwind, behind its take out of the table: the owner
-//!   holds the GET parked no longer, and no read is bound to it. The
-//!   owner's next turn ends it with the status of its read admission,
+//!   holds the GET parked no longer, and it has bound no read to it. The
+//!   owner's next wake counts the GET once among those a wake ended and,
+//!   unless a CANCEL, its deadline or its session's retirement ended it
+//!   first, ends it with the status of its read admission,
 //!   `OwnerUnavailable` behind an unwound turn, as it ends the GETs that
-//!   still stand parked; the end empties the answer the reply ring still
-//!   queues for it.
+//!   still stand parked; each of those endings empties the answer the
+//!   reply ring still queues for it. Where the unwind came in the first
+//!   device submit of the read that the acquisition had admitted, the
+//!   volume keeps that read's custody, and the GET's release waits for no
+//!   read, since the owner bound none to it.
 //! - A pending fill, a busy gate or a short work budget at the fill's
 //!   observation or at the acquisition leaves the GET parked for a later
 //!   visit. Every other refusal there, and a refusal of the joined read,
