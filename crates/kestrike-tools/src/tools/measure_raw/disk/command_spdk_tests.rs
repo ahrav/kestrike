@@ -3,7 +3,7 @@ use std::process::ExitStatus;
 use std::time::Duration;
 
 use super::super::super::drive::Drive;
-use super::super::super::spdk::{EBS_MODEL, IN_USE, MAPPINGS, NOTICES, REFUSALS};
+use super::super::super::spdk::{EBS_MODEL, IN_USE, MAPPINGS, NOTICES, REFUSALS, Started};
 use super::*;
 use crate::process::Interrupt;
 use crate::restart::{Start, case_id, started_again};
@@ -775,6 +775,51 @@ fn no_bind_is_asked_again_once_the_command_has_to_end() {
         "{ended}"
     );
     assert_eq!(lines(&cell, "binds").len(), 1);
+}
+
+#[test]
+fn a_file_size_limit_under_the_room_of_a_standard_error_is_refused_ahead_of_any_act() {
+    let mut cell = seated("measure-raw-file-limit");
+    cell.host.file_size = || Ok(1_048_576);
+    let line = format!("{} --condition fresh {COMMON} {POINT}", cell.drive(0));
+    let refusal = ran(&cell, Word::Point, "spdk", &line).expect_err("a low limit");
+    let expected = "the soft limit on a file's size is 1048576 bytes, under the 1048577 that the \
+                    standard error of fio or of kestrike-bind may take";
+    assert_eq!(refusal, expected);
+    assert!(lines(&cell, "order").is_empty() && state_dirs(&cell) == 0);
+    assert!(!cell.at("record").exists());
+    cell.host.file_size = || Ok(1_048_577);
+    ran(&cell, Word::Point, "spdk", &line).expect("the limit holds the room");
+}
+
+#[test]
+fn the_standard_error_of_kestrike_bind_and_of_fio_has_its_room_ahead_of_their_start() {
+    let cell = seated("measure-raw-room");
+    let noted = "stat -L -c '%b %B' /dev/stderr >> \"$dir/rooms\"\n";
+    cell.write("binder-behavior", noted);
+    cell.write("spdk-behavior", noted);
+    let line = format!("{} {COMMON} {POINT}", cell.drive(0));
+    ran(&cell, Word::Point, "spdk", &line).expect("the point is taken");
+    let rooms = lines(&cell, "rooms");
+    assert_eq!(rooms.len(), 3, "a bind, fio and a release: {rooms:?}");
+    for room in rooms {
+        let figures = room.split(' ').map(|figure| figure.parse::<u64>());
+        let figures: Vec<u64> = figures.collect::<Result<_, _>>().expect("two counts");
+        let [blocks, unit] = figures[..] else {
+            panic!("two counts: {room}");
+        };
+        assert!(blocks * unit >= 1_048_577, "{room}");
+    }
+}
+
+#[test]
+fn a_start_whose_standard_error_gets_no_room_is_refused() {
+    let cell = seated("measure-raw-no-room");
+    let program = std::process::Command::new("/bin/true");
+    let refused = Started::new(program, &cell.at("run"), "fio", 1 << 62).err();
+    let refusal = refused.expect("no room of that size");
+    let cause = "fio does not start: its standard error has no room of 4611686018427387904 bytes: ";
+    assert!(refusal.starts_with(cause), "{refusal}");
 }
 
 #[test]

@@ -25,6 +25,8 @@ const LOCKED_WITHIN: Duration = Duration::from_secs(60);
 
 /// `root` is the parent of `sys` and `proc`. `moved` counts 512-byte sectors read and written by the
 /// command's reaped children.
+/// `file_size` returns the process's soft file-size limit in bytes, or `u64::MAX` for an unlimited
+/// limit.
 pub(super) struct Host {
     pub(super) root: PathBuf,
     pub(super) number: fn(&Path) -> Result<u64, String>,
@@ -34,6 +36,7 @@ pub(super) struct Host {
     pub(super) read: fn(&Path, u64) -> Result<Vec<u8>, String>,
     pub(super) overwrites: Limits,
     pub(super) clock: fn(Instant, Duration) -> Duration,
+    pub(super) file_size: fn() -> io::Result<u64>,
 }
 
 impl Host {
@@ -50,11 +53,24 @@ impl Host {
                 most: Duration::from_secs(5_400),
             },
             clock: |begun, _| begun.elapsed(),
+            file_size: soft_file_size,
         }
     }
 
     pub(super) fn line(&self, name: &str) -> Result<String, String> {
         line(&self.root.join(name))
+    }
+}
+
+fn soft_file_size() -> io::Result<u64> {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit` writes one `rlimit` through the pointer, which refers to a live local.
+    match unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) } {
+        0 => Ok(limit.rlim_cur),
+        _ => Err(io::Error::last_os_error()),
     }
 }
 

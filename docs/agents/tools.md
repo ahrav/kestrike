@@ -4889,7 +4889,9 @@ bash scripts/tool.sh measure-raw point --road spdk --kind nvme --drive /dev/nvme
   `kestrike-bind --help` states, and holds free 2 MiB pages: 512 MiB and the point's buffers, which
   are its queues times its depth times its request size over every drive. With `--allow-no-iommu` it
   holds no hugepage outside its reserved pools: the overcommit and surplus counts of each size read 0,
-  ahead of the bind and again behind it.
+  ahead of the bind and again behind it. The command reserves 1,048,577 bytes for the standard error
+  of fio and of each `kestrike-bind` ahead of their start, and refuses, ahead of its first write, a
+  soft limit on a file's size below that figure.
 - A point of many drives and queues at depth 256 can ask for more than those 512 MiB, since SPDK keeps
   memory of its own for each request in flight. fio then ends with an error: the drives are released,
   and the record holds no figure.
