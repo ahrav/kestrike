@@ -18,7 +18,7 @@ use super::stand::{ELSEWHERE, ELSEWHERE_NAMED, Held, TWO_ADMITTED, UNREAD, Volum
 use super::tenure::{Stand, admitted, captured, held_form, held_path, identity, numbers_of};
 use super::tenure_tests::{
     Dir, FIRST_US, Restored, STEP_US, Swap, TAPE, block_commented, doubled, entries,
-    form_functions, furnished, plan, swapped, zeroed,
+    form_functions, function_text, furnished, plan, swapped, zeroed,
 };
 use crate::native::{DmaMode, DmaReport, Environment, IovaMode};
 use crate::storage::BufferArena;
@@ -548,6 +548,24 @@ fn both_forms_build_the_cell_s_values_alike_but_for_the_members_the_start_commit
     }
     let tick = (TICK.submit_burst, TICK.terminal_burst, TICK.validate_bytes);
     assert_eq!((tick, ENGINE_BUDGET), ((8, 8, 1 << 20), 1 << 28));
+}
+
+/// The start commit's form of `device` makes the one comparison of the admitted serial that the baseline's executor has, since that commit's cell takes no serial. No build of this tree compiles that form, so the case holds its whole body by its text: the cell's probe, the comparison with the serial that the probe answers, and the refusal in the words that the cases of the two entries expect over either cell. The text shows neither that the form compiles over the start commit nor how it runs there.
+#[test]
+fn the_start_form_refuses_a_volume_whose_probed_serial_is_not_the_admitted_one() {
+    let device = function_text(include_str!("cell_form.start.rs"), "device");
+    let signed = ") -> Result<Device, String> {\n";
+    let (_, body) = device.split_once(signed).expect("the body");
+    let held = r#"    let device = measure::device(&inputs.base(), kind, lock)?;
+    match admitted.is_none_or(|serial| serial == device.serial) {
+        true => Ok(device),
+        false => Err(format!(
+            "the volume's serial reads {:?}, and KESTRIKE_CELL_ADMITTED_SERIAL names another",
+            device.serial
+        )),
+    }
+}"#;
+    assert_eq!(body, held);
 }
 
 /// The start commit's form of the scratch rule takes its trusted user from `libc::geteuid()`, the calling thread's effective user, which the form this build compiles hands the crate's rule, and reads no status file of the process: that file states the users of the thread group's leader, which can be other than the calling thread's, and its text can hold bytes outside UTF-8. No build of this tree compiles that form, so the case holds it by its text: the body of its `scratch_checked` binds `owner` once, to that call, and no code line of the file names `/proc/self/status`. A comment may name the path, so the lines that are comments are left out.

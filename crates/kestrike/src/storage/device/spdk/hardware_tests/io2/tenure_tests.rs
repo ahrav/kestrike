@@ -2927,7 +2927,7 @@ pub(in super::super) fn signature_tokens(text: &str) -> Result<String, String> {
 }
 
 /// The extracted text includes the outer attributes of the top-level function named `name`.
-fn function_text<'s>(source: &'s str, name: &str) -> &'s str {
+pub(super) fn function_text<'s>(source: &'s str, name: &str) -> &'s str {
     use syn::spanned::Spanned;
     let file = syn::parse_file(source).expect("the form parses");
     let item =
