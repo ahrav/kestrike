@@ -823,6 +823,27 @@ pub(super) enum Place {
     Outside,
 }
 
+impl<'a> ReadRecord<'a> {
+    pub(super) fn rewrite_buffer(&mut self) -> Option<Buffer<'a>> {
+        let Self { stage, .. } = self;
+        match stage {
+            Stage::Rewrite(held) => held.take(),
+            _ => None,
+        }
+    }
+
+    pub(super) fn verified_buffer(&mut self) -> Option<Buffer<'a>> {
+        let Self { stage, .. } = self;
+        match std::mem::replace(stage, Stage::Ending(ReadStatus::Complete)) {
+            Stage::Verified(buffer) => Some(buffer),
+            other => {
+                *stage = other;
+                None
+            }
+        }
+    }
+}
+
 impl ReadRecord<'_> {
     pub(super) fn outstanding(&self) -> bool {
         self.token.is_some()
@@ -1214,7 +1235,7 @@ impl<'a> Verifying<'a> {
         upto: u32,
         tables: &mut ChunkTables<'_>,
     ) -> Option<(Range<u64>, ValidatedChunk<'a>)> {
-        hand_off(
+        exposed(
             self.done.into_held().into_buffer(),
             command,
             layout,
@@ -1226,7 +1247,7 @@ impl<'a> Verifying<'a> {
 }
 
 #[inline(always)]
-pub(super) fn hand_off<'a>(
+pub(super) fn exposed<'a>(
     buffer: Buffer<'a>,
     command: &Command,
     layout: &RecordLayout,
