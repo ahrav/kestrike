@@ -3578,9 +3578,10 @@ const ANOTHER: &str = "vol0123456789abcdef1";
 /// The refusal of the volume that [`node_shown`] shows where the caller admitted another.
 const UNADMITTED: &str = "KESTRIKE_CELL_DEVICE: the volume's serial reads \"vol0123456789abcdef0\", and KESTRIKE_CELL_ADMITTED_SERIAL names another";
 
-/// The three words of a caller on the volume's serial, each with what a run's probe of the volume [`SHOWN`] then gives: another volume's serial refuses it, its own admits it, and an unset variable admits it as well.
-pub(super) const ADMITTED_SERIALS: [(Option<&str>, Result<(), &str>); 3] = [
+/// The words of a caller on the volume's serial, each with what a run's probe of the volume [`SHOWN`] then gives: another volume's serial refuses it, as a part of its own from the front does, its own whole serial admits it, and a caller that names none has nothing compared and the volume admitted.
+pub(super) const ADMITTED_SERIALS: [(Option<&str>, Result<(), &str>); 4] = [
     (Some(ANOTHER), Err(UNADMITTED)),
+    (Some("vol0123456789abcdef"), Err(UNADMITTED)),
     (Some(SHOWN), Ok(())),
     (None, Ok(())),
 ];
@@ -3608,7 +3609,7 @@ pub(super) fn node_shown(host: &Host) {
 
 /// The entry of the measure case holds the volume at the device's name to the serial its caller admitted, inside the admission's probe: another serial refuses the run by the device's variable, with the lock files as the state directory's only entries, so ahead of the identity record and of the bind. The volume's own serial and an unset variable admit it, and the admission then writes the identity record.
 #[test]
-fn the_measure_entry_refuses_a_volume_of_another_serial_than_its_caller_admitted() {
+fn the_measure_entry_refuses_a_volume_of_another_serial_and_admits_one_where_none_is_named() {
     use super::measure::{entered_with, unmarked};
     use std::ffi::OsString;
     device_dir_listed();
@@ -3637,6 +3638,36 @@ fn the_measure_entry_refuses_a_volume_of_another_serial_than_its_caller_admitted
         let locks = |name: &Path| name.extension().is_some_and(|end| end == "lock");
         let others = left.iter().filter(|(name, ..)| !locks(name)).count();
         assert_eq!(others, usize::from(admits.is_ok()), "{serial:?}: {left:?}");
+    }
+}
+
+/// A volume that is bound in this boot has no node of its own, so the probe reads its serial in the state directory's mappings record and answers the reuse of the binding. The words of [`ADMITTED_SERIALS`] are held to that serial as they are to a node's, with every entry of the state directory as it stood, the record among them. The start commit's form compares the serial for both ways of the probe in one place.
+#[test]
+fn a_volume_bound_in_this_boot_is_held_to_the_admitted_serial_by_its_record() {
+    let (root, state) = (Dir::new(), Dir::new());
+    let record = Record::sample();
+    let (instance, boot) = record.pair();
+    let host = Host::rooted(root.path(), instance, boot);
+    let (bound, _) = record.standing(Check::Current).unwrap();
+    let pci = host.sys().join("bus/pci");
+    let (function, driver) = (pci.join("devices"), pci.join("drivers/vfio-pci"));
+    let function = function.join(bound.bdf());
+    for dir in [&host.sys().join("block"), &function, &driver] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::os::unix::fs::symlink(&driver, function.join("driver")).unwrap();
+    record.write(state.path());
+    let steps = Io2::over(Binder::new(host, state.path().to_owned()));
+    let inputs = inputs(state.path(), false);
+    let lock = OwnerLock::acquire(state.path()).unwrap();
+    let before = entries(state.path());
+    for (serial, admits) in ADMITTED_SERIALS {
+        let device = super::cell_form::device(serial, &inputs, &steps, &lock);
+        let answer = (device.map(|device| (device.step, device.serial)))
+            .map_err(|why| format!("KESTRIKE_CELL_DEVICE: {why}"));
+        let reused = admits.map(|()| (Binding::Reuse, SHOWN.to_owned()));
+        assert_eq!(answer, reused.map_err(str::to_owned), "{serial:?}");
+        assert_eq!(entries(state.path()), before, "{serial:?}");
     }
 }
 

@@ -2733,7 +2733,8 @@ fn a_guarded_directory_beside_the_device_directory_gets_the_guard_and_the_lock()
 
 /// The entry of the characterization holds the volume at the device's name to the serial its caller admitted, in its probe under the owner lock, ahead of the mark, of every tool and so of fio: another serial refuses the run by the device's variable, and the volume's own serial and an unset variable give the volume. The probe writes no entry whichever it answers. The driver's own line of the probe is held by its text in the case behind this one.
 #[test]
-fn the_characterization_entry_refuses_a_volume_of_another_serial_than_its_caller_admitted() {
+fn the_characterization_entry_refuses_a_volume_of_another_serial_and_admits_one_where_none_is_named()
+ {
     use super::characterize::guarded_lock_beside;
     use super::measure::{serial_named, unmarked};
     use super::measure_tests::{ADMITTED_SERIALS, SHOWN, inputs_admitting, node_shown};
