@@ -97,7 +97,7 @@ impl fmt::Display for HeldRefusal {
             } => write!(
                 f,
                 "held memory: node 0 has {free} free 2 MiB hugepages, and this run's arena takes \
-                 {needed}{stands}; {NEXT_BOOT}; give the pool more pages or reboot the host"
+                 {needed} or more{stands}; {NEXT_BOOT}; give the pool more pages or reboot the host"
             ),
         }
     }
@@ -208,8 +208,11 @@ pub(super) fn admitted<'l>(
     for entry in &standing {
         checked(lock, pool, entry).map_err(Unadmitted::Refused)?;
     }
-    let free = NodePages::read(host).free(0);
-    if let (false, Some(free)) = (standing.is_empty(), free)
+    let free = match standing.is_empty() {
+        true => None,
+        false => NodePages::read(host).free(0),
+    };
+    if let Some(free) = free
         && free < pages
     {
         let (needed, stands) = (pages, stands(lock, pool));

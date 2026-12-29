@@ -659,8 +659,9 @@ A run that is killed (SIGKILL, another fatal signal, the kernel's memory
 kill, a unit's stop timeout), that parks, or that ends on an error behind
 an attach leaves the mark, the record and its files. Those files keep the
 memory out of the pool, and no run removes them: they stay until the host's
-next boot, which empties the pool. Each such run holds its arena, 8 MiB of
-the soak run and 2 MiB of the acceptance mode, and the native library's
+next boot, which empties the pool. Each such run holds its arena, 4 MiB of
+a soak run on kind `nvme`, 8 MiB on `ebs` and `hdd` and 2 MiB of the
+acceptance mode, and the native library's
 files, whose size no run on a device has measured: read both as the lengths
 of the files in the start's directory (`ls -l`). Count that much of the
 pool for each such run until the boot.
@@ -683,19 +684,23 @@ held:
                            no start: a process may have taken the device in
                            this boot with nothing recorded, as an earlier
                            build or another program on this state directory.
-  free 2 MiB hugepages     node 0 has fewer free 2 MiB pages than the arena
-                           takes, while the record names an earlier start.
+  free 2 MiB hugepages     node 0 has fewer free 2 MiB pages than the fewest
+                           an arena takes, two for the soak run and one for
+                           the acceptance mode, while the record names an
+                           earlier start.
 
 Each of the first five lines ends `reboot the host before the next run on
 this state directory`: start no run, bind, release or zeroing there until
-the reboot. The last line states the free pages, the pages the arena takes
-and the files that stand, as `<n> files of <bytes> bytes in length stand in
-<directory>`: raise node 0's count of 2 MiB hugepages by at least the
-difference, or reboot the host. The check counts the arena alone. Where the
+the reboot. The last line states the free pages, the fewest pages the arena
+takes and the files that stand, as `<n> files of <bytes> bytes in length
+stand in <directory>`: raise node 0's count of 2 MiB hugepages, or reboot
+the host. The check counts the arena alone, at its fewest pages: a soak
+run's arena takes two on kind `nvme` and four on `ebs` and `hdd`. Where the
 pool is short for the native library's memory, the run ends
-`kestrike-soak: environment:` at exit status 2, and where node 0's count
-does not read, a short pool ends the run `kestrike-soak: arena:` at exit
-status 2; read the files that stand as above. Without
+`kestrike-soak: environment:` at exit status 2. Where the pool holds the
+fewest pages and too few for this run's arena, or node 0's count does not
+read, a short pool ends the run `kestrike-soak: arena:` at exit status 2;
+read the files that stand as above. Without
 KESTRIKE_ALLOW_NO_IOMMU the program writes no mark and keeps no file, and
 it reads the mark and the record by the same rule.
 

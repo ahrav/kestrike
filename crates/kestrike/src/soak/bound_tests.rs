@@ -1941,6 +1941,40 @@ fn the_soak_s_attach_inputs_equal_the_ebs_shape_member_by_member() {
 }
 
 #[test]
+fn the_free_page_check_asks_for_the_fewest_pages_that_a_first_arena_of_any_admitted_kind_takes() {
+    let page = 2_097_152;
+    let built = [
+        (DeviceKind::Nvme, None),
+        (DeviceKind::Hdd, None),
+        (DeviceKind::Ebs, Some(reservation_limits())),
+    ]
+    .map(|(kind, reservations)| {
+        let shape = AttachShape::expected(kind, CHUNK);
+        let arena = arena_with(TestPlatform::heap(4096), reservations, &shape, None)
+            .expect("the soak's first arena");
+        let bytes = arena.config().backing_len();
+        assert_eq!(bytes % page, 0, "{kind:?}: whole pages");
+        (kind, bytes / page)
+    });
+    assert_eq!(
+        built,
+        [
+            (DeviceKind::Nvme, 2),
+            (DeviceKind::Hdd, 4),
+            (DeviceKind::Ebs, 4)
+        ],
+        "the 2 MiB pages of the first arena, by the kind's first shape"
+    );
+    let least = built.iter().map(|(_, pages)| *pages).min();
+    assert_eq!(
+        least,
+        usize::try_from(super::bound::LEAST_ARENA_PAGES).ok(),
+        "the check ahead of the arena asks for the smallest of them. A check that asks for four refuses \
+         an nvme run beside a killed start under two and under three free pages"
+    );
+}
+
+#[test]
 fn the_soak_s_arena_maps_four_hugepages_at_every_registrant_count_the_input_check_admits() {
     let env = Environment::detached();
     for (registrants, report, buffer) in [

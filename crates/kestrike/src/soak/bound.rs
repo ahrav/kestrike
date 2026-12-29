@@ -752,7 +752,7 @@ pub fn soak_bound(
         let pool = pool.display();
         format!("held memory: the state directory's name under the hugepage pool {pool}: {error}")
     })?;
-    let mut start = match admitted(&Host::system(), &lock, pool, files, ARENA_PAGES) {
+    let mut start = match admitted(&Host::system(), &lock, pool, files, LEAST_ARENA_PAGES) {
         Ok(start) => start,
         Err(Unadmitted::Refused(refusal)) => return Err(SoakError::Held(refusal)),
         Err(Unadmitted::Error(error)) => return Err(error.into()),
@@ -772,7 +772,7 @@ pub fn soak_bound(
     Ok(outcome.map(|failure| (failure, reach)))
 }
 
-const ARENA_PAGES: u64 = 4;
+pub(super) const LEAST_ARENA_PAGES: u64 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SoakError {

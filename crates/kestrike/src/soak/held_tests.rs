@@ -444,7 +444,7 @@ fn a_start_beside_held_files_is_refused_in_its_own_words_where_node_0_has_too_fe
     assert_eq!(
         refusal(&rig, 4).to_string(),
         format!(
-            "held memory: node 0 has 3 free 2 MiB hugepages, and this run's arena takes 4; 2 files of \
+            "held memory: node 0 has 3 free 2 MiB hugepages, and this run's arena takes 4 or more; 2 files of \
              2101248 bytes in length stand in {}; the files stay until the host's next boot, and no run \
              removes them; give the pool more pages or reboot the host",
             owner.display()
