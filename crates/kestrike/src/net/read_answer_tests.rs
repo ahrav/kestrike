@@ -747,16 +747,17 @@ fn a_refusal_ahead_of_an_answer_leaves_the_request_frame_owed_its_token() {
     );
 }
 
-/// A request frame that finds no token behind a reply of another kind is
-/// owed nothing, also where an answer took the token ahead of that reply.
-/// The answer takes the first token while the GET has no frame ready, and
-/// a refusal takes the second. The GET's object then arrives and an
-/// answer is queued, and neither finds a token in that millisecond. The
-/// answer takes the third token and the START the fourth. A core whose
-/// refusal left the answer's mark standing would owe the START the third
-/// token and send it ahead of the answer.
+/// A reply of another kind takes no part in the turn, so a request frame
+/// that finds no token behind a refusal that came behind an answer is owed
+/// the next token: the last token that an answer or a request frame took
+/// was an answer's. The answer takes the first token while the GET has no
+/// frame ready, and a refusal takes the second. The GET's object then
+/// arrives and an answer is queued, and neither finds a token in that
+/// millisecond. The START takes the third token while the answer stands
+/// aside, and the answer the fourth. A core whose refusal ended the
+/// answer's turn would owe the START nothing and send the answer third.
 #[test]
-fn a_request_frame_that_finds_no_token_behind_a_refusal_is_owed_nothing() {
+fn a_request_frame_that_finds_no_token_behind_a_refusal_behind_an_answer_is_owed_the_next() {
     let mut core = paced_among(2);
     let request = asked(4);
     let id = admitted(&mut core, &request);
@@ -781,9 +782,107 @@ fn a_request_frame_that_finds_no_token_behind_a_refusal_is_owed_nothing() {
         (
             vec![PARKED],
             vec![(Kind::Error, 0)],
-            [vec![], vec![PARKED], vec![START]]
+            [vec![], vec![START], vec![PARKED]]
         ),
-        "behind the refusal's token neither the START nor the queued answer finds one, and the answer takes the next token ahead of the START, which was owed none"
+        "behind the refusal's token neither the START nor the queued answer finds one; the START is owed the next token, since the refusal took no part in the turn the answer had taken, and the answer takes the one behind it"
+    );
+}
+
+/// An answer and a refusal of one peer at every poll leave a ready request
+/// frame its turn. The bucket holds two tokens and gains two between the
+/// polls. At each poll an answer and, behind it, a refusal are queued, and
+/// a GET's START stands ready throughout. At the first poll the answer and
+/// the refusal take both tokens and the START finds none: it is owed the
+/// next token, since the refusal takes no part in the turn. At the second
+/// poll the answer stands aside and the START and a fragment take the
+/// tokens; at the third the answer and the refusal leave again. A core
+/// whose refusal ended the answer's turn would owe the START nothing at
+/// any poll, and the answers and the refusals would take every token.
+#[test]
+fn an_answer_and_a_refusal_at_every_poll_leave_a_ready_request_frame_its_turn() {
+    let (mut core, request) = paced_under(2);
+    let conflicting = Header {
+        key: [8; 32],
+        ..request
+    };
+    let polls = [0, 2_000, 4_000].map(|now| {
+        let queued = parked_answer(&mut core);
+        let refused = core.get(session(4), &conflicting, now);
+        assert!(
+            matches!(refused, GetOutcome::Refused(Status::ConflictingRequest))
+                && queued != Answer::Dropped,
+            "premise: the ring queues an answer and, behind it, a refusal: {queued:?}, {refused:?}"
+        );
+        sent(&mut core, now)
+    });
+    let replies = vec![PARKED, (Kind::Error, 0)];
+    assert_eq!(
+        polls,
+        [replies.clone(), vec![START, data(0)], replies],
+        "with an answer and a refusal queued at each poll of two tokens, the START that stands ready leaves at the second poll"
+    );
+}
+
+/// A turn for which an answer stood aside still stands behind a reply of
+/// another kind. The GET that was owed the token is cancelled. The peer's
+/// other GET stands as a parked one does, with no frame ready: its answer,
+/// queued behind the cancel, stands aside once, with a refusal queued
+/// behind it, and its wake then empties the answer, so the refusal takes
+/// the token while the turn still reads as yielded. The woken GET's START
+/// spends the peer's next token on that turn: the send leaves it, an
+/// answer is queued, and the START goes out again ahead of the answer. A
+/// core whose refusal ended the turn would owe the returned START nothing
+/// and send the answer first. The case of a refusal ahead of an answer
+/// holds the same for a turn that is owed and for which no answer has
+/// stood aside.
+#[test]
+fn a_turn_an_answer_stood_aside_for_stands_behind_a_refusal() {
+    let (mut core, request) = paced();
+    let other = Header {
+        remaining_ms: 10_000,
+        ..get(7, 0, 4)
+    };
+    let id = admitted(&mut core, &other);
+    let cancel = Header {
+        kind: Kind::Cancel,
+        status: Status::Cancelled as u16,
+        ..request
+    };
+    let _ = parked_answer(&mut core);
+    let first = sent(&mut core, 0);
+    core.cancel(session(4), &cancel, 0);
+    let of_other = WireRequest {
+        epoch: session(4).epoch,
+        request: other.request,
+    };
+    let answered = (core.serve).queue_parked(PeerId(0), of_other, other.key);
+    let conflicting = Header {
+        key: [8; 32],
+        ..other
+    };
+    let refused = core.get(session(4), &conflicting, 0);
+    let aside = sent(&mut core, 1_000);
+    core.serve.woke(&mut core.requests, id, 1_000);
+    let refusal = sent(&mut core, 1_000);
+    deliver(&mut core, id, 4, 0..4, 1_000);
+    let left = offered(&mut core, 2_000, 0);
+    let queued = parked_answer(&mut core);
+    let behind = [2_000, 3_000].map(|now| sent(&mut core, now));
+    assert!(
+        matches!(refused, GetOutcome::Refused(Status::ConflictingRequest))
+            && (answered, queued) == (Answer::Queued, Answer::Queued),
+        "premise: the ring queues the other GET's answer and a refusal behind it, and an answer behind the START the send left: {answered:?}, {refused:?}, {queued:?}"
+    );
+    assert_eq!(
+        (first, aside, refusal, left, behind),
+        (
+            vec![PARKED],
+            vec![],
+            vec![(Kind::Error, 0)],
+            vec![START],
+            [vec![START], vec![PARKED]]
+        ),
+        "the refusal that takes the token behind the emptied answer leaves the yielded turn standing: the START that spends the next token and that the send leaves goes out again ahead of the answer queued behind it"
     );
 }
 

@@ -1001,11 +1001,9 @@ impl ServeCore {
         }
         pacer.spend();
         let before = *turn;
-        // An answer takes the turn. A reply of another kind ends an answer's turn and leaves a turn that a request frame is owed.
+        // An answer takes the turn. A reply of another kind takes no part in the turn and leaves it as it stands.
         if answer {
             *turn = ANSWERED;
-        } else if *turn == ANSWERED {
-            *turn = 0;
         }
         let taken = self.shaper.take(now_us, bytes);
         debug_assert!(taken, "the shaper admits the bytes it reported ready");
