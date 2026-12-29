@@ -475,6 +475,7 @@ impl DomainReport {
         self.counted_units() < self.low_units
     }
 
+    /// Counting all `free_units` can mask a run shortage from LOW-UNITS when free space is fragmented.
     fn counted_units(&self) -> u64 {
         let whole = self.placeable_units + self.charge_units - 1;
         let free = if self.policy_keeps_runs() {
