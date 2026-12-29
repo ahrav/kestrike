@@ -40,6 +40,7 @@ pub(super) fn checker(owners: u8, keys: usize) -> Checker {
         served: [0; CLIENTS].map(|_| vec![false; usize::from(owners)]),
         reached: Reached::default(),
         last: None,
+        answered: false,
         first: FirstFailure::default(),
         carried: 0,
         windows: 0,
@@ -1663,6 +1664,9 @@ impl super::Cell for Audited {
     fn take_probe(&mut self) -> Option<crate::net::upload::UploadOutcome> {
         None
     }
+    fn fills_stopped(&self) -> bool {
+        false
+    }
     fn take_collected(&mut self) -> super::Collected {
         super::Collected::Absent
     }
@@ -2548,6 +2552,9 @@ impl super::Cell for Held {
     fn take_probe(&mut self) -> Option<UploadOutcome> {
         None
     }
+    fn fills_stopped(&self) -> bool {
+        false
+    }
     fn take_collected(&mut self) -> super::Collected {
         super::Collected::Absent
     }
@@ -2709,7 +2716,7 @@ fn held_world(cell: Held) -> super::Cluster<'static> {
     let probing = super::Phase::Probing {
         owner: 0,
         attempt: 0,
-        probe: super::Probe::Reading(0),
+        probe: super::Probe::Reading(Some(0)),
     };
     let cells: Vec<Box<dyn super::Cell>> = vec![Box::new(cell)];
     let mut world = world(
@@ -3265,9 +3272,9 @@ fn healed_run(shape: &'static Shape, root: u64) -> super::Ran {
 
 /// Under a device whose every write reports an I/O error through sustained
 /// fault phases, no generated upload's collected outcome is published,
-/// every check passes and every owner heals. The same run over a sound
-/// device publishes. With phases that heal as their last operation is
-/// issued, the failing device publishes too: an upload whose writes all
+/// every check passes and every owner answers its probe. The same run over
+/// a sound device publishes. With phases that heal as their last operation
+/// is issued, the failing device publishes too: an upload whose writes all
 /// execute after the heal meets a sound device.
 #[test]
 fn a_failing_device_write_publishes_nothing_and_the_owners_heal() {
@@ -3332,7 +3339,7 @@ fn a_torn_device_write_publishes_nothing_and_the_owners_heal() {
         },
         true,
     );
-    for root in [3, 7] {
+    for root in [1, 7] {
         let sound = healed_run(&SOUND, root);
         assert!(sound.reached.published > 0, "{:?}", sound.reached);
         assert_eq!(sound.applied, super::Applied::default(), "root {root}");
@@ -3731,7 +3738,7 @@ fn one_draw_selects_each_kind_for_exactly_its_rate() {
 /// counts the test read.
 #[test]
 fn a_swarm_bundle_with_torn_writes_and_partial_reads_replays_to_its_digest() {
-    const ROOT: u64 = 25;
+    const ROOT: u64 = 177;
     let member = super::swarm::member(ROOT);
     assert!(member.device.write_torn > 0 && member.device.read_partial > 0);
     let manifest = manifest(super::swarm::NAME, ROOT);

@@ -210,7 +210,7 @@ thread_local! {
     static ROOMY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// The owner's receive pool holds `8 + 32 * config.put.puts` packets.
+/// The owner's receive pool holds `config.batch.max(8) + 32 * config.put.puts` packets.
 pub(super) fn scene_roomy(config: OwnerConfig, put: &[u32], body: impl FnOnce(Scene<'_, '_>)) {
     scene_roomy_over(storage(8), config, put, body);
 }
@@ -225,6 +225,51 @@ pub(super) fn scene_roomy_over(
     scene_over(storage, config, put, |scene| {
         ROOMY.set(false);
         body(scene);
+    });
+}
+
+/// [`scene_roomy_over`] whose client 0 opens its session with the owner's window.
+pub(super) fn scene_roomy_windowed(
+    storage: Storage<TestPlatform>,
+    config: OwnerConfig,
+    put: &[u32],
+    body: impl FnOnce(Scene<'_, '_>),
+) {
+    let mut client = client_config(0);
+    client.caps.window = config.caps.window;
+    ROOMY.set(true);
+    scene_built(
+        storage,
+        (config, true),
+        client,
+        SOURCES,
+        put,
+        None,
+        |scene| {
+            ROOMY.set(false);
+            body(scene);
+        },
+    );
+}
+
+/// [`scene_roomy`] over a volume on the attach shape `shape`, whose largest object is one whole extent.
+pub(super) fn scene_roomy_on(
+    shape: AttachShape,
+    config: OwnerConfig,
+    put: &[u32],
+    body: impl FnOnce(Scene<'_, '_>),
+) {
+    let draws = Rc::new(RefCell::new(crate::sim::choice::Chooser::record(1, &[])));
+    let drawn = Drawn {
+        nonces: [1, 2, 3].map(|actor| [16 + actor; 16]),
+        draws: &draws,
+        links: [5, 6],
+    };
+    let storage = crate::storage::owner_fixture::storage_of_extents(shape);
+    ROOMY.set(true);
+    scenes_drawn(vec![(storage, Some(shape), drawn)], config, put, |scenes| {
+        ROOMY.set(false);
+        body(scenes.next().expect("the one scene"));
     });
 }
 
@@ -447,7 +492,7 @@ fn scene_incarnations(
         .collect();
     // Every arena, pool and release set lives in this scope, so a scene returns every byte it took.
     let arenas = Arenas::new(&storage, &config, [sources, second_sources], None);
-    let pools = Pools::over(&arenas, first);
+    let pools = Pools::over(&arenas, first, config.batch);
     let controls = Controls::default();
     let scene = built(
         &storage,
@@ -540,7 +585,7 @@ pub(super) fn scenes_drawn(
         .collect();
     let pools: Vec<_> = arenas
         .iter()
-        .map(|arenas| Pools::over(arenas, client_config(0)))
+        .map(|arenas| Pools::over(arenas, client_config(0), config.batch))
         .collect();
     let controls = Controls::default();
     let mut links = Vec::new();
@@ -796,7 +841,11 @@ mod scope {
 
 /// A packet pool over `arena`'s receive buffers.
 fn view(arena: &BufferArena<TestPlatform>) -> PacketPool<'_> {
-    PacketPool::new(arena, crate::storage::PoolKind::PacketReceive, 8).unwrap()
+    reserving(arena, 8)
+}
+
+fn reserving(arena: &BufferArena<TestPlatform>, reserve: u32) -> PacketPool<'_> {
+    PacketPool::new(arena, crate::storage::PoolKind::PacketReceive, reserve).unwrap()
 }
 
 /// The receive-write buffers a volume's attach requires over `storage`: one more than its fill records.
@@ -847,7 +896,7 @@ impl Arenas {
             staged.max(attach_floor(storage)).max(4),
         );
         let owner = if ROOMY.get() {
-            8 + 32 * config.put.puts
+            config.batch.max(8) + 32 * config.put.puts
         } else {
             32
         };
@@ -888,12 +937,12 @@ struct Pools<'m> {
 
 impl<'m> Pools<'m> {
     /// The pools over `arenas` for a scene whose client 0 and its spare run under `first`.
-    fn over(arenas: &'m Arenas, first: ClientConfig) -> Self {
-        let [receive, clients @ ..] = arenas.packets.each_ref().map(view);
+    fn over(arenas: &'m Arenas, first: ClientConfig, batch: u32) -> Self {
+        let [receive, clients @ ..] = arenas.packets.each_ref();
         Self {
             arenas,
-            receive,
-            clients,
+            receive: reserving(receive, batch.max(8)),
+            clients: clients.map(view),
             releases: [first.caps.slots, 4, first.caps.slots]
                 .map(|slots| Releases::new(slots, &mut EngineBudget::new(1 << 20)).unwrap()),
             first,
@@ -2227,6 +2276,7 @@ fn a_configuration_over_the_put_caps_refuses_start() {
             OwnerConfig {
                 put: PutConfig {
                     publish_work: 0,
+                    ahead: 0,
                     ..PUTLESS.put
                 },
                 ..PUTLESS
@@ -4334,45 +4384,56 @@ fn an_upload_publishes_after_equal_resends_of_a_consumed_fragment() {
     }
 }
 
-/// A 6-fragment upload under a receive ring of 4 consumes fragments 0 to 3, then 4 and 5, whose ring entries are 0 and 1 again; each consumed fragment keeps its own evidence by index. An equal resend of fragment 0 repeats the ACK, and a resend of fragment 4 whose body keeps its crc32c ends the attempt `ConflictingData`.
+/// Fragments 0, 4 and 8 share ring entry 0. After the ring wraps, the owner checks each resend against the original fragment's evidence: it repeats the ACK for an identical body and reports `ConflictingData` for a changed body with the same CRC32C.
 #[test]
 fn consumed_fragments_past_the_ring_wrap_compare_their_own_evidence() {
-    scene(&PRINCIPALS, |mut scene| {
-        let object = payload(6 * FRAGMENT_LEN as usize, 16);
-        let (at, serial) = ready_upload(&mut scene, &object);
-        let before = scene.owner.volume_report().writes_submitted;
-        for window in [0..4, 4..6] {
-            for index in window {
-                let (header, body) = scene.fragment(at, serial, &object, index);
-                scene.inject_edited(1, &header, &body, |_| {});
+    for changed in [4, 5] {
+        let storage = crate::storage::owner_fixture::sequence_storage_with_body(
+            9 * FRAGMENT_LEN as usize,
+            crate::storage::owner_fixture::Shape {
+                units: 512,
+                slots: 8,
+            },
+        );
+        scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+            let object = payload(9 * FRAGMENT_LEN as usize, 16);
+            let (at, serial) = ready_upload(&mut scene, &object);
+            let before = scene.owner.volume_report().writes_submitted;
+            for window in [0..4, 4..8, 8..9] {
+                for index in window {
+                    let (header, body) = scene.fragment(at, serial, &object, index);
+                    scene.inject_edited(1, &header, &body, |_| {});
+                }
+                scene.polls(4);
+                scene.replies(1);
             }
+            assert_eq!(scene.live(), 1, "unfinished writes hold publication");
+            let writes = scene.owner.volume_report().writes_submitted;
+            assert!(
+                writes > before,
+                "the owner submitted writes, so its consume pass ran"
+            );
+            for equal in [0, 4] {
+                let (again, body) = scene.fragment(at, serial, &object, equal);
+                scene.inject_edited(1, &again, &body, |_| {});
+                scene.polls(4);
+                assert_eq!(
+                    acks(&scene.replies(1)),
+                    [(9, 0, 9)],
+                    "an equal resend of fragment {equal} repeats the ACK"
+                );
+            }
+            let (resent, mut body) = scene.fragment(at, serial, &object, changed);
+            super::auth_tests::crc_preserving_flip(&mut body, 40);
+            scene.inject_edited(1, &resent, &body, |_| {});
             scene.polls(4);
-            scene.replies(1);
-        }
-        assert_eq!(scene.live(), 1, "unfinished writes hold publication");
-        let writes = scene.owner.volume_report().writes_submitted;
-        assert!(
-            writes > before,
-            "the owner submitted writes, so its consume pass ran"
-        );
-        let (again, body) = scene.fragment(at, serial, &object, 0);
-        scene.inject_edited(1, &again, &body, |_| {});
-        scene.polls(4);
-        assert_eq!(
-            acks(&scene.replies(1)),
-            [(6, 0, 6)],
-            "an equal resend of fragment 0 repeats the ACK"
-        );
-        let (changed, mut body) = scene.fragment(at, serial, &object, 4);
-        super::auth_tests::crc_preserving_flip(&mut body, 40);
-        scene.inject_edited(1, &changed, &body, |_| {});
-        scene.polls(4);
-        let errors: Vec<_> = scene.replies(1).iter().filter_map(error).collect();
-        assert_eq!(errors, [Status::ConflictingData]);
-        assert_eq!(scene.owner.volume_report().writes_submitted, writes);
-        scene.turns(20);
-        assert_eq!(scene.live(), 0, "the drain ended");
-    });
+            let errors: Vec<_> = scene.replies(1).iter().filter_map(error).collect();
+            assert_eq!(errors, [Status::ConflictingData], "fragment {changed}");
+            assert_eq!(scene.owner.volume_report().writes_submitted, writes);
+            scene.turns(20);
+            assert_eq!(scene.live(), 0, "the drain ended");
+        });
+    }
 }
 
 #[test]
@@ -6214,6 +6275,7 @@ fn a_publish_allowance_below_one_publication_ends_contended() {
     let config = OwnerConfig {
         put: PutConfig {
             publish_work: 1,
+            ahead: 0,
             ..OWNER.put
         },
         ..OWNER
@@ -7383,6 +7445,7 @@ fn the_reserve_tally_counts_each_refusal_once_and_a_pressure_cause_in_its_one_pa
     const PAYLOAD: usize = 1;
     const CLEAN: usize = 2;
     const RETIRED: usize = 3;
+    const WRITES: usize = 4;
     let rows = [
         (Fill(Error::TornDown), Status::OwnerUnavailable, None),
         (
@@ -7413,6 +7476,11 @@ fn the_reserve_tally_counts_each_refusal_once_and_a_pressure_cause_in_its_one_pa
             Fill(Error::RetiredPressure),
             Status::StoragePressure,
             Some(RETIRED),
+        ),
+        (
+            Fill(Error::WritesFailed),
+            Status::StoragePressure,
+            Some(WRITES),
         ),
         (Fill(Error::Superseded), Status::Contended, None),
         (Fill(Error::Bootstrapping), Status::Contended, None),
@@ -7468,12 +7536,17 @@ fn the_reserve_tally_counts_each_refusal_once_and_a_pressure_cause_in_its_one_pa
             "{refusal:?}: the pressure causes are the StoragePressure refusals"
         );
         let report = core.report();
-        let mut expected = [0; 4];
+        let mut expected = [0; 5];
         if let Some(part) = part {
             expected[part] = 1;
         }
+        let [slots, payload, clean, retired] = refusal_parts(&report);
+        let writes = report.reserve_refused_writes_failed;
         assert_eq!(
-            (report.reserve_refused, refusal_parts(&report)),
+            (
+                report.reserve_refused,
+                [slots, payload, clean, retired, writes]
+            ),
             (1, expected),
             "{refusal:?}"
         );
@@ -7500,6 +7573,7 @@ fn the_reserve_tally_counts_each_refusal_once_and_a_pressure_cause_in_its_one_pa
                 reserve_refused_payload: 0,
                 reserve_refused_clean_reserve: 0,
                 reserve_refused_retired: 0,
+                reserve_refused_writes_failed: 0,
                 reserve_refused_bootstrapping: 0,
                 reserve_refused_history_unready: 0,
                 reserve_refused_history_full: 0,
@@ -8856,9 +8930,10 @@ pub(super) fn run_wait_scene(
 }
 
 /// On a fragmented volume a three-extent PREPARE keeps its promise and waits:
-/// no reply over many polls, one run wait per poll in `run_waits` and none in
-/// `place_waits`, the escrow at the charge and one run waiter; a resent
-/// PREPARE changes none of it. Once three pins return, their holes join into
+/// one run wait per poll in `run_waits` and none in `place_waits`, the escrow
+/// at the charge and one run waiter. A resent PREPARE draws the PUT AUTHORITY
+/// and changes none of it; every other poll sends the client nothing. Once
+/// three pins return, their holes join into
 /// runs that hold the extents, and the PUT reaches READY with the escrow and
 /// the waiter counter back to zero. No poll counts a refusal or a failure,
 /// and the PUT is the one live request throughout.
@@ -8900,7 +8975,21 @@ fn a_fragmented_prepare_waits_for_a_run_and_reaches_ready_once_runs_form() {
                 scene.inject(1, &resent);
             }
             scene.polls(1);
-            assert!(scene.replies(1).is_empty());
+            let replies = scene.replies(1);
+            let drawn: Vec<_> = replies
+                .iter()
+                .map(|reply| (reply.kind, reply.allocation))
+                .collect();
+            let owed = if poll == 5 {
+                vec![(Kind::PutAuthority, serial)]
+            } else {
+                vec![]
+            };
+            assert_eq!(
+                drawn, owed,
+                "{poll}: the placement's PREPARE that comes again draws the PUT's AUTHORITY, and a poll with no \
+                 frame of its client draws nothing; the wrong form leaves that PREPARE unanswered"
+            );
             let report = scene.owner.put_report();
             assert_eq!(
                 (report.run_waits, report.place_waits),

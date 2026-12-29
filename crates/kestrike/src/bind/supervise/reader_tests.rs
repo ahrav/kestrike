@@ -18,12 +18,15 @@ fn volume() -> VolumeId {
     VolumeId::new("vol-0a").unwrap()
 }
 
+/// A start of a line that states no digest: each record of these cases holds its `start` lines in the form
+/// before the digest's field, which reads as a start whose digest is not stated.
 fn start(incarnation: u64, at_us: u64, pid: u32) -> Started {
     Started {
         volume: volume(),
         incarnation: Incarnation::new(incarnation).unwrap(),
         at_us,
         pid,
+        image: None,
     }
 }
 
@@ -517,8 +520,9 @@ fn an_end_under_a_word_the_table_does_not_hold_is_the_newest_end_with_its_word_k
 /// names that child, is read for none, where a reader that took the line would give a second child. One
 /// whose command begins with a space is a child, with that space. Between its tick and its command a
 /// `start` line may hold the field of its child's image digest: with 64 lowercase hexadecimal digits
-/// there, with the word `unread` there, and with no such field, the line is the same child with its
-/// tick and its command, where a reader of the form without the field would read the first two as no
+/// there the line is a child with its tick, its command and that digest in its start, the 32 bytes the
+/// digits spell; with the word `unread` there, and with no such field, it is the same child with no
+/// digest, where a reader of the form without the field would read the first two as no
 /// child. With 63 digits there, and with a field of another name there, it is none.
 #[test]
 fn the_reader_gives_each_child_its_own_status_lines_and_its_end_in_the_record_s_order() {
@@ -617,7 +621,20 @@ fn the_reader_gives_each_child_its_own_status_lines_and_its_end_in_the_record_s_
     };
     let digits = "0123456789abcdef".repeat(4);
     let digest = format!("executable-sha256={digits} ");
-    for field in [digest.as_str(), "executable-sha256=unread ", ""] {
+    let image = [
+        0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd,
+        0xef, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab,
+        0xcd, 0xef,
+    ];
+    let stating = Run {
+        start: Started {
+            image: Some(image),
+            ..child.start
+        },
+        ..child.clone()
+    };
+    assert_eq!(stated(&digest), [stating]);
+    for field in ["executable-sha256=unread ", ""] {
         assert_eq!(stated(field), std::slice::from_ref(&child), "{field:?}");
     }
     let short = format!("executable-sha256={} ", &digits[1..]);

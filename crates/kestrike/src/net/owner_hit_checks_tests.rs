@@ -1,5 +1,6 @@
 use crate::storage::owner_fixture::{
-    Device, Shape, arena, publish, sequence_storage_for_puts, storage,
+    Device, Shape, arena, publish, sequence_storage_for_puts, storage, storage_filling,
+    storage_reading_ahead,
 };
 use crate::storage::{CpuSet, Crc32c, EngineBudget};
 
@@ -34,8 +35,9 @@ fn a_get_over_two_read_buffers(walked: bool) -> ((u64, u64), u64, u32) {
     let mut budget = EngineBudget::new(1 << 20);
     let mut taker = device
         .volume
-        .check_hits_apart(&mut budget)
-        .expect("the volume's one taker");
+        .check_hits_apart(1, &mut budget)
+        .expect("the volume's one taker")
+        .remove(0);
     let (mut owner, control) =
         start_on(OWNER, &storage, device, &receive, Mux::new(vec![owner_end]));
     let keys = KeyRing::load(&PRINCIPALS[..1], &entries()[..1], 1, &mut budget)
@@ -120,6 +122,138 @@ fn a_checking_thread_that_makes_the_sums_alone_leaves_every_digest_to_the_sender
     assert_eq!(taken, 4);
 }
 
+fn a_get_through_two_threads(epochs: [u32; 2], first: usize) -> (u64, u64) {
+    let (metadata, body) = (10, 3 * FRAGMENT + 5);
+    let storage = storage_reading_ahead(8);
+    let buffers = arena(8);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8384, 43, [Faults::default(); 2]);
+    let object = payload(metadata + body, 44);
+    let mut device = Device::new(&storage, &buffers);
+    publish(&storage, &mut device, &key(1), metadata, &object);
+    let mut budget = EngineBudget::new(1 << 20);
+    let mut takers = (device.volume)
+        .check_hits_apart(2, &mut budget)
+        .expect("a taker for each thread");
+    let (mut owner, control) =
+        start_on(OWNER, &storage, device, &receive, Mux::new(vec![owner_end]));
+    let mut threads = epochs.map(|epoch| {
+        let keys = KeyRing::load(&PRINCIPALS[..1], &entries()[..1], epoch, &mut budget)
+            .expect("the thread's copy of the keys");
+        (keys, ThreadWalk::new(Crc32c::detect()))
+    });
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let turn = open(&mut client, &mut owner, &control, &nets, 0);
+    let (now, wait) = (turn * 100, 30_000_000);
+    let id = client
+        .get(key(1), metadata as u32, body as u32, now, wait)
+        .unwrap();
+    let (mut bytes, mut turns, mut taken) = (Vec::new(), 0, [0; 2]);
+    drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        20_000,
+        |clients| {
+            turns += 1;
+            for (wait, at) in [(40, first), (80, 1 - first)] {
+                let (keys, walk) = &mut threads[at];
+                while turns > wait && takers[at].take_one_with(&mut Keyed { walk, keys }) {
+                    taken[at] += 1;
+                }
+            }
+            collect(clients[0], id, &mut bytes);
+            assert!(turns > 40 || bytes.is_empty(), "no command is checked yet");
+            clients[0].outcome(id).is_some()
+        },
+    );
+    assert_eq!(client.outcome(id), Some(Outcome::Complete));
+    assert_eq!(bytes, object);
+    assert_eq!(taken, [2, 2], "premise: each thread took one command");
+    owner.staged_digests()
+}
+
+#[test]
+fn a_key_change_between_the_two_threads_of_one_hit_leaves_the_later_epoch_s_digests_to_the_sender()
+{
+    for first in [0, 1] {
+        for (epochs, made, sent) in [
+            ([1, 1], 0b1101, 0b0010),
+            ([1, 2], 0b0001, 0b1110),
+            ([2, 1], 0b1100, 0b0011),
+        ] {
+            assert_eq!(
+                a_get_through_two_threads(epochs, first),
+                (made, sent),
+                "keys of the epochs {epochs:?}, thread {first} first"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_owner_with_two_named_cpus_has_each_thread_hash_one_command_of_a_large_hit() {
+    let (metadata, body) = (10, 3 * FRAGMENT + 5);
+    let storage = storage_reading_ahead(8);
+    let buffers = arena(8);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8384, 43, [Faults::default(); 2]);
+    let object = payload(metadata + body, 44);
+    let mut device = Device::new(&storage, &buffers);
+    publish(&storage, &mut device, &key(1), metadata, &object);
+    let (mut owner, control) =
+        start_on(OWNER, &storage, device, &receive, Mux::new(vec![owner_end]));
+    let permitted = CpuSet::current().expect("the thread's affinity reads");
+    let cpus: Vec<usize> = permitted.cpus().take(2).collect();
+    let [_, _] = cpus[..] else {
+        return;
+    };
+    let mut budget = EngineBudget::new(1 << 20);
+    let plain = owner.start_bytes().expect("the owner's charges");
+    owner
+        .check_bodies_on(&cpus, &mut budget)
+        .expect("the checking threads start");
+    assert_eq!(owner.body_check_threads(), 2);
+    assert_eq!(owner.start_bytes(), Some(plain + budget.used()));
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let turn = open(&mut client, &mut owner, &control, &nets, 0);
+    let (now, wait) = (turn * 100, 600_000_000);
+    let id = client
+        .get(key(1), metadata as u32, body as u32, now, wait)
+        .unwrap();
+    let mut bytes = Vec::new();
+    drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        6_000_000,
+        |clients| {
+            std::thread::yield_now();
+            collect(clients[0], id, &mut bytes);
+            clients[0].outcome(id).is_some()
+        },
+    );
+    assert_eq!(client.outcome(id), Some(Outcome::Complete));
+    assert_eq!(bytes, object);
+    let whole = object.len() as u64;
+    assert_eq!(owner.hits_hashed(), (whole, whole));
+    let each = owner.hits_hashed_by_thread();
+    assert!(
+        matches!(each[..], [one, two] if one > 0 && two > 0 && one + two == whole),
+        "{each:?} of {whole} bytes"
+    );
+}
+
 #[test]
 fn an_owner_whose_checks_run_on_a_named_cpu_has_that_thread_sum_and_digest_a_hit() {
     let (metadata, body) = (10, 3 * FRAGMENT + 5);
@@ -196,6 +330,73 @@ fn an_owner_whose_checks_run_on_a_named_cpu_has_that_thread_sum_and_digest_a_hit
     );
 }
 
+#[test]
+fn the_owner_counts_each_hit_s_bytes_under_the_keyed_hash_and_under_the_crc() {
+    let sizes = [
+        (10, 1_000),
+        (64, 4_096),
+        (0, 2 * FRAGMENT),
+        (10, 3 * FRAGMENT + 5),
+    ];
+    let storage = storage_filling(4, 4);
+    let buffers = crate::storage::volume_fixture::arena_with(8, 5);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8384, 43, [Faults::default(); 2]);
+    let mut device = Device::new(&storage, &buffers);
+    let mut objects = Vec::new();
+    for (name, (metadata, body)) in (1u8..).zip(sizes) {
+        let object = payload(metadata + body, 44 + u64::from(name));
+        publish(&storage, &mut device, &key(name), metadata, &object);
+        objects.push((name, metadata, body, object));
+    }
+    let (mut owner, control) =
+        start_on(OWNER, &storage, device, &receive, Mux::new(vec![owner_end]));
+    let permitted = CpuSet::current().expect("the thread's affinity reads");
+    let cpu = permitted.cpus().last().expect("a permitted CPU");
+    owner
+        .check_bodies_on(&[cpu], &mut EngineBudget::new(1 << 20))
+        .expect("the checking thread starts");
+    assert!(owner.hits_checked_apart());
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let mut turn = open(&mut client, &mut owner, &control, &nets, 0);
+    assert_eq!(owner.hits_hashed(), (0, 0));
+    let mut asked = 0;
+    for (name, metadata, body, object) in &objects {
+        let (now, wait) = (turn * 100, 600_000_000);
+        let id = client
+            .get(key(*name), *metadata as u32, *body as u32, now, wait)
+            .unwrap();
+        let mut bytes = Vec::new();
+        turn = drive(
+            &mut [&mut client],
+            &mut owner,
+            &control,
+            &nets,
+            turn,
+            6_000_000,
+            |clients| {
+                std::thread::yield_now();
+                collect(clients[0], id, &mut bytes);
+                clients[0].outcome(id).is_some()
+            },
+        );
+        assert_eq!(client.outcome(id), Some(Outcome::Complete));
+        assert_eq!(&bytes, object);
+        assert!(client.retire(id), "the finished GET retires");
+        asked += (metadata + body) as u64;
+        assert_eq!(
+            owner.hits_hashed(),
+            (asked, asked),
+            "behind the hit of {metadata} and {body} bytes"
+        );
+    }
+    assert_eq!(asked, 1_010 + 4_160 + 16_384 + 24_591);
+    assert_eq!(owner.hits_hashed(), (46_145, 46_145));
+}
+
 const PEER: usize = 1;
 const OTHER: usize = 0;
 
@@ -220,6 +421,8 @@ struct Fill<'o> {
     sent: u32,
     grant: u32,
     wrong: Option<u32>,
+    wrongs: u64,
+    refused: u64,
     results: u32,
     errors: Vec<u16>,
 }
@@ -239,6 +442,8 @@ impl<'o> Fill<'o> {
             sent: 0,
             grant: count.min(THREE.put.window),
             wrong: wrong.then_some(count / 2),
+            wrongs: 0,
+            refused: unauthenticated(scene),
             results: 0,
             errors: Vec::new(),
         }
@@ -248,18 +453,30 @@ impl<'o> Fill<'o> {
         self.results > 0 || !self.errors.is_empty()
     }
 
+    /// A refusal that finds the wrong fragment in the lane frees its place and leaves the upload open, so an
+    /// upload still open behind each refusal sends that fragment again.
     fn offer(&mut self, scene: &mut Scene<'_, '_>) {
-        if self.ended() || self.sent >= self.grant.min(self.count) {
+        if self.ended() {
             return;
         }
+        if self.wrongs > 0 && unauthenticated(scene) - self.refused >= self.wrongs {
+            self.send(scene, self.count / 2);
+        }
+        if self.sent < self.grant.min(self.count) {
+            self.send(scene, self.sent);
+            self.sent += 1;
+        }
+    }
+
+    fn send(&mut self, scene: &mut Scene<'_, '_>, at: u32) {
         let peer = self.upload.peer;
-        let (header, body) = piece(scene, self.upload, self.object, self.sent);
+        let (header, body) = piece(scene, self.upload, self.object, at);
         let mut frame = scene.sealed(peer, &header, &body, |_| {});
-        if self.wrong == Some(self.sent) {
+        if self.wrong == Some(at) {
             frame = wrongly_tagged(scene, peer, &frame);
+            self.wrongs += 1;
         }
         scene.nets[peer].borrow_mut().inject(1, &frame);
-        self.sent += 1;
     }
 
     fn hear(&mut self, peer: usize, replies: &[Header]) {
@@ -383,8 +600,13 @@ fn fills_cross_on_the_checking_thread(len: usize, ahead: bool, wrong: bool) {
                 [(0, refusal), (1, vec![]), (1, vec![])],
                 "{case}: the wrong tag ends its own upload, and the two bodies beside it publish"
             );
-            assert_eq!(unauthenticated(&scene) - refused, 1, "{case}");
+            let wrongs = fills[0].wrongs;
+            assert!(
+                (1..=wrongs).contains(&(unauthenticated(&scene) - refused)),
+                "{case}: {wrongs} frames with a wrong tag"
+            );
             let least = whole + fills[0].count / 2 + 1;
+            let sent = sent + wrongs as u32 - 1;
             assert!(
                 (least..=sent).contains(&taken),
                 "{case}: the thread made {taken} verdicts of {sent} fragments sent"

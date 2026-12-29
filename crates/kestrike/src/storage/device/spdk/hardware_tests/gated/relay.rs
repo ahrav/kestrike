@@ -61,6 +61,10 @@ unsafe impl<D: Disk> Disk for Sampled<D> {
         self.disk.geometry()
     }
 
+    fn long_write(&self) -> u32 {
+        self.disk.long_write()
+    }
+
     unsafe fn submit_read(
         &mut self,
         token: CommandToken,
@@ -237,6 +241,10 @@ impl<D: Disk> Relayed<D> {
 unsafe impl<D: Disk> Disk for Relayed<D> {
     fn geometry(&self) -> DeviceGeometry {
         self.disk.geometry()
+    }
+
+    fn long_write(&self) -> u32 {
+        self.disk.long_write()
     }
 
     unsafe fn submit_read(

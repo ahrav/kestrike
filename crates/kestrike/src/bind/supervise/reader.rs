@@ -32,6 +32,13 @@
 //! - KEPT-LINES-OF-THE-NEWEST-START: the kept lines a reading returns are `line` lines that stand behind the
 //!   newest start and name its volume and its incarnation, the newest [`KEPT_LINES`] of them. A line of an
 //!   earlier start, and one that names another volume, is never returned.
+//! - IMAGE-BY-PLACE: a start's digest is the one its own line states in the field's one place, the word
+//!   behind `started=`, as 64 lowercase hexadecimal digits. A line with `unread` there, with another text
+//!   there, or with no such field, as an earlier build wrote it, is a start with no digest. The command
+//!   line's text neither supplies nor invalidates the digest: a line with no field whose command line
+//!   holds the field's text is a start with no digest, and a line whose field states a digest reads as
+//!   that digest whatever its command line holds. The reader carries no digest from one `start` line to
+//!   another.
 //! - RUNS-BY-ORDER: [`runs`] reads each `start` line as one child and gives it the `status` lines and the
 //!   `end` line that stand behind it, ahead of the next whole `start` line, whether or not that line reads
 //!   as a child, and name its volume and its incarnation. A child takes no line behind its `end` line.
@@ -68,6 +75,9 @@ pub struct Started {
     /// The boot clock's reading at which the shell wrote the line, in microseconds.
     pub at_us: u64,
     pub pid: u32,
+    /// The SHA-256 of the image the child ran when its supervisor read it, as its line states it
+    /// (IMAGE-BY-PLACE); `None` for a line that states `unread` or holds no such field.
+    pub image: Option<[u8; 32]>,
 }
 
 /// An `end` line: the end of the child of `incarnation`, as the wait through its descriptor returned it.
@@ -295,8 +305,8 @@ pub fn read(record: &[u8]) -> Reading {
 /// (BYTES-IN, RUNS-BY-ORDER, WHOLE-LINES-ONLY). Each whole line of the kind `start` ends the child ahead of
 /// it, whether or not it reads: a `start` line whose three fields, process ID, start tick or command line
 /// do not read as the writer writes them is no child, and the lines behind it are read for none. Between
-/// the tick and the command a line holds nothing, or the one field of its child's image digest, which a
-/// later writer puts there: a line with another word in that place is no child. A start
+/// the tick and the command a line holds the one field of its child's image digest, as the writer writes
+/// it, or nothing, as an earlier build wrote it: a line with another word in that place is no child. A start
 /// whose write left no whole line is no boundary: the lines behind that part are read for the child ahead
 /// of it. A child takes no line behind its `end` line.
 pub fn runs(record: &[u8]) -> Vec<Run> {
@@ -348,9 +358,11 @@ fn children(record: &[u8]) -> (Vec<Run>, bool) {
 
 /// A `start` line as one child, from its head and its own fields: the process ID, the tick the process
 /// started in or `none`, the digest's field where the line holds it, and the command line to the line's
-/// end. The digest's field is the word [`DIGEST`] with 64 lowercase hexadecimal digits or the word
-/// `unread`; its value is read for its form and not kept. A line with any other word between the tick and
-/// the command, or with a digest of another form, is no child: no word is skipped. A line whose command
+/// end. The child's start holds the digest as [`started`] reads it (IMAGE-BY-PLACE). This read holds the
+/// field's value to the two forms the writer writes, 64 lowercase hexadecimal digits or the word
+/// `unread`, where [`started`] reads any other text there as no digest: a line with another value, or
+/// with any other word between the tick and the command, is no child, since the kill sends nothing over
+/// a line that the record's writer does not write. No word is skipped. A line whose command
 /// holds no byte is no child: the process table shows a command line of no bytes for a process that has
 /// ended and for a thread of the kernel, so the kill's comparison of the command line would hold for
 /// either.
@@ -386,16 +398,19 @@ fn begun(head: &Head, own: &[u8]) -> Option<Run> {
     })
 }
 
-/// A `start` line from its head and its own fields. The fields behind the process ID, the tick the process
-/// started in and its command line, are not read.
+/// A `start` line from its head and its own fields: the process ID, and the digest where the line states
+/// one in its place (IMAGE-BY-PLACE). The tick the process started in and the command line are not read.
 fn started(head: &Head, own: &[u8]) -> Option<Started> {
     let mut words = own.split(|byte| *byte == b' ');
     let pid = value(&mut words, "pid=")?.parse().ok()?;
+    let ticked = value(&mut words, "started=");
+    let stated = ticked.and_then(|_| value(&mut words, DIGEST));
     Some(Started {
         volume: head.volume,
         incarnation: head.incarnation,
         at_us: head.at_us,
         pid,
+        image: stated.and_then(digest),
     })
 }
 
