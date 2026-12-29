@@ -284,12 +284,22 @@ pub fn connect_fresh<'l, N: Native>(
 /// If `attach` fails with the device count of `registration` above its value before the call, [`hold`] parks the
 /// thread and keeps `registration` alive for the attached controller. `attach` leases its device before it
 /// configures the controller, and a failure must leave that lease counted only for a controller it left attached.
+/// If `attach` unwinds, [`hold`] parks the thread with the panic payload still in scope.
 pub(crate) fn attach_or_hold<D>(
     registration: &mut ArenaRegistration<'_>,
     attach: impl FnOnce(&mut ArenaRegistration<'_>) -> Result<D, SpdkAttachError>,
 ) -> Result<D, SpdkAttachError> {
     let leased = registration.devices();
-    attach(registration).inspect_err(|error| {
+    let attached = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| attach(registration)));
+    let attached = attached.unwrap_or_else(|panic| {
+        let cause = (panic.downcast_ref::<String>().map(String::as_str))
+            .or_else(|| panic.downcast_ref::<&str>().copied())
+            .unwrap_or("a panic that carries no text");
+        hold(&format!(
+            "attach: {cause}\nkestrike: the attach unwound with its controller's stop unproven"
+        ))
+    });
+    attached.inspect_err(|error| {
         if registration.devices() > leased {
             let kept = match registration.kept() {
                 Some(Kept::Unproven) => " with its stop unproven",

@@ -495,6 +495,7 @@ impl<'s, P: Platform> Builder<'s, P> {
         let mut tables = access.tables();
         pool.telemetry()
             .settle(&mut tables, std::mem::take(&mut this.remaining));
+        pool.note_room();
         this.stop_waiting();
         // The builder is its slot's only owner, so the slot describes it
         // while the tables are sound; a slot that does not goes to the
@@ -540,6 +541,7 @@ impl<'s, P: Platform> Builder<'s, P> {
             && let Some(pool) = self.storage.live_pool()
         {
             pool.telemetry().refund(remaining);
+            pool.note_room();
         }
     }
 

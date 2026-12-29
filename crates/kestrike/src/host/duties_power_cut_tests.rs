@@ -607,6 +607,7 @@ fn tenure_or_cut(
         cut,
         taken,
     };
+    let _reserve = super::plan_reserve_in_small();
     let ran = crate::sim::unwind::caught(|| {
         fn served<D: crate::storage::Disk>(
             mut stage: Stage<'_, D>,
@@ -642,7 +643,8 @@ fn tenure_or_cut(
                 duties.records.instance = &crate::host::serve::record_tests::no_instance;
             }
             if let Some(flush_ns) = shape.flush_ns {
-                duties.bounds.limits.flush_ns = flush_ns;
+                duties.bounds.limits.flush_ns =
+                    u32::try_from(flush_ns).expect("the interval fits 32 bits");
             }
             (duties.period_only, duties.margin_only) = (shape.periodic, !shape.ahead);
             let published = |duties: &Duties<'_, Faulty, MemLog, TestPlatform>| {
@@ -2278,6 +2280,7 @@ fn writes_to_live(base: &(Shared, Media)) -> Result<usize, String> {
             })?;
             if PLANTED.get() == Some(Planted::Write) {
                 let owner = stage.owner.as_mut().expect("a Live stage holds its owner");
+                owner.replaced();
                 let mut filling: Filling<'_> = None;
                 let _ = fill_sized(owner, stage.storage, &mut filling, (12, &sized(12, 0, 40)));
                 owner.poll(stage.rounds.round());
@@ -3958,15 +3961,15 @@ fn a_cut_at_every_round_of_an_instance_reach_tenure_over_a_sealed_area_restarts_
         assert!(cuts.plain.reached(region, region) > 0, "{region} landed");
     }
     for reached in [
-        " 32 short of the ledger and 33 over a durable floor;",
-        " 52 that changed payload bytes under a waiting two-unit write;",
+        " 28 short of the ledger and 42 over a durable floor;",
+        " 12 that changed payload bytes under a waiting two-unit write;",
         " 73 behind an acknowledged cover;",
         " 74 ahead of the first named checkpoint and 59 behind it over a served object;",
-        " chain 8 cuts, 4 over a ledger; identity a19a37a3bb2846c9",
+        " chain 8 cuts, 4 over a ledger; identity 9adb7088af5c56e8",
     ] {
         assert!(
             line.contains(reached),
-            "{reached}: {line}: the cold tenure's open reads its delta region twice, which moves the round that each line of its sweep names and with it the identity, and a suffix step that the appender needs goes ahead of the page job: 73 cuts behind an acknowledged cover, where 70 stood; the other counts stand"
+            "{reached}: {line}: a tenure behind an earlier suffix takes its first fill once its log opens, and a due suffix step and a due page leave in one lane job; the identity folds each line's round"
         );
     }
 }
@@ -3983,15 +3986,15 @@ fn a_cut_at_every_round_of_an_attached_reach_tenure_over_an_atomic_area_restarts
         assert!(cuts.plain.reached(region, region) > 0, "{region} landed");
     }
     for reached in [
-        " 16 short of the ledger and 27 over a durable floor;",
-        " 13 that changed payload bytes under a waiting two-unit write;",
+        " 14 short of the ledger and 31 over a durable floor;",
+        " 3 that changed payload bytes under a waiting two-unit write;",
         " 47 behind an acknowledged cover;",
         " 46 ahead of the first named checkpoint and 42 behind it over a served object;",
-        " chain 8 cuts, 4 over a ledger; identity eb3a73afbb179558",
+        " chain 8 cuts, 4 over a ledger; identity df5fd925a4631f67",
     ] {
         assert!(
             line.contains(reached),
-            "{reached}: {line}: the cold tenure's open reads its delta region twice, which moves the round of every later command of its sweep: 46 cuts ahead of the first named checkpoint and 42 behind it, where 47 and 40 stood. A suffix step that the appender needs goes ahead of the page job: 47 cuts behind an acknowledged cover, where 46 stood. The identity folds each line's round"
+            "{reached}: {line}: a tenure behind an earlier suffix takes its first fill once its log opens, and a due suffix step and a due page leave in one lane job; the identity folds each line's round"
         );
     }
 }
@@ -4746,7 +4749,12 @@ fn older_images_planted(least: usize, journal: bool) {
             panic!("{what}: the takeover is not Live");
         };
         let (prefix, marks) = prefix_and_marks(&whole.ledger(), &warm_objects(), &served);
-        let wrong = |mark: &&String| !mark.starts_with("PREFIX:") && !mark.starts_with("DURABLE:");
+        let wrong = |mark: &&String| {
+            !mark.starts_with("PREFIX:")
+                && !mark.starts_with("DURABLE:")
+                && !(what.starts_with("payload unit")
+                    && mark.ends_with("ended Failed(IntegrityError)"))
+        };
         assert_eq!(
             marks.iter().find(wrong),
             None,
@@ -4803,8 +4811,11 @@ fn older_images_planted(least: usize, journal: bool) {
             .filter(|n| served.get(n) != clean.get(n))
             .collect();
         assert!(
-            lost.iter().all(|n| served.get(n) == Some(&Got::Missing)),
-            "payload unit {at}: an object over the planted place reads missing: {lost:?}"
+            lost.iter()
+                .all(|n| !matches!(served.get(n), None | Some(Got::Bytes(_)))),
+            "payload unit {at}: an object over the planted place hands out no byte. It reads missing where the \
+             older record names another key, and ends IntegrityError where the record names an earlier version of \
+             the object's own key: {lost:?}"
         );
         missed += lost.len();
     }
@@ -4850,7 +4861,7 @@ fn unit_0_of_an_earlier_publication_planted_in_the_named_slot_changes_nothing_th
         crate::host::serve::tests::inline(|| {
             let _facts = over.facts();
             let write = over.kind().map_or(BlockWrite::Atomic, |kind| kind.1);
-            let (mut choices, mut fills) = (Choices::of(3), 0);
+            let (mut choices, mut fills) = (Choices::of(12), 0);
             let (base, held, acquire) = match over {
                 Base::Warm => (warm_volume_certified(0), warm_objects(), Start::Owner),
                 _ => sealed_base(over, 1, shape, &mut choices, &mut fills)

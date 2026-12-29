@@ -211,6 +211,19 @@ impl Milestone {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeldCause {
+    Tail,
+    Unit,
+    LeftOut,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FillHold {
+    pub cause: HeldCause,
+    pub units: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct Record {
     phases: [PhaseReport; RECOVERY_PHASES],

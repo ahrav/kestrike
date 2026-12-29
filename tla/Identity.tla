@@ -149,6 +149,22 @@ Unbind(p, s) ==
         /\ table' = [table EXCEPT ![h].unbound = TRUE]
     /\ UNCHANGED <<epoch, tgen, admits, net, counts, clock, clientVars>>
 
+\* A client holds one live request on a wire slot and raises the slot's
+\* generation with each request, so a GET or a PUT BEGIN of a generation
+\* above the slot's watermark shows that the client left the GET the slot
+\* binds. The owner ends that GET with no row and no RESULT and frees its
+\* wire slot while its record drains, marked unbound; the watermark and any
+\* row the GET's own end retained stay, and the fresh generation then meets
+\* admission on a free binding. The rule reads the route alone and compares
+\* no generation of the bound record: behind a replacement a draining record
+\* may carry a generation above the new session's. A bound PUT keeps its
+\* binding, and the fresh generation is refused.
+Supersede(p, s, g) ==
+    /\ g > wire[p][s].mark /\ wire[p][s].active # 0 /\ table[wire[p][s].active].op = "GET"
+    /\ LET h == wire[p][s].active IN
+        /\ wire' = [wire EXCEPT ![p][s].active = 0] /\ table' = [table EXCEPT ![h].ended = TRUE, ![h].unbound = TRUE]
+    /\ UNCHANGED <<epoch, tgen, admits, net, counts, clock, clientVars>>
+
 \* Release drops the record once its custody drained. A release names the
 \* handle it frees and a table generation: it acts only on the handle the
 \* wire slot binds or on the peer's handle marked unbound, whose record the
@@ -368,6 +384,7 @@ Done ==
 Next ==
     \/ \E p \in Peers, s \in Slots, g \in Gens, op \in Ops : Admit(p, s, g, op) \/ Refuse(p, s, g, op)
     \/ \E p \in Peers, s \in Slots : End(p, s) \/ Unbind(p, s)
+    \/ \E p \in Peers, s \in Slots, g \in Gens : Supersede(p, s, g)
     \* A handle's generation grows once per release, at most Limit + 1 times at the shipped bounds.
     \/ \E p \in Peers, s \in Slots, h \in 1..Table, tg \in 1..(Limit + 1) : Release(p, s, h, tg)
     \/ WrongOp \/ Replay \/ Conflict \/ UnknownAnswer \/ Stale \/ UReply

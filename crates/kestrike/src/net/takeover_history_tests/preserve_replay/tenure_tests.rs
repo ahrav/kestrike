@@ -93,7 +93,8 @@ impl<'s, 'a> Tenure<'s, 'a> {
     }
 
     /// Slot service behind enough certifications for a retired slot that holds no right to return. Returns the retired
-    /// slots with no right left that wait for their removal record's block behind the last round.
+    /// slots with no right left that wait for their removal record's block, or for a certified end past it, behind the
+    /// last round.
     pub(super) fn serve(&self) -> usize {
         (0..8).fold(0, |_, _| {
             let _ = self
