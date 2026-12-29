@@ -3459,6 +3459,7 @@
           "The declared sets of the two builds part in the family `Frame` and no family states the delta region's length, so the gate refuses a `Start` and a `Rollback` between them by the frame's name alone, and a zone that crosses the frame's step by another road than the gate's wave meets the fault on each such owner.",
           "Ahead of such a crossing to the earlier build, `units` of each `nvme` and `hdd` volume record's `layout:` line are held against `units` of the `layout` line that the earlier build's `kestrike-inspect plan` prints for the owner file's values: a difference names a volume that the earlier build does not open."],
    "out": ["at least 256 and at most 16,384, where the plan before it laid out at most 1,024"]},
+  {"case": "a_committed_wave_holds_for_a_pair_once_its_side_reads_short_for_longer_than_the_window", "document": "docs/runbooks/failover/RB-control-plane.md", "region": [{"section": "## What the code does"}, {"flat": true}], "in": ["The new gate counts the time that a side reads short from its own first tick, and holds for that side once the count passes `{wave_window_us}`"]},
   {"case": "a_committed_wave_names_the_fault_of_an_earlier_build_over_a_local_volume_of_the_longer_delta_region",
    "document": "crates/kestrike/src/bin/kestrike-inspect.rs",
    "region": [],
