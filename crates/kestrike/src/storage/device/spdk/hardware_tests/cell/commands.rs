@@ -21,8 +21,8 @@ use super::exercise::{
 use super::exercise::{
     Ended, Exercise, Scene, USAGE, blank_book, caused_end_record, clean, composed, end_record,
     end_status, identity_serial, in_host_time, last_start, last_start_of_all, open_record,
-    open_row, opening, record_name, serial_held, serial_named, serve, start_reading, start_record,
-    started, successor_pattern, tenure_record, unopened,
+    open_row, opening, ordinals, record_name, serial_held, serial_named, serve, start_reading,
+    start_record, started, successor_pattern, tenure_record, unopened,
 };
 use super::extend::Extending;
 use super::inputs::{Base, Launch, Reader};
@@ -3672,6 +3672,26 @@ pub(crate) fn ledgered(
     Ok((ledger, book, strayed))
 }
 
+/// `formless` is `Ok` where the directory lists no name `cell-takeover.<start>`. A gated owner that enters a start under a
+/// takeover's form leaves that record, and the crash exercise's check judges its cycle. The record counts by its name,
+/// whatever it holds, also above the last start. One listing answers for every start, whose ordinals can lie far apart.
+///
+/// # Errors
+///
+/// `formless` names the record of the lowest such start and that check, and returns the words of [`ordinals`]' error: the
+/// listing's failure, an entry at such a name that is no regular file, and a name under the prefix with no ordinal.
+pub(crate) fn formless(dir: &Path) -> Result<(), String> {
+    let starts = ordinals(dir, "takeover");
+    let starts = starts.map_err(|error| format!("the takeover records: {error}"))?;
+    match starts.into_iter().min() {
+        None => Ok(()),
+        Some(start) => Err(format!(
+            "{} stands: the crash exercise's check judges the cycle of a takeover",
+            record_name("takeover", start)
+        )),
+    }
+}
+
 const CHECK_FORM: u64 = 1;
 
 const UNREPLACED: &str = "no reconciler and no provider runs on the cell, so nothing on the cell could start a \
@@ -3710,6 +3730,10 @@ pub(crate) fn check_report(
 /// A publication that fails, the check's own or the publisher's, exits 1 with the refusal `the check report:`
 /// and no `RESULT`. A publisher serves the one call it is handed to.
 ///
+/// With no `publisher` it refuses the cycle of a takeover ([`formless`]) with exit 2, ahead of the ledger, the
+/// connection and the report: this check knows no rule of a takeover, and its report would take the place of the
+/// crash exercise's.
+///
 /// The check holds the ledger's lock from its read of the ledger to its return, so its own publication runs
 /// under that lock. A caller that publishes a report behind the check's return hands a [`Seam::keeping`] and
 /// takes the lock over with the ledger, so that its publication runs under the same hold.
@@ -3733,6 +3757,9 @@ pub(crate) fn checked<'p, C: Call>(
         let workload = exercise.snapshot()?;
         let (pattern, _) = exercise.shaped(&workload, None)?;
         let (last, opening) = last_open(exercise, &workload)?;
+        if publisher.is_none() {
+            formless(dir)?;
+        }
         let start = started(dir, last, base)?;
         let clean = clean(dir, last, &opening, base)?;
         let (_, stands) = patterned(exercise, &workload)?;
