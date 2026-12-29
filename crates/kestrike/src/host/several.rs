@@ -122,6 +122,7 @@ impl Cost {
 pub enum Unfit {
     Arena { owner: usize, refused: String },
     Host(BudgetsRefusal),
+    Rings(String),
 }
 
 impl std::fmt::Display for Unfit {
@@ -129,6 +130,11 @@ impl std::fmt::Display for Unfit {
         match self {
             Self::Arena { owner, refused } => write!(f, "owner {owner}: {refused}"),
             Self::Host(refused) => write!(f, "{refused}"),
+            Self::Rings(lacks) => write!(
+                f,
+                "a process of several owners starts none: {}",
+                lacks.trim_end()
+            ),
         }
     }
 }
@@ -179,7 +185,9 @@ impl Several {
         host: &Host,
         locks: &Path,
         seating: &Seating<'_>,
+        rings: Result<(), String>,
     ) -> Result<Admitted, Unfit> {
+        rings.map_err(Unfit::Rings)?;
         let cost = self.cost()?;
         let seating = Seating {
             arena: cost.arena,
@@ -234,7 +242,12 @@ impl Several {
                 admitted: admitted.cost.owners,
             });
         }
-        bodies(owners, owner, said).map_err(Unstarted::Time)
+        bodies(owners, owner, self.ground(), said).map_err(Unstarted::Time)
+    }
+
+    pub fn ground(&self) -> Ground {
+        let first = self.owners.first().map(|planned| planned.plan.dataplane());
+        Ground::of(first.is_some_and(|dataplane| dataplane.dma.allow_no_iommu))
     }
 }
 
@@ -249,11 +262,55 @@ impl Admitted {
     }
 }
 
-pub fn stays(owner: usize) -> String {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ground {
+    Iommu,
+    Files,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Custody {
+    Parks,
+    Leaves,
+}
+
+impl Ground {
+    pub fn of(files: bool) -> Self {
+        match files {
+            true => Self::Files,
+            false => Self::Iommu,
+        }
+    }
+
+    fn custody(self) -> Custody {
+        match self {
+            Self::Iommu => Custody::Parks,
+            Self::Files => Custody::Leaves,
+        }
+    }
+
+    fn act(self) -> &'static str {
+        match self {
+            Self::Iommu => {
+                "the host's IOMMU contains its device: stop this process at its next planned restart, \
+                 and the owner starts with it"
+            }
+            Self::Files => {
+                "its range's files and the boot's mark stay behind this process's end: stop this \
+                 process at its next planned restart, and its next start proves the device quiet or \
+                 asks for a reboot"
+            }
+        }
+    }
+}
+
+pub fn stays(owner: usize, owners: usize, ground: Ground) -> String {
     format!(
-        "owner {owner} ended with a device of its registration not proven stopped: its arena stays mapped \
-         and the owner starts no more; keep this process running until it is contained, since its end \
-         gives the kernel memory that the device may still write; the boot's mark stands"
+        "owner {owner} ended with a device of its registration not proven stopped or with its teardown \
+         past its deadline: the other owners serve on, and range {owner} of the drive's {owners} is out \
+         until this process starts again; its arena stays mapped and the owner starts no more in this \
+         process; {}",
+        ground.act()
     )
 }
 pub fn unstarted(owner: usize, by: usize) -> String {
@@ -264,11 +321,12 @@ pub fn unstarted(owner: usize, by: usize) -> String {
     )
 }
 
-pub fn unwound(owner: usize) -> String {
+pub fn unwound(owner: usize, owners: usize, ground: Ground) -> String {
     format!(
-        "owner {owner} unwound outside its tenure: what its frame left mapped or registered is not known, \
-         so the owner starts no more; keep this process running until it is contained, since its end \
-         gives the kernel memory that a device may still write; the boot's mark stands"
+        "owner {owner} unwound outside its tenure: the other owners serve on, and range {owner} of the \
+         drive's {owners} is out until this process starts again; what its frame left mapped or \
+         registered is not known, so the owner starts no more in this process; {}",
+        ground.act()
     )
 }
 
@@ -327,6 +385,7 @@ impl<H: Holding> Holding for Watched<'_, H> {
 pub(crate) fn bodies<H, O>(
     owners: Owners<'_, H>,
     owner: &O,
+    ground: Ground,
     said: &(dyn Fn(String) + Sync),
 ) -> Result<Ran<H>, time_namespace::Refused>
 where
@@ -387,12 +446,12 @@ where
         let ending = match ending {
             Ok(ending) => {
                 if ending.held {
-                    said(stays(at));
+                    said(stays(at, ranges.len(), ground));
                 }
                 ending
             }
             Err(_) => {
-                said(unwound(at));
+                said(unwound(at, ranges.len(), ground));
                 Ending {
                     label: Some(Ended::Rerun),
                     planned: false,
@@ -521,6 +580,9 @@ where
         ports.up(owner, arena, registration, budget)?
     };
     let served = contain(|| serve(&mut up, registration, budget)).ok();
+    if served.is_none() {
+        super::panic_note::strike(owner);
+    }
     let _serial = serial.hold(Some(owner));
     let proven = ports.down(owner, up, registration);
     Ok(Ported { served, proven })
@@ -576,6 +638,7 @@ pub enum Closed<'l, 'a, N: Native> {
     },
     Kept {
         held: Held,
+        custody: Custody,
         drive: Box<Drive<'l, N>>,
         left: Left<'a>,
     },
@@ -599,8 +662,10 @@ pub fn close<'l, 'a, N: Native>(
         holder: mut drive,
         held,
     } = ran;
+    let custody = Ground::of(files.is_some()).custody();
     let kept = |held, drive: Drive<'l, N>, left| Closed::Kept {
         held,
+        custody,
         drive: Box::new(drive),
         left,
     };
@@ -632,6 +697,7 @@ pub fn close<'l, 'a, N: Native>(
         },
         Err(drive) => Closed::Kept {
             held: Held::Detach,
+            custody,
             drive,
             left: Left::Undone(undone),
         },

@@ -663,7 +663,7 @@ fn behind_a_lost_port_no_port_attaches_and_the_neighbour_s_own_stop_still_proves
 #[test]
 fn an_owner_that_the_ports_do_not_name_is_refused_with_no_step() {
     let env = Environment::detached();
-    let supervisor = Arc::new(Recorder::new());
+    let supervisor = Arc::new(crate::native::Asked::default());
     let said = |line: String| panic!("{line}");
     let ports = OwnerPorts::new(env.registrations(), "", Vec::new(), supervisor, None, &said);
     let arena = new_arena_of_config();

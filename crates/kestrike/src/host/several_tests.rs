@@ -3,8 +3,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use super::{
-    Cost, Places, Planned, Ported, Ports, Road, Several, Unfit, Unplaced, Unplanned, Unstarted,
-    ported, road,
+    Cost, Ground, Places, Planned, Ported, Ports, Road, Several, Unfit, Unplaced, Unplanned,
+    Unstarted, ported, road, stays, unwound,
 };
 use crate::bind::OwnerLock;
 use crate::bind::authority_tests::Setup;
@@ -262,13 +262,14 @@ fn a_process_that_the_host_s_memory_processors_or_hugepages_do_not_hold_is_refus
         Box::leak((0..count as u32).collect::<Vec<u32>>().into_boxed_slice())
     };
     let four = seating(processors(2 * own));
-    let refused = |locks: &Path, seating: &Seating<'_>| match two.admitted(host, locks, seating) {
-        Err(Unfit::Host(BudgetsRefusal::Owners { owners: 2, short })) => short,
-        other => panic!(
-            "a process of two owners is refused whole: {:?}",
-            other.map(|_| ())
-        ),
-    };
+    let refused =
+        |locks: &Path, seating: &Seating<'_>| match two.admitted(host, locks, seating, Ok(())) {
+            Err(Unfit::Host(BudgetsRefusal::Owners { owners: 2, short })) => short,
+            other => panic!(
+                "a process of two owners is refused whole: {:?}",
+                other.map(|_| ())
+            ),
+        };
     let locks = stated(host, memory - 1024, pages);
     let short = refused(&locks, &four);
     assert!(
@@ -298,7 +299,38 @@ fn a_process_that_the_host_s_memory_processors_or_hugepages_do_not_hold_is_refus
         "no refusal wrote an entry"
     );
     let locks = stated(host, memory, pages + heap.div_ceil(HUGEPAGE));
-    let admitted = two.admitted(host, &locks, &four).ok();
+    let older = crate::native::unkept(false, spdk_sys::ENA_START_MARK).map_or(Ok(()), Err);
+    let lacking = match two.admitted(host, &locks, &four, older) {
+        Err(unfit @ Unfit::Rings(_)) => unfit.to_string(),
+        other => panic!(
+            "a driver that frees a ring its card addresses starts no owner: {:?}",
+            other.map(|_| ())
+        ),
+    };
+    let named = format!(
+        "a process of several owners starts none: the linked ENA driver lacks {}: ",
+        spdk_sys::ENA_START_MARK
+    );
+    assert!(
+        lacking.starts_with(&named) && !lacking.ends_with('\n'),
+        "the refusal names the mark that the driver lacks, on one line: {lacking}"
+    );
+    let locks = stated(host, memory - 1024, pages);
+    let older = crate::native::unkept(false, spdk_sys::ENA_START_MARK).map_or(Ok(()), Err);
+    assert!(
+        matches!(
+            two.admitted(host, &locks, &four, older),
+            Err(Unfit::Rings(_))
+        ),
+        "the driver is asked ahead of the host's table"
+    );
+    assert_eq!(
+        entries(&locks),
+        Vec::<String>::new(),
+        "the refusal wrote no entry"
+    );
+    let locks = stated(host, memory, pages + heap.div_ceil(HUGEPAGE));
+    let admitted = two.admitted(host, &locks, &four, Ok(())).ok();
     assert_eq!(admitted.map(|admitted| admitted.cost()), Some(cost));
     assert_eq!(
         entries(&locks),
@@ -473,12 +505,15 @@ enum Turn {
     Serves,
     Strikes,
     StrikesBare,
+    Resumes,
+    Overdue,
 }
 
 struct Framed {
     dir: PathBuf,
     ports: Lone,
     turn: Turn,
+    asked: std::sync::Arc<crate::native::Asked>,
     ends: Mutex<Vec<End>>,
     ported: Mutex<Vec<Ported<u32>>>,
 }
@@ -500,6 +535,7 @@ impl Framed {
                 downs: AtomicU32::new(0),
             },
             turn,
+            asked: std::sync::Arc::default(),
             ends: Mutex::default(),
             ported: Mutex::default(),
         }
@@ -590,11 +626,12 @@ impl Owner for Framed {
             |_: &mut DeviceLease, _: &mut ArenaRegistration<'_>, _: &mut EngineBudget| match self
                 .turn
             {
-                Turn::Serves => {
+                Turn::Serves | Turn::Overdue => {
                     let free = self.ports.serial.try_hold().is_some();
                     self.ports.guarded.lock().unwrap().push(!free);
                     7
                 }
+                Turn::Resumes => std::panic::resume_unwind(Box::new("raised again past the hook")),
                 _ => panic!("planted in a turn behind the port"),
             };
         let ported = match self.turn {
@@ -636,7 +673,11 @@ impl Owner for Framed {
     }
 
     fn watchdog(&self) -> Result<Watchdog, String> {
-        Ok(registration_tests::watchdog())
+        if self.turn != Turn::Overdue {
+            return Ok(registration_tests::watchdog());
+        }
+        let asked: std::sync::Arc<dyn crate::native::Supervisor> = self.asked.clone();
+        Watchdog::arm(std::time::Duration::ZERO, asked).map_err(|error| error.to_string())
     }
 
     fn patience(&self) -> std::time::Duration {
@@ -1026,7 +1067,8 @@ fn eight_owners_of_one_process_each_serve_behind_their_own_port_and_hold_a_proce
         now_us: &mut now_us,
         park: &mut park,
     };
-    let ran = super::bodies(owners, &crowd, &said).expect("the initial time namespace is admitted");
+    let ran = super::bodies(owners, &crowd, Ground::Iommu, &said)
+        .expect("the initial time namespace is admitted");
     assert_eq!(
         (ran.over, &ran.held[..], told.lock().unwrap().len()),
         (Over::Requested, &[][..], 0),
@@ -1083,4 +1125,110 @@ fn eight_owners_of_one_process_each_serve_behind_their_own_port_and_hold_a_proce
         (OWNERS, OWNERS),
         "eight owners hold eight processors and eight entries of the host's table"
     );
+}
+
+#[test]
+fn a_held_end_and_a_contained_panic_say_first_that_the_others_serve_then_the_range_that_is_out_and_the_act_of_their_ground()
+ {
+    for (ground, own, other) in [
+        (
+            Ground::Iommu,
+            "the host's IOMMU contains its device",
+            "the boot's mark",
+        ),
+        (
+            Ground::Files,
+            "its range's files and the boot's mark stay behind this process's end",
+            "IOMMU",
+        ),
+    ] {
+        for line in [stays(5, 8, ground), unwound(5, 8, ground)] {
+            let at = |words: &str| {
+                line.find(words)
+                    .unwrap_or_else(|| panic!("{ground:?} lacks {words:?}: {line}"))
+            };
+            let serves = at("the other owners serve on");
+            let out = at("range 5 of the drive's 8 is out until this process starts again");
+            let never = at("the owner starts no more in this process");
+            let act = at("stop this process at its next planned restart");
+            assert!(
+                serves < out && out < never && never < at(own) && at(own) < act,
+                "{ground:?}: the neighbours, the range, the owner, the ground and the act, in that order: {line}"
+            );
+            for gone in [
+                "keep this process running",
+                "gives the kernel memory",
+                other,
+            ] {
+                assert!(!line.contains(gone), "{ground:?} says {gone:?}: {line}");
+            }
+        }
+    }
+    assert_eq!(
+        (ranges(2).ground(), Ground::of(true), Ground::of(false)),
+        (Ground::Iommu, Ground::Files, Ground::Iommu),
+        "a plan that admits no host without an IOMMU stands on the IOMMU"
+    );
+    let next = stays(0, 2, Ground::Files);
+    assert!(
+        next.ends_with("its next start proves the device quiet or asks for a reboot"),
+        "{next}"
+    );
+}
+
+#[test]
+fn an_owner_whose_teardown_passes_its_deadline_ends_held_behind_a_supervisor_that_returns() {
+    let overdue = Framed::new(true, Turn::Overdue);
+    let (ending, end, ported) = overdue.ran();
+    assert_eq!(
+        ported,
+        Some(Ported {
+            served: Some(7),
+            proven: true
+        }),
+        "premise: the port's own stop is proven"
+    );
+    let step = end.undo.map(|refused| refused.step);
+    assert_eq!(
+        (step, overdue.asked.requests()),
+        (Some(crate::native::RegistrationStep::Watchdog), 1),
+        "the undo stops at the deadline, and the supervisor is asked once and returns: {end:?}"
+    );
+    assert!(
+        ending.held && end.unproven && end.kept.arena > 0,
+        "the owner starts no more and its arena stays mapped: {end:?}"
+    );
+    assert!(
+        !ending.lost,
+        "a deadline is no lost port: the neighbours' next starts stand"
+    );
+}
+
+#[test]
+fn a_serving_that_unwinds_past_the_hook_counts_against_its_owner_with_no_note() {
+    let id = "host::several::tests::a_serving_that_unwinds_past_the_hook_counts_against_its_owner_with_no_note";
+    crate::exact_child::run(id, std::time::Duration::from_secs(120), || {
+        let beside = crate::host::panic_note::mark(1);
+        let resumed = Framed::new(true, Turn::Resumes);
+        let (ending, end, ported) = resumed.ran();
+        assert_eq!(
+            ported,
+            Some(Ported {
+                served: None,
+                proven: true
+            })
+        );
+        assert_eq!(
+            (end.note.is_some(), end.unwound, end.struck, ending.held),
+            (false, false, true, false),
+            "the hook saw no panic and the port's call contained the unwind, and the end still counts one: {end:?}"
+        );
+        assert!(
+            !beside.struck(),
+            "the neighbour's mark reads no panic of owner 0"
+        );
+        let served = Framed::new(true, Turn::Serves);
+        let (_, end, _) = served.ran();
+        assert!(!end.struck, "a whole tenure counts none: {end:?}");
+    });
 }

@@ -14,9 +14,10 @@ use crate::host::config::Config;
 use crate::host::link::Incarnation;
 use crate::host::owner_body::{End, Held, Kept, Owner, Report, Step, Tenure};
 use crate::host::owners::Holding;
+use crate::host::panic_note::Mark;
 use crate::host::plan::Plan;
 use crate::native::{
-    ArenaRegistration, DeviceStopped, DmaPolicy, Registrations, Supervisor, Watchdog,
+    ArenaRegistration, Asked, DeviceStopped, DmaPolicy, Registrations, Supervisor, Watchdog,
 };
 use crate::storage::device::Native;
 
@@ -67,6 +68,7 @@ pub struct Frame<'l, 'f, 't, P: Platform, N: Native, U> {
     pub budget: &'f mut EngineBudget,
     pub stop: &'f AtomicBool,
     pub report: &'f Report<'f>,
+    pub panics: Mark,
 }
 
 pub trait Serves<P: Platform, N: Native, Q: Ports<P>>: Sync {
@@ -297,6 +299,7 @@ where
             seat,
             stop,
             report,
+            panics,
             ..
         } = held;
         if let Err(unlent) = lock.lend_entry(seat.entry().clone()) {
@@ -325,6 +328,7 @@ where
                 budget,
                 stop,
                 report,
+                panics,
             })
         };
         let (ports, serial) = (self.parts.ports, &self.serial);
@@ -383,7 +387,7 @@ where
     }
 
     fn ended(&self, owner: usize, end: End) {
-        let whole = end.kept.is_none() && end.undo.is_none() && !end.unwound;
+        let whole = end.kept.is_none() && end.undo.is_none() && !end.unwound && !end.struck;
         if whole {
             return;
         }
@@ -391,9 +395,10 @@ where
         let note = end.note.map(|note| format!("; {}", note.text));
         (self.parts.said)(format!(
             "owner {owner}: its end kept {storage} bytes of its storage and {arena} bytes of its arena \
-             mapped; its undo: {:?}; unwound: {}{}",
+             mapped; its undo: {:?}; unwound: {}; a panic counts against it: {}{}",
             end.undo,
             end.unwound,
+            end.struck,
             note.unwrap_or_default()
         ));
     }
@@ -475,7 +480,7 @@ impl<H: Holding> Holding for Guarded<'_, H> {
 
 pub struct Linux<'e> {
     registrations: &'e Registrations,
-    supervisor: Arc<dyn Supervisor>,
+    supervisor: Arc<Asked>,
 }
 
 impl<'e> Linux<'e> {
@@ -484,7 +489,7 @@ impl<'e> Linux<'e> {
     /// The caller holds one lock around each [`Frames::register`] call and around the undo of each
     /// registration that call returned. Every call that changes the DPDK heap's size between the first
     /// registration and the last undo holds the same lock.
-    pub unsafe fn new(registrations: &'e Registrations, supervisor: Arc<dyn Supervisor>) -> Self {
+    pub unsafe fn new(registrations: &'e Registrations, supervisor: Arc<Asked>) -> Self {
         Self {
             registrations,
             supervisor,
@@ -544,7 +549,8 @@ impl<'e> Frames for Linux<'e> {
     }
 
     fn watchdog(&self, deadline: Duration) -> Result<Watchdog, String> {
-        let armed = Watchdog::arm(deadline, Arc::clone(&self.supervisor));
+        let supervisor: Arc<dyn Supervisor> = self.supervisor.clone();
+        let armed = Watchdog::arm(deadline, supervisor);
         armed.map_err(|error| format!("the undo's watchdog: {error}"))
     }
 }

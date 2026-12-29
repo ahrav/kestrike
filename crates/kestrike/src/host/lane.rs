@@ -725,12 +725,14 @@ where
         // The client crosses to the thread on this channel, behind a placement that held.
         let (handing, handed) = mpsc::sync_channel(1);
         let queue = Arc::clone(&waiting);
+        let owner = super::panic_note::owner();
         let builder = std::thread::Builder::new().name("store-lane".to_owned());
         #[expect(
             clippy::disallowed_methods,
             reason = "the simulation worker sets INLINE_RECOVERY to run store-lane jobs on its own thread"
         )]
         let handle = builder.spawn_scoped(scope, move || {
+            super::panic_note::adopt(owner);
             let _closed = Closed(&queue);
             // The sender drops before `_closed` marks the thread gone, so a poll that reads the mark finds the
             // channel disconnected once it is empty.

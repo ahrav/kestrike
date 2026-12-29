@@ -17,7 +17,7 @@ use crate::native::ena::EnaPort;
 use crate::native::env::{Lcore, Registrations};
 use crate::native::handoff::Handoff;
 use crate::native::registration::{ArenaRegistration, DeviceStopped};
-use crate::native::watchdog::Supervisor;
+use crate::native::watchdog::{Asked, Supervisor};
 use crate::storage::{BufferArena, EngineBudget, Platform};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -286,7 +286,7 @@ impl<'e> OwnerPorts<'e> {
         registrations: &'e Registrations,
         probe: &'e str,
         owners: Vec<PortOf<'e>>,
-        supervisor: Arc<dyn Supervisor>,
+        supervisor: Arc<Asked>,
         lines: Option<&'e Handoff>,
         said: &'e (dyn Fn(String) + Sync),
     ) -> Self {

@@ -36,6 +36,7 @@
 //! worker idle, and [`Reserved::begin`] stamps the deadline's start under
 //! the lock and wakes the worker.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -53,6 +54,21 @@ pub trait Supervisor: Send + Sync {
     /// effect; a supervisor that observes no such proof reports `false`.
     fn verified(&self) -> bool {
         false
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Asked(AtomicU32);
+
+impl Asked {
+    pub fn requests(&self) -> u32 {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+impl Supervisor for Asked {
+    fn contain(&self) {
+        self.0.fetch_add(1, Ordering::AcqRel);
     }
 }
 

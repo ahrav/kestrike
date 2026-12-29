@@ -586,7 +586,12 @@ impl Start<'_> {
             arena: 0,
             bind: &bound,
         };
-        if let Err(unfit) = several.admitted(self.host, self.locks, &seating) {
+        if let Err(unfit) = several.admitted(
+            self.host,
+            self.locks,
+            &seating,
+            kestrike::native::rings_kept(),
+        ) {
             return self.ended(End::Failed, unfit);
         }
         let line = "the host's table admits the owners; this build composes no holder of the drive and no \

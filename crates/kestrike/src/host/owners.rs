@@ -418,7 +418,10 @@ impl<'s, 'e, H: Holding, E: Send> Turns<'s, 'e, H, E> {
                             clippy::disallowed_methods,
                             reason = "the loop runs each incarnation on its own thread; a simulation steps its owners on one thread and calls no `run`"
                         )]
-                        let spawned = named.spawn_scoped(self.scope, move || body(start));
+                        let spawned = named.spawn_scoped(self.scope, move || {
+                            super::panic_note::adopt(Some(at));
+                            body(start)
+                        });
                         spawned.ok()
                     });
                     match spawned {
