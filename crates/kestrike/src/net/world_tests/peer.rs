@@ -200,7 +200,7 @@ impl<'s, 'm> Peer<'s, 'm> {
         }
         match code {
             PEER_OWNER_POLL => {
-                let (before, report, due, outcome) = poll_owner(&mut self.scene, now);
+                let (before, report, due, outcome) = poll_owner(&mut self.scene.owner, now);
                 check_turn_limits(&self.scene.owner, (&before, &report), batch, wake);
                 self.owner_due = due;
                 (outcome, false)

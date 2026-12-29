@@ -1841,23 +1841,28 @@ pub(super) fn judge_recovery(ran: &super::recovery::Ran) -> (Terminal, Option<Vi
     (terminal, violation)
 }
 
-/// Changes a payload byte of the record the owner binds under key `name`
-/// on the device, once it binds one; returns whether it did.
-pub(super) fn change_published(scene: &super::Scene<'_, '_>, name: u8) -> bool {
-    let Some(range) = bound_media(scene, name) else {
+/// Changes a payload byte of the record the owner of `media` binds under
+/// key `name` on the device `control` reads, once it binds one; returns
+/// whether it did.
+pub(super) fn change_published(
+    media: &crate::net::observe::Media<'_>,
+    control: &crate::storage::owner_fixture::SimControl,
+    name: u8,
+) -> bool {
+    let Some(range) = bound_media(media, name) else {
         return false;
     };
-    flip_payload(&scene.control, range);
+    flip_payload(control, range);
     true
 }
 
-/// The device byte range of the record the owner binds under key `name`.
+/// The device byte range of the record the owner of `media` binds under
+/// key `name`.
 pub(super) fn bound_media(
-    scene: &super::Scene<'_, '_>,
+    media: &crate::net::observe::Media<'_>,
     name: u8,
 ) -> Option<std::ops::Range<usize>> {
     let (mut bindings, mut facts, mut buffer) = (Vec::new(), Vec::new(), Vec::new());
-    let media = scene.media();
     let storage = media.storage();
     if storage.bindings_into(&mut bindings).is_err() || storage.slot_facts_into(&mut facts).is_err()
     {
