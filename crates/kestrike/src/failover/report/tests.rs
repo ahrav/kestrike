@@ -4411,7 +4411,8 @@ fn largest(at: usize) -> VolumeEntry {
 
 /// REPORT-BOUNDED at the bound: a report of `MAX_ENTRIES` entries with every field at its largest value seals to
 /// the length of a full report of `SCHEMA` and accepts to the equal report, and the same entries with every member
-/// of schema 13 at its largest value, sealed at schema 14, are exactly `MAX_LEN` bytes and accept to the equal report.
+/// of schema 13 at its largest value, sealed at schema 13 and at schema 14, each with the last recovery check of
+/// its schema, are exactly `MAX_LEN` bytes and accept to the equal report.
 #[test]
 fn a_maximum_report_seals_and_accepts_at_max_len() {
     let top = known(u64::MAX, u64::MAX);
@@ -4513,16 +4514,31 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
         })
         .collect();
     let id = (expected.writer.host, &KEY, expected.writer.boot);
-    let newest =
-        super::form_tests::sealed_as::<ENTRY_13>(14, id, &host, &widest, (u64::MAX - 1, u64::MAX));
-    assert_eq!((newest.len(), MAX_LEN), (78_562, 78_562));
-    let report = Reader::default().accept(&newest, key_of).unwrap();
-    let expected = HostReport {
-        schema: 14,
-        entries: widest,
-        ..expected
-    };
-    assert_eq!(report, expected);
+    // Schema 13 holds the recovery checks up to `Window`, and schema 14 the label behind it.
+    for (schema, check) in [
+        (13, RecoveryCheck::Window),
+        (14, RecoveryCheck::GeometryMismatch),
+    ] {
+        let widest: Vec<VolumeEntry> = (widest.iter())
+            .map(|entry| VolumeEntry {
+                recovery: Recovery {
+                    check: Some(check),
+                    ..entry.recovery
+                },
+                ..*entry
+            })
+            .collect();
+        let slot = (u64::MAX - 1, u64::MAX);
+        let sealed = super::form_tests::sealed_as::<ENTRY_13>(schema, id, &host, &widest, slot);
+        assert_eq!((sealed.len(), MAX_LEN), (78_562, 78_562), "schema {schema}");
+        let report = Reader::default().accept(&sealed, key_of).unwrap();
+        let expected = HostReport {
+            schema,
+            entries: widest,
+            ..expected.clone()
+        };
+        assert_eq!(report, expected, "schema {schema}");
+    }
 }
 
 #[test]

@@ -585,12 +585,13 @@ fn each_check_variant_reads_the_label_of_its_name() {
     for label in super::super::CHECKS {
         assert!(labels.contains(label), "{label:?} has no producing check");
     }
-    // One value of the driver check reads a label of its own in the restart and in the takeover, and the two other
+    // One value of the driver check reads a label of its own in the restart and in the takeover, and the other
     // values read `Driver`.
     for (driver, label) in [
         (Driver::GeometryMismatch, RecoveryCheck::GeometryMismatch),
         (Driver::LiveQueues, RecoveryCheck::Driver),
         (Driver::KernelBinding, RecoveryCheck::Driver),
+        (Driver::StaleRecord, RecoveryCheck::Driver),
     ] {
         let read = [
             RecoveryCheck::from(&restart::Check::Driver(driver)),

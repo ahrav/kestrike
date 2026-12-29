@@ -122,6 +122,13 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
     // A schema-13 report has the bytes of a schema-14 one between its schema field and its tag.
     let body = 6..thirteen.len() - TAG_LEN;
     assert_eq!(thirteen[body.clone()], fourteen[body]);
+    // The tag covers the schema field: each report under the other's number, with its own tag, is refused.
+    for (sealed, other) in [(&fourteen, 13_u16), (&thirteen, 14)] {
+        let mut renumbered = sealed.clone();
+        renumbered[4..6].copy_from_slice(&other.to_be_bytes());
+        let refused = Reader::default().accept(&renumbered, key);
+        assert_eq!(refused, Err(ReportError::Tag), "schema {other}");
+    }
     let fifth = Reader::default().accept(&thirteen, key).unwrap();
     assert_eq!((fifth.schema, fifth.entries), (13, vec![counting]));
     let mut reader = Reader::default();
