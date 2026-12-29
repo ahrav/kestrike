@@ -4383,7 +4383,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if reading != PageZero::Unfenced {
             return Ok(reading);
         }
-        if tenure.value().spare != Some(spare) {
+        if tenure.value().spare != Some(spare) || tenure.value().standby.is_some() {
             return Err(ReconcileError::Conflict);
         }
         let receipt = self.unheld(shard, after.active)?;
