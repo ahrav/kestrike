@@ -7,7 +7,7 @@ const WIDE: u8 = 48;
 const GROW: Plan = Plan {
     keys: WIDE,
     fill_to: 46,
-    ..Plan::of(3_000, 150)
+    ..Plan::of(3_000, 130)
 };
 
 const READ: Plan = Plan {
