@@ -68,7 +68,6 @@ use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{ControlPlane, InstanceId, Peer};
 use crate::failover::detect::host::Revalidated;
 use crate::failover::flip::{VolumeMismatch, volume_state};
-use crate::failover::fresh::resume::resumes;
 use crate::failover::fresh::{self, Refusals};
 use crate::failover::identity::Key as ReservationKey;
 use crate::failover::poll::Holder;
@@ -566,7 +565,7 @@ where
             };
             let mut exit = restart_exit(&refused);
             let mut cause = Cause::Restart(refused.check.clone());
-            if refused.check == Check::Unheld && resumes() {
+            if refused.check == Check::Unheld {
                 let fresh = inputs::fresh(inputs);
                 let (shard, volume) = (inputs.shard(), inputs.holder().volume);
                 recovery.start(RecoveryKind::Fresh, now_us);
@@ -719,17 +718,27 @@ where
                 recovery.refuse(refusal);
             }
             // The sequence's check is the cause. The attach error the fencer kept stands in its place only behind
-            // the three checks that refuse behind a failed connect and name no cause of their own.
+            // the checks that refuse behind a failed connect and name no cause of their own: a sequence's ready
+            // step, and its host ID step, which a restart and a takeover reach behind an install that could not
+            // confirm the host identifier.
             let unnamed = matches!(
                 check,
                 Some(
-                    Cause::Restart(restart::Check::Ready(_))
-                        | Cause::Takeover(crate::failover::takeover::Check::Ready(_))
+                    Cause::Restart(restart::Check::Ready(_) | restart::Check::HostId(_))
+                        | Cause::Takeover(
+                            crate::failover::takeover::Check::Ready(_)
+                                | crate::failover::takeover::Check::HostId(_)
+                        )
                         | Cause::Fresh(fresh::Check::HostId(_))
                 )
             );
             let attach = fencer.refused_attach().filter(|_| unnamed).cloned();
             let cause = attach.map(|error| Cause::Open(OpenReason::Driver(error)));
+            let late = fencer.passed_deadline();
+            let cause = cause.or(check).map(|cause| match late {
+                true => Cause::Late(Box::new(cause)),
+                false => cause,
+            });
             // A sequence that refused ahead of its connect never called its connector, and the admission
             // closure of a single-reach fencer stays the caller's whether the sequence called it or not.
             // `released` drops each inside a boundary of its own: an unwind of either drop changes the exit as
@@ -739,7 +748,7 @@ where
                 exit,
                 device,
                 refusal,
-                cause: cause.or(check),
+                cause,
                 bumped: false,
             };
             Err(match burst {
@@ -1147,8 +1156,12 @@ where
             _ => None,
         };
         let renews = match &read {
-            Ok((Role::Unnamed | Role::Standby { .. }, volume, shard)) => restates(volume, shard),
-            _ => false,
+            Ok((role @ (Role::Unnamed | Role::Standby { .. }), volume, shard))
+                if restates(volume, shard) =>
+            {
+                Some((*role, volume.clone(), *shard))
+            }
+            _ => None,
         };
         let mut stood = None;
         if let Ok((Role::Unnamed | Role::Standby { .. } | Role::Retired, volume, shard)) = &read {
@@ -1315,19 +1328,36 @@ where
                 ended
             }
         })();
-        if let (None, true, Some(admitted)) = (&ended, renews, stated) {
-            let enrolling = Enrolling::from((&holder, admitted));
-            let bounds = inputs.bounds();
-            let renewed = enroll_standby(
-                standby,
-                inputs.shard(),
-                enrolling,
-                &bounds,
-                client,
-                &mut persist,
-            );
-            if let Ok(pair) = renewed {
-                recovery.settle(pair, Barrier::Settled);
+        if let (None, Some((role, volume, shard)), Some(admitted)) = (&ended, &renews, stated) {
+            let refused = vetted(&mut *vet, client, *role, (volume, shard)).err();
+            let unadmitted = StatedLimits {
+                admitted: false,
+                ..admitted
+            };
+            let limits = match &refused {
+                None => Some(admitted),
+                Some(Exit::Fault(_)) => {
+                    Some(unadmitted).filter(|limits| volume.stated(holder.host) != Some(*limits))
+                }
+                Some(_) => None,
+            };
+            if let Some(limits) = limits {
+                let enrolling = Enrolling::from((&holder, limits));
+                let bounds = inputs.bounds();
+                let renewed = enroll_standby(
+                    standby,
+                    inputs.shard(),
+                    enrolling,
+                    &bounds,
+                    client,
+                    &mut persist,
+                );
+                if let Ok(pair) = renewed {
+                    recovery.settle(pair, Barrier::Settled);
+                }
+            }
+            if let Some(exit) = refused {
+                return Some(Err(exit));
             }
         }
         // Takeover takes precedence over shard write-back in each view period.

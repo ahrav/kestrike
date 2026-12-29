@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-units-charged-apart-from-the-retired-allowance-return-only-at-zero-rights-behind-a-durable-removal",
+  "kind": "contract-change",
+  "changed": "I2 of the invariant of units-charged-apart-from-the-retired-allowance-return-only-at-zero-rights-behind-a-durable-removal. The old words: \"a unit whose removal a block records joins only once that block lies inside the durable prefix\". The new words: \"a unit whose removal a block records joins only once that block lies below the lower of the durable prefix and the certified end that the store acknowledged\". Slot service loads the lower of the durable prefix and the certified end that the store acknowledged, and while admission is open it returns no slot whose removal's block lies at or above that bound (Walk of crates/kestrike/src/storage/release.rs). The record's tests gain the case that holds the certified end, and its reference says that the fixture of the other storage cases sets the volume's certified end above every block.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "units-charged-apart-from-the-retired-allowance-return-only-at-zero-rights-behind-a-durable-removal",
+    "reason": "The invariant states the bound. storage::volume::removed_slot_tests::a_slot_removed_under_an_open_suffix_returns_only_behind_a_certified_end_past_its_block services slots with the block durable and the certified end below the block and at it, where no unit returns, and with the end one past it, where the units return."
+  }
+}

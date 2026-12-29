@@ -6,9 +6,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use super::{
-    Announce, Begun, Composition, Device, Ending, Fell, Held, OPEN, OpenLine, Opening, Point,
-    Serving, Stopped, UNANNOUNCED, UNCOMPOSED, UNVETTED, UNWINDOWED, Unbegun, Waiting, begin,
-    dutied, incarnate, settle, unserved, written,
+    Announce, Begun, Composition, Device, Ending, Fell, Held, OPEN, OpenLine, Opening, PassShape,
+    Point, Serving, Stopped, UNANNOUNCED, UNCOMPOSED, UNVETTED, UNWINDOWED, Unbegun, Waiting,
+    begin, dutied, incarnate, settle, unserved, written,
 };
 use crate::failover::admission::AdmissionError;
 use crate::failover::arbiter::Partition;
@@ -66,6 +66,7 @@ use crate::net::link::{Faults, network};
 use crate::net::owner_tests::{Mux, collect, keyed_client};
 use crate::net::ownership::{ActivatedEpoch, ShardGeneration};
 use crate::net::{KEY_LEN, Keys, Outcome as Fetched, Owner, Releases, SessionState};
+use crate::storage::checkpoint::Cut;
 use crate::storage::device::connect::ConnectError;
 use crate::storage::device::sim::{Media, SimControl, Unwind};
 use crate::storage::gate_fixture::{
@@ -114,6 +115,8 @@ mod held_sequence;
 
 #[path = "incarnation_close_tests.rs"]
 mod close;
+#[path = "incarnation_refused_starts_tests.rs"]
+mod refused_starts;
 
 #[path = "incarnation_owners_tests.rs"]
 mod owners;
@@ -443,6 +446,12 @@ struct Drive<'d> {
     attached: Box<dyn FnMut() -> bool>,
     /// The code with which the arena's platform refuses `lock_program`.
     unlocked: Option<OsCode>,
+    /// The attach error of an install that refused on the attached driver: the connect hands the driver back
+    /// unready with it, in place of a connected pair.
+    unready: Option<SpdkAttachError>,
+    /// Makes the caller's stop prove the stop of a fencer's table that still owns a command, where it refuses
+    /// such a table otherwise.
+    stops_table: bool,
     /// When `word` is `Some`, the harness uses it as the incarnation's stop word.
     word: Option<&'d AtomicBool>,
 }
@@ -526,6 +535,8 @@ impl Drive<'_> {
             keyed: None,
             attached: Box::new(|| true),
             unlocked: None,
+            unready: None,
+            stops_table: false,
             word: None,
         }
     }
@@ -819,6 +830,8 @@ fn incarnation_over(
         keyed,
         mut attached,
         unlocked,
+        unready,
+        stops_table,
         word,
     } = drive;
     let (disk, control) = world.driver();
@@ -875,7 +888,7 @@ fn incarnation_over(
     let (endpoint, outside) = match keyed {
         None => (endpoint(&wire, &receive), None),
         Some((keys, held)) => {
-            let (client_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
+            let (client_end, owner_end, net) = network(64, 8400, 21, [Faults::default(); 2]);
             let client = keyed_client(0, &held, &client_pool, &releases, client_end);
             let endpoint = Endpoint {
                 keys,
@@ -920,9 +933,13 @@ fn incarnation_over(
     let connect = move || {
         connecting();
         halting.store(stop_at_connect, Ordering::Release);
-        match refused {
-            Some(error) => Err(ConnectError::Attach(error)),
-            None => Ok((disk, pair)),
+        match (refused, unready) {
+            (Some(error), _) => Err(ConnectError::Attach(error)),
+            (None, Some(error)) => {
+                let install = crate::storage::device::connect::Unready::Install(error);
+                Err(ConnectError::Unready(Box::new(disk), install))
+            }
+            (None, None) => Ok((disk, pair)),
         }
     };
     let incarnation = Composition {
@@ -1086,6 +1103,10 @@ fn incarnation_over(
             Held::Unwound(transport) => Handed::Unwound(transport.is_some(), device.driver_calls()),
         }));
         match held {
+            Held::Table { table, .. } if stops_table => {
+                drop(crate::host::fencer_tests::stop(table, &device));
+                Ok(())
+            }
             Held::Driver { .. } | Held::Transport(_) if !unproven => Ok(()),
             Held::Driver { .. }
             | Held::Table { .. }
@@ -2501,9 +2522,9 @@ fn a_fencer_that_keeps_a_command_hands_its_table_to_the_caller_s_stop() {
         open_lines(&ran),
         [
             "open volume=vol-0123456789abcdef0 incarnation=3 refused restart::Check::FirstReport \
-          failed=Failed(None)"
+          failed=Failed(None) deadline=passed"
         ],
-        "the open line keeps the check's field behind its code"
+        "the open line keeps the check's field behind its code, and the passed deadline behind both"
     );
     let ending = ran.ending.expect("a restart role runs its sequence");
     assert!(
@@ -2512,7 +2533,8 @@ fn a_fencer_that_keeps_a_command_hands_its_table_to_the_caller_s_stop() {
         ending.exit
     );
     let check = restart::Check::FirstReport(restart::Failed(None));
-    assert_eq!(ending.open, Opening::Refused(Cause::Restart(check)));
+    let late = Cause::Late(Box::new(Cause::Restart(check)));
+    assert_eq!(ending.open, Opening::Refused(late));
     assert_eq!(commands(&world.registry), ["report"]);
     assert_eq!(shard_now(&world.store).attempts, 4, "no bump");
     assert_eq!(ran.custody, Some(Handed::Table));
@@ -3232,7 +3254,12 @@ fn builder(mask: [bool; 4]) -> Serving {
 
 /// The inputs of the capture builder alone.
 /// A pass of one unit a command and one unit's entries a walk turn.
-const ONE_UNIT: (u32, u32, u64) = (1, crate::failover::records::UNIT_ENTRIES as u32, 0);
+const ONE_UNIT: PassShape = PassShape {
+    run_units: 1,
+    walk_slots: crate::failover::records::UNIT_ENTRIES as u32,
+    defer_blocks: 0,
+    stated_blocks: 0,
+};
 
 fn capturing() -> Serving {
     builder([true, false, false, false])
@@ -3299,7 +3326,8 @@ fn build_under<R>(
     let linking = (&link, run(2), RecoveryStatus::NO_ATTEMPT, None);
     let (mut started, mut built) = (Some(Lane::inline(client, &volume)), None);
     let building = (&mut started, &mut built);
-    dutied(gates, building, records, serving, linking, (budget, now_us))?;
+    let charged = (budget, Cut::new(), now_us);
+    dutied(gates, building, records, serving, linking, charged)?;
     Ok(read(built.as_ref().expect("the build left its duties")))
 }
 
@@ -7068,7 +7096,7 @@ fn agent_at(own: Host) -> (Agent, [(Host, Partition); 4]) {
 
 /// The agent of `own` beside `peer` and two more hosts, sealing a report a status period at most, with the
 /// placement its turns sync over.
-fn agent_on(own: Host, peer: Host) -> (Agent, [(Host, Partition); 4]) {
+pub(crate) fn agent_on(own: Host, peer: Host) -> (Agent, [(Host, Partition); 4]) {
     let agent = Agent::new(
         (&HostGate::qualified(), &Source::INITIAL),
         (own, boot_of(own), 1_000),

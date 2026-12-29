@@ -1526,6 +1526,7 @@ fn a_duties_drop_lists_its_pairs_by_the_stores_commit_of_its_own_write() {
     let mut duties = super::DutyCounted {
         inner: shared.clone(),
         counts: std::rc::Rc::default(),
+        hosts: std::rc::Rc::default(),
         drops: std::rc::Rc::default(),
         moves: std::rc::Rc::default(),
         unknowns: std::rc::Rc::default(),
@@ -1647,6 +1648,7 @@ fn an_aimed_stale_read_keeps_an_unavailable_reply_and_the_aim() {
     let mut duties = super::DutyCounted {
         inner: shared.clone(),
         counts: std::rc::Rc::default(),
+        hosts: std::rc::Rc::default(),
         drops: std::rc::Rc::default(),
         moves: std::rc::Rc::default(),
         unknowns: std::rc::Rc::default(),
@@ -1689,6 +1691,7 @@ fn the_duties_counting_store_counts_one_move_for_each_second_shard_read_of_a_cli
     let duties = super::DutyCounted {
         inner: shared.clone(),
         counts: std::rc::Rc::default(),
+        hosts: std::rc::Rc::default(),
         drops: std::rc::Rc::default(),
         moves: std::rc::Rc::default(),
         unknowns: std::rc::Rc::default(),

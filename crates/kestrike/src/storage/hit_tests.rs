@@ -661,6 +661,7 @@ fn an_integrity_failure_on_a_resident_hit_is_a_typed_outcome_and_changes_no_inde
         let rights = refs(&storage, slot);
         let op = dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
         let delivered = drive(&mut dev.volume, &dev.control, op);
+        settle(&mut dev.volume, &dev.control);
         match damage {
             Damage::None => {
                 assert_eq!(delivered.status, ReadStatus::Complete);
@@ -706,6 +707,7 @@ fn an_integrity_failure_on_a_resident_hit_is_a_typed_outcome_and_changes_no_inde
             // the lookup's lease.
             let op = dev.volume.read(hit.duplicate(), u64::MAX).unwrap();
             let delivered = drive(&mut dev.volume, &dev.control, op);
+            settle(&mut dev.volume, &dev.control);
             assert!(
                 matches!(
                     delivered.status,
@@ -1528,7 +1530,8 @@ fn a_volume_dropped_before_quiescence_frees_nothing() {
                 (PoolKind::Maintenance, 0),
                 (PoolKind::PacketReceive, 0),
                 (PoolKind::PacketHeader, 0),
-                (PoolKind::Reservation, 0)
+                (PoolKind::Reservation, 0),
+                (PoolKind::ReceiveSmall, 0)
             ],
             "dropped {dropped}, closes {closes}"
         );

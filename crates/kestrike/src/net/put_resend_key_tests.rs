@@ -12,7 +12,7 @@ use super::geometry::FRAGMENT_LEN;
 use super::owner::DropReason;
 use super::owner_tests::{OWNER, PRINCIPALS, entries, payload};
 use super::packet::PacketUse;
-use super::put_tests::{Scene, error, ready_upload, ready_upload_from, request, scene};
+use super::put_tests::{Scene, error, ready_upload, ready_upload_from, request, scene, scene_over};
 use super::restart::{MANIFEST, Run, restart_scene};
 use super::restart_tests::{kill, relaunch};
 use super::tag_reference::{data_key, polyval};
@@ -131,11 +131,11 @@ fn a_second_body_of_one_session_digest_and_crc_ends_the_upload_and_the_key_reads
             assert_eq!(
                 scene.sealed(PEER, &header, &second, |_| {}),
                 [
-                    &scene.sealed(PEER, &header, &first, |_| {})[..HEADER_LEN],
+                    &scene.sealed(PEER, &header, &first, |_| {})[..HEADER_LEN + 16],
                     &second[..]
                 ]
                 .concat(),
-                "one header and one tag seal the two bodies of fragment {index}"
+                "one header and its two tags seal the two bodies of fragment {index}"
             );
             let compared = comparisons();
             scene.inject_edited(PEER, &header, &second, |_| {});
@@ -176,10 +176,10 @@ fn an_equal_resend_is_acknowledged_and_a_body_changed_behind_its_seal_is_dropped
         assert_eq!(comparisons(), compared + 1, "one comparison");
         let (changed, body) = scene.fragment(at, serial, &object, 1);
         let mut datagram = scene.sealed(PEER, &changed, &body, |_| {});
-        super::auth_tests::crc_preserving_flip(&mut datagram[HEADER_LEN..], 40);
+        super::auth_tests::crc_preserving_flip(&mut datagram[HEADER_LEN + 16..], 40);
         let crc = crate::storage::Crc32c::detect();
         assert_eq!(
-            crc.checksum(&datagram[HEADER_LEN..]),
+            crc.checksum(&datagram[HEADER_LEN + 16..]),
             crc.checksum(&body),
             "premise: the changed body passes the frame's crc"
         );
@@ -442,6 +442,66 @@ fn a_refused_data_lease_releases_one_copied_fragment_and_its_resend_compares_by_
                 taken + 2,
                 "the released fragment's resend is digested"
             );
+        });
+    }
+}
+
+#[test]
+fn a_resend_of_a_released_fragment_past_the_ring_s_width_is_compared_by_that_fragment_s_digest() {
+    let full = FRAGMENT_LEN as usize;
+    for changed in [false, true] {
+        let storage = crate::storage::owner_fixture::sequence_storage_with_body(
+            10 * full,
+            crate::storage::owner_fixture::Shape {
+                units: 512,
+                slots: 8,
+            },
+        );
+        scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+            let taken = digests();
+            let object = payload(10 * full, 39);
+            let (at, serial) = ready_upload(&mut scene, &object);
+            let mut last = None;
+            for window in [0..4, 4..8, 8..9] {
+                for index in window {
+                    let (header, body) = scene.fragment(at, serial, &object, index);
+                    scene.inject_edited(PEER, &header, &body, |_| {});
+                }
+                scene.polls(4);
+                let replies = scene.replies(PEER);
+                assert_eq!(errors(&replies), [], "premise: {replies:?}");
+                last = acks(&replies).last().copied().or(last);
+            }
+            assert_eq!(
+                (last, digests() - taken),
+                (Some((9, 0, 10)), 5),
+                "premise: the owner took fragments 0 to 8, whose fragments 4 to 7 released fragments 0 to 3 \
+                 and whose fragment 8 released fragment 4"
+            );
+            assert_ne!(
+                object[..full],
+                object[4 * full..5 * full],
+                "premise: fragment 0, whose slot fragment 4 took, has another body"
+            );
+            let (header, mut body) = scene.fragment(at, serial, &object, 4);
+            if changed {
+                body[full / 2] ^= 0x10;
+            }
+            scene.inject_edited(PEER, &header, &body, |_| {});
+            scene.polls(4);
+            let replies = scene.replies(PEER);
+            if changed {
+                assert_eq!(errors(&replies), [Status::ConflictingData], "{replies:?}");
+                assert_eq!(acks(&replies), [], "the changed resend is not acknowledged");
+            } else {
+                assert_eq!(errors(&replies), [], "{replies:?}");
+                assert_eq!(
+                    acks(&replies),
+                    [(9, 0, 10)],
+                    "the equal resend repeats the ACK"
+                );
+            }
+            assert_eq!(digests() - taken, 6, "the resend's own digest");
         });
     }
 }

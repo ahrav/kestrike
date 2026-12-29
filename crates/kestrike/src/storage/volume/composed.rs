@@ -258,6 +258,7 @@ impl Pooled {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Driven<'d> {
     pub(super) geometry: DeviceGeometry,
+    pub(super) long_write: u32,
     pub(super) reservation: Option<ReservationLimits>,
     pub(super) facts: Option<&'d AttachFacts>,
 }
@@ -266,6 +267,7 @@ impl<'d> Driven<'d> {
     pub(crate) fn of<D: Disk>(disk: &'d D) -> Self {
         Self {
             geometry: disk.geometry(),
+            long_write: disk.long_write(),
             reservation: disk.reservation_limits(),
             facts: disk.attach_facts(),
         }
@@ -281,6 +283,7 @@ impl<'d> Driven<'d> {
                 queue_depth,
                 ..serving.geometry()
             },
+            long_write: serving.long_write(),
             reservation,
             facts: serving.attach_facts(),
         }
