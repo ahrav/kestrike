@@ -1,6 +1,6 @@
 //! The tests compare owner replies with the device available and with device loss latched.
 //!
-//! The cases at the end of the file turn the composed endpoint of `net::composed_tests`, an owner that transmits through the burst logic on a mock port, and hold the one exception to the rule that a frame the transport was offered keeps its send sequence: an offer the transport refused as recovery due, which it did not post.
+//! The cases at the end of the file turn the composed endpoint of `net::composed_tests`, an owner that transmits through the burst logic on a mock port, and hold the one exception to the rule that a frame the transport was offered keeps its send sequence: an offer the transport refused as recovery due, which it did not post. The last case holds, over the scene of the PUT cases, what that exception's give-back leaves open: the returned sequence goes to the session's next frame, which need not be the refused frame's retry.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -12,9 +12,9 @@ use crate::net::composed_tests::{Composed, PAIR, PEER, SECOND, composed_among};
 use crate::net::composed_uncertain_reply_tests::{
     Offers, arm, open, recovered, second_hello, sent_to, set_aside, watch_offers,
 };
-use crate::net::owner_tests::{PRINCIPALS, entries, key};
+use crate::net::owner_tests::{Answered, Call, PRINCIPALS, entries, key};
 use crate::net::owner_view::tenure_of;
-use crate::net::put_tests::{Scene, scene};
+use crate::net::put_tests::{Scene, request, scene};
 use crate::storage::gate_fixture::Latching;
 use crate::storage::owner_fixture::storage;
 
@@ -2464,11 +2464,11 @@ fn a_session_ends_only_at_a_spent_cursor_and_takes_back_only_its_newest_sequence
     });
 }
 
-/// The next send sequence of `peer`'s session at the owner, read by a take that goes straight back.
-fn next_send(c: &mut Composed<'_>, peer: PeerId) -> Result<u64, SessionReject> {
-    let next = c.owner.sessions.take_sequence(peer);
+/// The next send sequence of `peer`'s session in `sessions`, read by a take that goes straight back.
+fn next_send(sessions: &mut Sessions, peer: PeerId) -> Result<u64, SessionReject> {
+    let next = sessions.take_sequence(peer);
     if let Ok(sequence) = next {
-        c.owner.sessions.give_back(peer, sequence);
+        sessions.give_back(peer, sequence);
     }
     next
 }
@@ -2521,7 +2521,7 @@ fn an_error_refused_as_recovery_due_at_the_last_send_sequence_leaves_under_it_be
     let (station, kept) = set_aside(&mut c);
     let quarantined = c.owner.transport().report().quarantined;
     let refused = (
-        next_send(&mut c, peer),
+        next_send(&mut c.owner.sessions, peer),
         c.owner.report().failed - before.0.failed,
     );
     open(&mut c);
@@ -2725,7 +2725,7 @@ fn bound_reply_untaken_at_the_last_sequence(untaken: Untaken) -> Reclaimed {
     let premises = (!c.owner.ownership_leads, aside, queued);
     let report = c.owner.report();
     let untaken = (
-        next_send(&mut c, peer),
+        next_send(&mut c.owner.sessions, peer),
         report.failed - before.0.failed,
         report.sent - before.0.sent,
     );
@@ -2788,4 +2788,187 @@ fn a_bound_claim_reply_the_transport_takes_none_of_at_the_last_send_sequence_kee
         "the reply's sequence stays spent behind the send, and the retry ends the session by exhaustion with \
          no WRONG OWNER sent"
     );
+}
+
+/// The frame of peer 0 that the transport refuses as recovery due.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refused {
+    /// The bound WRONG OWNER that answers peer 0's PROBE, the first send of its batch.
+    Reply,
+    /// The ERROR of peer 0's GET of a key the owner does not hold, the one frame of its batch's data round.
+    Data,
+}
+
+/// What three batches come to, the first of which offers a frame of peer 0 that the transport refuses as recovery
+/// due.
+#[derive(Debug, PartialEq, Eq)]
+struct Competed {
+    /// The batch of the refusal: its transport calls, and behind it peer 0's next send sequence and the sends
+    /// counted failed.
+    refusal: (Vec<Call>, Result<u64, SessionReject>, u64),
+    /// The batch behind the recovery: its transport calls, and behind it peer 0's next send sequence.
+    competing: (Vec<Call>, Result<u64, SessionReject>),
+    /// The transport calls of the third batch, in which the refused frame's retry reaches its sequence take.
+    retry: Vec<Call>,
+    /// Each frame that left toward peer 0 in the second and the third batch, as its kind, request and send
+    /// sequence.
+    left: Vec<(Kind, u64, u64)>,
+    /// Behind the third batch: whether peer 0's session is active, the sessions ended by exhaustion, and whether
+    /// an ownership reply waits for peer 0.
+    after: (bool, u64, bool),
+}
+
+/// Three batches of the scene's owner at a batch of two, with peer 0's session at its last send sequence. The
+/// transport refuses the one call of the first batch, which offers `refused`, as recovery due. Ahead of the second
+/// batch the recovery ran, a CHALLENGE waits for peer 1, and peer 0 sends a GET under the request `outside`, whose
+/// slot lies outside its session's two, so the owner refuses it into peer 0's reply ring.
+fn competed(refused: Refused, outside: u64) -> Result<Competed, String> {
+    let mut ran = Err("premise: the scene ran".to_owned());
+    let config = OwnerConfig {
+        batch: 2,
+        ..crate::net::owner_tests::OWNER
+    };
+    crate::net::put_tests::scene_with(config, &[], |mut scene| {
+        ran = (|| {
+            let (peer, now) = (PeerId(0), scene.turn * 100);
+            match refused {
+                Refused::Reply => {
+                    install_view(&mut scene);
+                    let body = query_body(Kind::Probe, token(&scene).shard, None);
+                    let header = session_header(&mut scene, 0, Kind::Probe, body.len());
+                    scene.inject_edited(0, &header, &body, |_| {});
+                }
+                Refused::Data => {
+                    let get = scene.get(0, 7, 99);
+                    scene.inject(0, &get);
+                }
+            }
+            scene.nets[0].borrow_mut().advance(scene.turn);
+            scene.owner.receive_batch(now);
+            let bound = matches!(
+                scene.owner.ownership[0],
+                Some((reply, Some(_))) if reply.kind == Kind::WrongOwner
+            );
+            if bound != (refused == Refused::Reply) {
+                return Err(format!(
+                    "premise: a bound WRONG OWNER waits for peer 0 in the reply's row alone: {bound}"
+                ));
+            }
+            let _ = scene.sent(0);
+            let ended = scene.owner.sessions.report().exhausted_sessions;
+            let failed = scene.owner.report.failed;
+            scene.owner.sessions.set_send(peer, LAST);
+            // The ownership reply leads the batch of the refusal, so the bootstrap replies lead the batch behind it.
+            scene.owner.ownership_leads = false;
+            scene.owner.transport.calls = Some(Vec::new());
+            scene.owner.transport.due_behind = Some(0);
+            let batch = |scene: &mut Scene<'_, '_>| {
+                scene.owner.send_batch(now);
+                let calls = scene.owner.transport.calls.replace(Vec::new());
+                calls.unwrap_or_default()
+            };
+            let refusal = (
+                batch(&mut scene),
+                next_send(&mut scene.owner.sessions, peer),
+                scene.owner.report.failed - failed,
+            );
+            // The recovery, which a transport runs in the reclaim of its next turn.
+            scene.owner.transport.due_behind = None;
+            let challenge = bootstrap_of(&scene, PeerId(1), Kind::Challenge)?;
+            if !scene.owner.reply(challenge) {
+                return Err("premise: the owner queues the CHALLENGE of peer 1".into());
+            }
+            let get = scene.get(0, outside, 99);
+            scene.inject(0, &get);
+            scene.nets[0].borrow_mut().advance(scene.turn);
+            scene.owner.receive_batch(now);
+            let competing = (
+                batch(&mut scene),
+                next_send(&mut scene.owner.sessions, peer),
+            );
+            let retry = batch(&mut scene);
+            let left = (scene.sent(0).iter())
+                .map(|header| (header.kind, header.request, header.sequence))
+                .collect();
+            let after = (
+                scene.owner.sessions.active(peer).is_some(),
+                scene.owner.sessions.report().exhausted_sessions - ended,
+                scene.owner.ownership[0].is_some(),
+            );
+            Ok(Competed {
+                refusal,
+                competing,
+                retry,
+                left,
+                after,
+            })
+        })();
+    });
+    ran
+}
+
+/// The give-back behind a refusal as recovery due reserves nothing: the returned sequence is the session's next
+/// one again, for whichever frame of the session takes a sequence first. Where that frame is another than the
+/// refused frame's retry, at the session's last sequence, the retry finds none and is retired unsent. The record
+/// `owner-and-lane-grants-read-the-latched-device-loss` states the rule. A bound claim reply "that the transport
+/// refuses as recovery due gives it back before the reply returns to its queue and reserves nothing for the
+/// reply". The sequences of a data round's refused first call go back to their sessions, "so a later poll behind
+/// the recovery that stages those frames again in their order, before any other take or give-back of a sequence
+/// in their sessions, stages them under the same sequences". And "at the last sequence a retry that reaches its
+/// sequence take in that session finds none and retires the peer", as "a session with no sequence left ends
+/// once, where the round counts as consumed a frame of its peer that found none".
+///
+/// Each row runs three batches of an owner whose batch of two gives a turn one control credit, with peer 0's
+/// session at its last send sequence, `LAST`. The sequence each frame takes follows from those sentences:
+///
+/// - First batch. The refused frame, the bound WRONG OWNER that answers peer 0's PROBE in one row and the ERROR of
+///   its GET of a key the owner does not hold in the other, takes `LAST` ahead of its one transport call. The
+///   transport refuses the call as recovery due, so `LAST` goes back: it is the session's next send sequence
+///   again, and no send counts failed.
+/// - Second batch, behind the recovery. The bootstrap replies lead it, and the CHALLENGE that waits for peer 1
+///   spends the control credit: a CHALLENGE carries the sequence it echoes and takes none of a session, and the
+///   WRONG OWNER's retry waits a turn for a credit. The data round has the batch's other send. It stages the reply
+///   rings ahead of the requests, so the ERROR of peer 0's second GET, which the owner refused into the ring,
+///   takes `LAST` and leaves under it. The session stays active with no sequence left.
+/// - Third batch. The retry reaches its sequence take, the WRONG OWNER in the ownership visit that leads this
+///   batch and the first GET's ERROR in the data round, and finds none: the transport is offered nothing, the
+///   session ends by exhaustion, once, and the peer is retired with the refused frame unsent.
+///
+/// The rows reject an owner that reserves the returned sequence for the refused frame's retry, under which the
+/// retry leaves under `LAST` and the second GET's ERROR does not, and one that sends the retry of a session that
+/// has no sequence left for it.
+#[test]
+fn a_frame_refused_as_recovery_due_reserves_no_send_sequence_and_its_retry_behind_a_competing_frame_is_retired_unsent()
+ {
+    let outside = request(2, 1);
+    let rows = [
+        (Refused::Reply, Kind::WrongOwner),
+        (Refused::Data, Kind::Error),
+    ];
+    let departures: Vec<String> = (rows.into_iter())
+        .filter_map(|(refused, kind)| {
+            let expected = Competed {
+                refusal: (vec![(0, Some(kind), 1, Answered::Due)], Ok(LAST), 0),
+                competing: (
+                    vec![
+                        (1, Some(Kind::Challenge), 1, Answered::Took(1)),
+                        (0, Some(Kind::Error), 1, Answered::Took(1)),
+                    ],
+                    Err(SessionReject::Exhausted),
+                ),
+                retry: Vec::new(),
+                left: vec![(Kind::Error, outside, LAST)],
+                after: (false, 1, false),
+            };
+            let found = competed(refused, outside);
+            (found.as_ref() != Ok(&expected)).then(|| {
+                format!(
+                    "{refused:?}: the refused frame gives the last sequence back, the second GET's ERROR leaves \
+                     under it behind peer 1's CHALLENGE, and the retry finds none and is retired unsent with its \
+                     session ended once: expected {expected:?}, found {found:?}"
+                )
+            })
+        })
+        .collect();
+    assert!(departures.is_empty(), "{departures:#?}");
 }
