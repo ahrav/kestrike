@@ -4133,6 +4133,32 @@ fn a_keeper_file_that_another_file_of_net_mounts_through_a_path_keeps_no_test() 
 }
 
 #[test]
+fn a_keeper_of_net_whose_file_name_holds_the_word_path_is_refused_at_a_second_mount() {
+    let scratch = Top::new();
+    let net = with_net(&scratch);
+    append_to(&net.join("mod.rs"), "#[cfg(test)]\nmod path_x;\n");
+    let (missing, plant) = stale_keeper(&scratch, &net, "path_x.rs", "c-path");
+    assert_eq!(net_rules(&scratch.loaded()), (Vec::new(), Vec::new()));
+    let again = "#[cfg(test)]\n#[path = \"path_x.rs\"]\nmod x_again;\n";
+    append_to(&net.join("ownership.rs"), again);
+    let refused = "crates/kestrike/src/net/ownership.rs declares the keeper path_x under another name through #[path]";
+    let cited = [vec![refused.to_owned()], missing].concat();
+    assert_eq!(net_rules(&scratch.loaded()), (cited, plant));
+}
+
+#[test]
+fn a_second_mount_in_net_behind_a_comment_that_holds_a_quote_is_refused() {
+    let scratch = Top::new();
+    let net = with_net(&scratch);
+    let again = "#[cfg(test)]\n#[path /* \" */ = \"client.rs\"]\nmod client_again;\n";
+    append_to(&net.join("ownership.rs"), again);
+    let loaded = scratch.loaded();
+    let refused = "crates/kestrike/src/net/ownership.rs declares the keeper client under another name through #[path]";
+    let cited = [vec![refused.to_owned()], client_moved(&loaded)].concat();
+    assert_eq!(net_rules(&loaded), (cited, vec![CLIENT_PLANT.to_owned()]));
+}
+
+#[test]
 fn a_path_the_check_cannot_resolve_beside_the_keepers_of_net_refuses_them() {
     let unread = |keeper: &str| {
         format!(

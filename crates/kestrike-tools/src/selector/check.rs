@@ -4480,6 +4480,30 @@ fn read_line(directory: &Path, line: &Line) -> Result<bool, Error> {
     Ok(read)
 }
 
+/// `mounted_names` gives the last component of each value that a `path` attribute among the tokens of `text`
+/// installs, as [`path_values`] reads it. A text in which [`may_load`] finds nothing to read gives none, and
+/// neither does one that does not lex.
+fn mounted_names(path: &Path, text: &str) -> Vec<String> {
+    if !may_load(text) {
+        return Vec::new();
+    }
+    let Ok(tokens) = tokens_of(path, text) else {
+        return Vec::new();
+    };
+    let square = |entry: &Entry| match entry.kind() {
+        Token::Group { bracket, .. } => *bracket == Bracket::Square,
+        _ => false,
+    };
+    let entries = tokens.entries().iter().enumerate();
+    let groups = entries.filter(|(_, entry)| square(entry));
+    let values = groups.flat_map(|(group, _)| {
+        let attribute = siblings(&tokens, Some(group));
+        path_values(&tokens, text, &attribute)
+    });
+    let last = |value: String| value.rsplit('/').next().unwrap_or_default().to_owned();
+    values.flatten().map(last).collect()
+}
+
 /// `net_library` produces a `NetLibrary` only when `root_marker` accepts the `unit_test!` of
 /// `net/mod.rs`. `kept` holds the name prefixes of the `net` tests that build in the library's target,
 /// and retains accepted prefixes even when `problems` contains refusals.
@@ -4527,12 +4551,7 @@ fn net_library(loaded: &Loaded) -> Result<Result<NetLibrary, Text>, Error> {
     let (mut parents, mut chains) = (Parents::of(loaded)?, BTreeMap::new());
     let mut unreached = Vec::new();
     let last = |path: &str| path.rsplit('/').next().unwrap_or_default().to_owned();
-    let named = |text: &str| -> Vec<String> {
-        let values = text.split("path").skip(1);
-        let values = values.filter_map(|rest| rest.split('"').nth(1));
-        values.map(last).collect()
-    };
-    let mut paths = named(&text);
+    let mut paths = mounted_names(&root, &text);
     let tree = Tree {
         directory: &directory,
         shown: NET,
@@ -4541,10 +4560,11 @@ fn net_library(loaded: &Loaded) -> Result<Result<NetLibrary, Text>, Error> {
         beside: &net_line,
     };
     let Census { mut own, unread } = own_unit_tests(&directory, |file| {
-        if let Ok(text) = read(&directory.join(file)) {
-            paths.extend(named(&text));
+        let path = directory.join(file);
+        if let Ok(text) = read(&path) {
+            paths.extend(mounted_names(&path, &text));
         }
-        if !may_keep(&directory.join(file)) {
+        if !may_keep(&path) {
             return Ok(false);
         }
         Ok(match chain(&tree, stem(file), file, &mut parents)? {
