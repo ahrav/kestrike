@@ -1465,8 +1465,7 @@ fn a_poll_of_replies_alone_leaves_the_request_frame_owed_its_token() {
 /// read's fragment is taken first there and the owed one at the poll
 /// behind it, ahead of its peer's answer, which waits throughout. A core
 /// that led the next poll with the short read's fragment would put it ahead
-/// of the longer read's; one that kept the order of the polls as it was
-/// would offer peer 2's next answer ahead of both.
+/// of the longer read's.
 #[test]
 fn a_short_reads_owed_fragment_comes_back_behind_the_longer_reads_that_came_back_with_it() {
     let start_us = Shaper::CONTROL_US;
