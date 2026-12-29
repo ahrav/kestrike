@@ -267,7 +267,14 @@ mod pace_tests {
         };
         let pass_us = u128::from((64 * pace.turn_us).max(pace.pass_us));
         assert!(
-            !publish_ahead_due(&log, (true, Some(0)), 128, pass_us, seen, (moving, false, None)),
+            !publish_ahead_due(
+                &log,
+                (true, Some(0)),
+                128,
+                pass_us,
+                seen,
+                (moving, false, None)
+            ),
             "12 blocks and the margin of 128 fit the room of 300, so the reading asks for no pass"
         );
     }
