@@ -2177,9 +2177,17 @@ fn the_sizing_page_states_the_plan_s_figures() {
         sizes.map(|volume| hundredths(configured(volume, 1_000_000, 1_000, ENGINE_BYTES).unwrap()));
     page.states(&format!(
         "On `nvme` that room is a sixteenth of a payload under {:.2} GiB and {mib} MiB of a larger one: {}.{:02} in \
-         100 of a volume of 64 GiB and {}.{:02} of one of 400 GB. By another session's figures for a room of 80 ms, {} \
-         MiB, a reader",
+         100 of a volume of 64 GiB and {}.{:02} of one of 400 GB.",
         (room * share * unit) as f64 / GIB as f64,
+        parts[0] / 100,
+        parts[0] % 100,
+        parts[1] / 100,
+        parts[1] % 100
+    ));
+    page.states(&format!(
+        "loses the most where those keys just fill the volume: {}.{:02} in 100 of its hits at 64 GiB and {}.{:02} at 400 GB, \
+         for 0.71 and 0.12 with a room of 80 ms, {} MiB. It loses none where they take 98 in 100 of the volume or less. \
+         Over keys of four sizes from 4,096 to 253,888 bytes it lost up to 3.3 in 100 at 64 GiB and 0.7 at 400 GB",
         parts[0] / 100,
         parts[0] % 100,
         parts[1] / 100,

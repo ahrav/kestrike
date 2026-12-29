@@ -1332,11 +1332,15 @@ in `crates/kestrike/src/host/duties.rs`), and the reserve follows neither. An
 removals of 80 ms.
 
 On `nvme` that room is a sixteenth of a payload under 15.38 GiB and 984 MiB of
-a larger one: 1.52 in 100 of a volume of 64 GiB and 0.26 of one of 400 GB. By
-another session's figures for a room of 80 ms, 458 MiB, a reader that spreads its gets evenly over the keys
-loses at most 0.5 in 100 of its hits to it at 64 GiB and 0.08 at 400 GB, and
-none where the keys that it reads take less than eight tenths of what the
-volume holds.
+a larger one: 1.52 in 100 of a volume of 64 GiB and 0.26 of one of 400 GB. A
+reader that spreads its gets evenly over keys of 253,888 bytes loses the most
+where those keys just fill the volume: 1.52 in 100 of its hits at 64 GiB and
+0.26 at 400 GB, for 0.71 and 0.12 with a room of 80 ms, 458 MiB. It loses none
+where they take 98 in 100 of the volume or less. Over keys of four sizes from
+4,096 to 253,888 bytes it lost up to 3.3 in 100 at 64 GiB and 0.7 at 400 GB
+against an owner that kept no such room: that owner came to hold more of the
+small bodies. These are counts on the plan's own storage in memory, and no
+device ran for them.
 
 Bodies that step up in size meet that wait. In another session's runs on a
 simulated device, an `nvme` volume near full whose bodies stepped from one
