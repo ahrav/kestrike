@@ -76,6 +76,8 @@ mod gated;
 #[cfg(test)]
 mod io2;
 #[cfg(test)]
+mod io2_ceiling;
+#[cfg(test)]
 mod io2_duties;
 #[cfg(test)]
 mod io2_journal;
@@ -3951,7 +3953,7 @@ fn stop_released<N: Native>(
     match released {
         Release::Driver(disk) => super::connect::stop(disk, registration, patience),
         Release::Outstanding(table) => super::connect::stop_table(table, registration, patience),
-        Release::Unconnected => Err("the fencer never attached".to_owned()),
+        Release::Unconnected | Release::Refused => Err("the fencer never attached".to_owned()),
     }
 }
 

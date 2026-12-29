@@ -64,6 +64,7 @@ pub struct CapturePolicy {
     // the interval of a pass that nothing waits for, 0 where it is the paced one
     spread_unit_ns: u64,
     hurried: bool,
+    stretched: bool,
 }
 impl CaptureConfig {
     /// Whether the side list has an entry for every member of one pass's snapshot: `q_cap >= min(n_max, slot_bound)`. Members of several extents can exhaust `extent_words` first.
@@ -149,6 +150,7 @@ impl CapturePolicy {
             stated_blocks: 0,
             spread_unit_ns: 0,
             hurried: false,
+            stretched: false,
         })
     }
     /// `in_runs` sets `run_units`, the most units one checkpoint-unit command of a pass carries. A policy from `new` holds 1.
@@ -213,6 +215,7 @@ impl CapturePolicy {
         self.boosted = false;
         self.halved = false;
         self.hurried = false;
+        self.stretched = false;
         self.bytes = 0;
         self.last_start = now;
         self.next_unit = now;
@@ -304,6 +307,7 @@ impl CapturePolicy {
             .checked_mul(u64::from(units))
             .and_then(|span| now.checked_add(span))
             .ok_or(CaptureError::InvalidConfig)?;
+        self.stretched |= interval > self.config.paced_unit_ns;
         Ok(())
     }
     /// Records the pass ended; the time ceiling keeps counting from the pass's start.
@@ -315,6 +319,13 @@ impl CapturePolicy {
     }
     pub fn slot_bound(&self) -> usize {
         self.config.slot_bound
+    }
+    /// Returns `true` once the running or the last pass spaced a unit by more than the paced interval of its config.
+    pub fn stretched(&self) -> bool {
+        self.stretched
+    }
+    pub fn hurried_unit_ns(&self) -> u64 {
+        self.config.paced_unit_ns
     }
     /// The interval between the units of a pass that nothing presses or hurries.
     pub fn paced_unit_ns(&self) -> u64 {
