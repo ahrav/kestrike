@@ -1166,10 +1166,12 @@ pub(super) fn run(
                 match unit {
                     0 => drop(session.data()?),
                     1 => drop(session.receive()?),
-                    _ if clear && session.data.is_empty() => {
-                        if !session.seal_ahead()? && form == Form::Laid {
-                            session.ahead(here, |send| send % count == at);
-                        }
+                    _ if clear
+                        && session.data.is_empty()
+                        && !session.seal_ahead()?
+                        && form == Form::Laid =>
+                    {
+                        session.ahead(here, |send| send % count == at);
                     }
                     _ => {}
                 }
