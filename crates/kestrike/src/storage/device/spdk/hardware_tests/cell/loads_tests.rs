@@ -774,13 +774,11 @@ fn a_given_phase_sends_its_rows_at_their_own_instants() {
         sends: 4,
     };
     let (mut tenure, ..) = ran(&mut load, &[Ask::Standing, steady, hits], &mut peer);
-    assert_eq!(
-        tenure.cut.as_deref(),
-        Some("steady: 1 of 4 sends began more than 1000 ns behind their planned instants")
-    );
-    let [lay, sent] = peer.offered.as_slice() else {
-        panic!("the run ends at its failed phase");
+    assert_eq!(tenure.cut, None);
+    let [lay, sent, hits] = peer.offered.as_slice() else {
+        panic!("the hits run behind the late phase");
     };
+    assert_eq!(hits.len(), 4);
     let at: Vec<u64> = sent.iter().map(|send| send.at).collect();
     assert_eq!(at, [0, 250_000, 250_000, 1_000_000]);
     let asked: Vec<(Op, [u8; 32])> = sent.iter().map(|send| (send.op, send.key)).collect();
@@ -794,6 +792,10 @@ fn a_given_phase_sends_its_rows_at_their_own_instants() {
         ("steady", Pace::Given { flood: false })
     );
     assert_eq!((steady.offered, steady.ended, steady.late), (4, 4, 1));
+    assert_eq!(
+        steady.failed.as_deref(),
+        Some("1 of 4 sends began more than 1000 ns behind their planned instants")
+    );
     assert_eq!(steady.gets[0].quantile(1_000), Some(42_000));
     assert!(!load.evicting());
     let refused = [
@@ -1153,15 +1155,50 @@ fn a_flood_fails_below_99_late_sends_in_100_and_a_tape_s_sections_run_with_no_re
         let (mut tenure, ..) = ran(&mut load, &[Ask::Standing, mix, hits], &mut peer);
         let names: Vec<_> = tenure.phases.iter().map(|phase| phase.name).collect();
         let pace = tenure.phases[1].json(told())["pace"].clone();
-        (tenure.cut, names, pace)
+        let failed = tenure.phases[1].failed.clone();
+        (tenure.cut, failed, names, pace)
     };
+    let late = |run: (Option<String>, Option<String>, Vec<&str>, Value)| {
+        assert_eq!((run.0, run.3), (None, json!("flood")));
+        assert_eq!(run.2, ["lay", "steady", "hits"]);
+        run.1
+    };
+    assert_eq!(late(run(99)), None);
+    assert_eq!(late(run(100)), None);
     assert_eq!(
-        run(99),
-        (None, vec!["lay", "steady", "hits"], json!("flood"))
+        late(run(98)).as_deref(),
+        Some("98 of 100 sends of a flood began late, fewer than 99 in 100")
     );
-    assert_eq!(run(100).0, None);
-    assert_eq!(
-        run(98).0.as_deref(),
-        Some("steady: 98 of 100 sends of a flood began late, fewer than 99 in 100")
-    );
+}
+
+#[test]
+fn a_fill_behind_a_miss_is_late_from_the_miss_s_answer_and_no_refill_follows_a_given_phase() {
+    let rows = [given(250, Op::Get, 9, 1), given(250, Op::Fill, 9, 1)];
+    let run = |miss: End, behind: u64| {
+        let mut load = load(4, Compare::Whole);
+        let mut peer = Scripted::new(|round, index, send: &Planned| match (round, index) {
+            (1, 0) => Answer {
+                end: BEGIN + send.at + 40_000,
+                ..ended(send, miss)
+            },
+            (1, 1) => answered(send, 40_000 + behind, 90_000),
+            _ => answered(send, 0, 40_000),
+        });
+        let sends = &rows;
+        let (name, flood) = ("steady", false);
+        let steady = Ask::Given { name, sends, flood };
+        let hits = Ask::Hits {
+            pace: Pace::Closed,
+            sends: 4,
+        };
+        let (mut tenure, ..) = ran(&mut load, &[Ask::Standing, steady, hits], &mut peer);
+        let names: Vec<_> = tenure.phases.iter().map(|phase| phase.name).collect();
+        assert_eq!((tenure.cut, names), (None, vec!["lay", "steady", "hits"]));
+        let steady = &mut tenure.phases[1];
+        (steady.late, steady.fills[1].quantile(1_000))
+    };
+    assert_eq!(run(End::Miss, 1_000), (0, Some(131_000)));
+    assert_eq!(run(End::Refused(MISSING), 1_000), (0, Some(131_000)));
+    assert_eq!(run(End::Miss, 1_001), (1, Some(131_001)));
+    assert_eq!(run(End::Hit, 1_000), (1, Some(131_000)));
 }

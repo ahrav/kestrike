@@ -473,6 +473,10 @@ fn status(code: u8) -> Option<Status> {
     Status::from_wire(u16::from(code))
 }
 
+fn gone(code: u8) -> bool {
+    matches!(status(code), Some(Status::Missing | Status::Expired))
+}
+
 fn fails(code: u8) -> bool {
     use Status::{
         ConflictingData, ConflictingRequest, CounterExhausted, DeviceError, IntegrityError,
@@ -752,7 +756,17 @@ impl Stated {
             self.fills_offered += u64::from(fill);
             self.begun += u64::from(began);
             self.copied += u64::from(fill && answer.copied);
-            self.late += u64::from(began && answer.sent - from > LATE_NS);
+            let missed = |answer: &Answer| match answer.end_kind {
+                End::Miss => true,
+                End::Refused(code) => gone(code),
+                _ => false,
+            };
+            let ahead = index.checked_sub(1).map(|at| (&sends[at], &answers[at]));
+            let behind = ahead.filter(|(get, answer)| {
+                fill && get.op == Op::Get && get.key == send.key && missed(answer)
+            });
+            let ready = behind.map_or(from, |(_, answer)| from.max(answer.end));
+            self.late += u64::from(began && answer.sent.saturating_sub(ready) > LATE_NS);
             let sent_data = fill && answer.first_data != 0;
             let mut kept = !sent_data || self.fills_own[class].take(answer.own);
             match answer.end_kind {
@@ -766,9 +780,7 @@ impl Stated {
                     kept &= self.fills_from_data[class].take(answer.end - answer.first_data);
                 }
                 End::Miss => self.missed += 1,
-                End::Refused(code)
-                    if !fill && matches!(status(code), Some(Status::Missing | Status::Expired)) =>
-                {
+                End::Refused(code) if !fill && gone(code) => {
                     self.missed += 1;
                 }
                 End::Refused(code) => {
@@ -1191,12 +1203,12 @@ fn one(
     })();
     flags.phase(0);
     stated.most = peer.most();
+    let ended = stated.failed.clone();
     stated.judge();
     let kept = beside.answers.map(|dir| stated.publish(dir, index));
-    let failed = stated.failed.clone();
     phases.push(stated);
     ran.and(kept.unwrap_or(Ok(())))?;
-    failed.map_or(Ok(()), |why| Err(format!("{name}: {why}")))
+    ended.map_or(Ok(()), |why| Err(format!("{name}: {why}")))
 }
 
 pub(super) fn phased(
