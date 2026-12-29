@@ -177,7 +177,7 @@ impl<D> std::fmt::Debug for ClientRefusal<D> {
 /// Where the client's session stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionState {
-    /// No session was asked for.
+    /// No session was asked for, or a rekey ended every session and handshake and none was asked for since.
     Idle,
     /// A handshake is under way; an active session, if any, still serves GETs while the shard route admits it.
     Opening,
@@ -545,7 +545,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         (self.ring.replaceable(entries, key_epoch)).map_err(RekeyError::Keys)
     }
 
-    /// Re-keys this quiescent client in place, over [`Sessions::rekey`]: the ring holds `entries` at `key_epoch`, every session and pending handshake has ended, and the client's next HELLO bears the boot nonce `nonce`, which its caller holds to no zero. The active session ends as a replaced one does, with the reports it still owed of its retired requests. The bootstrap frame that waited to leave belonged to an ended handshake and is discarded, and the state reads [`SessionState::Idle`], as on a client that asked for no session. So no frame leaves under the earlier key epoch behind the call, a frame that arrives under it is dropped at the ring's epoch check, and the next session is the one a later [`session`](Self::session) opens. The count of activating READYs, the request fields and every charged array stay.
+    /// Re-keys this quiescent client in place, over [`Sessions::rekey`]: the ring holds `entries` at `key_epoch`, every session and pending handshake has ended, and the client's next HELLO bears the boot nonce `nonce`, which its caller holds to no zero. The active session ends as a replaced one does, with the reports it still owed of its retired requests. The bootstrap frame that waited to leave belonged to an ended handshake and is discarded, with the retry time of a send that the transport refused, and the state reads [`SessionState::Idle`], as on a client that asked for no session. So no frame leaves under the earlier key epoch behind the call, a frame that arrives under it is dropped at the ring's epoch check, and the next session is the one a later [`session`](Self::session) opens. The count of activating READYs, the request fields and every charged array stay.
     ///
     /// # Errors
     ///
@@ -568,6 +568,8 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             );
         }
         self.bootstrap = None;
+        // A send the transport refused bore a frame of a session or a handshake that ended here, so its retry names a time for nothing.
+        self.refused_retry_us = None;
         self.state = SessionState::Idle;
         Ok(())
     }

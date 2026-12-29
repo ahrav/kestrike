@@ -66,6 +66,8 @@ fn the_check_answers_each_refusal_as_the_rekey_does_and_changes_nothing() {
             client.outcome(id) == Some(Outcome::Complete)
         },
     );
+    let ended = client.outcome(id);
+    assert_eq!(ended, Some(Outcome::Complete), "premise: the get completed");
     assert!(client.retire(id), "the get completed under the one session");
     let held = read(&client);
     let other = principal + 1;
@@ -90,7 +92,7 @@ fn the_check_answers_each_refusal_as_the_rekey_does_and_changes_nothing() {
         assert_eq!(client.rekey(entries, epoch, NEXT), refused);
         assert_eq!(read(&client), held, "{error:?}");
     }
-    // A HELLO waits to leave under the old key when the rekey comes, and so does the retired get's report.
+    // A HELLO waits to leave under the old key when the rekey comes.
     client.session(turn * 100);
     assert_eq!(client.next_deadline_us(), Some(0), "premise: a frame waits");
     assert_eq!(client.can_rekey(&new, 2), Ok(()));
@@ -102,4 +104,38 @@ fn the_check_answers_each_refusal_as_the_rekey_does_and_changes_nothing() {
         ..held.0
     };
     assert_eq!((session, epoch, nonce, due_us), (ended, None, NEXT, None));
+}
+
+/// A REFUSED SEND'S RETRY TIME ENDS WITH THE COMMIT: the transport refused the HELLO of an opening, so the client names one bootstrap retry as its next time. The rekey ends that opening and the frame with it: the client then names no time, and the session asked for next names its own HELLO as due at once.
+#[test]
+fn a_commit_drops_the_retry_time_of_a_send_the_transport_refused() {
+    let (pool, releases) = (receive_pool(), releases());
+    let (client_end, _owner_end, net) = network(64, 8400, 43, [Faults::default(); 2]);
+    let mut client = client(&pool, &releases, client_end);
+    let refusing = Faults {
+        would_block: 100,
+        ..Faults::default()
+    };
+    client.session(0);
+    net.borrow_mut().set_faults(1, refusing);
+    let report = client.poll(0);
+    assert_eq!(
+        (report.blocked, report.sent),
+        (true, 0),
+        "premise: the transport refused the HELLO"
+    );
+    let retry_us = Some(CONFIG.bootstrap_retry_us);
+    assert_eq!(
+        client.next_deadline_us(),
+        retry_us,
+        "premise: a retry waits"
+    );
+    let new = [KeyEntry {
+        principal: PRINCIPAL,
+        key: &NEW[..],
+    }];
+    assert_eq!(client.rekey(&new, 2, NEXT), Ok(()));
+    assert_eq!(client.next_deadline_us(), None, "behind the commit");
+    client.session(100);
+    assert_eq!(client.next_deadline_us(), Some(0), "the next HELLO is due");
 }

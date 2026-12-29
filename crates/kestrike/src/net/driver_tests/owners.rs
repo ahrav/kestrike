@@ -1349,12 +1349,13 @@ fn a_standby_under_its_slots_fault_is_opened_within_one_opening_time_of_the_serv
     the_faulted_standby_behind_the_leaving();
 }
 
-/// The standby at endpoint 1 behind its READY at a deposed tenure in the round of time `answered_us`, which left its record at generation `generation`, while its slot recovers: the record reads down as an unrouted refusal takes it, its next opening one opening time behind that READY. The owner at endpoint 1 is then replaced by one of the slot's third tenure, ahead of that opening time, and no request is submitted: the due tick opens the session, its READY is the endpoint's next activation and binds the route, and a put of `key` ends `Published` by endpoint 1 no later than twice the opening time behind `answered_us`.
+/// The standby at endpoint 1 behind its READY at a deposed tenure in the round of time `answered_us`, which left its record at generation `generation`, while its slot recovers: the record reads down as an unrouted refusal takes it, its next opening one opening time behind that READY. The owner at endpoint 1 is then replaced by one of the slot's third tenure, ahead of that opening time, `launched` is called with it standing, and no request is submitted: the due tick opens the session, its READY is the endpoint's next activation and binds the route, and a put of `key` ends `Published` by endpoint 1 no later than twice the opening time behind `answered_us`.
 fn the_standby_answered_low_and_is_replaced(
     scene: &mut Owners<'_>,
     answered_us: u64,
     generation: u64,
     key: [u8; 32],
+    launched: impl FnOnce(&mut Owners<'_>),
 ) {
     let again = scene.driver.record_of(1);
     let standing = Standing::Down {
@@ -1367,6 +1368,7 @@ fn the_standby_answered_low_and_is_replaced(
     );
     scene.kill(1);
     scene.launch(1, (SHARDS[0], 3, 0));
+    launched(scene);
     assert!(
         scene.now() < answered_us + OPEN_US,
         "the third owner started behind the standby's next opening time"
@@ -1440,7 +1442,7 @@ fn the_deposed_standby_answers_behind_the_leaving() {
             (2, Some(1), Some(2)),
             "the deposed owner's READY bound the route or named another tenure"
         );
-        the_standby_answered_low_and_is_replaced(&mut scene, answered_us, 2, key(104));
+        the_standby_answered_low_and_is_replaced(&mut scene, answered_us, 2, key(104), |_| ());
     });
 }
 
@@ -1501,7 +1503,7 @@ fn a_ready_to_an_opening_in_flight_at_the_serving_owners_leaving_is_classified()
             (Some(1), Some(2)),
             "the READY of the first tenure bound the route or named another tenure"
         );
-        the_standby_answered_low_and_is_replaced(&mut scene, answered_us, 1, key(102));
+        the_standby_answered_low_and_is_replaced(&mut scene, answered_us, 1, key(102), |_| ());
     });
 }
 
@@ -1887,7 +1889,7 @@ fn a_serving_endpoint_whose_session_ended_begins_the_recovery_by_its_latch() {
             (Some(1), Some(2)),
             "the deposed owner's READY bound the route or named another tenure"
         );
-        the_standby_answered_low_and_is_replaced(&mut scene, answered_us, 2, key(106));
+        the_standby_answered_low_and_is_replaced(&mut scene, answered_us, 2, key(106), |_| ());
     });
 }
 

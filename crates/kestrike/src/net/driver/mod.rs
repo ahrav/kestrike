@@ -173,6 +173,8 @@ pub struct Driver<'m, D> {
     stops: Stops,
     /// The gets an engine refused at admission, a get once a cause, which [`Counters::refusals`] gives.
     refusals: AdmissionRefusals,
+    /// The place of one boot nonce for each client, in endpoint order, which a rekey draws into ahead of its checks. The build allocates it, from its own draws, and charges it, so a rekey allocates nothing. What it holds means nothing outside a rekey's call.
+    nonces: Box<[[u8; 16]]>,
     /// The records the turns' deferral tests read so far, for a case to hold against the invalidates sent and pending.
     #[cfg(test)]
     deferral_reads: u64,
@@ -184,7 +186,7 @@ pub struct Driver<'m, D> {
 }
 
 impl<'m, D: Datagrams<'m>> Driver<'m, D> {
-    /// The bytes [`new`](Self::new) charges for the driver's own records, in one debit ahead of its clients' request tables and of what each client charges itself: the table of `entries` operations, the set of its occupied entries, each endpoint's places of its gets over `request_slots` request slots, each entry's place in the waiting queue, the index of sent pending invalidates, the hub with its one receive batch, the least batch of `clients`, and what the driver holds of each endpoint: its client, its row of the router over `slots` slots and its stops of a turn's offers. The hub and the clients are sized by the transport's type `D`. The function takes no transport and builds nothing, so a caller sums the driver's charge ahead of any allocation. A sum of the terms past `usize` reads `usize::MAX`.
+    /// The bytes [`new`](Self::new) charges for the driver's own records, in one debit ahead of its clients' request tables and of what each client charges itself: the table of `entries` operations, the set of its occupied entries, each endpoint's places of its gets over `request_slots` request slots, each entry's place in the waiting queue, the index of sent pending invalidates, the hub with its one receive batch, the least batch of `clients`, and what the driver holds of each endpoint: its client, its row of the router over `slots` slots, its stops of a turn's offers and the place of its drawn boot nonce. The hub and the clients are sized by the transport's type `D`. The function takes no transport and builds nothing, so a caller sums the driver's charge ahead of any allocation. A sum of the terms past `usize` reads `usize::MAX`.
     pub fn charge(
         clients: &[ClientConfig],
         entries: u32,
@@ -201,6 +203,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             .saturating_add(endpoints.saturating_mul(size_of::<Client<'m, Port<'m, D>>>()))
             .saturating_add(Router::bytes(slots, endpoints))
             .saturating_add(Stops::bytes(endpoints))
+            .saturating_add(endpoints.saturating_mul(size_of::<[u8; 16]>()))
     }
 
     /// Builds the hub over `transport`, one engine client for each of `config.clients` over its port of the hub, each with a request table built from `memory.endpoint` and a boot nonce filled by `nonce`, and a table of `config.entries` operations, charging all of it to `budget`. `nonce` is called once for each client, in endpoint order. Each nonce it fills must differ from that of every earlier client of this principal the owner has seen, and from the other clients' of this driver; a fill of fixed values serves a simulation whose owners start with them.
@@ -312,6 +315,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             invalidates: Invalidates::new(config.entries),
             stops: Stops::new(endpoints),
             refusals: AdmissionRefusals::default(),
+            nonces: drawn.into(),
             #[cfg(test)]
             deferral_reads: 0,
             #[cfg(test)]
@@ -819,6 +823,12 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
     #[cfg(test)]
     pub(super) fn client_of_mut(&mut self, endpoint: usize) -> &mut Client<'m, Port<'m, D>> {
         &mut self.clients[endpoint]
+    }
+
+    /// Whether the terminal of operation `id` stands, written and taken by no call, for a case's premise.
+    #[cfg(test)]
+    pub(super) fn ended(&self, id: OperationId) -> bool {
+        (self.operations.get(id.entry, id.generation)).is_some_and(Operation::ended)
     }
 
     /// The engine client of endpoint 0, for a test that sets a count of its session or the request field of its invalidates.

@@ -416,6 +416,12 @@ impl Operation {
         self.buffer.is_some()
     }
 
+    /// Whether the operation's terminal stands, written and taken by no call, for a case's premise.
+    #[cfg(test)]
+    pub(super) fn ended(&self) -> bool {
+        self.terminal.is_some()
+    }
+
     /// Whether the operation still waits for the engine to admit it.
     pub(super) fn waiting(&self) -> bool {
         self.pending() && self.admission.is_none()
