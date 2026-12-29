@@ -13,7 +13,8 @@ use super::peer::Form;
 use super::phases::Ran;
 use super::record::{Attached, Provenance, Shipped, cell_ended};
 use super::shipped::{
-    Behind, Card, Control, Device, KILLED, Marks, Parts, Plan, Report, Seats, Sign, Sizes, life,
+    Behind, Card, Control, Device, KILLED, Marks, Parts, Passed, Plan, Report, Seats, Sign, Sizes,
+    life,
 };
 use super::sim::Sim;
 use super::timed::Row;
@@ -23,6 +24,7 @@ use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::InstanceId;
 use crate::failover::records::Reach;
 use crate::failover::restart::LocalSource;
+use crate::host::duties::Passes;
 use crate::host::duties::capture_tests::waiting_for_its_write;
 use crate::host::fencer::Kept;
 use crate::storage::device::connect::{Compared, ConnectError, FreshAdmission, SingleConnected};
@@ -339,8 +341,11 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
             &report.drive_seconds,
             &report.journal,
             &report.evicted,
+            &report.passes,
+            &report.stood,
+            &report.commands,
         ];
-        assert_eq!(phased.map(Vec::len), [asks.len(); 5], "{report:?}");
+        assert_eq!(phased.map(Vec::len), [asks.len(); 8], "{report:?}");
         let (passed, record) = said(&turned, (incarnation as usize, Some(7)), tenure);
         assert!(passed, "{record}");
         records.push(record);
@@ -396,6 +401,40 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
         assert_eq!(of(name), Some(word), "{name}");
     }
     assert!(records[2]["store"]["calls"].as_u64() > Some(0));
+}
+
+#[test]
+fn a_phase_states_the_passes_between_its_own_ends_and_the_longest_that_ended_inside_it() {
+    let at = |begun, ended, last_us| Passes {
+        begun,
+        ended,
+        last_us,
+    };
+    let stated = |begun: u64, ended: u64, longest_ms: u64, at_the_end: &str| {
+        serde_json::json!({
+            "begun": begun,
+            "ended": ended,
+            "longest_ms": longest_ms,
+            "at_the_end": at_the_end,
+        })
+    };
+    let mut passed = Passed::default();
+    for turn in [at(1, 0, 0), at(1, 1, 90_000)] {
+        passed.turned(turn);
+    }
+    assert_eq!(passed.closed(), stated(1, 1, 90, "no pass"));
+    for turn in [
+        at(1, 1, 90_000),
+        at(2, 1, 90_000),
+        at(2, 2, 30_000),
+        at(3, 3, 12_999),
+        at(4, 3, 12_999),
+    ] {
+        passed.turned(turn);
+    }
+    assert_eq!(passed.closed(), stated(3, 2, 30, "a pass at work"));
+    passed.turned(at(4, 3, 12_999));
+    assert_eq!(passed.closed(), stated(0, 0, 0, "a pass at work"));
 }
 
 #[test]
@@ -552,7 +591,7 @@ const STEPS: [&str; 23] = [
 ];
 
 /// Each reach of a file of the counted command into the product's owner, with its reason.
-const REACHES: [(&str, &str, &str); 31] = [
+const REACHES: [(&str, &str, &str); 33] = [
     (
         "shipped.rs",
         "works(duties",
@@ -632,6 +671,12 @@ const REACHES: [(&str, &str, &str); 31] = [
         "shipped.rs",
         "duties.pass_stepped",
         "compares where the pass stands with where it stood a turn before",
+    ),
+    ("shipped.rs", "duties.passes", "reads counts"),
+    (
+        "shipped.rs",
+        "standing(owner",
+        "a reader over a shared borrow",
     ),
     ("shipped.rs", "owner.hits_hashed", "reads a count"),
     ("shipped.rs", "owner.put_report", "reads counters"),

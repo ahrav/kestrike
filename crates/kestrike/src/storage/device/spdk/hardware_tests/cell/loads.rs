@@ -647,6 +647,8 @@ pub(super) struct Stated {
     pub(super) standing_missed: u64,
     full: bool,
     pub(super) spared: u64,
+    pub(super) turned_away: u64,
+    pub(super) first_sent: Option<u64>,
     pub(super) topped: u64,
     pub(super) refused: BTreeMap<u8, u64>,
     pub(super) late_ns: u64,
@@ -726,6 +728,8 @@ impl Stated {
             standing_missed: 0,
             full: false,
             spared: 0,
+            turned_away: 0,
+            first_sent: None,
             topped: 0,
             refused: BTreeMap::new(),
             late: 0,
@@ -851,6 +855,14 @@ impl Stated {
             if let Some(how) = failing {
                 self.fail(|| format!("send {index} {how}"));
             }
+            self.turned_away += u64::from(match answer.end_kind {
+                End::Refused(_) => true,
+                ended => ended.missed(),
+            });
+            if began {
+                let first = self.first_sent.get_or_insert(answer.sent);
+                *first = answer.sent.min(*first);
+            }
             if index < lead {
                 continue;
             }
@@ -934,6 +946,10 @@ impl Stated {
             hashed: (tag, crc),
             work: (busy, own),
             evicted,
+            turned_away,
+            passes,
+            drain,
+            commands,
             index,
         } = told;
         let asked = self.hits_asked;
@@ -951,6 +967,10 @@ impl Stated {
             "missed": self.missed,
             "standing_missed": self.standing_missed,
             "evicted": evicted,
+            "turned_away": {"client": self.turned_away, "owner": turned_away, "given_up": self.unanswered},
+            "passes": passes,
+            "drain": drain,
+            "commands": commands,
             "refused": refused,
             "owner_refused": owner_refused,
             "hashed": {"owner": {"tag": tag, "crc": crc}, "asked": {"tag": asked, "crc": asked}},
@@ -995,6 +1015,10 @@ pub(super) struct Told {
     pub(super) hashed: (u64, u64),
     pub(super) work: (u64, u64),
     pub(super) evicted: u64,
+    pub(super) turned_away: u64,
+    pub(super) passes: Value,
+    pub(super) drain: Value,
+    pub(super) commands: Value,
     pub(super) index: usize,
 }
 
@@ -1002,6 +1026,26 @@ const OWNER_SAYS: [(&str, &str); 3] = [
     ("owner_code", super::record::OWNER_CODE),
     ("card", "left out"),
     ("network", "left out"),
+];
+
+/// The owner's counts of requests that it ended with an error's status, each in one count alone. A GET of a key that the
+/// owner does not hold ends in `serve_errors`; a PUT refused behind its BEGIN ends in one of the last three.
+pub(super) const TURNED_AWAY: [&str; 15] = [
+    "serve_refused_busy",
+    "serve_refused_peer",
+    "serve_refused_table",
+    "serve_refused_reads",
+    "serve_refused_draining",
+    "serve_refused_deadline",
+    "serve_errors",
+    "put_refused_live",
+    "put_refused_namespace",
+    "put_refused_fill_slots",
+    "put_refused_in_progress",
+    "put_refused_other",
+    "put_failed_timed_out",
+    "put_cancelled",
+    "put_failed_other",
 ];
 
 fn unread(value: &Value, path: &str) -> Option<String> {
@@ -1124,7 +1168,15 @@ pub(super) fn record(
     if !refused.iter().all(Value::is_object) {
         return Err("the owner's report states no object in owner_refused".to_owned());
     }
-    for name in ["plan", "ran", "owner_refused"] {
+    let turned_away = |entry: &Value| -> Option<u64> {
+        let counts = TURNED_AWAY.iter().map(|name| count(entry, name));
+        counts.sum()
+    };
+    let turned_away: Option<Vec<u64>> = refused.iter().map(turned_away).collect();
+    let turned_away =
+        turned_away.ok_or("the owner's report states no count for each cause in owner_refused")?;
+    let (passes, stood, commands) = (phased("passes")?, phased("stood")?, phased("commands")?);
+    for name in ["plan", "ran", "owner_refused", "passes", "stood"] {
         if let Some(path) = unread(&stated[name], name) {
             return Err(format!("the owner's report could not read {path}"));
         }
@@ -1155,10 +1207,27 @@ pub(super) fn record(
             });
         }
     }
+    if said.life == Life::Full {
+        full(phases, &evicted);
+    }
+    for (phase, &counted) in phases.iter_mut().zip(&turned_away) {
+        let (client, given_up) = (phase.turned_away, phase.unanswered);
+        if !(client..=client.saturating_add(given_up)).contains(&counted) {
+            phase.fail(|| {
+                format!("the client was turned away {client} times and the owner counts {counted}, with {given_up} requests that the client gave up")
+            });
+        }
+    }
     let failed = phases.iter().any(|phase| phase.failed.is_some());
     let named = (phases.iter().zip(seconds).enumerate())
         .map(|(at, (phase, seconds))| (format!("{}-{}", at + 1, phase.name), seconds.clone()));
     let drive_seconds: Map<String, Value> = named.collect();
+    let drains = phases.windows(2).zip(stood).map(|(pair, stood)| {
+        let ns = pair[1].first_sent.zip(pair[0].end);
+        let ns = ns.and_then(|(sent, end)| sent.checked_sub(end));
+        json!({"ns": ns, "stood": stood})
+    });
+    let drains: Vec<Value> = std::iter::once(Value::Null).chain(drains).collect();
     let told = (refused
         .iter()
         .zip(hashed)
@@ -1170,6 +1239,10 @@ pub(super) fn record(
         hashed,
         work,
         evicted,
+        turned_away: turned_away[at],
+        passes: passes[at].clone(),
+        drain: drains.get(at).cloned().unwrap_or_default(),
+        commands: commands[at].clone(),
         index: at + 1,
     });
     let phases: Vec<Value> = (phases.iter_mut().zip(told))
@@ -1201,6 +1274,9 @@ pub(super) fn record(
                     | "hits_hashed"
                     | "phase_work"
                     | "evicted"
+                    | "passes"
+                    | "stood"
+                    | "commands"
             )
         })
         .map(|(name, member)| (name.as_str(), member.clone()));
@@ -1211,6 +1287,24 @@ pub(super) fn record(
         }
     }
     Ok(Value::Object(record))
+}
+
+/// A full volume's figure reads evictions: its phases together evict, and so does each phase of fills behind the lay.
+fn full(phases: &mut [Stated], evicted: &[u64]) {
+    let fills = |phase: &Stated| phase.offered > 0 && phase.offered == phase.fills_offered;
+    for (phase, &evicted) in phases.iter_mut().zip(evicted).skip(1) {
+        if fills(phase) && evicted == 0 {
+            phase.fail(|| "a phase of fills on a full volume evicted nothing".to_owned());
+        }
+    }
+    if evicted
+        .iter()
+        .take(phases.len())
+        .all(|&evicted| evicted == 0)
+        && let Some(last) = phases.last_mut()
+    {
+        last.fail(|| "the phases of a full volume evicted nothing together".to_owned());
+    }
 }
 
 pub(super) trait Flags: Sync {

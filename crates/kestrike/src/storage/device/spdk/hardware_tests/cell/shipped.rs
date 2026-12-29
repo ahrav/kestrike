@@ -31,7 +31,7 @@ use crate::failover::report::RecoveryStatus;
 use crate::failover::restart::LocalSource;
 pub(super) use crate::host::config::ENGINE_BYTES;
 use crate::host::config::{Client as Peer, Config};
-use crate::host::duties::{Open, PassAt, Periods, STATUS_US};
+use crate::host::duties::{Open, PassAt, Passes, Periods, STATUS_US};
 use crate::host::fencer::{Admit, Admitted, Kept};
 use crate::host::incarnation::{
     Announce, Composition, Device as Fenced, Ending, Held, Opening, Serving, Single, Stopped,
@@ -450,6 +450,9 @@ pub(super) struct Report {
     pub phase_work: Vec<serde_json::Value>,
     pub hits_hashed: Vec<serde_json::Value>,
     pub evicted: Vec<serde_json::Value>,
+    pub passes: Vec<serde_json::Value>,
+    pub stood: Vec<serde_json::Value>,
+    pub commands: Vec<serde_json::Value>,
     pub arena_bytes: u64,
     pub engine_bytes: u64,
     pub keys_max: u64,
@@ -598,11 +601,16 @@ fn journal<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     owner: &Owner<'_, 'a, '_, P, D, T>,
     duties: Open,
 ) -> (bool, serde_json::Value) {
-    let read = (owner.storage()).with_suffix(|log| (log.is_open(), log.head(), log.durable()));
+    let read = (owner.storage()).with_suffix(|log| {
+        let floor = log.turning().unwrap_or(log.recorded().start);
+        let used = log.head().saturating_sub(floor);
+        (log.is_open(), log.head(), log.durable(), used)
+    });
     match read {
-        Ok((open, head, durable)) => {
+        Ok((open, head, durable, used)) => {
             let stated = serde_json::json!({
                 "open": open,
+                "blocks_in_use": used,
                 "blocks_sealed": head,
                 "blocks_durable": durable,
                 "duties": format!("{duties:?}"),
@@ -611,6 +619,59 @@ fn journal<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         }
         Err(error) => (false, serde_json::json!({"unread": format!("{error:?}")})),
     }
+}
+
+/// A phase's passes by the owner's counts at its begin and its end, and the longest that ended inside it.
+#[derive(Default)]
+pub(super) struct Passed {
+    began: Passes,
+    last: Passes,
+    longest_us: u64,
+}
+
+impl Passed {
+    pub(super) fn turned(&mut self, now: Passes) {
+        if now.ended != self.last.ended {
+            self.longest_us = self.longest_us.max(now.last_us);
+        }
+        self.last = now;
+    }
+
+    pub(super) fn closed(&mut self) -> serde_json::Value {
+        let Self {
+            began,
+            last,
+            longest_us,
+        } = *self;
+        (self.began, self.longest_us) = (last, 0);
+        serde_json::json!({
+            "begun": last.begun - began.begun,
+            "ended": last.ended - began.ended,
+            "longest_ms": longest_us / 1_000,
+            "at_the_end": match last.begun > last.ended {
+                true => "a pass at work",
+                false => "no pass",
+            },
+        })
+    }
+}
+
+fn commands_stated() -> serde_json::Value {
+    let [reads, writes] = super::seconds::commands().map(|kind| kind.stated());
+    serde_json::json!({"reads": reads, "writes": writes})
+}
+
+/// The commands that the owner had given the device and not seen end.
+fn standing<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &Owner<'_, 'a, '_, P, D, T>,
+) -> serde_json::Value {
+    let volume = owner.volume_report();
+    let left = |given: u64, ended: [u64; 2]| given.saturating_sub(ended[0] + ended[1]);
+    serde_json::json!({
+        "reads": left(volume.reads_submitted, [volume.reads_done, volume.reads_failed]),
+        "writes": left(volume.writes_submitted, [volume.writes_done, volume.writes_failed]),
+        "metadata": left(volume.metadata_submitted, [volume.metadata_done, volume.metadata_failed]),
+    })
 }
 
 fn placed(at: usize, entry: serde_json::Value, into: &mut Vec<serde_json::Value>) {
@@ -952,6 +1013,9 @@ where
     let mut hashed_before = (0_u64, 0_u64);
     let evictions = RefCell::new(Vec::new());
     let mut evicted_before = 0_u64;
+    let (passes, stood) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+    let driven = RefCell::new(Vec::new());
+    let mut passed = Passed::default();
     let live_us = Cell::new(None::<u64>);
     let opening = Cell::new("refused");
     let checkers = Cell::new(0_usize);
@@ -1002,6 +1066,8 @@ where
                     counted.worked += 1;
                     counted.busy_ns += done.saturating_sub(mark);
                 }
+                let pass = duties.passes();
+                passed.turned(pass);
                 let asked = control.phase.load(Ordering::Acquire);
                 if asked != phase {
                     let from = monotonic_ns();
@@ -1022,6 +1088,7 @@ where
                         let ended = super::seconds::end();
                         let stated = ended.iter().map(|second| second.stated());
                         placed(at, stated.collect(), &mut seconds.borrow_mut());
+                        placed(at, commands_stated(), &mut driven.borrow_mut());
                         placed(at, since(&before, &after), &mut refused.borrow_mut());
                         let mut spans = spans.borrow_mut();
                         spans.resize(at, [0; 5]);
@@ -1045,6 +1112,11 @@ where
                         evicted_before = evicted;
                     }
                     hashed_before = (tag, crc);
+                    let span = passed.closed();
+                    if phase != 0 {
+                        placed(phase as usize - 1, span, &mut passes.borrow_mut());
+                        placed(phase as usize - 1, standing(owner), &mut stood.borrow_mut());
+                    }
                     if asked != 0 {
                         super::seconds::begin();
                     }
@@ -1145,6 +1217,11 @@ where
             stated.collect(),
             &mut seconds.borrow_mut(),
         );
+        placed(
+            phase as usize - 1,
+            commands_stated(),
+            &mut driven.borrow_mut(),
+        );
     }
     let stopped = stopped.take().unwrap_or(Ok(()));
     let mut work = work.get();
@@ -1207,6 +1284,9 @@ where
         phase_work,
         hits_hashed: hashed.take(),
         evicted: evictions.take(),
+        passes: passes.take(),
+        stood: stood.take(),
+        commands: driven.take(),
         arena_bytes: product.backing()?,
         engine_bytes: plan.config.engine_bytes,
         keys_max: plan.config.keys_max,

@@ -735,6 +735,22 @@ fn a_full_volume_s_tape_misses_each_evicted_key_once_and_fills_it_behind_the_mis
         .iter()
         .filter_map(serde_json::Value::as_u64)
         .collect();
+    let stated = serde_json::to_value(&lived.report).expect("the report");
+    let ends = [0, 1, 2].map(|at| &stated["journal"][at]["end"]);
+    for end in ends {
+        assert_eq!(
+            end["blocks_in_use"], end["blocks_sealed"],
+            "no pass freed a block"
+        );
+    }
+    assert!(ends[0]["blocks_in_use"].as_u64() > Some(0));
+    if lived.cut.is_none() {
+        let hits = &stated["commands"][2];
+        assert_eq!(
+            (&hits["reads"]["count"], &hits["writes"]["count"]),
+            (&10.into(), &0.into())
+        );
+    }
     let held = NARROW.keys_max;
     assert_eq!(lived.phases[0].topped, 0, "the lay's own fills evict");
     assert!(evicted[0] >= FULL - held, "{evicted:?}");
