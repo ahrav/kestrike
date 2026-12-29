@@ -618,6 +618,107 @@ fn a_macro_template_that_loses_the_attribute_of_its_fn_blocks_under_the_written_
     }
 }
 
+const CORPUS_TEMPLATE: &str = concat!(
+    "macro_rules! generated_corpus {\n",
+    "    ($name:ident: $($test:ident),+ $(,)?) => {\n",
+    "        #[test]\n",
+    "        fn $name() {\n",
+    "            for root in $crate::sim::round::ROOTS {\n",
+    "                $($crate::sim::round::generated(root, stringify!($test), $test);)+\n",
+    "            }\n",
+    "        }\n",
+    "    };\n",
+    "}\n",
+);
+
+const CASES_TEMPLATE: &str = concat!(
+    "macro_rules! cases {\n",
+    "    ($($(#[$meta:meta])* $name:ident),+ $(,)?) => {\n",
+    "        const CASES: &[&str] = &[$(stringify!($name)),+];\n",
+    "        $(\n",
+    "            $(#[$meta])*\n",
+    "            #[test]\n",
+    "            fn $name() {\n",
+    "                checked(stringify!($name));\n",
+    "            }\n",
+    "        )+\n",
+    "    };\n",
+    "}\n",
+);
+
+#[test]
+fn a_macro_template_that_gains_an_ignore_on_its_fn_blocks_under_the_written_name() {
+    let repo = Repo::new("ignore-template");
+    let path = "src/row_tests.rs";
+    let key = format!("ignore-existing:{path}");
+    let gained = format!("{key} {{}}::{{}}::$name: not ignored -> #[ignore]");
+    let arrived = format!("reports ignore-new:{path} {{}}::{{}}::$name: absent -> #[ignore]\n");
+    let blocks = |line: &str| format!("blocks {line}\n");
+    let table = test_fn("table");
+    let ignore = |template: &str| template.replace("#[test]", "#[test] #[ignore]");
+    for template in [CORPUS_TEMPLATE, CASES_TEMPLATE] {
+        let ignored = ignore(template);
+        assert_ne!(ignored, template);
+        let ahead = |template: &str, own: &str| format!("{template}{own}{table}");
+        for (case, base, head, reported) in [
+            (
+                "the template gains it ahead of a fn",
+                ahead(template, ""),
+                ahead(&ignored, ""),
+                blocks(&gained),
+            ),
+            (
+                "the template gains it at the end of the file",
+                template.to_owned(),
+                ignored.clone(),
+                blocks(&gained),
+            ),
+            (
+                "the template arrives with it ahead of a standing fn",
+                table.clone(),
+                ahead(&ignored, ""),
+                arrived.clone(),
+            ),
+            (
+                "the template holds it and a fn arrives behind",
+                ignored.clone(),
+                ahead(&ignored, ""),
+                String::new(),
+            ),
+            (
+                "the template holds it and the fn behind gains its own",
+                ahead(&ignored, ""),
+                ahead(&ignored, "#[ignore]\n"),
+                blocks(&format!("{key} table: not ignored -> #[ignore]")),
+            ),
+            (
+                "the template loses it",
+                ahead(&ignored, ""),
+                ahead(template, ""),
+                String::new(),
+            ),
+        ] {
+            repo.change(&[(path, &base)]);
+            let head = repo.change(&[(path, &head)]);
+            let run = repo.scan_parent(&head);
+            let code = Some(i32::from(reported.starts_with("blocks")));
+            assert_eq!(
+                run.outcome(),
+                (code, reported.as_str()),
+                "{case}: {}",
+                run.stderr
+            );
+            repo.reset(&repo.base);
+        }
+    }
+    repo.change(&[(path, CORPUS_TEMPLATE)]);
+    let message = format!("change\n\nWeakens-Test: {key}: the corpus waits on a fixture");
+    let head = repo.commit(&[(path, &ignore(CORPUS_TEMPLATE))], &message, &[]);
+    let run = repo.scan_parent(&head);
+    let cleared = format!("acknowledged {gained} (Weakens-Test: the corpus waits on a fixture)\n");
+    assert_eq!(run.outcome(), (Some(0), cleared.as_str()), "{}", run.stderr);
+}
+
 #[test]
 fn a_merge_that_loses_an_attribute_blocks_against_the_side_that_held_the_case() {
     let repo = Repo::new("attribute-merge");
