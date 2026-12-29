@@ -485,7 +485,7 @@ fn the_default_debt_bound_passes_its_relation_at_each_settle_time_the_fence_boun
 #[test]
 fn the_first_failed_check_in_the_documented_order_names_the_refusal() {
     type Change = fn(&mut ZoneConfig);
-    let cases: [(Change, ConfigRefusal); 27] = [
+    let cases: [(Change, ConfigRefusal); 30] = [
         (
             |c| {
                 c.name.clear();
@@ -619,6 +619,30 @@ fn the_first_failed_check_in_the_documented_order_names_the_refusal() {
                 c.debt_max_us = 1;
             },
             ConfigRefusal::DetachSettle,
+        ),
+        (
+            |c| {
+                c.detach_settle_us = DETACH_SETTLE_FLOOR_US;
+                c.owner.window = DETACH_SETTLE_FLOOR_US;
+            },
+            ConfigRefusal::DetachSettle,
+        ),
+        (
+            |c| {
+                c.detach_settle_us = u64::MAX / FENCE_PERIODS + 1;
+                c.owner.window = u64::MAX;
+            },
+            ConfigRefusal::FenceBound,
+        ),
+        (
+            |c| {
+                c.owner.window = 300_000_000;
+                c.debt_max_us = c.detach_settle_us;
+            },
+            ConfigRefusal::WindowSettle {
+                window: 300_000_000,
+                detach_settle_us: 300_000_000,
+            },
         ),
         (
             |c| {
@@ -881,6 +905,96 @@ fn the_unserved_bound_follows_the_silent_window_and_the_settle_time_and_saturate
     let s = 1_000_000;
     assert_eq!(of(20 * s, 150 * s), (120 + 63 + 450 + 120) * s);
     assert_eq!(of(10 * s, u64::MAX / 3), u64::MAX);
+}
+
+#[test]
+fn a_window_that_reaches_the_settle_time_on_drifting_clocks_is_refused_and_one_microsecond_less_validates()
+ {
+    const SETTLE_US: u64 = 306_500_000;
+    const WINDOW_US: u64 = 193_500_000;
+    let judged = |window: u64, detach_settle_us: u64| {
+        let mut config = config_of(8);
+        (config.owner.window, config.detach_settle_us) = (window, detach_settle_us);
+        config.validate().map(|bounds| bounds.bounds().window())
+    };
+    let refused = |window, detach_settle_us| {
+        Err(ConfigRefusal::WindowSettle {
+            window,
+            detach_settle_us,
+        })
+    };
+    let bound = "both fields in microseconds: 193,500,000 times 1,226,000 and 306,500,000 times 774,000 are \
+                 237,231,000,000,000 each";
+    assert_eq!(
+        judged(WINDOW_US - 1, SETTLE_US),
+        Ok(WINDOW_US - 1),
+        "{bound}"
+    );
+    assert_eq!(
+        judged(WINDOW_US, SETTLE_US),
+        refused(WINDOW_US, SETTLE_US),
+        "{bound}"
+    );
+    assert_eq!(
+        judged(WINDOW_US + 1, SETTLE_US),
+        refused(WINDOW_US + 1, SETTLE_US),
+        "{bound}"
+    );
+    assert_eq!(judged(SETTLE_US, SETTLE_US), refused(SETTLE_US, SETTLE_US));
+    assert_eq!(
+        judged(SETTLE_US - 1, SETTLE_US),
+        refused(SETTLE_US - 1, SETTLE_US)
+    );
+    let default =
+        "232,200,000,000,000 / 1,226,000 is 189,396,411.09 under the default settle time of 300 s";
+    assert_eq!(
+        judged(189_396_411, DETACH_SETTLE_US),
+        Ok(189_396_411),
+        "{default}"
+    );
+    assert_eq!(
+        judged(189_396_412, DETACH_SETTLE_US),
+        refused(189_396_412, DETACH_SETTLE_US),
+        "{default}"
+    );
+    let least_us = DETACH_SETTLE_FLOOR_US + TICK_US + 1;
+    for settle_us in [DETACH_SETTLE_US, least_us] {
+        assert_eq!(
+            judged(WINDOW_MAX_US, settle_us),
+            Ok(WINDOW_MAX_US),
+            "a window of 10 s under a settle time of {settle_us} us"
+        );
+    }
+}
+
+#[test]
+fn a_window_whose_scaled_product_passes_64_bits_is_refused() {
+    for window in [15_046_283_910_041, u64::MAX - 5, u64::MAX] {
+        let mut config = config_of(8);
+        (config.owner.window, config.owner.clock_error) = (window, 0);
+        assert_eq!(
+            config.validate().err(),
+            Some(ConfigRefusal::WindowSettle {
+                window,
+                detach_settle_us: DETACH_SETTLE_US,
+            }),
+            "a window of {window} us: 15,046,283,910,041 times 1,226,000 is 2^64 + 714,384, and 714,384 is below \
+             the default settle time's 232,200,000,000,000"
+        );
+    }
+}
+
+#[test]
+fn the_window_refusal_prints_both_values_and_the_fields_to_change() {
+    let refusal = ConfigRefusal::WindowSettle {
+        window: 250_000_000,
+        detach_settle_us: 300_000_000,
+    };
+    assert_eq!(
+        refusal.to_string(),
+        "`owner.window`, 250000000, times 1226000 must be below `detach_settle_us`, 300000000, times 774000: \
+         raise `detach_settle_us`, or lower each owner's window and `owner.window` with it"
+    );
 }
 
 /// WINDOW-BELOW-SETTLE over the defaults. A serving window at the single-reach ceiling, on a clock 226,000 parts
