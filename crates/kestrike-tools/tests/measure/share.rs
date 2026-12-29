@@ -1609,6 +1609,39 @@ fn a_record_of_another_word_a_repeated_one_or_one_that_contradicts_itself_is_ref
         &["are one record of two sides"],
         &edited("hit", "half", twice),
     );
+    let state: Edit = |name, text| match name {
+        "series" => {
+            let own = "{\"file\": \"ceiling-state\"";
+            let (_, digest) = text.split_once(own).expect("the ceiling's state");
+            let (digest, _) = digest.split_once('}').expect("its end");
+            let named = format!("{own}{digest}}}");
+            let (ahead, behind) = text
+                .split_once("{\"file\": \"raw-state-0\"")
+                .expect("the state of pair 1's raw side");
+            let (_, behind) = behind.split_once('}').expect("its end");
+            let text = format!("{ahead}{named}{behind}");
+            swapped(
+                text,
+                "\"conditioned_us\": 201000000",
+                "\"conditioned_us\": 1000000",
+            )
+        }
+        _ => text,
+    };
+    let reasons = ["ceiling-state and ceiling-state are one record of two sides"];
+    refused("doubled", &reasons, &two("hit", "half", state));
+    let point: Edit = |name, text| match name {
+        "series" => {
+            let (_, side) = text.split_once("\"point\": ").expect("the point");
+            let (side, _) = side.split_once("}, \"pairs_set\"").expect("its end");
+            let (ahead, behind) = text.split_once("\"raw\": ").expect("a raw side");
+            let (_, behind) = behind.split_once(", \"cache\"").expect("its end");
+            format!("{ahead}\"raw\": {side}, \"cache\"{behind}")
+        }
+        _ => text,
+    };
+    let reasons = ["ceiling-point and ceiling-point are one record of two sides"];
+    refused("doubled", &reasons, &two("hit", "half", point));
     let beside: Edit = |name, text| match name {
         "cache-3" => swapped(
             text,

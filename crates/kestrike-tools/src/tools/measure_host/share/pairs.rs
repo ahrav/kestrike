@@ -104,7 +104,7 @@ impl Series {
         let mut records = HashMap::new();
         let ran = |side: &&Side| !matches!(cut(side), Ok(Some(_)));
         let sides = sides.flatten().chain(&self.point).filter(ran);
-        for record in sides.map(|side| &side.record) {
+        for record in sides.flat_map(|side| [&side.record, &side.condition]) {
             if let Some(other) = records.insert(&record.sha256, &record.name) {
                 let why = format!("{} and {other} are one record of two sides", record.name);
                 return Err(refusal("doubled", why));
