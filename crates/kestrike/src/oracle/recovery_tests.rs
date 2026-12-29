@@ -1316,6 +1316,149 @@ fn a_hit_behind_an_invalidation_keeps_the_publication_it_would_cover() {
     judges("no hit", &unread, Due::Passes);
 }
 
+/// A history in which T0 records `ahead` ahead of the capture of A and
+/// `behind` behind it, and T1 activates from the cut and records `t1`.
+fn around_the_capture(ahead: Rows, behind: Rows, t1: Rows) -> History {
+    use super::tenure_golden::{CUT, T1};
+    let mut s = Script::new();
+    ahead(&mut s);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    behind(&mut s);
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    t1(&mut s);
+    s.finish()
+}
+
+/// A publication of B at `version` from a fill of its own, timed out.
+fn attempt_of_b(s: &mut Script, version: u64, deadline: Option<u64>) {
+    let mut publication = s.begin_publish(K, B, BODY, deadline);
+    publication.set_version(version);
+    s.close_custody(publication, TIMED_OUT);
+}
+
+/// A captured entry with no witness on any row is owed under the attempt
+/// that some legal order lands, and under no other one.
+///
+/// A hit of A between two attempts shows that the first landed. The second
+/// can only be refused, so it keeps nothing that an invalidation of the
+/// first one's version removed. A hit behind a timed-out invalidation of
+/// each attempt shows that the attempt that landed stayed uncovered, and
+/// the other one is no other reading of the hit. A hit of B between two
+/// attempts at it shows that the second one, behind the capture of A, was
+/// refused and superseded nothing. Each has its control beside it.
+#[test]
+fn with_no_witness_an_entry_is_owed_under_the_attempt_that_lands() {
+    fn read_between(s: &mut Script) {
+        attempt(s, 1, None);
+        hit(s, K, A);
+        attempt(s, 2, None);
+    }
+    fn twice(s: &mut Script) {
+        attempt(s, 1, None);
+        attempt(s, 2, None);
+    }
+    fn may_cover_each(s: &mut Script) {
+        invalidate_version(s, 1, TIMED_OUT);
+        invalidate_version(s, 2, TIMED_OUT);
+    }
+    fn behind_b(s: &mut Script) {
+        attempt_of_b(s, 8, None);
+        attempt(s, 1, None);
+    }
+    const RETRIES_B: Rows = |s| attempt_of_b(s, 9, None);
+    let cases: [(&str, Rows, Rows, Due); 6] = [
+        (
+            "a retry behind a hit, version one covered",
+            read_between,
+            |s| invalidate_version(s, 1, ACK),
+            Due::Passes,
+        ),
+        (
+            "a retry behind a hit, nothing covered",
+            read_between,
+            OMITS,
+            Due::Lost,
+        ),
+        (
+            "two attempts, each may be covered, a hit",
+            twice,
+            |s| {
+                may_cover_each(s);
+                hit(s, K, A);
+            },
+            Due::Lost,
+        ),
+        (
+            "two attempts, each may be covered",
+            twice,
+            may_cover_each,
+            Due::Passes,
+        ),
+        (
+            "a retry of B behind a hit of B",
+            |s| {
+                attempt_of_b(s, 8, None);
+                hit(s, K, B);
+                attempt(s, 1, None);
+            },
+            RETRIES_B,
+            Due::Lost,
+        ),
+        ("a retry of B", behind_b, RETRIES_B, Due::Passes),
+    ];
+    for (case, ahead, behind, due) in cases {
+        judges(case, &around_the_capture(ahead, behind, OMITS), due);
+    }
+}
+
+/// A witnessed publication whose fill a timed-out invalidation revoked,
+/// which the early end of B by expiry proves, though the publication's own
+/// clock fits. It landed in no legal order, so it makes no entry live-only:
+/// the capture stands for a publication that the history does not name, and
+/// the omission of A is a loss. Where a second timed-out invalidation behind
+/// the capture may have removed A, the omission passes and the preservation
+/// account ends in an unknown exclusion. Without the end of B the witnessed
+/// publication may have landed, and A is live-only in both.
+#[test]
+fn a_witnessed_publication_from_a_revoked_fill_makes_no_entry_live_only() {
+    use super::outcome::VisibilityCause;
+    use super::preservation::preserved;
+    use super::tenure_golden::{CUT, T1};
+    let history = |proved: bool, removable: bool| {
+        let mut s = Script::new();
+        let other = s.begin_publish(K, B, BODY, Some(100));
+        s.close(other, Some(ACK));
+        let filled = s.fill(K, A, BODY);
+        let revoking = s.begin_invalidate(K);
+        s.close_custody(revoking, TIMED_OUT);
+        if proved {
+            s.ended(K, B, VisibilityCause::Expiry);
+        }
+        s.untrusted_next(K);
+        let witnessed = s.open(filled, ActionKind::Publish, K, Some(A));
+        s.close_custody(witnessed, TIMED_OUT);
+        let captured = s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        if removable {
+            let removing = s.begin_invalidate(K);
+            s.close_custody(removing, TIMED_OUT);
+        }
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        (s.finish(), captured)
+    };
+    judges("a revoked fill", &history(true, false).0, Due::Lost);
+    judges("no proof of it", &history(false, false).0, Due::Passes);
+    let account = |proved: bool| {
+        let (history, captured) = history(proved, true);
+        judges("may be removed", &history, Due::Passes);
+        let members = preserved(&history).map(|accounts| accounts[0].members);
+        (members, captured)
+    };
+    let (exclusion, captured) = account(true);
+    let unknown = Inconclusive::UnknownExclusion { op: captured };
+    assert_eq!(exclusion, Err(Verdict::Inconclusive(unknown)));
+    assert_eq!(account(false).0, Ok(0));
+}
+
 /// A history whose cut captured C, and A from one timed-out publication
 /// that carries the witness and a deadline at second five. `t0` scripts what
 /// the publishing tenure records behind the captures and `t1` what T1
@@ -1929,8 +2072,11 @@ fn a_publication_above_the_tenure_of_the_capture_is_not_the_cuts_member() {
 
 /// A key search that stops at its bound decides no origin. The entry is
 /// then neither lost nor live-only, no use of it fails, and the search's
-/// reason is what the retention judgment leaves. A restore beside witnessed
-/// publications alone asks no search and fails.
+/// reason is what the retention judgment leaves. A restore of an entry whose
+/// one publication carries the witness asks no search, since a restore shows
+/// that the publication landed, and fails. An omission of it asks whether the
+/// publication lands. An omission of an entry whose one attempt carries no
+/// witness is a loss whatever the search would have answered.
 ///
 /// A search that answers settles what a stopped one leaves open: a
 /// publication that lands and keeps the entry makes its omission a loss. One
@@ -1976,8 +2122,13 @@ fn a_search_that_stops_at_its_bound_leaves_the_entry_undecided() {
     let unsearched = witnessed_beside(&[], OMITS, RESTORES);
     let live_only = "a recovery restored a live-only entry";
     assert_eq!(judged(&unsearched, &[]), Err(live_only));
-
+    let witnessed_alone = witnessed_beside(&[], OMITS, OMITS);
+    assert_eq!(judged(&witnessed_alone, &[]), Ok(Some(reason)));
+    assert_eq!(judged(&witnessed_alone, &[1]), Ok(None));
+    let plain_alone = around_the_capture(|s| attempt(s, 1, None), OMITS, OMITS);
     let lost = "a retained entry outside every damage set was lost on host loss";
+    assert_eq!(judged(&plain_alone, &[]), Err(lost));
+
     let kept = witnessed_beside(&[2, 3], OMITS, OMITS);
     assert_eq!(judged(&kept, &[2]), Err(lost));
     assert_eq!(judged(&kept, &[3]), Err(lost));
