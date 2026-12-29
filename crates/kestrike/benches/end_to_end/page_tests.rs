@@ -4,7 +4,8 @@
 //! that a child wrote, and its clock steps a millisecond at each reading.
 
 use std::cell::Cell;
-use std::fs;
+use std::fs::{self, Permissions};
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -12,9 +13,6 @@ use std::time::Duration;
 use super::client::Bound;
 use super::page::{Children, WAIT_US, formed};
 use super::program_tests::scratch;
-
-#[path = "../../src/storage/device/spdk/hardware_tests/cell/binding_tests/stand_in.rs"]
-mod child_writer;
 
 /// A reading that returned a page, as its three lines, and one that gave none, as its one:
 /// the literals of the measuring driver's own cases on the volume's page.
@@ -34,14 +32,27 @@ const COMMAND: &str = "#!/bin/sh\nprintf '%s %s\\n' \"$1\" \"$2\" >> \"$0.ran\"\
 /// What each waiting child runs, as the program's text states it.
 const WAITS: &str = r#"read -r go && exec "$0" "$@""#;
 
-/// Writes the cases' command into `dir`, through a child, with the shell text it runs at the
-/// open and at the close, and returns its path.
+/// Writes the cases' command into `dir` with the shell text it runs at the open and at the
+/// close, and returns its path. A child writes the command: `/bin/sh` creates a new file
+/// beside the path and writes it, and this process gives it mode 0755 and its name. A file
+/// that this process wrote itself is refused at its start with `Text file busy` while a copy
+/// of the process, which another case forked during the write, holds its descriptor. The
+/// measurement cell's writer of this form is not taken in by its path: the catalog guard's
+/// attempt rule refuses a `path` that leads from this directory back into `src`.
 pub(super) fn command(dir: &Path, open: &str, close: &str) -> PathBuf {
     for (edge, does) in [("open", open), ("close", close)] {
         fs::write(dir.join(format!("command.{edge}")), does).expect("the text of an edge");
     }
-    let path = dir.join("command");
-    child_writer::written_by_a_child(&path, COMMAND, Command::output);
+    let (path, staged) = (dir.join("command"), dir.join("command.staged"));
+    let write = r#"set -C; printf %s "$1" > "$2""#;
+    let mut writer = Command::new("/bin/sh");
+    let written = writer
+        .args(["-c", write, "sh", COMMAND])
+        .arg(&staged)
+        .status();
+    assert!(written.is_ok_and(|written| written.success()), "the writer");
+    fs::set_permissions(&staged, Permissions::from_mode(0o755)).expect("the command's mode");
+    fs::rename(&staged, &path).expect("the command's name");
     path
 }
 
