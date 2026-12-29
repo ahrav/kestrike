@@ -543,6 +543,28 @@ fn the_process_s_stop_ends_the_owners_side_by_side_within_the_longest_teardown()
     assert_eq!(over, Over::Requested);
 }
 
+#[test]
+fn an_owner_whose_starts_are_all_refused_their_range_holds_its_neighbour_s_first_start_back_for_120_s()
+ {
+    let stage = Stage::default();
+    stage.lent[0].store(true, Ordering::Release);
+    let mut script = || {
+        assert!(stage.now() < 200 * S, "owner 1 starts within 200 s");
+        if stage.at(Line::Served(1)).is_some() {
+            stage.lent[0].store(false, Ordering::Release);
+            stage.stop.store(true, Ordering::Release);
+        }
+    };
+    let body = |start: Start<'_, Seat<'_>, u64>| frame(&stage, start, PLANNED);
+    let over = ran(&stage, 2, &mut script, &body);
+    let began = stage.times(began(1));
+    assert!(
+        began.len() == 1 && (120 * S..=120 * S + 5 * STEP_US).contains(&began[0]),
+        "owner 1 starts once, 120 s behind the loop's first turn: {began:?}"
+    );
+    assert_eq!(over, Over::Requested);
+}
+
 fn silence(way: Way) {
     let stage = Stage::default();
     let mut clear = None;
