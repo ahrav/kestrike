@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-hit-chunk-ring-returns-sums-behind-their-count-and-holds-a-job-s-bytes-until-it-is-back-a-job-a-buffer",
+  "kind": "contract-change",
+  "changed": "The LIMITS of hit-chunk-ring-returns-sums-behind-their-count-and-holds-a-job-s-bytes-until-it-is-back in verification/obligations.json name one place of the ring where they named one read slot. The ring's places now come from a free list as large as the read-response pool, one job a buffer, so a read can have a job out for its current command and for each command ahead at once: the volume hands a command ahead to the checking thread at its terminal, or in the tick that verifies its extent's header, and a read that ends keeps each of those holds until its job is back. The model's kernels and controls are the same; its ring has one place.",
+  "property_action": {
+    "action": "none",
+    "reason": "The property and the orders the record states are unchanged: the sum ahead of its count, the bytes held while a job is out, and one job a place; only the key of a place moved from the read's slot to a buffer of the pool."
+  }
+}
