@@ -1393,7 +1393,8 @@ impl Plan {
                  {MAX_COMMAND} bytes"
             )));
         }
-        let receive = receive(&shaped, &grant, AttachShape::facts(kind).puts);
+        let row = AttachShape::facts(kind);
+        let receive = receive(&shaped, &grant, row.puts, row.lends_large);
         let pools = pools(commands, report, &shaped, receive);
         let backing = arena_of(&storage, &pools).validate();
         let backing = backing
@@ -2157,15 +2158,14 @@ impl Composes for Next {
 
 /// The buffers of the packet receive pool for `shaped` under `grant`, on a kind whose row holds at most `most`
 /// large PUTs: the control reserve, data buffers for the large PUTs, and [`SMALL_FRAGMENTS`] buffers for each
-/// small PUT; [`RECEIVE`] holds the least count. On a kind that joins its writes the large PUTs' share is a window
-/// for each PUT that the row, its write buffers and the volume's free slots back
-/// ([`AttachShape::puts_backed`]), so two plans of one grant over two queues hold one pool. On a kind that lends
-/// its receive buffers to its writes it is [`PutConfig::lent_buffers`] of the PUTs.
-fn receive(shaped: &Shaped, grant: &HostGrant, most: u32) -> u32 {
-    let large = match shaped.shape.write_join {
-        0 => u32::try_from(PutConfig::lent_buffers(shaped.puts, WINDOW)).unwrap_or(u32::MAX),
-        _ => AttachShape::puts_backed(most, shaped.write_buffers, grant.free_slots)
-            .saturating_mul(WINDOW),
+/// small PUT. [`RECEIVE`] sets the minimum pool size.
+fn receive(shaped: &Shaped, grant: &HostGrant, most: u32, lends_large: bool) -> u32 {
+    let backed = AttachShape::puts_backed(most, shaped.write_buffers, grant.free_slots);
+    let lent = |puts| u32::try_from(PutConfig::lent_buffers(puts, WINDOW)).unwrap_or(u32::MAX);
+    let large = match (shaped.shape.write_join, lends_large) {
+        (0, _) => lent(shaped.puts),
+        (_, true) => lent(backed),
+        (_, false) => backed.saturating_mul(WINDOW),
     };
     let data = large.saturating_add(shaped.small_puts.saturating_mul(SMALL_FRAGMENTS));
     RECEIVE.0.max(RECEIVE.1.saturating_add(data))
