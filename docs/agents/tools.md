@@ -5373,6 +5373,12 @@ data of each drive it names.
   owner's input check refuses, and a DIR under `/run` or `/var/run` or on a file system on which no owner keeps its
   state, `tmpfs` among them, end the command at exit 2. A shape whose pools or whose attach pass the owner's memory
   bounds is refused by the owner alone, behind the first condition, and its pair is void.
+- Give `--raw-cpus` the processors that the ceilings' sweeps ran on. Each drive takes an equal slice of the list, and
+  a rung of N queues runs on the first N processors of its slice. Where the drive's sweep names a device queue for
+  each of those, `run` holds them to the ceiling's rung ahead of the first write, by the count of distinct device
+  queues and of the odd ones that `share` compares, and ends at exit 2 on another spread. `run` reads no map of the
+  host: a processor that the sweep did not run on is held by `share` alone, behind the first condition and the
+  raw point or, for one drive with a sweep of this boot, behind every pair.
 - A fill at saturation takes several drives as well. Both sides leave out each drive's own part of the burst's
   bytes, and each counts once the last drive has ended its part.
 - Where the command ends with no proof that an owner gave its drive back, reboot the host before you name the drive

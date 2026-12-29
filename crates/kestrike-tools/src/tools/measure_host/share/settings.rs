@@ -212,6 +212,11 @@ pub(super) fn climbed(
 
 type Read<'r> = &'r dyn Fn(&str) -> Result<String, String>;
 
+pub(in super::super) fn spread(queues: &BTreeSet<u64>) -> String {
+    let odd = queues.iter().filter(|queue| **queue % 2 == 1).count();
+    format!("{} device queues, {odd} of them odd", queues.len())
+}
+
 fn place(
     record: &Doc,
     over: impl Fn(Read<'_>) -> Result<String, String>,
@@ -230,8 +235,7 @@ fn place(
         let queue = |own: u64| record.number(&format!("drives.{at}.processor_queues.{own}.1"));
         let queues = 0..record.number(&format!("{path}.queues"))?;
         let queues = queues.map(queue).collect::<Result<BTreeSet<_>, _>>()?;
-        let odd = queues.iter().filter(|queue| **queue % 2 == 1).count();
-        Ok(format!("{} device queues, {odd} of them odd", queues.len()))
+        Ok(spread(&queues))
     };
     Ok([
         ("road", over(&road)?),

@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io;
@@ -5,7 +6,7 @@ use std::ops::RangeInclusive;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use super::super::share::{Climbed, Doc, Metric, climb};
+use super::super::share::{Climbed, Doc, Metric, climb, spread};
 use super::super::start;
 use super::super::unit::shown;
 use super::call::Call;
@@ -140,6 +141,7 @@ pub(super) struct Swept {
     pub(super) per_s: f64,
     pub(super) in_flight: u64,
     pub(super) shape: (u64, u64),
+    pub(super) queues: Vec<(u64, u64)>,
     pub(super) ahead_s: u64,
     pub(super) span: u64,
     pub(super) drive_bytes: u64,
@@ -198,10 +200,15 @@ fn swept(path: &Path, serial: &str, metric: Metric, sizes: &str) -> Result<Swept
     if !(1..=DEPTH_MAX).contains(&shape.0) || shape.1 == 0 {
         return refused(format!("its held rung is of depth and queues {shape:?}"));
     }
+    let queues = (0..sweep.count("drives.0.processor_queues")?).map(|at| {
+        let part = |own: u8| sweep.number(&format!("drives.0.processor_queues.{at}.{own}"));
+        Ok((part(0)?, part(1)?))
+    });
     Ok(Swept {
         per_s,
         in_flight: sweep.number(&format!("{climb}.least_in_flight"))?,
         shape,
+        queues: queues.collect::<Result<_, String>>()?,
         ahead_s: sweep.number(&format!("{rung}.load_ahead_s"))?,
         span,
         drive_bytes,
@@ -209,6 +216,13 @@ fn swept(path: &Path, serial: &str, metric: Metric, sizes: &str) -> Result<Swept
         condition,
         bytes,
     })
+}
+
+fn spread_on(own: &Swept, cpus: impl Iterator<Item = u64>) -> Option<String> {
+    let queue = |cpu: u64| own.queues.iter().find(|(named, _)| *named == cpu);
+    let queues = cpus.map(|cpu| queue(cpu).map(|(_, queue)| *queue));
+    let queues = queues.collect::<Option<BTreeSet<_>>>();
+    queues.map(|queues| spread(&queues))
 }
 
 fn environment(call: &Call, top: &Path) -> Result<Environ, String> {
@@ -279,6 +293,19 @@ impl Admitted {
             let why =
                 format!("--raw-cpus gives a drive {each} processors and its ceiling {queues}");
             return Err(format!("{why} queues"));
+        }
+        let rung = least.queues.iter().take(queues as usize);
+        let held = spread(&rung.map(|(_, queue)| *queue).collect());
+        for (at, own) in swept.iter().enumerate() {
+            let slice = &cpus[at * each..][..queues as usize];
+            let mapped = spread_on(own, slice.iter().map(|cpu| u64::from(*cpu)));
+            if let Some(mapped) = mapped.filter(|mapped| *mapped != held) {
+                let serial = &call.drives[at].serial;
+                return Err(format!(
+                    "--raw-cpus gives the drive {serial} the processors {slice:?}, which its sweep \
+                     maps to {mapped}, and the ceiling's rung stands on {held}"
+                ));
+            }
         }
         let boot = hardware_host::boot_id(Path::new(BOOT_ID));
         let boot = boot.and_then(|id| id.to_str().map(str::to_owned));

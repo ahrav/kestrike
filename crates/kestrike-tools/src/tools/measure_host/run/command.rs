@@ -34,7 +34,11 @@ Each --ceiling is the record of measure-raw sweep for the --drive of its serial,
 verification/measurement/targets/workload-KIND.json and a --span of whole GiB. That span is the owner's volume.
 Several drives, a sweep of an earlier boot and one whose held rung stands fewer seconds into its load than
 --burst-s take their ceiling from a raw point over all drives first.
-CPUS are an owner's own processors, two or more below 128, and --raw-cpus those of the raw queues. PATH of
+CPUS are an owner's own processors, two or more below 128, and --raw-cpus those of the raw queues. Each drive
+takes an equal slice of --raw-cpus, and a rung of N queues runs on the first N of its slice. Where the drive's
+sweep names a device queue for each of those, they have to stand on as many device queues, and as many odd
+ones, as the ceiling's rung: share refuses another spread as unlike. The command reads no map of the host, so
+it holds no processor that the sweep did not run on: give the raw queues the sweep's own. PATH of
 --measure is kestrike-measure, built from COMMIT; --wc-manifest and --shape are its write-combining manifest
 and shape record. The command starts its owners from a copy in DIR. On a host with no IOMMU set KESTRIKE_ALLOW_NO_IOMMU=1 for this command, as the measure asks.
 N stands in the series ahead of the first run: ten or more, or two to nine for a trial, which share refuses

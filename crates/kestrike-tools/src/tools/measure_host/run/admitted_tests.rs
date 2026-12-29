@@ -16,6 +16,7 @@ fn a_ceiling_that_the_run_cannot_measure_against_is_refused_ahead_of_a_write() {
     let sizes = sha256::hex(b"sizes");
     let whole = format!(
         "{{\"form\": 1, \"word\": \"sweep\", \"boot_id\": \"b\", \"drives\": [{{\"serial\": \"A\", \"write_cache\": \"write through\", \
+         \"processor_queues\": [[4, 0]], \
          \"span_bytes\": 68719476736, \"bytes\": 68719480832}}], \"split\": {{\"workload_sha256\": \"{sizes}\"}}, \
          \"condition\": {{\"name\": \"fresh\"}}, \"climbs\": [{{\"load\": \"sequential-write\", \
          \"size\": \"workload\", \"bound\": \"drive\", \"held_rung\": 0, \"least_in_flight\": 8, \
@@ -29,8 +30,15 @@ fn a_ceiling_that_the_run_cannot_measure_against_is_refused_ahead_of_a_write() {
     let own = read(&whole).expect("a ceiling");
     assert_eq!((own.per_s, own.in_flight, own.shape), (5.0, 8, (8, 1)));
     assert_eq!(own.ahead_s, 50);
+    assert_eq!(own.queues, [(4, 0)]);
     for (from, to, reason) in [
         ("\"serial\": \"A\"", "\"serial\": \"B\"", "is not A"),
+        (
+            "\"processor_queues\": [[4, 0]], ",
+            "",
+            "lacks the member drives.0.processor_queues",
+        ),
+        ("[[4, 0]]", "[[4]]", "drives.0.processor_queues.0.1"),
         ("\"drive\"", "\"unsettled\"", "reads unsettled"),
         ("kernel", "spdk", "its road is spdk"),
         ("write through", "write back", "reports write back"),
@@ -247,6 +255,7 @@ fn a_call_that_no_side_could_follow_is_refused_with_no_directory_made() {
                 "{{\"form\": 1, \"word\": \"sweep\", \"boot_id\": \"b\", \
                  \"split\": {{\"workload_sha256\": \"{}\"}}, \"condition\": {{\"name\": \"fresh\"}}, \
                  \"drives\": [{{\"serial\": \"{serial}\", \"write_cache\": \"write through\", \
+                 \"processor_queues\": [[4, 0], [5, 1], [6, 2], [7, 3]], \
                  \"span_bytes\": 274877906944, \"bytes\": 274877911040}}], \
                  \"climbs\": [{}, {}]}}",
                 sha256::hex(text.as_bytes()),
@@ -282,6 +291,17 @@ fn a_call_that_no_side_could_follow_is_refused_with_no_directory_made() {
         ),
         (two.clone(), "a drive 1 processors and its ceiling 2 queues"),
         (line.replace("4-5", "4-4,4"), "no list of processors"),
+        (
+            line.replace("4-5", "4,6"),
+            "--raw-cpus gives the drive A the processors [4, 6], which its sweep maps to 2 device \
+             queues, 0 of them odd, and the ceiling's rung stands on 2 device queues, 1 of them odd",
+        ),
+        (
+            two.replace("4-5", "5,4,7,9")
+                .replace(half, fill)
+                .replace("--burst-s 5", "--burst-s 90"),
+            "the phase that the row reads holds",
+        ),
         (
             line.replace("--kind nvme", "--kind io2"),
             "attaches the kind io2",
