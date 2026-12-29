@@ -304,7 +304,8 @@ impl Shared {
 
 pub(crate) struct Peer<'s> {
     threads: Vec<(Arc<Shared>, Option<ScopedJoinHandle<'s, ()>>)>,
-    offered: usize,
+    /// The thread of each send of the latest offer.
+    threads_of: Vec<u8>,
     taken: usize,
 }
 
@@ -320,7 +321,7 @@ impl<'s> Peer<'s> {
         } = setup;
         let mut peer = Self {
             threads: Vec::with_capacity(PEERS),
-            offered: 0,
+            threads_of: Vec::new(),
             taken: 0,
         };
         let mut lanes: Vec<_> = far.ports.into_iter().enumerate().collect();
@@ -395,12 +396,11 @@ struct Flight {
     acked: bool,
 }
 
-/// One thread's sends of a phase: every `stride`-th of `sends` from `first` on.
+/// One thread's sends of a phase: those of `sends` at the places `mine`.
 pub(super) struct Phase {
     pub(super) begin: u64,
     sends: Arc<[Planned]>,
-    first: usize,
-    stride: usize,
+    mine: Vec<u32>,
     pub(super) next: usize,
     answers: Vec<Option<Answer>>,
     published: usize,
@@ -410,7 +410,7 @@ pub(super) struct Phase {
 
 impl Phase {
     pub(super) fn send(&self, at: usize) -> Planned {
-        self.sends[self.first + at * self.stride]
+        self.sends[self.mine[at] as usize]
     }
 
     pub(super) fn len(&self) -> usize {
@@ -435,6 +435,13 @@ impl Phase {
         Ok(now)
     }
 
+    /// Whether send `at` is a fill directly behind a get of its key that has no answer yet: the get's miss is what the fill answers.
+    fn awaits(&self, at: usize) -> bool {
+        at.checked_sub(1).is_some_and(|before| {
+            self.answers[before].is_none() && follows(&self.send(before), &self.send(at))
+        })
+    }
+
     /// Starts each send that is due at `now` and finds a place. A closed phase keeps the sends' order; in a paced one a send without a place holds back its own kind alone.
     pub(super) fn admit(
         &mut self,
@@ -448,7 +455,7 @@ impl Phase {
             let kind = kind_of(&planned)?;
             if !self.closed {
                 self.waiting[kind].push_back(at);
-            } else if start(at, planned, kind) {
+            } else if !self.awaits(at) && start(at, planned, kind) {
                 admitted = true;
             } else {
                 break;
@@ -456,11 +463,16 @@ impl Phase {
             self.next += 1;
         }
         for kind in [GETS, LARGE, SMALL] {
-            while let Some(&at) = self.waiting[kind].front() {
+            let mut place = 0;
+            while let Some(&at) = self.waiting[kind].get(place) {
+                if self.awaits(at) {
+                    place += 1;
+                    continue;
+                }
                 if !start(at, self.send(at), kind) {
                     break;
                 }
-                self.waiting[kind].pop_front();
+                self.waiting[kind].remove(place);
                 admitted = true;
             }
         }
@@ -487,6 +499,10 @@ impl Phase {
         }
         self.published == self.len()
     }
+}
+
+fn follows(before: &Planned, send: &Planned) -> bool {
+    before.op == Op::Get && send.op == Op::Fill && before.key == send.key
 }
 
 pub(super) fn seat(cpu: Option<usize>) -> Result<(), String> {
@@ -1023,19 +1039,28 @@ impl loads::Peer for Peer<'_> {
 
     fn offer(&mut self, sends: &[Planned]) -> Result<u64, String> {
         self.failed()?;
-        if self.taken != self.offered {
+        if self.taken != self.threads_of.len() {
             return Err("the phase before has sends with no answer taken".to_owned());
         }
-        let stride = self.threads.len();
+        let mut mine = vec![Vec::new(); self.threads.len()];
+        let (mut next, mut before) = (0, None::<&Planned>);
+        self.threads_of.clear();
+        for (at, send) in sends.iter().enumerate() {
+            if !before.is_some_and(|before| follows(before, send)) {
+                next = (next + 1) % mine.len();
+            }
+            before = Some(send);
+            mine[next].push(u32::try_from(at).map_err(|_| "a phase of 2^32 sends")?);
+            self.threads_of.push(next as u8);
+        }
         let closed = sends.last().is_none_or(|last| last.at == 0);
         let sends: Arc<[Planned]> = sends.into();
-        let mut phases: Vec<_> = (0..stride)
-            .map(|first| Phase {
+        let mut phases: Vec<_> = (mine.into_iter())
+            .map(|mine| Phase {
                 begin: 0,
-                first,
-                stride,
                 next: 0,
-                answers: vec![None; (sends.len() + stride - 1 - first) / stride],
+                answers: vec![None; mine.len()],
+                mine,
                 published: 0,
                 closed,
                 waiting: Default::default(),
@@ -1054,7 +1079,7 @@ impl loads::Peer for Peer<'_> {
             phase.begin = begin;
             mail.offer = Some(phase);
         }
-        (self.offered, self.taken) = (sends.len(), 0);
+        self.taken = 0;
         Ok(begin)
     }
 
@@ -1063,12 +1088,14 @@ impl loads::Peer for Peer<'_> {
         let mut mails: Vec<_> = (self.threads.iter())
             .map(|(shared, _)| shared.mail())
             .collect();
-        let threads = mails.len();
-        while let Some(answer) = mails[self.taken % threads].answers.pop_front() {
+        while let Some(&thread) = self.threads_of.get(self.taken) {
+            let Some(answer) = mails[usize::from(thread)].answers.pop_front() else {
+                break;
+            };
             into.push(answer);
             self.taken += 1;
         }
-        Ok(self.taken == self.offered)
+        Ok(self.taken == self.threads_of.len())
     }
 
     /// With two threads, each count is the sum of the two threads' peaks.

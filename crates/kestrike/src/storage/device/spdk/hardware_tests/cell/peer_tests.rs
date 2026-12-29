@@ -405,3 +405,30 @@ fn both_peers_send_the_same_frames_for_the_same_requests() {
     assert_eq!(order, expected);
     assert_eq!(sent[1], sent[0]);
 }
+
+/// The load judges such a fill's lateness from the miss's answer, so its BEGIN leaves behind that answer.
+#[test]
+fn a_fill_behind_a_get_of_its_own_key_waits_for_the_miss() {
+    each(PLAIN, |mut scene| {
+        ready(&mut scene);
+        for paced in [false, true] {
+            let sends: Vec<_> = (0..8)
+                .map(|at| Planned {
+                    at: if paced { 1 + at / 2 * 100_000 } else { 0 },
+                    ..send(
+                        if at % 2 == 0 { Op::Get } else { Op::Fill },
+                        10 * (1 + u8::from(paced)) + at as u8 / 2,
+                        1,
+                    )
+                })
+                .collect();
+            for pair in scene.answered(&sends).chunks(2) {
+                assert_eq!(
+                    (pair[0].end_kind, pair[1].end_kind),
+                    (End::Miss, End::Stored)
+                );
+                assert!(pair[1].sent >= pair[0].end, "{pair:?}");
+            }
+        }
+    });
+}
