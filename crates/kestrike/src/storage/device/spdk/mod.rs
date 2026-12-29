@@ -171,6 +171,8 @@ pub(super) use disk::DriverWitness;
 pub use disk::drive::{
     DRAIN_BOUND_US, Drive, HeadRead, LendRefusal, Lent, PROOF_BOUND_US, Seat, Turn,
 };
+#[cfg(any(test, kestrike_lab))]
+pub(crate) use disk::held;
 pub use disk::{DeviceClaim, HostIdFailure, SpdkAttachError, SpdkConfig, SpdkDisk};
 #[cfg(test)]
 pub(crate) use disk_tests::{Call, Scripted, calls, pause};

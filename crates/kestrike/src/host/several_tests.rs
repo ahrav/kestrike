@@ -222,6 +222,23 @@ fn unbound(_: u32) -> std::io::Result<Option<std::io::Error>> {
     Ok(None)
 }
 
+pub(crate) fn admitted(owners: u8) -> super::Admitted {
+    let (setup, several) = (Setup::new(), ranges(owners));
+    let cost = several.cost().unwrap();
+    let permitted: Vec<u32> = (0..cost.processors() as u32).collect();
+    let locks = stated(setup.host(), cost.memory(), cost.hugepages());
+    let seating = Seating {
+        permitted: &permitted,
+        standing: 64,
+        controller: None,
+        arena: 0,
+        bind: &unbound,
+    };
+    several
+        .admitted(setup.host(), &locks, &seating, Ok(()))
+        .unwrap()
+}
+
 fn stated(host: &Host, memory_bytes: u64, free_pages: u64) -> PathBuf {
     let meminfo = format!("MemTotal: {} kB\n", memory_bytes / 1024);
     std::fs::write(host.proc.join("meminfo"), meminfo).unwrap();
