@@ -322,7 +322,7 @@ pub(crate) fn standby_of<'a>(
 
 /// Whether `report` holds the entry a standby's wait publishes for `record`'s shard and active volume: the entry
 /// satisfies `evidence::waits` and reads the record as naming its host standby.
-fn waiting(report: &HostReport, record: &ShardRecord) -> bool {
+pub(crate) fn waiting(report: &HostReport, record: &ShardRecord) -> bool {
     (report.entries.iter()).any(|entry| {
         entry.shard == record.shard
             && entry.volume == record.active
