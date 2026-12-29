@@ -5251,6 +5251,159 @@ fn a_crash_behind_three_calls_that_evicted_five_members_revives_none_of_them() {
 }
 
 #[test]
+fn a_crash_behind_an_object_that_left_for_two_failed_reads_revives_it_not() {
+    a_crash_behind_an_object_that_left(crate::bind::DeviceKind::Nvme, false);
+}
+
+#[test]
+fn a_crash_behind_an_object_that_left_for_a_body_wrong_twice_on_ebs_revives_it_not() {
+    a_crash_behind_an_object_that_left(crate::bind::DeviceKind::Ebs, true);
+}
+
+fn a_crash_behind_an_object_that_left(kind: crate::bind::DeviceKind, changed: bool) {
+    use super::super::super::failed_read_leaves_tests::{UNRECOVERED, held, reads, run, start};
+    use super::super::super::record::HeaderMismatch;
+    use super::super::super::recovery::delta::Identity;
+    const LEFT: u8 = 3;
+    let marks = super::super::config::VolumeWatermarks {
+        low_units: 4,
+        min_free_slots: 1,
+        retired_units: u64::MAX,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
+    };
+    let _kind = held(kind);
+    let storage = super::sim_tests::storage_with(1, Some(marks));
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    let media = dev.control.shared_media();
+    let session = predecessor_session().get();
+    let suffix = Suffix {
+        session,
+        start: 0,
+        certified: 0,
+        end: 16,
+    };
+    let records = shard_store_with(named(), false, 4, (0, &[suffix]));
+    let published: Vec<(u8, AllocationId)> = (1..=6)
+        .map(|n| {
+            let lease = publish(&storage, &mut dev, &key(n), &[n; 40]).unwrap();
+            (n, lease.id())
+        })
+        .collect();
+    let counter = storage.start_capture(1024, true, 1024).unwrap();
+    settle(&storage, &mut dev.volume, &dev.control);
+    let mut host = client(&records);
+    let read = host
+        .read::<ShardRecord>(super::super::super::store::Key::Shard(shard()))
+        .unwrap();
+    let mut possible = PossiblyNamed::new((shard(), session), layout(), Some(named()));
+    entry_cap::publish_pass(
+        &storage,
+        &mut dev,
+        (&mut host, &mut possible),
+        (&read, Own::of(read.value()), Some(named())),
+        (session, counter),
+    );
+    settle(&storage, &mut dev.volume, &dev.control);
+    serve(&storage);
+
+    let head = log(&storage).1;
+    let mut reader = storage.register().unwrap();
+    let lease = lookup(&mut reader, &key(LEFT), 4).unwrap();
+    let object = lease.id();
+    assert_eq!(
+        Some(object),
+        published
+            .iter()
+            .find(|(n, _)| *n == LEFT)
+            .map(|(_, id)| *id)
+    );
+    let from = reads(&dev.control).len();
+    if changed {
+        (dev.control).damage(start(&storage, object.slot_index()), 512);
+    }
+    dev.volume.read(lease, u64::MAX).unwrap();
+    let ends = run(&mut dev, from, |_| {
+        (!changed).then_some(Fault::Status(UNRECOVERED))
+    });
+    if changed {
+        assert!(
+            matches!(ends[..], [ReadStatus::HeaderMismatch(found)] if found != HeaderMismatch::Key),
+            "{ends:?}"
+        );
+    } else {
+        assert_eq!(ends, [ReadStatus::DeviceError]);
+    }
+    assert_eq!(reads(&dev.control).len() - from, 2);
+    drop(reader);
+    let mut removed = Vec::new();
+    let mut report = super::super::super::MaintainReport::default();
+    let maintained = storage.maintain_into(&mut WorkBudget::new(1 << 20), &mut report, |member| {
+        removed.push(member.allocation);
+    });
+    assert_eq!(maintained, Ok(None));
+    assert_eq!(
+        (report.evicted, &removed[..], report.suffix_refused),
+        (1, &[object][..], 0),
+        "{report:?}"
+    );
+    settle(&storage, &mut dev.volume, &dev.control);
+    let recorded: Vec<(Identity, Cause)> = (head..log(&storage).1)
+        .flat_map(|lsn| block_records(&dev.control, lsn))
+        .filter_map(|record| match record {
+            Record::Remove { identity, cause } => Some((identity, cause)),
+            _ => None,
+        })
+        .collect();
+    let identity = Identity {
+        key: key(LEFT),
+        allocation: object.record_tag(),
+        session,
+        version: 0,
+    };
+    assert_eq!(recorded, [(identity, Cause::Evict)]);
+    for n in 1..=6u8 {
+        let expected = (n != LEFT).then(|| bytes(&key(n), &[n; 40]));
+        assert_eq!(
+            served(&storage, &mut dev.volume, &dev.control, &key(n)),
+            expected,
+            "{n}"
+        );
+    }
+    assert!(dev.control.held().is_empty());
+    drop(dev);
+
+    let mut card = Card::new(c_pair(), &a_holds_c_registered());
+    let seen = takeover(
+        &records,
+        &media,
+        (c_host(), &mut card, &stored_c()),
+        |storage, volume, control| {
+            load(volume, control);
+            assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+            live(storage, volume);
+            let mut reader = storage.register().unwrap();
+            (1..=6u8)
+                .map(|n| {
+                    let found = lookup(&mut reader, &key(n), 4)
+                        .map(|lease| read_back(volume, control, &lease).bytes);
+                    (n, found)
+                })
+                .collect::<Vec<_>>()
+        },
+    );
+    for (n, found) in seen {
+        if n == LEFT {
+            assert!(matches!(found, Err(LookupError::Missing)), "{found:?}");
+        } else {
+            assert_eq!(found.ok(), Some(bytes(&key(n), &[n; 40])), "{n}");
+        }
+    }
+}
+
+#[test]
 fn a_suffix_that_closes_behind_the_first_victim_ends_the_stage_and_keeps_the_second() {
     let marks = super::super::config::VolumeWatermarks {
         low_units: 4,
@@ -8039,9 +8192,10 @@ fn log_ends(storage: &Storage<TestPlatform>) -> (u64, u64) {
 }
 
 #[test]
-fn on_hdd_and_on_ebs_each_sealed_block_takes_its_own_command_and_names_itself() {
+fn on_hdd_the_sealed_blocks_go_in_one_command_and_on_ebs_each_block_takes_its_own() {
+    let one = vec![(DELTA, 3)];
     let each = vec![(DELTA, 1), (DELTA + 1, 1), (DELTA + 2, 1)];
-    for hdd in [true, false] {
+    for (hdd, commands) in [(true, one), (false, each)] {
         let _kind = hdd.then(of_hdd);
         let storage = storage(1);
         let buffers = run_arena();
@@ -8053,26 +8207,170 @@ fn on_hdd_and_on_ebs_each_sealed_block_takes_its_own_command_and_names_itself() 
         }
         assert_eq!(log_ends(&storage), (3, 0));
         settle(&storage, &mut dev.volume, &dev.control);
-        assert_eq!(delta_commands(&dev.control), each, "hdd: {hdd}");
+        assert_eq!(delta_commands(&dev.control), commands, "hdd: {hdd}");
         assert_eq!(log_ends(&storage), (3, 3), "hdd: {hdd}");
-        let media = dev.control.shared_media();
         for lsn in 0..3 {
             assert_eq!(
                 block_records(&dev.control, lsn).len(),
                 1,
                 "hdd: {hdd}: the block of LSN {lsn} on its unit"
             );
-            let at = (DELTA + lsn) as usize * IO_UNIT;
-            assert_eq!(
-                super::super::super::recovery::delta::command(
-                    lsn,
-                    &media.borrow()[at..at + IO_UNIT]
-                ),
-                lsn,
-                "hdd: {hdd}: the block of LSN {lsn} states the distance 0, the byte of a single block"
-            );
         }
     }
+}
+
+#[test]
+fn a_failed_or_short_journal_command_on_hdd_is_outstanding_until_its_terminal_and_its_blocks_go_again()
+ {
+    let failed = Fault::Status(DeviceStatus::Kernel(-5));
+    for fault in [failed, Fault::Short { units: 1 }] {
+        let _kind = of_hdd();
+        let storage = storage(1);
+        let buffers = run_arena();
+        let mut dev = tenure(&storage, &buffers, 16);
+        open_flushing(&storage);
+        storage.platform.ticks(&[Some(1)]);
+        for slot in 0..3 {
+            sealed_removal(&storage, slot);
+        }
+        let token = first_write(&mut dev, 0).expect("the command of blocks 0 to 2");
+        dev.control.hold(token);
+        sealed_removal(&storage, 3);
+        for _ in 0..8 {
+            tick(&mut dev.volume, &dev.control);
+        }
+        assert_eq!(
+            delta_commands(&dev.control),
+            [(DELTA, 3)],
+            "{fault:?}: no second command ahead of the first one's terminal"
+        );
+        assert_eq!(log_ends(&storage), (4, 0), "{fault:?}");
+        dev.control.fault(token, fault);
+        dev.control.release(token);
+        settle(&storage, &mut dev.volume, &dev.control);
+        assert_eq!(
+            delta_commands(&dev.control),
+            [(DELTA, 3), (DELTA, 4)],
+            "{fault:?}: the next command carries the failed one's blocks again"
+        );
+        assert_eq!(log_ends(&storage), (4, 4), "{fault:?}");
+    }
+}
+
+#[test]
+fn a_checkpoint_unit_waits_from_a_journal_command_s_posted_error_until_its_retry_completes() {
+    let _kind = of_hdd();
+    let storage = storage(1);
+    let buffers = run_arena();
+    let mut dev = tenure(&storage, &buffers, 16);
+    open_flushing(&storage);
+    storage.platform.ticks(&[Some(1)]);
+    for slot in 0..3 {
+        sealed_removal(&storage, slot);
+    }
+    let token = first_write(&mut dev, 0).expect("the command of blocks 0 to 2");
+    dev.control.hold(token);
+    assert!(
+        dev.volume.unit_share_holds(1),
+        "premise: the share holds a unit beside the first attempt"
+    );
+    dev.control
+        .fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+    dev.control.release(token);
+    let mut ticks = 0;
+    while delta_commands(&dev.control).len() < 2 {
+        ticks += 1;
+        assert!(ticks < 16, "the retry is submitted");
+        tick(&mut dev.volume, &dev.control);
+    }
+    let (retry, _) = *submitted(&dev.control, Operation::Write).last().unwrap();
+    dev.control.hold(retry);
+    for _ in 0..4 {
+        tick(&mut dev.volume, &dev.control);
+    }
+    assert_eq!(log_ends(&storage), (3, 0), "premise: the retry is out");
+    assert!(
+        !dev.volume.unit_share_holds(1),
+        "behind the posted error the share admits no unit ahead of the retry's terminal"
+    );
+    dev.control.release(retry);
+    settle(&storage, &mut dev.volume, &dev.control);
+    assert_eq!(log_ends(&storage), (3, 3));
+    assert!(
+        dev.volume.unit_share_holds(1),
+        "the retry completed, and the share holds a unit again"
+    );
+}
+
+#[test]
+fn a_journal_command_that_the_device_tears_ahead_of_its_first_block_reads_as_the_tail_by_the_command_its_blocks_name()
+ {
+    use super::super::super::recovery::delta_replay::replay;
+    use super::super::super::recovery::delta_replay_tests::limits;
+    use super::super::super::recovery::delta_tests::wide;
+    let _kind = of_hdd();
+    let storage = storage(1);
+    let buffers = run_arena();
+    let mut dev = tenure(&storage, &buffers, 16);
+    open_flushing(&storage);
+    storage.platform.ticks(&[Some(1)]);
+    sealed_removal(&storage, 0);
+    settle(&storage, &mut dev.volume, &dev.control);
+    assert_eq!(log_ends(&storage), (1, 1), "the removal of A is durable");
+    for slot in 1..4 {
+        sealed_removal(&storage, slot);
+    }
+    let token = first_write(&mut dev, 1).expect("the command of blocks 1 to 3");
+    assert_eq!(delta_commands(&dev.control), [(DELTA, 1), (DELTA + 1, 3)]);
+    let media = dev.control.shared_media();
+    let first = (DELTA + 1) as usize * IO_UNIT;
+    let before = media.borrow()[first..first + IO_UNIT].to_vec();
+    dev.control.fault(token, Fault::DropCompletion);
+    for _ in 0..8 {
+        tick(&mut dev.volume, &dev.control);
+    }
+    media.borrow_mut()[first..first + IO_UNIT].copy_from_slice(&before);
+    assert_eq!(
+        log_ends(&storage),
+        (4, 1),
+        "a command with no completion makes no block durable"
+    );
+
+    let base: Vec<_> = (0..4).map(|slot| wide(slot, 8 * slot as u64, 1)).collect();
+    let own = Suffix {
+        session: predecessor_session().get(),
+        start: 0,
+        certified: 0,
+        end: 16,
+    };
+    let replayed = || {
+        let reader = (Crc32c::detect(), shard(), predecessor_session().get() + 2);
+        let read = |lsn: u64, unit: &mut [u8; IO_UNIT]| {
+            let at = (DELTA + lsn) as usize * IO_UNIT;
+            unit.copy_from_slice(&media.borrow()[at..at + IO_UNIT]);
+            true
+        };
+        let bounds = (&layout(), &limits());
+        replay(reader, bounds, base.clone(), 0, &[own], read).unwrap()
+    };
+    let hdd = replayed();
+    assert_eq!(
+        hdd.entries,
+        base[1..],
+        "A stays removed, and the removals of C and D behind the hole name nothing"
+    );
+    let tails: Vec<u64> = hdd.report.tails.iter().map(|hole| hole.lsn).collect();
+    assert_eq!((tails, hdd.report.behind.clone()), (vec![1], vec![(1, 2)]));
+    assert!(hdd.report.damage.is_empty() && hdd.installable());
+    let named = |lsn: u64| {
+        let at = (DELTA + lsn) as usize * IO_UNIT;
+        super::super::super::recovery::delta::command(lsn, &media.borrow()[at..at + IO_UNIT])
+    };
+    assert_eq!(
+        [2, 3].map(named),
+        [1, 1],
+        "each landed block names the command that started at block 1"
+    );
 }
 
 #[derive(Debug)]
@@ -8439,7 +8737,10 @@ fn completed_commands_row(
         let commands = delta_commands(&dev.control);
         let ends = log_ends(&storage);
         sent.push(commands.last().copied());
-        let want = Some(&(DELTA + lsn + blocks - 1, 1));
+        let want = match hdd {
+            true => Some(&(DELTA + lsn, blocks as u32)),
+            false => Some(&(DELTA + lsn + blocks - 1, 1)),
+        };
         if commands.last() != want || ends != (lsn + blocks, lsn + blocks) {
             return Err(format!(
                 "the blocks went as {commands:?} and the log's ends read {ends:?}, from {lsn} over {blocks}"
@@ -8449,6 +8750,19 @@ fn completed_commands_row(
     }
     if !dev.control.held().is_empty() {
         return Err("the device holds a command at the crash".to_owned());
+    }
+    let mut from = cut;
+    for blocks in picks.iter().map(|picked| picked.len() as u64) {
+        for lsn in from..from + blocks {
+            let at = (DELTA + lsn) as usize * IO_UNIT;
+            let unit = &media.borrow()[at..at + IO_UNIT];
+            assert_eq!(
+                super::super::super::recovery::delta::command(lsn, unit),
+                if hdd { from } else { lsn },
+                "hdd: {hdd}: the volume's writer names in the block of LSN {lsn} the first LSN of its command"
+            );
+        }
+        from += blocks;
     }
     drop(dev);
     let at = (DELTA + cut) as usize * IO_UNIT + (lost - 1) * IO_UNIT;
@@ -8494,7 +8808,7 @@ fn completed_commands_row(
 }
 
 #[test]
-fn a_block_lost_under_a_later_command_is_damage_and_the_last_written_block_is_the_tail_on_hdd_and_on_ebs_where_each_block_takes_its_own_command()
+fn a_block_lost_in_a_completed_command_is_damage_under_a_later_command_and_the_tail_with_its_own_command_alone_behind_it()
  {
     let mut classes = [[0_u32; 3]; 2];
     for hdd in [true, false] {
@@ -8505,8 +8819,14 @@ fn a_block_lost_under_a_later_command_is_damage_and_the_last_written_block_is_th
                     let named = format!("{kind} first={first} lost={lost} second={second}");
                     let row = completed_commands_row((first, second), lost, hdd)
                         .unwrap_or_else(|premise| panic!("premise, {named}: {premise}"));
-                    let behind = 0_usize;
-                    let later = second > 0 || lost < first;
+                    let behind = match hdd {
+                        true => first - lost,
+                        false => 0,
+                    };
+                    let later = match hdd {
+                        true => second > 0,
+                        false => second > 0 || lost < first,
+                    };
                     if later {
                         classes[usize::from(hdd)][0] += 1;
                         assert_eq!((row.report.0, row.report.1), (1, 0), "{named}: {row:?}");
@@ -8531,8 +8851,164 @@ fn a_block_lost_under_a_later_command_is_damage_and_the_last_written_block_is_th
     }
     assert_eq!(
         classes,
-        [[42, 3, 0], [42, 3, 0]],
-        "ebs then hdd: damage, the tail at the last written block, and no tail under blocks of the lost block's \
-         own command, since each block takes a command of its own"
+        [[42, 3, 0], [36, 3, 6]],
+        "ebs then hdd: damage, the tail at the last written block, the tail under blocks of the lost block's \
+         own command"
+    );
+}
+
+/// On `hdd` a sealed block waits for the further blocks of its command. Three fills take the three slots of the
+/// pool, so the Headroom stage evicts one member, and the evicted slot stays in flight until the block of its
+/// REMOVE is durable. The stage's next call finds no free slot and one in flight and asks the journal, which sends
+/// the block with the clock standing; the slot then returns and a fourth fill publishes.
+#[test]
+fn a_headroom_stage_that_finds_no_free_slot_and_one_in_flight_asks_the_journal_for_the_block_on_hdd()
+ {
+    use super::super::super::evict_tests::generous;
+    let _kind = of_hdd();
+    let marks = super::super::config::VolumeWatermarks {
+        low_units: 4,
+        min_free_slots: 1,
+        retired_units: u64::MAX,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
+    };
+    let storage = super::sim_tests::storage_of_under(3, [3, 3], marks);
+    let buffers = run_arena();
+    let mut dev = tenure(&storage, &buffers, 16);
+    let sealed = |storage: &Storage<TestPlatform>| {
+        storage
+            .with_suffix(|log| log.seal())
+            .expect("the capture mutex");
+    };
+    for n in 1..=3 {
+        drop(publish(&storage, &mut dev, &key(n), &[n; 40]).unwrap());
+        sealed(&storage);
+        settle(&storage, &mut dev.volume, &dev.control);
+    }
+    serve(&storage);
+    let filled = log_ends(&storage);
+    assert_eq!(filled.0, filled.1, "premise: each fill's block is durable");
+    let domain = storage.domain_report().unwrap();
+    assert_eq!(
+        (domain.free_slots, domain.members),
+        (0, 3),
+        "premise: {domain:?}"
+    );
+
+    let _ = storage.maintain(&mut WorkBudget::new(1 << 20)).unwrap();
+    for _ in 0..4 {
+        let _ = storage.certify(&mut generous()).unwrap();
+        let _ = storage.service(&mut generous()).unwrap();
+    }
+    for _ in 0..8 {
+        tick(&mut dev.volume, &dev.control);
+    }
+    let domain = storage.domain_report().unwrap();
+    assert_eq!(
+        (domain.free_slots, domain.in_flight, domain.members),
+        (0, 1, 2),
+        "premise: the stage evicted one member, whose slot awaits its block: {domain:?}"
+    );
+    let waiting = log_ends(&storage);
+    assert_eq!(
+        waiting,
+        (filled.0 + 1, filled.1),
+        "premise: the REMOVE's block is sealed and waits for its command while the clock stands"
+    );
+
+    let _ = storage.maintain(&mut WorkBudget::new(1 << 20)).unwrap();
+    for _ in 0..8 {
+        tick(&mut dev.volume, &dev.control);
+    }
+    assert_eq!(
+        log_ends(&storage),
+        (waiting.0, waiting.0),
+        "the stage asked the journal, and the block went with the clock standing"
+    );
+    for _ in 0..4 {
+        let _ = storage.certify(&mut generous()).unwrap();
+        let _ = storage.service(&mut generous()).unwrap();
+    }
+    assert_eq!(storage.domain_report().unwrap().free_slots, 1);
+    drop(publish(&storage, &mut dev, &key(4), &[4; 40]).unwrap());
+}
+
+/// The stages of one maintenance call that acted: eviction, certification and slot service.
+fn stages_that_acted(storage: &Storage<TestPlatform>) -> [bool; 3] {
+    let maintained = storage.maintain(&mut WorkBudget::new(1 << 20)).unwrap();
+    let super::super::super::Maintained::Open(report) = maintained else {
+        panic!("{maintained:?}")
+    };
+    [
+        report.evicted > 0,
+        report.certify.ran && report.certify_stall.is_none(),
+        report.reclaimed_bytes > 0,
+    ]
+}
+
+/// Two tenures take one drawn history of publications, invalidations and device ticks. The first caller makes a
+/// maintenance call in every turn; the second leaves the call out while `Storage::maintain_due` answers `Settled`.
+/// The stages that act are equal in every turn, also in the turns in which removed slots wait for their blocks.
+#[test]
+fn a_caller_that_asks_the_word_returns_each_removed_slot_in_the_turn_of_a_caller_that_calls_in_every_turn()
+ {
+    use super::super::super::MaintainDue;
+    let marks = super::super::config::VolumeWatermarks {
+        low_units: 4,
+        min_free_slots: 60,
+        retired_units: u64::MAX,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
+    };
+    let (mut waited, mut returned, mut calls) = (0u32, 0u32, [0u32; 2]);
+    for seed in 0..48 {
+        let mut stream = super::super::super::seeded::SplitMix64::new(seed);
+        let storages = [1, 1].map(|shards| super::sim_tests::storage_with(shards, Some(marks)));
+        let buffers = [arena_with(4, 9), arena_with(4, 9)];
+        let mut every = tenure(&storages[0], &buffers[0], 16);
+        let mut word = tenure(&storages[1], &buffers[1], 16);
+        let mut next = 0u8;
+        for turn in 0..96 {
+            let act = stream.below(8);
+            next += u8::from(act < 2);
+            let earlier = 1 + stream.below(u64::from(next.max(1))) as u8;
+            for (storage, dev) in storages.iter().zip([&mut every, &mut word]) {
+                match act {
+                    0 | 1 => drop(publish(storage, dev, &key(next), &[next; 40])),
+                    2 => drop(storage.invalidate(&key(earlier), 4, &mut WorkBudget::new(1 << 20))),
+                    3 | 4 => tick(&mut dev.volume, &dev.control),
+                    _ => {}
+                }
+            }
+            let in_every = stages_that_acted(&storages[0]);
+            calls[0] += 1;
+            let due = storages[1].maintain_due();
+            waited += u32::from(due == MaintainDue::Settled { more_work: true });
+            let by_word = match due {
+                MaintainDue::Settled { .. } => [false; 3],
+                MaintainDue::Now => {
+                    calls[1] += 1;
+                    stages_that_acted(&storages[1])
+                }
+            };
+            returned += u32::from(in_every[2]);
+            assert_eq!(
+                by_word, in_every,
+                "seed {seed}, turn {turn}, act {act}: the stages that acted, of eviction, certification and slot \
+                 service. A word that misses the durable prefix leaves out the call that returns a removed slot"
+            );
+        }
+    }
+    assert!(
+        waited >= 200 && returned >= 200,
+        "premise: the second caller left calls out in {waited} turns in which removed slots waited for their \
+         blocks, and slot service returned extents in {returned} turns"
+    );
+    assert!(
+        2 * calls[1] < calls[0],
+        "premise: the word leaves out more than half of the calls: {calls:?}"
     );
 }

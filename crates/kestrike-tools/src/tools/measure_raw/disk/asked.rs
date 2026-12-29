@@ -17,7 +17,11 @@ const CPUS_MAX: u32 = 4096;
 const RATE_MAX: u64 = 1_000_000_000;
 const CONDITION_FLAGS: usize = 6;
 const SWEEP_FLAGS: usize = 7;
-const FLAGS: [&str; 12] = [
+const SPDK_SETTLE: Duration = Duration::from_secs(180);
+const SPDK_GRACE: Duration = Duration::from_secs(60);
+const SPDK_ANSWER: Duration = Duration::from_secs(600);
+const NO_IOMMU: &str = "--allow-no-iommu";
+const FLAGS: [&str; 17] = [
     "--condition",
     "--cpus",
     "--limit-s",
@@ -25,6 +29,11 @@ const FLAGS: [&str; 12] = [
     "--record",
     "--span",
     "--workload",
+    "--road",
+    "--kind",
+    "--plugin",
+    "--bind",
+    "--wc-manifest",
     "--load",
     "--size",
     "--depth",
@@ -95,6 +104,18 @@ pub(super) struct Point {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Spdk {
+    pub(super) kind: String,
+    pub(super) plugin: String,
+    pub(super) bind: PathBuf,
+    pub(super) manifest: PathBuf,
+    pub(super) allow_no_iommu: bool,
+    pub(super) settle: Duration,
+    pub(super) grace: Duration,
+    pub(super) answer: Duration,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Asked {
     pub(super) drives: Vec<(String, String)>,
     pub(super) condition: Condition,
@@ -104,6 +125,7 @@ pub(super) struct Asked {
     pub(super) record: PathBuf,
     pub(super) span: Option<u64>,
     pub(super) workload: Option<PathBuf>,
+    pub(super) spdk: Option<Spdk>,
     pub(super) point: Option<Point>,
 }
 
@@ -137,9 +159,16 @@ fn drive(word: Option<&OsString>) -> Result<(String, String), String> {
 }
 
 pub(super) fn read(word: Word, args: &[OsString]) -> Result<Asked, String> {
-    let (mut drives, mut rest) = (Vec::new(), Vec::new());
-    for pair in args.chunks(2) {
-        match pair[0] == "--drive" {
+    let (mut drives, mut rest, mut allow_no_iommu) = (Vec::new(), Vec::new(), false);
+    let mut words = args;
+    while let Some((first, behind)) = words.split_first() {
+        if first == NO_IOMMU && !allow_no_iommu {
+            (allow_no_iommu, words) = (true, behind);
+            continue;
+        }
+        let (pair, behind) = words.split_at(words.len().min(2));
+        words = behind;
+        match first == "--drive" {
             true => drives.push(drive(pair.get(1))?),
             false => rest.extend_from_slice(pair),
         }
@@ -187,6 +216,38 @@ pub(super) fn read(word: Word, args: &[OsString]) -> Result<Asked, String> {
     };
     let list = needed("--cpus")?;
     let workload = of("--workload").map(PathBuf::from);
+    let absolute = |flag: &str| {
+        let path = needed(flag)?;
+        let stands = path.starts_with('/').then_some(path);
+        stands.ok_or(format!("{flag} {path:?} is no absolute path"))
+    };
+    let spdk = match of("--road").unwrap_or("kernel") {
+        "kernel" => {
+            let own = ["--kind", "--plugin", "--bind", "--wc-manifest"];
+            let stated = own.into_iter().find(|flag| of(flag).is_some());
+            if let Some(flag) = stated.or(allow_no_iommu.then_some(NO_IOMMU)) {
+                return Err(format!("{name} takes no {flag} on the kernel's road"));
+            }
+            None
+        }
+        "spdk" => {
+            let kind = needed("--kind")?;
+            if !["ebs", "nvme", "hdd"].contains(&kind) {
+                return Err(format!("--kind {kind:?} is none of ebs, nvme and hdd"));
+            }
+            Some(Spdk {
+                kind: kind.to_owned(),
+                plugin: absolute("--plugin")?.to_owned(),
+                bind: PathBuf::from(absolute("--bind")?),
+                manifest: PathBuf::from(absolute("--wc-manifest")?),
+                allow_no_iommu,
+                settle: SPDK_SETTLE,
+                grace: SPDK_GRACE,
+                answer: SPDK_ANSWER,
+            })
+        }
+        other => return Err(format!("{name} takes no --road {other:?}")),
+    };
     let point = match word {
         Word::Sweep | Word::Condition => None,
         Word::Point => {
@@ -216,12 +277,68 @@ pub(super) fn read(word: Word, args: &[OsString]) -> Result<Asked, String> {
         record: PathBuf::from(needed("--record")?),
         span: sized("--span", MIB, u64::MAX)?,
         workload,
+        spdk,
         point,
     })
 }
 
+macro_rules! roads {
+    () => {
+        concat!(
+            "Roads:
+  kernel  fio's libaio engine on the drive's block device; the road without --road
+  spdk    SPDK's fio engine, the shared object that --plugin names, on SPDK's NVMe driver, the one
+          that the cache uses. docs/agents/tools.md gives its build.
+On the road through SPDK the command makes each condition on the kernel's road first. It then lets go
+of the drive and binds it with PROGRAM, which is kestrike-bind and runs as root alone, under --kind
+and the module manifest --wc-manifest. --allow-no-iommu is handed on, and with it the host may hold
+no hugepage outside its reserved pools. The bind has a new state directory below /run for each drive.
+A local disk is bound by its serial and a volume name made of it, an EBS volume by its ID.
+The bind takes the place of the command's hold. Ahead of fio the command compares the bind's record
+with the marked drive; it reads no counters and no identity around a rung. Behind the last rung it
+releases the drive, waits up to 60 s for its block device, which can carry another name, and holds
+and checks it again. Where it cannot, it exits 1: stands reads bound where the state directory may
+still hold the bind, whatever driver the drive is on, or unheld where no bind is on record any more.
+fio is not killed on this road, since a killed process on a host with no IOMMU leaves the drive able
+to write to memory that it no longer owns. At the run's own bound, at --limit-s and at a signal fio
+gets one SIGINT and 60 s. If it still runs, the command leaves the drives bound, records the process
+as overstayed_fio and exits 1: reboot the host ahead of the next bind. It does the same where a
+signal ended fio, and fio_killed_by holds that signal. An fio that exits by itself can leave the
+drive's queues open too. Where its standard error says that a job failed to start, that the drive
+confirmed no shutdown or that a drive is still attached, or where it does not read, the drives stay
+bound in the same way and fio_unstopped holds that line. No such line is no proof that a drive stopped.
+FILE of --plugin is refused where it does not hold the version text of the SPDK that the repository
+pins, since those lines are that version's.
+A bind or a release has 600 s. One that runs on is left alone: stands reads unknown, running_bind
+holds its process ID, and the command exits 1. These waits can end behind --limit-s. A SIGKILL of the
+command can leave the drive bound with fio or kestrike-bind at work, and docs/agents/tools.md says
+when a release is safe.
+udev keeps an event for each writer that closed the drive while the command held its lock, and opens
+the drive for about 90 ms for each once the lock is gone. So where kestrike-bind reads the drive as
+in use, the command asks again every 200 ms, for 180 s and no longer than --limit-s, and bind_asks
+counts the asks. Behind many write climbs that takes a minute or more.
+kestrike-bind refuses a drive by its kind or by more than one namespace on its controller, and
+refused holds its reason. A bind that stays in use or fails in another way ends the command with
+exit 1 and is no answer on the drive. So does one that fails on the host's IOMMU posture or the
+drive's IOMMU group, which kestrike-bind also names where it cannot read them, and one on a host
+that keeps starting processes.
+SPDK's driver gives a queue 256 entries, or the drive's count where that is fewer, and keeps a quarter
+free. A request above the drive's largest transfer takes several entries, and what finds none waits in
+that driver, so device_in_flight is null. That wait is in the latency. A split request also takes one
+of a queue's 512 request objects for each part and one more. One that finds too few goes back to fio,
+whose clock starts again, so the latency leaves that wait out: with parts of 128 KiB from depth 57 on
+for 1 MiB. A drive takes as many queues as the kernel holds for it. The record holds both counts, and
+queue_ids names the queues of each rung. Each run asks for free 2 MiB pages: its queues times depth
+times largest request over every drive, and 512 MiB more. The command reserves 1,048,577 bytes for
+the standard error of fio and of each kestrike-bind ahead of their start. It refuses a soft limit on
+a file's size below that figure ahead of its first write.
+"
+        )
+    };
+}
+
 macro_rules! usage {
-    ($word:literal, $lines:literal, $about:literal, $after:literal) => {
+    ($word:literal, $lines:literal, $about:literal, $after:expr) => {
         concat!(
             "usage: measure-raw ",
             $word,
@@ -237,16 +354,17 @@ controllers report or whose controller holds several namespaces, a partition, a 
 block device, a drive that is read-only or takes no blocks of 4 KiB, and one whose queue/iostats is
 not 1. The count of controllers and namespaces holds at that moment and behind each run of fio: a
 namespace that has several paths is outside what the command serves.
-The command opens the drive once, holds it with O_EXCL and a flock until it ends, and hands fio that
-open drive, so a path that moves meanwhile leads fio to no other. O_EXCL refuses a drive that is
-mounted or that another program opened with O_EXCL. It does not refuse a program that opens the
-drive without it, such as an fio started by hand. The command therefore compares the kernel's
-counters of the drive with what its own fio moved, for each run and between two runs, and refuses a
-drive that moved more or less, that was flushed or that has requests in flight behind fio. fio's own
+The command opens the drive once, holds it with O_EXCL and a flock, and on the kernel's road, which
+makes each condition too, hands fio that open drive, so a path that moves meanwhile leads fio to no
+other. O_EXCL refuses a drive that is mounted or that another program opened with O_EXCL. It does not
+refuse a program that opens the drive without it, such as an fio started by hand. On that road the
+command therefore compares the kernel's counters of the drive with what its own fio moved, for each
+run and between two runs, and refuses a drive that moved more or less, that was flushed or that has requests in flight behind fio. fio's own
 count covers its reads and writes of every disk, so foreign reads up to that many can pass, and
 foreign writes during a load that writes. No counter holds an NVMe command that a program hands to
 the drive past the kernel's queue. The flock keeps udev from reading the drive behind each run.
-Behind each run the command reads the drive's identity and length again.
+Behind each run on that road the command reads the drive's identity and length again.
+A drive bound to a user-space driver has no path and is refused as absent.
   --span BYTES   the part of the drive that the loads use, from its start, a multiple of 1 MiB for
                  each queue that shares it. Without it the whole drive, less the last bytes that do
                  not divide so. Each queue takes an equal part of it in whole requests,
@@ -262,7 +380,7 @@ Behind each run the command reads the drive's identity and length again.
                  long as the kernel's own timeouts take
   --fio PATH     fio 3.32 with its libaio engine, an absolute path to fio itself and to no script or
                  launcher: a stop ends the one process that the command started. The command asks it
-                 for its release ahead of the first write It holds that program open, so a name that
+                 for its release ahead of the first write. It holds that program open, so a name that
                  another program takes meanwhile starts no other.
   --record FILE  a new file, made ahead of the first write and written whole at the end, in a
                  directory that the command may read
@@ -276,30 +394,31 @@ Conditions, made by the command:
                   128 KiB stay as they are.
 ",
             $after,
-            "Each run of fio has its own seconds and 30 more, then a kill and no second try. A run that writes
-the drive or the span once is bounded by --limit-s alone. Behind a kill the command waits until fio
-has ended, however long that takes. SIGINT, SIGTERM, SIGHUP, the limit and a refused run end fio,
-and the command writes its record with exit 1 and the cause as refusal. The steps of the condition
-hold no refused or cut step, which can have changed the drive all the same; a step of overwrites
-that was cut holds its finished runs. A line of another form, a refusal of the drive or the shape
-and a record that cannot be made leave no record. A SIGKILL of the command leaves fio to its own
-end. The outcome is decided once behind the last run of fio: a stop up to there leaves the finished
-point or climbs in a record of exit 1, and a later one changes neither the record nor the exit. An
-empty record is that of a command that was killed or could not write it.
+            "On the kernel's road each run of fio has its own seconds and 30 more, then a kill and no second
+try. A run that writes the drive or the span once is bounded by --limit-s alone. Behind a kill the
+command waits until fio has ended, however long that takes. SIGINT, SIGTERM, SIGHUP, the limit and a
+refused run end fio, and the command writes its record with exit 1 and the cause as refusal. The
+steps of the condition hold no refused or cut step, which can have changed the drive all the same; a
+step of overwrites that was cut holds its finished runs. A line of another form, a refusal of the
+drive or the shape and a record that cannot be made leave no record. A SIGKILL of the command leaves
+fio to its own end. The outcome is decided once behind the last run of fio: a stop up to there
+leaves the finished point or climbs in a record of exit 1, and a later one changes neither the
+record nor the exit. An empty record is that of a command that was killed or could not write it.
 The command refuses a shape for which fio's data buffers would take more than half of the memory
 that is available. That is an estimate of the buffers and no promise against an end by the kernel.
-It refuses one too for which the kernel has too few events of asynchronous I/O left, and a point of
-more jobs than fio runs. The record names each processor with the device queue that the kernel gives
-it, the entries of a queue and the most bytes that one device command carries. A drive that gives a
-processor several queues, as for reads and writes apart or for polling, is refused. The command
-reads the map again behind each run of fio and refuses a run behind which a processor has another
-queue; a map that changes and returns inside one run is not seen. N queues run on
-the first N processors of the list. device_in_flight is a bound worked out from these and no
-reading: at most so many of asked_in_flight are at the device, since a queue holds one command fewer
-than its entries and each request takes as many commands as the smallest size asked needs. The rest
-waits in the kernel, but for neighbouring writes that it merges into one command. load_ahead_s is 12
-s for each rung of the same climb right ahead of this one that asked for as much in flight or more,
-back to the first that asked for less, and this one's warm-up; a point has its warm-up alone.
+It refuses one too for which the kernel has too few events of asynchronous I/O left, which each run
+on the kernel's road takes, and a point of more jobs than fio runs. The record names each processor
+with the device queue that the kernel gives it, the entries of a queue and the most bytes that one
+device command carries. A drive that gives a processor several queues, as for reads and writes apart
+or for polling, is refused. On the kernel's road N queues run on the first N processors of the list,
+and the command reads the map again behind each run of fio and refuses a run behind which a processor
+has another queue; a map that changes and returns inside one run is not seen.
+device_in_flight is a bound worked out from these and no reading: at most so many of asked_in_flight
+are at the device, since a queue holds one command fewer than its entries and each request takes as
+many commands as the smallest size asked needs. The rest waits in the kernel, but for neighbouring
+writes that it merges into one command. load_ahead_s is 12 s for each rung of the same climb right
+ahead of this one that asked for as much in flight or more, back to the first that asked for less,
+and this one's warm-up; a point has its warm-up alone.
 A rung or a point is taken where each queue ran its 10 s and all ran at least half of them together.
 requests and ran_ms hold the requests that completed behind the warm-up and the milliseconds of the
 longest queue, and the rates are their quotient. processor_percent is one queue's mean share of its
@@ -382,7 +501,9 @@ again.
                          --load random-read|sequential-write|mixed-95-5
                          --size BYTES|--workload FILE --depth N --queues N [--rate N]
                          [--condition fresh|preconditioned|sustained] --cpus LIST --limit-s N
-                         --fio PATH --record FILE [--span BYTES]",
+                         --fio PATH --record FILE [--span BYTES] [--road kernel]
+                         [--road spdk --kind ebs|nvme|hdd --plugin FILE --bind PROGRAM
+                         --wc-manifest FILE [--allow-no-iommu]]",
             "Measures one raw point for 10 s behind 2 s of warm-up, on each named drive at the same time.
 --depth is a queue's, 1 to 256, and --queues each drive's; the drives share LIST in equal parts. The
 loads are random reads, sequential writes and a mix of 95 percent random reads and 5 percent
@@ -394,15 +515,19 @@ what completed, and the latency leaves out the time that a late request waited f
 Rounding shifts the mix and the split at a low rate.
 Pacing is linear. fio waits for the requests in flight ahead of each pause, so how many are in
 flight follows from the rate and the drive, and the record holds fio's own depth levels. At a rate
-each size of a workload runs as a job of its own with the whole --depth, so a queue's processor
-serves one job of each size, and processor_percent is their sum. parts holds the rates and the
-percentiles of each size, and the payload follows from what each size moved. Without a rate one job
-draws the sizes, and size reads \"workload\".",
-            "  sustained       as measure-raw sweep --help states it.
+each size of a workload runs as a job of its own with the whole --depth, so on the kernel's road a
+queue's processor serves one job of each size, and processor_percent is their sum. Through SPDK each
+job of a size polls, so it takes --queues processors of its own, and processor_percent is their mean.
+parts holds the rates and the percentiles of each size, and the payload follows from what each size
+moved. Without a rate one job draws the sizes, and size reads \"workload\".",
+            concat!(
+                "  sustained       as measure-raw sweep --help states it.
 Without --condition the record reads as-found, which is no condition for a ceiling or a share. A
 block that was never written can answer a read without the medium. A drive that was idle can serve a
 burst above the rate it holds, and the 2 s of warm-up need not spend it.
-"
+",
+                roads!()
+            )
         ),
         Word::Condition => usage!(
             "condition",

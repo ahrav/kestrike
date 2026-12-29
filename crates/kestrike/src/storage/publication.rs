@@ -70,7 +70,7 @@ pub enum FillPublishError {
     /// reserved end, not yet open or closed, or the record's entry could not be built, or the suffix's bound on the
     /// set a replay could rebuild after the publication lies past the layout's entry cap
     /// (`SuffixLog::past_entry_cap`); nothing was recorded or published. A refusal by the log carries how the log
-    /// stood as `SuffixLog::short` reads it: `Unopened` under a required log that never opened, which the log's open
+    /// stood as `SuffixLog::shortage` reads it: `Unopened` under a required log that never opened, which the log's open
     /// clears, and `Room` otherwise. An entry that could not be built for want of memory carries `Room` under every
     /// state of the log: memory is no state of the log, and opening the log supplies none.
     History(SuffixShort),
@@ -336,6 +336,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         let authority = volume.serving_token();
         let storage = self.storage();
         let expiry = volume.portable_expiry(expires_at_ticks);
+        let (id, kept) = (self.id(), self.kept());
         let (reservation, record) = self.into_parts(volume);
         // The reservation's credits: returned by any refusal before custody
         // names them, an unwind included.
@@ -364,6 +365,9 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             }
         };
         let mut completed = ManuallyDrop::new(completed);
+        if let (Some(bytes), Some(pool)) = (kept.bytes(), storage.live_pool()) {
+            pool.kept().store(id, bytes);
+        }
         #[cfg(test)]
         if let Some(hook) = AFTER_BIND.with(|h| h.borrow_mut().take()) {
             hook();
@@ -712,11 +716,11 @@ fn evicting(replaced: &Option<Identity>) -> Option<(&Identity, Cause)> {
 }
 
 /// The refusal of a publication whose record the tenure's suffix log refused, with how `log` stands as
-/// `SuffixLog::short` reads it under the capture guard the refusal was decided under. A copy of the candidate's
+/// `SuffixLog::shortage` reads it under the capture guard the refusal was decided under. A copy of the candidate's
 /// extents that found no memory is not this refusal: it reads `Room` under every state of the log, since memory is
 /// no state of the log and opening the log supplies none.
 fn unrecorded(log: &SuffixLog) -> FillPublishError {
-    FillPublishError::History(log.short())
+    FillPublishError::History(log.shortage())
 }
 
 /// The terminal a refused publication leaves its followers: none, so they report the key missing, for an expiry or a supersession, and otherwise the failure the refusal names. A record the suffix log refused while it was required and never opened names the failure a busy gate names, and every other `History` the one a full index names, so a follower reads the status the producer's upload ends with.

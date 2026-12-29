@@ -1082,7 +1082,8 @@ ends the process `Rerun::Records` (`Rerun` in `host/exit.rs`). The next incarnat
 client over the watermark the log then holds, and where the log reloads that client starts admitted
 (`Client::open` in `storage/store/client.rs`). After a failed write the log holds each raised mark at its value
 from before the raise or at the raised one (`raise` in `storage/store/watermark.rs`), so that watermark can lack
-the raise the client did not record. The alarm shows a fault of the host's own log. It shows no change of the
+the raise the client did not record. A log whose file another writer cut or lengthened can hold a raised
+mark at neither value. The alarm shows a fault of the host's own log. It shows no change of the
 store, so it is no ground for the steps of [a store restore](#store-restore).
 
 ### Step L1: Read the withdrawal

@@ -544,10 +544,11 @@ fn replay_layout() -> Layout {
 
 fn replay_limits(uncertified: u64) -> SuffixLimits {
     SuffixLimits {
-        flush_ns: u64::MAX - 1,
+        flush_ns: u32::MAX - 1,
         queue_blocks: usize::MAX,
         oldest_ns: u64::MAX,
         uncertified,
+        rest_ns: 50_000_000,
     }
 }
 
@@ -572,6 +573,16 @@ impl Start {
     }
 }
 
+fn empty_image(layout: &Layout, named: NamedCheckpoint) -> Vec<u8> {
+    let empty = Checkpoint {
+        shard: shard(),
+        session: named.session,
+        capture: named.capture,
+    };
+    let units = encode(Crc32c::detect(), empty, &[], layout.slot_units).unwrap();
+    prefix(layout, named.slot, &units)
+}
+
 /// The model's start: a store whose record names an empty checkpoint at cut 0 and holds the tenure's own suffix, the
 /// log opened at that suffix under the uncertified limit `uncertified`, and an image of the layout's prefix that holds
 /// the empty checkpoint alone.
@@ -592,15 +603,9 @@ fn opened(uncertified: u64) -> Start {
     let log = &mut capture.suffix;
     let opened = log.open((Crc32c::detect(), shard()), (limits, &layout), suffix, 0);
     assert!(opened, "the log opens at the model's start");
-    let empty = Checkpoint {
-        shard: shard(),
-        session: named.session,
-        capture: named.capture,
-    };
-    let units = encode(Crc32c::detect(), empty, &[], layout.slot_units).unwrap();
     Start {
         capture,
-        image: prefix(&layout, named.slot, &units),
+        image: empty_image(&layout, named),
         client,
         possible,
         own,
@@ -897,7 +902,7 @@ impl Replay {
             Step::StartPass => self.start(world),
             Step::PublishPass => {
                 if matches!(self.driver, Driver::PassAtPublish) {
-                    drop(world.capture.finish());
+                    world.capture.finish();
                     self.start(world)?;
                 }
                 self.publish(world)
@@ -938,7 +943,7 @@ impl Replay {
         capture.advance(end)?;
         entries.extend(capture.take_saved()?);
         let proof = capture.intact(tenure, CaptureEpoch::default())?;
-        drop(capture.finish());
+        capture.finish();
         Ok((proof, entries))
     }
 
@@ -1168,16 +1173,27 @@ impl Replay {
     }
 
     /// The block that `log` hands a write attempt, handed back through `failed`, once the log prints as it did ahead
-    /// of the take.
+    /// of the take. When `outstanding` is `None`, the comparison allows `sent` to change because `failed` preserves
+    /// the send count.
     fn offered(&self, log: &mut SuffixLog) -> Result<Offered, String> {
-        let before = format!("{log:?}");
+        let printed = |log: &SuffixLog| {
+            let print = format!("{log:?}");
+            match print.split_once("outstanding: None, sent: ") {
+                Some((ahead, behind)) => {
+                    let behind = behind.trim_start_matches(|digit: char| digit.is_ascii_digit());
+                    format!("{ahead}{behind}")
+                }
+                None => print,
+            }
+        };
+        let before = printed(log);
         let offered = take(log);
         if let Some((lsn, _)) = offered
             && !matches!(self.driver, Driver::FrontKept)
         {
             log.failed(lsn);
         }
-        match format!("{log:?}") == before {
+        match printed(log) == before {
             true => Ok(offered),
             false => Err("the read of the front block changed the log".into()),
         }

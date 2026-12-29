@@ -153,8 +153,9 @@ a regular file of at most 1 MiB,
 its last name no symbolic link, that holds one JSON object
 with exactly the members read_ops, read_commands, read_ahead, buffer_bytes, table_depth and metadata_commands,
 and optionally write_join, each a whole number of digits inside its type (u32, u32, u8, u32, u16, u32, u32); an
-absent write_join reads 0. A tenure's plan takes read_ops, read_commands, read_ahead, metadata_commands and
-write_join, and each of its recovery limits holds at least one read window:
+absent write_join reads 0; and optionally best_fit and hold_full, each true or false, an absent one false. A
+tenure's plan takes read_ops, read_commands, read_ahead, metadata_commands,
+write_join, best_fit and hold_full, and each of its recovery limits holds at least one read window:
 buffer_bytes, at most 256 KiB, in, and 24 times that out; a warm plan's limits hold the smaller of 16 and
 table_depth such windows, beside two guards in. The read, receive and maintenance pools hold buffers of
 buffer_bytes, the read pool the larger of read_ops * (1 + read_ahead) and 4, plus 4, the receive pool twice that,
@@ -393,7 +394,8 @@ The compare of a get reads, for every get, the first 64 bytes and the last 64 by
 against the object of the asked key, of the version of the read's first chunk and of the asked class's length,
 and for about one get in 64, each drawn from the seed and the get's number in its phase's loop, every byte. The key, the
 split and the length that the read completes with are held to the asked ones, and the version to the one of
-the read's first chunk and to the get's own, under either word,
+the read's first chunk and to the get's own, under either word; the capture arm of the io2 measure holds it
+to the first chunk's alone;
 and the product verifies each byte it hands off against its own checksums under either word. The edges
 compare does not read the bytes between a get's first and last 64 on the other gets: a read that hands off
 other bytes there with both ends and the length right ends hit on those gets, where the whole compare ends it
@@ -630,10 +632,17 @@ with a phase left open or absent, for one in which a get ended mismatched and fo
 counts more than 2^25 rows, the judge's limit of rows of one measure. A GETS line counts every get row of its
 phase, and its counts are held to no limit of rows.
 A get ends mismatched in each of these states: its read handed off a chunk of other bytes than the pattern's,
-a chunk of another version than its first chunk's, or more bytes than its class holds, whether the read then completed or failed; its read completed under another
-key than the one asked; it completed under another version than its first chunk's or its get's; it completed with another
-split of metadata and body than its class's; it completed with another count of bytes than its class's. A read
-that did not complete and handed off the pattern's bytes alone, each chunk under its first chunk's version, no more than its class holds, or none, ends
+a chunk of another key than the one asked, a chunk of another version, allocation, session or split than its
+first chunk's, a chunk whose range does not start at the count of bytes handed off before it and end the
+chunk's length further on, a chunk whose range ends past the metadata and body lengths that the chunk states,
+or more bytes than its class holds, whether the read then completed or failed; its read handed off a chunk
+and ended under another key, version, allocation, session or split than its first chunk's, or under none;
+its read completed under another key than the one asked; it completed under another version than its get's;
+it completed with another split of metadata and body than its class's; it completed with another count of
+bytes than its class's. A read that did not complete, that handed off the pattern's bytes alone, each chunk
+under the asked key, under its first chunk's version, allocation, session and split and at the range that
+follows the bytes before it, no more than its class holds, or none, and that ended under its first chunk's
+key, version, allocation, session and split where it handed off a chunk, ends
 error. A samples file in which a get ended mismatched is one the judge refuses: it exits 1 and the command ends
 with exit 1 and no MEASURE line.
 Exit 1: the identity record stood linked and unsynced, or
