@@ -22,7 +22,7 @@ use super::publish_tests::{PAGE, RETRIES, index_config, storage_config};
 use super::reserve::ReserveError;
 use super::test_platform::TestPlatform;
 use super::volume::VolumeWatermarks;
-use super::{ConfigError, Finalization, Maintained};
+use super::{ConfigError, Finalization, MaintainDue, Maintained};
 use crate::index::{IndexConfig, ShardIndex};
 
 const SLOTS: usize = 40;
@@ -4515,7 +4515,6 @@ fn a_call_takes_two_victims_from_a_volume_under_its_mark_unless_a_fill_waits_or_
 struct Caller<'s> {
     storage: &'s Storage<TestPlatform>,
     by_word: bool,
-    settled: bool,
     calls: u64,
     reader: super::Registration<'s, TestPlatform>,
     lease: Option<(u64, super::ExtentLease<'s, TestPlatform>)>,
@@ -4532,7 +4531,6 @@ impl<'s> Caller<'s> {
         Self {
             storage,
             by_word,
-            settled: false,
             calls: 0,
             reader: storage.register().unwrap(),
             lease: None,
@@ -4552,13 +4550,13 @@ impl<'s> Caller<'s> {
     /// The turn's maintenance stage. `ended` holds when a fill attempt ended in the turn, which its owner reports
     /// to the stage.
     fn maintain(&mut self, ended: bool) -> Acts {
-        if self.by_word && self.settled && !ended && !self.storage.maintain_due() {
+        let settled = matches!(self.storage.maintain_due(), MaintainDue::Settled { .. });
+        if self.by_word && settled && !ended {
             return [false; 5];
         }
         let free = self.free_fill_records();
         let report = maintain(self.storage);
         self.calls += 1;
-        self.settled = report.settled;
         [
             self.free_fill_records() > free,
             report.certify.ran && report.certify_stall.is_none(),

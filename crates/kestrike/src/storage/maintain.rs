@@ -275,6 +275,10 @@ impl MaintainCursor {
         }
     }
 
+    pub(super) fn judged_under(&self, frontier: u64) {
+        self.seen.under.store(frontier, Ordering::Relaxed);
+    }
+
     pub(super) fn window(&self) -> std::sync::MutexGuard<'_, Window> {
         self.window
             .lock()
@@ -288,7 +292,7 @@ struct Seen {
     /// `u32::MAX`, marks the gate-hold input as changed for the first maintenance call.
     holds: std::sync::atomic::AtomicU32,
     /// Retired slots wait for the journal's durable `prefix`; `halted` ends that wait.
-    prefix: AtomicU64,
+    under: AtomicU64,
     halted: std::sync::atomic::AtomicBool,
     /// The era, which each retirement raises, and the certificate, which releases anchors.
     era: AtomicU64,
@@ -297,18 +301,22 @@ struct Seen {
     marks: AtomicUsize,
     /// Slots the expiry sweep owes the index.
     owed: AtomicUsize,
+    settled: std::sync::atomic::AtomicBool,
+    more_work: std::sync::atomic::AtomicBool,
 }
 
 impl Seen {
     fn none() -> Self {
         Self {
             holds: std::sync::atomic::AtomicU32::new(u32::MAX),
-            prefix: AtomicU64::new(0),
+            under: AtomicU64::new(0),
             halted: std::sync::atomic::AtomicBool::new(false),
             era: AtomicU64::new(0),
             certified: AtomicU64::new(0),
             marks: AtomicUsize::new(0),
             owed: AtomicUsize::new(0),
+            settled: std::sync::atomic::AtomicBool::new(false),
+            more_work: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -577,10 +585,6 @@ pub struct MaintainReport {
     pub transfer_bytes: usize,
     /// The clock gave the expiry step no sample; it skipped its stage.
     pub clock_unavailable: bool,
-    /// The call completed all five stages and exhausted the work available for the given inputs.
-    ///
-    /// After a settled call, [`Storage::maintain_due`] returns `false` until an input changes.
-    pub settled: bool,
 }
 
 /// One removal step's retained members and mark counts, as the eviction and
@@ -635,6 +639,16 @@ impl MaintainReport {
 pub enum Maintained {
     Open(MaintainReport),
     Closed(ClosingReport),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MaintainDue {
+    Now,
+    /// The last open call exhausted the work available for its inputs, and each input holds the value that
+    /// call recorded.
+    Settled {
+        more_work: bool,
+    },
 }
 
 /// Why a maintenance call did nothing.
@@ -837,8 +851,7 @@ impl<P: Platform> Storage<P> {
             .clean_cover
             .store(if done { 0 } else { clean }, Ordering::Relaxed);
         report.more_work = !done;
-        report.settled = whole && self.settled(report);
-        self.see();
+        self.see(whole && self.settled(report), !report.reclaim.done);
         saturating_add(&cursor.evicted, report.evicted);
         saturating_add(&cursor.expired, report.expired);
         report.operations = budget.operations_used() - io_before.0;
@@ -877,15 +890,15 @@ impl<P: Platform> Storage<P> {
     }
 
     /// The caller's root gate guard serializes writes to the input snapshot.
-    fn see(&self) {
+    fn see(&self, settled: bool, more_work: bool) {
         let seen = &self.maintain.seen;
+        seen.settled.store(settled, Ordering::Relaxed);
+        seen.more_work.store(more_work, Ordering::Relaxed);
         let words = self.pool.journal_words();
         let eras = self.eras();
         let pool = &self.pool;
         let holds = u32::from(pool.holds.load(Ordering::Relaxed));
         seen.holds.store(holds, Ordering::Relaxed);
-        seen.prefix
-            .store(words.prefix.load(Ordering::Relaxed), Ordering::Relaxed);
         seen.halted
             .store(words.halted.load(Ordering::Relaxed), Ordering::Relaxed);
         seen.era
@@ -898,24 +911,32 @@ impl<P: Platform> Storage<P> {
             .store(pool.sweep_owed.load(Ordering::Relaxed), Ordering::Relaxed);
     }
 
-    pub fn maintain_due(&self) -> bool {
+    pub fn maintain_due(&self) -> MaintainDue {
         let Some(pool) = self.live_pool() else {
-            return true;
+            return MaintainDue::Now;
         };
-        if self.closed().load(Ordering::Relaxed) {
-            return true;
-        }
         let seen = &self.maintain.seen;
+        if self.closed().load(Ordering::Relaxed) || !seen.settled.load(Ordering::Relaxed) {
+            return MaintainDue::Now;
+        }
         let words = pool.journal_words();
         let eras = self.eras();
-        u32::from(pool.holds.load(Ordering::Relaxed)) != seen.holds.load(Ordering::Relaxed)
-            || words.prefix.load(Ordering::Relaxed) != seen.prefix.load(Ordering::Relaxed)
+        let moved = u32::from(pool.holds.load(Ordering::Relaxed))
+            != seen.holds.load(Ordering::Relaxed)
+            || (seen.more_work.load(Ordering::Relaxed)
+                && words.prefix.load(Ordering::Relaxed) != seen.under.load(Ordering::Relaxed))
             || words.halted.load(Ordering::Relaxed) != seen.halted.load(Ordering::Relaxed)
             || eras.era.load(Ordering::Relaxed) != seen.era.load(Ordering::Relaxed)
             || eras.certified.load(Ordering::Relaxed) != seen.certified.load(Ordering::Relaxed)
             || pool.telemetry().pending_marks.load(Ordering::Relaxed)
                 != seen.marks.load(Ordering::Relaxed)
-            || pool.sweep_owed.load(Ordering::Relaxed) != seen.owed.load(Ordering::Relaxed)
+            || pool.sweep_owed.load(Ordering::Relaxed) != seen.owed.load(Ordering::Relaxed);
+        match moved {
+            true => MaintainDue::Now,
+            false => MaintainDue::Settled {
+                more_work: seen.more_work.load(Ordering::Relaxed),
+            },
+        }
     }
 
     /// The least allowance an open call accepts: the root gate attempt plus

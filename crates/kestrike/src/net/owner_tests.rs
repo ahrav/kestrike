@@ -6742,6 +6742,94 @@ fn the_turn_runs_funded_maintenance_and_rests_when_the_storage_is_done() {
     }
 }
 
+/// An owner over a storage with two published objects, with maintenance funded for a whole call: every stage runs
+/// in each call. The owner's rest has begun; `now` is the next turn's time.
+#[test]
+fn the_turn_behind_the_call_that_returned_an_invalidated_slot_makes_no_call_and_starts_the_rest() {
+    let object = payload(900, 31);
+    let storage = storage(8);
+    let buffers = arena(8);
+    let receive = pool();
+    let mut device = Device::new(&storage, &buffers);
+    publish(&storage, &mut device, &key(1), 0, &object);
+    publish(&storage, &mut device, &key(2), 0, &object);
+    let Device { volume, .. } = device;
+    let cache = storage.issue_cache().unwrap();
+    let registration = cache.register().unwrap();
+    let keys = Keys {
+        principals: &PRINCIPALS[..1],
+        entries: &entries()[..1],
+        epoch: 1,
+        put: &[],
+    };
+    let (_, end, _) = network(4, 8384, 1, [Faults::default(); 2]);
+    let mut owner = Owner::start(
+        OWNER,
+        Bundle {
+            cache,
+            registration,
+            volume,
+        },
+        keys,
+        Mux::new(vec![end]),
+        &receive,
+        &mut EngineBudget::new(1 << 26),
+    )
+    .map_err(|refused| refused.error)
+    .unwrap();
+    let mut now = 0;
+    while owner.maintain_rest_until_us().is_none() {
+        owner.poll(now);
+        now += 100;
+        assert!(now < 2_000, "the owner rests over a storage at its marks");
+    }
+    let free = storage.domain_report().unwrap().free_slots;
+    owner
+        .invalidate(&key(1), 2, &mut crate::storage::WorkBudget::new(1024))
+        .expect("the object is resident");
+    let calls = owner.report().maintained;
+    owner.poll(now);
+    let domain = storage.domain_report().unwrap();
+    assert_eq!(
+        (
+            owner.report().maintained,
+            domain.free_slots,
+            domain.retired_units
+        ),
+        (calls + 1, free + 1, 0),
+        "premise: the call of the invalidation's turn certifies the retirement and returns the slot"
+    );
+    assert_eq!(
+        owner.maintain_rest_until_us(),
+        None,
+        "premise: that call reports more work, since its certificate moved"
+    );
+    owner.poll(now + 100);
+    assert_eq!(
+        owner.report().maintained,
+        calls + 1,
+        "no input moved behind the call that returned the slot, so the next turn makes no call. The owner \
+         of the head before made the call that finds every stage at rest"
+    );
+    assert_eq!(
+        owner.maintain_rest_until_us(),
+        Some(now + 100 + MAINTAIN_REST_US),
+        "the rest begins in the turn of the call left out, as it did when that call was made"
+    );
+    owner.poll(now + 200);
+    assert_eq!(
+        owner.report().maintained,
+        calls + 1,
+        "the turn inside the rest makes no call"
+    );
+    owner.poll(now + 100 + MAINTAIN_REST_US);
+    assert_eq!(
+        owner.report().maintained,
+        calls + 2,
+        "the rest's end makes the next call"
+    );
+}
+
 /// A GET whose read starts while an earlier request still awaits its final ACK, so the volume hands it the earlier read's freed operation slot, keeps its binding when the earlier request releases, and completes.
 #[test]
 fn a_read_reusing_a_freed_operation_slot_keeps_its_binding() {
