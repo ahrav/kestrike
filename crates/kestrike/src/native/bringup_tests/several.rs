@@ -326,6 +326,14 @@ fn each_refused_step_releases_in_one_order_what_the_steps_ahead_of_it_took_and_s
             assert_eq!(card.given(), [], "{stage:?}: given back under a live queue");
             assert!(!card.writes(), "{stage:?}: a function still writes");
         }
+        let memory = process.memory.as_ref().unwrap();
+        let held: Vec<usize> = memory.mapped().iter().map(|(_, len)| *len).collect();
+        let page = (stage != Stage::Arena).then_some(2 << 20);
+        assert_eq!(
+            held,
+            page.into_iter().collect::<Vec<_>>(),
+            "{stage:?}: the one page of the holder"
+        );
         let unmaps = usize::from(stage != Stage::Arena);
         assert_eq!(
             (process.unmaps(), process.mapped()),

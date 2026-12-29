@@ -300,23 +300,29 @@ fn a_process_that_the_host_s_memory_processors_or_hugepages_do_not_hold_is_refus
         matches!(short, Short::Processors { owner: 1, permitted, free, .. } if (permitted, free) == (own - 1, own - 1)),
         "{short:?}"
     );
-    let locks = stated(host, memory, pages - 1);
+    let locks = stated(host, memory, pages);
     let short = refused(&locks, &four);
     assert!(
-        matches!(short, Short::Pages { node: 0, asked, free: Some(free) } if (asked, free) == (pages, pages - 1)),
+        matches!(short, Short::Pages { node: 0, asked, holder: 1, free: Some(free) } if (asked, free) == (pages + 1, pages)),
         "{short:?}"
     );
-    let locks = stated(host, memory, pages);
-    let Short::Pool { arenas, heap, free } = refused(&locks, &four) else {
+    let locks = stated(host, memory, pages + 1);
+    let Short::Pool {
+        arenas,
+        holder: 1,
+        heap,
+        free,
+    } = refused(&locks, &four)
+    else {
         panic!("the arenas' pages alone leave none for the native environment's heap");
     };
-    assert_eq!((arenas, free), (pages, Some(pages)));
+    assert_eq!((arenas, free), (pages, Some(pages + 1)));
     assert_eq!(
         entries(&locks),
         Vec::<String>::new(),
         "no refusal wrote an entry"
     );
-    let locks = stated(host, memory, pages + heap.div_ceil(HUGEPAGE));
+    let locks = stated(host, memory, pages + 1 + heap.div_ceil(HUGEPAGE));
     let older = crate::native::unkept(false, spdk_sys::ENA_START_MARK).map_or(Ok(()), Err);
     let lacking = match two.admitted(host, &locks, &four, older) {
         Err(unfit @ Unfit::Rings(_)) => unfit.to_string(),
@@ -347,7 +353,7 @@ fn a_process_that_the_host_s_memory_processors_or_hugepages_do_not_hold_is_refus
         Vec::<String>::new(),
         "the refusal wrote no entry"
     );
-    let locks = stated(host, memory, pages + heap.div_ceil(HUGEPAGE));
+    let locks = stated(host, memory, pages + 1 + heap.div_ceil(HUGEPAGE));
     let admitted = two.admitted(host, &locks, &four, Ok(())).ok();
     assert_eq!(admitted.map(|admitted| admitted.cost()), Some(cost));
     assert_eq!(
