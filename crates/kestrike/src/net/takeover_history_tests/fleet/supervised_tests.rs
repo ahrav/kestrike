@@ -1493,7 +1493,10 @@ fn a_deposed_tenure_s_sample_drops_no_final_status_that_waits_in_its_volume_s_ce
     let [first, sample] = of[..] else {
         panic!("the second run's final status and the deposed tenure's sample: {of:?}");
     };
-    assert_eq!(first, last, "the second run's final status, as it published it");
+    assert_eq!(
+        first, last,
+        "the second run's final status, as it published it"
+    );
     assert_eq!(sample.tenure, Some(deposed), "the deposed tenure's sample");
     assert!(
         sample.incarnation > last.incarnation,
