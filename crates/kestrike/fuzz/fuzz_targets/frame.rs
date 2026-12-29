@@ -6,7 +6,9 @@
 
 #![no_main]
 
-use kestrike::net::{Frame, HEADER_LEN, Verdict, encode, judge, parse};
+use kestrike::net::{
+    Frame, HEADER_LEN, HEADER_TAG_LEN, Header, Kind, Verdict, encode, judge, parse,
+};
 use kestrike::storage::Crc32c;
 use libfuzzer_sys::fuzz_target;
 
@@ -53,10 +55,24 @@ fn agrees(crc: Crc32c, bytes: &[u8], truncated: bool, input: &str) -> Verdict {
 /// A parsed header encodes again, and a frame whose body crc holds encodes to its own header bytes.
 fn round_trip(crc: Crc32c, frame: &Frame<'_>, data: &[u8]) {
     let body = frame.raw_body();
-    assert_eq!(body.len(), data.len() - HEADER_LEN);
+    let header = frame.header();
+    assert_eq!(body.len(), data.len() - HEADER_LEN - lead(&header));
     let mut out = [0u8; HEADER_LEN];
-    encode(crc, &frame.header(), [body, &[]], &mut out).expect("a parsed header is canonical");
+    encode(crc, &header, [body, &[]], &mut out).expect("a parsed header is canonical");
     if frame.check_body(crc).is_ok() {
         assert_eq!(&out[..], &data[..HEADER_LEN], "canonical bytes round-trip");
     }
+}
+
+fn lead(header: &Header) -> usize {
+    if header.kind != Kind::PutData {
+        return 0;
+    }
+    let first = header.offset << 16 == 0;
+    let pad = if first && header.count > 1 {
+        (header.offset >> 48) as usize
+    } else {
+        0
+    };
+    HEADER_TAG_LEN + pad
 }
