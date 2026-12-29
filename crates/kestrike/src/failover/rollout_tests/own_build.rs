@@ -551,12 +551,13 @@ fn a_gate_held_by_the_wave_grade_verifies_no_restart_of_its_release_and_a_fittin
 fn a_rollback_of_a_release_that_a_start_installed_reads_the_hosts_link_as_that_start_does() {
     let current = FormatSet::current();
     let link = current.versions(Family::Link).writes.0;
+    let next = current.versions(Family::Link).reads.1 + 1;
     let later = with_row(
         current,
         Family::Link,
         Versions {
-            reads: (link, link + 1),
-            writes: (link + 1, link + 1),
+            reads: (link, next),
+            writes: (next, next),
         },
     );
     let earlier = with_row(current, Family::Link, Versions::one(link - 1));
@@ -617,12 +618,13 @@ fn a_rollback_of_a_release_that_a_start_installed_reads_the_hosts_link_as_that_s
 fn a_start_of_a_release_that_a_rollback_installed_reads_the_hosts_link_as_that_rollback_does() {
     let current = FormatSet::current();
     let link = current.versions(Family::Link).writes.0;
+    let next = current.versions(Family::Link).reads.1 + 1;
     let later = with_row(
         current,
         Family::Link,
         Versions {
-            reads: (link, link + 1),
-            writes: (link + 1, link + 1),
+            reads: (link, next),
+            writes: (next, next),
         },
     );
     assert!(
