@@ -5386,6 +5386,116 @@ fn a_freed_command_goes_to_the_over_share_upload_while_no_peer_below_its_share_w
     );
 }
 
+#[test]
+fn an_upload_that_waits_for_a_write_command_is_visited_only_while_the_volume_has_write_room() {
+    let commands = |scene: &Scene<'_, '_>, serial: u64| written_by(scene, serial).len();
+    let config = OwnerConfig {
+        request_slots: 6,
+        peer_requests: 3,
+        serve: ServeConfig {
+            slots: 6,
+            ..OWNER.serve
+        },
+        put: PutConfig {
+            puts: 4,
+            peer_puts: 2,
+            ..OWNER.put
+        },
+        ..OWNER
+    };
+    let storage = lending_storage(6, 4, 6);
+    scene_over(storage, config, &PRINCIPALS, |mut scene| {
+        let (at, other) = (request(1, 1), request(0, 1));
+        let room = scene.owner.volume_write_room();
+        let large = payload(LENDING_FRAGMENTS * FRAGMENT_LEN as usize, 31);
+        let small = payload(FRAGMENT_LEN as usize, 32);
+        let lender = ready_upload_from(&mut scene, 1, at, 5, &large);
+        let first = ready_upload_from(&mut scene, 0, at, 6, &small);
+        let second = ready_upload_from(&mut scene, 0, other, 7, &small);
+        let mut lending = Feeding::new(1, at, (lender, 5), &large);
+        lending.fill_to(&mut scene, room);
+        lending.feed(&mut scene, 4);
+        let held = written_by(&scene, lender);
+        assert_eq!(
+            held.len(),
+            room,
+            "premise: peer 1's upload holds every write command the volume admits, with a segment waiting"
+        );
+        for command in &held {
+            scene
+                .control
+                .hold(crate::storage::CommandToken::from_raw(command.token));
+        }
+        for (serial, at, name) in [(first, at, 6), (second, other, 7)] {
+            let (header, body) = scene.fragment_from(0, at, serial, name, &small, 0);
+            scene.inject_edited(0, &header, &body, |_| {});
+        }
+        scene.polls(2);
+        assert_eq!(
+            (
+                scene.owner.volume_write_room(),
+                commands(&scene, first),
+                commands(&scene, second)
+            ),
+            (0, 0, 0),
+            "premise: three uploads have a write to submit and the volume has no write room"
+        );
+        take_progress_visits();
+        scene.polls(8);
+        assert_eq!(
+            (take_progress_visits(), scene.owner.put_lends()),
+            (0, false),
+            "while the volume has no write room, eight polls visit none of the three uploads, and peer 0's two keep the turns from lending"
+        );
+
+        scene
+            .control
+            .release(crate::storage::CommandToken::from_raw(held[0].token));
+        let mut visits = 0;
+        for _ in 0..4 {
+            scene.control.tick(1);
+            scene.polls(1);
+            visits += take_progress_visits();
+            if commands(&scene, first) == 1 {
+                break;
+            }
+        }
+        assert_eq!(
+            (
+                visits,
+                commands(&scene, lender),
+                commands(&scene, first),
+                commands(&scene, second)
+            ),
+            (2, room, 1, 0),
+            "the freed command brings two visits: peer 1's upload, admitted first and beyond its share, and peer 0's first upload, which takes it; the upload behind it is passed by"
+        );
+        scene.polls(1);
+        let after = take_progress_visits();
+        scene.polls(4);
+        assert_eq!(
+            (after, take_progress_visits(), commands(&scene, second)),
+            (2, 0, 0),
+            "the next poll visits peer 1's upload, which finds no write room and stands again, and peer 0's first upload, which parks behind its one command; four more polls visit none"
+        );
+
+        for command in &held[1..] {
+            scene
+                .control
+                .release(crate::storage::CommandToken::from_raw(command.token));
+        }
+        for _ in 0..8 {
+            scene.control.tick(1);
+            scene.polls(1);
+        }
+        assert_eq!(
+            commands(&scene, second),
+            1,
+            "once the device ends the commands, the upload that stood writes"
+        );
+    });
+}
+
 /// Two uploads, one per peer, hold every write command the idle volume admits: the younger upload its peer's share and the older upload the rest. Each has a segment waiting.
 /// One of the younger upload's commands ends. The freed command goes to the upload
 /// whose BEGIN was admitted first, whichever peer began first, with the
