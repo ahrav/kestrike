@@ -1323,6 +1323,44 @@ fn a_hit_behind_an_invalidation_keeps_the_publication_it_would_cover() {
     judges("no hit", &unread, Due::Passes);
 }
 
+/// A plain acknowledged A is captured, and T1 omits it. T1 fills B, an
+/// unversioned invalidation of the key times out with its custody ended,
+/// and B's publication from that fill times out behind it.
+///
+/// The invalidation can land only between the fill and the publication,
+/// where it revokes the fill, so no order that lands it publishes B. A
+/// visibility end of B needs B published: the key model fails a removal of
+/// a label the key never held. So beside an end of B, of each of the three
+/// causes, the invalidation was refused, nothing removed A, and the omission
+/// is a loss. With no end of B the invalidation may have landed with B's
+/// publication refused, and the omission passes.
+#[test]
+fn an_invalidation_that_would_revoke_the_fill_of_an_ended_label_removes_nothing() {
+    use super::outcome::VisibilityCause;
+    let published = |s: &mut Script| {
+        s.publish(K, A, BODY);
+    };
+    let ends = [
+        (Some(VisibilityCause::GraceEnd), Due::Lost),
+        (Some(VisibilityCause::CollisionCollateral), Due::Lost),
+        (Some(VisibilityCause::Eviction), Due::Lost),
+        (None, Due::Passes),
+    ];
+    for (ended, due) in ends {
+        let history = around_the_capture(published, OMITS, |s| {
+            let filled = s.fill(K, B, BODY);
+            let invalidation = s.begin_invalidate(K);
+            s.close_custody(invalidation, TIMED_OUT);
+            let publication = s.open(filled, ActionKind::Publish, K, Some(B));
+            s.close_custody(publication, TIMED_OUT);
+            if let Some(cause) = ended {
+                s.ended(K, B, cause);
+            }
+        });
+        judges(&format!("B ended by {ended:?}"), &history, due);
+    }
+}
+
 /// A history in which T0 records `ahead` ahead of the capture of A and
 /// `behind` behind it, and T1 activates from the cut and records `t1`.
 fn around_the_capture(

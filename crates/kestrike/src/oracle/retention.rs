@@ -2487,14 +2487,15 @@ fn ahead_of(rows: &[&Row], log: &ActivationLog, first: &Row, last: &Row) -> Vec<
 /// Whether nothing opposes the landing of cancelled or timed-out
 /// invalidation `row` in `segment`: every order that refuses it stays legal
 /// with it landed. A row opposes it where it selects a label of the key in
-/// `segment` or above, which the invalidation may cover, or publishes in
-/// `segment` from a fill that the invalidation may revoke, unless every
-/// order places that row first.
+/// `segment` or above, which the invalidation may cover, or is a publication
+/// in `segment`, acknowledged or one that may land, from a fill that the
+/// invalidation may revoke, unless every order places that row first. A
+/// visibility end of its label can need the one that may land.
 fn unopposed(rows: &[&Row], log: &ActivationLog, row: &Row, segment: Tenure) -> bool {
     !rows.iter().any(|&other| {
         let at = log.tag(other);
         let publishes = matches!(other.kind, ActionKind::Publish | ActionKind::Replace)
-            && other.outcome == Some(Outcome::Acknowledged)
+            && (other.outcome == Some(Outcome::Acknowledged) || other.may_land())
             && other.key() == row.key()
             && at == segment;
         (publishes || (selects_published(other, row.key()) && at >= segment))
