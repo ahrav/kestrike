@@ -19,7 +19,7 @@ fn sized((volume_bytes, keys_max, engine_bytes): (u64, u64, u64)) -> Config {
 
 fn plan(kind: DeviceKind, config: &Config, shared: bool) -> Result<Plan, Refused> {
     let region = AttachShape::delta_region(kind);
-    Plan::regioned(config, cpus(), Some(&mapped(kind)), region, shared)
+    Plan::sharing(config, cpus(), Some(&mapped(kind)), (region, shared))
 }
 
 fn charge(plan: &Plan) -> usize {

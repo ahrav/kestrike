@@ -1054,9 +1054,9 @@ impl Plan {
         let stated = (admitted.into_iter().chain([JOURNAL_LONG]))
             .find(|most| Self::laid(config, *most).as_ref() == Some(recorded));
         match stated {
-            Some(most) => Self::regioned(config, recovery, mapped, most, SHARED_TAILS),
+            Some(most) => Self::regioned(config, recovery, mapped, most),
             None => {
-                let plan = Self::regioned(config, recovery, mapped, admitted[0], SHARED_TAILS)?;
+                let plan = Self::regioned(config, recovery, mapped, admitted[0])?;
                 Err(refused(&ENTRIES)(plan.unplanned(recorded)))
             }
         }
@@ -1101,8 +1101,7 @@ impl Plan {
         mapped: Option<&NvmeBinding>,
     ) -> Result<Self, Refused> {
         let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
-        let region = AttachShape::delta_region(kind);
-        Self::regioned(config, recovery, mapped, region, SHARED_TAILS)
+        Self::regioned(config, recovery, mapped, AttachShape::delta_region(kind))
     }
 
     fn regioned(
@@ -1110,7 +1109,15 @@ impl Plan {
         recovery: CpuSet,
         mapped: Option<&NvmeBinding>,
         most: u64,
-        shared: bool,
+    ) -> Result<Self, Refused> {
+        Self::sharing(config, recovery, mapped, (most, SHARED_TAILS))
+    }
+
+    fn sharing(
+        config: &Config,
+        recovery: CpuSet,
+        mapped: Option<&NvmeBinding>,
+        (most, shared): (u64, bool),
     ) -> Result<Self, Refused> {
         let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
         let planned = |free| Self::with_free(config, recovery, mapped, (most, shared), free);

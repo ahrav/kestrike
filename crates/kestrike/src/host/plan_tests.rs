@@ -9745,7 +9745,7 @@ fn a_warm_attach_past_the_default_s_keys_fits_the_plan_s_allowance_beside_the_st
         };
         let entry = kind.map(mapped);
         let region = AttachShape::delta_region(kind.unwrap_or(AttachShape::UNMAPPED));
-        let plan = Plan::regioned(&config, cpus(), entry.as_ref(), region, shared);
+        let plan = Plan::sharing(&config, cpus(), entry.as_ref(), (region, shared));
         let plan = plan.expect("the sizing plans");
         let layout = plan.layout();
         let journal = four_suffixes(delta_blocks(&layout));
