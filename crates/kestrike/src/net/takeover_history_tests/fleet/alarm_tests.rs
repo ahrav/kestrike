@@ -573,7 +573,7 @@ fn the_standby_target_witness_reads_the_exception_row_of_s5() {
 #[test]
 #[ignore = "every fleet scenario's alarm set on root 1; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
 fn every_scenario_fires_its_expected_alarm_set_on_its_scheduled_root() {
-    let (mut verdicts, mut passed) = (Vec::new(), Vec::new());
+    let (mut verdicts, mut passed, mut failed) = (Vec::new(), Vec::new(), Vec::new());
     let (mut not_run, mut not_judged) = (0, 0);
     let listed = scenarios();
     let names: BTreeSet<&str> = listed.iter().map(|(name, _)| name.as_str()).collect();
@@ -610,10 +610,11 @@ fn every_scenario_fires_its_expected_alarm_set_on_its_scheduled_root() {
                 assert_eq!(stated, Expected::NotJudged, "{name}");
                 not_judged += 1;
             }
-            other => panic!("{name}: {}\n{}", other.word(), report.summary()),
+            other => failed.push(format!("{name}: {}\n{}", other.word(), report.summary())),
         }
         verdicts.push(verdict);
     }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
     assert_eq!(
         alarms::fleet_verdict(&verdicts),
         Verdict::Unrun(alarms::INCOMPLETE)
