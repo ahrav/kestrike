@@ -30,7 +30,9 @@ use std::time::{Duration, Instant};
 
 use kept_threads::child::{self, ExactChild, Launch, Launched};
 use kestrike::bind::supervise::frames;
-use kestrike::bind::{DeviceKind, Host, Metadata, NvmeBinding, OwnerBudgets, OwnerLock, Seating};
+use kestrike::bind::{
+    Custody, DeviceKind, Host, Metadata, NvmeBinding, OwnerBudgets, OwnerLock, Seating,
+};
 use kestrike::failover::assignment::Content;
 use kestrike::failover::records::{CoveragePage, Namespace, VolumeId};
 use kestrike::failover::report::Ended as Label;
@@ -58,8 +60,7 @@ use super::exits::{ENDS, End, LABELS, usage, word};
 use super::hold::{hold, in_reach};
 use super::lines::{Lines, kept_panic, panicked, quiet_panics};
 use super::start::{
-    Custody, Seated, Start, Words, cleaned, closed, finished, guarded, left, mapped, on,
-    permits_format,
+    Seated, Start, Words, cleaned, closed, finished, guarded, left, mapped, on, permits_format,
 };
 use super::tenure::{Cycle, Outcome, Parking, Turns, lane_behind, park, reading};
 use crate::lab_tests::{
