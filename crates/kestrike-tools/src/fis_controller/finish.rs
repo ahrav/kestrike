@@ -508,17 +508,18 @@ fn read_receipt(
         };
         if let Some(Value::Integer(exit)) = entry.get("exit")
             && *exit < zero
-            && !killed_as_declared(entry)
+            && !killed_as_declared(entry, &hardware)
         {
             died = Some(exit.clone());
             break;
         }
     }
-    let holds = |held: fn(&Object) -> bool| {
+    let declared = |entry: &Object| killed_as_declared(entry, &hardware);
+    let holds = |held: &dyn Fn(&Object) -> bool| {
         let mut entries = cases.iter();
         entries.any(|entry| matches!(entry, Value::Object(entry) if held(entry)))
     };
-    let (unread, killed) = (holds(unread), holds(killed_as_declared));
+    let (unread, killed) = (holds(&unread), holds(&declared));
     let first_failure = hardware.remove("first_failure");
     let manifest_sha256 = hardware.remove("manifest_sha256");
     Some(Reading {
@@ -541,7 +542,9 @@ fn unread(entry: &Object) -> bool {
 
 /// Whether `entry` is of a case the lane killed as its role declares: its `exit` is `-SIGKILL`
 /// and it holds `killed` in one of the three forms the lane stores behind its send of that
-/// signal, and only behind it: the `killed` event its observer appended for the entry's case;
+/// signal, and only behind it: the `killed` event its observer appended for the entry's case,
+/// under the `episode`, the `profile` and the `role` of `hardware`, the receipt's section,
+/// each a text in both;
 /// an object with the member `unrecorded`, where the send succeeded and that append reported
 /// an error; and null, where the lane runs with no observer log. That exit
 /// is the lane's own act and no death the test caused, whether or not the lane read the case's
@@ -549,18 +552,27 @@ fn unread(entry: &Object) -> bool {
 /// Nor is a `killed` that holds the member `ended`, the status of a leader that had ended at
 /// the lane's last read ahead of its send: that leader did not end by the lane's kill. A lane
 /// with no observer log stores a null and so no such word, and this reading does not reach it.
-fn killed_as_declared(entry: &Object) -> bool {
+/// The reading compares the receipt with itself and does not show that the lane sent the
+/// signal.
+fn killed_as_declared(entry: &Object, hardware: &Object) -> bool {
     let named = |event: &Object| {
         entry
             .get("id")
             .is_some_and(|id| event.get("case") == Some(id))
     };
+    // The observer writes the receipt's route into every event it appends.
+    let routed = |event: &Object| {
+        ["episode", "profile", "role"].iter().all(|member| {
+            let pair = (event.get(member), hardware.get(member));
+            matches!(pair, (Some(Value::String(held)), Some(Value::String(own))) if held == own)
+        })
+    };
     let sent = Value::Integer(whole(-i64::from(libc::SIGKILL)));
     let stored = match entry.get("killed") {
         Some(Value::Null) => true,
         Some(Value::Object(killed)) if killed.get("ended").is_none() => {
-            let event = killed.get("kind") == Some(&string("killed")) && named(killed);
-            event || killed.get("unrecorded").is_some()
+            let kind = killed.get("kind") == Some(&string("killed"));
+            kind && named(killed) && routed(killed) || killed.get("unrecorded").is_some()
         }
         _ => false,
     };
