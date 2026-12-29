@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use super::super::AbortOnUnwind;
 use super::super::cell::binding::{Binder, Host, Manifest, OwnerLock, Recorded, Resolved, Unbound};
+pub(crate) use super::super::cell::commands::usage;
 use super::super::cell::commands::{
     self, Hand, Kind, Owner, Put, Var, held_last, open_published, own_euid, refusal, relinquished,
     taken, told,
@@ -29,6 +30,7 @@ use super::super::cell::rules::Composition;
 use super::super::cell::said::Deferred;
 use super::super::cell::tools::sha256_of;
 use super::super::cell::units::{Systemd, Units, named as shown, prefix, unit_name};
+pub(crate) use super::authority::demanded;
 use super::clock::{self, Provider};
 use super::endings;
 use super::hold::{self, Arming, Header, WRITES, Writes};
@@ -56,11 +58,6 @@ const VERSION_BYTES: usize = 8;
 const BYTES: &str = "BYTES";
 
 pub(crate) const OWNER_CASE: &str = "storage::device::spdk::hardware_tests::gated::commands::owner";
-
-pub(crate) fn usage(why: &str) -> i32 {
-    told(format_args!("{}", commands::closed(why, USAGE)));
-    2
-}
 
 /// `Cased` is the binder of the gated cases with what its start was given of the cycle's crash and of the
 /// endings record, which the start hands its owner's unit.
@@ -231,12 +228,6 @@ pub(crate) fn worded<B: Cast + 'static>(
 /// The part of a start's limit its reading takes: a quarter, of which the reading waits seven eighths for the
 /// kernel node's reads and one eighth for its thread's answer behind the stop.
 const READING_SHARE: u32 = 4;
-
-/// The pair a gated open demands of the state directory's host-local record, and issues its reservation commands
-/// as: the gate fixture's own pair.
-pub(crate) fn demanded() -> Pair {
-    crate::storage::gate_fixture::own()
-}
 
 impl<B: Cast> Reads for Cased<B> {
     fn host(&self) -> &Host {

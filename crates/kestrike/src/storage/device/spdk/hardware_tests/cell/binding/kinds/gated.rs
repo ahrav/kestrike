@@ -28,20 +28,13 @@ use super::super::super::state;
 use super::super::super::tools::{Printed, children_awaited, limits_as_errors};
 use super::super::super::units::{Live, Stopped, Systemd, Units, prefix, shown_words};
 use super::super::{Binder, Host};
+pub(super) use super::prepare::{kind_stated, prepare_by, prepare_command, run};
 use super::{KIND, Local, SERIAL, Stated, VOLUME, labelled, owned, stopping};
 use crate::bind::{DeviceKind, SerialRule, identity_reach};
 use crate::failover::records::Reach;
 
 pub(super) const OWNER_CASE: &str =
     "storage::device::spdk::hardware_tests::cell::binding::kinds::gated_owner";
-
-const NOTE: &str = "\
-The shared usage text names the gated cases of kind ebs. These entries run the gated owner and the crash
-exercise's commands on a local NVMe disk (kind nvme) or an st1 volume (kind hdd, with no stated serial): run
-  <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::binding::kinds::gated_<case> --nocapture
-with that text's variables, the gated guide's and the three of the kind's own entries: KESTRIKE_CELL_VOLUME,
-KESTRIKE_CELL_SERIAL and KESTRIKE_CELL_KIND. The gated guide states the cases under \"The cases on a disk
-that one host reaches\".";
 
 impl Cast for Local {
     const OWNER: &'static str = OWNER_CASE;
@@ -385,36 +378,6 @@ impl<W: Write> Write for Lined<'_, W> {
     }
 }
 
-pub(super) fn prepare_command(var: Var<'_>) -> i32 {
-    prepare_by(var, &Host::system(), lay)
-}
-
-pub(super) fn kind_stated(var: Var<'_>) -> Result<(), String> {
-    let unstated = |name: String| format!("{name}: nvme or hdd, stated at each step of the cycle");
-    let kind = Reader(var).set(KIND).map_err(unstated)?;
-    kind.map(drop).ok_or_else(|| unstated(Reader::name(KIND)))
-}
-
-pub(super) fn prepare_by(var: Var<'_>, host: &Host, lay: impl Fn(Var<'_>, Reach) -> i32) -> i32 {
-    let var: Var<'_> = &once(var, Reader::name(KIND));
-    let stated = match kind_stated(var).and_then(|()| Stated::read(var, host)) {
-        Ok(stated) => stated,
-        Err(why) => return usage(&why),
-    };
-    if (stated.kind, stated.rule) == (DeviceKind::Hdd, SerialRule::Stated) {
-        let serial = Reader::name(SERIAL);
-        return usage(&format!(
-            "kind hdd with {serial}: these cases run on a local NVMe disk and on an st1 volume alone"
-        ));
-    }
-    let volume = Reader::name(VOLUME);
-    let stated_volume = |name: &str| match name == volume {
-        true => Some(stated.volume.clone().into()),
-        false => var(name),
-    };
-    lay(&stated_volume, identity_reach(stated.kind, stated.pci))
-}
-
 pub(super) fn recording(var: Var<'_>, owner: &dyn Owner, boot: Option<&str>) -> Result<(), String> {
     let reader = Reader(var);
     let base = Base {
@@ -671,23 +634,6 @@ pub(super) fn return_command(var: Var<'_>) -> i32 {
 pub(super) const OTHER_CAUSE: i32 = 3;
 
 pub(super) const UNREAD_STATUS: i32 = 4;
-
-pub(super) fn run(case: &str, command: fn(Var<'_>) -> i32) -> ! {
-    super::super::super::said::entered();
-    let _labelled = labelled(&|name| std::env::var_os(name));
-    let status = match limits_as_errors().and_then(|()| children_awaited()) {
-        Ok(()) => command(&|name| std::env::var_os(name)),
-        Err(reason) => {
-            let usage = super::super::super::exercise::USAGE;
-            super::super::super::said::written(&format_args!("cell: {reason}\n{usage}"));
-            2
-        }
-    };
-    if status == 2 {
-        super::super::super::said::written(&NOTE.replace("<case>", case));
-    }
-    std::process::exit(status)
-}
 
 pub(super) fn restart_by_cache(dir: &Path, base: &Base) -> Result<(), String> {
     let last =

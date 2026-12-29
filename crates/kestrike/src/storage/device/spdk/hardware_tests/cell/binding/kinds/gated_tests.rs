@@ -521,7 +521,7 @@ fn the_owner_records_its_own_process_once_ahead_of_its_tenure() {
 
 #[test]
 fn each_entry_runs_under_the_kind_s_label_and_the_shared_commands() {
-    let source = include_str!("gated.rs");
+    let source = include_str!("prepare.rs");
     let (_, run) = source.split_once("\npub(super) fn run(").unwrap();
     let (run, _) = run.split_once("\n}\n").unwrap();
     let steps = [
@@ -554,6 +554,7 @@ fn each_entry_runs_under_the_kind_s_label_and_the_shared_commands() {
         OWNER_CASE,
         "the owner whose parked entry the loop reads"
     );
+    let source = include_str!("gated.rs");
     for body in [
         "pub(super) fn fill_command(var: Var<'_>) -> i32 {\n    held_first(var, |exercise, state| crash::fill_in(var, exercise, state))\n}",
         "pub(super) fn reuse_command(var: Var<'_>) -> i32 {\n    held_first(var, crash::reuse_in)\n}",
@@ -586,9 +587,11 @@ fn each_entry_runs_under_the_kind_s_label_and_the_shared_commands() {
     assert_eq!(source.matches("SYS_pidfd_send_signal").count(), 1);
     assert_eq!(source.matches("SYS_pidfd_open").count(), 1);
     assert_eq!(source.matches("libc::kill").count(), 0);
-    let (_, prepare) = source.split_once("\npub(super) fn prepare_by(").unwrap();
+    let (_, prepare) = include_str!("prepare.rs")
+        .split_once("\npub(super) fn prepare_by(")
+        .unwrap();
     let (prepare, _) = prepare.split_once("\n}\n").unwrap();
-    let first = "    let var: Var<'_> = &once(var, Reader::name(KIND));\n    let stated = match kind_stated(var).and_then(|()| Stated::read(var, host)) {";
+    let first = "    let var: Var<'_> = &once_each(var, vec![Reader::name(KIND)]);\n    let stated = match kind_stated(var).and_then(|()| Stated::read(var, host)) {";
     assert_eq!(prepare.matches(first).count(), 1, "{prepare}");
     let (_, start) = source.split_once("\npub(super) fn started(").unwrap();
     let (start, _) = start.split_once("\n}\n").unwrap();

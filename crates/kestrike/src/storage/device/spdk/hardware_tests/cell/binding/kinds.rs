@@ -6,6 +6,13 @@
 #[path = "kinds_tests.rs"]
 mod tests;
 
+mod prepare;
+
+#[cfg(not(test))]
+mod gated {
+    pub(super) use super::prepare::{prepare_command, run};
+}
+
 #[cfg(test)]
 mod gated;
 
@@ -1179,6 +1186,7 @@ pub(crate) fn kinds_subcommand(kinds: Kinds) -> ! {
         Kinds::Owner => run("owner", owner_command),
         Kinds::Start => run("start", start_command),
         Kinds::Stop => run("stop", stop_command),
+        Kinds::Prepare => gated::run("prepare", gated::prepare_command),
     }
 }
 
@@ -1191,10 +1199,9 @@ fn measure() {
 fn measured() -> ! {
     super::super::said::entered();
     let _labelled = labelled(&|name| std::env::var_os(name));
-    let var = |name: &str| std::env::var_os(name);
-    let status = match super::super::counted::stand(&var) {
+    let status = match super::super::counted::stand(&|name| std::env::var_os(name)) {
         // SAFETY: If `KESTRIKE_CELL_STEP` is set, this process must own both named descriptors exclusively. `measured` calls `measure_command` once and exits.
-        Ok(()) => unsafe { measure_command(&var) },
+        Ok(()) => unsafe { measure_command(&|name| std::env::var_os(name)) },
         Err(why) => {
             super::super::said::written(&format_args!("cell: {why}"));
             2

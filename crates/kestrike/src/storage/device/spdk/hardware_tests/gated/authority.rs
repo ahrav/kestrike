@@ -54,14 +54,12 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use super::super::cell::binding::{Host, OwnerLock, private_state_dir};
-use super::super::cell::channel::SOCKET;
-use super::super::cell::commands::{Var, own_euid, pinned, ruled, told};
+use super::super::cell::commands::{Var, own_euid, pinned, ruled, told, usage};
 use super::super::cell::inputs::{Base, Placed, Reader, placed};
 use super::super::cell::measure::{persisted_by, state_rule, tagged};
 use super::super::cell::owner::Overlap;
 use super::super::cell::state;
 use super::super::cell::tools::Printed;
-use super::commands::{demanded, usage};
 use crate::bind::{ASSIGNMENT_NAME, AUTHORITY_NAME, HOST_KEY_NAME, Mappings, Taken};
 use crate::failover::admission::AdmissionError;
 use crate::failover::assignment::{Assignment, Content};
@@ -71,6 +69,8 @@ use crate::failover::identity::{Generation, is_az};
 use crate::failover::record::{Binding, LocalRecord};
 use crate::failover::records::{Reach, VolumeId};
 use crate::failover::restart::{Local, LocalSource};
+
+const UNSIGNED: &str = "a lab build of this program alone signs an assignment";
 
 pub(crate) const INSTANCE: &str = "INSTANCE";
 pub(crate) const VOLUME: &str = "VOLUME";
@@ -233,6 +233,16 @@ fn filed(lock: &crate::bind::OwnerLock, name: &str, bytes: &[u8]) -> Result<(), 
         .map_err(|error| Unlaid::Unassigned(format!("{name}: {:?}", error.kind())))
 }
 
+#[cfg(any(test, kestrike_lab))]
+fn signature(assignment: &Assignment, key: &[u8; 32]) -> Result<Vec<u8>, String> {
+    assignment.sign(key).map_err(|error| format!("{error:?}"))
+}
+
+#[cfg(not(any(test, kestrike_lab)))]
+fn signature(_: &Assignment, _: &[u8; 32]) -> Result<Vec<u8>, String> {
+    Err(UNSIGNED.to_owned())
+}
+
 /// `signed_over` writes, as `assignment`, the assignment that `key` signs for `record`'s binding. The caller
 /// writes the record behind it.
 fn signed_over(
@@ -240,7 +250,7 @@ fn signed_over(
     record: &LocalRecord,
     (signed, key): (&Assigned, &[u8; 32]),
 ) -> Result<(), Unlaid> {
-    let assignment = (signed.assignment(record).sign(key))
+    let assignment = signature(&signed.assignment(record), key)
         .map_err(|error| Unlaid::Unassigned(format!("{ASSIGNMENT_NAME}: {error:?}")))?;
     filed(lock, ASSIGNMENT_NAME, &assignment)
 }
@@ -263,6 +273,7 @@ pub(crate) fn rewritten(unlaid: &Unlaid) -> String {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn relaid(
     lock: &mut crate::bind::OwnerLock,
     record: &LocalRecord,
@@ -308,6 +319,7 @@ fn installed(lock: &crate::bind::OwnerLock, record: &LocalRecord) -> Result<(), 
 
 /// `written` writes `record` through `OwnerLock::persist_local`, whose rename replaces an entry that stands
 /// under the record's name, and reads it back.
+#[cfg(test)]
 pub(crate) fn written(
     lock: &mut crate::bind::OwnerLock,
     record: &LocalRecord,
@@ -326,6 +338,12 @@ fn read_back(lock: &crate::bind::OwnerLock, record: &LocalRecord) -> Result<(), 
         Ok(_) => Err(Unlaid::Unread("another record".to_owned())),
         Err(refused) => Err(Unlaid::Unread(format!("{refused:?}"))),
     }
+}
+
+/// The pair a gated open demands of the state directory's host-local record, and issues its reservation commands
+/// as: the gate fixture's own pair.
+pub(crate) fn demanded() -> Pair {
+    crate::storage::gate_fixture::own()
 }
 
 /// `record` is the local record of `binding` under `pair`.
@@ -689,6 +707,9 @@ pub(crate) fn prepare_command(var: Var<'_>) -> i32 {
 }
 
 pub(crate) fn prepare_single_command(var: Var<'_>, reach: Reach) -> i32 {
+    if !cfg!(any(test, kestrike_lab)) {
+        return refused(UNSIGNED, true);
+    }
     let caller = (0, (own_euid(), &Host::system()));
     prepared_as(var, Some((reach, &drawn)), caller, &mut Printed, &placed)
 }

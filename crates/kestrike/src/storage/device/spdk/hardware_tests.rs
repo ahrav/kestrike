@@ -65,6 +65,14 @@ mod cell;
 mod fence_premise;
 #[cfg(test)]
 mod gated;
+#[cfg(not(test))]
+mod gated {
+    #[expect(
+        dead_code,
+        reason = "the measuring program lays a record and runs no other step of a gated cycle"
+    )]
+    pub(super) mod authority;
+}
 #[cfg(test)]
 mod io2;
 #[cfg(test)]
