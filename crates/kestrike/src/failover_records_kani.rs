@@ -1,6 +1,5 @@
-//! Kani control of the prefix floor's proof in `failover::records`. The harness runs the production functions with
-//! one input changed, and each cover is the negation of an assertion of the proof there, so a cover that is met shows
-//! that the proof refuses the planted form.
+//! Kani control of the prefix floor's proof in `failover::records`. The covers reach a slot too short for its
+//! entries, a wrong floor when the exact sum fits and a returned floor when that sum overflows.
 //!
 //! Bounds: the entry cap is any `u32`, the slot count is any `u8` above zero, and the entries that size a slot in the
 //! floor's covers are any `u64`, so the sum exceeds `u64` for some of them, as the proof's symbolic slot length does.
@@ -21,7 +20,10 @@ mod verification {
         let units = u128::from(slot_units(entries));
         let exact = u128::from(FIRST_SLOT_UNIT) + u128::from(slots) * units;
         let one_short = prefix_floor(slots - 1, entries);
-        kani::cover!(one_short.is_some_and(|floor| u128::from(floor) != exact));
+        kani::cover!(
+            exact <= u128::from(u64::MAX)
+                && one_short.is_some_and(|floor| u128::from(floor) != exact)
+        );
         kani::cover!(one_short.is_some() && exact > u128::from(u64::MAX));
     }
 }

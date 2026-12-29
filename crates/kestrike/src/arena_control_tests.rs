@@ -54,7 +54,7 @@ fn negative_control_a_forgotten_holder_that_no_record_counts_lets_the_release_un
     let held = buffer.range(4096).unwrap().addr().as_ptr().addr();
     std::mem::forget(buffer);
     arena.pools().release_index(KIND, index);
-    assert!(arena.release().is_ok(), "no holder blocks the release");
+    assert_eq!(arena.release().unwrap(), crate::storage::Released::Complete);
     let unmaps = log.calls(Op::Unmap);
     assert!(
         matches!(unmaps[..], [unmap] if (unmap.base..unmap.base + unmap.len).contains(&held)),
@@ -71,11 +71,11 @@ fn negative_control_a_buffer_freed_under_its_handle_reads_back_another_writer_s_
     let mut second = arena.acquire(KIND).unwrap();
     first.bytes_mut().fill(1);
     second.bytes_mut().fill(2);
-    let kept = first.bytes().iter().all(|byte| *byte == 1);
+    let saw_second = first.bytes().contains(&2);
     // The two handles share one hold, so one of them alone may end it.
     std::mem::forget(first);
     assert!(
-        !kept,
+        saw_second,
         "a live writable buffer reads back another buffer's bytes"
     );
 }
