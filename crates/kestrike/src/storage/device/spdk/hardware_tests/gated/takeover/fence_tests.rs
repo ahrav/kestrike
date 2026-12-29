@@ -635,14 +635,15 @@ fn without<T>(
     done
 }
 
-/// `apart` has a disk of the start 1 write the closing record of a stream whose fourth write its driver refused, over
-/// `cycle`'s own directory, and returns it. The disk had three writes out at most, so no `pending` prints a line for that
-/// stream. The ask and the record that stood there stand again behind it.
-fn apart(cycle: &Cycle) -> String {
+/// `closing` has a disk of the start 1 write the closing record of a stream of which its driver took the first `taken`
+/// writes and refused each other one, over `cycle`'s own directory, and returns it. With fewer than four the disk never
+/// had a write out on each extent, so no `pending` prints a line for that stream. The ask and the record that stood there
+/// stand again behind it.
+fn closing(cycle: &Cycle, taken: usize) -> String {
     let (dir, session) = (cycle.dir(), cycle.ledger().lines[0].session);
     let arena = shape().arena(TestPlatform::heap(4096));
     let inner = Handle::default();
-    inner.0.borrow_mut().takes = Some(3);
+    inner.0.borrow_mut().takes = Some(taken);
     let desk = served(Armed {
         dir: dir.to_owned(),
         base: cycle.base().clone(),
@@ -658,9 +659,11 @@ fn apart(cycle: &Cycle) -> String {
             asks_as(dir, 1, session, Act::Pending);
             passed(&mut disk);
             turned(&mut disk, 8);
-            assert_eq!((inner.own(0).len(), standing(dir, "pending", 1)), (3, None));
+            assert_eq!(inner.own(0).len(), taken);
+            assert_eq!(standing(dir, "pending", 1).is_some(), taken == 4);
             drop(disk.returned());
             let closing = state::read(dir, &record_name("pending", 1)).unwrap();
+            assert!(!standing(dir, "pending", 1).unwrap()["ended"].is_null());
             closing.expect("the closing record")
         })
     })
@@ -671,19 +674,19 @@ fn apart(cycle: &Cycle) -> String {
 /// check is a result whose one report holds the records. In the tenure of the restart each record is then taken
 /// away or changed in turn: the arm `event` withholds the result or fails it by the record's own rule, and the arm
 /// `control` keeps the standing verdict beside each. A pending record of the restart itself stands all along and
-/// takes the former's place in none of them. A closing record that the disk left for a stream of three writes takes it
-/// no more. A failed record of an earlier start, of either kind, fails the later start's check, and a verdict that a
-/// standing rule failed keeps that rule beside one. A record that is no evidence, of another session, short of an extent
-/// or of a member, unreadable or gone behind its listing, withholds the result by its name, and leaves a failure that
-/// another record proves as it is. So does one that states another start record than the one at its ordinal, for each
-/// kind, also where a later launch's start record took that name, and one whose start record is gone or does not read,
-/// which other readers of the check refuse ahead of these rules. A readback of any start that began ahead of its asked
-/// wait withholds it too, where no extent of it differs.
+/// takes the former's place in none of them. A closing record that the disk left for a stream of three writes or of none
+/// takes it no more, and one of a stream that had four out at a pick does. A failed record of an earlier start, of either
+/// kind, fails the later start's check, and a verdict that a standing rule failed keeps that rule beside one. A record
+/// that is no evidence, of another session, short of an extent or of a member, unreadable or gone behind its listing,
+/// withholds the result by its name, and leaves a failure that another record proves as it is. So does one that states
+/// another start record than the one at its ordinal, for each kind, also where a later launch's start record took that
+/// name, and one whose start record is gone or does not read, which other readers of the check refuse ahead of these
+/// rules. A readback of any start that began ahead of its asked wait withholds it too, where no extent of it differs.
 #[test]
 fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_extents_that_differ()
 {
-    // The rows below that the arm `event` withholds. It judges the last three.
-    const WITHHELD: usize = 24;
+    // The rows below that the arm `event` withholds. It judges the last four.
+    const WITHHELD: usize = 25;
     let cycle = Cycle::new();
     let (exercise, dir) = (&cycle.exercise, cycle.dir());
     let arena = shape().arena(TestPlatform::heap(4096));
@@ -725,7 +728,7 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
     let rigs = (&mut rig, &mut doubled);
     let (former, lines, _) = tenure_over(&cycle, rigs, (1, &OWN), untouched(), commands);
     assert_eq!(lines, ((1, String::new()), 0), "{former:?}");
-    let apart = apart(&cycle);
+    let closings = [3, 0, 4].map(|taken| closing(&cycle, taken));
     let fresh = shape().arena(TestPlatform::heap(4096));
     let mut rig = rebooted(&rig, &fresh);
     rig.grant = Some(12);
@@ -813,7 +816,9 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
         type Change<'c> = &'c dyn Fn(&str) -> Option<String>;
         let unread = |_: &str| Some("{}\n".to_owned());
         let displaced = |text: &str| Some(text.replacen(&format!("[{FIRST},"), "[0,", 1));
-        let apart = |_: &str| Some(apart.clone());
+        let [three, none, four] = [0, 1, 2]
+            .map(|at: usize| closings[at].clone())
+            .map(|text| move |_: &str| Some(text.clone()));
         let untold = |text: &str| Some(lacking(text, "together"));
         let early = |text: &str| {
             let mut record: Readback = serde_json::from_str(text).unwrap();
@@ -831,7 +836,7 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
             let clock = (2_000_000, None, None);
             Some(start_record(&exercise.base, 1, FIRST_BOOT, clock, true))
         };
-        let rows: [((&str, u64), Change<'_>); WITHHELD + 3] = [
+        let rows: [((&str, u64), Change<'_>); WITHHELD + 4] = [
             (("fence", 2), &gone),
             (("fence", 2), &conflict),
             (("pending", 1), &gone),
@@ -846,7 +851,8 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
             (("pending", 1), &displaced),
             (("overwrite", 2), &displaced),
             (("readback", 2), &displaced),
-            (("pending", 1), &apart),
+            (("pending", 1), &three),
+            (("pending", 1), &none),
             (("pending", 1), &untold),
             (("readback", 2), &early),
             (("readback", 2), &unasked),
@@ -859,6 +865,7 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
             (("overwrite", 2), &unequal),
             (("readback", 2), &unequal),
             (("readback", 2), &gone),
+            (("pending", 1), &four),
         ];
         let arms = [Arm::Event, Arm::Control];
         let judged =
@@ -978,7 +985,8 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
     };
     let event: Vec<_> = judged.iter().map(|[event, _]| read(event)).collect();
     let mut expected = vec![(1, "withheld"); WITHHELD];
-    expected.extend([(0, "check:overwrite"), (0, "check:readback"), (0, "holds")]);
+    expected.extend([(0, "check:overwrite"), (0, "check:readback")]);
+    expected.extend([(0, "holds"); 2]);
     let expected: Vec<_> = expected
         .into_iter()
         .map(|(exit, word)| (exit, word.to_owned()))
@@ -1024,6 +1032,7 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
         "cell-pending.1 does not state the four named extents",
         "cell-overwrite.2 does not state the four named extents",
         "cell-readback.2 does not state the four named extents",
+        "cell-pending.1 states no pick with a write out on each of the four",
         "cell-pending.1 states no pick with a write out on each of the four",
         "cell-pending.1 holds other members",
         "the readback of start 2 waited",
