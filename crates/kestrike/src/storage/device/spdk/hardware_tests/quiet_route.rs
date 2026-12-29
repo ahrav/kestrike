@@ -26,7 +26,7 @@ use super::super::quiet_port;
 use super::cell::binding::Host as CellHost;
 use super::cell::binding::proof::proved;
 use super::cell::measure::UNSTOPPED;
-use crate::bind::{Host, InstanceMark, SysfsKernel};
+use crate::bind::{BOOT_MARK_NAME, Host, InstanceMark, Mappings, OwnerLock, SysfsKernel};
 use crate::native::{
     BUS_MASTER, DEV_RESET, DeviceFile, DeviceRegisters, DmaObserved, DmaPolicy, EnvConfig,
     Environment, MEMORY, NativeDma, Register, Unopened,
@@ -339,5 +339,86 @@ fn the_port_s_proof_resets_a_network_function_no_owner_holds_and_passes_again_be
     assert!(
         refusal.ends_with("reads a reset in progress ahead of the write"),
         "the refusal behind a cut proof: {refusal}"
+    );
+}
+
+const POLL: Duration = Duration::from_millis(5);
+const KILL_WITHIN: Duration = Duration::from_secs(120);
+const NEXT_WITHIN: Duration = Duration::from_secs(120);
+const STANDS: u32 = 20;
+
+fn awaited<T>(what: &str, within: Duration, mut read: impl FnMut() -> Option<T>) -> T {
+    let began = Instant::now();
+    loop {
+        if let Some(read) = read() {
+            return read;
+        }
+        assert!(began.elapsed() < within, "{what}: not within {within:?}");
+        std::thread::sleep(POLL);
+    }
+}
+
+#[test]
+#[ignore = "needs a cell: root on a host with no IOMMU where a lab build of this tree's owner serves under its unit. KESTRIKE_KILLED_STATE names the owner's state directory and KESTRIKE_OWNER_PID the serving owner's process, the supervisor's child. The case prints when to send SIGKILL to that process and sends none itself. It reads the state directory alone: the unit's journal holds the lifted line, and a client's request shows the service"]
+fn a_killed_owner_s_next_start_lifts_its_mark_behind_both_proofs_and_the_start_behind_it_stands_with_no_boot()
+ {
+    use std::os::unix::fs::MetadataExt;
+    let state = std::env::var("KESTRIKE_KILLED_STATE")
+        .expect("set KESTRIKE_KILLED_STATE to the owner's state directory");
+    let state = Path::new(&state);
+    let pid = std::env::var("KESTRIKE_OWNER_PID")
+        .expect("set KESTRIKE_OWNER_PID to the serving owner's process");
+    let pid: u32 = pid.parse().expect("KESTRIKE_OWNER_PID is a process id");
+    let host = Host::system();
+    let boot_shown = || {
+        host.shown_instance_and_boot()
+            .expect("the host's instance and boot")
+    };
+    let (instance, boot) = boot_shown();
+    let record = Mappings::read(&state.join("mappings")).expect("the state directory's mappings");
+    record
+        .check_current(&instance, &boot)
+        .expect("the mappings are this host's from this boot");
+    assert!(
+        record.nvme.is_some() && record.eni.is_some(),
+        "the mappings record a volume and a network function"
+    );
+    let standing = || {
+        let marked = OwnerLock::boot_mark_ahead(state, &boot).expect("the mark's read");
+        let entry = std::fs::metadata(state.join(BOOT_MARK_NAME)).ok()?;
+        marked.then(|| (entry.ino(), entry.mtime(), entry.mtime_nsec()))
+    };
+    let laid = standing().expect("the serving owner's mark of this boot stands");
+    let process = Path::new("/proc").join(pid.to_string());
+    let name = std::fs::read_to_string(process.join("comm")).expect("the owner's process");
+    assert_eq!(name.trim(), "kestrike-owner", "process {pid}");
+    eprintln!("send SIGKILL to process {pid} now: the case waits {KILL_WITHIN:?} for its end");
+    awaited("the end of the owner's process", KILL_WITHIN, || {
+        (!process.exists()).then_some(())
+    });
+    let killed = Instant::now();
+    eprintln!("process {pid} is gone; its mark: {:?}", standing());
+    let next = awaited(
+        "a mark of this boot that another start laid: while the killed owner's mark stands, a claim or a \
+         proof was refused, and the unit's journal holds the line",
+        NEXT_WITHIN,
+        || standing().filter(|mark| *mark != laid),
+    );
+    eprintln!(
+        "{} ms behind the process's end the killed owner's mark is lifted and the next start's stands",
+        killed.elapsed().as_millis()
+    );
+    for second in 1..=STANDS {
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(
+            standing(),
+            Some(next),
+            "the start behind the lift ended inside {second} s"
+        );
+    }
+    assert_eq!(
+        boot_shown().1,
+        boot,
+        "no boot between the kill and the start that stands"
     );
 }

@@ -290,11 +290,10 @@ pub(crate) use ena::CAUSE_TURNS;
 pub use ena::{
     ALLOWANCES, EnaConfig, EnaPort, Llq, MTU, PortError, PortReading, PortReport, Unclosed,
 };
+#[cfg(any(test, kestrike_lab))]
+pub(crate) use ena_reset::{At, DEV_CTL, DeviceRegisters, Register, reset_shown};
 #[cfg(test)]
-pub(crate) use ena_reset::{
-    At, DEV_CTL, DEV_RESET, DeviceRegisters, QUEUE_ADDRESSES, READS, RESET_IN_PROGRESS, Register,
-    reset_shown,
-};
+pub(crate) use ena_reset::{DEV_RESET, QUEUE_ADDRESSES, READS, RESET_IN_PROGRESS};
 #[cfg(test)]
 pub(crate) use env::init_tests::held_start;
 pub use env::{Contained, EnvConfig, EnvError, Environment, PciAddress, Registrations, Unfinished};
