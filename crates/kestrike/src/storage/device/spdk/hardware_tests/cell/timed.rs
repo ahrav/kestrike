@@ -163,7 +163,7 @@ struct Parked {
     intended_us: u64,
     request: Request,
     taped: bool,
-    since_us: u64,
+    since_us: Option<u64>,
 }
 
 #[derive(Clone, Copy)]
@@ -414,6 +414,7 @@ pub(crate) fn placed(
     let mut at = timely(now()?)?;
     loop {
         let mut started = 0;
+        let mut begun = 0usize;
         while flights.len() < slots && started < slots {
             if !left(at, next, &answers, &parked) {
                 break;
@@ -422,27 +423,31 @@ pub(crate) fn placed(
             if until_us.is_some_and(|until| at >= until) {
                 break;
             }
+            let held_back = begun > 0 && !ops.begins_more(begun);
             let free = |kind: usize| limits.is_none_or(|limits| held[kind] < limits[kind]);
+            let clear = |request: &Request| {
+                free(kind(request.op)) && !(held_back && request.op == Op::Fill)
+            };
             let waiting = [FILLS, GETS]
                 .into_iter()
-                .find(|&kind| free(kind) && !parked[kind].is_empty());
+                .find(|&kind| (parked[kind].front()).is_some_and(|first| clear(&first.request)));
             let (intended_us, request, source, since_us) = if let Some(kind) = waiting
                 && let Some(&first) = parked[kind].front()
             {
-                let since_us = Some(first.since_us);
                 (
                     first.intended_us,
                     first.request,
                     Source::Parked(kind),
-                    since_us,
+                    first.since_us,
                 )
             } else if let Some(&(due, fill)) = answers.front() {
-                if !free(FILLS) {
+                if !clear(&fill) {
+                    let since_us = (!free(FILLS)).then_some(at);
                     let asked = answers.drain(..).map(|(intended_us, request)| Parked {
                         intended_us,
                         request,
                         taped: false,
-                        since_us: at,
+                        since_us,
                     });
                     parked[FILLS].extend(asked);
                     continue;
@@ -459,18 +464,20 @@ pub(crate) fn placed(
                     break;
                 }
                 let kind = kind(row.request.op);
-                if !free(kind) && origin.is_some() {
+                if !clear(&row.request) && origin.is_some() {
                     parked[kind].push_back(Parked {
                         intended_us: due_us,
                         request: row.request,
                         taped: true,
-                        since_us: at,
+                        since_us: (!free(kind)).then_some(at),
                     });
                     next += 1;
                     continue;
                 }
-                if !free(kind) {
-                    stalled = stalled.or(Some(at));
+                if !clear(&row.request) {
+                    if !free(kind) {
+                        stalled = stalled.or(Some(at));
+                    }
                     break;
                 }
                 (due_us, row.request, Source::Tape, stalled)
@@ -531,6 +538,7 @@ pub(crate) fn placed(
                 None => {
                     (accepted, barren) = (true, None);
                     writes += usize::from(request.op != Op::Get);
+                    begun += usize::from(request.op == Op::Fill);
                     held[kind] += 1;
                     places[kind].most = places[kind].most.max(held[kind]);
                     let begins_us = ops.begins(id, start_us);
@@ -558,6 +566,7 @@ pub(crate) fn placed(
         }
         let ahead = bounds.filling.then(|| ops.work());
         ops.turn(at);
+        ops.tend();
         ops.poll();
         let found = ops.found();
         if let Some(failure) = ops.failed() {

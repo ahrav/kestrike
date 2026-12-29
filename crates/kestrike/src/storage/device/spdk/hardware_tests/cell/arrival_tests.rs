@@ -1157,3 +1157,45 @@ fn under_the_plan_of_nvme_each_fill_of_a_run_in_fragments_lends_and_the_restart_
     let (rows, hits) = (sampled[restart].rows, ran.busy[restart].1.turns.hits);
     assert_eq!((rows, hits), (10, 8), "nine gets and the fill of key 9");
 }
+
+/// A turn that lends a fill's fragments in the settle behind its poll sends the commands one poll later, and the get behind that settle misses.
+#[test]
+fn a_fill_s_commands_leave_in_the_tend_behind_its_start_and_the_settle_behind_the_next_poll_publishes_it()
+ {
+    over!(
+        &SEALED,
+        WIDE,
+        0,
+        (COMMAND, false, None),
+        |ops, pool, _control| {
+            assert_eq!(arrival(&pool).counts().fragments, 0);
+            let request = |op| Request {
+                op,
+                key: 7,
+                version: 1,
+                class: LARGE,
+            };
+            ops.prepare(request(Op::Fill));
+            assert_eq!(ops.start(0, request(Op::Fill)), None);
+            let before = ops.work().writes_submitted;
+            ops.turn(1_000);
+            ops.tend();
+            assert_eq!(
+                ops.work().writes_submitted - before,
+                2,
+                "the body's two commands leave ahead of the poll"
+            );
+            let mut ended = Vec::new();
+            ops.poll();
+            ops.settle(&mut ended);
+            assert_eq!(
+                ops.start(1, request(Op::Get)),
+                None,
+                "the settle behind the poll published the fill"
+            );
+            ended.extend(turns(&mut ops, 1_001, 64));
+            ended.sort_unstable_by_key(|&(id, _)| id);
+            assert_eq!(ended, [(0, Outcome::Acked), (1, Outcome::Hit)]);
+        }
+    );
+}

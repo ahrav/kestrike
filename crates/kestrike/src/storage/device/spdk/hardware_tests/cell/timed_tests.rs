@@ -2482,3 +2482,142 @@ fn under_two_bounds_a_closed_mix_follows_the_tape_and_keeps_its_share_of_each_ki
         "{all} requests: the gets wait for the fills' places"
     );
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Called {
+    Start(Op, u64),
+    Tend,
+    Poll,
+    Settle,
+}
+
+struct Orderly {
+    one: bool,
+    calls: Vec<Called>,
+    flights: Vec<(u64, Request)>,
+}
+
+impl Ops for Orderly {
+    fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
+        self.calls.push(Called::Start(request.op, request.key));
+        self.flights.push((id, request));
+        None
+    }
+
+    fn poll(&mut self) {
+        self.calls.push(Called::Poll);
+    }
+
+    fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        self.calls.push(Called::Settle);
+        for (id, request) in self.flights.drain(..) {
+            let outcome = match request.op {
+                Op::Get => Outcome::Hit,
+                Op::Fill | Op::Invalidate => Outcome::Acked,
+            };
+            ended.push((id, outcome));
+        }
+    }
+
+    fn tend(&mut self) {
+        self.calls.push(Called::Tend);
+    }
+
+    fn begins_more(&self, begun: usize) -> bool {
+        begun == 0 || !self.one
+    }
+}
+
+fn orderly(one: bool, rows: &[Row], mode: Mode) -> (Vec<Sample>, Vec<Called>) {
+    let mut ops = Orderly {
+        one,
+        calls: Vec::new(),
+        flights: Vec::new(),
+    };
+    let now = Cell::new(FIRST_US);
+    let mut clock = || {
+        now.set(now.get() + 1);
+        Some(now.get())
+    };
+    let mut samples = Vec::new();
+    let ran = placed(
+        &mut ops,
+        &mut clock,
+        (rows, &CLASSES),
+        mode,
+        (bounds(8), None),
+        &mut kept(&mut samples),
+    );
+    ran.expect("the loop runs to its end");
+    let first = |call: &Called| matches!(call, Called::Start(..));
+    let from = ops.calls.iter().position(first).expect("a start");
+    (samples, ops.calls.split_off(from))
+}
+
+/// A loop that starts each due fill in one turn, one that holds a get behind a fill that waits for the next turn, and one that polls ahead of `tend` each give another order of calls.
+#[test]
+fn a_turn_starts_one_fill_where_the_operations_hold_the_next_and_tends_behind_its_starts() {
+    use Called::{Poll, Settle, Start, Tend};
+    let begin_us = FIRST_US + 10;
+    let taped = |offset_us: Option<u64>| {
+        [
+            row(offset_us, Op::Fill, 0),
+            row(offset_us, Op::Fill, 1),
+            row(offset_us, Op::Get, 9),
+            row(offset_us, Op::Fill, 2),
+        ]
+    };
+    let (samples, calls) = orderly(true, &taped(Some(0)), paced_from(begin_us));
+    let paced = [
+        Start(Op::Fill, 0),
+        Start(Op::Get, 9),
+        Tend,
+        Poll,
+        Settle,
+        Start(Op::Fill, 1),
+        Tend,
+        Poll,
+        Settle,
+        Start(Op::Fill, 2),
+        Tend,
+        Poll,
+        Settle,
+    ];
+    assert_eq!(calls[..paced.len()], paced);
+    let of = |key: u64| *samples.iter().find(|sample| sample.key == key).unwrap();
+    for key in [0, 1, 2, 9] {
+        assert_eq!(of(key).intended_us, begin_us, "the tape's instant stands");
+    }
+    assert!(
+        of(0).end_us < of(1).start_us && of(1).end_us < of(2).start_us,
+        "a fill that waited for its turn starts behind the end of the fill ahead of it: {samples:?}"
+    );
+    let (_, calls) = orderly(true, &taped(None), Mode::Closed);
+    let closed = [
+        Start(Op::Fill, 0),
+        Tend,
+        Poll,
+        Settle,
+        Start(Op::Fill, 1),
+        Start(Op::Get, 9),
+        Tend,
+        Poll,
+        Settle,
+        Start(Op::Fill, 2),
+        Tend,
+        Poll,
+        Settle,
+    ];
+    assert_eq!(calls[..closed.len()], closed, "the tape's order rules");
+    let (_, calls) = orderly(false, &taped(Some(0)), paced_from(begin_us));
+    let every = [
+        Start(Op::Fill, 0),
+        Start(Op::Fill, 1),
+        Start(Op::Get, 9),
+        Start(Op::Fill, 2),
+        Tend,
+        Poll,
+        Settle,
+    ];
+    assert_eq!(calls[..every.len()], every);
+}

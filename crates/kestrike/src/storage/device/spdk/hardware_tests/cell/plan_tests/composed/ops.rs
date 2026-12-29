@@ -766,4 +766,16 @@ impl<O: Reporting> Ops for Counted<'_, '_, O> {
         }
         self.owed = true;
     }
+
+    fn turn(&mut self, at_us: u64) {
+        self.ops.turn(at_us);
+    }
+
+    fn tend(&mut self) {
+        self.ops.tend();
+    }
+
+    fn begins_more(&self, begun: usize) -> bool {
+        self.ops.begins_more(begun)
+    }
 }

@@ -218,7 +218,7 @@ super::cell::binding::head_form! {
         let (mut composed, mut plan) = full_plan(population, retired_units, concurrency);
         let fills = Fills {
             reads: false,
-            seconds: 20,
+            seconds: 30,
             ..TWO_SECONDS
         };
         composed.spared(fills, concurrency).unwrap();
@@ -936,8 +936,8 @@ fn a_run_that_ends_behind_its_fills_writes_the_filled_files_and_the_run_of_five_
     let commands = [
         ("load", [0, 964]),
         ("steady", [997, 643]),
-        ("saturation", [2243, 525]),
-        ("fills-reads", [0, 3371]),
+        ("saturation", [2275, 527]),
+        ("fills-reads", [0, 3514]),
     ];
     assert_eq!(short.commands, commands);
     for phase in named {
@@ -1458,7 +1458,7 @@ fn the_digest_line_names_the_bytes_ahead_of_it_and_the_samples_as_the_sealed_gol
  {
     use super::file::seal;
     let mut text = GOLDEN_COMPOSED.to_owned();
-    let samples = "dd15da487288adfe64b163dd60d37657746207c04cae7575fb2b9710b0c8cfbd";
+    let samples = "18b1a837a138055476b7ea9bf2f9f508f27d60e304cf4d0bbea914ce23c64477";
     assert_eq!(sha256_of(GOLDEN_SAMPLES.as_bytes()), samples);
     assert_eq!(seal(&mut text, samples), Ok(()));
     assert_eq!(text, include_str!("fixtures/composed-sealed.jsonl"));
@@ -1484,7 +1484,7 @@ fn the_digest_line_names_the_bytes_ahead_of_it_and_the_samples_as_the_sealed_gol
     );
     assert_eq!(of_a_whole_run, text);
     let line = text.strip_prefix(GOLDEN_COMPOSED).unwrap();
-    let composed = "57be633baa9c062e6960938f1c41eda0493dc49d6d098cf01d1729bfc1ec4dbd";
+    let composed = "e2215c81ae05f0d134eb4d3289721bc6927b9d4be4cab00478469cb7d2a9f6d1";
     let stated =
         format!("{{\"composed_sha256\":\"{composed}\",\"samples_sha256\":\"{samples}\"}}\n");
     assert_eq!(line, stated);

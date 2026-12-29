@@ -2026,3 +2026,69 @@ fn the_steps_that_adopt_an_encode_and_publish_free_less_than_an_eighth_of_the_st
     );
 }
 }
+
+fn turn(
+    ops: &mut impl Ops,
+    at_us: u64,
+    start: Option<(u64, Request)>,
+    ended: &mut Vec<(u64, Outcome)>,
+) -> Option<Outcome> {
+    let started = start.and_then(|(id, request)| ops.start(id, request));
+    ops.turn(at_us);
+    ops.tend();
+    ops.poll();
+    ops.settle(ended);
+    started
+}
+
+/// A stage that runs in every turn acknowledges the removal in the turns that start a get, and a stage that waits for a turn with no start and no end leaves it unacknowledged at 15 us.
+#[test]
+fn the_log_s_stage_waits_while_turns_start_or_end_a_request_and_runs_15_us_behind_its_last_turn() {
+    let scratch = Scratch::new();
+    let arena = shape().cell_arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &shape());
+    zero(&mut sim, scratch.path(), &shape()).unwrap();
+    let (tick, clocks) = clocks();
+    clocks.draw(1).unwrap();
+    let mut rig = Clocked::over(&mut sim, &clocks);
+    let storages = Storages::default();
+    let mut tenure = cold(&mut rig, scratch.path(), &storages);
+    let classes = shape().classes;
+    let mut journal = journaled(&mut rig, &mut tenure, bounds(8, 8), &tick).unwrap();
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
+    ops.journal = Some(&mut journal);
+    for key in 0..2 {
+        let acked = sent(&mut ops, key, fill(key, 1), &mut || {});
+        assert_eq!(acked, Some(Outcome::Acked), "fill {key}");
+    }
+    idled(&mut ops, 64);
+    let mut ended = Vec::new();
+    let miss = Some((9, get(300)));
+    assert_eq!(turn(&mut ops, 1_000, None, &mut ended), None);
+    let removal = Some((10, invalidate(0, 1)));
+    assert_eq!(turn(&mut ops, 1_001, removal, &mut ended), None);
+    for at_us in 1_002..=1_014 {
+        let missed = turn(&mut ops, at_us, miss, &mut ended);
+        assert_eq!(missed, Some(Outcome::Miss));
+    }
+    assert_eq!(
+        ended,
+        [],
+        "the removal's page waits for the stage, which no turn that starts a get runs below 15 us behind the last"
+    );
+    assert_eq!(turn(&mut ops, 1_015, miss, &mut ended), Some(Outcome::Miss));
+    assert_eq!(ended, [(10, Outcome::Acked)], "the stage at 15 us");
+    let removal = Some((11, invalidate(1, 1)));
+    assert_eq!(turn(&mut ops, 1_016, removal, &mut ended), None);
+    assert_eq!(ended.len(), 1, "no stage in the turn that started it");
+    for at_us in 1_017..=1_019 {
+        assert_eq!(turn(&mut ops, at_us, None, &mut ended), None);
+    }
+    assert_eq!(
+        ended,
+        [(10, Outcome::Acked), (11, Outcome::Acked)],
+        "the stage in a turn that started and ended nothing, at most 4 us behind the last"
+    );
+    drop(ops);
+    stop(&mut rig, tenure).unwrap();
+}

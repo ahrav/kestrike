@@ -160,6 +160,14 @@ pub(crate) trait Ops {
 
     fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>);
 
+    /// `tend` runs pending stages and leaves their outcomes for the next `settle`.
+    fn tend(&mut self) {}
+
+    /// `begins_more` reports whether the turn may start another fill after starting `begun` fills.
+    fn begins_more(&self, _begun: usize) -> bool {
+        true
+    }
+
     #[cfg(test)]
     fn step(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         self.poll();
@@ -563,6 +571,7 @@ impl<'s, 'a> Filling<'s, 'a> {
         &mut self,
         volume: &mut RigVolume<'s, 'a, D>,
         pool: Option<&Pool>,
+        sends: bool,
     ) -> Stage {
         let progress = self.fill.progress(volume);
         if progress.failed {
@@ -571,7 +580,7 @@ impl<'s, 'a> Filling<'s, 'a> {
         if progress.is_ready() {
             return Stage::Ready;
         }
-        if progress.submitted_units < progress.len_units {
+        if sends && progress.submitted_units < progress.len_units {
             let mut io = WorkBudget::with_io(0, usize::MAX, usize::MAX);
             loop {
                 let piece = self.body.piece(pool, self.taken);
@@ -752,7 +761,15 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     pub(crate) unbegun: Option<Unbegun>,
     lent: Option<Buffers<'a>>,
     waited: u64,
+    owed: bool,
+    early: Vec<(u64, Outcome)>,
+    /// `tended` consumes the activity flag set by a request start or a nonempty `ended` list in `settle`.
+    busy: bool,
+    read_us: Option<u64>,
+    logged_us: u64,
 }
+
+pub(crate) const LOG_REST_US: u64 = 15;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Compared {
@@ -833,6 +850,11 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             unbegun: None,
             lent: None,
             waited: 0,
+            owed: true,
+            early: Vec::new(),
+            busy: false,
+            read_us: None,
+            logged_us: 0,
         })
     }
 
@@ -1266,18 +1288,6 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         }
     }
 
-    fn arrive(&mut self, ended: &mut Vec<(u64, Outcome)>) {
-        self.publish_ended(ended);
-        self.receive();
-        if let (Some((_, arrival)), Some(lent)) =
-            (self.pool.and_then(Pool::arriving), self.lent.as_mut())
-        {
-            arrival.verdicts(lent);
-        }
-        self.progress(ended);
-        self.publish_ended(ended);
-    }
-
     fn finish(&mut self, at: usize, stage: Stage, ended: &mut Vec<(u64, Outcome)>) {
         let Filling {
             id,
@@ -1325,11 +1335,11 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         }
     }
 
-    fn advance(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+    fn advance(&mut self, sends: bool, ended: &mut Vec<(u64, Outcome)>) {
         let (mut at, pool) = (0, self.pool);
         while at < self.fills.len() {
             let ahead = self.fills[at].taken;
-            let stage = self.fills[at].stage(self.volume, pool);
+            let stage = self.fills[at].stage(self.volume, pool, sends);
             let took = self.fills[at].taken - ahead;
             self.taken = self.taken.saturating_add(took as u64);
             match stage {
@@ -1531,6 +1541,7 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
     }
 
     fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
+        self.busy = true;
         if (self.prepared.as_ref()).is_none_or(|prepared| prepared.request != request) {
             self.prepare(request);
         }
@@ -1564,6 +1575,7 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
     }
 
     fn turn(&mut self, at_us: u64) {
+        self.read_us = Some(at_us);
         if let Some((_, arrival)) = self.pool.and_then(Pool::arriving) {
             arrival.turn(at_us);
         }
@@ -1606,18 +1618,68 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
     }
 
     fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
-        let arriving = self.pool.and_then(Pool::arriving).is_some();
-        if arriving {
-            self.arrive(ended);
+        let held = ended.len();
+        ended.append(&mut self.early);
+        if std::mem::replace(&mut self.owed, true) {
+            self.tended(ended);
         }
         self.deliver(ended);
         ended.extend(self.revoked.drain(..).map(|id| (id, Outcome::Error)));
+        match self.pool.and_then(Pool::arriving) {
+            Some((_, arrival)) => {
+                if let Some(lent) = self.lent.as_mut() {
+                    arrival.verdicts(lent);
+                }
+                self.progress(ended);
+                self.publish_ended(ended);
+            }
+            None => self.advance(false, ended),
+        }
+        self.acknowledge(ended);
+        self.busy |= ended.len() > held;
+    }
+
+    fn tend(&mut self) {
+        if std::mem::take(&mut self.owed) {
+            let mut early = std::mem::take(&mut self.early);
+            self.tended(&mut early);
+            self.early = early;
+        }
+    }
+
+    fn begins_more(&self, begun: usize) -> bool {
+        begun == 0 || self.pool.and_then(Pool::arriving).is_none()
+    }
+}
+
+impl<'a, R: Rig<'a>> Local<'_, '_, 'a, R> {
+    fn tended(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         self.offer(ended);
-        match arriving {
-            true => self.progress(ended),
-            false => self.advance(ended),
+        match self.pool.and_then(Pool::arriving).is_some() {
+            true => {
+                self.receive();
+                self.progress(ended);
+            }
+            false => self.advance(true, ended),
         }
         self.reclaim();
+        let busy = std::mem::take(&mut self.busy);
+        let due = match self.read_us.take() {
+            Some(now_us) => {
+                let due = !busy || now_us.saturating_sub(self.logged_us) >= LOG_REST_US;
+                if due {
+                    self.logged_us = now_us;
+                }
+                due
+            }
+            None => true,
+        };
+        if due {
+            self.log(ended);
+        }
+    }
+
+    fn log(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         if !self.planned {
             let _ = self.storage.certify(&mut budget());
             let _ = self.storage.service(&mut budget());
@@ -1643,6 +1705,9 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
                 self.ended.get_or_insert(cut.what);
             }
         }
+    }
+
+    fn acknowledge(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         let journaled = match self.settling.is_empty() {
             true => Some(false),
             false => journaled(self.storage),
