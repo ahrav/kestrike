@@ -849,8 +849,8 @@ impl Samples<'_> {
     /// summary paired with that field's reasons, with an empty list of reasons, or, where the reader
     /// refuses or faults, no summary and that refusal's reason. `summarized` faults where
     /// [`evidence_problem`] faults and, on a miss, where `workload` is no text. It returns
-    /// [`Refusal::unfit`] where the result of a reader's marked fault, or the copy of a result
-    /// into or out of the cache, finds no room.
+    /// [`Refusal::unfit`] where the result of a reader's marked fault, the copy of a result
+    /// into or out of the cache, or the cache's key or its table's room finds no room.
     fn summarized(&mut self, reference: &Value, workload: &Value) -> Result<Summarized, Refusal> {
         let data = match evidence_problem(reference, &Text::from("cell samples"))? {
             Ok(data) => data,
@@ -877,9 +877,30 @@ impl Samples<'_> {
             }
             Err(refusal) => unsummarized(&refusal)?,
         };
-        self.cache.insert(digest.clone(), copied(&found)?);
+        kept(&mut self.cache, digest, &found)?;
         Ok(found)
     }
+}
+
+/// `kept` puts a copy of `found` into `cache` under a copy of `digest`, which `cache` does not
+/// hold. The key, the copy and the table's room are asked by requests that can fail, in that
+/// order and ahead of the insert, which then asks nothing of the allocator.
+///
+/// # Errors
+///
+/// `kept` returns [`Refusal::unfit`] where one of those requests finds no room, and `cache` then
+/// holds the entries it held.
+fn kept(
+    cache: &mut HashMap<Text, Summarized>,
+    digest: &Text,
+    found: &Summarized,
+) -> Result<(), Refusal> {
+    let unfit = |_| Refusal::unfit();
+    let key = digest.try_clone().map_err(unfit)?;
+    let copy = copied(found)?;
+    cache.try_reserve(1).map_err(unfit)?;
+    cache.insert(key, copy);
+    Ok(())
 }
 
 /// `unsummarized` is the result of samples whose reader ended in `refusal`: no summary and the

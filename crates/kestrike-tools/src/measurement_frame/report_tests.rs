@@ -3580,3 +3580,30 @@ fn a_copy_of_a_cached_result_that_finds_no_room_is_the_marked_fault() {
         assert_eq!(super::copied(result).as_ref(), Ok(result), "{name}");
     }
 }
+
+/// The write of the samples cache asks its key and its table's room by requests that can fail,
+/// ahead of the insert. The digest here holds 64 bytes and the result is the marked fault's, whose
+/// copy asks less: under a limit of 63 bytes the key finds no room, and under 64 bytes the table,
+/// and `kept` returns the marked fault behind that one refused request and leaves the cache empty.
+/// With no limit the cache holds the result under the digest. A key copied or a table grown by a
+/// request that cannot fail ends the executable under these limits.
+#[test]
+fn a_cache_write_whose_key_or_table_finds_no_room_is_the_marked_fault() {
+    use crate::heap::{limited, refusals};
+    let digest = Text::from("d".repeat(64));
+    let found = (None, vec![Text::from("MemoryError: ")]);
+    assert!(size_of::<Text>() <= 64);
+    for (name, limit) in [("the key", 63), ("the table", 64)] {
+        let mut cache = std::collections::HashMap::new();
+        let (kept, refused) = limited(limit, || {
+            refusals(|| super::kept(&mut cache, &digest, &found))
+        });
+        assert!(kept.is_err_and(|fault| fault.is_unfit()), "{name}");
+        assert_eq!(refused, 1, "{name}: refused requests");
+        assert!(cache.is_empty(), "{name}");
+    }
+    let mut cache = std::collections::HashMap::new();
+    super::kept(&mut cache, &digest, &found).expect("the entry fits");
+    assert_eq!(cache.len(), 1);
+    assert_eq!(cache.get(&digest), Some(&found));
+}
