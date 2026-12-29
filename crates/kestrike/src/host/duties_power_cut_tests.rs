@@ -642,7 +642,8 @@ fn tenure_or_cut(
                 duties.records.instance = &crate::host::serve::record_tests::no_instance;
             }
             if let Some(flush_ns) = shape.flush_ns {
-                duties.bounds.limits.flush_ns = flush_ns;
+                duties.bounds.limits.flush_ns =
+                    u32::try_from(flush_ns).expect("the interval fits 32 bits");
             }
             (duties.period_only, duties.margin_only) = (shape.periodic, !shape.ahead);
             let published = |duties: &Duties<'_, Faulty, MemLog, TestPlatform>| {

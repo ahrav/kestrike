@@ -544,7 +544,7 @@ fn replay_layout() -> Layout {
 
 fn replay_limits(uncertified: u64) -> SuffixLimits {
     SuffixLimits {
-        flush_ns: u64::MAX - 1,
+        flush_ns: u32::MAX - 1,
         queue_blocks: usize::MAX,
         oldest_ns: u64::MAX,
         uncertified,

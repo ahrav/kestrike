@@ -2244,7 +2244,8 @@ pub(super) fn run_cycle_as(
         let mut duties = step_duties_for(&stage, Some(policy_every(policy)), identity.host);
         duties.period_only = CYCLE_PERIOD_ONLY.with(Cell::get);
         if let Some(flush_ns) = CYCLE_FLUSH_NS.with(Cell::get) {
-            duties.bounds.limits.flush_ns = flush_ns;
+            duties.bounds.limits.flush_ns =
+                u32::try_from(flush_ns).expect("the interval fits 32 bits");
         }
         if roll.is_some_and(|roll| roll != Trigger::Abrupt && roll != Trigger::RequestedClosed) {
             duties = duties.rolling(super::roll_tests::deadline(), super::roll_tests::least_us());

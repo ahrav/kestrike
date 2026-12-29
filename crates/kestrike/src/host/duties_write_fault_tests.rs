@@ -256,7 +256,7 @@ fn duties_of<'w>(
     let client = Client::open(stage.store.clone(), MemLog::default()).unwrap();
     let bounds = SuffixBounds {
         limits: SuffixLimits {
-            flush_ns: plan.flush_ns,
+            flush_ns: u32::try_from(plan.flush_ns).expect("the interval fits 32 bits"),
             ..wide().limits
         },
         step: plan.step,

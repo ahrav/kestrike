@@ -668,7 +668,7 @@ fn a_side_list_at_its_cap_abandons_the_pass_and_keeps_the_named_checkpoint_case(
     // record in it.
     s.platform.ticks(&[Some(1)]);
     let limits = SuffixLimits {
-        flush_ns: 1 << 40,
+        flush_ns: u32::MAX,
         queue_blocks: 4,
         oldest_ns: 1 << 41,
         uncertified: 1 << 40,
@@ -1018,7 +1018,7 @@ fn failed_tenures_fill_the_ancestry_and_the_next_suffix_refuses_before_any_write
 #[test]
 fn a_record_spilling_past_the_open_block_counts_against_the_queue_bound() {
     let limits = SuffixLimits {
-        flush_ns: 1 << 40,
+        flush_ns: u32::MAX,
         queue_blocks: 2,
         oldest_ns: 1 << 41,
         uncertified: 1 << 40,

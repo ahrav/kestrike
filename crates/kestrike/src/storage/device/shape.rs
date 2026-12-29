@@ -650,14 +650,14 @@ impl AttachShape {
         }
     }
 
-    pub(crate) const fn suffix_flush_ns(kind: DeviceKind) -> u64 {
+    pub(crate) const fn suffix_flush_ns(kind: DeviceKind) -> u32 {
         match kind {
             DeviceKind::Nvme => 250_000,
             DeviceKind::Ebs | DeviceKind::Hdd => 1,
         }
     }
 
-    pub(crate) const fn suffix_rest_ns(kind: DeviceKind) -> u64 {
+    pub(crate) const fn suffix_rest_ns(kind: DeviceKind) -> u32 {
         match kind {
             DeviceKind::Nvme | DeviceKind::Hdd => 50_000_000,
             DeviceKind::Ebs => 0,

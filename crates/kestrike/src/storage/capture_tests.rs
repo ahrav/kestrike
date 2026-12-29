@@ -578,7 +578,7 @@ fn the_reservation_s_answer_holds_to_the_log_s_own_verdict_on_the_fill_s_widest_
         "a log closed behind its open stays with the publication's guard"
     );
     for (queue_blocks, (flush_ns, oldest_ns), refusal) in [
-        (1, (1 << 40, 1 << 50), Refusal::Queue),
+        (1, (u32::MAX, 1 << 50), Refusal::Queue),
         (4, (5, 10), Refusal::Stalled),
     ] {
         let s = storage(16, &index_config(&[16], (1, 1), 2));
@@ -639,7 +639,7 @@ fn a_reservation_plans_a_replace_of_the_fill_s_extents_to_the_byte() {
     // No flush comes due, so the open block takes every record that fits it, and the log holds one reserved block
     // under a capacity and a bound that lie past it.
     let limits = SuffixLimits {
-        flush_ns: 1 << 40,
+        flush_ns: u32::MAX,
         queue_blocks: 4,
         oldest_ns: 1 << 50,
         uncertified: 3,

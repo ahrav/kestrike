@@ -390,7 +390,7 @@ pub(super) const SUFFIX_SMALL: SuffixBounds = SuffixBounds {
 /// the row when `held <= region`, with `held = 2 * (step + margin) + uncertified` evaluated using saturating `u64`
 /// arithmetic. Every result carries `flush_ns` and `rest_ns`.
 fn suffix_bounds(
-    (flush_ns, rest_ns): (u64, u64),
+    (flush_ns, rest_ns): (u32, u32),
     (uncertified, queue, run): (u64, usize, u64),
     region: u64,
 ) -> SuffixBounds {

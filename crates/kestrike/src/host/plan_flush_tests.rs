@@ -110,7 +110,7 @@ fn sized(keys_max: u64, kind: Option<DeviceKind>) -> (u64, (u64, usize, u64, u64
         Ok(()),
         "{keys_max} keys on {kind:?}"
     );
-    (region, blocks, limits.flush_ns)
+    (region, blocks, u64::from(limits.flush_ns))
 }
 
 const WIDE: (u64, usize, u64, u64) = (256, 8, 256, 128);

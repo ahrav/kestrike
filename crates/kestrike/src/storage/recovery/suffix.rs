@@ -76,7 +76,7 @@ use crate::failover::records::{Layout, Suffix};
 pub struct SuffixLimits {
     /// With the sealed queue empty, `flush_due` seals the open block when its oldest record reaches or exceeds
     /// `flush_ns` nanoseconds of age.
-    pub flush_ns: u64,
+    pub flush_ns: u32,
     /// Most blocks not yet durable, the open block included.
     pub queue_blocks: usize,
     /// An append is refused while a block older than this is not durable; above `flush_ns`.
@@ -85,12 +85,12 @@ pub struct SuffixLimits {
     /// this is refused, so the acknowledged records a replay could count as an unflushed tail stay bounded.
     pub uncertified: u64,
     /// `rest_ns` caps the pacing deadline in nanoseconds from the open block's first record.
-    pub rest_ns: u64,
+    pub rest_ns: u32,
 }
 
 impl SuffixLimits {
     pub fn bounded(&self) -> bool {
-        self.queue_blocks > 0 && self.uncertified > 0 && self.oldest_ns > self.flush_ns
+        self.queue_blocks > 0 && self.uncertified > 0 && self.oldest_ns > u64::from(self.flush_ns)
     }
 }
 
@@ -274,7 +274,7 @@ impl SuffixLog {
             self.open = Some((limits, j));
             (self.required, self.held) = (true, false);
             self.session = suffix.session;
-            self.region = (j, layout.units - j, limits.flush_ns);
+            self.region = (j, layout.units - j, u64::from(limits.flush_ns));
             self.identity = Some((crc, shard));
             self.layout = Some(*layout);
         }
@@ -541,7 +541,7 @@ impl SuffixLog {
         let (cost, lead) = self.pace;
         match self.ring == Ring::Turns && cost > 0 {
             true => {
-                let rest = self.open.map_or(0, |(limits, _)| limits.rest_ns);
+                let rest = self.open.map_or(0, |(limits, _)| u64::from(limits.rest_ns));
                 let rested = opened.saturating_add(cost.min(rest));
                 (self.paid_to.saturating_sub(lead)).min(rested)
             }
@@ -852,7 +852,7 @@ impl SuffixLog {
     pub fn flush_due(&mut self, now: u64) {
         if let (Some((limits, _)), Some(opened)) = (self.open, self.opened)
             && self.sealed.is_empty()
-            && now.saturating_sub(opened) >= limits.flush_ns
+            && now.saturating_sub(opened) >= u64::from(limits.flush_ns)
             && now >= self.paced(opened)
         {
             self.seal_open();

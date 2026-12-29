@@ -586,7 +586,7 @@ fn open_log(scene: &Scene<'_, '_>, end: u64) {
         end,
     };
     let limits = SuffixLimits {
-        flush_ns: 1 << 40,
+        flush_ns: u32::MAX,
         queue_blocks: 8,
         oldest_ns: 1 << 41,
         uncertified: 16,

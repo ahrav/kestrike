@@ -595,7 +595,7 @@ fn restarted(end: End) -> Restarted {
     };
     if let Some(flush_ns) = flush_ns {
         let limits = crate::storage::checkpoint::SuffixLimits {
-            flush_ns,
+            flush_ns: u32::try_from(flush_ns).expect("the interval fits 32 bits"),
             ..super::SUFFIX_SMALL.limits
         };
         stepping.bounds = Some(super::SuffixBounds {

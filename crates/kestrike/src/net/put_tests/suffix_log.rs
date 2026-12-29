@@ -56,7 +56,7 @@ const SPAN: u64 = 5;
 /// Limits no case reaches by itself: the open block is sealed by the case alone, the queue and the uncertified
 /// allowance hold more blocks than the region, and no block stalls.
 const LIMITS: SuffixLimits = SuffixLimits {
-    flush_ns: 1 << 40,
+    flush_ns: u32::MAX,
     queue_blocks: 64,
     oldest_ns: 1 << 50,
     uncertified: 64,

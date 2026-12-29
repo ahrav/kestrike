@@ -76,7 +76,7 @@ pub(super) fn opened(
     let valid = blocks > 0
         && limits.queue_blocks > 0
         && limits.uncertified > 0
-        && limits.oldest_ns > limits.flush_ns;
+        && limits.oldest_ns > u64::from(limits.flush_ns);
     assert_eq!(opened, valid, "open reports whether admission opened");
     log
 }
@@ -201,7 +201,7 @@ fn limits_with_no_queue_or_region_or_a_stall_bound_within_the_flush_interval_lea
         (LIMITS, 0),
         (
             SuffixLimits {
-                oldest_ns: LIMITS.flush_ns,
+                oldest_ns: u64::from(LIMITS.flush_ns),
                 ..LIMITS
             },
             10,
@@ -325,7 +325,7 @@ fn a_required_log_stays_required_and_a_close_keeps_the_flush_interval() {
     assert!(log.open(crc, (LIMITS, &layout(10)), suffix, 0));
     log.close();
     assert!(log.required() && !log.is_open());
-    assert_eq!(log.flush_ns(), LIMITS.flush_ns);
+    assert_eq!(log.flush_ns(), u64::from(LIMITS.flush_ns));
     assert_eq!(log.append(0, &insert(0, 0)), Err(SuffixRefusal::Closed));
 }
 
@@ -1015,9 +1015,9 @@ fn the_overlap_check_of_an_entry_reads_only_its_own_spans() {
 fn the_flush_interval_seals_the_open_block() {
     let mut log = open(0, 10, 10);
     log.append(5, &insert(0, 0)).unwrap();
-    log.flush_due(5 + LIMITS.flush_ns - 1);
+    log.flush_due(5 + u64::from(LIMITS.flush_ns) - 1);
     assert_eq!(take(&mut log), None);
-    log.flush_due(5 + LIMITS.flush_ns);
+    log.flush_due(5 + u64::from(LIMITS.flush_ns));
     assert_eq!(take(&mut log).map(|(lsn, _)| lsn), Some(0));
 }
 
@@ -1026,8 +1026,9 @@ fn a_later_record_leaves_the_open_block_s_flush_time_at_its_first_record() {
     const { assert!(LIMITS.flush_ns >= 2) };
     let mut log = open(0, 10, 10);
     log.append(5, &insert(0, 0)).unwrap();
-    log.append(5 + LIMITS.flush_ns - 1, &insert(1, 8)).unwrap();
-    log.flush_due(5 + LIMITS.flush_ns);
+    log.append(5 + u64::from(LIMITS.flush_ns) - 1, &insert(1, 8))
+        .unwrap();
+    log.flush_due(5 + u64::from(LIMITS.flush_ns));
     assert_eq!(
         (take(&mut log).map(|(lsn, _)| lsn), log.queued()),
         (Some(0), (1, 0)),
@@ -1039,7 +1040,7 @@ fn a_later_record_leaves_the_open_block_s_flush_time_at_its_first_record() {
 #[test]
 fn the_flush_interval_seals_the_open_block_only_once_every_sealed_block_is_durable() {
     let mut log = open(0, 10, 10);
-    let due = 5 + LIMITS.flush_ns;
+    let due = 5 + u64::from(LIMITS.flush_ns);
     log.append(5, &insert(0, 0)).unwrap();
     log.flush_due(due);
     log.append(5, &insert(1, 8)).unwrap();
@@ -1062,7 +1063,7 @@ fn the_flush_interval_seals_the_open_block_only_once_every_sealed_block_is_durab
 fn a_record_that_does_not_fit_and_a_cut_each_seal_the_open_block_behind_a_sealed_block() {
     let mut log = open(0, 10, 10);
     log.append(5, &insert(0, 0)).unwrap();
-    log.flush_due(5 + LIMITS.flush_ns);
+    log.flush_due(5 + u64::from(LIMITS.flush_ns));
     assert_eq!(log.head(), 1, "premise: block 0 is sealed and waits");
     let mut slot = 1;
     while log.head() == 1 {
@@ -2700,7 +2701,7 @@ const FIRST_NS: u64 = 1_000_000_000;
 
 fn kind_limits() -> SuffixLimits {
     SuffixLimits {
-        flush_ns: KIND_NS,
+        flush_ns: KIND_NS as u32,
         queue_blocks: 8,
         oldest_ns: 1 << 40,
         uncertified: 1 << 40,
@@ -2748,7 +2749,10 @@ fn a_paced_log_seals_at_the_flush_interval_within_its_lead_and_one_block_a_charg
 
 #[test]
 fn a_block_of_a_paced_log_rests_one_charge_behind_its_first_record_whatever_sealed_ahead_of_it() {
-    for (pass_ns, rest_ns) in [(PASS_NS, CHARGE_NS), (20 * PASS_NS, kind_limits().rest_ns)] {
+    for (pass_ns, rest_ns) in [
+        (PASS_NS, CHARGE_NS),
+        (20 * PASS_NS, u64::from(kind_limits().rest_ns)),
+    ] {
         let mut log = paced(pass_ns);
         for at in 0..300 {
             log.append(FIRST_NS, &insert(at, 8 * at as u64)).unwrap();
@@ -2770,8 +2774,8 @@ const VOLUME_REST_NS: u64 = 10_000_000;
 
 fn paced_on_a_volume(pass_ns: u64) -> SuffixLog {
     let limits = SuffixLimits {
-        flush_ns: VOLUME_NS,
-        rest_ns: VOLUME_REST_NS,
+        flush_ns: VOLUME_NS as u32,
+        rest_ns: VOLUME_REST_NS as u32,
         ..kind_limits()
     };
     let mut log = opened((limits, 1_632), (0, 1_632), 0);
