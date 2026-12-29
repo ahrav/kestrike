@@ -375,7 +375,7 @@ fn fills<'s, 'a>(
     (answers, sent, dev.volume.report().lends_checked)
 }
 
-const AHEAD: ([Option<ReceiveError>; 5], [usize; 5]) = ([None; 5], [0, 0, 0, 1, 2]);
+const AHEAD: ([Option<ReceiveError>; 5], [usize; 5]) = ([None; 5], [0, 0, 0, 1, 3]);
 
 #[test]
 fn a_fill_sends_its_commands_ahead_once_the_certified_end_passes_each_returned_removal() {

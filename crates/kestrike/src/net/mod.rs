@@ -226,6 +226,9 @@ mod held_get_retry_tests;
 mod hello_active_session_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod history_tests;
+mod hit_walk;
+#[cfg(test)]
+mod hit_walk_tests;
 #[cfg(test)]
 mod host_loss_recovery_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -301,6 +304,8 @@ pub(crate) mod owner_drain_tests;
 mod owner_entry_tests;
 #[cfg(test)]
 mod owner_grant_bound_tests;
+#[cfg(test)]
+mod owner_hit_checks_tests;
 #[cfg(test)]
 mod owner_maintain_rest_tests;
 #[cfg(test)]

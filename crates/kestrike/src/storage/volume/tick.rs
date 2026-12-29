@@ -35,8 +35,8 @@ use super::super::record::{Crc32c, HeaderMismatch, ValidRecordConfig, check_head
 use super::attach::{Owner, TickReport, Volume, VolumeReport};
 use super::hit_checks::{HitChecks, Lent, Settled};
 use super::read::{
-    ChunkFold, ChunkTables, Place, Plain, ReadEvent, ReadOp, ReadRecord, ReadStatus, Stage,
-    VerifiedReadInfo, Verifying,
+    Carried, ChunkFold, ChunkTables, Place, Plain, ReadEvent, ReadOp, ReadRecord, ReadStatus,
+    Stage, VerifiedReadInfo, Verifying,
 };
 use super::write::Ending;
 
@@ -762,7 +762,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     }
 
     fn apply_read(&mut self, slot: u32, terminal: Terminal<'a>, now: u64) {
-        let Some((_, record)) = self.reads.slot_mut(slot) else {
+        let Some((generation, record)) = self.reads.slot_mut(slot) else {
             return;
         };
         let token = terminal.token();
@@ -801,8 +801,13 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                         _ => Err(ReadStatus::Quiesced),
                     });
                     if let (Some(layout), Some(hits)) = (record.layout, self.hits.as_mut()) {
-                        let extent = record.expected.position.index;
-                        record.ahead.hand(&layout, extent, hits);
+                        let position = record.expected.position;
+                        let carried = Carried {
+                            note: hits.kept(slot, generation),
+                            offset: position.offset,
+                            total: record.info().map_or(0, |info| info.payload_len()),
+                        };
+                        record.ahead.hand(&layout, position.index, hits, &carried);
                     }
                 }
             }
@@ -1057,7 +1062,7 @@ fn verify<'a>(
     let bytes = done.held().bytes();
     let folded = *fed;
     // `fold` returns the CRC once it consumes all of `range`. For `payload = None`, it treats the header CRC field as zero. For `Some(start)`, `start` is the chunk's starting offset in the object payload; `folds.fold` receives each piece's starting offset in that payload.
-    let mut fold = |range: Range<usize>, payload: Option<u64>| {
+    let mut fold = |folds: &mut dyn ChunkFold, range: Range<usize>, payload: Option<u64>| {
         let take = (range.len() - *fed).min(*budget);
         let piece = range.start + *fed..range.start + *fed + take;
         match payload {
@@ -1098,7 +1103,7 @@ fn verify<'a>(
                 }
                 // A header past the arrived bytes folds what arrived and fails `Truncated` below.
                 let span = 0..claimed.header_bytes().min(bytes.len());
-                let Some(computed) = fold(span, None) else {
+                let Some(computed) = fold(&mut *folds, span, None) else {
                     break 'verdict Verdict::Suspended;
                 };
                 let header = match check_header(crc, bytes, &claimed, expected, computed) {
@@ -1130,17 +1135,35 @@ fn verify<'a>(
         };
         if let Some(hits) = hits {
             let begins = begins && *cursor == command.first && *cursor < command.end;
-            let handed = begins && command.hand(&verified, *cursor, done, hits);
-            ahead.hand(&verified, command.extent, hits);
+            let current = begins && command.wants(&verified, *cursor, done);
+            let handed = (current || ahead.wants(&verified, command.extent)) && {
+                let note = folds.note(op);
+                hits.keep(op.slot, op.generation, note);
+                let carried = Carried {
+                    note,
+                    offset: expected.position.offset,
+                    total: expected
+                        .lengths
+                        .map_or(0, |(metadata, body)| u64::from(metadata) + u64::from(body)),
+                };
+                let handed = current && command.hand(&verified, *cursor, done, hits, &carried);
+                ahead.hand(&verified, command.extent, hits, &carried);
+                handed
+            };
             if handed {
                 break 'verdict Verdict::Suspended;
             }
             match done.settle(hits) {
                 Settled::Free | Settled::Ended => {}
                 Settled::Out => break 'verdict Verdict::Suspended,
-                Settled::Back(sums) => {
-                    debug_assert_eq!(sums.len(), (command.end - *cursor) as usize);
-                    for sum in sums {
+                Settled::Back(back) => {
+                    debug_assert_eq!(back.sums.len(), (command.end - *cursor) as usize);
+                    if let Some(note) = back.note {
+                        let span = verified.chunks(*cursor, command.end);
+                        let at = expected.position.offset;
+                        folds.handed(op, at + span.start..at + span.end, note, &back.result());
+                    }
+                    for sum in back.sums {
                         let index = *cursor;
                         if sum.load(std::sync::atomic::Ordering::Relaxed)
                             != tables.crcs[index as usize]
@@ -1157,7 +1180,7 @@ fn verify<'a>(
             let span = verified.chunks(index, index + 1);
             let range = command.in_buffer(&verified, &span);
             let start = expected.position.offset + span.start;
-            let Some(computed) = fold(range, Some(start)) else {
+            let Some(computed) = fold(&mut *folds, range, Some(start)) else {
                 break 'verdict Verdict::Suspended;
             };
             if computed != tables.crcs[index as usize] {

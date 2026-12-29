@@ -23,7 +23,7 @@ use super::super::record::{
     Crc32c, ExpectedHeader, HeaderMismatch, RecordIdentity, RecordLayout, RunningCrc, ZeroRuns,
     window_crc,
 };
-use super::hit_checks::{HitChecks, Lent, Settled, hands};
+use super::hit_checks::{HitChecks, HitNote, HitResult, Lent, Noted, Settled, hands};
 
 /// Identifies the reader for a read. Read records encode an absent holder as `u16::MAX`; [`Holder::new`] decodes that sentinel as `None`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -50,6 +50,19 @@ pub struct ReadOp {
 pub(crate) trait ChunkFold {
     /// `fold` receives payload bytes for `op` in object order. `at` gives the starting payload offset; `opens` marks the first bytes of a chunk.
     fn fold(&mut self, op: ReadOp, at: u64, opens: bool, bytes: &[u8], running: &mut RunningCrc);
+
+    fn note(&mut self, _op: ReadOp) -> Option<HitNote> {
+        None
+    }
+
+    fn handed(&mut self, _op: ReadOp, _range: Range<u64>, _note: &HitNote, _result: &HitResult) {}
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Carried {
+    pub(super) note: Option<HitNote>,
+    pub(super) offset: u64,
+    pub(super) total: u64,
 }
 
 pub(super) struct Plain;
@@ -471,10 +484,25 @@ impl<'a> Aheads<'a> {
         self.slots[..usize::from(self.len)].iter_mut().flatten()
     }
 
-    pub(super) fn hand(&self, layout: &RecordLayout, extent: u32, hits: &mut HitChecks) {
+    pub(super) fn wants(&self, layout: &RecordLayout, extent: u32) -> bool {
+        self.iter().any(|ahead| {
+            ahead.command.extent == extent
+                && matches!(&ahead.arrived, Some(Ok(lent)) if ahead.command.wants(layout, ahead.command.first, lent))
+        })
+    }
+
+    pub(super) fn hand(
+        &self,
+        layout: &RecordLayout,
+        extent: u32,
+        hits: &mut HitChecks,
+        carried: &Carried,
+    ) {
         for ahead in self.iter().filter(|ahead| ahead.command.extent == extent) {
             if let Some(Ok(lent)) = &ahead.arrived {
-                ahead.command.hand(layout, ahead.command.first, lent, hits);
+                ahead
+                    .command
+                    .hand(layout, ahead.command.first, lent, hits, carried);
             }
         }
     }
@@ -839,20 +867,38 @@ impl Command {
         }
     }
 
+    pub(super) fn wants(
+        &self,
+        layout: &RecordLayout,
+        from: u32,
+        lent: &Lent<ReadDone<'_>>,
+    ) -> bool {
+        from < self.end
+            && !lent.is_out()
+            && hands(&self.in_buffer(layout, &layout.chunks(from, self.end)))
+    }
+
     pub(super) fn hand(
         &self,
         layout: &RecordLayout,
         from: u32,
         lent: &Lent<ReadDone<'_>>,
         hits: &mut HitChecks,
+        carried: &Carried,
     ) -> bool {
-        if from >= self.end || lent.is_out() {
+        if !self.wants(layout, from, lent) {
             return false;
         }
-        let range = self.in_buffer(layout, &layout.chunks(from, self.end));
+        let span = layout.chunks(from, self.end);
+        let range = self.in_buffer(layout, &span);
         let first = layout.chunks(from, from + 1);
         let first = (first.end - first.start) as u32;
-        hands(&range) && lent.hand(hits, range, first, layout.chunk_len())
+        let noted = carried.note.map(|note| Noted {
+            note,
+            at: carried.offset + span.start,
+            total: carried.total,
+        });
+        lent.hand(hits, range, first, layout.chunk_len(), noted)
     }
 
     /// Whether the read's `end` lies past this command's bytes.

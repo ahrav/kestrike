@@ -1394,12 +1394,13 @@ pub(crate) use volume::helpers_run_on_one_thread;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use volume::{
     AttachError, Basis, ChainMember, ChainShort, ChecksApartRefusal, ControlRefusal, CpuSet,
-    Fenced, GateRefusal, GateStep, GeometryRefusal, Grant, HitTaker, KeyReadError, LoadedEnds,
-    MAX_CPUS, MAX_READ_AHEAD, MemberCount, NextStart, OpenReason, PhaseReport, PlanMember,
-    PlanShort, RECOVERY_PHASES, RECOVERY_TRANSITIONS, ReadEvent, ReadOp, ReadRefusal, ReadRefused,
-    ReadStatus, RecordShort, RecoveryLimits, RecoveryPhase, RecoveryReport, StartRefusal,
-    TickConfig, TickReport, Transition, ValidatedChunk, VerifiedReadInfo, Volume, VolumeConfig,
-    VolumeGeometry, VolumeReport, VolumeWatermarks, WriteProgress,
+    Fenced, GateRefusal, GateStep, GeometryRefusal, Grant, HitChunk, HitFold, HitNote, HitResult,
+    HitTaker, KeyReadError, LoadedEnds, MAX_CPUS, MAX_READ_AHEAD, MemberCount, NOTE_WORDS,
+    NextStart, OpenReason, PhaseReport, PlanMember, PlanShort, RECOVERY_PHASES,
+    RECOVERY_TRANSITIONS, RESULT_WORDS, ReadEvent, ReadOp, ReadRefusal, ReadRefused, ReadStatus,
+    RecordShort, RecoveryLimits, RecoveryPhase, RecoveryReport, StartRefusal, TickConfig,
+    TickReport, Transition, ValidatedChunk, VerifiedReadInfo, Volume, VolumeConfig, VolumeGeometry,
+    VolumeReport, VolumeWatermarks, WriteProgress,
 };
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::{Bomb, Bound, Dropped, INLINE_RECOVERY, PARK_RECOVERY};

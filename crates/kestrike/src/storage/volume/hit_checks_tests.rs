@@ -5,15 +5,18 @@ use std::ops::Range;
 use super::super::device::sim::SimControl;
 use super::super::device::{PoolKind, RefusalReason, SubmitRefusal};
 use super::super::owner::Storage;
-use super::super::record::{Crc32c, RecordConfig};
+use super::super::record::{Crc32c, RecordConfig, RunningCrc};
 use super::super::test_platform::TestPlatform;
-use super::hit_checks::{Arrived, HitChecks, Lent, Settled};
+use super::hit_checks::{Arrived, HitChecks, Lent, Noted, Settled};
 use super::lifecycle_tests::{dones, step};
 use super::volume_tests::{
     CHUNK, PLACED, Record, SESSION, TICK, TestVolume, arena, attach, last_submitted, place, record,
     record_chunked, storage_reading_ahead, storage_with, write, write_set,
 };
-use super::{Grant, HitTaker, ReadEvent, ReadOp, ReadRefusal, ReadStatus, TickConfig};
+use super::{
+    ChunkFold, Grant, HitChunk, HitFold, HitNote, HitResult, HitTaker, ReadEvent, ReadOp,
+    ReadRefusal, ReadStatus, TickConfig,
+};
 use crate::storage::BufferArena;
 
 const WINDOW: u32 = 4096;
@@ -514,8 +517,9 @@ unsafe impl Arrived for Bytes {
 
 fn settled(lent: &Lent<Bytes>, hits: &mut HitChecks) -> Option<Vec<u32>> {
     match lent.settle(hits) {
-        Settled::Back(row) => Some(
-            row.iter()
+        Settled::Back(back) => Some(
+            back.sums
+                .iter()
                 .map(|sum| sum.load(std::sync::atomic::Ordering::Relaxed))
                 .collect(),
         ),
@@ -528,7 +532,7 @@ fn settled(lent: &Lent<Bytes>, hits: &mut HitChecks) -> Option<Vec<u32>> {
 fn the_taker_folds_one_chunk_a_call_in_the_order_of_the_hand_overs_and_a_job_is_back_at_its_own_last_count()
  {
     let crc = Crc32c::detect();
-    let (mut hits, mut taker) = HitChecks::start(2, 3, crc).expect("a ring");
+    let (mut hits, mut taker) = HitChecks::start(2, 1, 3, crc).expect("a ring");
     let bytes = |seed: u8| Bytes((0..25u8).map(|at| at.wrapping_mul(7) ^ seed).collect());
     let sums = |lent: &Lent<Bytes>, range: std::ops::Range<usize>| -> Vec<u32> {
         let bytes = &lent.held().0[range];
@@ -540,9 +544,9 @@ fn the_taker_folds_one_chunk_a_call_in_the_order_of_the_hand_overs_and_a_job_is_
     };
     let (first, second) = (Lent::new(bytes(1)), Lent::new(bytes(2)));
     assert!(!taker.take_one(), "an empty ring");
-    assert!(first.hand(&mut hits, 3..23, 4, 10));
-    assert!(second.hand(&mut hits, 5..25, 4, 10));
-    assert!(!first.hand(&mut hits, 3..23, 4, 10), "one job a hold");
+    assert!(first.hand(&mut hits, 3..23, 4, 10, None));
+    assert!(second.hand(&mut hits, 5..25, 4, 10, None));
+    assert!(!first.hand(&mut hits, 3..23, 4, 10, None), "one job a hold");
     assert_eq!(hits.out(), 2);
     let mut back = None;
     for taken in 0..6 {
@@ -561,7 +565,7 @@ fn the_taker_folds_one_chunk_a_call_in_the_order_of_the_hand_overs_and_a_job_is_
     drop(first.into_held());
 
     let third = Lent::new(bytes(3));
-    assert!(third.hand(&mut hits, 3..23, 4, 10));
+    assert!(third.hand(&mut hits, 3..23, 4, 10, None));
     assert!(
         settled(&third, &mut hits).is_none(),
         "the earlier job's count reads as out"
@@ -575,22 +579,22 @@ fn the_taker_folds_one_chunk_a_call_in_the_order_of_the_hand_overs_and_a_job_is_
 #[test]
 fn a_ring_of_one_place_refuses_a_second_job_and_a_range_outside_the_bytes_and_more_chunks_than_its_row()
  {
-    let (mut hits, _taker) = HitChecks::start(1, 2, Crc32c::detect()).expect("a ring");
+    let (mut hits, _taker) = HitChecks::start(1, 1, 2, Crc32c::detect()).expect("a ring");
     let hold = || -> Lent<Bytes> { Lent::new(Bytes(vec![0; 16])) };
     let (first, second) = (hold(), hold());
     assert!(
-        !first.hand(&mut hits, 0..17, 8, 8),
+        !first.hand(&mut hits, 0..17, 8, 8, None),
         "past the arrived bytes"
     );
     assert!(
-        !first.hand(&mut hits, 0..16, 4, 4),
+        !first.hand(&mut hits, 0..16, 4, 4, None),
         "four chunks for a row of two"
     );
-    assert!(!first.hand(&mut hits, 0..0, 8, 8), "an empty range");
+    assert!(!first.hand(&mut hits, 0..0, 8, 8, None), "an empty range");
     assert_eq!(hits.out(), 0);
-    assert!(first.hand(&mut hits, 0..16, 8, 8));
+    assert!(first.hand(&mut hits, 0..16, 8, 8, None));
     assert!(
-        !second.hand(&mut hits, 0..16, 8, 8),
+        !second.hand(&mut hits, 0..16, 8, 8, None),
         "the place holds a job"
     );
     assert_eq!(hits.out(), 1);
@@ -603,9 +607,9 @@ fn the_taker_moves_to_another_thread_and_folds_there() {
         taker
     }
     let crc = Crc32c::detect();
-    let (mut hits, taker) = HitChecks::start(1, 2, crc).expect("a ring");
+    let (mut hits, taker) = HitChecks::start(1, 1, 2, crc).expect("a ring");
     let lent: Lent<Bytes> = Lent::new(Bytes((0..32u8).collect()));
-    assert!(lent.hand(&mut hits, 0..32, 16, 16));
+    assert!(lent.hand(&mut hits, 0..32, 16, 16, None));
     let mut taker = sendable(taker);
     let thread = std::thread::spawn(move || {
         let mut taken = 0;
@@ -616,8 +620,9 @@ fn the_taker_moves_to_another_thread_and_folds_there() {
     });
     assert_eq!(thread.join().expect("the taker's thread"), 2);
     let ended = match lent.settle(&mut hits) {
-        Settled::Back(row) => Some(
-            row.iter()
+        Settled::Back(back) => Some(
+            back.sums
+                .iter()
                 .map(|sum| sum.load(std::sync::atomic::Ordering::Relaxed))
                 .collect::<Vec<_>>(),
         ),
@@ -910,4 +915,282 @@ fn a_command_that_lands_ahead_of_the_current_one_is_handed_over_at_its_terminal_
         (pool(&arena), volume.hit_jobs_out(), volume.read_drained(op)),
         ((BUFFERS, 0), 0, true)
     );
+}
+
+#[derive(Default)]
+struct Noting {
+    asked: Vec<ReadOp>,
+    handed: Vec<(ReadOp, Range<u64>, HitNote, [u64; 3])>,
+    folded: usize,
+}
+
+fn note_of(op: ReadOp) -> HitNote {
+    [u64::from(op.slot) + 7, op.generation, 2, 3, 4, 5]
+}
+
+impl ChunkFold for Noting {
+    fn fold(&mut self, _: ReadOp, _: u64, _: bool, bytes: &[u8], running: &mut RunningCrc) {
+        self.folded += bytes.len();
+        running.update(bytes);
+    }
+
+    fn note(&mut self, op: ReadOp) -> Option<HitNote> {
+        self.asked.push(op);
+        Some(note_of(op))
+    }
+
+    fn handed(&mut self, op: ReadOp, range: Range<u64>, note: &HitNote, result: &HitResult) {
+        self.handed
+            .push((op, range, *note, [result[0], result[1], result[81]]));
+    }
+}
+
+#[derive(Default)]
+struct Echo {
+    seen: Vec<(Option<HitNote>, u64, u64, u32, u32, usize)>,
+    first: u64,
+}
+
+impl HitFold for Echo {
+    fn fold(&mut self, chunk: HitChunk<'_>, result: &mut HitResult) -> u32 {
+        self.seen.push((
+            chunk.note.copied(),
+            chunk.at,
+            chunk.total,
+            chunk.part,
+            chunk.parts,
+            chunk.bytes.len(),
+        ));
+        if chunk.part == 0 {
+            self.first = chunk.at;
+        }
+        if chunk.part + 1 == chunk.parts {
+            (result[0], result[1], result[81]) = (self.first, chunk.total, 0xabc);
+        }
+        Crc32c::detect().checksum(chunk.bytes)
+    }
+}
+
+fn until_one_out<'a>(
+    volume: &mut TestVolume<'_, 'a>,
+    control: &SimControl,
+    out: &mut Vec<ReadEvent<'a>>,
+    fold: &mut Noting,
+) {
+    for _ in 0..8 {
+        if volume.hit_jobs_out() == 1 {
+            break;
+        }
+        noting_step(volume, control, out, fold);
+    }
+    assert_eq!(volume.hit_jobs_out(), 1);
+}
+
+fn noting_step<'a>(
+    volume: &mut TestVolume<'_, 'a>,
+    control: &SimControl,
+    out: &mut Vec<ReadEvent<'a>>,
+    fold: &mut Noting,
+) {
+    control.tick(8);
+    volume.poll_terminals(0, out);
+    let _ = volume.poll_storage_folding(0, out, fold);
+}
+
+#[test]
+fn a_handed_command_carries_the_caller_s_note_and_its_result_comes_back_ahead_of_its_chunks() {
+    let storage = storage_reading_ahead(2);
+    let arena = arena();
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let mut taker = taker_of(&mut volume);
+    let record = two_commands(140);
+    place(&storage, &control, &record);
+    let op = volume.read_raw(&record.read, NEVER).expect("admitted");
+    assert_eq!(volume.grant_read(op), Ok(Grant::Added));
+    let (mut out, mut fold, mut echo) = (Vec::with_capacity(8), Noting::default(), Echo::default());
+    for _ in 0..8 {
+        noting_step(&mut volume, &control, &mut out, &mut fold);
+        if volume.hit_jobs_out() == 2 {
+            break;
+        }
+    }
+    assert_eq!((volume.hit_jobs_out(), out.len()), (2, 0));
+    assert_eq!(
+        fold.asked,
+        [op],
+        "one note for the commands handed in one tick"
+    );
+    let mut taken = 0;
+    while taker.take_one_with(&mut echo) {
+        taken += 1;
+    }
+    assert_eq!(taken, 4);
+    let chunk = |index: u32| record.layout.chunk(index).expect("in range");
+    let total = record.payload.len() as u64;
+    let note = Some(note_of(op));
+    let seen: Vec<_> = (0..4)
+        .map(|index| {
+            let span = chunk(index);
+            let len = (span.end - span.start) as usize;
+            (note, span.start, total, index % 2, 2, len)
+        })
+        .collect();
+    assert_eq!(
+        echo.seen, seen,
+        "each chunk with its note, its offset and its place in the job"
+    );
+    assert!(
+        fold.handed.is_empty(),
+        "a result waits for the owner's tick"
+    );
+    let (mut ranges, mut status) = (Vec::new(), None);
+    for _ in 0..8 {
+        noting_step(&mut volume, &control, &mut out, &mut fold);
+        for event in out.drain(..) {
+            match event {
+                ReadEvent::Chunk { range, .. } => {
+                    assert_eq!(
+                        fold.handed.last().map(|handed| handed.1.clone()),
+                        Some(range.clone()),
+                        "the result of these chunks is in ahead of them"
+                    );
+                    ranges.push(range);
+                }
+                ReadEvent::Done { status: ended, .. } => status = Some(ended),
+            }
+        }
+    }
+    assert_eq!(status, Some(ReadStatus::Complete));
+    let third = chunk(2).start;
+    assert_eq!(ranges, [0..third, third..total]);
+    assert_eq!(
+        fold.handed,
+        [
+            (op, 0..third, note_of(op), [0, total, 0xabc]),
+            (op, third..total, note_of(op), [third, total, 0xabc]),
+        ]
+    );
+    assert_eq!(
+        fold.folded, 0,
+        "the owner's fold saw no byte of a handed command"
+    );
+}
+
+#[test]
+fn a_command_handed_over_at_its_terminal_carries_the_note_of_the_read_s_last_hand_over() {
+    let storage = storage_reading_ahead(2);
+    let arena = arena();
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let mut taker = taker_of(&mut volume);
+    let record = record(0, 0, 5 * CHUNK + 100, SESSION, 141);
+    assert_eq!(
+        record.layout.chunk_count(),
+        6,
+        "premise: three commands of two chunks each"
+    );
+    place(&storage, &control, &record);
+    let op = volume.read_raw(&record.read, NEVER).expect("admitted");
+    assert_eq!(volume.grant_read(op), Ok(Grant::Added));
+    let second = last_submitted(&control);
+    control.hold(second);
+    let (mut out, mut fold, mut echo) = (Vec::with_capacity(8), Noting::default(), Echo::default());
+    until_one_out(&mut volume, &control, &mut out, &mut fold);
+    assert!(taker.take_one_with(&mut echo) && taker.take_one_with(&mut echo));
+    noting_step(&mut volume, &control, &mut out, &mut fold);
+    assert_eq!(out.drain(..).count(), 1, "the first command's chunks");
+    assert_eq!(volume.grant_read(op), Ok(Grant::Added));
+    until_one_out(&mut volume, &control, &mut out, &mut fold);
+    assert!(out.is_empty());
+    assert_eq!(
+        fold.asked,
+        [op],
+        "the third command went over at its terminal, where no fold stands"
+    );
+    assert!(taker.take_one_with(&mut echo) && taker.take_one_with(&mut echo));
+    let chunk = |index: u32| record.layout.chunk(index).expect("in range");
+    let total = record.payload.len() as u64;
+    let third: Vec<_> = [4, 5]
+        .map(|index| {
+            let span = chunk(index);
+            let len = (span.end - span.start) as usize;
+            (Some(note_of(op)), span.start, total, index - 4, 2, len)
+        })
+        .to_vec();
+    assert_eq!(echo.seen[2..], third);
+    control.release(second);
+    let (mut ranges, mut status) = (Vec::new(), None);
+    for _ in 0..16 {
+        noting_step(&mut volume, &control, &mut out, &mut fold);
+        while taker.take_one_with(&mut echo) {}
+        for event in out.drain(..) {
+            match event {
+                ReadEvent::Chunk { range, .. } => ranges.push(range),
+                ReadEvent::Done { status: ended, .. } => status = Some(ended),
+            }
+        }
+    }
+    assert_eq!(status, Some(ReadStatus::Complete));
+    let (second, third) = (chunk(2).start, chunk(4).start);
+    assert_eq!(ranges, [second..third, third..total]);
+    let results: Vec<_> = fold
+        .handed
+        .iter()
+        .map(|handed| (handed.1.clone(), handed.3[0]))
+        .collect();
+    assert_eq!(
+        results,
+        [
+            (0..second, 0),
+            (second..third, second),
+            (third..total, third)
+        ],
+        "each command's result names its own first byte"
+    );
+    assert_eq!(fold.folded, 0);
+}
+
+#[test]
+fn a_job_s_result_is_its_own_fold_s_and_a_fold_that_writes_none_leaves_it_empty() {
+    let (mut hits, mut taker) = HitChecks::start(1, 1, 2, Crc32c::detect()).expect("a ring");
+    let noted = |at: u64| Noted {
+        note: [9, 8, 7, 6, 5, 4],
+        at,
+        total: 1000,
+    };
+    let result = |lent: &Lent<Bytes>, hits: &mut HitChecks| match lent.settle(hits) {
+        Settled::Back(back) => (back.note.copied(), back.result()),
+        _ => panic!("the job is back"),
+    };
+    let first: Lent<Bytes> = Lent::new(Bytes(vec![1; 32]));
+    assert!(first.hand(&mut hits, 0..32, 16, 16, Some(noted(100))));
+    let mut echo = Echo::default();
+    assert!(taker.take_one_with(&mut echo) && taker.take_one_with(&mut echo));
+    let (note, made) = result(&first, &mut hits);
+    assert_eq!(note, Some([9, 8, 7, 6, 5, 4]));
+    assert_eq!((made[0], made[1], made[81]), (100, 1000, 0xabc));
+    assert_eq!(
+        echo.seen.iter().map(|seen| seen.1).collect::<Vec<_>>(),
+        [100, 116],
+        "each chunk's offset counts from the job's"
+    );
+
+    let second: Lent<Bytes> = Lent::new(Bytes(vec![2; 32]));
+    assert!(second.hand(&mut hits, 0..32, 16, 16, Some(noted(200))));
+    assert!(taker.take_one() && taker.take_one());
+    let (note, made) = result(&second, &mut hits);
+    assert_eq!(note, Some([9, 8, 7, 6, 5, 4]));
+    assert_eq!(
+        made, [0; 82],
+        "the earlier job's result does not stand in for this one's"
+    );
+
+    let third: Lent<Bytes> = Lent::new(Bytes(vec![3; 32]));
+    assert!(third.hand(&mut hits, 0..32, 16, 16, None));
+    assert!(taker.take_one_with(&mut echo) && taker.take_one_with(&mut echo));
+    assert_eq!(
+        result(&third, &mut hits).0,
+        None,
+        "a job handed over with no note"
+    );
+    assert_eq!(echo.seen[2].0, None);
 }

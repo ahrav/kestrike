@@ -1002,7 +1002,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
     ///
     /// # Errors
     ///
-    /// Each refusal returns `hold` and leaves `run` unchanged. `TooLong`: the run is full or adding `hold` would exceed the device's maximum transfer. `ForeignArena`: `hold` belongs to a pool outside `self.pools`, or `run.pools` identifies a different `Pools` instance. `Unaligned`: the offset or length has a nonzero remainder modulo [`IO_UNIT`], or the length is zero.
+    /// Each refusal returns `hold` and leaves `run` unchanged. `TooLong`: the run is full or adding `hold` would exceed the device's maximum transfer. `ForeignArena`: `hold` belongs to a pool outside `self.pools`, or `run.pools` identifies a different `Pools` instance.
     pub fn list(
         &self,
         run: &mut ListRun<'a>,

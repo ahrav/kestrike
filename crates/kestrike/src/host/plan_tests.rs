@@ -2081,6 +2081,7 @@ thread_local! {
     static WHOLE_SLOT: Cell<Option<(u32, SlotRun)>> = const { Cell::new(None) };
     /// The PUT report of the owner of the thread's last tenure, as its last turn left it.
     static PUTS: Cell<Option<crate::net::PutReport>> = const { Cell::new(None) };
+    static LENDS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
 }
 
 thread_local! {
@@ -2566,16 +2567,14 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
     let client_pools: Vec<_> = client_wires.iter().map(Wire::pool).collect();
     let releases = |_| Releases::new(board, &mut EngineBudget::new(1 << 20)).unwrap();
     let releases: Vec<Releases> = (0..peers).map(releases).collect();
-    let staged = SOURCES.get().unwrap_or(4);
+    let staged = SOURCES.get().unwrap_or(6);
     let sourcing: Vec<_> = (0..peers).map(|_| arena_with(staged.max(8), 4)).collect();
     let (mut owner_ends, mut nets, mut clients) = (Vec::new(), Vec::new(), Vec::new());
     for peer in 0..peers {
         let datagrams = 64.max(8 * staged as usize);
         let (client_end, owner_end, net) = network(datagrams, 8400, 21, [Faults::default(); 2]);
         // Six source slots hold a client's two uploads of three fragments each, the cut of a 16,384-byte object.
-        let sourced = staged.max(6);
-        let sources =
-            crate::net::sources(&sourcing[peer], sourced, &mut EngineBudget::new(1 << 20));
+        let sources = crate::net::sources(&sourcing[peer], staged, &mut EngineBudget::new(1 << 20));
         let nonce = move |nonce: &mut [u8; 16]| {
             nonce[0] = 2 + peer as u8;
             Ok(())
@@ -2779,6 +2778,8 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
                 },
                 |owner, now| {
                     PUTS.set(Some(owner.put_report()));
+                    let volume = owner.volume_report();
+                    LENDS.set((volume.lends, volume.lends_checked));
                     let duties = duties.as_mut()?;
                     if store_us == 0 {
                         answered(now);
@@ -4877,6 +4878,10 @@ struct Stream {
     /// The PUTs that ended `ObjectPressure`.
     refused: u64,
     report: crate::net::PutReport,
+    lent: (u64, u64),
+    /// The pair records `(volume.lends, volume.lends_checked)` in the first round with `published >= 5_000`.
+    /// It remains `None` if the stream stops before sampling.
+    lent_at_5_000: Option<(u64, u64)>,
     /// The blocks the journal's head passed from the stream's first round.
     blocks: u64,
     /// The PUT places of the plan, and the blocks of one store step.
@@ -4884,10 +4889,15 @@ struct Stream {
 }
 
 /// A tenure of `kind`'s own plan for `keys_max` keys under PUTs alone. From the round that finds the journal open,
-/// each of two clients keeps a PUT of 4,096 bytes in flight on each PUT place the plan gives it, each place on a
+/// each of two clients keeps a PUT of `body` bytes in flight on each PUT place the plan gives it, each place on a
 /// key of its own, until the journal's head has passed four store steps, and for 20,000 rounds, 2 s, at the most.
 /// A store call takes ten milliseconds and a view comes each half second.
-fn puts_alone(kind: DeviceKind, keys_max: u64) -> Stream {
+fn puts_alone(kind: DeviceKind, keys_max: u64, body: usize) -> Stream {
+    puts_keyed(kind, keys_max, body, u64::MAX)
+}
+
+/// Each PUT that begins once `published > replacing` uses a fresh key.
+fn puts_keyed(kind: DeviceKind, keys_max: u64, body: usize, replacing: u64) -> Stream {
     let lab = Config {
         keys_max,
         ..lab().0
@@ -4920,11 +4930,19 @@ fn puts_alone(kind: DeviceKind, keys_max: u64) -> Stream {
     let (each, step) = (plan.owner.put.peer_puts as usize, plan.suffix.step);
     SLOTS.set(Some(each as u32));
     LIMITS.set(Some(lab.limits));
-    let object = vec![0x5A_u8; 4_096];
+    let object = vec![0x5A_u8; body];
     let mut uploads = vec![vec![None; each]; 2];
     let mut sent = vec![vec![0_u64; each]; 2];
     let (mut published, mut refused) = (0_u64, 0_u64);
     let (mut turns, mut began, mut head) = (0_u64, None::<(u64, u64)>, 0_u64);
+    let (mut fresh, mut lent_at_5_000) = (0_u32, None);
+    let mut keys: Vec<Vec<[u8; 32]>> = (0..2_u32)
+        .map(|peer| {
+            (0..each as u32)
+                .map(|place| turning_key(peer << 20 | place))
+                .collect()
+        })
+        .collect();
     let script = &mut |round: &mut Round<'_, '_>| {
         turns += 1;
         let read = (round.storage).with_suffix(|log| log.is_open().then(|| log.head()));
@@ -4939,12 +4957,17 @@ fn puts_alone(kind: DeviceKind, keys_max: u64) -> Stream {
             round.stop.store(true, Ordering::Relaxed);
             return;
         }
+        if published >= 5_000 {
+            lent_at_5_000.get_or_insert(LENDS.get());
+        }
         for (peer, client) in round.clients.iter_mut().enumerate() {
             for (place, upload) in uploads[peer].iter_mut().enumerate() {
-                let named = (
-                    turning_key((peer as u32) << 20 | place as u32),
-                    sent[peer][place],
-                );
+                if upload.is_none() && published > replacing {
+                    fresh += 1;
+                    keys[peer][place] = turning_key(1 << 24 | fresh);
+                    sent[peer][place] = 0;
+                }
+                let named = (keys[peer][place], sent[peer][place]);
                 match put(client, upload, named, &object, round.now).0 {
                     None => continue,
                     Some(UploadOutcome::Published) => published += 1,
@@ -4984,6 +5007,8 @@ fn puts_alone(kind: DeviceKind, keys_max: u64) -> Stream {
         published,
         refused,
         report: PUTS.take().expect("the tenure's owner reported its PUTs"),
+        lent: LENDS.take(),
+        lent_at_5_000,
         blocks: head - began.expect("the journal opened").1,
         plan: (plan.owner.put.puts, step),
     }
@@ -5004,7 +5029,7 @@ fn an_owner_whose_puts_fill_every_place_of_its_kind_s_plan_refuses_none_and_its_
         (DeviceKind::Nvme, 1_024, 23),
     ];
     for (kind, keys_max, places) in plans {
-        let stream = puts_alone(kind, keys_max);
+        let stream = puts_alone(kind, keys_max, 4_096);
         let (puts, step) = stream.plan;
         assert_eq!(
             puts, places,
@@ -5024,6 +5049,56 @@ fn an_owner_whose_puts_fill_every_place_of_its_kind_s_plan_refuses_none_and_its_
             "{kind:?}, {keys_max} keys: {stream:?}"
         );
     }
+}
+
+#[test]
+fn every_fill_of_the_nvme_plan_s_own_puts_lends_over_the_plan_s_data_buffers_and_none_over_one_fewer()
+ {
+    let plan = planned_on(&lab().0, DeviceKind::Nvme).expect("the configuration plans");
+    let dataplane = plan.dataplane();
+    let planned = dataplane.receive - dataplane.reserve;
+    assert_eq!(
+        (plan.owner.put.puts, planned),
+        (23, 736),
+        "the plan's PUT places and the data buffers of its receive pool"
+    );
+    for data in [planned, planned - 1] {
+        KEPT.set(Some(dataplane.receive - data));
+        let stream = puts_alone(DeviceKind::Nvme, 1_024, 20_000);
+        KEPT.set(None);
+        let (lends, checked) = stream.lent;
+        assert!(stream.published >= 1_000, "{data} data buffers: {stream:?}");
+        if data < planned {
+            assert_eq!(lends, 0, "{data} data buffers: no fill lends: {stream:?}");
+            continue;
+        }
+        let fills = stream.published..=stream.published + 23;
+        assert!(
+            fills.contains(&lends),
+            "{data} data buffers: the fill of each published PUT lends, and at most the 23 in flight at the \
+             stop beside them: {stream:?}"
+        );
+        eprintln!("{data}: lends {lends} checked {checked} {stream:?}");
+    }
+}
+
+#[test]
+fn nine_in_ten_fills_of_the_nvme_plan_send_ahead_once_the_duties_certified_past_the_last_returned_removal()
+ {
+    let stream = puts_keyed(DeviceKind::Nvme, 16_384, 20_000, 2_000);
+    let (lends, checked) = stream.lent;
+    let (lends_at, checked_at) = stream.lent_at_5_000.expect("5,000 PUTs published");
+    let (later, waited) = (lends - lends_at, checked - checked_at);
+    eprintln!("{later} later fills, {waited} waited: {stream:?}");
+    assert!(
+        checked_at >= 100,
+        "premise: fills over replaced objects' units checked first: {stream:?}"
+    );
+    assert!(
+        later >= 1_000 && waited * 10 <= later,
+        "of the {later} fills behind the 5,000th PUT, which no removal follows, {waited} waited for their \
+         check: the duties raise the volume's certified end past the last returned removal: {stream:?}"
+    );
 }
 
 #[test]

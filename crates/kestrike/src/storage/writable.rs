@@ -28,7 +28,8 @@
 //! When an extent's last payload byte arrives the fill encodes its header, carrying the key, the allocation's slot and incarnation, the volume's session, the object's cache version, the extent's index and payload offset and the whole lengths, with its context and header crc32c, into the first buffer and submits that buffer last: its chunk table needs every checksum.
 //! Each command carries only bytes from its record.
 //! [`WritableFill::lend`] takes one device reference per payload chunk. For each lent chunk, the fill stores the caller's crc32c as the checksum. The command reads the segment-buffer prefix, the lent chunks in order, then the segment-buffer suffix.
-//! Readiness, not command order, enforces publication: `publish` refuses unless every unit of every extent reached a successful terminal and none failed.
+//! A lent piece stays owed until [`WritableFill::verified`] counts it. On a volume that sends ahead ([`Volume::sends_ahead`]), the fill can submit an extent's header segment with pieces owed if it can retain the segment's chunk checksums for later verification. Other volumes stage the header segment until verification counts every lent piece.
+//! `publish` requires every unit of every extent to reach a successful terminal state, [`WritableFill::verified`] to count every lent piece, and the fill to remain unrefuted.
 //! Each segment submit first debits the caller's budget for one write command, one operation and the segment's aligned bytes; a short budget refuses `Budget` before the submit.
 //! A refused submit leaves its buffer staged with the fill, copies nothing further, and leaves the set, the token map and the slot's count as they were; the next `receive`, with or without new bytes, retries it first.
 //!
@@ -269,7 +270,7 @@ pub struct WritableFill<'s, 'a, P: Platform> {
     checked: u64,
     /// The chunk of the oldest piece owed, while `stated` exceeds `checked`.
     check: u32,
-    /// [`lend`](Self::lend) caches [`Volume::lends_ahead`] on the first call that passes the refutation and fragment-length checks.
+    /// [`lend`](Self::lend) caches [`Volume::sends_ahead`] on the first call that passes the refutation and fragment-length checks.
     ahead: Option<bool>,
     admitted: bool,
     refuted: bool,
@@ -350,6 +351,8 @@ struct Staging<'a> {
     chunk_end: u64,
     running: RunningCrc,
     lent: [Run; 2],
+    /// The chunk checksum words of a header segment that left with pieces owed.
+    sums: [u32; SUMS],
 }
 
 #[derive(Clone, Copy, Default)]
@@ -378,9 +381,21 @@ impl<'a> Staging<'a> {
             chunk_end: layout.chunk(0).map_or(0, |range| range.end),
             running: crc.start(),
             lent: [Run::default(); 2],
+            sums: [0; SUMS],
+        }
+    }
+
+    /// Sealing the header segment preserves its CRC32C for `chunk` so the fill can verify an outstanding piece.
+    fn sum(&self, chunk: u32) -> u32 {
+        match &self.first {
+            First::Filling(first) => stored_chunk_crc(first.bytes(), chunk),
+            First::Sealed(_) | First::Submitted => self.sums[chunk as usize],
         }
     }
 }
+
+/// The chunk count of the longest one-extent record at the shortest chunk length.
+const SUMS: usize = 62;
 
 /// Segment 0's buffer, which holds the record's header.
 enum First<'a> {
@@ -903,7 +918,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         self.submit_refused
     }
 
-    /// [`publish`](Self::publish) requires every unit of the record to reach a successful terminal state on `volume`.
+    /// [`publish`](Self::publish) requires every unit of the record to reach a successful terminal state on `volume`, every lent piece to be counted by [`verified`](Self::verified), and the fill to be unrefuted.
     /// A fill that took its whole payload stays unready while a refused segment is staged; `receive(volume, &[], budget)` submits it.
     ///
     /// Readiness is device acknowledgment: every write of the record completed under the [`Disk`] driver's contract, which [`SpdkDisk`](super::device::SpdkDisk) meets with direct NVMe writes at I/O flags zero.
@@ -970,6 +985,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
     /// `piece` is a device reference to the payload's next lending fragment; `checksum` is the caller-supplied crc32c for that fragment.
     /// When `checksum` is the crc32c of the bytes, the record stores the checksums that [`receive`](Self::receive) stores for the same bytes.
     /// Each accepted piece stays owed until [`verified`](Self::verified) accepts its starting offset and checksum.
+    /// On a fill that sends ahead, each call reads the volume's loss and close, the storage's cutoff, the serving authority and the record's revocation before its piece is lent or a command is submitted.
     ///
     /// # Errors
     ///
@@ -1028,6 +1044,9 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         }
         if self.next_fragment(volume) != Some(len) {
             return Err((piece, ReceiveError::LengthExceeded));
+        }
+        if !volume.serves(self.storage) {
+            return Err((piece, ReceiveError::ForeignVolume));
         }
         let ahead = *self.ahead.get_or_insert_with(|| volume.sends_ahead());
         let unit = IO_UNIT as u32;
@@ -1121,7 +1140,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         Ok(())
     }
 
-    /// `verified` returns `false` without changing the fill if the fill is refuted, all lent pieces are checked, or `place` differs from the oldest owed piece's starting payload offset. At that offset, a `checksum` matching the piece's stored CRC32C makes `verified` count the piece and return `true`. A mismatch marks the fill as refuted and returns `false`.
+    /// `verified` returns `false` without changing the fill if the fill is refuted, all lent pieces are checked, or `place` differs from the oldest owed piece's starting payload offset. At that offset, a `checksum` matching the piece's stored CRC32C makes `verified` count the piece and return `true`. A mismatch marks the fill as refuted and returns `false`. A `false` for a `place` past the oldest owed piece records nothing, so callers must call `verified` for that place again.
     #[must_use]
     pub fn verified(&mut self, place: u64, checksum: u32) -> bool {
         if self.refuted || self.stated == self.checked {
@@ -1130,17 +1149,14 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         let Some(range) = self.extent.layout.chunk(self.check) else {
             unreachable!("a piece owed is a chunk of the record")
         };
-        let Some(Staging {
-            first: First::Filling(first),
-            ..
-        }) = self.staging.as_ref()
-        else {
-            unreachable!("the header's segment is staged while a piece is owed")
-        };
         if range.start != place {
             return false;
         }
-        if stored_chunk_crc(first.bytes(), self.check) != checksum {
+        let stored = match self.staging.as_ref() {
+            Some(staging) => staging.sum(self.check),
+            None => unreachable!("a piece owed was lent to a staged fill"),
+        };
+        if stored != checksum {
             self.refuted = true;
             return false;
         }
@@ -1159,10 +1175,16 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         volume: &mut Volume<'s, 'a, P, D>,
         budget: &mut WorkBudget,
     ) -> Result<(), ReceiveError> {
-        if !self.admitted {
+        if !self.admitted || self.ahead == Some(true) {
             self.receive_piece(volume, &[], None, budget)?;
             self.admitted = true;
             return Ok(());
+        }
+        if self.storage.closed().load(Ordering::Relaxed) {
+            return Err(ReceiveError::Closed);
+        }
+        if fill::revoked(self.record.state.load(Ordering::Relaxed)) {
+            return Err(ReceiveError::Revoked);
         }
         self.submit_refused = false;
         let owed = self.stated != self.checked;
@@ -1207,19 +1229,6 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         match self.receive_piece(volume, piece.bytes(), Some(Given::Stated(checksum)), budget) {
             Ok(taken) => {
                 assert_eq!(taken, len, "a fragment of the cut lies in one segment");
-                if len < DERIVE_MIN {
-                    let Some(Staging {
-                        first: First::Filling(first),
-                        ..
-                    }) = self.staging.as_ref()
-                    else {
-                        unreachable!("the header's segment is staged while a piece is owed")
-                    };
-                    if stored_chunk_crc(first.bytes(), chunk) != checksum {
-                        self.refuted = true;
-                        return Err((piece, ReceiveError::Refuted));
-                    }
-                }
                 if self.stated == self.checked {
                     self.check = chunk;
                 }
@@ -1384,6 +1393,13 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             }
             self.received += count as u64;
             taken += count;
+            if let Some(Given::Stated(word)) = checksum
+                && input.len() < DERIVE_MIN
+                && staging.sum(staging.chunk.saturating_sub(1)) != word
+            {
+                self.refuted = true;
+                return Err(ReceiveError::Refuted);
+            }
             // A refusal leaves its segment staged; the next call retries it before taking a byte.
             if at + count as u64 == end
                 && flush(
@@ -1705,7 +1721,7 @@ fn carried_back(crc: Crc32c, value: u32, len: u64) -> u32 {
     carried(crc, value, (X_ORDER - len % X_ORDER) % X_ORDER)
 }
 
-/// Submits whatever `staging` holds ready: a full later segment, then, once all `received` payload bytes are in and no later segment waits, the first segment with its header encoded and its tail zeroed.
+/// `staging` submits a full later segment first. After all payload bytes arrive and all later segments have been submitted, it submits the first segment with its header encoded and its tail zeroed. While pieces are `owed`, submission requires `ahead`; submitting the first segment also requires room in `sums` to retain its chunk checksums.
 #[inline(always)]
 fn flush<'s, 'a, P: Platform, D: Disk>(
     staging: &mut Staging<'a>,
@@ -1719,7 +1735,8 @@ fn flush<'s, 'a, P: Platform, D: Disk>(
     let layout = &extent.layout;
     let cut = Cut::of(volume);
     let at = layout.header_bytes() as u64 + received;
-    let complete = received == layout.payload_len() && !owed;
+    let carries = layout.chunk_count() as usize <= SUMS;
+    let complete = received == layout.payload_len() && (!owed || (ahead && carries));
     let full = at == cut.end(layout, staging.index) && staging.current.is_some();
     if full && owed && !ahead {
         return Err(ReceiveError::Owed);
@@ -1757,6 +1774,11 @@ fn flush<'s, 'a, P: Platform, D: Disk>(
                 offset: extent.offset,
             };
             seal_header(volume.crc(), layout, &identity, position, first.bytes_mut());
+            if owed {
+                for (chunk, sum) in (0..layout.chunk_count()).zip(&mut staging.sums) {
+                    *sum = stored_chunk_crc(first.bytes(), chunk);
+                }
+            }
             // When `volume.front` succeeds, the lent run starts at offset zero and includes the sealed header in the pad before its first piece. Otherwise, the run starts after the buffered header.
             let (header, run) = (layout.header_bytes(), &mut staging.lent[0]);
             let fronted = run.len > 0 && run.at as usize == header;
