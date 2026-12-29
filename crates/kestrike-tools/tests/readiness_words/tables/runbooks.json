@@ -7519,7 +7519,7 @@
   {"case": "the_committed_guides_hold_a_fresh_start_to_the_start_window_a_zone_to_its_table_and_an_owner_s_start_to_no_instance_row",
    "document": "docs/agents/reconciler.md",
    "region": [{"section": "## State directory"}],
-   "in": ["The table is the zone. A loop that starts over a table that holds records takes them for its own zone's, whatever its directory lists and over an empty watermark too: the key of a shard record holds the shard's number and no zone, and a record made in the table that the loop opened passes the client's `Namespace` check",
+   "in": ["The table is the zone. A loop that starts over a table that holds records takes them for its own zone's, over an empty watermark too, once one live attach entry of a shard's active volume binds an instance that its directory lists, in any state, or once none of those entries binds an instance: the key of a shard record holds the shard's number and no zone, and a record made in the table that the loop opened passes the client's `Namespace` check",
           "A zone that shall begin empty needs a table of its own."]},
   {"case": "the_committed_guides_hold_a_fresh_start_to_the_start_window_a_zone_to_its_table_and_an_owner_s_start_to_no_instance_row",
    "document": "docs/runbooks/failover/RB-route-store.md",
