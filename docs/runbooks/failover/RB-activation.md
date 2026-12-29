@@ -341,7 +341,7 @@ blocked for an x86-64 host that lacks a condition of its Pass.
     none of a phase behind which the agent counts an owner's silence for a process that has ended. A status
     of another phase that the cell refused is dropped with its child, a final status the owner built under
     such a phase among them. The next start carries the end's exit label, which the exit status names
-    whatever the child's last status says. Behind a death by signal the supervisor hands nothing over, the
+    whatever the child's last status says, and `fault` in the place of `rerun` behind a served tenure that ended with no plan. Behind a death by signal the supervisor hands nothing over, the
     cell keeps the status it held, and the next start carries the label `fault`, or `takeover` while the core keeps one. Behind its own stop the supervisor
     hands nothing over either: it ends at the stopped child's end, and a status of that child that the cell
     refused is dropped. A default build ends with status 2 ahead of any claim of a device, and a lab build's `run` goes on behind a
@@ -810,7 +810,7 @@ blocked for an x86-64 host that lacks a condition of its Pass.
   and reaches no device check
   ([RB-hold-device](RB-hold-device.md#step-d1-read-the-hold)).
   `owner-ended-fault` reads an owner entry that reads `entries.ended` `fault`, which is a refused root area,
-  another setup fault or a death by a signal, and `metadata-unsupported` reads an entry that reads `entries.metadata` `unsupported` in
+  another setup fault, a death by a signal or a served tenure that ended with no plan, and `metadata-unsupported` reads an entry that reads `entries.metadata` `unsupported` in
   phase `recovering` or `withdrawn`,
   which classes the shard as
   [RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses) states. `first-format-held` reads an entry that reads `entries.metadata` `unformatted` in the same two phases, the entry of a bring-up whose first format the volume's guard held back ([RB-blocker](RB-blocker.md#a-volume-whose-first-format-is-held-back)). An entry that reads
