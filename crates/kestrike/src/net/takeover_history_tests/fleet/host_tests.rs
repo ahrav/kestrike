@@ -523,40 +523,37 @@ fn a_published_checkpoint_passes_the_checkpoint_rule_where_the_duties_hold_a_cap
     );
 }
 
-/// The `trio` layout holds the three properties the at-threshold partition arms rest on: its first partition holds
-/// three hosts and is the zone's largest, so the zone loop's host hold, which counts lost hosts
-/// beyond the largest partition, stays off at its loss; every shard with a host in it keeps its other host outside
-/// it; and every survivor keeps probers in two partitions other than the lost one.
 #[test]
-fn the_trio_layout_loses_its_largest_partition_of_three_with_every_shard_and_prober_kept_outside() {
+fn the_trio_layout_loses_three_hosts_of_two_partitions_with_every_shard_and_prober_kept() {
     use super::topology::Topology;
     let shape = Config::trio(1).shape;
     assert_eq!(shape.check(), Ok(()));
     let topology = Topology::draw(&shape, &mut Draws::record(1)).expect("a fixed layout");
     let lost = Placing::TRIO_LOST;
     let partition = |at: usize| topology.members[at].partition;
-    let lost_partition = partition(lost[0]);
-    assert!(lost.iter().all(|&at| partition(at) == lost_partition));
     let size = |p| {
         (0..topology.members.len())
             .filter(|&at| partition(at) == p)
             .count()
     };
-    assert_eq!(size(lost_partition), lost.len());
-    assert_eq!(lost.len(), crate::host::agent::SELF_SUSPECT);
+    let whole = Placing::TRIO_PARTITION;
+    assert!(whole.iter().all(|&at| partition(at) == partition(whole[0])));
+    assert_eq!(size(partition(whole[0])), whole.len());
     for at in 0..topology.members.len() {
         assert!(
-            size(partition(at)) <= lost.len(),
+            size(partition(at)) <= whole.len(),
             "H{at}'s partition is no larger"
         );
-        let in_lost = partition(at) == lost_partition;
-        assert_eq!(in_lost, lost.contains(&at), "H{at}");
     }
+    let lost_partitions: BTreeSet<u32> = lost.iter().map(|&at| partition(at).0).collect();
+    assert_eq!(lost_partitions.len(), 2, "{lost_partitions:?}");
+    assert_eq!(lost.len(), crate::host::agent::SELF_SUSPECT);
+    assert_eq!(lost.len(), whole.len(), "the zone host hold stays off");
     for placement in &topology.placements {
         let (owner, standby) = (placement.owner, placement.standby);
         assert!(
             !(lost.contains(&owner) && lost.contains(&standby)),
-            "shard {} keeps one host outside the lost partition",
+            "shard {} keeps one host running",
             placement.shard.get()
         );
     }
@@ -564,23 +561,30 @@ fn the_trio_layout_loses_its_largest_partition_of_three_with_every_shard_and_pro
         .filter(|at| !lost.contains(at))
         .collect();
     for &at in &survivors {
-        let probing: BTreeSet<u32> = (survivors.iter())
-            .filter(|&&peer| peer != at)
-            .map(|&peer| partition(peer).0)
-            .filter(|&p| p != lost_partition.0)
-            .collect();
-        assert!(probing.len() >= 2, "H{at} keeps probers in {probing:?}");
+        for &gone in &lost {
+            let probing: BTreeSet<u32> = (survivors.iter())
+                .filter(|&&peer| peer != at)
+                .map(|&peer| partition(peer).0)
+                .filter(|&p| p != partition(gone).0)
+                .collect();
+            assert!(
+                probing.len() >= 2,
+                "H{at} keeps probers of H{gone} in {probing:?}"
+            );
+        }
     }
     let standby_only = (topology.placements.iter()).all(|p| p.owner != 2) && topology.roles(2) == 1;
     assert!(standby_only, "H2 holds s2's standby role alone");
 }
 
 #[test]
-fn a_lost_partition_takes_over_above_the_threshold_and_suspects_itself_at_it() {
-    a_lost_partition_takes_over_above_the_threshold_and_suspects_itself_at_it_on(1);
+fn a_lost_partition_of_two_is_taken_over_and_three_hosts_of_two_partitions_stop_the_observers() {
+    a_lost_partition_of_two_is_taken_over_and_three_hosts_of_two_partitions_stop_the_observers_on(
+        1,
+    );
 }
 
-pub(super) fn a_lost_partition_takes_over_above_the_threshold_and_suspects_itself_at_it_on(
+pub(super) fn a_lost_partition_of_two_is_taken_over_and_three_hosts_of_two_partitions_stop_the_observers_on(
     root: u64,
 ) {
     let above = passing(&Config::partition_loss(root));

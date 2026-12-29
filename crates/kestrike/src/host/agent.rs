@@ -10,8 +10,6 @@
 //! - NAMED-STANDBY: the agent keeps each nomination the detector published until a sync stops listing its target,
 //!   and sends a [`Nominate`](Inbound::Nominate) for it at most once per detector window, each time with a fresh
 //!   witness from [`Watch::revalidate`] that expires one window after its mint.
-//! - SELF-SUSPICION: [`Watch::revalidate`] refuses while the observer suspects itself, so the agent sends a
-//!   nomination only outside self-suspicion and returns the tick's repair demand during it.
 //! - HOST-HEALTH: the heartbeat's health bit is false only while the last synced record of a shard names this host
 //!   as owner and a standby on another host, and the process for the record's active volume reports a hold, remains
 //!   silent past the restart grace, or has no status in the agent's table for longer than the restart grace since
@@ -66,7 +64,9 @@
 //!   with [`PROBER_CLASS`] as its observer class. Each sent request takes one answer per prober and is kept for one
 //!   window past the time a DEAD vote on it stops counting, which covers the judging window, so a late ALIVE veto
 //!   still reaches the detector, which judges the reply's cycle and round. The turn drops expired bindings before it
-//!   reads any reply. After an accepted sync moves or removes a prober, its bindings pass only an ALIVE reply, so
+//!   reads any reply. An accepted sync that replaces a prober's probe key or removes its listing drops each request
+//!   sent to that prober, so its reply is refused. After an accepted sync moves a prober to another partition or
+//!   takes it out of the placement while its listing stands, its bindings pass only an ALIVE reply, so
 //!   a DEAD or UNKNOWN reading counts only in the partition where the probe was requested. [`Watch::probe`] takes
 //!   that ALIVE veto while the last sync places the prober outside the suspect's partition and refuses it otherwise.
 //! - KEYS-WITH-PLACEMENT: an accepted sync sets the records, the placement, the peers' keys and the directory
@@ -140,8 +140,8 @@ use crate::failover::arbiter::{Clock, ObserverClass, Partition};
 use crate::failover::attachments::InstanceId;
 use crate::failover::detect::beat::{self, BeatError, BeatKey, Entry, Header};
 use crate::failover::detect::host::{
-    MAX_PROBERS, Nominated, ProbeReply, ProbeRequest, Reading, RepairDemand, Watch, WatchBounds,
-    WatchRefusal,
+    Heard, Hearing, MAX_PROBERS, Nominated, ProbeReply, ProbeRequest, Reading, RepairDemand, Watch,
+    WatchBounds, WatchRefusal,
 };
 use crate::failover::detect::probe::{self, Keyed, Message, ProbeError, ProbeKey};
 use crate::failover::detect::{Failure, Liveness};
@@ -523,6 +523,7 @@ pub struct Agent {
     /// The sent requests with the prober each went to, and whether an accepted sync has since moved or removed
     /// that prober.
     outstanding: Vec<(ProbeRequest, Host, bool)>,
+    asks: BTreeMap<(Host, u64, u32), ProbeRequest>,
     /// Whether the last tick returned a repair demand. Self-suspicion lasts until a tick at or after the demand's
     /// deadline returns none, the rule [`Watch::revalidate`] applies to a nomination.
     suspecting: bool,
@@ -638,6 +639,7 @@ impl Agent {
             serving: Vec::new(),
             asked: BTreeMap::new(),
             outstanding: Vec::new(),
+            asks: BTreeMap::new(),
             suspecting: false,
             writer,
             build,
@@ -676,7 +678,8 @@ impl Agent {
         self.turned_at = now;
         let kept_for = self.watch.reach().saturating_add(self.h);
         (self.outstanding).retain(|(sent, _, _)| sent.issued.saturating_add(kept_for) >= now);
-        let asked: Vec<(Host, [u8; 16], ProbeRequest)> = (inputs.probes.iter())
+        (self.asks).retain(|_, sent| sent.issued.saturating_add(kept_for) >= now);
+        let asked: Vec<(Host, [u8; 16], ProbeRequest, bool)> = (inputs.probes.iter())
             .filter_map(|bytes| self.received_probe(bytes, now, &mut out))
             .collect();
         let healthy = self.healthy(now);
@@ -699,8 +702,11 @@ impl Agent {
                 out.refused.push(refusal);
             }
         }
-        for (requester, boot, request) in asked {
-            self.answer((requester, boot), request, now, inputs.clock, &mut out);
+        for (requester, boot, request, hears) in asked {
+            match hears {
+                true => self.tell((requester, boot), request, now, inputs.clock, &mut out),
+                false => self.answer((requester, boot), request, now, inputs.clock, &mut out),
+            }
         }
         self.nominate(now, inputs.clock, healthy, &mut out.messages);
         if now >= self.beat_at {
@@ -732,7 +738,7 @@ impl Agent {
         bytes: &[u8],
         now: u64,
         out: &mut Outputs,
-    ) -> Option<(Host, [u8; 16], ProbeRequest)> {
+    ) -> Option<(Host, [u8; 16], ProbeRequest, bool)> {
         let keyed = |host: Host| self.keys.peer(host).map(|peer| peer.keyed);
         let decoded = probe::open(bytes, self.own, keyed);
         let (prober, boot, request, reading) = match decoded {
@@ -741,7 +747,24 @@ impl Agent {
                 return None;
             }
             Ok((requester, boot, Message::Request(request))) => {
-                return Some((requester, boot, request));
+                return Some((requester, boot, request, false));
+            }
+            Ok((requester, boot, Message::Ask(request))) => {
+                return Some((requester, boot, request, true));
+            }
+            Ok((prober, boot, Message::Answer { request, hearing })) => {
+                let sent = (request.suspect, request.cycle, request.round);
+                let heard = Heard {
+                    request,
+                    prober,
+                    class: PROBER_CLASS,
+                    hearing,
+                };
+                match boot == self.boot && self.asks.get(&sent) == Some(&request) {
+                    true => out.refused.extend(self.watch.hear(heard).err()),
+                    false => out.probes_refused.push(ProbeError::Unrequested),
+                }
+                return None;
             }
             Ok((prober, boot, Message::Reply { request, reading })) => {
                 (prober, boot, request, reading)
@@ -812,6 +835,27 @@ impl Agent {
         };
         let reply = Message::Reply { request, reading };
         let bytes = probe::seal(&reply, boot, self.own, requester, &self.keys.own.keyed);
+        out.probes.push((requester, bytes));
+    }
+
+    fn tell(
+        &self,
+        (requester, boot): (Host, [u8; 16]),
+        request: ProbeRequest,
+        now: u64,
+        clock: Clock,
+        out: &mut Outputs,
+    ) {
+        let acked = (self.acked).binary_search_by_key(&request.suspect, |acked| acked.host);
+        let age = acked.ok().map(|at| now.saturating_sub(self.acked[at].at));
+        let hearing = match age.filter(|_| self.watch.trusts(now, clock)) {
+            None => Hearing::Cannot,
+            Some(age) if age < self.watch.onset() => Hearing::Heard,
+            Some(_) if self.watch.returning(request.suspect, now) => Hearing::Cannot,
+            Some(_) => Hearing::Silent,
+        };
+        let answer = Message::Answer { request, hearing };
+        let bytes = probe::seal(&answer, boot, self.own, requester, &self.keys.own.keyed);
         out.probes.push((requester, bytes));
     }
 
@@ -922,6 +966,24 @@ impl Agent {
                     .collect(),
             };
             (self.asked).insert(request.suspect, asked);
+        }
+        let asks: Vec<ProbeRequest> = self.watch.asks().collect();
+        for request in asks {
+            let sent = (request.suspect, request.cycle, request.round);
+            if self.asks.get(&sent) == Some(&request) {
+                continue;
+            }
+            let message = Message::Ask(request);
+            for &(host, partition) in self.watch.placement() {
+                if host != self.own && partition != request.partition {
+                    let keyed = &self.keys.own.keyed;
+                    probes.push((
+                        host,
+                        probe::seal(&message, self.boot, self.own, host, keyed),
+                    ));
+                }
+            }
+            self.asks.insert(sent, request);
         }
     }
 

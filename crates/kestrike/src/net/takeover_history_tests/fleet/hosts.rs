@@ -184,8 +184,6 @@ pub(crate) enum Scenario {
     /// H0's loss of [`Scenario::Reenroll`]; inside the census read of loop 0's first designation after the loss,
     /// another writer moves that shard's census slot to another running host.
     SlotMoved,
-    /// H0, H1 and H2 of `trio`, the hosts of its largest partition, crash at once. Three suspects reach the host
-    /// agent's self-suspicion threshold (`host::agent::SELF_SUSPECT`), so no takeover starts (FC12).
     PartitionLossAt,
     /// The loss of [`Scenario::PartitionLossAt`] with the reconciler running. Self-suspicion holds the standbys'
     /// nominations until the reconciler's designation for s2 removes the lost H2 from s2's record, and the standbys
@@ -3304,7 +3302,7 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             ]
         }
         Scenario::PartitionRepairAt => vec![
-            (suspected == BTreeSet::from([1, 2]), SELF_SUSPECT),
+            (suspected == BTreeSet::from([1, 5]), SELF_SUSPECT),
             (taken.len() >= 2, TAKEOVERS),
         ],
         Scenario::PartitionRepair => vec![

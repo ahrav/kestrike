@@ -28,6 +28,7 @@ fn reserve(refusal: crate::failover::standbys::Refusal) -> Refused {
 const H0: u64 = 1001;
 const H1: u64 = 1002;
 const H3: u64 = 1004;
+const H4: u64 = 1005;
 const H5: u64 = 1006;
 
 fn passing(config: &Config) -> Report {
@@ -481,20 +482,15 @@ fn after_owner_and_standby_loss_fresh_hosts_take_the_retained_volumes_over_warm_
     }
 }
 
-/// Above the self-suspicion threshold the partition's loss leads to five designations: s0, s1 and s2 on their new
-/// owners and s3 and s5 for their lost standbys. At the agent's threshold of three (`host::agent::SELF_SUSPECT`) the
-/// three hosts of `trio`'s largest partition are lost (FC12): s0 and s1, whose owners are lost, carry `SelfSuspect`, no
-/// status after the hosts' first report period reads the zone host hold, every volume is retained, and no
-/// nomination starts before the designation that drops the lost H2 from s2's record. With two suspects left H3 then
-/// takes s0 over and H5 takes s1.
 #[test]
-fn a_lost_partition_takes_five_designations_above_the_threshold_and_names_self_suspicion_at_it() {
-    a_lost_partition_takes_five_designations_above_the_threshold_and_names_self_suspicion_at_it_on(
+fn a_lost_partition_of_two_takes_five_designations_and_three_hosts_of_two_partitions_name_self_suspicion()
+ {
+    a_lost_partition_of_two_takes_five_designations_and_three_hosts_of_two_partitions_name_self_suspicion_on(
         1,
     );
 }
 
-fn a_lost_partition_takes_five_designations_above_the_threshold_and_names_self_suspicion_at_it_on(
+fn a_lost_partition_of_two_takes_five_designations_and_three_hosts_of_two_partitions_name_self_suspicion_on(
     root: u64,
 ) {
     let above = passing(&Config::partition_repair(root));
@@ -511,10 +507,10 @@ fn a_lost_partition_takes_five_designations_above_the_threshold_and_names_self_s
         .filter(|(_, _, blocker, _)| *blocker == Blocker::SelfSuspect)
         .map(|(_, shard, ..)| *shard)
         .collect();
-    assert_eq!(suspected, BTreeSet::from([1, 2]));
-    assert_eq!(taken(&at), [(1, H3), (2, H5)]);
-    // The loop reads the zone host hold only on its ticks before the hosts' first reports reach it, the loss's own
-    // round among them, and on none after: the loss of three hosts, the largest partition, trips no hold.
+    assert_eq!(suspected, BTreeSet::from([1, 5]));
+    assert_eq!(taken(&at), [(1, H3), (5, H4)]);
+    // The loop checks the zone host hold only on ticks before the hosts' first reports arrive, including the tick
+    // in the loss round.
     let repaired = (at.recon.designations.iter()).map(|d| d.round).max();
     let repaired = repaired.expect("the designations after the loss");
     assert!(
@@ -3010,7 +3006,7 @@ fn the_repair_and_host_scenarios_pass_on_their_scheduled_roots() {
         (
             "partition-repair",
             2,
-            a_lost_partition_takes_five_designations_above_the_threshold_and_names_self_suspicion_at_it_on,
+            a_lost_partition_of_two_takes_five_designations_and_three_hosts_of_two_partitions_name_self_suspicion_on,
         ),
         (
             "census-full",
@@ -3035,7 +3031,7 @@ fn the_repair_and_host_scenarios_pass_on_their_scheduled_roots() {
         (
             "partition-loss",
             2,
-            host_tests::a_lost_partition_takes_over_above_the_threshold_and_suspects_itself_at_it_on,
+            host_tests::a_lost_partition_of_two_is_taken_over_and_three_hosts_of_two_partitions_stop_the_observers_on,
         ),
         (
             "false-suspicion",

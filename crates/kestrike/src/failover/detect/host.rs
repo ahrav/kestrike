@@ -40,6 +40,19 @@
 //!   healthy heartbeat, for as long as fewer than `return_empty_windows` windows stand empty behind it, and
 //!   counts all the same while `self_suspect` or more silent suspects have been heard healthy since their
 //!   suspicion began. The arbiter's own self-suspicion on an empty vote list never arises here, because a peer with no DEAD vote is not judged.
+//! - PARTITION-ANSWERS: while the observer suspects itself and every peer SELF-SUSPICION counts stands in one
+//!   placement partition, the observer asks every placed host outside that partition, at each window close, about
+//!   each suspect of the partition that the observer stands by for ([`Watch::asks`]). An asked host answers from
+//!   its own receipts: HEARD while a verified heartbeat of the suspect reached it less than `D` windows ago,
+//!   SILENT once the last one is `D` windows old, CANNOT with no heartbeat on record, an untrusted clock or a
+//!   suspect that returns to it. The observer nominates a silent suspect during its self-suspicion once the
+//!   newest answer of every asked host, by round, reads SILENT in the current cycle on an ask issued at most the
+//!   vote lifetime ago, every asked host's newest answer read so at a window close one window or more earlier on
+//!   a lower round, and the arbiter finds the asked hosts in `k` partitions. A HEARD answer ends the cycle, and so
+//!   do a verified heartbeat of a placed host of the partition, a counted peer in another partition, an
+//!   unobserved close, and a sync that changes the placement or a probe key. A cycle starts only after `D` windows
+//!   with no verified heartbeat of a placed host of the partition. Publication, a held nomination,
+//!   [`Watch::revalidate`] and [`Watch::stands`] read one judgment, [`Watch::nomination`].
 //! - DECLARED-FRESH: a peer's declared reading counts, in its local evidence, in [`Watch::liveness`] and so in the
 //!   reading a prober answers with, only from the window close that read it until a heartbeat that reports the
 //!   peer healthy is admitted; the declared reading then reads gray. An unobserved close reads a declaration gray.
@@ -64,6 +77,7 @@
 //!   [`MAX_PROBERS`] probe votes per peer, `D` sent-heartbeat stamps and at most `per_tick` nominations per tick, all
 //!   reserved at construction. Ticks start the nomination pass at a rotating peer, so one owner's targets cannot hold
 //!   the budget every tick.
+//!   A cycle of asks starts only after reserving one answer per placed host.
 //!
 //! Every time is in microseconds on the observer's suspend-aware elapsed clock, the serving table's clock.
 //!
@@ -186,6 +200,17 @@ pub enum Reading {
     Unknown,
 }
 
+/// A placed host reports its own observations of the suspect under PARTITION-ANSWERS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hearing {
+    /// A verified heartbeat of the suspect arrived less than `D` windows ago.
+    Heard,
+    /// The last verified heartbeat of the suspect arrived `D` windows ago or earlier.
+    Silent,
+    /// The host holds no heartbeat of the suspect, distrusts its clock, or hears the suspect return.
+    Cannot,
+}
+
 /// One probe the caller sends through probers outside the suspect's partition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProbeRequest {
@@ -209,6 +234,16 @@ pub struct ProbeReply {
     pub prober: Host,
     pub class: ObserverClass,
     pub reading: Reading,
+}
+
+/// A placed host's answer to an ask of [`Watch::asks`]. The caller authenticates it and binds it to an ask this
+/// `Watch` issued; [`Watch::hear`] checks the ask's cycle and round and the host's placement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Heard {
+    pub request: ProbeRequest,
+    pub prober: Host,
+    pub class: ObserverClass,
+    pub hearing: Hearing,
 }
 
 /// A nomination of `shard`'s record `(g, owner, E)`, decided under the owner's observation `generation`. The caller
@@ -262,6 +297,33 @@ const NO_VOTE: Vote = Vote {
     reading: Liveness::Unknown,
 };
 
+/// A peer's cycle of asks under PARTITION-ANSWERS. `round` is 0 while the observer asks nothing about the peer.
+#[derive(Debug, Clone, Copy, Default)]
+struct Asking {
+    cycle: u64,
+    round: u32,
+    /// The window close that issued the current round's ask.
+    issued: u64,
+    /// The round and the window close at which every asked host's newest answer first read SILENT and counted.
+    swept: Option<(u32, u64)>,
+}
+
+/// A placed host's newest answer of a cycle, by round. Round 0 holds no answer.
+#[derive(Debug, Clone, Copy)]
+struct Answer {
+    round: u32,
+    issued: u64,
+    class: ObserverClass,
+    silent: bool,
+}
+
+const NO_ANSWER: Answer = Answer {
+    round: 0,
+    issued: 0,
+    class: ObserverClass(0),
+    silent: false,
+};
+
 #[derive(Debug)]
 struct Watched {
     host: Host,
@@ -299,6 +361,9 @@ struct Watched {
     nominated_at: Option<u64>,
     returned_at: Option<u64>,
     returned: bool,
+    asking: Asking,
+    /// While a cycle asks, `answers[i]` is the answer of the host at `placement[i]`.
+    answers: Vec<Answer>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -309,6 +374,17 @@ enum Opening {
 }
 
 impl Watched {
+    /// Ends the peer's cycle of asks; [`Watch::hear`] then refuses each answer to it as `Stale`.
+    fn unask(&mut self) {
+        if self.asking.round != 0 {
+            self.asking = Asking {
+                cycle: self.asking.cycle + 1,
+                ..Asking::default()
+            };
+            self.answers.clear();
+        }
+    }
+
     fn restart(&mut self, phase: Phase) {
         self.count = 0;
         self.floor = None;
@@ -392,6 +468,10 @@ pub struct Watch {
     detector: Detector,
     peers: Vec<Watched>,
     placement: Vec<(Host, Partition)>,
+    /// The receipt time of the last verified heartbeat of each placed host that the table did not track.
+    outside: Vec<(Host, u64)>,
+    /// The partition whose owners the observer asks about under PARTITION-ANSWERS.
+    asking: Option<Partition>,
     targets: Vec<StandbyTarget>,
     scratch: Vec<StandbyTarget>,
     outbox: Vec<Nominated>,
@@ -486,6 +566,8 @@ impl Watch {
             detector: Detector::new(bounds.detect).map_err(WatchRefusal::Detect)?,
             peers: reserve(bounds.detect.hosts)?,
             placement: reserve(bounds.detect.hosts)?,
+            outside: reserve(bounds.detect.hosts)?,
+            asking: None,
             targets: reserve(bounds.shards)?,
             scratch: reserve(bounds.shards)?,
             outbox: reserve(bounds.per_tick)?,
@@ -657,6 +739,10 @@ impl Watch {
             keep
         });
         let placed = |h: Host| partition_of(placement, h);
+        if self.placement != placement || !probes.is_empty() {
+            self.peers.iter_mut().for_each(Watched::unask);
+            self.outside.retain(|(h, _)| placed(*h).is_some());
+        }
         let quorum = self.bounds.arbiter.k;
         for p in &mut self.peers {
             let moved = p.probers[..p.count]
@@ -744,6 +830,8 @@ impl Watch {
                 nominated_at: None,
                 returned_at: None,
                 returned: false,
+                asking: Asking::default(),
+                answers: Vec::new(),
             });
         }
         for i in 0..self.peers.len() {
@@ -772,6 +860,7 @@ impl Watch {
             p.vetoed = [None; MAX_PROBERS];
             p.returned_at = None;
             p.returned = false;
+            p.unask();
             p.restart(Phase::Idle);
         }
         Ok(())
@@ -829,6 +918,13 @@ impl Watch {
             .map_err(|refusal| (WatchRefusal::Beat(refusal), None))?;
         let tracked = self.peers.iter().position(|p| p.host == header.host);
         let Some(i) = tracked else {
+            if let Some(partition) = partition_of(&self.placement, header.host) {
+                match self.outside.iter_mut().find(|(h, _)| *h == header.host) {
+                    Some(heard) => heard.1 = heard.1.max(now),
+                    None => self.outside.push((header.host, now)),
+                }
+                self.heard_in(partition);
+            }
             let sent_at = self.acked(&header, now);
             let outside = Outside {
                 host: header.host,
@@ -893,11 +989,15 @@ impl Watch {
             p.vetoed = [None; MAX_PROBERS];
             p.returned_at = None;
             p.returned = false;
+            p.unask();
             p.restart(Phase::Idle);
         }
         p.boot = Some(boot);
         p.stamp_floor = p.stamp_floor.max(header.booted_at_us);
         p.received = p.received.max(Some(now));
+        let partition = p.partition;
+        self.heard_in(partition);
+        let p = &mut self.peers[i];
         if header.healthy || reboot {
             p.nominated_at = None;
         }
@@ -1123,7 +1223,7 @@ impl Watch {
     /// Closes every window due at `now` and publishes the nominations the evidence supports, at most `per_tick`.
     /// A window closes unobserved, at `now`, when `now` is at least one window past its end or an observer pause
     /// preceded it. `healthy` is the observer's own health. Returns the repair demand while the observer suspects
-    /// itself, when the tick publishes nothing.
+    /// itself.
     ///
     /// # Errors
     ///
@@ -1183,6 +1283,7 @@ impl Watch {
                 }
             }
             if !observed {
+                p.unask();
                 p.restart(Phase::Open(1));
                 continue;
             }
@@ -1198,9 +1299,24 @@ impl Watch {
             // Invariant: `fits(now)` above covers the dwell.
             self.suspect_until = Some(now + self.bounds.arbiter.dwell);
         }
-        if let Some(until) = self.suspect_until.filter(|&u| now < u) {
+        let demand = self.suspect_until.filter(|&u| now < u);
+        let lone = demand.and_then(|_| self.lone());
+        self.asking = lone.filter(|&partition| !self.hears_in(partition, now));
+        for i in 0..self.peers.len() {
+            self.ask(i, now);
+        }
+        if let Some(until) = demand {
+            let at = Judged {
+                now,
+                clock,
+                suspecting: true,
+                braked: self.braked(healthy),
+            };
             for i in 0..self.peers.len() {
-                self.start_wait(i, now);
+                match self.peers[i].asking.round {
+                    0 => self.start_wait(i, now),
+                    _ => self.decide(i, at),
+                }
             }
             return Ok(Some(RepairDemand { suspects, until }));
         }
@@ -1330,10 +1446,16 @@ impl Watch {
             return Err(Decline::StaleSuspicion);
         }
         let mut votes = [NO_VOTE; MAX_PROBERS];
-        let mut counted = 0;
-        for (vote, _) in (self.counting(p, now)).filter(|(_, read)| confirms(suspicion, *read)) {
-            votes[counted] = vote;
-            counted += 1;
+        let silent = suspicion.failure == Failure::Silent;
+        let answered = (suspecting && silent).then(|| self.answered(p, now, &mut votes));
+        let answered = answered.flatten();
+        let mut counted = answered.unwrap_or(0);
+        if answered.is_none() {
+            let confirming = |(_, read): &(Vote, Suspicion)| confirms(suspicion, *read);
+            for (vote, _) in self.counting(p, now).filter(confirming) {
+                votes[counted] = vote;
+                counted += 1;
+            }
         }
         if counted == 0 {
             return Err(Decline::Quorum);
@@ -1343,7 +1465,7 @@ impl Watch {
             &self.bounds.arbiter,
             &Nomination {
                 now,
-                observer_healthy: !suspecting,
+                observer_healthy: !suspecting || answered.is_some(),
                 observation: Observation {
                     generation: peer.generation(),
                     target,
@@ -1422,29 +1544,176 @@ impl Watch {
     /// The peers that hold a suspicion, no ALIVE veto, no fresh declared reading, no recovery from a
     /// declared hold and no return from a silent suspicion, the count SELF-SUSPICION compares with `self_suspect`.
     fn suspected(&self) -> usize {
-        let (mut counted, mut heard, mut returned) = (0, 0, 0);
-        for p in &self.peers {
-            let peer = peer_of(&self.detector, p.slot);
-            let (declares, recovers) = (peer.declares(), peer.recovers());
-            #[cfg(test)]
-            let declares = declares && !super::tests::plant("declared-counts");
-            #[cfg(test)]
-            let recovers = recovers && !super::tests::plant("recovering-counts");
-            if p.vetoed() || peer.suspicion().is_none() || declares || recovers {
+        self.counted().count()
+    }
+
+    fn counted(&self) -> impl Iterator<Item = &Watched> {
+        let returned = |p: &&Watched| self.suspect(p).is_some_and(|(returned, _)| returned);
+        let all = self.peers.iter().filter(returned).count() >= self.bounds.self_suspect;
+        let counts = move |p: &&Watched| self.suspect(p).is_some_and(|(_, heard)| all || !heard);
+        self.peers.iter().filter(counts)
+    }
+
+    fn suspect(&self, p: &Watched) -> Option<(bool, bool)> {
+        let peer = peer_of(&self.detector, p.slot);
+        let (declares, recovers) = (peer.declares(), peer.recovers());
+        #[cfg(test)]
+        let declares = declares && !super::tests::plant("declared-counts");
+        #[cfg(test)]
+        let recovers = recovers && !super::tests::plant("recovering-counts");
+        if p.vetoed() || peer.suspicion().is_none() || declares || recovers {
+            return None;
+        }
+        let silent = matches!(p.liveness, Liveness::Dead(s) if s.failure == Failure::Silent)
+            || (peer.suspicion()).is_some_and(|s| s.failure == Failure::Silent);
+        Some((silent && p.returned, silent && self.heard_within_return(p)))
+    }
+
+    fn lone(&self) -> Option<Partition> {
+        let mut counted = self.counted();
+        let first = counted.next()?.partition;
+        counted.all(|p| p.partition == first).then_some(first)
+    }
+
+    pub(crate) fn onset(&self) -> u64 {
+        u64::from(self.bounds.detect.d) * self.bounds.detect.h
+    }
+
+    fn hears_in(&self, partition: Partition, now: u64) -> bool {
+        let recent = |at: u64| now.saturating_sub(at) < self.onset();
+        let tracked = |p: &Watched| p.partition == partition && p.received.is_some_and(recent);
+        let placed = |h: Host| partition_of(&self.placement, h) == Some(partition);
+        self.peers.iter().any(tracked)
+            || (self.outside.iter()).any(|&(h, at)| recent(at) && placed(h))
+    }
+
+    fn heard_in(&mut self, partition: Partition) {
+        if self.asking == Some(partition) {
+            self.asking = None;
+            self.peers.iter_mut().for_each(Watched::unask);
+        }
+    }
+
+    fn ask(&mut self, i: usize, now: u64) {
+        let p = &self.peers[i];
+        let peer = peer_of(&self.detector, p.slot);
+        let stands_by = self.targets.iter().any(|t| t.target.owner == p.host);
+        if self.asking != Some(p.partition) || peer.suspicion().is_none() || !stands_by {
+            return self.peers[i].unask();
+        }
+        let (closed, places) = (peer.window_at(), self.placement.len());
+        let swept = self.silent_since(p, now).is_some();
+        let p = &mut self.peers[i];
+        if p.asking.round == 0 {
+            if p.answers.try_reserve_exact(places).is_err() {
+                return;
+            }
+            p.answers.resize(places, NO_ANSWER);
+        } else if closed == p.asking.issued {
+            return;
+        } else if p.asking.swept.is_none() && swept {
+            p.asking.swept = Some((p.asking.round, closed));
+        }
+        match p.asking.round.checked_add(1) {
+            Some(round) => (p.asking.round, p.asking.issued) = (round, closed),
+            None => p.unask(),
+        }
+    }
+
+    fn silent_since(&self, p: &Watched, now: u64) -> Option<u32> {
+        let reach = self.reach();
+        let mut least = u32::MAX;
+        for (at, &(host, partition)) in self.placement.iter().enumerate() {
+            if host == self.own || partition == p.partition {
                 continue;
             }
-            let silent = matches!(p.liveness, Liveness::Dead(s) if s.failure == Failure::Silent)
-                || (peer.suspicion()).is_some_and(|s| s.failure == Failure::Silent);
-            returned += usize::from(silent && p.returned);
-            match silent && self.heard_within_return(p) {
-                true => heard += 1,
-                false => counted += 1,
+            let answer = p.answers.get(at).filter(|answer| answer.silent)?;
+            if answer.issued.saturating_add(reach) < now {
+                return None;
             }
+            least = least.min(answer.round);
         }
-        match returned >= self.bounds.self_suspect {
-            true => counted + heard,
-            false => counted,
+        Some(least)
+    }
+
+    fn answered(&self, p: &Watched, now: u64, votes: &mut [Vote; MAX_PROBERS]) -> Option<usize> {
+        let (round, at) = p.asking.swept?;
+        let renewed = self.silent_since(p, now).is_some_and(|least| least > round);
+        let waited = now >= at.saturating_add(self.bounds.detect.h);
+        if !renewed || !waited || self.lone() != Some(p.partition) {
+            return None;
         }
+        let generation = peer_of(&self.detector, p.slot).generation();
+        let limit = MAX_PROBERS.min(self.bounds.arbiter.hosts);
+        let mut counted = 0;
+        for (at, &(host, partition)) in self.placement.iter().enumerate() {
+            let asked = host != self.own && partition != p.partition;
+            let covered = votes[..counted].iter().any(|v| v.partition == partition);
+            if !asked || covered || counted == limit {
+                continue;
+            }
+            votes[counted] = Vote {
+                partition,
+                class: p.answers[at].class,
+                round: 1,
+                reading: Liveness::Dead(Suspicion {
+                    generation,
+                    failure: Failure::Silent,
+                    since: p.answers[at].issued,
+                }),
+            };
+            counted += 1;
+        }
+        Some(counted)
+    }
+
+    pub fn hear(&mut self, heard: Heard) -> Result<(), WatchRefusal> {
+        let request = heard.request;
+        let tracked = self.peers.iter().position(|p| p.host == request.suspect);
+        let i = tracked.ok_or(WatchRefusal::Stale)?;
+        let peer = peer_of(&self.detector, self.peers[i].slot);
+        let (generation, closed) = (peer.generation(), peer.window_at());
+        let p = &mut self.peers[i];
+        let asked = (1..=p.asking.round).contains(&request.round);
+        if request.generation != generation
+            || request.cycle != p.asking.cycle
+            || !asked
+            || request.issued > closed
+        {
+            return Err(WatchRefusal::Stale);
+        }
+        let placed = self.placement.iter().position(|(h, _)| *h == heard.prober);
+        let at = placed.ok_or(WatchRefusal::Prober)?;
+        if heard.prober == self.own || self.placement[at].1 == p.partition {
+            return Err(WatchRefusal::Prober);
+        }
+        if heard.hearing == Hearing::Heard {
+            p.unask();
+            return Ok(());
+        }
+        let answer = p.answers.get_mut(at).ok_or(WatchRefusal::Stale)?;
+        if answer.round >= request.round {
+            return Err(WatchRefusal::Stale);
+        }
+        *answer = Answer {
+            round: request.round,
+            issued: request.issued,
+            class: heard.class,
+            silent: heard.hearing == Hearing::Silent,
+        };
+        Ok(())
+    }
+
+    pub fn asks(&self) -> impl Iterator<Item = ProbeRequest> + '_ {
+        let asking = self.peers.iter().filter(|p| p.asking.round != 0);
+        asking.map(|p| ProbeRequest {
+            suspect: p.host,
+            partition: p.partition,
+            generation: peer_of(&self.detector, p.slot).generation(),
+            cycle: p.asking.cycle,
+            round: p.asking.round,
+            issued: p.asking.issued,
+        })
     }
 
     /// A `true` result means a nomination at `now` accepts `clock`.
