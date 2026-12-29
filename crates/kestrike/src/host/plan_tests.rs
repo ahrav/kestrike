@@ -6686,13 +6686,31 @@ fn changed(stepping: Stepping) -> (u64, u64) {
     changed_over(lab().0, (1, CHANGE_SECONDS), stepping)
 }
 
-fn changed_over(config: Config, (tenures, seconds): (u64, u64), stepping: Stepping) -> (u64, u64) {
+fn changed_over(config: Config, span: (u64, u64), stepping: Stepping) -> (u64, u64) {
+    let left = changed_each(config, span, (CHANGE_ROUNDS, stepping));
+    (left.acknowledged, left.refused)
+}
+
+#[derive(Debug)]
+struct Changed {
+    published: u64,
+    acknowledged: u64,
+    refused: u64,
+    record: ShardRecord,
+}
+
+fn changed_each(
+    config: Config,
+    (tenures, seconds): (u64, u64),
+    (pace, stepping): (u64, Stepping),
+) -> Changed {
     let plan = planned(&config).expect("the configuration plans");
     let mut volume = Volume::fresh(&plan, config.volume_bytes);
     let object = vec![0x5A_u8; 1024];
-    let changes = seconds * 10_000 / CHANGE_ROUNDS;
+    let changes = seconds * 10_000 / pace;
     let named = |change: u64| (object_key((change % 16) as u8 + 1), 1 + change / 16);
     let (mut put_next, mut refused, mut acknowledged) = (0_u64, 0_u64, 0_u64);
+    let mut published = 0_u64;
     let mut cached: Vec<u64> = Vec::new();
     for tenure in 0..tenures {
         let (first, last) = (tenure * changes, tenure + 1 == tenures);
@@ -6736,13 +6754,14 @@ fn changed_over(config: Config, (tenures, seconds): (u64, u64), stepping: Steppi
                 round.stop.store(true, Ordering::Relaxed);
                 return;
             }
-            let due = rounds >= began + (put_next - first) * CHANGE_ROUNDS;
+            let due = rounds >= began + (put_next - first) * pace;
             if put_next == first + changes || (upload.is_none() && (ended || !due)) {
                 return;
             }
             match put(client, &mut upload, named(put_next), &object, round.now).0 {
                 None => return,
                 Some(UploadOutcome::Published) => {
+                    published += 1;
                     waiting.push((put_next, rounds + CACHED_ROUNDS, None));
                 }
                 Some(UploadOutcome::Failed(Status::ObjectPressure)) => refused += 1,
@@ -6765,7 +6784,12 @@ fn changed_over(config: Config, (tenures, seconds): (u64, u64), stepping: Steppi
             volume = cut;
         }
     }
-    (acknowledged, refused)
+    Changed {
+        published,
+        acknowledged,
+        refused,
+        record: volume.shard(),
+    }
 }
 
 #[test]
