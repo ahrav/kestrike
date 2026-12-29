@@ -374,7 +374,7 @@ fn a_hold_that_would_split_the_largest_record_s_room_returns_its_extent() {
 
 #[test]
 fn a_failed_run_holds_every_member_s_extent_up_to_the_entry_cap() {
-    use super::volume_fixture::{DEPTH, attach_sized, maintenance_len, pools_on};
+    use super::volume_fixture::{DEPTH, OfKind, attach_sized, maintenance_len, pools_on};
     for (members, last_first, best_fit) in [
         (64usize, false, false),
         (65, false, false),
@@ -407,6 +407,7 @@ fn a_failed_run_holds_every_member_s_extent_up_to_the_entry_cap() {
             (members as u32 + 3, buffer),
             maintenance_len(),
         );
+        let _hdd = OfKind::hold(|facts| facts.kind = crate::bind::DeviceKind::Hdd);
         let (volume, control) = attach_sized(&storage, &buffers, DEPTH, buffer, 16 << 20)
             .expect("premise: the device holds the volume and admits the join");
         let mut dev = Device { volume, control };
