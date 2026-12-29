@@ -11507,6 +11507,11 @@ fn a_full_owner_whose_1_000_000_residents_were_each_read_makes_room_inside_a_put
             DeviceKind::Nvme => 1_000_064 / 256 + 87_700 * 80 / 1_000,
             _ => 1_000_064 / 1_024 + 58_480 * 80 / 1_000,
         };
+        let stated = match kind {
+            DeviceKind::Nvme => 3_906 + 7_016,
+            _ => 976 + 4_678,
+        };
+        assert_eq!(floor, stated, "{kind:?}");
         assert_eq!(
             read,
             1_000_064 - floor,
