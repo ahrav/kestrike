@@ -34,7 +34,7 @@ pub(super) type Held<'h> =
     dyn FnMut(&Sources, &Text, &Text) -> Result<Option<Vec<u8>>, Refusal> + 'h;
 
 /// Whether an id resolves to itself as a commit, as [`own_commit`] asks Git from `sources`. The
-/// report asks it for a campaign's baseline, at which it reads no blob.
+/// report asks it for a campaign's baseline, where it is the report's one read.
 pub(super) type Own<'o> = dyn FnMut(&Sources, &Text) -> Result<(), Refusal> + 'o;
 
 /// The hit gate's result and bound runs for the campaign's `hit_gate` reference, its commit and its
@@ -116,8 +116,8 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// and before the two arms are compared. The campaign's shape admits each by its spelling, forty
 /// hexadecimal digits, which the id of an annotated tag has too, and Git peels such an id to the
 /// commit under it. Each read at the revision is [`held_show`], which refuses an id that Git
-/// resolves to another commit and one it resolves to none; the baseline, at which `report` reads
-/// no record, takes one call of [`own_commit`] ahead of the id's derivation, for every campaign
+/// resolves to another commit and one it resolves to none; the baseline takes one call of
+/// [`own_commit`], the report's one read there, ahead of the id's derivation, for every campaign
 /// that names a policy and a baseline, whatever the registration gave. A refusal at the revision
 /// is the registration's reason, and above `LAST_TARGETLESS` with a target the registered
 /// target's as well; a refusal at the baseline is a reason that ends `, so the campaign's baseline
@@ -126,10 +126,10 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// does not state the pin's version. Each withholds `retained`, the ticket's verdict, the hit
 /// gate's result and its samples, as an unestablished registration does. The comparison still
 /// names both arms as the campaign writes them, and it names one build run as both arms only
-/// where two equal arms are a commit's own id. So a checkout that lacks the baseline's commit, a
-/// shallow clone of the candidate among them, gives a reason where the baseline was never read
-/// before. An id that passes is a commit's own and dates nothing, and no check ties a block to the
-/// build of its arm.
+/// where two equal arms are a commit's own id. A checkout that lacks the baseline's commit, as a
+/// shallow clone of the candidate does, gives the baseline's reason, so a report of a revision
+/// contrast needs both commits in its clone. An id that passes is a commit's own id; the commit's
+/// date and the build of each arm stay the campaign's declarations.
 ///
 /// `records` and `log` are what [`load`](super::load) returns; `document` is a manifest that passed
 /// the whole-manifest check of [`read_document`](crate::hit_gate::read_document) and the hit gate's
@@ -532,8 +532,8 @@ fn report_with(
         _ => None,
     };
     // The baseline's id is held to a commit's own before the campaign id is derived from it and
-    // before the two arms are compared. No record is read at the baseline, so this lookup is the
-    // one that shows the checkout holds it.
+    // before the two arms are compared. This lookup is the report's one read at the baseline, and
+    // it shows that the checkout holds the commit.
     let unestablished = match baseline {
         None => None,
         Some([id, _]) => match own(sources, id) {

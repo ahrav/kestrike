@@ -216,8 +216,8 @@
 //!   under it: such an id gives the reason `revision '<id>' is the id of no commit: it resolves to
 //!   commit <commit>`, and an id of no commit of the checkout, as in a clone that lacks it, gives
 //!   `revision '<id>' names no commit of this repository`, each in the place of every record read
-//!   there, so the receipt binds no gate samples and credits the id with no record of the commit
-//!   under a tag. A commit that lacks one of
+//!   there, so the receipt credits a record to a commit's own id alone, and a receipt with such a
+//!   reason binds no gate samples. A commit that lacks one of
 //!   the three records the campaign names at `verification/measurement/`, or holds it under
 //!   another digest, gives a reason of the receipt and binds no gate samples; the commit is the
 //!   hit gate's candidate, whose hash seeds every run's schedule and workload, so the records
@@ -310,8 +310,8 @@
 //!   commit as arm B on the block's class and posture and takes the bound verdict. Blocks, a
 //!   calibration and a safety manifest belong to a campaign with a contrast alone.
 //! - `baseline`, `{commit, patch_sha256}` of a revision contrast's arm A, and only of one. `report`
-//!   reads no record at the baseline and asks Git one thing of it, in the checkout `report` runs
-//!   in: that `commit` resolves to itself as a commit. The id of an annotated tag and an id of no
+//!   makes one read at the baseline: it asks Git, in the checkout `report` runs in, to resolve
+//!   `commit` to itself as a commit. The id of an annotated tag and an id of no
 //!   commit of the checkout each give the reason `revision` above states for them, ending `, so the
 //!   campaign's baseline is unestablished`: under an earlier policy the campaign then reads
 //!   `inconclusive` and not `retained`, and under the records' policy the bound verdict reads
@@ -319,8 +319,8 @@
 //!   both commits in the clone: a shallow clone of the candidate that lacks the baseline's commit
 //!   draws that reason. A baseline equal to the campaign's revision, where the id is a commit's
 //!   own, runs one build as both arms: it is a comparison
-//!   reason, so the bound verdict reads `INCONCLUSIVE`. Equal arms whose id is no commit's own
-//!   draw the reasons of the id and name no build.
+//!   reason, so the bound verdict reads `INCONCLUSIVE`. Equal arms whose id fails that check draw
+//!   the reasons of the id in that reason's place.
 //! - `target`, a revision contrast's optional `{receipt: {path, sha256}, cell}`: the
 //!   measurement-frame receipt and the cell key of the binding term the optimization attacks; the
 //!   receipt must hold that cell, whose identity values name the target's class and field. Under a

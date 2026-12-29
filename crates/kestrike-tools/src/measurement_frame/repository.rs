@@ -126,7 +126,7 @@ impl Sources {
 /// # Errors
 ///
 /// `git_show` refuses with `revision '<revision>' names no commit of this repository` an empty
-/// `revision`, for which it starts no Git, and one for which Git's lookup of
+/// `revision`, ahead of any start of Git, and one for which Git's lookup of
 /// `<revision>^{commit}` exits other than 0. It returns the refusals and faults of the blob's
 /// read: a path that names no readable blob, a blob past the limit of `sources`, a blob Git
 /// cannot print, an object id or a size Git prints off its form, and a Git that does not start.
@@ -147,14 +147,14 @@ pub fn git_show(
 ///
 /// Git peels the id of an annotated tag, also of a tag of a tag, to the commit under it, and
 /// resolves a unique abbreviation and a branch to a commit: each prints another id than it was
-/// given, so none of them passes. An id that passes is the id of a commit of the repository of
-/// `sources`. It dates nothing: the check does not show when the commit was made or what was built
-/// from it.
+/// given, so `own_commit` refuses each. An id that passes is the id of a commit of the repository
+/// of `sources`. The check establishes the id's kind alone: the commit's date and the build made
+/// from it stay the caller's to establish.
 ///
 /// # Errors
 ///
 /// `own_commit` refuses with `revision '<id>' names no commit of this repository` an empty `id`,
-/// for which it starts no Git, and one for which the lookup exits other than 0: an id of no
+/// ahead of any start of Git, and one for which the lookup exits other than 0: an id of no
 /// object, as in a clone that lacks the commit, and the id of a tree or a blob. It refuses with
 /// `revision '<id>' is the id of no commit: it resolves to commit <commit>` an `id` for which Git
 /// prints another id, `<commit>`. A Git that does not start, and an `id` that cannot be encoded
@@ -212,7 +212,7 @@ fn parsed(sources: &Sources, name: &Text) -> Result<Output, Refusal> {
 
 /// `resolved` returns what Git prints for the commit that `revision` resolves to, without the white
 /// space at both ends, or `None` where the lookup of `<revision>^{commit}` exits other than 0. An
-/// empty `revision` resolves to nothing and starts no Git.
+/// empty `revision` gives `None` ahead of any start of Git.
 fn resolved(sources: &Sources, revision: &Text) -> Result<Option<Vec<u8>>, Refusal> {
     if revision.is_empty() {
         return Ok(None);

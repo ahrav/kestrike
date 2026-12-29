@@ -68,9 +68,9 @@ pub type Derived = [(&'static str, Control); 2];
 /// one-build reason where the baseline equals the revision as the campaign writes them and `admitted`
 /// holds, each failed check of each block in group
 /// order, then the outcome keys that no contrast reads. Two written arms that are equal are one
-/// commit id and one patch digest, so the baseline's check answers for both, and arms that are no
-/// commit's own id name no build: the reasons of their ids stand in the receipt, and the section
-/// still names both arms as written. The family reason and a stratum's pooled reason
+/// commit id and one patch digest, so the baseline's check answers for both; where `admitted` is
+/// false the reasons of the ids stand in the receipt in that reason's place, and the section
+/// names both arms as written. The family reason and a stratum's pooled reason
 /// stand in the reasons of each of its entries, ahead of the member's input reasons. Each group's count
 /// enters `blocks` through [`Object::insert`], which compares the key with every member before it, so
 /// building `blocks` takes quadratic time in the number of groups.
