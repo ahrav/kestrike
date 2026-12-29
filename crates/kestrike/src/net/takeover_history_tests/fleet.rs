@@ -31,8 +31,9 @@
 //! `reconcile::REPAIR_SETTLE_ROUNDS` in a reconciler scenario, `within_share` HOST-SHARE over each host's seeded
 //! roles, or in a reconciler scenario over the shape's static roles bound and each host's round-sampled peak of roles,
 //! `untouched` the shards that serve through another shard's recovery, whose only store requests are their own
-//! duties' record views and, in a host scenario, their standby's wait, at most two record reads and no write a view
-//! period, and `census` fleet oracle F4 in a reconciler scenario.
+//! duties' record views, one record view of each deposed tenure of the shard and, in a host scenario, their
+//! standby's wait, at most two record reads and no write a view period, and `census` fleet oracle F4 in a reconciler
+//! scenario.
 //! A run on the `az` or the `large` layout also fills `fenced` from `oracles::fenced_before_admission`: each tenure's
 //! fence commits precede its first admitted operation.
 //!
