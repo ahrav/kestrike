@@ -20,7 +20,7 @@ use crate::storage::CacheVersion;
 use crate::storage::page_coverage::Fencing;
 use crate::storage::{
     BeginError, Decision, Disk, EngineBudget, EngineBudgetExceeded, FillAttempt, FillFailure,
-    FillPublishError, FillReserveError, IO_UNIT, Ineligible, NicHold, PlacingFill, Platform,
+    FillPublishError, FillReserveError, IO_UNIT, Ineligible, Kept, NicHold, PlacingFill, Platform,
     PutClass, ReceiveError, SMALL_EXTENT, SuffixShort, Volume, WorkBudget, WorkKind, WritableFill,
     expired,
 };
@@ -296,6 +296,8 @@ pub struct Put<'s, 'a, P: Platform> {
     /// clears this.
     staged: bool,
     recording: bool,
+    /// `busy` records that publication returned the fill for retry. The `Stage::Ready` failure path reports `Contended` when `busy` is set and `recording` is false.
+    busy: bool,
     /// Stores the `SuffixShort` reported at PREPARE or at the latest claim check. `None` means the check admitted the PUT, including when the capture mutex was busy.
     journal: Option<SuffixShort>,
     class: Option<PutClass>,
@@ -729,6 +731,10 @@ pub struct PutReport {
     /// Receives the volume refused with a terminal error, on any stage's path; each such PUT also ends through `fail` and counts once more below.
     pub failed_receive: u64,
     pub failed_publish: u64,
+    /// `publish_retried` counts publications that returned their fill in [`Kept::Fill`].
+    pub publish_retried: u64,
+    /// `publish_followed` counts publications that left [`Kept::Followed`]; each also increments `failed_publish`.
+    pub publish_followed: u64,
     /// PUTs that ended with a failure status, by status: `TimedOut` or `UnknownOutcome`, `Cancelled`, and every other status.
     pub failed_timed_out: u64,
     pub cancelled: u64,
@@ -1871,6 +1877,7 @@ impl<'m> PutCore<'m> {
             quiet: 0,
             staged: false,
             recording: false,
+            busy: false,
             journal: None,
             class: None,
             ahead: Ahead::Unasked,
@@ -2867,6 +2874,10 @@ impl<'m> PutCore<'m> {
                     self.report.failed_publish += 1;
                     publish_status(FillPublishError::History)
                 }
+                Some(Stage::Ready(_)) if put.busy => {
+                    self.report.failed_publish += 1;
+                    publish_status(FillPublishError::Contended)
+                }
                 _ => put.ending(Status::TimedOut),
             };
             self.fail(requests, serve, table, status, now_us);
@@ -3142,8 +3153,12 @@ impl<'m> PutCore<'m> {
                     } else if progress.is_ready() {
                         self.publish(requests, serve, volume, table, coverage, (false, now_us));
                     } else if progress.submitted_units < progress.len_units {
-                        // A staged segment waits for its submit.
-                        self.consume(requests, serve, volume, receive, table, now_us);
+                        if fill.is_bound() {
+                            self.publish(requests, serve, volume, table, coverage, (false, now_us));
+                        } else {
+                            // A staged segment waits for its submit.
+                            self.consume(requests, serve, volume, receive, table, now_us);
+                        }
                     } else {
                         put.quiet = progress.outstanding_commands;
                         if fill.tag_writes(volume, slot) {
@@ -3972,7 +3987,14 @@ impl<'m> PutCore<'m> {
             self.fail(requests, serve, table, status, now_us);
             return;
         }
-        let published = fill.publish(volume, expires_at, tries, &mut WorkBudget::new(work));
+        let mut kept = Kept::Nothing;
+        let published = fill.publish_keeping(
+            volume,
+            expires_at,
+            tries,
+            &mut WorkBudget::new(work),
+            &mut kept,
+        );
         match published {
             Ok(lease) => {
                 drop(lease);
@@ -3983,6 +4005,18 @@ impl<'m> PutCore<'m> {
                 self.end(requests, table, Some(terminal), None, now_us);
             }
             Err(error) => {
+                match kept {
+                    Kept::Fill(fill) => {
+                        self.departed.retract((fill.shard(), fill.serial()));
+                        put.stage = Some(Stage::Ready(fill));
+                        put.busy = true;
+                        self.wait(table.slot());
+                        self.report.publish_retried += 1;
+                        return;
+                    }
+                    Kept::Followed => self.report.publish_followed += 1,
+                    Kept::Nothing => {}
+                }
                 self.report.failed_publish += 1;
                 self.lost |= error == FillPublishError::Lost;
                 self.fail(requests, serve, table, publish_status(error), now_us);
@@ -4115,6 +4149,14 @@ impl Departed {
         match self.fills.iter_mut().find(|slot| slot.is_none()) {
             Some(slot) => *slot = Some(fill),
             None => self.more = true,
+        }
+    }
+
+    fn retract(&mut self, fill: (ShardIndex, u64)) {
+        if let Some(slot) = self.fills.iter_mut().rev().find(|slot| slot.is_some())
+            && *slot == Some(fill)
+        {
+            *slot = None;
         }
     }
 }
