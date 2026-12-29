@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 75 |
+| Revision | 76 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -499,7 +499,10 @@
   page job is throttled it holds every page write, for that span at first and for twice as long behind each
   further such job, up to the view period (`Done::Page` in `host/duties.rs`). The job behind such a hold
   writes another held page ahead of the throttled ones, and in a larger job the pages whose wait ended go
-  first in at most half of it, so a page the store throttles without end takes no other page's writes. Where
+  first in at most half of it, so a page the store throttles without end takes no other page's writes. While
+  sixteen throttled pages wait, a job begins no other page and writes the waiting pages whose wait ended,
+  the oldest first (`Duties::cover` in `host/duties.rs`), so sixteen pages that the store throttles without
+  end hold the writes of every other page. Where
   the store throttled at
   least half of a page job's writes, the writes of pages tried again behind a throttle left out, the owner's
   next page job carries as many pages as that job had answered; where it throttled none of those writes, or

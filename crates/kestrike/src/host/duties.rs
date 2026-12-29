@@ -937,12 +937,16 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let lowest = self.page_after.is_none();
         let follows = !requests.is_empty();
         let most = if self.page_single { 1 } else { self.page_most };
-        let ahead = requests.len() + most.saturating_sub(requests.len()) / 2;
+        let stays = self.page_waiting.len() >= AT_ONCE;
+        let ahead = match stays {
+            true => most,
+            false => requests.len() + most.saturating_sub(requests.len()) / 2,
+        };
         if self.cover_due(owner, &mut requests, ahead, now).is_err() {
             return withdrawn(owner);
         }
         let (mut found, mut lapped) = (false, false);
-        while requests.len() < most {
+        while !stays && requests.len() < most {
             match owner.cover_begin_past(self.page_after, &self.page_waiting, now) {
                 Ok(Some(request)) => {
                     self.page_after = Some(request.page());
