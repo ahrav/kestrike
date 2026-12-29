@@ -863,13 +863,18 @@ fn every_stored_hold_parks_at_the_count_and_none_one_attempt_under_it() {
 /// Over a record at the count, with the hold of a load refused for the recovery clock stored, the fallback is
 /// called under each exit a bring-up returns with its owner in custody. A hold at the tenure and an unwound
 /// turn come back as the park at that tenure; a stop, a rerun for the volume's metadata, a hold at a later
-/// tenure, a deposed end, a request to retire and a fault each stand as they were returned. A decision that
-/// read the record alone would park the request to retire, whose park publishes no request.
+/// tenure, a deposed end, a request to retire and a fault each stand as they were returned. A hold at the tenure
+/// and an unwound turn stand as well over a stored read of the same checkpoint and figure that names another
+/// tenure or another active volume than the owner's. A decision that
+/// read the record alone would park the request to retire, whose park publishes no request, and one that took
+/// the count of any stored read would park a start on another tenure's record.
 #[test]
 fn at_the_count_no_exit_but_a_hold_at_the_tenure_and_an_unwound_turn_parks() {
+    use crate::failover::records::VolumeId;
     use crate::failover::retire::Target;
     use crate::failover::takeover::tests::rewrite;
     use crate::host::{Exit, Refusal, Rerun};
+    use crate::storage::store::Key;
     let gate = HostGate::qualified();
     let (store, media) = warm_volume();
     let registry = own_holds();
@@ -915,6 +920,39 @@ fn at_the_count_no_exit_but_a_hold_at_the_tenure_and_an_unwound_turn_parks() {
             );
             let expected = if parked { &parks } else { &exit };
             assert_eq!(&unbrought.exit, expected, "{exit:?}");
+        }
+        let own = *read.value();
+        let elsewhere = |edit: fn(ShardRecord) -> ShardRecord| {
+            let (other, _) = warm_volume();
+            rewrite(&other, |_| edit(own));
+            let read = client(&other).read::<ShardRecord>(Key::Shard(own.shard));
+            read.expect("the edited record")
+        };
+        let later = elsewhere(|record| ShardRecord {
+            attempts: record.attempts + 1,
+            ..record
+        });
+        let moved = elsewhere(|record| ShardRecord {
+            active: VolumeId::new("vol-0c").unwrap(),
+            ..record
+        });
+        for foreign in [later, moved] {
+            let record = *foreign.value();
+            assert!(record.checkpoint.is_some());
+            assert!(record.attempts_past_manifest() >= HELD_WARM_ENDS);
+            for exit in [Exit::Held { recovery: target }, Exit::Rerun(Rerun::Unwound)] {
+                unbrought.exit = exit.clone();
+                unbrought.name(foreign.clone());
+                unbrought.decide(decided.clone());
+                let _ = fall_back(
+                    &gate,
+                    unbrought,
+                    &mut client(&store),
+                    given,
+                    &mut no_attempt(),
+                );
+                assert_eq!(unbrought.exit, exit, "over {record:?}");
+            }
         }
     });
 }

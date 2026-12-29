@@ -62,7 +62,9 @@
 //!   report seals its diagnostic entry while the latch stands; the entry seals from the latch alone and credits no
 //!   owned role in the producer-missing gauge, since its process has ended. The final status of a bring-up held on
 //!   a refused warm load ([`held_load_status`](super::recover::held_load_status)) latches by the same rule, and its
-//!   entry, at the tenure its incarnation activated, seals and counts the same way. The latch clears on a later status of
+//!   entry, at the tenure its incarnation activated, seals and counts the same way, since its process serves
+//!   nothing: it has ended, or it stands parked at the bound of held warm ends (HELD-WARM-PARK in
+//!   [`fallback`](super::fallback)). The latch clears on a later status of
 //!   the volume that passes INCARNATION-ORDER and the replay checks
 //!   (STARTING-ORDER in [`super`]); on a sync that lists no record of the shard, or lists one at or past the
 //!   status's target unless it names this host owner of the volume at the target or one attempt above it; and with
@@ -769,7 +771,8 @@ impl Agent {
                 .take(MAX_ENTRIES)
                 .collect()
         };
-        // A waiting process's entry and a final held entry, a held restart's or a held load's, whose process has ended,
+        // A waiting process's entry and a final held entry, whose process serves nothing, since it has ended or, for
+        // a held load's, stands parked at the bound of held warm ends,
         // produce no owned role's entry. Neither does the final entry of an incarnation that ended ahead of serving
         // (EARLY-END in `recover`), whose process has ended too: an entry with no tenure whose phase is none of
         // `Standby`, `Parked` and `Held`.

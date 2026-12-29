@@ -3852,7 +3852,7 @@ struct Short {
 /// reach the driver and no supervisor reads another exit than the settled one. The settlement also ends with
 /// another exit where the fallback parks a warm bring-up at the bound of held warm ends (HELD-WARM-PARK of
 /// `host::fallback`): the fleet's driver queues no park behind a bring-up, so a history that reached the bound
-/// fails here as well.
+/// stops here as one this driver does not support, under a message of its own.
 fn settle_short<S, L>(
     serving: Serving<'_>,
     short: Short,
@@ -3938,6 +3938,14 @@ where
         Fell::Back(fallback) => fallback,
         Fell::Unwound => panic!("the cold fallback unwound"),
     };
+    let parked = matches!(
+        settled.exit,
+        crate::host::Exit::Refused(crate::host::Refusal::WarmLoad(_))
+    );
+    assert!(
+        !parked,
+        "unsupported history: the bring-up reached the bound of held warm ends, whose park this driver does not run"
+    );
     assert_eq!(
         settled.exit, exit,
         "the settlement of a bring-up short of `Live` ended with another exit than the bring-up's"

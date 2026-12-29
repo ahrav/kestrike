@@ -2832,9 +2832,9 @@ mod tests {
     /// Each committed bump, takeover write and transfer write raises the figure by one and leaves the manifest.
     /// The records are built through the record's own writers from the capturing tenure's record, whose figure
     /// is 0: a restart's bump reads 1 and a takeover's write behind it 2, and a transfer's write and the target's
-    /// bump read 1 and 2, the largest figure of a history in which every start served and left a capture or a
-    /// certified suffix. A writer that reset the count, or that rewrote a session of the
-    /// manifest, fails a row.
+    /// bump read 1 and 2, the largest figure of a history in which every start served and left its own session in
+    /// the checkpoint or in a suffix. Behind each write the checkpoint, the cut and the ancestry stand whole. A
+    /// writer that reset the count, or that changed a field of the manifest, fails a row.
     #[test]
     fn each_bump_takeover_and_transfer_write_adds_one_attempt_past_the_manifest() {
         use crate::failover::flip::{bumped, taken_over, transferred};
@@ -2844,16 +2844,23 @@ mod tests {
             standby: Some(standby),
             ..shard()
         };
-        assert_eq!(captured.attempts_past_manifest(), 0);
+        let counts = |written: &ShardRecord, figure: u32, row: &str| {
+            assert_eq!(written.attempts_past_manifest(), figure, "{row}");
+            assert_eq!(
+                (written.checkpoint, written.cut, &written.ancestry),
+                (captured.checkpoint, captured.cut, &captured.ancestry),
+                "{row}"
+            );
+        };
+        counts(&captured, 0, "the capturing tenure's record");
         let restarted = bumped(&captured).unwrap();
-        assert_eq!(restarted.attempts_past_manifest(), 1, "a restart's bump");
+        counts(&restarted, 1, "a restart's bump");
         let taken = taken_over(&restarted, Target::of(&restarted), standby).unwrap();
-        assert_eq!(taken.attempts_past_manifest(), 2, "a takeover's write");
+        counts(&taken, 2, "a takeover's write");
         let own = (captured.shard, Target::of(&captured));
         let moved = transferred(&captured, own, standby).unwrap();
-        assert_eq!(moved.attempts_past_manifest(), 1, "a transfer's write");
-        let target = bumped(&moved).unwrap();
-        assert_eq!(target.attempts_past_manifest(), 2, "the target's bump");
+        counts(&moved, 1, "a transfer's write");
+        counts(&bumped(&moved).unwrap(), 2, "the target's bump");
     }
 
     /// Each version-2 record kind encodes to its golden bytes and decodes back to its value, with the shard record
