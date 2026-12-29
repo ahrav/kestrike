@@ -204,9 +204,14 @@ pub(super) fn wide_key(n: u16) -> [u8; 32] {
     key
 }
 
-pub(crate) fn payload(len: usize, seed: u64) -> Vec<u8> {
+/// The bytes of [`payload`] under `seed`, in order and without end.
+pub(crate) fn payload_bytes(seed: u64) -> impl Iterator<Item = u8> {
     let mut rng = crate::storage::seeded::SplitMix64::new(seed);
-    (0..len).map(|_| rng.next_u64() as u8).collect()
+    std::iter::repeat_with(move || rng.next_u64() as u8)
+}
+
+pub(crate) fn payload(len: usize, seed: u64) -> Vec<u8> {
+    payload_bytes(seed).take(len).collect()
 }
 
 /// How the next receive reports one of its datagrams: from no peer,

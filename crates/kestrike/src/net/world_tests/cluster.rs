@@ -111,6 +111,7 @@ use crate::sim::entropy::{DrawRefusal, draw, key_pair, key_pair_site, nonce_site
 use crate::sim::trace::Event;
 use crate::sim::turn::{Defect, End, Hook, Limits, Report, World, run_hooked};
 use crate::storage::device::sim::{Report as Honesty, ScriptReason, ScriptRefusal, Stage};
+use crate::storage::lenses::Binding;
 use crate::storage::owner_fixture::{Fault, leak_unit, set_clock};
 use crate::storage::store::Client as StoreClient;
 use crate::storage::store::sim::{MemLog, Shared};
@@ -126,7 +127,7 @@ use super::super::fetch::Outcome as Fetched;
 use super::super::geometry::FRAGMENT_LEN;
 use super::super::link::{Draws, Faults, LinkLimits, TxRelease};
 use super::super::observe::{Failure, FirstFailure, Lenses, Registry, boundary, conserved};
-use super::super::owner_tests::{FOUR_SLOTS, OWNER, PRINCIPALS, key, payload};
+use super::super::owner_tests::{FOUR_SLOTS, OWNER, PRINCIPALS, key, payload, payload_bytes};
 use super::super::put_tests::{Drawn, Scene, fenced_coverage, scenes_drawn};
 use super::super::requests::RequestId;
 use super::super::rules::MANIFEST;
@@ -910,14 +911,32 @@ fn candidate(code: u8, cell: u8, client: usize, arg: u32, key: u8, slot: u8) -> 
     Candidate(bytes)
 }
 
+/// The header of key `key`'s object of `version`, sent to owner `owner`,
+/// and the seed of the fill behind it.
+fn opening(key: u8, version: u32, owner: u8) -> ([u8; 7], u64) {
+    let mut head = [0xC1, key, owner, 0, 0, 0, 0];
+    head[3..].copy_from_slice(&version.to_le_bytes());
+    let seed = u64::from(key) << 40 | u64::from(owner) << 32 | u64::from(version);
+    (head, seed)
+}
+
 /// The bytes of key `key`'s object of `version`, sent to owner `owner`:
 /// a header naming all three, then a fill seeded by them.
 pub(crate) fn content(key: u8, version: u32, owner: u8, len: u32) -> Vec<u8> {
-    let mut out = vec![0xC1, key, owner];
-    out.extend(version.to_le_bytes());
-    let seed = u64::from(key) << 40 | u64::from(owner) << 32 | u64::from(version);
+    let (head, seed) = opening(key, version, owner);
+    let mut out = head.to_vec();
     out.extend(payload(len as usize - out.len(), seed));
     out
+}
+
+/// Whether the object [`content`] builds for `key`, `version` and `owner`
+/// starts with `bytes`, at every length of the object that holds them. The
+/// comparison builds no object and ends at the first byte that differs.
+fn opens_content(key: u8, version: u32, owner: u8, bytes: &[u8]) -> bool {
+    let (head, seed) = opening(key, version, owner);
+    let (named, fill) = bytes.split_at(bytes.len().min(head.len()));
+    let drawn = payload_bytes(seed).take(fill.len());
+    named == &head[..named.len()] && fill.iter().copied().eq(drawn)
 }
 
 /// Changes the last byte of the read `bytes`, the effect of the misread
@@ -935,8 +954,8 @@ fn misread(bytes: &mut [u8]) -> bool {
 /// object [`content`] builds for them.
 fn decoded(bytes: &[u8]) -> Option<(u8, u8, u32)> {
     let (key, owner, version) = header(bytes)?;
-    let len = u32::try_from(bytes.len()).ok()?;
-    (content(key, version, owner, len) == bytes).then_some((key, owner, version))
+    u32::try_from(bytes.len()).ok()?;
+    opens_content(key, version, owner, bytes).then_some((key, owner, version))
 }
 
 /// The key, owner and version the header of `bytes` names, when `bytes`
@@ -1560,7 +1579,7 @@ impl Checker {
             .iter()
             .filter(move |(version, upload)| {
                 bytes.len() <= upload.len as usize
-                    && content(key, **version, upload.owner, upload.len)[..bytes.len()] == *bytes
+                    && opens_content(key, **version, upload.owner, bytes)
             })
             .map(|(&version, upload)| (version, upload))
     }
@@ -2166,6 +2185,19 @@ impl<'s, 'm> Part<'s, 'm> {
     /// or a binding whose record fails verification, is the error.
     fn find_bound<T>(
         &self,
+        found: impl FnMut(AllocationId, [u8; 32], &[u8]) -> Option<T>,
+    ) -> Result<Option<T>, Failure> {
+        self.find_bound_behind(std::iter::empty(), found)
+    }
+
+    /// As [`Self::find_bound`], with the records of the leading bindings
+    /// taken from `verified` for as long as it names the lens's bindings in
+    /// their order, and the rest read from the device. `verified` holds
+    /// what a boundary of this partition verified with no controller action
+    /// since, so a record taken from it is the one the device read returns.
+    fn find_bound_behind<'v, T>(
+        &self,
+        mut verified: impl Iterator<Item = (Binding, [u8; 32], &'v [u8])>,
         mut found: impl FnMut(AllocationId, [u8; 32], &[u8]) -> Option<T>,
     ) -> Result<Option<T>, Failure> {
         let media = self.scene.media();
@@ -2174,8 +2206,19 @@ impl<'s, 'm> Part<'s, 'm> {
         let unreadable = |_| Failure::Unsuccessful("the storage was no longer live");
         storage.bindings_into(&mut bindings).map_err(unreadable)?;
         storage.slot_facts_into(&mut facts).map_err(unreadable)?;
+        let mut aligned = true;
         for &binding in &bindings {
-            let (bound, _, payload) = media.bound_record(binding, &facts, &mut record)?;
+            let known = verified
+                .next()
+                .filter(|(known, ..)| aligned && *known == binding);
+            aligned = known.is_some();
+            let (bound, payload) = match known {
+                Some((_, bound, payload)) => (bound, payload),
+                None => {
+                    let (bound, _, payload) = media.bound_record(binding, &facts, &mut record)?;
+                    (bound, payload)
+                }
+            };
             let slot = binding.identity.slot as usize;
             // `bound_record` verified a resident fact at this slot.
             let allocation = AllocationId::new(SlotIndex(slot), facts[slot].incarnation);
@@ -2443,7 +2486,8 @@ impl Cell for Part<'_, '_> {
         // this partition's own acknowledgments. A refused binding ends the
         // walk, and the run then has a failure and reads no effect.
         let mut late = self.late;
-        let refused = self.find_bound(|_, _, payload| {
+        // The boundary above verified these records, and nothing acted since.
+        let refused = self.find_bound_behind(self.lenses.verified(), |_, _, payload| {
             let (key, owner, version) = header(payload)?;
             late |= owner == self.cell && names(&self.unremoved, key, version);
             checker
@@ -3899,8 +3943,11 @@ fn nest<'c>(
             let mut known = Registry::new(registry);
             // The object every scene's owner publishes before the run.
             known.register(key(1), Label(1), 0, payload(1000, 1));
+            // No check of a partition reads a link's delivery log.
             for net in &scene.nets {
-                net.borrow_mut().set_limits(link);
+                let mut net = net.borrow_mut();
+                net.set_limits(link);
+                net.end_delivery_log();
             }
             let start = scene.turn * LINK_TURN_US;
             let part = Part {

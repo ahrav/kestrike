@@ -273,7 +273,12 @@ impl FirstFailure {
 pub(crate) struct Lenses {
     bindings: Vec<Binding>,
     facts: Vec<SlotFact>,
+    /// The records of the bindings in `verified`, back to back.
     media: Vec<u8>,
+    /// Each binding whose record the last [`boundary`] verified, in the
+    /// binding lens's order, with the record's key and the place of its
+    /// payload in `media`.
+    verified: Vec<(Binding, [u8; 32], std::ops::Range<usize>)>,
     slots: Vec<u32>,
     routes: Vec<(usize, u64)>,
     holdings: Holdings,
@@ -285,6 +290,16 @@ impl Lenses {
     /// buffers.
     pub(crate) fn judgments(&self) -> u64 {
         self.judgments
+    }
+
+    /// The binding, key and payload of each record the last [`boundary`]
+    /// verified, in the binding lens's order: every binding from the first
+    /// up to the one that boundary stopped at. Each is what
+    /// [`Media::bound_record`] returns for its binding until a controller
+    /// action changes the storage or the device.
+    pub(crate) fn verified(&self) -> impl Iterator<Item = (Binding, [u8; 32], &[u8])> {
+        let records = self.verified.iter();
+        records.map(|(binding, key, payload)| (*binding, *key, &self.media[payload.clone()]))
     }
 }
 
@@ -318,6 +333,21 @@ impl<'w> Media<'w> {
         facts: &[SlotFact],
         buffer: &'b mut Vec<u8>,
     ) -> Result<([u8; 32], u32, &'b [u8]), Failure> {
+        let (key, metadata, payload) = self.record_behind(0, binding, facts, buffer)?;
+        Ok((key, metadata, &buffer[payload]))
+    }
+
+    /// Reads the record `binding` names into `buffer` behind its first
+    /// `kept` bytes, which stay, and verifies it as [`Self::bound_record`]
+    /// does: the record's key, its metadata length and the place of its
+    /// payload in `buffer`.
+    fn record_behind(
+        &self,
+        kept: usize,
+        binding: Binding,
+        facts: &[SlotFact],
+        buffer: &mut Vec<u8>,
+    ) -> Result<([u8; 32], u32, std::ops::Range<usize>), Failure> {
         let identity = binding.identity;
         let Some(fact) = facts
             .get(identity.slot as usize)
@@ -331,13 +361,14 @@ impl<'w> Media<'w> {
                 rule!("a bound slot's extent lies outside the device"),
             ));
         };
-        if !self.control.try_device_into(range, buffer) {
+        if !self.control.try_device_onto(range, buffer, kept) {
             return Err(Failure::Unsuccessful("the device media was unavailable"));
         }
         let allocation = AllocationId::new(SlotIndex(identity.slot as usize), fact.incarnation);
+        let record = &buffer[kept..];
         let Some((key, metadata, payload)) =
             self.storage
-                .record_payload(buffer, allocation.record_tag(), fact, self.session)
+                .record_payload(record, allocation.record_tag(), fact, self.session)
         else {
             return Err(Failure::Violation(
                 Obligation::Bytes,
@@ -353,7 +384,9 @@ impl<'w> Media<'w> {
                 rule!("a binding names a slot of another key"),
             ));
         }
-        Ok((key, metadata, payload))
+        // The payload is a part of the record, so its place there is the distance of their starts.
+        let start = kept + (payload.as_ptr() as usize - record.as_ptr() as usize);
+        Ok((key, metadata, start..start + payload.len()))
     }
 }
 
@@ -378,6 +411,8 @@ pub(crate) fn boundary(
     registry: &Registry,
     lenses: &mut Lenses,
 ) -> Result<usize, Failure> {
+    lenses.verified.clear();
+    lenses.media.clear();
     if registry.overflow {
         return Err(Failure::Unsuccessful(
             "the content registry passed its bound",
@@ -405,8 +440,11 @@ pub(crate) fn boundary(
     }
     lenses.routes.clear();
     for &binding in &lenses.bindings {
+        let kept = lenses.media.len();
         let (key, metadata, payload) =
-            media.bound_record(binding, &lenses.facts, &mut lenses.media)?;
+            media.record_behind(kept, binding, &lenses.facts, &mut lenses.media)?;
+        lenses.verified.push((binding, key, payload.clone()));
+        let payload = &lenses.media[payload];
         if !registry.knows(&key) {
             return Err(Failure::Violation(
                 Obligation::History,

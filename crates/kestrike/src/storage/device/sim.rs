@@ -3226,6 +3226,21 @@ impl SimControl {
     /// leaving `out` as it was. `out` grows only once the range is known to
     /// lie inside the store.
     pub(crate) fn try_device_into(&self, range: std::ops::Range<usize>, out: &mut Vec<u8>) -> bool {
+        self.try_device_onto(range, out, 0)
+    }
+
+    /// As [`Self::try_device_into`], with the bytes `out` holds below `kept`
+    /// left in place ahead of the copy.
+    ///
+    /// # Panics
+    ///
+    /// When `out` holds fewer than `kept` bytes.
+    pub(crate) fn try_device_onto(
+        &self,
+        range: std::ops::Range<usize>,
+        out: &mut Vec<u8>,
+        kept: usize,
+    ) -> bool {
         let Ok(core) = self.0.try_borrow() else {
             return false;
         };
@@ -3237,7 +3252,8 @@ impl SimControl {
         let Some(bytes) = range.and_then(|(start, end)| media.get(start..end)) else {
             return false;
         };
-        out.clear();
+        assert!(kept <= out.len(), "the bytes to keep are the buffer's");
+        out.truncate(kept);
         out.extend_from_slice(bytes);
         true
     }

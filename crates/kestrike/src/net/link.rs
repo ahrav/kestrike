@@ -370,8 +370,8 @@ pub(crate) struct Net<'a> {
     /// Every datagram that reached its receiving end, delivered, truncated
     /// or missed at an empty ring, in order, at most the manifest's
     /// captures; a datagram a kill or a clear drops in flight never reaches
-    /// it.
-    deliveries: Vec<Delivery>,
+    /// it. `None` once [`Net::end_delivery_log`] ended the log.
+    deliveries: Option<Vec<Delivery>>,
     /// A delivery past the manifest's captures was left unlogged.
     deliveries_overflow: bool,
     /// The next send fails with no origin the harness can name.
@@ -514,14 +514,29 @@ impl<'a> Net<'a> {
 
     /// The ordered delivery log, and whether a delivery past the
     /// manifest's captures went unlogged, which leaves the log incomplete.
+    ///
+    /// # Panics
+    ///
+    /// On a network whose log [`Net::end_delivery_log`] ended.
     pub(crate) fn deliveries(&self) -> (&[Delivery], bool) {
-        (&self.deliveries, self.deliveries_overflow)
+        let deliveries = self.deliveries.as_deref();
+        let deliveries = deliveries.expect("a network that keeps its delivery log");
+        (deliveries, self.deliveries_overflow)
+    }
+
+    /// Ends the delivery log, for a world that reads no delivery: an entry
+    /// costs a SHA-256 of its datagram, so the network hashes and keeps no
+    /// later one, and drops the entries it holds.
+    pub(crate) fn end_delivery_log(&mut self) {
+        self.deliveries = None;
     }
 
     fn log(&mut self, toward: usize, ordinal: u64, bytes: (&[u8], usize), landed: Landed) {
-        if self.deliveries.len() < MANIFEST.captures {
-            self.deliveries
-                .push(Delivery::of(toward, ordinal, bytes, landed));
+        let Some(deliveries) = &mut self.deliveries else {
+            return;
+        };
+        if deliveries.len() < MANIFEST.captures {
+            deliveries.push(Delivery::of(toward, ordinal, bytes, landed));
         } else {
             self.deliveries_overflow = true;
         }
@@ -1116,7 +1131,7 @@ pub(crate) fn network_later<'a>(
         damaged_overflow: false,
         draw_error: None,
         carried: 0,
-        deliveries: Vec::new(),
+        deliveries: Some(Vec::new()),
         deliveries_overflow: false,
         unattributed: false,
     }));
