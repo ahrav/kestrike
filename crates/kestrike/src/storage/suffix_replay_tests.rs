@@ -644,16 +644,6 @@ impl World<'_> {
         let (tenure, layout) = (tenure_of(self.possible), *self.possible.layout());
         *self.possible = PossiblyNamed::new(tenure, layout, named);
     }
-
-    /// The image's [`whole_entries`] of the checkpoint `named`, in [`canonical`] order.
-    fn checkpoint(&self, named: NamedCheckpoint) -> Option<Vec<CaptureEntry>> {
-        whole_entries(
-            self.possible.layout(),
-            named,
-            load_limits(SLOTS),
-            self.image,
-        )
-    }
 }
 
 /// The block that the log hands a write attempt, where it hands one out: its LSN and its unit.
@@ -1342,7 +1332,9 @@ impl Replay {
             brought.then(|| self.entries[&m.id].clone())
         });
         let base: Option<Vec<_>> = base.collect();
-        match base.is_some() && base.map(canonical) == world.checkpoint(named) {
+        let (layout, limits) = (world.possible.layout(), load_limits(SLOTS));
+        let loaded = || whole_entries(layout, named, limits, world.image);
+        match base.is_some() && base.map(canonical) == loaded() {
             true => Ok(()),
             false => Err("checkpoint entries".into()),
         }

@@ -1071,7 +1071,10 @@ pub(crate) fn slot_reader(
 
 /// The entries of the checkpoint `named` as the slot reader loads them from `image`, the bytes of a volume from its
 /// first, with no suffix behind them; `None` where the slot does not decode whole, the reader withholds an entry for
-/// its session or the load's guard refuses them.
+/// its session or the load's guard refuses them. The reader is [`slot_reader`]'s: session [`SESSION`] of [`shard`] over
+/// blocks written `Atomic`, so a whole checkpoint of a later session, another shard or sealed blocks gives `None` as
+/// well. `checkpoint_entries` of the warm load's simulation tests decodes the units with no slot reader, under a
+/// storage's geometry and as the capturing session, and panics where this gives `None`.
 pub(crate) fn whole_entries(
     layout: &Layout,
     named: NamedCheckpoint,
@@ -1084,10 +1087,12 @@ pub(crate) fn whole_entries(
         reader.complete(range, &image[start..start + range.byte_len() as usize]);
     }
     let load = reader.load();
-    let whole = load.damage.is_none() && load.slot_withheld == 0;
+    if load.damage.is_some() || load.slot_withheld != 0 {
+        return None;
+    }
     match load.load() {
-        GuardedLoad::Warm(entries) if whole => Some(entries),
-        _ => None,
+        GuardedLoad::Warm(entries) => Some(entries),
+        GuardedLoad::Cold { .. } => None,
     }
 }
 

@@ -191,7 +191,8 @@ fn tenure(store: &Media, range: u64, cut: Option<(usize, u64)>) -> Ran {
             left.acked.push(n);
             (left.suffix.certified, left.suffix.end) = (recorded.certified, recorded.end);
         }
-        let (_, entries, _) = checkpointed(&storage, volume, &control, shard(), Some(named()));
+        let known = Some(named());
+        let (_, entries, _) = checkpointed(&storage, volume, &control, shard(), known, Some(9));
         assert_eq!(
             entries.len(),
             usize::from(OBJECTS),

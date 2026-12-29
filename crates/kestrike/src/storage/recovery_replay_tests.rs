@@ -21,8 +21,9 @@
 //!
 //! Behind a recovery the driver ends the storage's hold on fills by hand, once, ahead of the first reservation, which
 //! the storage refuses until then, and opens no suffix log. In production the open of the tenure's suffix log ends that
-//! hold where the load read every data unit of its slot, as each load here does. The model has no such step, and the
-//! replay shows nothing of when an owner opens.
+//! hold where no data unit of the load's slot failed its check or was lost, as in each load here; behind such a unit
+//! the hold stands until the tenure's first committed or confirmed Publish. The model has no such step, and the replay
+//! shows nothing of when an owner opens.
 //!
 //! # What is compared
 //!
@@ -41,17 +42,23 @@
 //!   below live; `Recovered` and `Withheld` with the second tenure live, with and without a granted label.
 //!
 //! With no volume attached the driver reads the medium and the control half alone, and takes no binding, no open fill,
-//! no reservation and feed position 0. An open fill goes by the write that its `Fill` step named, and the checkpoint is
-//! read at the slot that its `Publish` staged.
+//! no reservation and feed position 0. Ahead of the first `Publish` it holds no checkpoint's name, and ahead of `Crash`
+//! no dead tenure: there it takes no checkpoint and an empty old queue. An open fill goes by the write that its `Fill`
+//! step named, and the checkpoint is read at the slot that its `Publish` staged. The driver hands that checkpoint to
+//! the second tenure in a shard record of its own, with no read-back and no commit to a store. It states no index key
+//! pair and no eviction hand, which a host's capture states, so no load here installs a pair.
 //!
 //! The issuer's last generation, the ghost map of issued generations, the late-landing flag, the feed with its floor,
-//! the exclusions, their observation and the protected extents are not compared.
+//! the exclusions, their observation, the protected extents and the reopen mode's variables are not compared, and
+//! neither are the bytes of a record's payload, which the model lacks.
 //!
 //! # What is not reached
 //!
 //! No behavior ends `Withheld`, publishes twice, dies behind a recovery, or loads a checkpoint that omits an entry, has
 //! a damaged slot or stands ahead of a suffix with records. None takes a `Recover` below the floor or a `Reuse` beside
-//! a write of the model's old queue. The section of `tla/README.md` names the eleven actions left out, and the record
+//! a write of the model's old queue. The death is a drop inside one process: the buffers that the held commands name
+//! stay mapped and out of the pools, which the death of a process does not give (OPEN-COMMAND-MEMORY of
+//! `docs/storage-assumptions.md`). The section of `tla/README.md` names the eleven actions left out, and the record
 //! `recovery-trace-correspondence` of `verification/obligations.json` what holds these parts.
 //!
 //! # Threads
@@ -68,7 +75,7 @@ use serde::de::IgnoredAny;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::allocation::ExtentReservation;
+use super::allocation::{ExtentReservation, describes};
 use super::checkpoint::tests::{load_limits, whole_entries};
 use super::device::sim::{Fault, Media, SimControl, media};
 use super::device::{BufferArena, CommandToken};
@@ -77,26 +84,29 @@ use super::keyops_replay_tests::altered;
 use super::lookup::LookupError;
 use super::lookup_tests::lookup;
 use super::owner_fixture::{captured_writes_from, writes_logged_from};
-use super::publication_tests::{DEADLINE, reserved};
+use super::publication_tests::DEADLINE;
 use super::publish_tests::{TRIES, budget, key};
 use super::record::{Crc32c, RecordIdentity, ValidRecordConfig, claim_header};
 use super::recovery::delta::identity_of;
 use super::recovery::session_at;
 use super::store_tests::record;
+use super::tables::SlotState;
 use super::test_platform::TestPlatform;
 use super::volume_fixture::{
     MEDIA, TestVolume, ample_io, attach_under, bootstrap, device_byte, fenced, step,
 };
 use super::warm_cycle::{arena_on, payload, warmed};
 use super::warm_sim::{HOLD_SKIPS_RESTORE, checkpointed, inline, layout, storage};
+use super::writable_tests::reserve_at;
 use super::{
-    Advance, CaptureEntry, IO_UNIT, MetadataOutcome, Readiness, ReserveError, ServingAuthority,
-    Storage, WarmSource, WritableFill,
+    Advance, CacheVersion, CaptureEntry, IO_UNIT, MetadataOutcome, Readiness, ReserveError,
+    ServingAuthority, Storage, WarmSource, WritableFill,
 };
 use crate::failover::records::{NamedCheckpoint, ShardRecord};
 
 const MODEL: &[u8] = include_bytes!("../../../../tla/Recovery.tla");
-/// The device steps one wait of the driver may take.
+/// The device steps one wait of [`Tenure::turn`] may take; the cold bootstrap and the checkpoint's write have bounds of
+/// their own.
 const TURNS: usize = 256;
 /// The slots of the storage, which bound the entries of a checkpoint.
 const SLOTS: usize = 64;
@@ -300,8 +310,8 @@ fn parsed(json: &str, recipe: &[&str]) -> Result<(State, Vec<(Step, State)>), St
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Driver {
     Faithful,
-    /// An `OldLand` makes no call.
-    OldLandSkipped,
+    /// An `OldLand` and an `OldDrop` release none of the write's commands, which the device therefore keeps.
+    OldHeld,
     /// The second tenure attaches with no warm source.
     AttachesCold,
     /// The warm load's hold restores no extent into the allocator, the planted defect [`HOLD_SKIPS_RESTORE`].
@@ -405,7 +415,8 @@ impl World {
     }
 
     /// The writes of the dead tenure that the device holds with no byte moved, each as the record whose header its
-    /// command carries and the unit where its range begins; `None` for a command that is no such write.
+    /// command carries and the unit where its range begins; `None` for a command that is no such write. The commands'
+    /// buffers are readable for the reason that [`end_old`](Self::end_old) gives.
     fn old_writes(&self, format: &ValidRecordConfig) -> Option<BTreeSet<Queued>> {
         let Some(Dead { control, .. }) = &self.dead else {
             return Some(BTreeSet::new());
@@ -424,17 +435,25 @@ impl World {
     }
 
     /// Ends the dead tenure's `write` at the device, which moves its bytes whole or, where the write is `lost`, none.
-    /// The bytes are those that the fill submitted: the dropped command table leaves the buffer of each command it had
-    /// accepted out of the pools, and the arena of [`replay`] stays mapped past the death.
+    /// The device must still hold each command of the write with no byte moved. The bytes are those that the fill
+    /// submitted: the command table, dropped with the command in flight, leaves its buffer out of the pools, and the
+    /// arena of [`replay`] stays mapped past the death.
     fn end_old(&self, write: Queued, lost: bool) -> Result<(), String> {
         let Dead { control, writes } = self.dead.as_ref().ok_or("no tenure died")?;
         let held = writes.iter().find(|(held, _)| *held == write);
         let (_, commands) = held.ok_or("the dead tenure left no such write")?;
+        let held = control.held();
+        let waits = |token| (held.iter()).any(|held| held.token == token && !held.moved);
+        if !commands.iter().copied().all(waits) {
+            return Err("the dead tenure's write has ended".into());
+        }
         for command in commands {
             if lost {
                 control.fault(*command, Fault::DropCommand);
             }
-            control.release(*command);
+            if self.driver != Driver::OldHeld {
+                control.release(*command);
+            }
         }
         control.tick(commands.len() as u32);
         Ok(())
@@ -464,7 +483,7 @@ struct Tenure<'s, 'a> {
 
 impl<'s, 'a> Tenure<'s, 'a> {
     /// Attaches `storage` over the world's medium: cold and live in the first tenure, and in the second warm from the
-    /// checkpoint that the `Publish` wrote, at the loaded stage with its replay begun.
+    /// checkpoint that the driver's own shard record names, at the loaded stage with its replay begun.
     fn attach(
         world: &World,
         storage: &'s Storage<TestPlatform>,
@@ -538,6 +557,9 @@ impl<'s, 'a> Tenure<'s, 'a> {
             Step::Land(write) => {
                 let open = self.open.iter().position(|open| open.write == write);
                 let open = open.ok_or("land of no open fill")?;
+                if self.open[open].fill.is_ready(&self.volume) {
+                    return Err("land of a landed fill".into());
+                }
                 for command in &self.open[open].commands {
                     self.control.release(*command);
                 }
@@ -589,7 +611,9 @@ impl<'s, 'a> Tenure<'s, 'a> {
     fn fill(&mut self, world: &mut World, write: Queued) -> Result<(), String> {
         self.end_hold()?;
         let (object, bytes) = (key(write.r.l), payload(write.r.l));
-        let fill = reserved(self.storage, &object, &bytes[4..]);
+        // The model has no version; a slot whose version was never stored reads 0, and no generation is 0.
+        let version = CacheVersion(u64::from(write.r.g));
+        let fill = reserve_at(self.storage, &object, version, 4, bytes.len() - 4);
         let mut fill = fill.map_err(|error| format!("fill {error:?}"))?;
         let locator = self.storage.pool().records()[fill.id().slot_index()].locator();
         world.take(self.storage, write.u, locator)?;
@@ -597,7 +621,7 @@ impl<'s, 'a> Tenure<'s, 'a> {
             key: object,
             allocation: fill.id().record_tag(),
             session: self.volume.tenure_session(),
-            version: 0,
+            version: version.0,
         };
         world.records.insert(write.r, (identity, write.u));
         let logged = self.control.logged();
@@ -618,7 +642,8 @@ impl<'s, 'a> Tenure<'s, 'a> {
         Ok(())
     }
 
-    /// Publishes the open fill of `record`, then captures the storage's members and writes their checkpoint.
+    /// Publishes the open fill of `record`, then captures the storage's members and writes their checkpoint, whose
+    /// failure panics in [`checkpointed`].
     fn publish(&mut self, world: &mut World, record: Record) -> Result<(), String> {
         let open = self.open.iter().position(|open| open.write.r == record);
         let open = self.open.remove(open.ok_or("publication of no open fill")?);
@@ -626,17 +651,29 @@ impl<'s, 'a> Tenure<'s, 'a> {
         let volume = &mut self.volume;
         let published = open.fill.publish(volume, DEADLINE, TRIES, &mut budget());
         published.map_err(|error| format!("publish {error:?}"))?;
-        let (_, _, named) = checkpointed(self.storage, volume, &self.control, shard, None);
+        let (_, _, named) = checkpointed(
+            self.storage,
+            volume,
+            &self.control,
+            shard,
+            world.named,
+            None,
+        );
         world.named = Some(named);
         Ok(())
     }
 
+    /// The open fills that are not ready: the model's `vol.queue`, which a `Crash` makes its `old.q`.
+    fn unready(&self) -> impl Iterator<Item = &Open<'s, 'a>> {
+        let open = self.open.iter();
+        open.filter(|open| !open.fill.is_ready(&self.volume))
+    }
+
     /// The death: the fills, the reservations and the volume drop, and the device keeps the commands it holds.
     fn die(self) -> Dead {
-        let unready = self.open.iter();
-        let unready = unready.filter(|open| !open.fill.is_ready(&self.volume));
+        let writes = self.unready();
         Dead {
-            writes: unready
+            writes: writes
                 .map(|open| (open.write, open.commands.clone()))
                 .collect(),
             control: self.control.clone(),
@@ -644,14 +681,15 @@ impl<'s, 'a> Tenure<'s, 'a> {
     }
 
     /// The identity that a volume's read under a lease on label `l`'s key asks for, where the storage grants one.
-    fn binding(&self, l: u8) -> Result<Option<RecordIdentity>, String> {
+    /// `restored` states whether the checkpoint that the tenure loaded holds an entry of the label.
+    fn binding(&self, l: u8, restored: bool) -> Result<Option<RecordIdentity>, String> {
         let reader = self.storage.register();
         let mut reader = reader.map_err(|error| format!("registration {error:?}"))?;
         match lookup(&mut reader, &key(l), TRIES) {
             Ok(lease) => {
                 let (pool, slot) = (self.storage.pool(), lease.id().slot_index());
                 Ok(Some(RecordIdentity {
-                    key: key(l),
+                    key: *lease.key(),
                     allocation: lease.id().record_tag(),
                     session: pool.generations()[slot].load(Ordering::Relaxed),
                     version: pool.versions()[slot].load(Ordering::Relaxed),
@@ -659,7 +697,9 @@ impl<'s, 'a> Tenure<'s, 'a> {
             }
             Err(LookupError::Missing) => Ok(None),
             // A restored slot grants no lease below live.
-            Err(LookupError::Contended) if self.volume.readiness().below_live() => Ok(None),
+            Err(LookupError::Contended) if restored && self.volume.readiness().below_live() => {
+                Ok(None)
+            }
             Err(error) => Err(format!("binding of label {l} {error:?}")),
         }
     }
@@ -669,14 +709,15 @@ impl<'s, 'a> Tenure<'s, 'a> {
         words.applied.load(Ordering::Relaxed)
     }
 
-    /// The units of the reservations that the tenure keeps, each by the extent that the pool holds for it; `None` where
-    /// the pool holds none for one of them.
+    /// The units of the reservations that the tenure keeps, each by the extent of its slot in the pool; `None` where a
+    /// slot is no longer the reservation's filling one, or its extent is no named unit's.
     fn reserved_units(&self, world: &World) -> Option<BTreeSet<u8>> {
-        let mut held = Vec::new();
-        self.storage.held_extents_into(&mut held).ok()?;
+        let pool = self.storage.pool();
         let unit = |kept: &ExtentReservation<'_, TestPlatform>| {
-            let held = held.iter().find(|held| held.holder == kept.id())?;
-            world.unit_at(held.bytes.start)
+            let id = kept.id();
+            let held = extent(pool.records()[id.slot_index()].locator());
+            let filling = describes(pool, SlotState::Filling, id);
+            world.unit(held).filter(|_| filling)
         };
         self.reused.iter().map(unit).collect()
     }
@@ -690,19 +731,21 @@ fn agree(
     tenure: Option<&Tenure<'_, '_>>,
     state: &State,
 ) -> Result<(), String> {
+    let written = world.named.map(|named| world.checkpoint(named));
+    let restored = |l: u8| {
+        let records = written.iter().flatten().flatten();
+        records.into_iter().any(|record| record.l == l)
+    };
     let mut granted = false;
     for (l, g) in (1..).zip(state.vol.index) {
-        let bound = tenure.map_or(Ok(None), |tenure| tenure.binding(l))?;
+        let bound = tenure.map_or(Ok(None), |tenure| tenure.binding(l, restored(l)))?;
         granted |= bound.is_some();
         let named = (g != 0).then_some(Record { l, g });
         if bound.map(|identity| world.record(&identity)) != named.map(Some) {
             return Err(format!("binding of label {l}"));
         }
     }
-    let unready = tenure.iter().flat_map(|tenure| {
-        let open = tenure.open.iter();
-        open.filter(|open| !open.fill.is_ready(&tenure.volume))
-    });
+    let unready = tenure.into_iter().flat_map(Tenure::unready);
     if unready.map(|open| open.write).collect::<BTreeSet<_>>() != state.vol.queue {
         return Err("open fills".into());
     }
@@ -720,7 +763,6 @@ fn agree(
             return Err(format!("header of unit {unit}"));
         }
     }
-    let written = world.named.map(|named| world.checkpoint(named));
     let named = (!state.per.roots.is_empty()).then_some(&state.per.roots);
     if written.as_ref().map(Option::as_ref) != named.map(Some) {
         return Err("checkpoint entries".into());
@@ -759,7 +801,7 @@ impl Drop for Planted {
 
 /// Replays the behavior `json`, which holds `recipe`, under `driver` to its last state, or gives the first disagreement
 /// with the index of its state, the initial one being 0. A file that [`parsed`] refuses gives an error with no index,
-/// ahead of any step.
+/// ahead of any step, and a failure inside a shared fixture panics.
 fn replay(json: &str, recipe: &[&str], driver: Driver) -> Result<(), String> {
     let (first, path) = parsed(json, recipe)?;
     let _planted = (driver == Driver::HoldSkipsRestore).then(Planted::arm);
@@ -787,13 +829,11 @@ fn replay(json: &str, recipe: &[&str], driver: Driver) -> Result<(), String> {
                 let at = |error: String| format!("state {n}: {error}");
                 match step {
                     Step::Crash => {
-                        world.dead = tenure.take().map(Tenure::die);
-                        drop(tenure);
+                        world.dead = tenure.map(Tenure::die);
                         drop(storage);
                         agree(&world, &format, None, &state).map_err(at)?;
                         break;
                     }
-                    Step::OldLand(_) if driver == Driver::OldLandSkipped => {}
                     Step::OldLand(write) => world.end_old(write, false).map_err(at)?,
                     Step::OldDrop(write) => world.end_old(write, true).map_err(at)?,
                     step => {
@@ -825,18 +865,16 @@ fn committed_recovery_behaviors_replay() {
     }
 }
 
-/// A driver that departs from the model in one call fails at the state where the departure shows: the unit that a
-/// skipped old landing leaves empty; the phase of a second tenure that attached cold and so is live at `begin_replay`,
+/// A driver that departs from the model in one call fails at the state where the departure shows: the unit that an old
+/// landing leaves empty, and the old write that a drop leaves waiting, where the device still holds the write's
+/// commands at its tick; the phase of a second tenure that attached cold and so is live at `begin_replay`,
 /// or, where `Recover` makes the attach, the label it does not restore; and the extent that a reservation takes from
 /// under a restored entry where the warm load's hold restores none.
 #[test]
 fn a_driver_that_departs_from_the_model_fails_at_its_state() {
     for ((name, json, recipe), driver, error) in [
-        (
-            OLD_LAND,
-            Driver::OldLandSkipped,
-            "state 6: header of unit 2",
-        ),
+        (OLD_LAND, Driver::OldHeld, "state 6: header of unit 2"),
+        (OLD_DROP_REFILL, Driver::OldHeld, "state 6: old writes"),
         (RECOVER_REUSE, Driver::AttachesCold, "state 5: phase"),
         (
             OLD_LAND,
@@ -866,16 +904,21 @@ fn state(fixture: &mut Value, n: usize) -> &mut Value {
 
 /// Each edit of one recorded state, made alone, fails its behavior at that state on the component it changes. The first
 /// of the checkpoint's is at a state that neither `Publish` nor `Recover` gives, and the second puts another entry in
-/// the place of the recorded one; the second of the old writes puts back the write that `OldDrop` took out.
+/// the place of the recorded one; the second of the old writes puts back the write that `OldDrop` took out. The second
+/// of the open fills gives the fill of that state another generation, and the second of the headers gives an empty unit
+/// a label.
 #[test]
 fn an_altered_recovery_behavior_fails_at_the_state_it_changes() {
     type Edit = fn(&mut Value);
-    let rows: [(Committed, &str, Edit); 10] = [
+    let rows: [(Committed, &str, Edit); 12] = [
         (RECOVER_REUSE, "state 3: binding of label 1", |fixture| {
             state(fixture, 3)["vol"]["index"] = json!([0, 0]);
         }),
         (OLD_DROP_REFILL, "state 3: open fills", |fixture| {
             state(fixture, 3)["vol"]["queue"] = json!([]);
+        }),
+        (OLD_DROP_REFILL, "state 9: open fills", |fixture| {
+            state(fixture, 9)["vol"]["queue"] = json!([{ "r": { "l": 2, "g": 2 }, "u": 2 }]);
         }),
         (RECOVER_REUSE, "state 5: feed position", |fixture| {
             state(fixture, 5)["vol"]["replayed"] = json!(2);
@@ -885,6 +928,9 @@ fn an_altered_recovery_behavior_fails_at_the_state_it_changes() {
         }),
         (OLD_LAND, "state 6: header of unit 2", |fixture| {
             state(fixture, 6)["per"]["media"][1] = json!({ "l": 1, "g": 1 });
+        }),
+        (OLD_LAND, "state 5: header of unit 2", |fixture| {
+            state(fixture, 5)["per"]["media"][1] = json!({ "l": 2, "g": 0 });
         }),
         (RECOVER_REUSE, "state 5: checkpoint entries", |fixture| {
             state(fixture, 5)["per"]["roots"] = json!([]);
@@ -909,12 +955,13 @@ fn an_altered_recovery_behavior_fails_at_the_state_it_changes() {
 }
 
 /// A behavior pinned to another text of the model, one whose head states another step count or whose states are not one
-/// more, and one whose recipe or whose printed action is another are refused by name, ahead of any step; so are a file
-/// that ends a step early in each of its parts and one whose head and printed action agree on another recipe.
+/// more, and one whose recipe or whose printed action is another are refused by name, ahead of any step; so are a state
+/// and an action that count another step, a file that ends a step early in each of its parts, and the first seven steps
+/// of another behavior.
 #[test]
 fn a_recovery_behavior_of_another_model_text_step_count_or_recipe_is_refused() {
     type Edit = fn(&mut Value);
-    let rows: [(&str, Edit); 7] = [
+    let rows: [(&str, Edit); 10] = [
         ("fixture model digest", |fixture| {
             fixture["model_sha256"] = json!("0".repeat(64));
         }),
@@ -928,6 +975,9 @@ fn a_recovery_behavior_of_another_model_text_step_count_or_recipe_is_refused() {
             printed(fixture, "action").as_array_mut().unwrap().pop();
             printed(fixture, "state").as_array_mut().unwrap().pop();
         }),
+        ("fixture steps", |fixture| {
+            state(fixture, 3)["at"] = json!(4);
+        }),
         ("fixture recipe", |fixture| {
             fixture["recipe"][6] = json!("Reuse(1)");
         }),
@@ -935,13 +985,53 @@ fn a_recovery_behavior_of_another_model_text_step_count_or_recipe_is_refused() {
             printed(fixture, "action")[4][1]["name"] = json!("TakeRecover");
         }),
         ("fixture recipe", |fixture| {
-            fixture["recipe"][6] = json!("Reuse(1)");
-            printed(fixture, "action")[6][1]["context"]["u"] = json!(1);
+            printed(fixture, "action")[4][1]["name"] = json!("TakeExhaust");
+        }),
+        ("fixture recipe", |fixture| {
+            printed(fixture, "action")[4][1]["context"]["n"] = json!(6);
+        }),
+        ("fixture recipe", |fixture| {
+            *fixture = serde_json::from_str(OLD_LAND.1).unwrap();
+            fixture["steps"] = json!(7);
+            fixture["recipe"].as_array_mut().unwrap().pop();
+            printed(fixture, "action").as_array_mut().unwrap().pop();
+            printed(fixture, "state").as_array_mut().unwrap().pop();
         }),
     ];
     let (_, json, recipe) = RECOVER_REUSE;
     for (error, edit) in rows {
         let refused = replay(&altered(json, edit), recipe, Driver::Faithful);
         assert_eq!(refused.unwrap_err(), error);
+    }
+}
+
+/// A step that repeats the one ahead of it is refused at its own state where the write it names has left its queue: an
+/// old landing, an old drop and a landing. A second death ends the replay's tenures, and the step behind it is named
+/// as not reached. The model takes none of these steps.
+#[test]
+fn a_repeated_step_is_refused_and_a_step_behind_a_second_death_is_named() {
+    for ((name, json, recipe), n, error) in [
+        (OLD_LAND, 7, "state 7: the dead tenure's write has ended"),
+        (
+            OLD_DROP_REFILL,
+            7,
+            "state 7: the dead tenure's write has ended",
+        ),
+        (RECOVER_REUSE, 3, "state 3: land of a landed fill"),
+        (RECOVER_REUSE, 5, "state 6: not reached"),
+    ] {
+        let mut recipe = recipe.to_vec();
+        recipe[n - 1] = recipe[n - 2];
+        let json = altered(json, |fixture| {
+            fixture["recipe"] = json!(recipe);
+            let actions = printed(fixture, "action");
+            actions[n - 1] = actions[n - 2].clone();
+            actions[n - 1][1]["context"]["n"] = json!(n);
+            let states = printed(fixture, "state");
+            states[n] = states[n - 1].clone();
+            states[n][1]["at"] = json!(n);
+        });
+        let refused = replay(&json, &recipe, Driver::Faithful).unwrap_err();
+        assert_eq!(refused, error, "{name}");
     }
 }
