@@ -211,6 +211,7 @@ mod verification {
                 copy_bytes: 1,
                 publish_tries: 1,
                 publish_work: 1,
+                ahead: 0,
             },
             follow: FollowConfig::OFF,
         };
@@ -405,7 +406,7 @@ pub enum DropReason {
     /// - INVALIDATE, after session admission: mutation is closed, its peer holds no permit, or the owner cannot
     ///   hold its interval.
     /// - PUT DATA, after session admission and the body crc check: the PUT core refuses the fragment.
-    /// - After session admission, PUT BEGIN, PUT PREPARE, and PUT CANCEL yield `Declined` when `header.flags != 0`.
+    /// - After session admission, PUT BEGIN, PUT PREPARE, and PUT CANCEL yield `Declined` when `header.flags != 0` and `put.ahead` is zero, or when [`PutCore::take`] returns `false`.
     Declined,
 }
 
@@ -2769,6 +2770,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             self.coverage.as_ref(),
             now_us,
         );
+        self.settle_ahead(now_us);
         // Runs opened during PUT progress can submit in the same turn while payload allowance remains.
         self.volume.flush_writes();
         // The refusal mark accumulates across flushes. `fail_refused` handles marked refusals after the turn's final flush and before its send round.
@@ -4078,10 +4080,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     let len = lease.len();
                     let body_at = put_body_at(lease.bytes());
                     let hold = self.receive.hold_inner(&mut lease, body_at..len).ok();
-                    match self
-                        .put
-                        .claim_place(&mut self.requests, (session, &header), lease)
-                    {
+                    match self.put.claim_place(
+                        &mut self.requests,
+                        (session, &header),
+                        lease,
+                        now_us,
+                    ) {
                         Claim::Claimed(place) => {
                             places[at] = Some(place);
                             holds[at] = hold.map(|hold| (hold, session.peer));
@@ -4089,6 +4093,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                         }
                         Claim::Resent(lease) => resent[at] = Some((lease, meta)),
                         Claim::Dropped => outcomes[at] = Some(Err(DropReason::Declined)),
+                        Claim::Held => outcomes[at] = Some(Ok(())),
                     }
                 }
             }
@@ -4259,6 +4264,26 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             .into_iter()
             .map(&mut settle)
             .collect()
+    }
+
+    fn settle_ahead(&mut self, now_us: u64) {
+        while let Some(place) = self.put.take_ahead() {
+            let mut outcomes = [None; DATA_GROUP];
+            let places = [Some(place), None, None, None];
+            self.settle_data(places, [None, None, None, None], &mut outcomes, now_us);
+            if let Some(Err(reason)) = outcomes[0] {
+                self.report.handled -= 1;
+                self.drop_as(reason, 1);
+            }
+            self.put.offer_ahead(
+                &mut self.requests,
+                &mut self.serve,
+                &mut self.volume,
+                self.receive,
+                place.table(),
+                now_us,
+            );
+        }
     }
 
     fn open_put_data(
@@ -4565,7 +4590,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     .sessions
                     .admit(&frame)
                     .map_err(|_| DropReason::Session)?;
-                if header.flags != 0 {
+                if header.flags != 0 && self.put.ahead() == 0 {
                     return Err(DropReason::Declined);
                 }
                 let open = self.fill_open();
@@ -4578,7 +4603,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                         self.release(now_us);
                     }
                 }
-                self.put.take(
+                let taken = self.put.take(
                     &mut self.requests,
                     &mut self.serve,
                     &mut self.volume,
@@ -4589,7 +4614,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     &header,
                     now_us,
                 );
-                Ok(())
+                self.settle_ahead(now_us);
+                declined(taken)
             }
             Kind::Invalidate => {
                 let session = self
@@ -5435,7 +5461,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 continue;
             };
             let body = &body[..body_len];
+            let put_ahead = match reply.kind {
+                Kind::Ready => self.put.ahead() as u16,
+                _ => 0,
+            };
             let header = Header {
+                put_ahead,
                 principal,
                 key_epoch: ring.epoch(),
                 owner_nonce: reply.owner_nonce,
