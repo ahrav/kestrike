@@ -3,7 +3,7 @@
 
 use super::super::disk::LossWord;
 use super::super::status::ControllerEvent;
-use crate::native::DeviceLease;
+use crate::native::{DeviceLease, DeviceStopped};
 
 /// `SeatPhase` is the state of one lent range, shared by its driver and the controller's holder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +52,12 @@ pub trait Holder {
     #[inline(always)]
     fn quiet(&self) -> bool {
         false
+    }
+
+    /// `proof` turns the lease of a driver that observed its stop into the stop proof.
+    #[inline(always)]
+    fn proof(&self, lease: DeviceLease) -> DeviceStopped {
+        lease.stopped()
     }
 
     /// `word` returns the loss word other threads read for a driver whose own word is `own`.

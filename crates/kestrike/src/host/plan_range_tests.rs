@@ -1,5 +1,5 @@
 use super::Plan;
-use super::tests::{configured, cpus};
+use super::tests::{configured, cpus, shared_by};
 use crate::bind::{DeviceKind, NvmeBinding};
 use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::identity::Split;
@@ -20,7 +20,7 @@ fn entry(kind: DeviceKind, name: &str, capacity: u64) -> NvmeBinding {
 
 fn ranged(name: &str, count: u8, index: u8) -> Plan {
     let entry = entry(DeviceKind::Nvme, name, CAPACITY);
-    let plan = Plan::of_range(&configured(), cpus(), &entry).expect("the range plans");
+    let plan = Plan::of_range(&shared_by(count), cpus(), &entry).expect("the range plans");
     assert_eq!(plan.range(), Split::new(count, index), "{name}");
     plan
 }
@@ -109,7 +109,7 @@ fn a_plan_refuses_a_range_that_its_entry_does_not_name_and_a_volume_longer_than_
             .map(drop)
             .map_err(|refused| refused.keys)
     };
-    let config = configured();
+    let config = shared_by(2);
     let none: &[&str] = &[];
     let unnamed = [
         (DeviceKind::Nvme, "vol-0123456789abcde"),
@@ -136,7 +136,7 @@ fn a_plan_refuses_a_range_that_its_entry_does_not_name_and_a_volume_longer_than_
     );
     let longer = Config {
         volume_bytes: (1 << 30) + 4096,
-        ..configured()
+        ..shared_by(2)
     };
     assert_eq!(
         refused(DeviceKind::Nvme, name, 2 << 30, &longer),

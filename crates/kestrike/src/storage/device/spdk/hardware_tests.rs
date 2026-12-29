@@ -72,11 +72,12 @@ mod io2_duties;
 #[cfg(test)]
 mod io2_journal;
 #[cfg(test)]
-mod pair;
+pub(super) mod pair;
 #[cfg(test)]
 mod quiet_route;
 #[cfg(test)]
 mod raw_volume;
+pub(super) mod siblings;
 #[cfg(test)]
 mod stops;
 #[cfg(test)]
@@ -84,8 +85,17 @@ mod warm_cycle;
 
 #[cfg(test)]
 pub(crate) use cell::owner::cpus_of;
+
 #[cfg(all(feature = "measure", not(test)))]
-pub use cell::subcommands::main as measure;
+pub fn measure() -> ! {
+    if siblings::entered(std::env::args_os()) {
+        siblings::main()
+    }
+    if siblings::acts_entered(std::env::args_os()) {
+        siblings::acts_main()
+    }
+    cell::subcommands::main()
+}
 
 #[cfg(test)]
 use std::ffi::OsStr;

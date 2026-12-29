@@ -42,6 +42,10 @@ fn objects(range: u64) -> impl Iterator<Item = u8> {
     (1..=OBJECTS).map(move |index| first + index)
 }
 
+fn removed_object(range: u64) -> u8 {
+    10 * (range as u8 + 1) + OBJECTS + 1
+}
+
 fn device(store: &Media, range: u64) -> (SimDisk, SimControl) {
     let facts = facts_for(DRIVE, BUFFER);
     sim_attached_on(config_for(7), Rc::clone(store), facts, range * MEDIA)
@@ -109,6 +113,7 @@ fn opened(volume: &mut TestVolume<'_, '_>, control: &SimControl) {
 
 struct Left {
     acked: Vec<u8>,
+    removed: Vec<u8>,
     suffix: Suffix,
 }
 
@@ -124,6 +129,10 @@ struct Ran {
 /// With `cut = Some((skips, seed))`, `tenure` unwinds at loss query `skips` and the device runs `cut(seed)`.
 /// With `None`, the tenure formats the range, publishes each object behind a suffix record that lands, stages a checkpoint in the slot the store's record leaves free, and records the accepted commands and pending count at each loss query.
 fn tenure(store: &Media, range: u64, cut: Option<(usize, u64)>) -> Ran {
+    tenure_that(store, range, cut, true)
+}
+
+fn tenure_that(store: &Media, range: u64, cut: Option<(usize, u64)>, invalidates: bool) -> Ran {
     let storage = storage(1);
     storage.platform.ticks(&[Some(1)]);
     let buffers = arena_with(4, 9);
@@ -142,6 +151,7 @@ fn tenure(store: &Media, range: u64, cut: Option<(usize, u64)>) -> Ran {
     let session = predecessor_session().get();
     let left = RefCell::new(Left {
         acked: Vec::new(),
+        removed: Vec::new(),
         suffix: Suffix {
             session,
             start: 0,
@@ -191,10 +201,48 @@ fn tenure(store: &Media, range: u64, cut: Option<(usize, u64)>) -> Ran {
             left.acked.push(n);
             (left.suffix.certified, left.suffix.end) = (recorded.certified, recorded.end);
         }
+        let gone = removed_object(range);
+        fill(
+            &storage,
+            volume,
+            &control,
+            &key(gone),
+            &[gone; 40],
+            u64::MAX,
+        )
+        .expect("the tenure publishes the object it removes");
+        for step in ["published", "invalidated"] {
+            if step == "invalidated" && invalidates {
+                crate::storage::owner_fixture::invalidate(&storage, &key(gone))
+                    .expect("the tenure invalidates its object");
+            }
+            let rested = (0..256).any(|_| {
+                let idle = storage.with_suffix(|log| log.idle()).unwrap_or(false)
+                    && volume.metadata.delta.is_none();
+                if !idle {
+                    tick(volume, &control);
+                }
+                idle
+            });
+            assert!(
+                rested,
+                "every record of object {gone} lands once it is {step}"
+            );
+        }
+        let recorded = {
+            let live = storage.live_pool().unwrap();
+            let capture = live.capture_membership_guard().unwrap();
+            capture.suffix.recorded()
+        };
+        {
+            let mut left = left.borrow_mut();
+            left.removed.push(gone);
+            (left.suffix.certified, left.suffix.end) = (recorded.certified, recorded.end);
+        }
         let (_, entries, _) = checkpointed(&storage, volume, &control, shard(), Some(named()));
         assert_eq!(
             entries.len(),
-            usize::from(OBJECTS),
+            usize::from(OBJECTS) + usize::from(!invalidates),
             "the staged checkpoint holds each object"
         );
     });
@@ -248,6 +296,7 @@ fn restart(
         clock,
         |storage, volume, control| {
             objects(range)
+                .chain([removed_object(range)])
                 .map(|n| {
                     let mut reader = storage.register().unwrap();
                     let got = match lookup(&mut reader, &key(n), 4) {
@@ -281,7 +330,13 @@ fn judge(what: &str, left: &Left, served: Result<Vec<(u8, Got)>, MetadataOutcome
     };
     for (n, got) in served {
         let own = Got::Bytes(payload(&key(n), &[n; 40]));
-        if left.acked.contains(&n) {
+        if left.removed.contains(&n) {
+            assert_eq!(
+                got,
+                Got::Missing,
+                "{what}: object {n}, whose invalidation the tenure acknowledged"
+            );
+        } else if left.acked.contains(&n) {
             assert_eq!(got, own, "{what}: acknowledged object {n}");
         } else {
             assert!(
@@ -302,6 +357,7 @@ fn two_storages_on_one_medium_each_restart_warm_behind_a_cut_and_serve_what_they
         .map(|range| {
             let ran = tenure(&media(DRIVE), range, None);
             assert_eq!(ran.left.acked, objects(range).collect::<Vec<_>>());
+            assert_eq!(ran.left.removed, [removed_object(range)]);
             assert!(
                 ran.submits.iter().all(|&(_, _, end)| end <= MEDIA),
                 "range {range}: each command ends inside the range's length"
@@ -310,7 +366,7 @@ fn two_storages_on_one_medium_each_restart_warm_behind_a_cut_and_serve_what_they
         })
         .collect();
     let mut hit = BTreeSet::new();
-    let (mut warm, mut landed, mut kept) = (0, 0, 0);
+    let (mut warm, mut landed, mut kept, mut removed) = (0, 0, 0, 0);
     for seed in 0..SEEDS {
         let store = media(DRIVE);
         let mut lefts = Vec::new();
@@ -336,6 +392,7 @@ fn two_storages_on_one_medium_each_restart_warm_behind_a_cut_and_serve_what_they
             hit.insert((range, region(submits[drawn].1)));
             landed += usize::from(ran.landed > 0);
             kept += usize::from(ran.landed == 0);
+            removed += ran.left.removed.len();
             lefts.push(ran.left);
         }
         for round in 0..2 {
@@ -358,7 +415,20 @@ fn two_storages_on_one_medium_each_restart_warm_behind_a_cut_and_serve_what_they
     }
     assert!(warm > 0, "premise: a restart serves acknowledged objects");
     assert!(
+        removed > 0 && (removed as u64) < SEEDS * RANGES,
+        "premise: {removed} cuts fell behind the acknowledged invalidation, and others ahead of it"
+    );
+    assert!(
         landed > 0 && kept > 0,
         "premise: {landed} cuts landed their drawn write and {kept} left its bytes as they were"
     );
+}
+
+#[test]
+#[should_panic(expected = "whose invalidation the tenure acknowledged")]
+fn control_a_restart_that_serves_an_object_behind_its_recorded_invalidation_is_read() {
+    let store = media(DRIVE);
+    let ran = tenure_that(&store, 0, None, false);
+    let served = restart(&store, 0, &ran.left, 100 * SECOND);
+    judge("control", &ran.left, served);
 }
