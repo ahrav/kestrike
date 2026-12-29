@@ -109,6 +109,9 @@ pub struct Fencer<'a, P: Platform, D: Disk, C> {
     /// `unconfirmed` preserves the host-ID failure distinction so `ready()` can return `Ok(())` in
     /// `Mode::Reserving` even in `State::Unready`.
     unconfirmed: bool,
+    /// `began` pairs the start's clock with its first reading ([`Fencer::dated`]).
+    began: Option<(&'a dyn ServingClock, u64)>,
+    waited: Option<u64>,
 }
 
 /// The attach's admission a single-reach fencer runs at `Device::admit`.
@@ -252,6 +255,8 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
             built: None,
             admitted: None,
             unconfirmed: false,
+            began: None,
+            waited: None,
         }
     }
 
@@ -320,7 +325,22 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
             built: Some(mapped.clone()),
             admitted: None,
             unconfirmed: false,
+            began: None,
+            waited: None,
         })
+    }
+
+    /// `began` is the start's first reading of `steps`; a start whose clock gave none stays undated.
+    pub(super) fn dated(mut self, steps: &'a dyn ServingClock, began: Option<u64>) -> Self {
+        self.began = began.map(|began| (steps, began));
+        self
+    }
+
+    /// `waited_us()` measures elapsed microseconds from `began` to the `steps.now_us()` reading taken
+    /// after a successful connect. It returns `None` before that connect, for an undated fencer, and when
+    /// that reading fails or is below `began`.
+    pub(super) fn waited_us(&self) -> Option<u64> {
+        self.waited
     }
 
     /// The arena the fencer's table is built over: the one whose memory the connected driver registered.
@@ -420,7 +440,11 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
         let admitted = self.admitted.take().map(Kept::Admission);
         let kept = admitted.or_else(|| self.built.clone().map(Kept::Built));
         match connect.connect(kept) {
-            Ok((disk, pair)) => self.state = State::Connected { disk, pair },
+            Ok((disk, pair)) => {
+                self.waited =
+                    (self.began).and_then(|(steps, began)| steps.now_us()?.checked_sub(began));
+                self.state = State::Connected { disk, pair };
+            }
             Err(ConnectError::Controller(disk)) => self.state = State::Unready(*disk),
             Err(ConnectError::Unready(disk, unready)) => {
                 self.unconfirmed = matches!(

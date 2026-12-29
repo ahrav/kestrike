@@ -3157,7 +3157,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             write_failed: None,
             holds_refused: None,
             holdings: crate::failover::report::Holdings::UNAVAILABLE,
-            connect_us: None,
+            connect_us: observed.recovery.and_then(|status| status.connect_us()),
         })
     }
 

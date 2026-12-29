@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 94 |
+| Revision | 95 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -412,21 +412,40 @@ while the first host's starts were refused, so a standby takes over with no wait
 the stops left: a minute between two rounds did not lessen the next round's wait, and a volume that had been
 refused once was refused again at its first stop with 16 or more writes open 6, 13, 40 and 80 minutes later.
 
-No alarm and no entry of a report shows the climb ahead of the first refusal. No row of `alarms.json` reads the
-time a start's connect took, and no member of an owner's entry holds it: the five times of `entries.times`
-count from the first tick of the volume's attach, which stands behind the connect, and the row `first-hit-slow`
-reads `entries.times.first_hit_us` above 30 s from that same tick. A wait that climbs from 90 ms to 24 s so
-passes with no alarm and with entries that read as every start's do, and the first sign in a report is the
-refusal itself, the entry with check `host-id`. What an operator reads instead is the start as a whole, on the
-owner's host: the owner binary's word `status` prints the newest start with its `at_us`, a reading of that
-boot's clock, and the phase of its last status, and the journal of the owner's unit holds each line that a run
-wrote to standard error ([step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot) reads both).
-Neither states the connect's wait. A start that reads a phase ahead of its service for seconds longer than the
-starts ahead of it did, behind a kill or a stop of the same volume's owner, is the one sign, and it names no
-cause. The access of both reads on the owner's host: `TBD - BLOCKS EXECUTION`.
+The climb shows ahead of the first refusal in one place, a line of the owner's own. A restart or a fresh
+acquisition whose connect returned its driver writes one line to standard error behind its sequence
+(`Composition::sink` in `host/incarnation.rs`):
+
+```text
+line=connect-wait shard=<s> volume=<id> pid=<pid> incarnation=<n> wait_s=<seconds>.<microseconds>
+```
+
+`wait_s` counts from the start's first reading of the clock that times its device steps to the reading behind
+the connect's answer, so it holds the wait of that Set Features beside what the start did ahead of its connect.
+A start whose connect was refused writes no such line, and a takeover writes none. The journal of the owner's
+unit holds the line beside each line that a run wrote to standard error
+([step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot) reads that journal). The access of that read
+on the owner's host: `TBD - BLOCKS EXECUTION`. A line above 2 s is the first sign: a start with nothing ahead of
+it was read at 109 to 118 ms, the driver's limit is 30 s, and a wait above 15 s passes that limit at its next
+doubling. No volume's `wait_s` was read yet: the case over the simulated device, whose connect waits by the same
+rule, reads the line pass 2 s four starts ahead of the first refusal.
+
+No alarm reads the wait. An owner's entry holds it as `connect_us`, in microseconds, in a report of schema 14,
+which this build's reader takes and no build writes. So no row of `alarms.json` reads the time a start's
+connect took, the entries of a written report read as every start's do, and the first sign in a report is the
+refusal itself, the entry with check `host-id`. The five times of `entries.times` count from the first tick of
+the volume's attach, which stands behind the connect, and the row `first-hit-slow` reads
+`entries.times.first_hit_us` above 30 s from that same tick.
+
+An operator who reads a line above 2 s ends the row of restarts: no further stop and no kill of that volume's
+owner is ordered while the line stands there, since each one with writes open can double the wait. Where the
+record names a standby on another host, the standby takes over with no wait, and no act on the volume is owed.
+Where it names none and the line stands above 15 s, the act ahead of the next start is the detach of the
+volume from every host it is attached to, with the owner stopped, and its attach again. The command and the
+approver of that detach: `TBD - BLOCKS EXECUTION`.
 
 The detach is a reading of the wait alone: no start was read to serve behind it, and no step of this section
-orders one. On the cache's own driver the detach of a volume's last attachment was read, in one run of a forced
+runs one. On the cache's own driver the detach of a volume's last attachment was read, in one run of a forced
 detach, to end the holder's registration and the reservation it held
 ([the row REGISTRATION-END](../../storage-assumptions.md#the-assumptions)). The owner's attachment is the
 volume's last one wherever no other host is attached, as on a shard with no standby. The start behind such a
