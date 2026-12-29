@@ -1713,6 +1713,71 @@ fn a_reader_keeps_at_most_read_depth_reads_outstanding() {
     assert_eq!(reader.next_read(), None);
 }
 
+/// A reader of `ck` that holds two windows, the count a planned owner's recovery limits fund.
+fn two_windows_held(layout: &Layout, ck: NamedCheckpoint, count: usize) -> SlotReader {
+    SlotReader::with_read_len(
+        (Crc32c::detect(), BlockWrite::Atomic),
+        layout,
+        shard(),
+        (ck, 0, &[]),
+        SESSION,
+        (load_limits(count), &EngineBudget::unlimited()),
+        routing(4),
+        (READ_LEN, 2),
+    )
+    .unwrap()
+}
+
+/// The decode keeps a window until the units before it stitched, so a reader of two windows that gave both to
+/// reads behind unit 0 would never take unit 0's read. The reads past the windows take their windows in the
+/// order of their units, whatever order their terminals arrive in, and the load holds the slot's entries.
+#[test]
+fn a_read_past_the_windows_takes_its_window_behind_the_reads_of_the_units_before_it() {
+    let entries = entries(41 * 64 * 6);
+    let (layout, ck, bytes) = slot_image(&entries, false);
+    let mut reader = two_windows_held(&layout, ck, entries.len());
+    let mut reads: Vec<DeviceRange> = std::iter::from_fn(|| reader.next_read()).collect();
+    assert_eq!(reads.len(), 2, "the windows fund two reads");
+    assert_eq!(
+        reader.read_beside(false),
+        None,
+        "no read past the windows without a spare buffer"
+    );
+    reads.extend(std::iter::from_fn(|| reader.read_beside(true)));
+    assert!(reads.len() >= 6 && reads.len() < READ_DEPTH, "{reads:?}");
+    let of = |range: DeviceRange| {
+        let start = range.start() as usize;
+        &bytes[start..start + range.byte_len() as usize]
+    };
+    assert!(reader.admits(reads[0]) && reader.admits(reads[1]));
+    assert!(
+        !reader.admits(reads[2]),
+        "the two reads before it are owed the windows"
+    );
+    // The second read's terminal arrives first: its window waits for unit 0, whose read keeps the other.
+    reader.complete(reads[1], of(reads[1]));
+    assert!(reader.admits(reads[0]), "unit 0's read finds its window");
+    assert!(!reader.admits(reads[2]) && !reader.admits(reads[3]));
+    reader.complete(reads[0], of(reads[0]));
+    // Both windows stitched and every destination applied them, so the two lowest reads left take them.
+    assert!(reader.admits(reads[2]) && reader.admits(reads[3]));
+    assert!(!reader.admits(reads[4]));
+    // The other terminals arrive last read first, and each is handed over once the reader admits it.
+    let mut arrived: Vec<DeviceRange> = reads[2..].iter().rev().copied().collect();
+    while let Some(at) = arrived.iter().position(|range| reader.admits(*range)) {
+        let range = arrived.remove(at);
+        reader.complete(range, of(range));
+    }
+    assert!(
+        arrived.is_empty(),
+        "a terminal was never admitted: {arrived:?}"
+    );
+    assert_eq!(
+        canon(whole(reader.load())),
+        GuardedLoad::Warm(canonical(entries))
+    );
+}
+
 #[test]
 fn a_reader_stops_reads_and_jobs_after_a_helper_failure() {
     let entries = entries(41 * 64 * 4);
@@ -6090,7 +6155,7 @@ fn load_with_a_lagging_window_at_the_cap(replay_first: bool, lagging: Lagging) -
             .collect(),
     };
     assert_eq!(
-        (reads.clone(), reader.issued - reader.decode.released()),
+        (reads.clone(), reader.owed()),
         (expected, WINDOWS),
         "at its window cap the reader issues the slot reread alone, or the split window's units each alone, and \
          takes no window"
@@ -6740,7 +6805,7 @@ fn windowed_load(windows: usize) -> Windowed {
         let mut moved = false;
         while let Some(range) = reader.next_read() {
             moved = true;
-            held = held.max(reader.issued - reader.decode.released());
+            held = held.max(reader.owed());
             if !seen.insert(range.start()) {
                 match range.start() < delta {
                     true => slot_again += 1,

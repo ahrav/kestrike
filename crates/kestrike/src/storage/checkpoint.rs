@@ -53,7 +53,7 @@
 //!   then runs [`suffix_step`], the step records the continuation from the cut while the cut lies below the log's
 //!   bound. Each [`open_suffix`] reservation starts at the log's placement and ends at or below
 //!   `min(floor, start) + J`, the capacity the log takes when it opens over that record's floor.
-//! - `RereadFirst`: [`SlotReader`] issues decode-requested rereads ([`Reread`]) before its next new read. A slot reread preserves the held-window count; a suffix reread holds one additional window until completion. While a suffix reread waits for a free window, the reader keeps it queued and issues the slot rereads queued behind it. The reader issues a single-unit read of a split window ahead of every queued reread, reusing the window of its slot read.
+//! - `RereadFirst`: [`SlotReader`] issues decode-requested rereads ([`Reread`]) before its next new read. A slot reread preserves the held-window count; a suffix reread takes one additional window at its hand-over, which the decode releases as it takes the blocks. While a suffix reread waits for a free window, the reader keeps it queued and issues the slot rereads queued behind it. The reader issues a single-unit read of a split window ahead of every queued reread, reusing the window of its slot read.
 
 use crate::failover::records::{Ancestry, Layout, NamedCheckpoint, ShardRecord, Suffix};
 use crate::failover::retire::Target;
@@ -1747,8 +1747,8 @@ fn planted_unknown() -> bool {
     false
 }
 
-/// The upper bound of [`SlotReader`]'s `windows`. A slot read holds a window from its issue until every destination
-/// applied its facts, and a suffix read from its issue until the read completes.
+/// The upper bound of [`SlotReader`]'s `windows`. A slot read holds a window from its terminal's hand-over until every destination
+/// applied its facts, and a suffix read from its hand-over until the decode took its blocks.
 pub const WINDOWS: usize = 2 * READ_DEPTH;
 
 const LOST_UNITS: usize = 4;
@@ -1786,8 +1786,11 @@ pub struct SlotReader {
     /// The next read's first byte.
     next: u64,
     flight: Vec<DeviceRange>,
-    /// Reads issued; at most `windows` more than the decode released.
-    issued: usize,
+    /// The first reads of slot windows among `flight`, each of which takes its window at its terminal's hand-over.
+    firsts: Vec<DeviceRange>,
+    /// Windows taken: one at the hand-over of each suffix read and of each first read of a slot window; at most
+    /// `windows` more than the decode released.
+    taken: usize,
     /// `windows` limits how many windows the reader can hold and ranges from 1 to [`WINDOWS`].
     windows: usize,
     /// The delta region's first byte and its blocks, the suffix LSN runs still to read, last run first, and the
@@ -1998,7 +2001,8 @@ impl SlotReader {
             end,
             next: start,
             flight: Vec::with_capacity(READ_DEPTH),
-            issued: 0,
+            firsts: Vec::with_capacity(READ_DEPTH),
+            taken: 0,
             windows,
             delta: (units_end - region * unit, region),
             read_len,
@@ -2043,21 +2047,31 @@ impl SlotReader {
         self.bytes
     }
 
-    /// The next read to submit, while fewer than [`READ_DEPTH`] are outstanding and fewer than `windows` windows are
-    /// held: the suffix blocks first, each read ending at the next window boundary, the region's wrap or its
+    /// The next read to submit, while fewer than [`READ_DEPTH`] are outstanding and the windows held and the
+    /// outstanding reads that each take one number fewer than `windows`: the suffix blocks first, each read ending at the next window boundary, the region's wrap or its
     /// run's end, then the slot's bytes from the previous read's end to the next window boundary or the slot's
     /// end. A terminal names its read by its range, so a suffix read whose range a pending suffix read holds waits
     /// for that read's terminal. The reader returns a due single-unit read of a split window first, while fewer than
     /// [`READ_DEPTH`] reads are outstanding. Otherwise, while the decode holds a queued reread ([`Reread`]), the
     /// method returns an eligible queued reread or `None` (`RereadFirst`): a slot reread when fewer than
-    /// [`READ_DEPTH`] reads are outstanding, and a suffix reread when fewer than `windows` windows are held as well.
+    /// [`READ_DEPTH`] reads are outstanding, and a suffix reread when the windows hold one more read as well.
     /// A suffix reread whose range a pending suffix read holds stays queued until that read's terminal.
     #[must_use]
     pub fn next_read(&mut self) -> Option<DeviceRange> {
-        let (issued, released) = (self.issued, self.decode.released());
-        let held = (issued.checked_sub(released))
-            .unwrap_or_else(|| panic!("{released} windows released of {issued} issued reads"));
-        let full = self.flight.len() + self.blocks.len() >= READ_DEPTH || held >= self.windows;
+        self.read_beside(false)
+    }
+
+    /// [`next_read`](Self::next_read) for a caller that hands a terminal over once [`admits`](Self::admits) holds
+    /// for it. `spare` states that the caller holds a free read buffer beside the one this read takes. With it a
+    /// suffix read and a first read of a slot window are issued past the windows too, while fewer than
+    /// [`READ_DEPTH`] less one reads are outstanding: such a read takes its window at its terminal's hand-over,
+    /// and the depth it leaves and the caller's spare buffer serve a split window's unit reads and the slot
+    /// rereads, which the windows held wait for. Without `spare` the method issues what `next_read` issues.
+    #[must_use]
+    pub(in crate::storage) fn read_beside(&mut self, spare: bool) -> Option<DeviceRange> {
+        let depth = self.flight.len() + self.blocks.len();
+        let funded = self.owed() < self.windows || (spare && depth + 1 < READ_DEPTH);
+        let full = depth >= READ_DEPTH || !funded;
         let exhausted = self.next >= self.end && self.runs.is_empty();
         if self.decode.done() {
             return None;
@@ -2066,7 +2080,7 @@ impl SlotReader {
             return Some(range);
         }
         if self.decode.pending_reread().is_some() {
-            return self.reread(held);
+            return self.reread(funded);
         }
         if full || exhausted {
             return None;
@@ -2081,7 +2095,6 @@ impl SlotReader {
             if self.blocks.iter().any(|(pending, _)| *pending == range) {
                 return None;
             }
-            self.issued += 1;
             self.blocks.push((range, *lsn));
             *lsn += count;
             if lsn == end {
@@ -2089,11 +2102,43 @@ impl SlotReader {
             }
             return Some(range);
         }
-        self.issued += 1;
         let range = self.read_at(self.next);
         self.next = range.end();
         self.flight.push(range);
+        self.firsts.push(range);
         Some(range)
+    }
+
+    /// The windows taken that the decode has not released.
+    fn held(&self) -> usize {
+        let (taken, released) = (self.taken, self.decode.released());
+        (taken.checked_sub(released))
+            .unwrap_or_else(|| panic!("{released} windows released of {taken} taken"))
+    }
+
+    /// The windows held and the outstanding reads that each take one at their terminal's hand-over.
+    fn owed(&self) -> usize {
+        self.held() + self.firsts.len() + self.blocks.len()
+    }
+
+    /// Whether the terminal of the outstanding read of `range` may be handed over now. A suffix read takes a free
+    /// window, which the decode releases as it takes the blocks. A first read of a slot window takes a window that
+    /// the outstanding first reads of the units before it leave free: the decode keeps a window until the units
+    /// before it stitched, so the read of the lowest unit not yet handed over always finds its window. A unit read
+    /// of a split window and a slot reread ride the window their first read took. A caller that issues through
+    /// [`next_read`](Self::next_read) alone holds at most `windows` reads and windows together, and each terminal
+    /// of it is admitted.
+    #[must_use]
+    pub(in crate::storage) fn admits(&self, range: DeviceRange) -> bool {
+        let held = self.held();
+        if self.blocks.iter().any(|(read, _)| *read == range) {
+            return held < self.windows;
+        }
+        if !self.firsts.contains(&range) {
+            return true;
+        }
+        let before = |read: &&DeviceRange| read.start() < range.start();
+        held + self.firsts.iter().filter(before).count() < self.windows
     }
 
     fn read_at(&self, at: u64) -> DeviceRange {
@@ -2239,7 +2284,7 @@ impl SlotReader {
         self.unit_read()
     }
 
-    fn reread(&mut self, held: usize) -> Option<DeviceRange> {
+    fn reread(&mut self, room: bool) -> Option<DeviceRange> {
         let unit = IO_UNIT as u64;
         if self.flight.len() + self.blocks.len() >= READ_DEPTH {
             return None;
@@ -2249,9 +2294,9 @@ impl SlotReader {
             DeviceRange::new(first + lsn % region * unit, (count * unit) as u32)
                 .expect("a block read is in range")
         };
-        let (pending, windows) = (&self.blocks, self.windows);
+        let pending = &self.blocks;
         let free = |lsn: u64, count: u64| {
-            held < windows && pending.iter().all(|(read, _)| *read != range(lsn, count))
+            room && pending.iter().all(|(read, _)| *read != range(lsn, count))
         };
         match self.decode.take_reread(free)? {
             Reread::Units { first, count } => {
@@ -2266,7 +2311,6 @@ impl SlotReader {
             }
             Reread::Blocks { lsn, count } => {
                 let range = range(lsn, count);
-                self.issued += 1;
                 self.blocks.push((range, lsn));
                 Some(range)
             }
@@ -2289,6 +2333,8 @@ impl SlotReader {
         let count = range.byte_len() / IO_UNIT as u32;
         if let Some(at) = self.blocks.iter().position(|(issued, _)| *issued == range) {
             let (_, lsn) = self.blocks.swap_remove(at);
+            // The window a suffix read takes at its hand-over, which the decode releases as the blocks land.
+            self.taken += 1;
             let bytes = match ended {
                 Ended::Read(bytes) => bytes,
                 Ended::Failed | Ended::Unreadable => Vec::new(),
@@ -2312,6 +2358,10 @@ impl SlotReader {
             (self.splits.iter().enumerate()).find_map(|(at, split)| Some((at, place(split)?)));
         if let Some((at, place)) = unit {
             return self.unit_ended(at, place, ended);
+        }
+        if let Some(at) = self.firsts.iter().position(|&read| read == range) {
+            self.firsts.swap_remove(at);
+            self.taken += 1;
         }
         let bytes = match ended {
             Ended::Read(bytes) => {

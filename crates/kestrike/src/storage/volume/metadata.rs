@@ -4,7 +4,7 @@
 //!
 //! - ONE-WRITER: the owner thread submits every metadata command in the tick's metadata step, once the tick applied every terminal it took; applying a terminal records its outcome and submits nothing.
 //! - The owner holds the root and journal cells and the read cells starting at [`READS`], counted by [`cells`]. Each cell holds at most one staged or outstanding command. Attach reserves `metadata_commands` table slots for metadata. A fill write can take an unclaimed reserved slot and holds it until its terminal. Except for a warm bootstrap's slot reads, a metadata command stays staged while `write_held + outstanding >= write_commands + metadata_commands`. On `ebs` (`ReadShare::Lent`), `write_held` includes writes in lent read slots (WRITE-ROOM, the `write` module). Each metadata step submits at most `submit_burst` commands, root and journal cells first, subject to authority, the outstanding-command limit, the recovery I/O share, the table and the device queue. The bootstrap probes, clears and RESETs through the root cell. A cold bootstrap's survey reads take any free cell, at most `metadata_commands` at a time. After its probes, a warm bootstrap's reads take any free cell, subject to WARM-DEPTH.
-//! - WARM-DEPTH: while `metadata.reading` holds the warm read, `metadata_step` stages only the reader's `Target::Slot` reads (slot and suffix reads). `submit` admits these reads independently of the `metadata_commands` test and the write-room sum. For every other metadata command, both tests count outstanding warm reads. `Loading` blocks data-read leases, fill reservations and payload writes (READ-READY and ALLOCATION-READY in the `warm` module). The table reserves `report_commands` slots for reservation commands, so table capacity and the reader's [`READ_DEPTH`] cap outstanding warm reads at `min(READ_DEPTH, depth - report_commands)`. A busy refusal leaves the read staged and refunds its recovery I/O charge. Each outstanding read holds a cell, a maintenance buffer and its window's helper charge until its terminal. Each submit charges the read's bytes to the recovery I/O share when `IoShare::charges_load` returns `true`. The share drains with time, so it spaces the submits it charges and bounds the bytes submitted in a window; the other bounds set the count of outstanding reads. On `ebs` (`ReadShare::Lent`), `write_room` lends read slots only once every warm read's cell is free.
+//! - WARM-DEPTH: while `metadata.reading` holds the warm read, `metadata_step` stages only the reader's `Target::Slot` reads (slot and suffix reads). `submit` admits these reads independently of the `metadata_commands` test and the write-room sum. For every other metadata command, both tests count outstanding warm reads. `Loading` blocks data-read leases, fill reservations and payload writes (READ-READY and ALLOCATION-READY in the `warm` module). The table reserves `report_commands` slots for reservation commands, so table capacity and the reader's [`READ_DEPTH`] cap outstanding warm reads at `min(READ_DEPTH, depth - report_commands)`. A busy refusal leaves the read staged and refunds its recovery I/O charge. Each outstanding read holds a cell and a maintenance buffer until its terminal; the terminal keeps the buffer until the reader admits it and takes its window's helper charge at that hand-over (READ-AHEAD in the `warm` module). Each submit charges the read's bytes to the recovery I/O share when `IoShare::charges_load` returns `true`. The share drains with time, so it spaces the submits it charges and bounds the bytes submitted in a window; the other bounds set the count of outstanding reads. On `ebs` (`ReadShare::Lent`), `write_room` lends read slots only once every warm read's cell is free.
 //! - EVIDENCE-ORDER: a RESET's second write is staged only after the first write's [`Persisted`], and the outcome becomes `Open` only after the second's.
 //! - A `Failed` write terminal stages the same buffer, with its bytes unchanged, for the next metadata step, at most `metadata_retries` times; a table or device queue refusing the submit as full leaves the command staged and spends no retry. A write whose `Failed` terminals exceed `metadata_retries`, for every `metadata_retries` up to `u32::MAX`, or that the table refuses for good while the device stays live, records `MetadataFailed`. A checkpoint-unit command runs once: its failed terminal, a refusal for good, or the volume's end, stop, close, loss or withdrawal yields `UnitDone::Failed`; a failed terminal and a refusal for good leave the metadata open, and the capture retires its checkpoint. A suffix block write's refusal for good or any terminal other than `Written` parks a failed result and leaves the metadata open: the log keeps the block's bytes, the next delta stage stages them again in a new buffer, and more than `metadata_retries` failures of one block record `MetadataFailed`.
 //!   `stage_delta` restages the bytes when the log's `tenure()` is `Some(self.tenure_pair())`, or `None` for a log that never opened, and its `layout()` is `None` or a layout `Volume::admits_layout` admits.
@@ -165,6 +165,8 @@ pub(super) struct Metadata<'a> {
     pub(super) warm_source: Option<Box<(super::warm::WarmSource, super::warm::Planned)>>,
     /// A warm bootstrap's read, from its begin until the load finished.
     pub(super) reading: Option<Box<super::warm::Read>>,
+    /// The terminals of the warm read's commands that wait for a window, in the order they arrived (READ-AHEAD in the `warm` module).
+    pub(super) arrived: Vec<super::warm::Arrived<'a>>,
     /// At read start, the bootstrap captures the warm source's layout to locate the named slot and suffix blocks.
     pub(super) warm_layout: Option<crate::failover::records::Layout>,
     /// A warm bootstrap's state from its stage on.
@@ -624,6 +626,7 @@ impl<'a> Metadata<'a> {
             format: None,
             warm_source: None,
             reading: None,
+            arrived: Vec::new(),
             warm_layout: None,
             warm: None,
             #[cfg(test)]
@@ -1222,7 +1225,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 }
                 if target == Target::Slot {
                     // A read the device refused for good counts as unread; the reader decides the load.
-                    self.slot_read(range, super::warm::SlotEnd::Failed);
+                    self.slot_arrived(range, super::warm::Arrival::Failed);
                     return 0;
                 }
                 if let Target::Probe { slot, .. } = target {
@@ -1639,9 +1642,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
             (Terminal::Read { done, .. }, Target::Slot) => {
                 metadata.commands[cell] = None;
-                let len = recorded.range.byte_len() as usize;
-                let end = super::warm::SlotEnd::Read(&done.bytes()[..len]);
-                self.slot_read(recorded.range, end);
+                self.slot_arrived(recorded.range, super::warm::Arrival::Read(done));
             }
             (ended, Target::Slot) => {
                 metadata.commands[cell] = None;
@@ -1653,10 +1654,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 drop(ended);
                 self.report.metadata_unreadable += u64::from(unreadable);
                 let end = match unreadable {
-                    true => super::warm::SlotEnd::Unreadable,
-                    false => super::warm::SlotEnd::Failed,
+                    true => super::warm::Arrival::Unreadable,
+                    false => super::warm::Arrival::Failed,
                 };
-                self.slot_read(recorded.range, end);
+                self.slot_arrived(recorded.range, end);
             }
             (written @ Terminal::Written { .. }, Target::Clear) => {
                 metadata.commands[cell] = None;
@@ -2250,11 +2251,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.storage.close();
     }
 
-    /// `cancel_helpers` cancels an accepting pool once; a pool already cancelled changes nothing.
+    /// `cancel_helpers` cancels an accepting pool once; a pool already cancelled changes nothing. The cancel
+    /// drops the warm read's arrived terminals, whose buffers return to the pool.
     pub(super) fn cancel_helpers(&mut self) {
         if let Some(helpers) = self.metadata.helpers.as_mut() {
             helpers.cancel();
         }
+        self.metadata.arrived.clear();
     }
 
     /// An open volume stays open for reads after `end` closes the storage's admission; a staged command is dropped, and an outstanding command still takes its terminal.

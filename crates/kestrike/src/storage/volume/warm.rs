@@ -34,11 +34,19 @@
 //!   rate and uncertainty bounds. Deployment must configure the writer and recovering host with the same
 //!   [`ClockContract`]. A RESET root carries its writer's clock contract, and the warm attach compares the clock
 //!   with the scale in the recovering host's [`ClockContract`].
-//! - BOUNDED (read): a read is staged only under a window's reserved helper charge, a destination job under the
+//! - BOUNDED (read): a read's terminal is handed to the reader only under a window's reserved helper charge, a
+//!   destination job under the
 //!   decode's guard bytes, and the reader's decode and replay estimate and [`warm_bytes`] are charged to the volume's
 //!   budget, which equals the plan's warm envelope (empty for a cold
 //!   attach), whose charges the one attempt a volume runs holds for the volume's life; attach refuses recovery limits
 //!   that hold less than one window or one guard.
+//! - READ-AHEAD: a read is staged in a maintenance buffer and takes no window until its terminal is handed over, so
+//!   the device holds reads past the reader's windows while the pool holds a free buffer beside each such read's
+//!   own. A terminal waits in `Metadata::arrived`, its bytes in the buffer the device wrote, until the reader
+//!   admits it and the pool holds its window's charge (`SlotReader::admits`); the decode therefore holds at most
+//!   the reader's windows, as its estimate counts them, whatever the count of reads outstanding. The free buffer
+//!   and the one depth the reader leaves serve a split window's unit reads and the slot rereads, which ride a
+//!   window already taken, so a window that waits for them is never held back by the reads ahead.
 //! - HOST-LOSS-KEEPS-VOLUME: every end of the attempt withholds, closes or stops the readiness with the media
 //!   unchanged, and keeps the shard record; the volume stays retained for the next attach.
 //! - ALLOCATION-READY: every stage that writes the pool's tables reads the readiness word under the pool gate and
@@ -364,6 +372,20 @@ pub(super) fn read_len(buffer_len: u32, max_transfer: u32) -> u64 {
 
 pub(super) enum SlotEnd<'b> {
     Read(&'b [u8]),
+    Failed,
+    Unreadable,
+}
+
+/// The terminal of a warm read that waits for its window (READ-AHEAD): the read's range and how it ended. A read's
+/// bytes rest in the maintenance buffer the device wrote them to, which returns to the pool when the terminal is
+/// handed over or dropped.
+pub(super) struct Arrived<'a> {
+    pub(super) range: super::super::device::DeviceRange,
+    pub(super) end: Arrival<'a>,
+}
+
+pub(super) enum Arrival<'a> {
+    Read(super::super::device::ReadDone<'a>),
     Failed,
     Unreadable,
 }
@@ -1743,11 +1765,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.metadata.phase = Phase::Warm;
     }
 
-    /// The read's step: dispatches the destination jobs the pool reserves under the decode's guard bytes, stages the
-    /// reader's next reads into free metadata cells, each under a window's reserved charge and a maintenance buffer,
-    /// and once the reader is done finishes the load: a load stages the install, and a helper or allocator failure
-    /// ends the attempt `MetadataFailed` with the record kept.
+    /// The read's step: hands the arrived terminals their windows, dispatches the destination jobs the pool reserves
+    /// under the decode's guard bytes, stages the reader's next reads into free metadata cells, each in a
+    /// maintenance buffer, and once the reader is done finishes the load: a load stages the install, and a helper or
+    /// allocator failure ends the attempt `MetadataFailed` with the record kept. A read is staged past the reader's
+    /// windows only while the pool holds a free buffer beside the read's own (READ-AHEAD).
     fn read_step(&mut self) {
+        self.hand_over();
         let Some(reading) = self.metadata.reading.as_mut() else {
             return;
         };
@@ -1779,15 +1803,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             .iter_mut()
             .filter(|cell| cell.is_none())
         {
-            if !helpers.reserve(window) {
-                break;
-            }
             let Ok(buffer) = self.arena.acquire(PoolKind::Maintenance) else {
-                helpers.unreserve(window);
                 break;
             };
-            let Some(range) = reading.reader.next_read() else {
-                helpers.unreserve(window);
+            let spare = self.arena.report(PoolKind::Maintenance).free > 0;
+            let Some(range) = reading.reader.read_beside(spare) else {
                 break;
             };
             let unit = range.start() / IO_UNIT as u64;
@@ -1810,11 +1830,50 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.stage_warm(load, source.coverage, certified);
     }
 
+    /// Takes the terminal of a warm read of `range` and hands over every arrived terminal the reader admits.
+    pub(super) fn slot_arrived(
+        &mut self,
+        range: super::super::device::DeviceRange,
+        end: Arrival<'a>,
+    ) {
+        self.metadata.arrived.push(Arrived { range, end });
+        self.hand_over();
+    }
+
+    /// Hands each arrived terminal that the reader admits to the read, the earliest arrival first, under the
+    /// window's charge it reserves here (READ-AHEAD). A terminal the reader does not admit, or whose charge the
+    /// pool does not hold, waits for a later step. An ended attempt's terminals are dropped: they copy and replay
+    /// nothing, and their buffers return to the pool.
+    fn hand_over(&mut self) {
+        loop {
+            let helpers = (self.metadata.helpers.as_mut()).filter(|helpers| helpers.accepting());
+            let (Some(reading), Some(helpers)) = (self.metadata.reading.as_ref(), helpers) else {
+                self.metadata.arrived.clear();
+                return;
+            };
+            let admitted = |arrived: &Arrived<'a>| reading.reader.admits(arrived.range);
+            let Some(at) = self.metadata.arrived.iter().position(admitted) else {
+                return;
+            };
+            if !helpers.reserve(reading.window) {
+                return;
+            }
+            let Arrived { range, end } = self.metadata.arrived.remove(at);
+            match end {
+                Arrival::Read(done) => {
+                    let len = range.byte_len() as usize;
+                    self.slot_read(range, SlotEnd::Read(&done.bytes()[..len]));
+                }
+                Arrival::Failed => self.slot_read(range, SlotEnd::Failed),
+                Arrival::Unreadable => self.slot_read(range, SlotEnd::Unreadable),
+            }
+        }
+    }
+
     /// Takes the bytes of a completed slot read of `range`, or counts it unread for a failed one, and dispatches the
-    /// window job under the read's charge; a suffix read releases the charge. A terminal after the attempt ended
-    /// changes nothing, its charge released by the cancel.
-    pub(super) fn slot_read(&mut self, range: super::super::device::DeviceRange, end: SlotEnd<'_>) {
-        // The cancel released the read's charge, so a terminal after it copies and replays nothing.
+    /// window job under the charge [`hand_over`](Self::hand_over) reserved; a suffix read releases the charge.
+    fn slot_read(&mut self, range: super::super::device::DeviceRange, end: SlotEnd<'_>) {
+        // `hand_over` reserved the read's charge under the read and an accepting pool, which stand here.
         let helpers = (self.metadata.helpers.as_mut()).filter(|helpers| helpers.accepting());
         let (Some(reading), Some(helpers)) = (self.metadata.reading.as_mut(), helpers) else {
             return;

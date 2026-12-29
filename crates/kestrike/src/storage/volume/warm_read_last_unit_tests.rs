@@ -39,11 +39,12 @@ fn a_window_stored_for_want_of_a_charge_at_unit_0_s_landing_is_decoded_by_a_late
     let slot = u64::from(named.slot) * u64::from(WIDE_LAYOUT.slot_units);
     let first = (crate::failover::records::FIRST_SLOT_UNIT + slot) * IO_UNIT as u64;
     let end = first + u64::from(named.units) * IO_UNIT as u64;
+    // Unit 0's outstanding read holds no charge until its terminal is handed over: the replay's guard alone is held.
     let replaying = (
-        2,
+        1,
         Charge {
-            input: window.input + guard,
-            output: window.output,
+            input: guard,
+            output: 0,
         },
     );
     let (mut held_back, mut alone) = (None, false);

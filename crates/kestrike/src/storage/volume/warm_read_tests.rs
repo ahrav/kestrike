@@ -732,12 +732,14 @@ fn held<'s, D: super::super::super::device::Disk>(
     }
 }
 
-/// The checkpoint and suffix together supply enough reads to saturate `READ_DEPTH`. Peak outstanding reads equal the
-/// smallest of five bounds: `READ_DEPTH`, the table's depth less a reserving driver's share, the maintenance buffers,
-/// the windows the output bound holds and the windows the input bound holds. Each row makes one of them the least, and
+/// The checkpoint and suffix together supply enough reads to saturate `READ_DEPTH`. Where the windows the output
+/// and input bounds hold are no fewer, peak outstanding reads equal the smallest of three bounds: `READ_DEPTH`, the
+/// table's depth less a reserving driver's share and the maintenance buffers. Where the windows are fewer, the
+/// reads go on past them, one short of `READ_DEPTH` and of the buffers, and a terminal waits for its window in the
+/// buffer the device wrote. Each row makes one of the five bounds the least, and
 /// each row's jobs limit exceeds both of that row's window counts. The device's peak in-flight read count and the
-/// recovery report's peak both equal that minimum, and the reservation share stays free at every tick. The device
-/// holds each read for [`HELD_TICKS`] ticks, so it can hold more reads than each row's least bound. Every tested
+/// recovery report's peak both equal the row's count, and the reservation share stays free at every tick. The device
+/// holds each read for [`HELD_TICKS`] ticks, so it can hold more reads than each row's count. Every tested
 /// open installs the same entries from the same reads as the one-buffer open, even when reads complete out of
 /// submission order: at `Live`, a lookup finds each key the suffix leaves and misses each key a suffix block removes,
 /// and the read of each key it finds completes with the bytes the writer published under it.
@@ -794,6 +796,15 @@ fn a_warm_open_keeps_the_least_of_its_bounds_in_reads_outstanding_and_installs_w
         (3, 20, 20, plain, "the buffers"),
         (12, 20, 5, plain, "the output bound"),
         (12, 4, 20, plain, "the input bound"),
+        (6, 20, 2, plain, "the output bound, the buffers next"),
+        (20, 24, 3, deep, "the output bound, READ_DEPTH next"),
+        (
+            12,
+            20,
+            5,
+            staggered,
+            "the output bound, reads landing out of order",
+        ),
         (
             12,
             20,
@@ -809,7 +820,10 @@ fn a_warm_open_keeps_the_least_of_its_bounds_in_reads_outstanding_and_installs_w
             bounds[0] < bounds[1],
             "{bound}: one bound is the least: {bounds:?}"
         );
-        let least = bounds[0];
+        // The reads the windows hold, and the reads past them: one short of the reader's depth and of the buffers.
+        let held = READ_DEPTH.min(room).min(maintenance as usize);
+        let past = (READ_DEPTH - 1).min(room).min(maintenance as usize - 1);
+        let least = held.min(input).min(output).max(past);
         assert!(
             TICK.submit_burst as usize * HELD_TICKS as usize > least,
             "{bound}: the device can hold more than {least} reads"
@@ -829,7 +843,7 @@ fn a_warm_open_keeps_the_least_of_its_bounds_in_reads_outstanding_and_installs_w
         assert_eq!(
             (deep.held, deep.peak as usize),
             (least, least),
-            "{bound} binds at {least}"
+            "{bound}: {least} reads outstanding at the most"
         );
         assert_eq!(keys(&deep), kept, "{bound}: the keys the suffix leaves");
         assert_eq!(
@@ -3574,8 +3588,10 @@ fn attach_refuses_a_warm_source_whose_slot_read_exceeds_the_recovery_io_share() 
 }
 
 /// During warm attach, the first job's guard charge leaves the input budget one byte short of two read windows.
-/// During the 500-tick helper terminal stall, the pool issues one slot read and holds one window plus the guard
-/// charge. The slot's next read waits, each reservation stays within the input bound, and the load's write count
+/// During the 500-tick helper terminal stall, the pool holds one window plus the guard charge. The slot's next
+/// read goes out, and its bytes wait for a window's charge, in the buffer the device wrote or as a stored window.
+/// Each reservation
+/// stays within the input bound, and the load's write count
 /// stays at zero. The
 /// `OVER_RESERVE` plant, a reservation that ignores the bounds, fails the bound check.
 #[test]
@@ -3625,15 +3641,14 @@ fn a_warm_load_whose_helpers_stall_fills_its_helper_bound_and_installs_every_ent
                     held.input
                 );
                 let reads = prefix_reads(control).len();
-                assert!(reads <= 1, "tick {now}: {reads} slot reads issued");
+                assert!(reads <= 2, "tick {now}: {reads} slot reads issued");
                 if held.input == filled {
                     reached = reached.or(Some(now));
                 }
                 if let Some(at) = reached {
                     assert_eq!(
-                        (held.input, reads),
-                        (filled, 1),
-                        "tick {now}: the pool held a window and the guard at tick {at} and holds them with one slot read issued"
+                        held.input, filled,
+                        "tick {now}: the pool held a window and the guard at tick {at} and holds them"
                     );
                 }
                 assert!(
@@ -3645,6 +3660,18 @@ fn a_warm_load_whose_helpers_stall_fills_its_helper_bound_and_installs_every_ent
             assert!(
                 reached.is_some(),
                 "the stalled pool holds a window and the guard"
+            );
+            // The second read's bytes wait in the buffer the device wrote, or, handed over ahead of unit 0's read,
+            // as a stored window.
+            let stored =
+                (volume.metadata.reading.as_ref()).is_some_and(|reading| reading.reader.waits());
+            assert_eq!(
+                (
+                    prefix_reads(control).len(),
+                    volume.metadata.arrived.len() + usize::from(stored)
+                ),
+                (2, 1),
+                "the slot's second read went out, and its bytes wait for a window's charge"
             );
             load(volume, control);
             assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);

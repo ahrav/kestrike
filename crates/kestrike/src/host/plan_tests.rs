@@ -7358,8 +7358,13 @@ fn warm_open_failing(
     })
 }
 
+/// The plan's arena holds sixteen maintenance buffers and its recovery limits fund two windows. A warm start keeps
+/// fifteen of the slot's 51 commands outstanding, the reader's depth less the one it leaves for a split window's
+/// reads, so the two root probes, one behind the other, and the slot's four rounds take six answer times of the
+/// device. Two commands at a time take the probes and 26 rounds: 28 ms where a command takes 1 ms and 280 ms
+/// where it takes 10 ms.
 #[test]
-fn a_warm_start_of_the_plan_reads_its_checkpoint_slot_in_commands_of_256_kib_two_at_a_time() {
+fn a_warm_start_of_the_plan_reads_its_checkpoint_slot_in_commands_of_256_kib_fifteen_at_a_time() {
     let config = Config {
         keys_max: 131_072,
         object_bytes: 1 << 10,
@@ -7373,15 +7378,15 @@ fn a_warm_start_of_the_plan_reads_its_checkpoint_slot_in_commands_of_256_kib_two
         (MetadataOutcome::Open, 53, 131_072),
         "{open:?}"
     );
-    assert!(open.micros <= 300_000, "{open:?}");
+    assert!(open.micros <= 7_000, "{open:?}");
     let slow = warm_open(&plan, &arena_of(&plan), sized, (10_000, 0..0));
     assert_eq!(
         (slow.outcome, slow.reads, slow.installed),
         (MetadataOutcome::Open, 53, 131_072),
         "{slow:?}"
     );
-    assert_eq!(slow.held, (2, 2), "{slow:?}");
-    assert!(slow.micros <= 300_000, "{slow:?}");
+    assert_eq!(slow.held, (15, 15), "{slow:?}");
+    assert!(slow.micros <= 70_000, "{slow:?}");
     let one = warm_open(&plan, &one_maintenance_buffer(&plan), sized, (10_000, 0..0));
     assert_eq!(
         (one.outcome, one.reads, one.installed),
@@ -7436,7 +7441,9 @@ fn a_unit_the_device_cannot_read_costs_its_rows_alone_in_a_command_of_64_units()
     let plan = planned(&config).expect("the sizing plans");
     let sized = (config.volume_bytes, 8_200);
     let lost = warm_open(&plan, &arena_of(&plan), sized, (1_000, 100..101));
-    assert_eq!(lost.held, (2, 2), "{lost:?}");
+    // The split window's 64 unit reads fill the reader's depth of 16, less the one read ahead that waits for a
+    // window while the split window and the window behind it hold the two.
+    assert_eq!(lost.held, (15, 15), "{lost:?}");
     assert_eq!(lost.reads, 2 + 4 + 64 + 4, "{lost:?}");
     assert_eq!(lost.installed, 8_200 - 41, "{lost:?}");
     assert_eq!(lost.outcome, MetadataOutcome::Open, "{lost:?}");
@@ -7492,7 +7499,8 @@ fn a_slot_whose_every_command_of_64_units_fails_reads_at_most_four_windows_unit_
         "{four:?}"
     );
     assert_eq!(four.reads, 2 + 4 + 201, "{four:?}");
-    const UNTIL: u64 = 50_000;
+    // The 201 unit reads go out up to sixteen at a time and take 1 ms each, so the load is under way at 10 ms.
+    const UNTIL: u64 = 10_000;
     assert!(four.micros > UNTIL + 2_000, "premise: {four:?}");
     let slow = every(8_200, 201, UNTIL);
     assert_eq!(

@@ -1181,8 +1181,8 @@ objects on. Under a share that its host divides, the same bytes go over the
 part: 11.9 s and 29.8 s at a part of 64 MiB a second, and past the 60
 seconds from 39,632,733 objects on.
 
-`host::plan::tests::a_warm_start_of_the_plan_reads_its_checkpoint_slot_in_commands_of_256_kib_two_at_a_time`
-holds the commands' count and the two outstanding for 131,072 objects on a
+`host::plan::tests::a_warm_start_of_the_plan_reads_its_checkpoint_slot_in_commands_of_256_kib_fifteen_at_a_time`
+holds the commands' count and the fifteen outstanding for 131,072 objects on a
 simulated device that holds each command 1 ms and 10 ms, and
 `host::plan::tests::a_warm_start_of_the_plan_s_one_owner_reads_in_its_commands_time_on_the_device`
 holds that the read ends inside the time its commands take one behind
