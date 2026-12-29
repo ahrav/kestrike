@@ -558,17 +558,18 @@ impl Scene {
 /// 26 and 8, the eleventh ends with 10 bytes, and those five repeat. Together they end 32 x 41 + 7 records.
 #[test]
 fn a_cut_whose_records_and_answers_agree_with_what_the_client_was_told_passes() {
-    let unpaced = SuffixBounds {
+    let paced = SuffixBounds {
         limits: SuffixLimits {
+            flush_ns: 2_000_000,
             queue_blocks: 32,
             uncertified: 2_048,
-            rest_ns: 0,
+            rest_ns: 10_000_000,
             ..SUFFIX.limits
         },
         step: 2_048,
         margin: 1_024,
     };
-    assert_eq!(CUT_BOUNDS, unpaced);
+    assert_eq!(CUT_BOUNDS, paced);
     assert_eq!((crate::storage::delta_room(), most_lost()), (3_980, 1_319));
     let (verdict, judged) = Scene::killed().judged();
     assert_eq!(verdict, Verdict::Pass);
