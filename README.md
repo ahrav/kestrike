@@ -77,6 +77,20 @@ a record stands, the command ends by recording the install's lineage in it, a
 tracked file; where none does, the command exits 1 at that last step with the
 install already under `PREFIX`.
 
+Two facts of the build host beside its core move that digest. The pinned
+DPDK's configuration asks the host for five libraries that no build needs,
+libfdt, libarchive, libbsd, jansson and libpcap, and writes one line into the
+installed `rte_build_config.h` for each it finds. The record
+`aarch64-unknown-linux-gnu-neoverse-v2` is of a host on which it finds none:
+an install that selects that record and was built where it finds one is
+refused at that last step, by a line that names each such line of the
+install. On x86-64 the command as written builds for the build host's own
+CPU, and the record that build selects holds the digest of one host's
+headers, so the command exits 1 at that step on a host whose compiler reads
+other CPU features; with `--target-arch=x86-64-v2` behind `PREFIX` it makes
+the portable install that `crates/spdk-sys/src/lib.rs` states under
+"Prerequisite install".
+
 ```sh
 cargo build --locked --release -p kestrike-c           # target/release/libkestrike_c.so
 cargo build --locked --release -p kestrike --bins      # target/release/kestrike-bind, kestrike-client, kestrike-inspect, kestrike-record, kestrike-soak

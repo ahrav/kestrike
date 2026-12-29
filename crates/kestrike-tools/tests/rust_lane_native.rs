@@ -4357,7 +4357,8 @@ fn a_listed_header_whose_name_cc_escapes_is_refused_and_no_file_of_another_name_
 /// third install holds the first's headers at a prefix of its own with one further define
 /// changed. Digested with the first's prefix as the record's it has another digest than the
 /// record, the one computed here from its files, and `install.sh record` refuses it, names both
-/// digests and leaves the record's bytes as they were.
+/// digests and leaves the record's bytes as they were. The define is no line of a library of the
+/// build host, and the refusal names none.
 #[test]
 fn an_install_that_differs_in_one_further_define_digests_otherwise_and_is_refused() {
     let lane = Lane::new();
@@ -4373,6 +4374,52 @@ fn an_install_that_differs_in_one_further_define_digests_otherwise_and_is_refuse
     let step = recorded(&lane, &pair.krate, &third, None);
     let reason = format!(
         "records headers with digest {}, and this install's headers digest {other};",
+        pair.digest
+    );
+    refused(&step, &reason);
+    let kept = read(&pair.record);
+    assert_eq!(kept, pair.head, "the refusal changed the record");
+    assert!(
+        !step.stderr.contains("rte_build_config.h holds"),
+        "the install holds no line of a library of its build host: {}",
+        step.stderr
+    );
+}
+
+/// The pinned DPDK's configuration writes one line into `rte_build_config.h` for a library it
+/// finds on the build host, so an install built where it finds one digests otherwise than the
+/// record of an install built where it finds none, and the refusal names each such line. The
+/// third install holds the first's headers at a prefix of its own with the lines of libarchive
+/// and jansson as the configuration writes them: `#define RTE_HAS_JANSSON 1` is its line where
+/// the build's `pkg-config` answers for jansson. It also holds
+/// two lines that define neither libfdt's nor libpcap's: a longer name and an `#undef`.
+/// `install.sh record` refuses it, names both digests and then the two lines in the script's
+/// order and no third, and leaves the record's bytes. A refusal that read a name inside another
+/// line as the line would name four.
+#[test]
+fn a_refused_install_is_told_each_line_of_a_library_its_build_host_held() {
+    let lane = Lane::new();
+    let pair = relocated(&lane, digest_crate(&lane));
+    let third = lane.path("third");
+    let (first, prefix) = (shown(&pair.first), shown(&third));
+    let config = build_config(
+        &prefix,
+        concat!(
+            "#define RTE_CACHE_LINE_SIZE 64\n",
+            "#define RTE_HAS_JANSSON 1\n",
+            "#define RTE_HAS_LIBARCHIVE 1\n",
+            "#define RTE_HAS_LIBFDT_HEADER 1\n",
+            "#undef RTE_HAS_LIBPCAP\n",
+        ),
+    );
+    relocatable_install(&lane, &pair.krate, &third, &config);
+    let other = digest(&lane, &pair.krate, Some([&prefix, &first]), &third);
+    assert_ne!(other, pair.digest);
+    written(&pair.record, &pair.head);
+    let step = recorded(&lane, &pair.krate, &third, None);
+    let reason = format!(
+        "records headers with digest {}, and this install's headers digest {other}; this \
+         install's rte_build_config.h holds RTE_HAS_LIBARCHIVE RTE_HAS_JANSSON, which",
         pair.digest
     );
     refused(&step, &reason);

@@ -110,7 +110,16 @@
 # and stops at a nonzero exit with that exit code. regenerate.sh rewrites a
 # record without its lineage, so run it before `record` when the headers
 # change; `record` refuses a record whose header digest is other than the
-# install's. An install without build.txt carries no controlled build, and
+# install's. The configuration of the pinned DPDK (config/meson.build at
+# DPDK_COMMIT) asks the build host for five libraries no build needs, libfdt,
+# libarchive, libbsd, jansson and libpcap, and for each it finds writes one
+# line into the installed rte_build_config.h, a header the digest covers:
+# RTE_HAS_LIBFDT, RTE_HAS_LIBARCHIVE, RTE_USE_LIBBSD, RTE_HAS_JANSSON,
+# RTE_HAS_LIBPCAP. An install built where it finds one therefore digests
+# otherwise than one built where it finds none, and that refusal names each
+# of the five lines the install's rte_build_config.h holds, and none where it
+# holds none. `build` asks the host for none of the five and stops for none.
+# An install without build.txt carries no controlled build, and
 # `record` refuses it, as it refuses a build.txt that resolves, through a
 # link, outside the resolved PREFIX and one of more than 1 MiB, the bound
 # under which the crate's build reads that record.
@@ -371,7 +380,7 @@ normalize_include_root() {
 record() (
   local prefix=$1 held=${2:-} written=${3:-} pc target cflags core includedir roots sanitizer install line
   local recorded scratch measured sources source headers patchset status=0 new= text answer configured
-  local root resolved snapshot
+  local root resolved snapshot name found=
   local digest=(native/header-digest.sh)
   local build=$prefix/share/spdk-sys/build.txt
   # When `held` is nonempty, `record` requires `prefix` to name the directory the build installed into before
@@ -451,8 +460,14 @@ record() (
   [[ $headers =~ ^[0123456789abcdef]{64}$ ]] \
     || die "native/header-digest.sh answered \`$headers\`, which is no SHA-256 digest"
   recorded=$(sed -n 's/^Header digest: //p' "$scratch/read" | head -n 1)
-  [ "$recorded" = "$headers" ] \
-    || die "$install records headers with digest ${recorded:-none}, and this install's headers digest $headers; run regenerate.sh against this install, then install.sh record $prefix"
+  if [ "$recorded" != "$headers" ]; then
+    # The two digests alone do not show the reader what moved them, so the refusal names each line of a library
+    # found on the build host that this install's rte_build_config.h holds.
+    for name in RTE_HAS_LIBFDT RTE_HAS_LIBARCHIVE RTE_USE_LIBBSD RTE_HAS_JANSSON RTE_HAS_LIBPCAP; do
+      ! grep -aqxE "#define $name( .*)?" -- "$includedir/rte_build_config.h" 2>/dev/null || found+=" $name"
+    done
+    die "$install records headers with digest ${recorded:-none}, and this install's headers digest $headers;${found:+ this install's rte_build_config.h holds$found, which DPDK's configuration writes for a library it found on the build host, and an install built where it finds none of libfdt, libarchive, libbsd, jansson and libpcap holds no such line;} run regenerate.sh against this install, then install.sh record $prefix"
+  fi
   measure "$prefix/lib" "$includedir" "$scratch" > "$scratch/measured"
   measured=$(cat "$scratch/measured" && echo .) || die "reading the measurement of $prefix"
   measured=${measured%.}
