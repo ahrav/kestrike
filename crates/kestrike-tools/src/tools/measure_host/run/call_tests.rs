@@ -27,6 +27,7 @@ fn a_call_reads_and_a_faulty_one_is_refused_by_its_reason() {
         ("--dir /d", "--dir d", "--dir takes an absolute"),
         ("--dir /d", "--dir /a/../d", "--dir takes an absolute"),
         ("@0-1", "@0", "two processors or more"),
+        ("=A@", "=A=B@", "1 to 20 printable ASCII"),
         ("--fio /fio", "", "--fio is missing"),
     ] {
         let line = CALL.replace(from, to);

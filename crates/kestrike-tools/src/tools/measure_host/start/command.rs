@@ -20,6 +20,7 @@ use crate::tools::measure_pair::published;
 use crate::tools::measure_raw::{self, LIMIT_MAX_S, processors};
 
 const CPUS_LEAST: usize = 2;
+const SERIAL_MOST: usize = 20;
 const SLACK_S: u64 = 120;
 const RECORD: &str = "start-record";
 const NODE: &str = "/sys/devices/system/node/node0/hugepages/hugepages-2048kB/free_hugepages";
@@ -79,7 +80,9 @@ pub(in super::super) fn owner(flag: &str, word: Option<&OsString>) -> Result<Own
         let cpus = processors(cpus)?;
         let held = cpus.len() >= CPUS_LEAST && cpus.iter().all(|cpu| *cpu < CPUS_BELOW);
         let node = device.strip_prefix("/dev/").and_then(namespace);
-        (node.is_some() && !serial.is_empty() && held).then(|| Owner {
+        let plain = |byte: u8| byte.is_ascii_graphic() && !b"=@".contains(&byte);
+        let named = (1..=SERIAL_MOST).contains(&serial.len()) && serial.bytes().all(plain);
+        (node.is_some() && named && held).then(|| Owner {
             device: device.to_owned(),
             serial: serial.to_owned(),
             cpus,
@@ -88,7 +91,8 @@ pub(in super::super) fn owner(flag: &str, word: Option<&OsString>) -> Result<Own
     read().ok_or_else(|| {
         format!(
             "{flag} takes DEVICE=SERIAL@CPUS, the node of a whole NVMe namespace as /dev/nvme0n1 \
-             and two processors or more below 128, and not {word:?}"
+             and two processors or more below 128, and not {word:?}; a SERIAL is 1 to {SERIAL_MOST} \
+             printable ASCII characters with no space, no = and no @"
         )
     })
 }
