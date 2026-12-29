@@ -28,7 +28,7 @@ type Changes = &'static [(&'static str, &'static str)];
 struct Row {
     name: &'static str,
     module: &'static str,
-    sources: [&'static str; 2],
+    sources: &'static [&'static str],
     reductions: &'static [(&'static str, &'static str, &'static str)],
     prefix: &'static [&'static str],
     step: &'static str,
@@ -41,7 +41,7 @@ const PROJECTIONS: &[Row] = &[
     Row {
         name: "capture-suffix",
         module: "captureSuffix",
-        sources: ["capture.qnt", "suffix.qnt"],
+        sources: &["capture.qnt", "suffix.qnt"],
         reductions: &[("capture.qnt", "pure val CAP = 2", "pure val CAP = 1")],
         prefix: &[
             "bind(0, 1)",
@@ -90,7 +90,7 @@ const PROJECTIONS: &[Row] = &[
     Row {
         name: "coverage-preserve",
         module: "coveragePreserve",
-        sources: ["coverage.qnt", "preserve.qnt"],
+        sources: &["coverage.qnt", "preserve.qnt"],
         reductions: &[],
         prefix: &["fill(0)", "fill(1)", "capture", "publish", "settle"],
         step: "step",
@@ -156,7 +156,7 @@ const PROJECTIONS: &[Row] = &[
     Row {
         name: "prefix-saturation",
         module: "prefixSaturation",
-        sources: ["prefix.qnt", "saturation.qnt"],
+        sources: &["prefix.qnt", "saturation.qnt"],
         reductions: &[],
         prefix: &[],
         step: "step",
@@ -191,7 +191,7 @@ const PROJECTIONS: &[Row] = &[
     Row {
         name: "coverage-replacement",
         module: "coverageReplacement",
-        sources: ["coverage.qnt", "preserve.qnt"],
+        sources: &["coverage.qnt", "preserve.qnt"],
         reductions: &[(
             "coverage.qnt",
             "pure val REQUESTS = 6",
@@ -266,6 +266,50 @@ const PROJECTIONS: &[Row] = &[
             ),
         ],
     },
+    Row {
+        name: "pass-publication",
+        module: "passPublication",
+        sources: &["capture.qnt", "suffix.qnt", "prefix.qnt"],
+        reductions: &[("capture.qnt", "pure val CAP = 2", "pure val CAP = 1")],
+        prefix: &[
+            "bind(0, 1)",
+            "publish(0)",
+            "seal",
+            "blockDone",
+            "bind(1, 2)",
+            "publish(1)",
+            "seal",
+            "blockDone",
+        ],
+        step: "step",
+        bound: "27",
+        witnesses: &[
+            "witnessLostBeforeCommit",
+            "witnessUnknownPublishRecovered",
+            "witnessLostAfterCommit",
+            "witnessAppliedBehindLoss",
+        ],
+        mutants: &[
+            (
+                "publish-before-read-back",
+                "NamedCutGivesOneMembership",
+                "witnessLostAfterCommit",
+                &[(
+                    "pub == 0, back == STAGE, joint(\"submit\"),",
+                    "pub == 0, joint(\"submit\"),",
+                )],
+            ),
+            (
+                "replay-from-earlier-cut",
+                "NamedCutGivesOneMembership",
+                "witnessLostAfterCommit",
+                &[(
+                    "if (not(commits)) keepS else if (waits) S::publishPass else S::landAsked,",
+                    "keepS,",
+                )],
+            ),
+        ],
+    },
 ];
 
 fn projection(row: &Row) -> Projection {
@@ -299,7 +343,7 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
 }
 
 fn sources(rows: &[Row]) -> Vec<&'static str> {
-    let mut names: Vec<_> = rows.iter().flat_map(|row| row.sources).collect();
+    let mut names: Vec<_> = rows.iter().flat_map(|row| row.sources).copied().collect();
     names.sort_unstable();
     names.dedup();
     names
@@ -381,7 +425,7 @@ fn texts(
     }
     let row = row_of(case, rows)?;
     let mut texts = Vec::new();
-    for name in row.sources {
+    for &name in row.sources {
         texts.push((name.to_owned(), source(name)?));
     }
     for &(file, old, new) in row.reductions {
