@@ -1,11 +1,11 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value, json};
 
 use super::loads::{
-    Answer, Ask, Beside, End, Flags, LAY_ROUNDS, Load, Pace, Peer, Planned, ROW, Said, Stated,
-    Tenure, Times, Told, Waits, alike, clock, record, tenure,
+    Answer, Ask, Beside, End, Flags, LAY_ROUNDS, Load, Pace, Peer, Planned, ROW, Running, Said,
+    Stated, Tenure, Times, Told, Waits, alike, clock, phase, phased, record, tenure,
 };
 use super::ops::{BLOCK, BLOCKS, Class, Compare, Op, Pool, Request, key_bytes};
 use super::owner_tests::Scratch;
@@ -81,7 +81,7 @@ pub(super) struct Scripted<F> {
     pending: Vec<Answer>,
 }
 
-impl<F: FnMut(usize, usize, &Planned) -> Answer> Scripted<F> {
+impl<F: FnMut(usize, usize, &Planned) -> Answer + Send> Scripted<F> {
     pub(super) fn new(answer: F) -> Self {
         Self {
             answer,
@@ -91,7 +91,7 @@ impl<F: FnMut(usize, usize, &Planned) -> Answer> Scripted<F> {
     }
 }
 
-impl<F: FnMut(usize, usize, &Planned) -> Answer> Peer for Scripted<F> {
+impl<F: FnMut(usize, usize, &Planned) -> Answer + Send> Peer for Scripted<F> {
     fn ready(&mut self) -> Result<bool, String> {
         Ok(true)
     }
@@ -1046,6 +1046,139 @@ fn each_phase_waits_at_the_gate_under_its_own_name_and_an_ended_gate_cuts_the_ru
     assert!(stopped);
 }
 
+struct Together<P> {
+    peer: P,
+    offers: Arc<AtomicUsize>,
+    rounds: usize,
+}
+
+impl<P: Peer> Peer for Together<P> {
+    fn ready(&mut self) -> Result<bool, String> {
+        self.peer.ready()
+    }
+
+    fn offer(&mut self, sends: &[Planned]) -> Result<u64, String> {
+        self.rounds += 1;
+        self.offers.fetch_add(1, Ordering::SeqCst);
+        self.peer.offer(sends)
+    }
+
+    fn take(&mut self, into: &mut Vec<Answer>) -> Result<bool, String> {
+        let all = self.offers.load(Ordering::SeqCst) >= 3 * self.rounds;
+        Ok(all && self.peer.take(into)?)
+    }
+
+    fn most(&self) -> (u32, u32, u32) {
+        self.peer.most()
+    }
+}
+
+#[test]
+fn one_phase_runs_over_three_lives_at_once_behind_one_gate_and_each_keeps_its_own_answers() {
+    let (said, offers) = (Arc::default(), Arc::new(AtomicUsize::new(0)));
+    let gate = Gate {
+        said: Arc::clone(&said),
+        line: 0,
+        open: usize::MAX,
+    };
+    let mut step = Step::apart(gate).expect("a gate");
+    let flags: [Flagged; 3] = std::array::from_fn(|_| Flagged::default());
+    let keys = [4, 6, 8];
+    let mut loads = keys.map(|keys| load(keys, Compare::Whole));
+    let mut peers = [10_000, 20_000, 30_000].map(|took| Together {
+        peer: Scripted::new(move |_, _, send: &Planned| answered(send, 0, took)),
+        offers: Arc::clone(&offers),
+        rounds: 0,
+    });
+    let from = std::time::Instant::now();
+    let waits = Waits {
+        clock: &|| u64::try_from(from.elapsed().as_nanos()).ok(),
+        wait_ns: 10_000_000_000,
+    };
+    let mut lives = Vec::new();
+    for ((flags, peer), load) in flags.iter().zip(&mut peers).zip(&mut loads) {
+        flags.live.store(true, Ordering::SeqCst);
+        lives.push(Running {
+            flags,
+            ended: &|| Ok(()),
+            peer,
+            load,
+            answers: None,
+            phases: Vec::new(),
+        });
+    }
+    let mut gate = (Some(&mut step), u64::MAX);
+    let pace = Pace::Closed;
+    let asks = [Ask::Standing, Ask::Hits { pace, sends: 5 }];
+    assert_eq!(phased(&mut lives, &asks, &waits, &mut gate), Ok(()));
+    assert_eq!(*said.lock().expect("the words"), ["lay\n", "hits\n"]);
+    let ended = lives.iter().map(|life| {
+        let of = |phase: &Stated| (phase.name, phase.offered, phase.ended);
+        life.phases.iter().map(of).collect::<Vec<_>>()
+    });
+    let expected = keys.map(|keys| vec![("lay", keys, keys), ("hits", 5, 5)]);
+    assert_eq!(ended.collect::<Vec<_>>(), expected);
+    drop(lives);
+    for (flags, peer) in flags.iter().zip(&peers) {
+        let phases = flags.phases.lock().expect("the phases").clone();
+        assert_eq!(phases, [1, 0, 2, 0]);
+        assert_eq!(peer.peer.offered.len(), 2);
+    }
+}
+
+#[test]
+fn a_phase_over_two_lives_refills_the_one_that_evicts_and_states_the_one_whose_owner_ended() {
+    let flags: [Flagged; 2] = std::array::from_fn(|_| Flagged::default());
+    let mut loads = [(); 2].map(|()| load(4, Compare::Whole));
+    let mut peers =
+        [(); 2].map(|()| Scripted::new(|_, _, send: &Planned| answered(send, 0, 40_000)));
+    let over = AtomicBool::new(false);
+    let ended = || match over.load(Ordering::SeqCst) {
+        true => Err("the owner's life ended".to_owned()),
+        false => Ok(()),
+    };
+    let waits = Waits {
+        clock: &clock,
+        wait_ns: 2_000_000_000,
+    };
+    let ends: [super::loads::Ended<'_>; 2] = [&ended, &|| Ok(())];
+    let mut lives = Vec::new();
+    for (((flags, peer), load), ended) in (flags.iter().zip(&mut peers)).zip(&mut loads).zip(ends) {
+        flags.live.store(true, Ordering::SeqCst);
+        lives.push(Running {
+            flags,
+            ended,
+            peer,
+            load,
+            answers: None,
+            phases: Vec::new(),
+        });
+    }
+    let (pace, mut gate) = (Pace::Closed, (None, u64::MAX));
+    let hits = Ask::Hits { pace, sends: 3 };
+    let fills = Ask::Fills {
+        pace,
+        sends: 2,
+        passes: 0,
+    };
+    phase(&mut lives, Ask::Standing, &waits, &mut gate).expect("both lay");
+    phase(&mut lives[1..], fills, &waits, &mut gate).expect("the second fills");
+    phase(&mut lives, hits, &waits, &mut gate).expect("both hit");
+    let names = |life: &Running<'_, _, _>| {
+        let names = life.phases.iter().map(|phase: &Stated| phase.name);
+        names.collect::<Vec<_>>()
+    };
+    assert_eq!(names(&lives[0]), ["lay", "hits"]);
+    assert_eq!(names(&lives[1]), ["lay", "fills", "refill", "hits"]);
+    over.store(true, Ordering::SeqCst);
+    let ran = phase(&mut lives, hits, &waits, &mut gate);
+    assert_eq!(ran, Err("the owner's life ended".to_owned()));
+    let last = lives
+        .iter()
+        .map(|life| life.phases.last().map(|phase| phase.ended));
+    assert_eq!(last.collect::<Vec<_>>(), [Some(0), Some(3)]);
+}
+
 fn row_of(words: [u64; 5], own: u32, tail: [u8; 4]) -> Vec<u8> {
     let words = words.into_iter().flat_map(u64::to_le_bytes);
     words.chain(own.to_le_bytes()).chain(tail).collect()
@@ -1155,7 +1288,7 @@ fn a_fill_behind_a_get_is_late_from_the_get_s_miss_and_stays_unsent_where_the_ge
         sends: &rows,
         flood: false,
     };
-    let run = |get: End, fill: &dyn Fn(&Planned) -> Answer| {
+    let run = |get: End, fill: &(dyn Fn(&Planned) -> Answer + Sync)| {
         let mut peer = Scripted::new(|round, index, send: &Planned| match (round, index) {
             (1, 0) => Answer {
                 end_kind: get,

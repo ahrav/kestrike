@@ -8,7 +8,7 @@ use super::commands::Var;
 use super::device::{Bound, noted};
 use super::inputs::Reader;
 use super::loads::{
-    self, Answer, Ask, Beside, Flags, Load, Pace, Planned, Said, Stated, Tenure, Waits,
+    self, Answer, Ask, Beside, Flags, Load, Pace, Planned, Running, Said, Stated, Tenure, Waits,
 };
 use super::loads_tape::{Marked, Played, Plays, Round, Sections, samples};
 use super::memory::{Far, PEERS};
@@ -149,7 +149,7 @@ impl Metadata for Unanswered {
 }
 
 /// The peer of one life. It starts once the owner's start has sent the wire.
-struct Dialed<'s, 'e> {
+pub(super) struct Dialed<'s, 'e> {
     control: &'e Control,
     scope: &'s Scope<'s, 'e>,
     laid: Option<(Far, Receiver<Wire>)>,
@@ -160,14 +160,33 @@ struct Dialed<'s, 'e> {
     peer: Option<Peer<'s>>,
 }
 
-impl<'s> Dialed<'s, '_> {
+impl<'s, 'e> Dialed<'s, 'e> {
+    pub(super) fn over(
+        control: &'e Control,
+        scope: &'s Scope<'s, 'e>,
+        laid: (Far, Receiver<Wire>),
+        (bodies, classes): (&'e [u8], &'e [Class]),
+        seats: &Seats,
+    ) -> Self {
+        Self {
+            control,
+            scope,
+            laid: Some(laid),
+            bodies,
+            classes,
+            cpus: seats.peers.clone(),
+            ahead: seats.ahead,
+            peer: None,
+        }
+    }
+
     fn peer(&mut self) -> Result<&mut Peer<'s>, String> {
         self.peer
             .as_mut()
             .ok_or_else(|| "the peer has not started".to_owned())
     }
 
-    fn stop(self) -> Result<(), String> {
+    pub(super) fn stop(self) -> Result<(), String> {
         self.peer.map_or(Ok(()), Peer::stop)
     }
 }
@@ -229,7 +248,7 @@ pub(super) fn beside<R: Send>(
 pub(super) fn played<R: Send>(
     control: &Control,
     laid: (Far, Receiver<Wire>),
-    (load, asks, mut attended): (&mut Load, &[Ask<'_>], Beside<'_>),
+    (load, asks, attended): (&mut Load, &[Ask<'_>], Beside<'_>),
     seats: &Seats,
     owned: impl FnOnce() -> Result<R, String>,
     keep: bool,
@@ -241,42 +260,32 @@ pub(super) fn played<R: Send>(
         true => Err("the owner's life ended ahead of the load's stop".to_owned()),
         false => Ok(()),
     };
-    let (cpus, ahead, aside) = (seats.peers.clone(), seats.ahead, seats.recovery);
     std::thread::scope(|threads| {
         let (bodies, classes) = (&bodies, &classes);
         let loading = threads.spawn(move || {
-            let placed = match cpus.is_empty() {
+            let placed = match seats.peers.is_empty() {
                 true => Ok(()),
-                false => aside.apply_current(),
+                false => seats.recovery.apply_current(),
             };
             std::thread::scope(|scope| {
                 let marked = Marked::over(control);
-                let peer = Dialed {
-                    control,
-                    scope,
-                    laid: Some(laid),
-                    bodies,
-                    classes,
-                    cpus,
-                    ahead,
-                    peer: None,
-                };
+                let peer = Dialed::over(control, scope, laid, (bodies, classes), seats);
                 let mut peer = Played::over(&marked, peer, keep);
                 let waits = Waits {
                     clock: &loads::clock,
                     wait_ns: WAIT_NS,
                 };
-                let mut phases = Vec::new();
-                let on = (&marked, ended as &dyn Fn() -> Result<(), String>);
-                let ran = loads::phased(
-                    on,
-                    &mut peer,
+                let mut lives = [Running {
+                    flags: &marked,
+                    ended,
+                    peer: &mut peer,
                     load,
-                    asks,
-                    &waits,
-                    &mut attended,
-                    &mut phases,
-                );
+                    answers: attended.answers,
+                    phases: Vec::new(),
+                }];
+                let mut gate = (attended.step, attended.limit_ns);
+                let ran = loads::phased(&mut lives, asks, &waits, &mut gate);
+                let [Running { phases, .. }] = lives;
                 Flags::stop(control);
                 let _ = telling.recv();
                 let (peer, rounds) = peer.done();

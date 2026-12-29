@@ -1116,7 +1116,7 @@ pub(super) trait Flags: Sync {
     fn stop(&self);
 }
 
-pub(super) trait Peer {
+pub(super) trait Peer: Send {
     fn ready(&mut self) -> Result<bool, String>;
     fn offer(&mut self, sends: &[Planned]) -> Result<u64, String>;
     fn take(&mut self, into: &mut Vec<Answer>) -> Result<bool, String>;
@@ -1130,7 +1130,7 @@ pub(super) struct Tenure<R> {
 }
 
 pub(super) struct Waits<'c> {
-    pub(super) clock: &'c dyn Fn() -> Option<u64>,
+    pub(super) clock: &'c (dyn Fn() -> Option<u64> + Sync),
     pub(super) wait_ns: u64,
 }
 
@@ -1168,7 +1168,7 @@ fn refused_of(sends: &[Planned], answers: &[Answer]) -> Vec<Planned> {
         .collect()
 }
 
-pub(super) type Ended<'e> = &'e dyn Fn() -> Result<(), String>;
+pub(super) type Ended<'e> = &'e (dyn Fn() -> Result<(), String> + Sync);
 
 fn rounds(
     (peer, ended, waits): (&mut impl Peer, Ended<'_>, &Waits<'_>),
@@ -1212,80 +1212,132 @@ pub(super) struct Beside<'b> {
     pub(super) answers: Option<&'b std::path::Path>,
 }
 
-fn one(
-    (flags, ended): (&impl Flags, Ended<'_>),
-    peer: &mut impl Peer,
-    load: &mut Load,
-    ask: Ask<'_>,
-    waits: &Waits<'_>,
-    beside: &mut Beside<'_>,
-    phases: &mut Vec<Stated>,
-) -> Result<(), String> {
-    let Phase {
-        name,
-        pace,
-        mut sends,
-        lead,
-    } = load.phase(ask)?;
-    if let Some(step) = beside.step.as_deref_mut() {
-        let mut clock = || (waits.clock)().map(|ns| ns / 1_000);
-        let limit_us = beside.limit_ns / 1_000;
-        let gate = released(step, name, (&mut clock, limit_us), &mut || {});
-        gate.map_err(|cut| format!("{name}: the gate: {}", cut.what))?;
-    }
-    let index = u32::try_from(phases.len() + 1).map_err(|_| "the load: phases past u32")?;
-    let mut stated = Stated::new(name, pace, load.classes().len(), load.late_ns);
-    if beside.answers.is_some() {
-        stated = stated.keeping();
-    }
-    flags.phase(index);
-    let ran = (|| {
-        let mut counted = (Vec::new(), 0);
-        if pace == Pace::Closed && lead > 0 {
-            counted.0 = sends.split_off(lead);
-            rounds((&mut *peer, ended, waits), &mut stated, (sends, lead), true)?;
-        } else {
-            counted = (sends, lead);
-        }
-        if stated.failed.is_some() {
-            return Ok(());
-        }
-        let again = ask == Ask::Standing;
-        rounds((&mut *peer, ended, waits), &mut stated, counted, again)
-    })();
-    flags.phase(0);
-    stated.most = peer.most();
-    let ended = stated.failed.clone();
-    stated.judge();
-    let kept = beside.answers.map(|dir| stated.publish(dir, index));
-    phases.push(stated);
-    ran.and(kept.unwrap_or(Ok(())))?;
-    ended.map_or(Ok(()), |why| Err(format!("{name}: {why}")))
+/// `Running` holds the load's view of an owner's life that another thread runs.
+pub(super) struct Running<'l, F, P> {
+    pub(super) flags: &'l F,
+    pub(super) ended: Ended<'l>,
+    pub(super) peer: &'l mut P,
+    pub(super) load: &'l mut Load,
+    pub(super) answers: Option<&'l std::path::Path>,
+    pub(super) phases: Vec<Stated>,
 }
 
-pub(super) fn phased(
-    (flags, ended): (&impl Flags, Ended<'_>),
-    peer: &mut impl Peer,
-    load: &mut Load,
+impl<F: Flags, P: Peer> Running<'_, F, P> {
+    fn served(&mut self, waits: &Waits<'_>) -> Result<(), String> {
+        let Self {
+            flags, ended, peer, ..
+        } = self;
+        let until = waits.now()?.saturating_add(waits.wait_ns);
+        let unserved = "the owner reached no serving turn within the wait";
+        waits.until(until, unserved, || ended().map(|()| flags.live()))?;
+        let unready =
+            "the peer reached no READY, or the owner's journal stayed closed, within the wait";
+        waits.until(until, unready, || ended().and_then(|()| peer.ready()))
+    }
+
+    fn run(&mut self, planned: Phase, again: bool, waits: &Waits<'_>) -> Result<(), String> {
+        let Phase {
+            name,
+            pace,
+            mut sends,
+            lead,
+        } = planned;
+        let index = self.phases.len() + 1;
+        let index = u32::try_from(index).map_err(|_| "the load: phases past u32")?;
+        let (classes, late_ns) = (self.load.classes().len(), self.load.late_ns);
+        let mut stated = Stated::new(name, pace, classes, late_ns);
+        if self.answers.is_some() {
+            stated = stated.keeping();
+        }
+        self.flags.phase(index);
+        let (peer, ended) = (&mut *self.peer, self.ended);
+        let ran = (|| {
+            let mut counted = (Vec::new(), 0);
+            if pace == Pace::Closed && lead > 0 {
+                counted.0 = sends.split_off(lead);
+                rounds((&mut *peer, ended, waits), &mut stated, (sends, lead), true)?;
+            } else {
+                counted = (sends, lead);
+            }
+            if stated.failed.is_some() {
+                return Ok(());
+            }
+            rounds((&mut *peer, ended, waits), &mut stated, counted, again)
+        })();
+        self.flags.phase(0);
+        stated.most = peer.most();
+        let ended = stated.failed.clone();
+        stated.judge();
+        let kept = self.answers.map(|dir| stated.publish(dir, index));
+        self.phases.push(stated);
+        ran.and(kept.unwrap_or(Ok(())))?;
+        ended.map_or(Ok(()), |why| Err(format!("{name}: {why}")))
+    }
+}
+
+pub(super) type Gate<'g> = (Option<&'g mut Step>, u64);
+
+fn each<F: Flags, P: Peer>(
+    mut lives: Vec<&mut Running<'_, F, P>>,
+    ask: Ask<'_>,
+    waits: &Waits<'_>,
+    (step, limit_ns): &mut Gate<'_>,
+) -> Result<(), String> {
+    let planned = lives.iter_mut().map(|life| life.load.phase(ask));
+    let mut planned = planned.collect::<Result<Vec<_>, _>>()?;
+    let (Some(last), Some(phase)) = (lives.pop(), planned.pop()) else {
+        return Ok(());
+    };
+    if let Some(step) = step.as_deref_mut() {
+        let mut clock = || (waits.clock)().map(|ns| ns / 1_000);
+        let gate = released(
+            step,
+            phase.name,
+            (&mut clock, *limit_ns / 1_000),
+            &mut || {},
+        );
+        gate.map_err(|cut| format!("{}: the gate: {}", phase.name, cut.what))?;
+    }
+    let again = ask == Ask::Standing;
+    std::thread::scope(|scope| {
+        let others: Vec<_> = (lives.into_iter().zip(planned))
+            .map(|(life, phase)| scope.spawn(move || life.run(phase, again, waits)))
+            .collect();
+        let ran = last.run(phase, again, waits);
+        let others = others.into_iter().map(|other| {
+            let ended = other.join();
+            ended.unwrap_or_else(|_| Err("a phase's thread panicked".to_owned()))
+        });
+        others
+            .collect::<Vec<_>>()
+            .into_iter()
+            .chain([ran])
+            .collect()
+    })
+}
+
+/// All participating lives share one gate release when a gate is configured. `phase` runs their phases concurrently and waits for every started phase to finish, even if one returns an error.
+pub(super) fn phase<F: Flags, P: Peer>(
+    lives: &mut [Running<'_, F, P>],
+    ask: Ask<'_>,
+    waits: &Waits<'_>,
+    gate: &mut Gate<'_>,
+) -> Result<(), String> {
+    if ask.gets() {
+        let evicting = lives.iter_mut().filter(|life| life.load.evicting());
+        each(evicting.collect(), Ask::Standing, waits, gate)?;
+    }
+    each(lives.iter_mut().collect(), ask, waits, gate)
+}
+
+pub(super) fn phased<F: Flags, P: Peer>(
+    lives: &mut [Running<'_, F, P>],
     asks: &[Ask<'_>],
     waits: &Waits<'_>,
-    beside: &mut Beside<'_>,
-    phases: &mut Vec<Stated>,
+    gate: &mut Gate<'_>,
 ) -> Result<(), String> {
-    let until = waits.now()?.saturating_add(waits.wait_ns);
-    let unserved = "the owner reached no serving turn within the wait";
-    waits.until(until, unserved, || ended().map(|()| flags.live()))?;
-    let unready =
-        "the peer reached no READY, or the owner's journal stayed closed, within the wait";
-    waits.until(until, unready, || ended().and_then(|()| peer.ready()))?;
-    for &ask in asks {
-        if ask.gets() && load.evicting() {
-            let refill = Ask::Standing;
-            one((flags, ended), peer, load, refill, waits, beside, phases)?;
-        }
-        one((flags, ended), peer, load, ask, waits, beside, phases)?;
-    }
-    Ok(())
+    lives.iter_mut().try_for_each(|life| life.served(waits))?;
+    (asks.iter()).try_for_each(|&ask| phase(lives, ask, waits, gate))
 }
 
 #[cfg(test)]
@@ -1296,7 +1348,7 @@ pub(super) fn tenure<R: Send>(
     load: &mut Load,
     asks: &[Ask<'_>],
     waits: &Waits<'_>,
-    mut beside: Beside<'_>,
+    beside: Beside<'_>,
 ) -> Tenure<R> {
     std::thread::scope(|scope| {
         let owner = scope.spawn(life);
@@ -1304,9 +1356,17 @@ pub(super) fn tenure<R: Send>(
             true => Err("the owner's life ended ahead of the load's stop".to_owned()),
             false => Ok(()),
         };
-        let mut phases = Vec::new();
-        let on = (flags, &ended as Ended<'_>);
-        let cut = phased(on, peer, load, asks, waits, &mut beside, &mut phases).err();
+        let mut lives = [Running {
+            flags,
+            ended: &ended,
+            peer,
+            load,
+            answers: beside.answers,
+            phases: Vec::new(),
+        }];
+        let mut gate = (beside.step, beside.limit_ns);
+        let cut = phased(&mut lives, asks, waits, &mut gate).err();
+        let [Running { phases, .. }] = lives;
         flags.stop();
         let report = owner.join();
         let report = report.unwrap_or_else(|_| Err("the owner's thread panicked".to_owned()));

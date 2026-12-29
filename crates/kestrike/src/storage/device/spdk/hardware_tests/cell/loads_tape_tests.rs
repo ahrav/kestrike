@@ -73,7 +73,7 @@ fn played(peer: impl Peer) -> (Option<String>, String, bool) {
     (ran.cut, samples.text().to_owned(), samples.whole())
 }
 
-fn scripted(steady: impl Fn(usize, &Planned) -> Answer) -> impl Peer {
+fn scripted(steady: impl Fn(usize, &Planned) -> Answer + Send) -> impl Peer {
     Scripted::new(move |round, index, send: &Planned| match round {
         0 => answered(send, 10_000 * index as u64, 890_000),
         1 => steady(index, send),
