@@ -2404,6 +2404,55 @@ fn io(asked: u32, held: u32) -> String {
 }
 
 #[test]
+fn a_record_with_a_member_of_a_later_build_is_refused_as_missing_where_it_lacks_one_of_that_build()
+{
+    for written in [
+        "record[\"pool_bytes\"] = ",
+        "record[\"concurrency\"] = ",
+        "record[\"fills_in_flight\"] = ",
+        "\"node\": provenance.cpus.node(),",
+    ] {
+        assert!(RECORD.contains(written), "{written}");
+    }
+    assert!(DEVICE.contains("io[\"queue\"] = serde_json::Value::Null;"));
+    let placed = "{\"owner\":5,\"recovery\":3,\"node\":0}";
+    let later = |case: &mut Case, member: &str| {
+        let record = &mut case.units[1].record;
+        if member != "cpus" {
+            record.push(("io", "{\"table_depth\":24,\"queue\":null}".to_owned()));
+        }
+        if member != "io" {
+            set(record, "cpus", placed);
+        }
+    };
+    let mut case = Case::new();
+    later(&mut case, "both");
+    case.write();
+    let (code, _, err, _) = case.run();
+    let whole = "premise: a record of the later build that holds the three members";
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{whole}");
+    for (key, member) in [
+        ("pool_bytes", "io"),
+        ("concurrency", "io"),
+        ("fills_in_flight", "cpus"),
+    ] {
+        let reason = format!("cell-record lacks the member {key}\n");
+        refused("missing", SECOND, &reason, |case| {
+            later(case, member);
+            case.units[1].record.retain(|(name, _)| *name != key);
+        });
+    }
+    let mut case = Case::new();
+    let record = &mut case.units[1].record;
+    record.push(("io", "{\"table_depth\":24}".to_owned()));
+    record.retain(|(name, _)| *name != "pool_bytes");
+    case.write();
+    let (code, _, err, _) = case.run();
+    let earlier = "a record whose io holds no queue and whose cpus hold no node lacks pool_bytes";
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{earlier}");
+}
+
+#[test]
 fn the_made_queue_stands_where_the_cell_writes_it_and_states_its_members() {
     let (_, behind) = DEVICE
         .split_once("io[\"queue\"] = serde_json::json!({")
