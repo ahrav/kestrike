@@ -6472,14 +6472,14 @@ mod unread_shards {
     ];
 
     /// `History` configures one child run. Each `shown` entry specifies a shard, first tick, optional inclusive last
-    /// tick, and `Shown` value. The first matching entry applies. `unlisted` specifies the inclusive tick range when
+    /// tick, and `Shown` value. The first matching entry applies. `unlisted` specifies the inclusive tick ranges when
     /// volume listing fails. `unread` specifies a shard and the inclusive tick range when reads of that shard's
     /// record fail.
     #[derive(Clone, serde::Serialize, serde::Deserialize)]
     pub(super) struct History {
         pub(super) ticks: usize,
         pub(super) shown: Vec<(u32, usize, Option<usize>, Shown)>,
-        pub(super) unlisted: Option<(usize, usize)>,
+        pub(super) unlisted: Vec<(usize, usize)>,
         pub(super) unread: Option<(u32, usize, usize)>,
         pub(super) bound: Option<u64>,
     }
@@ -6557,7 +6557,7 @@ mod unread_shards {
                 // SAFETY: `serve` installed the stop handler for SIGTERM before the loop's first tick.
                 assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
             }
-            if (self.history.unlisted).is_some_and(|(first, last)| (first..=last).contains(&tick)) {
+            if (self.history.unlisted.iter()).any(|(first, last)| (first..=last).contains(&&tick)) {
                 return Err(Unlisted);
             }
             let spans = &self.history.shown;
@@ -6769,7 +6769,7 @@ mod unread_shards {
         let second = History {
             ticks: 110,
             shown: vec![(1, 21, Some(60), Shown::Error), (2, 71, None, Shown::Error)],
-            unlisted: None,
+            unlisted: Vec::new(),
             unread: Some((3, 1, 110)),
             bound: None,
         };
@@ -6783,7 +6783,7 @@ mod unread_shards {
         let own = History {
             ticks: 110,
             shown: vec![(1, 21, None, Shown::Error)],
-            unlisted: None,
+            unlisted: Vec::new(),
             unread: Some((1, 40, 49)),
             bound: None,
         };
@@ -6801,7 +6801,7 @@ mod unread_shards {
             let history = History {
                 ticks: 4,
                 shown: Vec::new(),
-                unlisted: None,
+                unlisted: Vec::new(),
                 unread: None,
                 bound: Some(bound),
             };
@@ -6831,7 +6831,7 @@ mod unjudged_volumes {
         let history = History {
             ticks: 60,
             shown: vec![(2, 21, None, Shown::ErrorUnvalued)],
-            unlisted: None,
+            unlisted: Vec::new(),
             unread: None,
             bound: None,
         };
@@ -6855,7 +6855,7 @@ mod unjudged_volumes {
         let history = History {
             ticks: 80,
             shown: vec![(2, 21, None, Shown::Omitted)],
-            unlisted: None,
+            unlisted: Vec::new(),
             unread: None,
             bound: None,
         };
@@ -6880,7 +6880,7 @@ mod unjudged_volumes {
             let history = History {
                 ticks: 70,
                 shown: vec![(2, 21, Some(last), Shown::Unvalued)],
-                unlisted: None,
+                unlisted: Vec::new(),
                 unread: None,
                 bound: None,
             };
@@ -6902,7 +6902,7 @@ mod unjudged_volumes {
                 (2, 21, Some(60), Shown::Error),
                 (2, 61, None, Shown::Omitted),
             ],
-            unlisted: None,
+            unlisted: Vec::new(),
             unread: None,
             bound: None,
         };
@@ -6922,7 +6922,7 @@ mod unjudged_volumes {
         let beside = History {
             ticks: 80,
             shown: vec![(2, 21, None, Shown::Omitted)],
-            unlisted: None,
+            unlisted: Vec::new(),
             unread: Some((3, 1, 80)),
             bound: None,
         };
@@ -6933,7 +6933,7 @@ mod unjudged_volumes {
         let own = History {
             ticks: 80,
             shown: vec![(2, 21, None, Shown::Omitted)],
-            unlisted: None,
+            unlisted: Vec::new(),
             unread: Some((2, 30, 34)),
             bound: None,
         };
@@ -6947,11 +6947,11 @@ mod unjudged_volumes {
     }
 
     #[test]
-    fn a_volume_listing_that_fails_counts_every_volume_unknown_and_raises_no_volume_unjudged() {
+    fn a_volume_listing_that_fails_for_36_statuses_raises_volume_unjudged_at_the_36th() {
         let history = History {
             ticks: 90,
             shown: Vec::new(),
-            unlisted: Some((21, 70)),
+            unlisted: vec![(21, 70)],
             unread: None,
             bound: None,
         };
@@ -6963,6 +6963,33 @@ mod unjudged_volumes {
             let unknown = if failed { 4 } else { 0 };
             assert_eq!(part.volumes[3], unknown, "tick {}", part.tick);
         }
+        assert_eq!(fires("volume-unjudged", &parts), [56]);
+    }
+
+    #[test]
+    fn a_volume_the_listing_omits_raises_volume_unjudged_through_a_listing_that_fails_each_fifth_tick()
+     {
+        let fifths = || (5..=90).step_by(5).map(|tick| (tick, tick)).collect();
+        let omitted = |shown| History {
+            ticks: 90,
+            shown,
+            unlisted: fifths(),
+            unread: None,
+            bound: None,
+        };
+        let parts = sealed(
+            "omitted-fifths",
+            &omitted(vec![(2, 21, None, Shown::Omitted)]),
+        );
+        for part in &parts {
+            let failed = part.tick % 5 == 0;
+            assert_eq!(part.flags.volumes, !failed, "tick {}", part.tick);
+            let unknown = if failed { 4 } else { u32::from(part.tick > 20) };
+            assert_eq!(part.volumes[3], unknown, "tick {}", part.tick);
+        }
+        assert_eq!(fires("volume-unjudged", &parts), [55]);
+
+        let parts = sealed("listed-fifths", &omitted(Vec::new()));
         assert_eq!(fires("volume-unjudged", &parts), NONE);
     }
 }
