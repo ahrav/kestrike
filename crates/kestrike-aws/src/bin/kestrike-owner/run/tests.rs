@@ -44,8 +44,9 @@ use kestrike::host::plan::{self, Plan};
 use kestrike::host::recover::Role;
 use kestrike::host::{Exit, Refusal, Rerun};
 use kestrike::native::{
-    Cause, DataplaneError, DmaObserved, Ended, EnvError, Held, OpenRoad, OpenRoads, PortError,
-    RegistrationError, RegistrationStep, ReleaseReport, ReleaseStage, StartError,
+    Cause, DataplaneError, DmaObserved, Ended, EnvError, Held, OpenRoad, OpenRoads, PinError,
+    PinStep, PortError, RegistrationError, RegistrationStep, ReleaseReport, ReleaseStage,
+    StartError,
 };
 use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::store::{
@@ -1217,6 +1218,90 @@ fn the_mark_stands_from_ahead_of_a_listed_bring_up_until_a_release_and_refuses_t
         (unlifted.as_str(), read()),
         (displaced, Some(EARLIER.to_owned()))
     );
+    drop(lock);
+    removed([files, state]);
+}
+
+/// A pin of device memory that refused with no device probed, in the owner's custody, under the rule of
+/// the boot's mark on a listed host. The environment refused a posture it could not read, ahead of its
+/// latch and of its native initialization, or the start's own pin refused at the ring, ahead of the
+/// environment's stage: each release gave the arena back and stopped no function, since none was probed.
+/// The custody is released with the end of a refused start, which a restart may follow, its line names the
+/// refusal, and the mark that stood at the bring-up is lifted. The same boot's next start then reaches its
+/// bring-up, as on a host whose settings were put right.
+///
+/// The control is the pin's one refusal behind the probe, a page's hold refused while the libraries
+/// started. With no stop in its release the process is kept and the mark stands, so the boot's next start
+/// is refused as marked. With the stop of the allowed functions proven ahead of the environment's finish
+/// it is released.
+///
+/// The case rejects a rule that knows a refused configuration alone as ahead of the probe: it keeps the
+/// process and the mark for each of the first two refusals, and the host starts no owner until it boots.
+#[test]
+fn a_pin_refused_with_no_device_probed_is_released_and_the_same_boot_starts_again() {
+    use ReleaseStage::{ArenaRelease, EnvironmentFinish, PortStop};
+    let _locks = locking();
+    let (files, state, _) = lab_host("run-pin-refused", None);
+    let mut lock = OwnerLock::acquire(&state).expect("the case's owner lock");
+    let mark = state.join(MARK);
+    let read = || std::fs::read_to_string(&mark).ok();
+    let at = |step, code| PinError { step, code };
+    // The custody of a start that ended refused with `refused` behind a release that ran `stages`, what
+    // stood at the mark's name at the bring-up, and what stands there behind the rule.
+    let mut ruled = |refused: StartError<String>, stages: &[ReleaseStage]| {
+        let mut at_bring_up = None;
+        let up = |_: &mut OwnerLock| {
+            at_bring_up = Some(read());
+            left(|| Ended {
+                body: Err(refused),
+                release: Ok(ReleaseReport {
+                    stages: stages.to_vec(),
+                }),
+            })
+        };
+        let ended = match guarded(&mut lock, Some(BOOT), true, up) {
+            Ok((Custody::Released(((end, line), false)), None)) => format!("{end:?}: {line}"),
+            Ok((Custody::Kept(why), None)) => format!("kept: {why}"),
+            Ok(_) => "a held release or a lift that refused".to_owned(),
+            Err((end, line)) => format!("{end:?}: {line}"),
+        };
+        (ended, at_bring_up, read())
+    };
+    let marked = Some(BOOT.to_owned());
+    let unread = StartError::Environment(EnvError::Pin(at(PinStep::Posture, 0)));
+    let ringless = StartError::Pin(at(PinStep::Ring, libc::EPERM));
+    for (refused, cause) in [
+        (unread, "could not be read"),
+        (ringless, "kernel.io_uring_disabled"),
+    ] {
+        let (ended, at_bring_up, behind) = ruled(refused, &[ArenaRelease]);
+        assert!(
+            ended.starts_with("Failed: the dataplane did not start: ") && ended.contains(cause),
+            "{ended}"
+        );
+        assert_eq!(
+            (at_bring_up, behind),
+            (Some(marked.clone()), None),
+            "{cause}"
+        );
+    }
+    let page = || StartError::Environment(EnvError::Pin(at(PinStep::Page, libc::ENOMEM)));
+    let stopped = [PortStop, EnvironmentFinish, ArenaRelease];
+    let (ended, at_bring_up, behind) = ruled(page(), &stopped);
+    assert!(ended.starts_with("Failed: "), "{ended}");
+    assert_eq!((at_bring_up, behind), (Some(marked.clone()), None));
+    let (ended, at_bring_up, behind) = ruled(page(), &[ArenaRelease]);
+    assert!(
+        ended.starts_with("kept: ") && ended.ends_with("a device is left in reach of memory"),
+        "{ended}"
+    );
+    assert_eq!(
+        (at_bring_up, behind),
+        (Some(marked.clone()), marked.clone())
+    );
+    let (ended, at_bring_up, behind) = ruled(page(), &stopped);
+    assert!(ended.starts_with("Marked: "), "{ended}");
+    assert_eq!((at_bring_up, behind), (None, marked));
     drop(lock);
     removed([files, state]);
 }

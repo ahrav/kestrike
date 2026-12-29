@@ -1557,8 +1557,6 @@ fn rewrite_volume(world: &World, edit: impl FnOnce(&mut VolumeRecord)) {
 
 /// `make_room` removes one gone entry for an attach of `host` when `record` is full.
 /// A record of [`MAX_EVENTS`] entries loses the gone entry `record_standby` removes before the same append.
-/// Among candidates whose instances `listed` omits, [`VolumeRecord::preferred_shed`] sheds an entry behind another
-/// host's mark only when shedding any candidate would close a host.
 /// Panics when a full record holds no such entry.
 ///
 /// [`MAX_EVENTS`]: crate::failover::records::MAX_EVENTS
