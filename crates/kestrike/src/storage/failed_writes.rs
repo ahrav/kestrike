@@ -227,6 +227,10 @@ mod tests {
             !failed.record_read(span(100, 2), object(7)),
             "the range stands and no entry is free for the object"
         );
+        assert!(
+            !failed.record(span(200, 1)),
+            "the refused read left its range in its entry"
+        );
         assert!(failed.take(span(1, 1)));
         assert!(failed.record_read(span(100, 2), object(7)));
         assert!(failed.leaving(0).is_some(), "the object asks to leave");
