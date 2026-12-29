@@ -321,6 +321,9 @@ fn the_reader_returns_an_end_that_no_start_stands_ahead_of() {
 /// carriage return and a line feed together would take the parts.
 /// `read` requires a well-formed `label=` word to accept an `end` line.
 /// `read` requires LF termination and rejects CRLF, including for unknown labels.
+/// A `start` line whose time does not read, in mid record, is passed over as well: the `status` behind it,
+/// which names the start ahead of it, is that start's phase, where a reader that ended the newest start
+/// at such a line would leave the phase as it was.
 #[test]
 fn the_reader_passes_over_each_line_the_record_s_writer_does_not_write() {
     let whole = concat!(
@@ -369,12 +372,25 @@ fn the_reader_passes_over_each_line_the_record_s_writer_does_not_write() {
             "{line:?}"
         );
     }
+    let running = "start volume=vol-0a incarnation=7 at_us=100 pid=41 started=9 command=run\n";
+    let headless = concat!(
+        "start volume=vol-0a incarnation=8 at_us=x pid=44 started=9 command=run\n",
+        "status volume=vol-0a incarnation=7 at_us=115 phase=Serving\n",
+    );
+    let served = Reading {
+        phase: Some(Phase::Serving),
+        served: true,
+        ..reading(Some(start(7, 100, 41)), None)
+    };
+    assert_eq!(read(format!("{running}{headless}").as_bytes()), served);
 }
 
 /// The read of a state directory takes its record by the record's name and reads its end alone. The record's
-/// second line is a `line` whose text holds an end, and the bound begins at that text's first word: the cut
-/// line is passed over, so the read under that bound returns the third line's start and no end, where a tail
-/// read that kept its cut first line would return the end the text holds. A bound that begins at the third
+/// second line is a `line` whose text holds an end. The read takes the byte ahead of its bound with the
+/// bound's bytes, so under the bound that begins on that text's second byte a tail read that kept its cut
+/// first line would begin on the text's word `end` and return the end the text holds: the cut line is passed
+/// over, and the read returns the third line's start and no end. It returns the same under the bound that
+/// begins on that text's first byte. A bound that begins at the third
 /// line's first byte returns that start too: a tail that left out a line beginning on its first byte would
 /// return no start. A state directory with no record is refused as such, and the read takes no lock: it
 /// reads beside a holder of the supervisor's lock.
@@ -399,6 +415,7 @@ fn the_read_of_a_state_directory_takes_the_record_s_end_and_refuses_a_directory_
     let bound = (lines[2].len() + text.len()) as u64;
     let tail = reading(Some(start(9, 140, 45)), None);
     assert_eq!(within(&state, bound).unwrap(), tail);
+    assert_eq!(within(&state, bound - 1).unwrap(), tail);
     assert_eq!(within(&state, lines[2].len() as u64).unwrap(), tail);
     drop(record);
     fs::remove_dir_all(&state).unwrap();
