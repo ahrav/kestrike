@@ -199,6 +199,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
     }
 
+    /// `None` before the lane has adopted a completion that carries its monitors.
     pub fn store_pace(&self) -> Option<StorePace> {
         let monitors = self.lane.monitors()?;
         Some(StorePace {
