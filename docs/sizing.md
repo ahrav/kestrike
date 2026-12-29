@@ -859,6 +859,14 @@ none, the volume can be of any speed, and its owner keeps what 4,000,000,000
 bytes a second retire in 80 ms: 78,125 units and 4,678 objects, at most one
 part in 16, and with small places up to 7,016 slots.
 
+That room has a cost and a limit. An owner of 956,874 keys that states
+4,194,304,000 bytes a second rests 5,944 fewer objects than with a room of
+80 ms where its slots bind, 6.2 in 1,000. Where its units bind it has 40,960
+fewer, 2.5 in 1,000 of the payload of a volume of 64 GiB. The room is no bound
+beside a slower store. In a run on a simulated volume at 63,000 PUTs a second,
+with a store of 60 ms a call and a view each 50 ms, 3,953 of 229,204 PUTs found
+no free slot in the 60 ms that a PUT waits for one, and were refused.
+
 The units kept free cost hits where they are a large part of a volume. In
 runs on a simulated volume of 10 GiB with 78,125 units kept, 3 in 100 of
 its units, gets drawn evenly over the newest nine tenths of the objects that
