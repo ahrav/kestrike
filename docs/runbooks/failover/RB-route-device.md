@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 67 |
+| Revision | 68 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost, its served reads fail checks or a warm load read it twice with two answers, or a serving owner's Report has aged past its bound, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -107,7 +107,7 @@ the store. Record the recovery line and the counts, and where a minute passes wi
   | 3 | A shard row reads `Replacing`, `LossUnconfirmed`, `ReplacementHeld`, `ReplacementExhausted` or `RetirementRequested` | Open that row's procedure first, by step G2 and the decision table's row; a `RetirementRequested` row goes to [RB-retirement](RB-retirement.md) with the volume-to-shard match recorded as unread where the row's shard record is not read and decoded. Rows 4 to 11 still apply to S. |
   | 4 | A shard row reads `Unobserved` | Keep the page open and read the next status. After two further reads open the store guide [RB-route-store](RB-route-store.md) at its `store-unread` row, or [RB-control-plane](RB-control-plane.md), by the row's `source`. |
   | 5 | A volume of S in state `error` with a status of `ok`, `warning` or `impaired`, which row 10 has not taken out of S | Record its id; lone loss. |
-  | 6 | A volume of S, in any state, whose status row is missing or reads `insufficient-data` | Record the status as missing and list again. After two further reads, lone loss. Where the volume is detached and the loop's build writes no fence mark, the flip waits until the volume lists a status value or a person acts ([RB-correlated-hold step 5](RB-correlated-hold.md#step-5-watch-the-replacement)). |
+  | 6 | A volume of S, in any state, whose status row is missing or reads `insufficient-data` | Record the status as missing and list again. After two further reads, lone loss. Where the volume is detached in another state than `error` and the loop's build writes no fence mark, the flip waits until the volume lists a status value or a person acts ([RB-correlated-hold step 5](RB-correlated-hold.md#step-5-watch-the-replacement)). |
   | 7 | A volume of S in state `creating`, `deleting` or `deleted` with a status of `ok`, `warning` or `impaired`, or in state `in-use` or `available` with a status of `warning` or `impaired` | List again. After two further reads, lone loss; a shard row that reads `VolumeImpaired` also opens [an impaired volume](RB-hold-device.md#an-impaired-volume). |
   | 8 | A volume of S that the joined listing does not show, which row 11 does not cover | Record the volume as unlisted and unmatched; lone loss. |
   | 9 | A shard record cannot be read or decoded, so the page cannot match each volume of S to the record that names it active, and the joined listing shows no volume of S in state `error` | Record the unread record and that the page matched no volume of S to it; lone loss. |
