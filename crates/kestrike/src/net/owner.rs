@@ -4393,7 +4393,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             .placed(&self.requests, place)
             .map(|(packet, peer)| {
                 let frame = verdict
-                    .frame(self.crc, packet.bytes())
+                    .frame(packet.bytes())
                     .ok_or(Unsettled::upload(DropReason::Body))?;
                 let frame = (self.ring)
                     .authenticate_checked(&frame, peer, verdict)
