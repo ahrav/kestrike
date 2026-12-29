@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-the-sealed-sector-s-stamp-is-proved-to-write-its-tags-alone",
+  "kind": "contract-change",
+  "changed": "Two invariants hand one statement to a new record. The invariant of sealed-sector-stamp-predicate-verified listed the bytes sector::stamp leaves unwritten as outside its row with nothing that holds them, and that of sealed-unit-spread-gather-verified listed that sector::stamp writes the seven ranges and no other byte as checked by neither row; each now names the record sealed-sector-stamp-writes-only-its-tags-verified, which holds the statement. The first also counts the predicate's callers as five, where it named four and left out block::judged. Neither record's own claim moves: which slices stamped admits and where spread and gather put each byte stand as they stood.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "sealed-sector-stamp-writes-only-its-tags-verified",
+    "reason": "No check held the statement over every content of a unit: the proof of spread and gather writes the tags itself in the place of stamp, and its text named one directed case as example evidence alone. The new record's proof compares every byte of the unit with its copy from ahead of the call, and it fails a stamp that writes the tag over sector 0 as well."
+  }
+}

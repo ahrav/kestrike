@@ -120,7 +120,7 @@ use super::super::budget::WorkBudget;
 use super::super::cache::coverage::Coverage;
 use super::super::capture::PoisonOnUnwind;
 use super::super::checkpoint::{READ_LEN, ReaderRefusal, SlotReader, Taken, WINDOWS};
-use super::super::device::{AttachShape, Disk, PoolKind};
+use super::super::device::{Disk, PoolKind};
 use super::super::extent::ExtentLocator;
 use super::super::gate::GateError;
 use super::super::layout::record_len;
@@ -147,7 +147,7 @@ use super::metadata::{Command, Phase, Target};
 use super::report::RecoveryPhase;
 
 /// What a tenure's acknowledged shard record names for its warm bootstrap. Its expiry pairs convert under the shard's
-/// configured clock contract, which the writer must have shared: no record carries the writer's scale, and attach
+/// configured clock contract. A RESET root carries its writer's clock contract. For a checkpoint, attach
 /// checks the clock against the local configuration alone (ONE-CONTRACT). The source names the checkpoint, its cut and the ancestry's
 /// suffixes, the records layout of the volume, the reader session, which admits the predecessor sessions of the
 /// tenure's generation below its own, and a copy of the tenure's fenced coverage, which every restored entry is checked
@@ -163,7 +163,8 @@ pub struct WarmSource {
     layout: Layout,
     reader: u64,
     coverage: Arc<Coverage>,
-    captures: bool,
+    /// `captures_until` is `Some` when the tenure runs capture passes and holds the deadline passed to `SlotReader::reading_units`.
+    captures_until: Option<u64>,
 }
 
 impl WarmSource {
@@ -185,12 +186,12 @@ impl WarmSource {
             layout,
             reader: session.get(),
             coverage: Arc::clone(coverage),
-            captures: false,
+            captures_until: None,
         })
     }
 
-    pub(crate) fn capturing(&mut self, captures: bool) {
-        self.captures = captures;
+    pub(crate) fn capturing(&mut self, until: Option<u64>) {
+        self.captures_until = until;
     }
 
     /// The records layout the source reads.
@@ -1723,14 +1724,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Err(ReaderRefusal::Memory) => return self.refuse(LoadRefusal::Memory, None, None),
             Err(ReaderRefusal::Slot) => return self.refuse(LoadRefusal::Limits, None, None),
         };
-        let mut reader = reader;
-        let kind = self.table.attach_facts().map(|facts| facts.kind);
-        reader
-            .decode()
-            .runs(kind.map_or(1, AttachShape::suffix_run));
-        let reader = match source.captures {
-            true => reader.reading_units(self.metadata.retries),
-            false => reader,
+        let reader = match source.captures_until {
+            Some(until) => reader.reading_units(self.metadata.retries, until),
+            None => reader,
         };
         // The reader refused `Memory` unless this budget holds its estimate.
         (self.budget.charge(reader.bytes()))
@@ -1775,6 +1771,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             helpers.dispatch(guard, Job::Slot(work));
         }
         let window = reading.window;
+        reading.reader.expire(self.recovery.now());
         resume_windows(&mut reading.reader, helpers, window);
         for cell in self
             .metadata
@@ -1822,10 +1819,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let (Some(reading), Some(helpers)) = (self.metadata.reading.as_mut(), helpers) else {
             return;
         };
+        reading.reader.expire(self.recovery.now());
         let bytes = match &end {
             SlotEnd::Read(bytes) => Some(*bytes),
             SlotEnd::Unreadable | SlotEnd::Failed => None,
         };
+        let failed = bytes.is_none();
         let stated = bytes.and_then(|bytes| reading.reader.stated_in(range, bytes));
         match stated.map(|pair| self.storage.rekey_index(pair)) {
             None | Some(Rekey::Installed) => {}
@@ -1843,6 +1842,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             SlotEnd::Unreadable => reading.reader.unreadable(range),
             SlotEnd::Failed => reading.reader.failed(range),
         };
+        let failed = failed && !matches!(work, Taken::Replay);
         match work {
             Taken::Job(work) => _ = helpers.dispatch(reading.window, Job::Slot(work)),
             Taken::Parked | Taken::Split | Taken::Replay => {
@@ -1850,6 +1850,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
         }
         resume_windows(&mut reading.reader, helpers, reading.window);
+        let alone = reading.reader.read_alone();
+        self.recovery.warm_failed_reads(failed, alone);
     }
 
     /// `poll_helpers` adopts this attempt's terminals, at most the adoption bound a tick: a slot job's terminal lands in

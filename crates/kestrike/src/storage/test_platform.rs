@@ -717,6 +717,21 @@ impl super::Storage<TestPlatform> {
         let record = super::recovery::suffix_tests::widest();
         self.with_suffix(|log| log.append(now, &record)).ok()
     }
+
+    /// The probe models an evicting fill with REMOVE and INSERT records for planted entries, appended at `now` in
+    /// nanoseconds. The probe returns `None` when the storage is closed or its capture mutex is busy or poisoned.
+    #[cfg(test)]
+    pub(crate) fn probe_fill(&self, now: u64) -> Option<Result<u64, super::SuffixRefusal>> {
+        use super::recovery::delta::{Cause, Record};
+        use super::recovery::delta_tests::{remove, wide};
+        let removed = remove(&wide(0, 8, 1), Cause::Evict);
+        let inserted = Record::Insert(wide(1, 9, 1));
+        self.with_suffix(|log| {
+            log.append(now, &removed)
+                .and_then(|_| log.append(now, &inserted))
+        })
+        .ok()
+    }
 }
 
 impl TestPlatform {

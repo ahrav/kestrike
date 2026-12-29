@@ -629,9 +629,9 @@ impl ServingAuthority {
         self.warm.as_deref()
     }
 
-    pub(crate) fn capturing(&mut self, captures: bool) {
+    pub(crate) fn capturing(&mut self, until: Option<u64>) {
         if let Some(warm) = self.warm.as_deref_mut() {
-            warm.capturing(captures);
+            warm.capturing(until);
         }
     }
 

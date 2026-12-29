@@ -1,11 +1,17 @@
 //! `Host::shown_instance_and_boot` returns the original IDs when a rename replaces either ID file after its mount
 //! check.
 
+use std::cell::Cell;
+use std::ffi::CString;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
+use std::rc::Rc;
+use std::time::Duration;
 
-use super::fixture::{BDF, Fixture};
+use super::binder::OPENED;
+use super::configfs_pin_tests::{NO_MOUNT, in_a_copy, mount_code, own_user_namespace};
+use super::fixture::{BDF, Fixture, not_run, run_body};
 use super::host::Host;
 use super::identity::{JUDGED, Mounts};
 
@@ -300,4 +306,87 @@ fn the_running_host_s_sysfs_reads_as_by_name_through_a_held_object() {
         );
     }
     eprintln!("read {links} driver links of this host");
+}
+
+const CHILD_DEADLINE: Duration = Duration::from_secs(60);
+const CLASS: &str = "/sys/class/iommu";
+const NO_NAMESPACE: i32 = 30;
+const UNCOVERED_REFUSED: i32 = 31;
+const NOT_DETACHED: i32 = 32;
+const STILL_LISTED: i32 = 33;
+const COVER_HELD: i32 = 34;
+const REFUSED_BEHIND_THE_DETACH: i32 = 35;
+
+fn held_around_a_detached_cover() -> i32 {
+    if own_user_namespace(libc::CLONE_NEWNS).is_err() {
+        return NO_NAMESPACE;
+    }
+    let (host, class) = (Host::system(), Path::new(CLASS));
+    if host.held(class).is_err() {
+        return UNCOVERED_REFUSED;
+    }
+    if let Err(refused) = mount_code(Path::new("none"), class, c"tmpfs", 0) {
+        return refused;
+    }
+    let detached = Rc::new(Cell::new(None));
+    let detach = {
+        let (detached, point) = (Rc::clone(&detached), CString::new(CLASS).unwrap());
+        move |opened: &Path| {
+            if opened == class && detached.get().is_none() {
+                // SAFETY: `point` is NUL-terminated and outlives the call.
+                let gone = unsafe { libc::umount2(point.as_ptr(), libc::MNT_DETACH) } == 0;
+                detached.set(Some(gone));
+            }
+        }
+    };
+    OPENED.set(Some(Box::new(detach)));
+    let covered = host.held(class);
+    OPENED.set(None);
+    if detached.get() != Some(true) {
+        return NOT_DETACHED;
+    }
+    if host.kernel(class).is_err() {
+        return STILL_LISTED;
+    }
+    if covered.is_ok() {
+        return COVER_HELD;
+    }
+    if host.held(class).is_err() {
+        return REFUSED_BEHIND_THE_DETACH;
+    }
+    0
+}
+
+/// [`Host::held`] pins the entry, then reads the mount table. A cover detached between the two is pinned and
+/// has left the table. `held` compares the pin's mount ID with the table's records and refuses the pin.
+#[test]
+fn a_cover_detached_between_the_pin_and_the_table_s_read_is_refused() {
+    run_body(
+        "bind::shown_ids_tests::a_cover_detached_between_the_pin_and_the_table_s_read_is_refused",
+        CHILD_DEADLINE,
+        || match in_a_copy(held_around_a_detached_cover) {
+            0 => {}
+            NO_NAMESPACE | NO_MOUNT => {
+                not_run("this host refuses a user namespace, a mount namespace or a mount in them");
+            }
+            UNCOVERED_REFUSED => {
+                panic!("premise: this host's {CLASS} is held ahead of the mount over it")
+            }
+            NOT_DETACHED => panic!(
+                "premise: the walk's first open of {CLASS} detaches the mount that stands there"
+            ),
+            STILL_LISTED => {
+                panic!("premise: the table read behind the detach lists no mount over {CLASS}")
+            }
+            COVER_HELD => panic!(
+                "the pin of the detached tmpfs is held as {CLASS}: the table read behind the detach \
+                 lists no mount of the pin's ID"
+            ),
+            REFUSED_BEHIND_THE_DETACH => panic!(
+                "{CLASS} itself is refused behind the detach, under the table that refused the \
+                 cover's pin"
+            ),
+            code => panic!("the copy exited {code}"),
+        },
+    );
 }
