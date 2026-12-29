@@ -1609,7 +1609,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         let mut held = self.beside.take().unwrap_or_default();
         let last = held.issued.len();
         held.issued.push((key, write));
-        let ask = self.ask();
+        let ask = self.first_ask();
         let (outcomes, pace) = match ask {
             Some(ask) => self.store.write_asked(&held.issued, ask),
             None => (self.store.write_all(&held.issued), Pace::Slow),
@@ -1621,7 +1621,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.answer(group, Some(&mut outcomes), &mut held.results);
         let outcome = outcomes.next().unwrap_or(Outcome::Unknown);
         let judged = match ask {
-            Some(ask) => self.judge_asked(&key, &write, (outcome, pace), ask),
+            Some(ask) => self.judge_first(&key, &write, (outcome, pace), ask),
             None => self.judge_one(&key, &write, outcome),
         };
         self.beside = Some(held);
@@ -1796,18 +1796,13 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
                 client.settle_beside(adopted)
             });
         }
-        let first = self.ask().or(self.again.map(|_| Ask::Full));
-        let (write, submitted) = match first {
+        let (write, submitted) = match self.first_ask() {
             Some(ask) => {
                 let alone = [(read.key, write)];
                 let (outcomes, pace) = self.store.write_asked(&alone, ask);
                 let outcome = whole(outcomes, 1).pop().unwrap_or(Outcome::Unknown);
                 let [(key, write)] = alone;
-                let judged = match (outcome, self.again) {
-                    (Outcome::Throttled, Some(holds)) => self.asked_again(&key, &write, holds),
-                    _ if self.asking => self.judge_asked(&key, &write, (outcome, pace), ask),
-                    _ => self.judge_one(&key, &write, outcome),
-                };
+                let judged = self.judge_first(&key, &write, (outcome, pace), ask);
                 (write, judged)
             }
             None => {
@@ -2255,6 +2250,24 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             true => Ask::Full,
             false => Ask::Short,
         })
+    }
+
+    fn first_ask(&self) -> Option<Ask> {
+        self.ask().or(self.again.map(|_| Ask::Full))
+    }
+
+    fn judge_first(
+        &mut self,
+        key: &Key,
+        write: &Write,
+        (outcome, pace): (Outcome, Pace),
+        ask: Ask,
+    ) -> Result<Version, StoreError> {
+        match (outcome, self.again) {
+            (Outcome::Throttled, Some(holds)) => self.asked_again(key, write, holds),
+            _ if self.asking => self.judge_asked(key, write, (outcome, pace), ask),
+            _ => self.judge_one(key, write, outcome),
+        }
     }
 
     /// After a silent short ask, an admitted client sends the second ask (ASK-GIVES-WAY).
