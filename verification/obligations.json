@@ -4577,7 +4577,20 @@
         "storage::device::spdk::reservation_tests::medium_admission_opens_an_authority_disk_after_the_reservation_gate_alone",
         "storage::device::spdk::reservation_tests::a_volume_over_an_authority_disk_opens_through_its_own_gate_pass"
       ],
-      "controls": [],
+      "controls": [
+        {
+          "test": "storage::device::spdk::attach_tests::negative_control_an_attach_held_to_the_serial_it_reads_passes_another_controller",
+          "violation": "the attach refuses the scripted controller"
+        },
+        {
+          "test": "storage::device::spdk::reservation_tests::negative_control_a_driver_without_the_persisted_pair_sends_an_acquire_under_another_key",
+          "violation": "a command under another pair than the persisted one refuses with no reservation call: Acquire"
+        },
+        {
+          "test": "storage::device::spdk::reservation_tests::negative_control_a_driver_without_an_authority_runs_the_canary_ahead_of_the_gate",
+          "violation": "the canary under an authority refuses, got"
+        }
+      ],
       "reference": "scripted Native call order"
     },
     {

@@ -342,6 +342,24 @@ enum Absent {
     ControllerAndNamespace,
 }
 
+/// Attaches the controller at `recorded`'s address under `recorded`, a record that names another controller than the
+/// script answers for or one the attach cannot use, and returns the refusal with the native calls. The attach detaches
+/// the controller and frees its address, and arms no timeout.
+fn refused_and_detached(
+    recorded: &NvmeBinding,
+    registration: &mut ArenaRegistration<'_>,
+) -> (SpdkAttachError, Vec<Call>) {
+    let bdf = recorded.bdf.as_str();
+    let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+    let refused = configure_binding(recorded, registration, CONFIG, limits)
+        .expect_err("the attach refuses the scripted controller");
+    let order = calls();
+    assert_eq!(order.last(), Some(&Call::Detach), "{bdf}: {order:?}");
+    assert!(!order.contains(&Call::RegisterTimeout), "{bdf}: {order:?}");
+    assert!(!attached().contains(bdf), "{bdf}");
+    (refused, order)
+}
+
 #[test]
 fn each_attach_refusal_detaches_the_controller_and_frees_its_address() {
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
@@ -396,11 +414,8 @@ fn each_attach_refusal_detaches_the_controller_and_frees_its_address() {
         SCRIPT.with_borrow_mut(|script| *script = Default::default());
         script(bdf, serial, lbads);
         adjust();
-        let refused = configure(bdf, &mut registration).unwrap_err();
+        let (refused, order) = refused_and_detached(&binding(bdf), &mut registration);
         assert_eq!(refused.to_string(), code);
-        let order = calls();
-        assert_eq!(order.last(), Some(&Call::Detach), "{bdf}: {order:?}");
-        assert!(!order.contains(&Call::RegisterTimeout), "{bdf}: {order:?}");
         match &refused {
             SpdkAttachError::Qpair(record) => {
                 assert_eq!(
@@ -414,7 +429,6 @@ fn each_attach_refusal_detaches_the_controller_and_frees_its_address() {
                 assert!(!order.contains(&Call::GetFeature), "{bdf}: {order:?}");
             }
         }
-        assert!(!attached().contains(bdf), "{bdf}");
         if refused == SpdkAttachError::Capture {
             assert!(!order.contains(&Call::NamespaceFacts), "{order:?}");
         }
@@ -676,6 +690,24 @@ fn each_attach_refusal_detaches_the_controller_and_frees_its_address() {
         }
     }
     assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// The planted attach holds the controller to the serial that the controller itself answers, as one that compares no
+/// serial would, and passes the queue pair.
+#[test]
+#[should_panic(expected = "the attach refuses the scripted controller")]
+fn negative_control_an_attach_held_to_the_serial_it_reads_passes_another_controller() {
+    let bdf = "scripted:any-serial";
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let read = "vol0fedcba9876543210";
+    script(bdf, read, 9);
+    let planted = NvmeBinding {
+        volume: "vol-0fedcba9876543210".to_owned(),
+        serial: read.to_owned(),
+        ..binding(bdf)
+    };
+    refused_and_detached(&planted, &mut registration);
 }
 
 #[test]

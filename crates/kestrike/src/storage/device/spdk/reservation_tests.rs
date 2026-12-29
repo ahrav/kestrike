@@ -2159,22 +2159,22 @@ fn self_preempt_requires_the_own_pair_as_the_one_type_2_holder() {
     }
 }
 
-#[test]
-fn an_authority_disk_refuses_the_canary_reads_and_writes() {
+/// Drives one disk for each `(held, withheld)`: a disk that holds an authority where `held`, judged as such a disk where
+/// `withheld`. The startup canary, a read and three writes then refuse `NotVerified` and none reaches the device; a disk
+/// judged otherwise completes its read.
+fn medium_commands_ahead_of_the_gate(address: &str, disks: &[(bool, bool)]) {
     use crate::native::{Environment, registration_tests};
     use crate::storage::Disk;
     use crate::storage::device::disk::{CommandToken, CompletionSink};
-    for authority in [true, false] {
+    for &(held, withheld) in disks {
         SCRIPT.take();
         let (env, arena) = (Environment::detached(), registration_tests::new_arena());
         let mut registration = registration_tests::ready(&env, &arena);
-        let mut disk = SpdkDisk::<Scripted>::scripted_leased(
-            "scripted:authority-gate",
-            limits(8),
-            &mut registration,
-        );
-        if authority {
+        let mut disk = SpdkDisk::<Scripted>::scripted_leased(address, limits(8), &mut registration);
+        if held {
             disk.set_authority(crate::bind::authority_tests::prepared());
+        }
+        if withheld {
             let canary = arena.acquire(PoolKind::ReceiveWrite).unwrap();
             match disk.canary(&registration, canary, std::time::Duration::from_secs(1)) {
                 Err(super::disk::CanaryError::Refused(refusal)) => {
@@ -2199,7 +2199,7 @@ fn an_authority_disk_refuses_the_canary_reads_and_writes() {
                 memory,
             )
         };
-        if authority {
+        if withheld {
             assert_eq!(read.unwrap_err().reason, RefusalReason::NotVerified);
             for offset in [0, 4096, 8192] {
                 // SAFETY: every refused write leaves the buffer in caller custody.
@@ -2232,6 +2232,18 @@ fn an_authority_disk_refuses_the_canary_reads_and_writes() {
                 .is_ok()
         );
     }
+}
+
+#[test]
+fn an_authority_disk_refuses_the_canary_reads_and_writes() {
+    medium_commands_ahead_of_the_gate("scripted:authority-gate", &[(true, true), (false, false)]);
+}
+
+/// The planted driver holds no authority, so nothing withholds its medium commands and the canary reaches the device.
+#[test]
+#[should_panic(expected = "the canary under an authority refuses, got")]
+fn negative_control_a_driver_without_an_authority_runs_the_canary_ahead_of_the_gate() {
+    medium_commands_ahead_of_the_gate("scripted:open-gate", &[(false, true)]);
 }
 
 /// When a table Report contains two records with the own host ID, the terminal records the identity refusal and
@@ -3165,57 +3177,41 @@ fn report_holder_classification_distinguishes_zero_foreign_and_malformed() {
     }
 }
 
-#[test]
-fn persisted_key_admits_acquire_and_preempt_while_foreign_keys_refuse() {
+/// Submits what `commands` builds for three issuers to a disk that holds `authority`: the persisted pair's host under
+/// another key, another host under the persisted key, and the persisted pair. Each command of the first two refuses
+/// `NotVerified` with no reservation call, and each of the persisted pair reaches the device once and completes.
+fn only_the_persisted_pair_is_admitted(
+    address: &str,
+    authority: Option<crate::bind::AttachAuthority>,
+    commands: fn(Pair) -> Vec<ReservationCommand>,
+) {
     use crate::native::{Environment, registration_tests};
     use crate::storage::Disk;
     use crate::storage::device::disk::{CommandToken, CompletionSink, DmaRange};
-    let authority = crate::bind::authority_tests::prepared();
-    let pair = authority.pair();
+    let pair = crate::bind::authority_tests::prepared().pair();
     SCRIPT.take();
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
-    let mut disk = SpdkDisk::<Scripted>::scripted_leased(
-        "scripted:authority-acquire",
-        limits(8),
-        &mut registration,
-    );
-    disk.set_authority(authority);
+    let mut disk = SpdkDisk::<Scripted>::scripted_leased(address, limits(8), &mut registration);
+    if let Some(authority) = authority {
+        disk.set_authority(authority);
+    }
     disk.set_reservation_limits(bounds());
     let mut buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
     disk.mark_verified(buffer.range(4096).unwrap());
+    let other_key = Pair {
+        key: key(1),
+        ..pair
+    };
     let other_host = Pair {
         exhid: Exhid::new([4; 16]).unwrap(),
         ..pair
     };
-    for (current, preempt) in [
-        (
-            key(1),
-            Pair {
-                key: key(1),
-                ..pair
-            },
-        ),
-        (pair.key, other_host),
-        (pair.key, pair),
-    ] {
-        for command in [
-            ReservationCommand::Acquire { current },
-            ReservationCommand::PreemptAndAbort(self_preempt(preempt)),
-            ReservationCommand::PreemptLineage(lineage_preempt(
-                preempt,
-                Pair {
-                    exhid: Exhid::new([5; 16]).unwrap(),
-                    key: key(1),
-                },
-            )),
-            ReservationCommand::PreemptEnded(ended_preempt(preempt)),
-        ] {
+    for issuer in [other_key, other_host, pair] {
+        for command in commands(issuer) {
             let admitted = match command {
-                ReservationCommand::PreemptAndAbort(own) => own.pair() == pair,
-                ReservationCommand::PreemptLineage(lineage) => lineage.pair() == pair,
-                ReservationCommand::PreemptEnded(ended) => ended.pair() == pair,
-                _ => current == pair.key,
+                ReservationCommand::Acquire { current } => current == pair.key,
+                _ => issuer == pair,
             };
             command.encode(&mut buffer.bytes_mut()[..16]);
             let memory = DmaRange::new(buffer.range(4096).unwrap().addr(), buffer.offset(), 16);
@@ -3223,18 +3219,19 @@ fn persisted_key_admits_acquire_and_preempt_while_foreign_keys_refuse() {
             // SAFETY: the buffer remains exclusive until refusal or the terminal picked below.
             let result =
                 unsafe { disk.submit_reservation(CommandToken::from_raw(1), command, memory) };
+            let sent = SCRIPT.with_borrow(|s| s.reservation_calls.len()) - before;
             if admitted {
                 result.unwrap();
                 let mut out = Vec::with_capacity(1);
                 disk.pick_completions(&mut CompletionSink::new(&mut out, 1));
                 assert_eq!(out.len(), 1);
-                assert_eq!(
-                    SCRIPT.with_borrow(|s| s.reservation_calls.len()),
-                    before + 1
-                );
+                assert_eq!(sent, 1);
             } else {
-                assert_eq!(result.unwrap_err().reason, RefusalReason::NotVerified);
-                assert_eq!(SCRIPT.with_borrow(|s| s.reservation_calls.len()), before);
+                assert_eq!(
+                    (result.map_err(|refusal| refusal.reason), sent),
+                    (Err(RefusalReason::NotVerified), 0),
+                    "a command under another pair than the persisted one refuses with no reservation call: {command:?}"
+                );
             }
         }
     }
@@ -3247,6 +3244,51 @@ fn persisted_key_admits_acquire_and_preempt_while_foreign_keys_refuse() {
         disk.detach(&registration_tests::undone(registration))
             .is_ok()
     );
+}
+
+fn self_preempts(issuer: Pair) -> Vec<ReservationCommand> {
+    vec![ReservationCommand::PreemptAndAbort(self_preempt(issuer))]
+}
+
+/// The lineage preempt of `issuer` whose recorded holder is a third pair.
+fn lineage_preempts(issuer: Pair) -> Vec<ReservationCommand> {
+    vec![ReservationCommand::PreemptLineage(lineage_preempt(
+        issuer,
+        Pair {
+            exhid: Exhid::new([5; 16]).unwrap(),
+            key: key(1),
+        },
+    ))]
+}
+
+#[test]
+fn persisted_key_admits_acquire_and_preempt_while_foreign_keys_refuse() {
+    only_the_persisted_pair_is_admitted(
+        "scripted:authority-acquire",
+        Some(crate::bind::authority_tests::prepared()),
+        |issuer| {
+            let mut commands = vec![ReservationCommand::Acquire {
+                current: issuer.key,
+            }];
+            commands.extend(self_preempts(issuer));
+            commands.extend(lineage_preempts(issuer));
+            commands.push(ReservationCommand::PreemptEnded(ended_preempt(issuer)));
+            commands
+        },
+    );
+}
+
+/// The planted driver holds no authority, so it has no persisted key to hold an Acquire to.
+#[test]
+#[should_panic(
+    expected = "a command under another pair than the persisted one refuses with no reservation call: Acquire"
+)]
+fn negative_control_a_driver_without_the_persisted_pair_sends_an_acquire_under_another_key() {
+    only_the_persisted_pair_is_admitted("scripted:unheld-acquire", None, |issuer| {
+        vec![ReservationCommand::Acquire {
+            current: issuer.key,
+        }]
+    });
 }
 
 #[test]
