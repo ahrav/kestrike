@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 69 |
+| Revision | 70 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -1073,7 +1073,8 @@ ends the process `Rerun::Records` (`Rerun` in `host/exit.rs`). The next incarnat
 client over the watermark the log then holds, and where the log reloads that client starts admitted
 (`Client::open` in `storage/store/client.rs`). After a failed write the log holds each raised mark at its value
 from before the raise or at the raised one (`raise` in `storage/store/watermark.rs`), so that watermark can lack
-the raise the client did not record. The alarm shows a fault of the host's own log. It shows no change of the
+the raise the client did not record. A log whose file another writer cut or lengthened can hold a raised
+mark at neither value. The alarm shows a fault of the host's own log. It shows no change of the
 store, so it is no ground for the steps of [a store restore](#store-restore).
 
 ### Step L1: Read the withdrawal
