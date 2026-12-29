@@ -24,7 +24,7 @@ use std::ffi::CString;
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use spdk_sys as sys;
 
@@ -777,11 +777,11 @@ pub struct Environment {
 /// let _ = kestrike::native::Registrations::default();
 /// ```
 #[derive(Debug)]
-pub struct Registrations(Mutex<u32>);
+pub struct Registrations(Mutex<u32>, OnceLock<&'static str>);
 
 impl Registrations {
     fn new() -> Self {
-        Self(Mutex::new(0))
+        Self(Mutex::new(0), OnceLock::new())
     }
 
     /// Locks the table of external memory and the count. A panic under the
@@ -793,6 +793,16 @@ impl Registrations {
 
     fn get(&self) -> u32 {
         *self.table().0
+    }
+
+    /// The environment retains the first lost port's `bdf` for its lifetime.
+    pub(crate) fn lose(&self, bdf: &str) {
+        let _ = self.1.get_or_init(|| Box::leak(bdf.into()));
+    }
+
+    /// An unproven stop at the returned PCI address blocks subsequent port starts throughout the environment.
+    pub fn lost_port(&self) -> Option<&'static str> {
+        self.1.get().copied()
     }
 
     /// `lcore` registers the calling thread with the environment and returns the guard of the thread's lcore.
