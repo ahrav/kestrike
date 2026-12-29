@@ -330,6 +330,8 @@ fn the_cell_charges_a_table_of_the_host_plan_s_most_slots_no_more_than_the_plan_
     use crate::host::plan::sizing::Sizing;
     const SLOTS: u64 = 1_835_008;
     const DRIVE: u64 = 120 << 30;
+    // The product lays slots for the removals of 80 ms at 87,700 objects a second above the table and its 64 spare slots.
+    const REMOVALS: u64 = 7_016;
     let small = Sizing::of(2 << 30, SLOTS - 64, 1024, ENGINE_BYTES);
     let small = small.unwrap_or_else(|refused| panic!("{refused}"));
     let entries = small.layout.entries;
@@ -340,7 +342,7 @@ fn the_cell_charges_a_table_of_the_host_plan_s_most_slots_no_more_than_the_plan_
     let refused = Sizing::of(DRIVE, SLOTS - 64, 241_011, ENGINE_BYTES).unwrap_err();
     let asked = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 272731480 }";
     assert!(refused.refusal.starts_with(asked), "{refused}");
-    let lifted = Sizing::of(DRIVE, SLOTS - 64, 241_011, 1 << 29);
+    let lifted = Sizing::of(DRIVE, SLOTS - 64 - REMOVALS, 241_011, 1 << 29);
     let plan = lifted.unwrap_or_else(|refused| panic!("{refused}"));
     let entries = plan.layout.entries;
     assert_eq!(
