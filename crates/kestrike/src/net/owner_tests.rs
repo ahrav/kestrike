@@ -609,7 +609,7 @@ pub(crate) fn sourced_client<'m>(
 
 pub(crate) fn sourced_client_of<'m>(
     peer: usize,
-    (slots, window): (u32, u32),
+    (slots, window, attempts): (u32, u32, u32),
     pool: &'m PacketPool<'m>,
     releases: &'m Releases,
     end: LinkEnd<'m>,
@@ -623,6 +623,10 @@ pub(crate) fn sourced_client_of<'m>(
             window,
             boxes: slots * window,
             ..base.fetch
+        },
+        upload: super::upload::UploadConfig {
+            attempts,
+            ..base.upload
         },
         ..base
     };
