@@ -20504,7 +20504,20 @@
         "failover::report::observed::tests::the_retention_account_s_disputed_counts_stop_at_65_534",
         "failover::report::observed::tests::the_retention_account_reads_the_omitted_and_the_expired_entries_apart_and_expired_stops_at_4_294_967_294"
       ],
-      "controls": [],
+      "controls": [
+        {
+          "test": "net::owner_entry_tests::negative_control_missing_capture_counts_read_as_zero_fail_the_empty_part",
+          "violation": "an empty part reads every field of the driver unavailable, never zero"
+        },
+        {
+          "test": "net::owner_entry_tests::negative_control_a_withdrawal_read_as_the_watermark_raises_one_alone",
+          "violation": "the withdrawal alone raises no watermark"
+        },
+        {
+          "test": "net::owner_entry_tests::negative_control_a_roll_flag_filled_from_another_fails_the_row_that_sets_that_one",
+          "violation": "roll_due, roll_active and publication_due each read the driver's flag of that name"
+        }
+      ],
       "reference": "the owner scene of the put tests and the restart scene over the simulated device and the store double, the takeover history's world over the reservation double, the authority's reservation double and the warm load fixtures; the net::owner_entry_tests rows assert the builder: the driver part with each part missing, the watermark beside the withdrawal, the roll flags, the quarantine gauge, the registrants and hold of a tenure with no reserving gate Report as literal values, served and read_defects, the attach gauge, the invalidation and coverage gauges, the unavailable suffix of a cold tenure, an open log's backlog, idle and with one block pending, no retention account and no load refusal on a cold attach, and the recovery times of an owner closed before its first poll, unavailable where its recovery report stamps a load time, beside those of an owner polled first; the net::takeover_history_tests rows assert the builder over warm takeovers: the retention account of a load that commits, of a load over one damaged row unit and of a load refused for a damaged certified suffix block, that load's refusal beside metadata unloadable, the sole registrant with no hold, and the not-holder judgment with its hold and the unheld withdrawal after a Report that shows nobody holding; the rows that set one of roll_due, roll_active and publication_due alone fail a builder that fills one field from another flag, and the host::duties::status_tests rows, which build the entry over Duties::observed, fail duties that read the handoff bit as the publication bit, that drop the capture's owed publication, that drop the sampled bit or that report a known value while they hold neither; the builder rows reach no collided or metadata-failed load, no load that awaits its commit or that a withdrawal stopped there, no milestone out of the recorder's order and no superseded or pending hold, which the source witnesses assert at Volume::warm_decided, RecoveryTimes::of and the authority's report; the pre-stage refusal witness is warm::read_tests' oversized manifest, refused Unloadable(Limits) before its stage with no account decided; the serving duties build the entry of each status they publish and no owner process ships on this tree, so a pass establishes the entry builder for the fields its rows assert, the source reads and the publication the duties report over the module fixtures, not a deployed owner's report"
     },
     {

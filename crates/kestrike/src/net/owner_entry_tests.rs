@@ -36,6 +36,9 @@ pub(super) fn active() -> VolumeRecord {
     volume_record("vol-0a", VolumeState::Active)
 }
 
+/// Builds the entry of a scene's owner at a time from the driver's part.
+type Build = fn(&Scene<'_, '_>, u64, &Observed) -> VolumeEntry;
+
 #[track_caller]
 pub(super) fn entry(scene: &Scene<'_, '_>, now: u64, observed: &Observed) -> VolumeEntry {
     let entry = scene.owner.report_entry(now, observed).unwrap();
@@ -72,11 +75,8 @@ fn regressed() -> Client<Shared, MemLog> {
     owner
 }
 
-/// The driver's part fills the enumeration, the watermark, the store counts, the recovery part, the capture counts,
-/// the quarantine gauge, `publication_due` and the roll flags. With any one part missing, that field reads
-/// unavailable and the others keep their values; an empty part reads every such field unavailable, never zero.
-#[test]
-fn the_driver_part_fills_its_fields_and_a_missing_part_reads_unavailable() {
+/// Holds the entries that `entry` builds from a whole driver's part, an empty one and one without each of its parts.
+fn a_missing_part_reads_unavailable(entry: Build) {
     scene(&[], |mut scene| {
         let now = viewed(&mut scene, active());
         let reader = tallied();
@@ -153,7 +153,8 @@ fn the_driver_part_fills_its_fields_and_a_missing_part_reads_unavailable() {
                 None,
                 None,
                 false,
-            )
+            ),
+            "an empty part reads every field of the driver unavailable, never zero"
         );
         // Each row removes one part and names the one field that then reads unavailable; the rest stay at `full`.
         let rows: [(&str, Observed, VolumeEntry); 10] = [
@@ -282,13 +283,34 @@ fn the_driver_part_fills_its_fields_and_a_missing_part_reads_unavailable() {
     });
 }
 
-/// The watermark reads the client's alarm and the withdrawal reads the serving machine, two separate sources: a
-/// client's regression alarm on a serving tenure reads `watermark = regression` and no withdrawal, a regression
-/// withdrawal the test delivers to the machine reads `withdrawal = regression` with no watermark, and both together
-/// read both. A `namespace` alarm reads `watermark = namespace`. A clear alarm on a serving tenure reads `clear` and
-/// no withdrawal.
+/// The driver's part fills the enumeration, the watermark, the store counts, the recovery part, the capture counts,
+/// the quarantine gauge, `publication_due` and the roll flags. With any one part missing, that field reads
+/// unavailable and the others keep their values; an empty part reads every such field unavailable, never zero.
 #[test]
-fn the_client_alarm_reads_the_watermark_beside_the_machine_withdrawal() {
+fn the_driver_part_fills_its_fields_and_a_missing_part_reads_unavailable() {
+    a_missing_part_reads_unavailable(entry);
+}
+
+/// The planted source reads the capture counts a driver did not give as known zeros.
+#[test]
+#[should_panic(expected = "an empty part reads every field of the driver unavailable, never zero")]
+fn negative_control_missing_capture_counts_read_as_zero_fail_the_empty_part() {
+    a_missing_part_reads_unavailable(|scene, now, observed| {
+        let captures = Captures {
+            refused: observed.captures.refused.or(Some(0)),
+            abandoned: observed.captures.abandoned.or(Some(0)),
+            ..observed.captures
+        };
+        let planted = Observed {
+            captures,
+            ..*observed
+        };
+        entry(scene, now, &planted)
+    });
+}
+
+/// Holds the entries that `entry` builds from a client's alarm and the machine's withdrawal, each alone and both.
+fn the_alarm_and_the_withdrawal_are_two_sources(entry: Build) {
     scene(&[], |mut scene| {
         let now = viewed(&mut scene, active());
         let with_alarm = |alarm| Observed {
@@ -329,6 +351,29 @@ fn the_client_alarm_reads_the_watermark_beside_the_machine_withdrawal() {
     });
 }
 
+/// The watermark reads the client's alarm and the withdrawal reads the serving machine, two separate sources: a
+/// client's regression alarm on a serving tenure reads `watermark = regression` and no withdrawal, a regression
+/// withdrawal the test delivers to the machine reads `withdrawal = regression` with no watermark, and both together
+/// read both. A `namespace` alarm reads `watermark = namespace`. A clear alarm on a serving tenure reads `clear` and
+/// no withdrawal.
+#[test]
+fn the_client_alarm_reads_the_watermark_beside_the_machine_withdrawal() {
+    the_alarm_and_the_withdrawal_are_two_sources(entry);
+}
+
+/// The planted builder raises the watermark from the machine's regression withdrawal.
+#[test]
+#[should_panic(expected = "the withdrawal alone raises no watermark")]
+fn negative_control_a_withdrawal_read_as_the_watermark_raises_one_alone() {
+    the_alarm_and_the_withdrawal_are_two_sources(|scene, now, observed| {
+        let mut entry = entry(scene, now, observed);
+        if entry.withdrawal == Some(Withdrawal::Regression) {
+            entry.watermark = Watermark::Regression;
+        }
+        entry
+    });
+}
+
 #[test]
 fn the_flip_bit_reads_a_retirement_trigger_and_stays_clear_for_a_planned_exit() {
     for (cause, withdrawal, flip) in [
@@ -355,13 +400,8 @@ fn the_flip_bit_reads_a_retirement_trigger_and_stays_clear_for_a_planned_exit() 
     }
 }
 
-/// `roll_due`, `roll_active` and `publication_due` each read the driver's flag of that name, and the builder derives
-/// none of them: the driver's part carries no suffix signal, so `roll_due` reads set with no handoff signal (a
-/// tenure with no free checkpoint slot, or a stage refused for placement) and `publication_due` reads set with no
-/// sampled publication bit (a tenure whose suffix reservation was refused). Each row sets one flag alone, or none,
-/// so a builder that fills one field from another flag fails the row where the two differ.
-#[test]
-fn the_roll_flags_come_from_the_driver_alone() {
+/// Holds the entries that `entry` builds from a driver's part with one of the three flags set, or none.
+fn each_flag_reads_the_driver_s_flag_of_its_name(entry: Build) {
     scene(&[], |mut scene| {
         let now = viewed(&mut scene, active());
         for (publication, due, active) in [
@@ -380,8 +420,34 @@ fn the_roll_flags_come_from_the_driver_alone() {
             assert_eq!(
                 (entry.roll_due, entry.roll_active, entry.publication_due),
                 (Some(due), Some(active), Some(publication)),
+                "roll_due, roll_active and publication_due each read the driver's flag of that name"
             );
         }
+    });
+}
+
+/// `roll_due`, `roll_active` and `publication_due` each read the driver's flag of that name, and the builder derives
+/// none of them: the driver's part carries no suffix signal, so `roll_due` reads set with no handoff signal (a
+/// tenure with no free checkpoint slot, or a stage refused for placement) and `publication_due` reads set with no
+/// sampled publication bit (a tenure whose suffix reservation was refused). Each row sets one flag alone, or none,
+/// so a builder that fills one field from another flag fails the row where the two differ.
+#[test]
+fn the_roll_flags_come_from_the_driver_alone() {
+    each_flag_reads_the_driver_s_flag_of_its_name(entry);
+}
+
+/// The planted source fills `roll_active` from the driver's `roll_due`.
+#[test]
+#[should_panic(
+    expected = "roll_due, roll_active and publication_due each read the driver's flag of that name"
+)]
+fn negative_control_a_roll_flag_filled_from_another_fails_the_row_that_sets_that_one() {
+    each_flag_reads_the_driver_s_flag_of_its_name(|scene, now, observed| {
+        let planted = Observed {
+            roll_active: observed.roll_due,
+            ..*observed
+        };
+        entry(scene, now, &planted)
     });
 }
 

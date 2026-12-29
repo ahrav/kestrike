@@ -116,7 +116,6 @@
   "node-list-read-fails-closed-and-closes",
   "one-authority-report-at-a-time",
   "owner-report-carries-maintenance-observations",
-  "owner-report-entry-fills-owner-fields-from-own-state-and-observed",
   "ownership-codec-symbolic-fields",
   "packet-kept-range-lies-inside-held-bytes",
   "payload-token-naming-another-kind-returns-no-reference",
