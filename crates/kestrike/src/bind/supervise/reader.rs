@@ -304,21 +304,21 @@ pub fn runs(record: &[u8]) -> Vec<Run> {
 /// line is no child, so that the children of the list are all older than the process that line started.
 fn children(record: &[u8]) -> (Vec<Run>, bool) {
     let mut runs: Vec<Run> = Vec::new();
-    // Whether the last whole `start` line is the last child of `runs`, and whether the lines behind it are
-    // read for that child.
-    let (mut newest, mut open) = (true, false);
+    // Whether the last whole `start` line is the last child of `runs`. The lines behind such a line are
+    // read for that child while it has no end.
+    let mut newest = true;
     for (kind, head, own) in whole(record) {
         if kind == b"start" {
             let begun = head.and_then(|head| begun(&head, own));
             newest = begun.is_some();
-            open = newest;
             runs.extend(begun);
             continue;
         }
         let Some(head) = head else {
             continue;
         };
-        let Some(run) = runs.last_mut().filter(|run| open && head.names(&run.start)) else {
+        let open = |run: &&mut Run| newest && run.end.is_none() && head.names(&run.start);
+        let Some(run) = runs.last_mut().filter(open) else {
             continue;
         };
         match kind {
@@ -335,7 +335,6 @@ fn children(record: &[u8]) -> (Vec<Run>, bool) {
             b"end" => {
                 if let Some(end) = finished(&head, own) {
                     run.end = Some(end);
-                    open = false;
                 }
             }
             _ => {}
