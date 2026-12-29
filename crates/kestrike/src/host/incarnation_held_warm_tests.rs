@@ -482,7 +482,8 @@ fn the_start_behind_a_park_loads_warm_once_the_fault_cleared_and_parks_at_once_w
 /// fails its check, four starts end held on the slot-job plant, and the fifth, with the plant off, refuses the
 /// load for its saved state, a verdict of a drop. A drop that commits clears the checkpoint and the start ends
 /// held, so the next start opens cold. A drop whose reply is lost, committed or not, is of unknown outcome: the
-/// start ends held and is rerun, since the record may no longer name the checkpoint. No such start parks.
+/// start ends held with no park, since the record may no longer name the checkpoint, and whether another start
+/// follows is its supervisor's. No such start parks.
 #[test]
 fn at_the_count_a_drop_verdict_drops_and_a_drop_of_unknown_outcome_reruns_with_no_park() {
     use crate::storage::store::StoreError;
