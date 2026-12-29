@@ -4579,6 +4579,9 @@ mod ring;
 #[path = "plan_small_first_tests.rs"]
 mod small_first;
 
+#[path = "plan_life_tests.rs"]
+mod life;
+
 #[path = "plan_places_tests.rs"]
 mod places;
 

@@ -262,7 +262,7 @@ pub(super) struct MaintainCursor {
     pub(super) refused: AtomicU64,
     pub(super) hand_backs: AtomicU64,
     /// The expiry sweep's hand: the slot, in the high half, and the incarnation of the member that stood behind
-    /// the sweep's last victim where the tables place in address order, or [`NO_HAND`].
+    /// the sweep's last victim, or [`NO_HAND`].
     pub(super) expiry_hand: AtomicU64,
     window: std::sync::Mutex<Window>,
     /// The inputs as the last open call left them; [`Storage::maintain_due`] compares them.

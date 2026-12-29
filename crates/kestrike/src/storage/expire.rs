@@ -57,15 +57,6 @@
 //! bind that lowers the bound after the copy was read delays that resident's
 //! removal to the next call, which is the sweep's one error. Removal still
 //! follows the whole-second rule.
-//!
-//! When [`Tables::places`] is nonzero, the step calls [`Storage::by_place`]
-//! before the cursor's walk. Its first scan starts at the queue's oldest
-//! member and passes each member `retention` keeps; the first member past
-//! them is the candidate when the sample has reached its deadline. When that
-//! member's deadline lies ahead of the sample, a second scan of at most
-//! [`HAND_REACH`] members starts at the hand, the member that stood behind the
-//! step's last victim, and passes living members as well. When neither scan
-//! names a candidate, the step runs the cursor's walk.
 
 use std::sync::atomic::Ordering;
 
@@ -179,7 +170,7 @@ impl<P: Platform> Storage<P> {
                 return None;
             }
             let visits = funded_visits(budget, reserve).min(most);
-            let ordered = tables.places() != 0;
+            let ordered = self.write_join > 0;
             let by_place = match ordered {
                 false => None,
                 true => self.by_place(tables, live, sample, visits, &mut report),
