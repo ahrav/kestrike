@@ -108,6 +108,7 @@
       "target": "kestrike",
       "tests": [
         "native::hosted::lock::hosted_model::a_completion_leaves_the_table_at_most_once_for_its_own_caller",
+        "native::hosted::lock::hosted_model::a_containment_answers_every_waiter_and_refuses_every_later_submit",
         "native::hosted::lock::hosted_model::a_late_result_is_dropped_and_counted",
         "native::hosted::lock::hosted_model::a_polled_take_reads_pending_with_its_own_deadline_until_it_reads_its_one_terminal",
         "native::hosted::lock::hosted_model::a_starter_returns_where_its_thread_tells_and_where_its_closure_ends_with_no_word",
@@ -115,6 +116,7 @@
         "native::hosted::lock::hosted_model::a_terminal_published_before_the_deadline_is_what_a_later_wait_reads",
         "native::hosted::lock::hosted_model::an_entry_is_used_again_only_once_returned_and_retired",
         "native::hosted::lock::hosted_model::an_open_turn_read_its_time_ahead_of_the_close",
+        "native::hosted::lock::hosted_model::negative_control_a_containment_that_skips_the_wake_leaves_a_waiter_blocked",
         "native::hosted::lock::hosted_model::negative_control_a_publish_that_signals_no_waiter_leaves_a_waiter_blocked",
         "native::hosted::lock::hosted_model::negative_control_a_stop_that_wakes_one_entry_leaves_the_other_waiter_blocked",
         "native::hosted::lock::hosted_model::negative_control_a_wait_that_parks_uncounted_is_signalled_by_no_publish",
@@ -5887,6 +5889,9 @@
             "net::driver::table_sequences_tests::negative_control_a_returned_start_s_entry_left_in_use_breaks_the_bound",
             "net::driver::table_sequences_tests::negative_control_a_table_that_forgets_generations_lets_a_ticket_reach_another_request",
             "net::driver::table_sequences_tests::negative_control_an_admission_stamped_while_driven_alone_lets_an_admitted_start_go_back",
+            "net::driver::table_tests::a_contained_table_refuses_contained_ahead_of_busy_also_behind_a_close",
+            "net::driver::table_tests::a_containment_ends_every_pending_request_contained_and_keeps_what_was_written",
+            "net::driver::table_tests::a_stop_and_a_containment_keep_each_other_s_terminals_and_the_refusals_read_contained",
             "net::driver_tests::a_put_begun_while_the_log_is_required_and_closed_ends_contended_ahead_of_its_grant",
             "net::driver_tests::a_put_still_waiting_at_its_deadline_never_starts_and_ends_not_started",
             "net::driver_tests::a_settled_put_keeps_its_outcome",
@@ -10319,7 +10324,8 @@
             "program::stop_runs_its_words_and_judges_the_end_record_they_leave_by_the_host_s_count",
             "program::the_arena_s_backing_pages_in_c_are_the_validator_s_for_the_same_words",
             "program::the_service_manager_is_told_ready_only_behind_a_line_that_went_out_inside_its_bound",
-            "program::a_serve_that_is_up_ignores_the_three_signals_a_write_can_raise"
+            "program::a_serve_that_is_up_ignores_the_three_signals_a_write_can_raise",
+            "program::a_serve_whose_stop_reads_the_contained_outcome_keeps_its_process_alive"
           ]
         },
         "header": {

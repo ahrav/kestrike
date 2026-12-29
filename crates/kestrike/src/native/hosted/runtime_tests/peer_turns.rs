@@ -54,7 +54,7 @@ fn the_count_of_turns_adds_one_a_turn_through_an_activation_and_stands_behind_th
         );
     }
     gate.open();
-    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
     let ended = kept.counters().poll_turns;
     assert!(ended >= stalled + stepped, "the count never falls");
     assert_eq!(
