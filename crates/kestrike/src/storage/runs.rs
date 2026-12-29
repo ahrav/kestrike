@@ -117,7 +117,8 @@ impl Goal {
 
     fn turn(&mut self, at: &Reading) {
         let used = at.taken.wrapping_sub(self.taken);
-        if self.asked {
+        let again = self.runs == 0 || used > 1 || at.waiting > 0;
+        if self.asked && again {
             self.runs = (2 * self.runs).max(1);
         } else if !self.dry {
             let half = self.runs / 2;
@@ -164,15 +165,20 @@ impl Ahead {
         }
     }
 
+    pub(super) fn stand(&self, at: &Reading) -> (u64, u64) {
+        let wanted = at.waiting.max(self.goal.runs).clamp(1, at.most.max(1));
+        (self.flying.runs, wanted)
+    }
+
     pub(super) fn read(&mut self, at: &Reading) -> (u64, u64) {
         self.flying.land(at.under);
         self.goal.read(at);
-        let wanted = at.waiting.max(self.goal.runs).clamp(1, at.most.max(1));
+        let (out, wanted) = self.stand(at);
         self.lacks = match wanted > 1 && at.tail > 0 {
-            true => wanted.saturating_sub(at.free + self.flying.runs),
+            true => wanted.saturating_sub(at.free + out),
             false => 0,
         };
-        (self.flying.runs, wanted)
+        (out, wanted)
     }
 
     pub(super) fn lacks(&self) -> u64 {

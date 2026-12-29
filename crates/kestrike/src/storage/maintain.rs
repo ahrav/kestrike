@@ -1408,6 +1408,7 @@ impl<P: Platform> Storage<P> {
                 budget
                     .debit(WorkKind::Comparison)
                     .expect("the stage minimum covered the predicate read");
+                self.turn_runs(tables, marks);
                 let mut read = self.read_domain(tables, marks);
                 let step = self.inserted();
                 let due =
@@ -1715,6 +1716,53 @@ impl<P: Platform> Storage<P> {
         self.pool.insert_step.load(Ordering::Relaxed)
     }
 
+    pub(super) fn turn_runs(
+        &self,
+        tables: &mut super::tables::Tables<'_>,
+        marks: VolumeWatermarks,
+    ) {
+        let refused = self.maintain.runs.refused_run.swap(0, Ordering::Relaxed);
+        let (_, charge_units) = tables.payload_and_charge();
+        (self.pool.telemetry()).keep_run(tables, refused.min(charge_units));
+        let mut at = self.read_runs(tables, marks);
+        at.waiting = at.waiting.max(u64::from(refused != 0));
+        let (_, wanted) = self.maintain.window().ahead.read(&at);
+        let pressed = wanted > 1 && 2 * at.free < wanted;
+        (self.maintain.runs.pressed).store(pressed, Ordering::Relaxed);
+    }
+
+    fn read_runs(
+        &self,
+        tables: &mut super::tables::Tables<'_>,
+        marks: VolumeWatermarks,
+    ) -> Reading {
+        let (_, charge_units) = tables.payload_and_charge();
+        let placeable_units = tables.placeable_units();
+        let kept_run = self.pool.telemetry().kept_run();
+        let charge = charge_units.max(1);
+        let free = match kept_run {
+            0 => 0,
+            kept if kept >= charge_units => placeable_units / charge,
+            kept => {
+                let long = tables.free_units().saturating_sub(tables.short_units(kept));
+                (long / (2 * kept - 1)).max(placeable_units / charge * (charge / kept))
+            }
+        };
+        let certified = self.maintain.seen.under.load(Ordering::Relaxed);
+        let first = tables.ordered();
+        let first = first.map(|slot| tables.journal().position(slot) >> LSN_SHIFT);
+        Reading {
+            tail: self.pool.suffix_tail.load(Ordering::Acquire),
+            under: first.map_or(certified, |block| block.min(certified)),
+            kept: kept_run,
+            taken: self.maintain.runs.taken.load(Ordering::Relaxed),
+            free,
+            waiting: u64::from(self.maintain.runs.waiters.load(Ordering::Relaxed)),
+            most: marks.low_units.min(marks.retired_units) / charge.min(kept_run.max(1)),
+            now_us: self.maintain.runs.awaited_us.load(Ordering::Relaxed),
+        }
+    }
+
     /// The domain's exact state under the caller's hold on the pool gate.
     #[inline(always)]
     pub(super) fn read_domain(
@@ -1733,47 +1781,17 @@ impl<P: Platform> Storage<P> {
         let sweep = self.sweep();
         let ordered = tables.places() != 0;
         let late_units = tables.late_units();
-        let refused = self.maintain.runs.refused_run.swap(0, Ordering::Relaxed);
-        (self.pool.telemetry()).keep_run(tables, refused.min(charge_units));
-        let kept_run = self.pool.telemetry().kept_run();
-        let charge = charge_units.max(1);
-        let runs_free = match kept_run {
-            0 => 0,
-            kept if kept >= charge_units => placeable_units / charge,
-            kept => {
-                let long = free_units.saturating_sub(tables.short_units(kept));
-                (long / (2 * kept - 1)).max(placeable_units / charge * (charge / kept))
-            }
-        };
+        let at = self.read_runs(tables, marks);
+        let (kept_run, runs_free) = (at.kept, at.free);
         let longest_run = tables.longest_part_run();
-        let taken = self.maintain.runs.taken.load(Ordering::Relaxed);
-        let most = marks.low_units.min(marks.retired_units) / charge.min(kept_run.max(1));
-        let waiting = u64::from(self.maintain.runs.waiters.load(Ordering::Relaxed));
-        let waiting = waiting.max(u64::from(refused != 0));
-        let tail = self.pool.suffix_tail.load(Ordering::Acquire);
-        let certified = self.maintain.seen.under.load(Ordering::Relaxed);
-        let first = tables.ordered();
-        let first = first.map(|slot| tables.journal().position(slot) >> LSN_SHIFT);
-        let at = Reading {
-            tail,
-            under: first.map_or(certified, |block| block.min(certified)),
-            kept: kept_run,
-            taken,
-            free: runs_free,
-            waiting,
-            most,
-            now_us: self.maintain.runs.awaited_us.load(Ordering::Relaxed),
-        };
         let (runs_out, runs_wanted) = {
-            let mut window = self.maintain.window();
-            let (out, wanted) = window.ahead.read(&at);
+            let window = self.maintain.window();
+            let (out, wanted) = window.ahead.stand(&at);
             match window.begun() {
                 true => (out, wanted.max(runs_free + out + 1)),
                 false => (out, wanted),
             }
         };
-        let pressed = runs_wanted > 1 && 2 * runs_free < runs_wanted;
-        (self.maintain.runs.pressed).store(pressed, Ordering::Relaxed);
         let unfit_units = match !ordered && self.maintain.fits() {
             true => tables.short_units(late_units),
             false => 0,
