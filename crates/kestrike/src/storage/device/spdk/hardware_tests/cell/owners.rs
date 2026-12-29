@@ -850,7 +850,8 @@ pub(super) struct Offered<'p> {
 
 impl Offered<'_> {
     fn counted(&self) -> impl Iterator<Item = (&Planned, &Answer)> {
-        self.sends.iter().zip(self.answers).skip(self.lead)
+        let sends = self.sends.iter().zip(self.answers).skip(self.lead);
+        sends.filter(|(_, answer)| answer.changed.is_none())
     }
 
     fn from(&self, paced: bool, send: &Planned, answer: &Answer) -> u64 {

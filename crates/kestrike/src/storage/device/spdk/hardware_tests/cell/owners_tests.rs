@@ -890,6 +890,22 @@ fn a_paced_phase_times_a_send_from_its_planned_instant_and_a_refused_fill_is_no_
         (&0.into(), &1.into()),
         "every place in the owner was taken at its instant"
     );
+    first[0].changed = Some(7);
+    let owners = [
+        offered(1_000, &sends, &first),
+        offered(2_000, &sends, &second),
+    ];
+    let fills = &phase("fills", true, &owners).unwrap()["fills"];
+    let counts = [
+        &fills["owners"][0]["count"],
+        &fills["sum"]["count"],
+        &fills["sum"]["waited_for_a_place"],
+    ];
+    assert_eq!(
+        counts,
+        [&serde_json::json!(0), &1.into(), &0.into()],
+        "a fill whose laid body had a byte changed is no counted send"
+    );
 }
 
 #[test]
