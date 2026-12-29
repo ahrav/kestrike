@@ -1,0 +1,100 @@
+# Stop: link-time optimization in the release profile, and the fifteen runs of record go stale
+
+Receipts of record, read at `de39415726eb` on 2026-12-29.
+Request: approve one exact diff over three frozen files, and name the run and receipt pairs
+a session may retire, fifteen pairs with 34 receipts, for one make of those runs under new
+run ids. This note stands ahead of the commit that holds the change, as step 1 of "When the
+receipts of record are made again" of `docs/agents/chaos.md` asks, at a tip that holds no
+line of the change.
+
+## The change
+
+The diff has the SHA-256
+`f99c7e5990a432cb492b5c7f0f8254cee4544de70dbe76ad4365f18b4e58285c`. It is a patch file and
+no commit. It applies to `280c1fb55883` and to `de39415726eb` unchanged.
+
+| Row | File | What changes |
+| --- | --- | --- |
+| 1 | `Cargo.toml` | `lto = "fat"` in `[profile.release]`, with the comment above that profile. Every release build of the workspace optimizes all crates of a program or a shared library together at link time |
+| 2 | `Cargo.toml` | `debug = "line-tables-only"` in `[profile.dev.package.kestrike-tools]`. The tools binary, which holds the harness and the judges, carries line tables and no other debug information |
+| 3 | `crates/kestrike-tools/src/json.rs` | One comment: the nesting bound of `write` is stated for a build at optimization level 0 |
+| 4 | `crates/kestrike-tools/src/process.rs` | One comment: what the instant beside a capture's output says |
+
+Row 1 is the change of issue #7283. Rows 2 to 4 waited for the next change of the frozen
+files and come with it, so that one make of the runs serves all four.
+
+Outside the frozen paths a commit of its own goes ahead of the diff. It holds each lane and
+tool that builds a test target of the module tree under the release profile to today's form,
+by `CARGO_PROFILE_RELEASE_LTO=false`.
+
+No ledger row, scenario row, status, judge rule, check, control, threshold, run or receipt
+changes with the diff.
+
+`chaos/approval-policy.md` names a change to the non-test build of `kestrike`,
+`kestrike-aws` or `spdk-sys` as a stop of its own. Row 1 changes no source line of the
+three and changes the machine code of their release builds, so the answer covers that item
+as well.
+
+## What the change makes stale
+
+The build script's `CHAOS_INPUTS` names the workspace's `Cargo.toml`, and its `CHAOS_FILES`
+names `src/json.rs` and `src/process.rs`. The build digest of each chaos judge and of the
+harness covers them, so on a tree that holds the change every run receipt reads
+`stale-receipt`: the 34 receipts of the fifteen runs. Row 1 alone has the same effect.
+
+| Run | Receipts |
+| --- | --- |
+| `upload-live-1228` | `ks-bound-record-passes-its-checks`, `ks-upload-no-fault` |
+| `upload-corrupted-1228` | `ks-bound-record-passes-its-checks`, `ks-upload-no-fault` |
+| `cluster-live-1228` | `ks-bound-record-passes-its-checks`, `ks-cluster-link-faults`, `ks-get-not-older-than-collected` |
+| `cluster-stale-read-1228` | `ks-bound-record-passes-its-checks`, `ks-cluster-link-faults`, `ks-get-not-older-than-collected` |
+| `record-upload-1-1228` | `ks-bound-record-passes-its-checks`, `ks-upload-no-fault` |
+| `record-upload-2-1228` | `ks-bound-record-passes-its-checks`, `ks-upload-no-fault` |
+| `record-cluster-1-1228` | `ks-bound-record-passes-its-checks`, `ks-cluster-link-faults`, `ks-get-not-older-than-collected` |
+| `record-cluster-2-1228` | `ks-bound-record-passes-its-checks`, `ks-cluster-link-faults`, `ks-get-not-older-than-collected` |
+| `reach-live-1228` | `ks-reach-required-events`, `ks-required-events-reached` |
+| `reach-control-1228` | `ks-reach-required-events`, `ks-required-events-reached` |
+| `ordering-live-1228` | `ks-ordering-controls-caught`, `ks-ordering-figure` |
+| `ordering-premise-unmet-1228` | `ks-ordering-controls-caught`, `ks-ordering-figure` |
+| `closed-owner-live-1-1228` | `ks-closed-owner-admits-no-fill`, `ks-no-fill-admitted-after-close` |
+| `closed-owner-live-2-1228` | `ks-closed-owner-admits-no-fill`, `ks-no-fill-admitted-after-close` |
+| `closed-owner-open-fill-1228` | `ks-closed-owner-admits-no-fill`, `ks-no-fill-admitted-after-close` |
+
+The five fence receipts under `chaos/receipts/fences/` bind no build digest and stay as they
+read. The guide has every fence probed again at the reviewed commit, since the probe is
+built from the tools crate.
+
+## What the runs would test anew
+
+The harness, the judges and the simulated worker are built under the dev profile, which
+row 1 does not reach. `campaign` is the one release build in a run, so its machine code
+changes with row 1. A sweep lasts a fixed time, so a faster or slower `campaign` changes how
+many runs a sweep counts, and the judges hold those counts to floors. No run of a scenario
+was made with a `campaign` built with the key. The fifteen runs made again are the check of
+that.
+
+## The route
+
+An edit under `frozen_paths` waits for a sitting of three judges, of two model families or
+more, that approves its exact diff by name (`chaos/approval-policy.md`, "Stops for the
+owner"). No run starts from the changed tree before the sitting has approved, and no tip
+that holds a stale receipt is pushed.
+
+## Options
+
+1. **The diff lands behind its sitting, and the fifteen runs are made again once.** They are
+   made under new run ids on one archive built at a head that holds the change, behind the
+   session fence check, and the fifteen pairs above leave the tree in the commit that adds
+   their replacements. Each remade receipt is read against the verdict of the receipt it
+   replaces. A verdict that differs stops the retirement and goes back to the sitting. Undo:
+   revert the merge, which makes every receipt written under the changed build stale in
+   turn, and restore the retired pairs from the commit before their removal.
+2. **The change waits, and nothing goes stale.** A release build keeps today's form. Each
+   row of the diff waits for the next change of the frozen files. Undo: nothing to undo.
+
+## Recommendation
+
+Option 1. The gain is on the owner's own thread, and one make of about two hours serves
+every row. The diff is the sitting's to approve, and the fifteen pairs are the owner's to
+name for retirement, or the named delegate's. Filing this note retires no pair, starts no
+run and puts no edit of a hashed frozen path on a pushed tip.
