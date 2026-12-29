@@ -1511,6 +1511,18 @@ impl Plan {
         &self,
         shard: Shard,
         holder: Holder,
+        places: (&Storage<P>, Option<&NvmeBinding>),
+    ) -> Option<Inputs> {
+        let later = self.range().is_some_and(|range| range.index() > 0);
+        (!later)
+            .then(|| self.unheaded(shard, holder, places))
+            .flatten()
+    }
+
+    pub(super) fn unheaded<P: Platform>(
+        &self,
+        shard: Shard,
+        holder: Holder,
         (storage, mapped): (&Storage<P>, Option<&NvmeBinding>),
     ) -> Option<Inputs> {
         let inputs = Inputs::new(shard, holder, self.bounds, self.limits, INTERVALS)?;

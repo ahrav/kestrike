@@ -5637,7 +5637,8 @@
             "host::owners::tests::control_two_owners_on_one_stop_word_are_read",
             "host::owners::tests::control_an_owner_that_returns_ahead_of_its_clean_up_is_read",
             "host::owners::tests::control_an_owner_that_keeps_publishing_is_asked_at_no_grace",
-            "host::owners::tests::a_clean_up_publishes_at_each_step_of_the_close_and_returns_the_arena_on_the_tenure_s_proof"
+            "host::owners::tests::a_clean_up_publishes_at_each_step_of_the_close_and_returns_the_arena_on_the_tenure_s_proof",
+            "host::ranges::tests::an_owner_of_a_later_range_takes_its_inputs_from_the_constructor_that_states_its_drive_s_head"
           ]
         },
         "inspect_cli": {
