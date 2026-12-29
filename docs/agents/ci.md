@@ -152,9 +152,9 @@ Pull requests and pushes to `main` run, in dependency order:
    outside `EVIDENCE` stay the suite's to write, among them the scripts
    the lane runs after it and the tools' binary and sources, the tool
    `select-tests` among them. A held process cannot mount, even in its
-   own user namespace, so the forty-seven cases that mount, `MOUNT_CASE`
+   own user namespace, so the forty-nine cases that mount, `MOUNT_CASE`
    in `scripts/rust-lane.sh`, each take their
-   `not run` path held and pass without their bodies: twenty-six of the
+   `not run` path held and pass without their bodies: twenty-eight of the
    kernel crate's suite, ten of the reconciler's library, four of the
    campaign supervisor's library and seven of
    `crates/kept-threads/src/descriptor_tests.rs`,
@@ -211,14 +211,17 @@ Pull requests and pushes to `main` run, in dependency order:
    four start `mount` and `umount` by name, for a bind mount and a tmpfs
    mount in that namespace; the seven of `kept-threads` make tmpfs
    mounts and bind mounts there, and one remounts `/proc` read-only.
-   Four of the listed cases, those of `bind::fuse_base_tests`, mount a
+   Five of the listed cases, the four of `bind::fuse_base_tests` and
+   `a_path_write_unlinks_an_empty_stage_only_where_the_listing_shows_its_exact_name`
+   of `bind::equated_names_tests`, mount a
    FUSE file system that a thread of the case's forked copy serves. For them the
    lane's host needs a user and mount namespace that the lane's user can
-   make, and in it a tmpfs mount, a recursive bind of `/proc` and
-   `chroot`; a `/dev/fuse` that the lane's user opens for reading and
+   make; a `/dev/fuse` that the lane's user opens for reading and
    writing; and a kernel that mounts FUSE for the root of a user
-   namespace, as Linux does from 4.18 on. On a host that lacks one of
-   these, each of the four takes
+   namespace, as Linux does from 4.18 on. The four need in that
+   namespace a tmpfs mount, a recursive bind of `/proc` and `chroot` as
+   well. On a host that lacks one of
+   these, each case that needs it takes
    its `not run` path, which fails the case under
    `KESTRIKE_REQUIRE_BODY` with the premise it names, and the lane fails.
    Its headline names the first listed case, in the list's order, that
