@@ -394,9 +394,12 @@ fn verification_defects_name_the_backing_page_and_roll_back() {
             let base = mapped_base(&log);
             let start = base + page * TWO_MIB;
             let mut calls = bring_up_log(base, BACKING, BASE_PAGE);
-            // The page's populate and residency calls, then its bound check
-            // and one node query in its own unit when placement is at fault.
-            calls.truncate(6 + 3 * page + 2);
+            // The log through the page's residency call, then the page's bound
+            // check and one node query in its own unit when placement is at
+            // fault.
+            let residency = call(Op::Residency, start, BASE_PAGE);
+            let reached = calls.iter().position(|logged| *logged == residency);
+            calls.truncate(reached.unwrap() + 1);
             if !matches!(defect, Defect::Unpopulated) {
                 calls.push(call(Op::CheckBound, start, TWO_MIB));
                 calls.push(call(Op::PageNode, start, TWO_MIB));
