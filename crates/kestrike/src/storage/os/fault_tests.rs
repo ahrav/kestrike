@@ -395,6 +395,8 @@ fn thp(case: &str) {
 /// and a refusal comes back as the kernel's code. The script holds one answer more, an absent
 /// page-size control path: a binding that took the page-size advice's road would ask for it
 /// behind the `EINVAL` and accept the refusal, and the census requires that answer unconsumed.
+/// The refusal runs twice, with `EINVAL` and with `ENOMEM`, so the code that comes back is the one
+/// the kernel gave and no constant.
 /// The range is a whole number of base pages and one base page longer than a 2 MiB hugepage, so a
 /// binding that cuts the length at a hugepage, or rounds it, gives the script another length.
 ///
@@ -405,7 +407,7 @@ fn thp(case: &str) {
 fn dont_fork(case: &str) {
     let codes: &[i32] = match case {
         "dont-fork-success" => &[0],
-        "dont-fork-refused" => &[libc::EINVAL],
+        "dont-fork-refused" => &[libc::EINVAL, libc::ENOMEM],
         other => panic!("{other} names no scripted case of the fork advice"),
     };
     let len = (2 << 20) + LinuxPlatform.page_size().unwrap();
