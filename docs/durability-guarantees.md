@@ -1540,12 +1540,16 @@ object's absence is accounted to it.
   `Contended`). The refusal behind the fill's whole record is left for a fill whose publication is the first
   to read the log, as a PUT whose PREPARE found the capture mutex held or was answered before the log was
   required, and a PUT answers that
-  refusal with the status `ObjectPressure` (`crates/kestrike/src/storage/publication.rs`, `FillPublishError`,
+  refusal by the log's state, as the journal's room names it at a PREPARE: with the status `Contended` under
+  a log that never opened and with `ObjectPressure` under one that closed behind its open, and a GET that
+  joined the fill reads the status of its PUT (`crates/kestrike/src/storage/publication.rs`, `FillPublishError`,
   the variants `Incomplete` and `History`:
   "A write of the record is outstanding or failed, or the record was never wholly submitted; no record was bound and no shard gate taken."
-  and "The tenure's suffix refused the publication's record, its log full, stalled, past its certified bound, at its";
-  `crates/kestrike/src/net/put.rs`, `publish_status`:
-  "FillPublishError::IndexFull | FillPublishError::History => Status::ObjectPressure,"). A retry that ends
+  and "The tenure's suffix refused the publication's record, its log full, stalled, past its certified bound, at its",
+  with the sentence of the documentation of `History` on what the refusal carries, and `failure`, the two arms
+  of its body that name `History`; `crates/kestrike/src/storage/recovery/suffix.rs`, `SuffixLog::short`, named
+  with no quotation; `crates/kestrike/src/net/put.rs`, `publish_status`, the two arms of its body that name
+  `History`). A retry that ends
   ahead of its proof, as on a refused stage, ends its hold with it: fills commit with no suffix record again
   until the next retry starts, no sooner than the same rule places it, and that retry holds the log again
   (`crates/kestrike/src/storage/recovery/suffix.rs`, `SuffixLog::hold`:
