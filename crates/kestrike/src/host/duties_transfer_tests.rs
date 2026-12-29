@@ -300,6 +300,7 @@ fn handed_over(seed: u64) -> Result<[ShardRecord; 3], String> {
     let before = record_of(&volume.0);
     let registry = own_alone();
     let mut held = warm_objects();
+    let _run = crate::storage::device::sim::Run::hold(seed);
     let (mut choices, mut reached) = (Choices::of(seed), Reached::default());
     crate::host::serve::tests::inline(|| {
         let (volume, _, _) = run_cycle_as(
@@ -1930,6 +1931,7 @@ pub(crate) fn handoff_cycles(
     let mut totals = [0_u64; 2];
     let (mut fills, mut removals, mut checks) = (0, 0, 0);
     for seed in seeds.clone() {
+        let _run = crate::storage::device::sim::Run::hold(seed);
         let mut choices = Choices::of(seed);
         let mut held = warm_objects();
         let mut reached = Reached::default();
@@ -4544,6 +4546,7 @@ fn handed_to_a_lost_target(seed: u64, released: bool) -> Result<[ShardRecord; 3]
     let before = record_of(&volume.0);
     let registry = own_alone();
     let mut held = warm_objects();
+    let _run = crate::storage::device::sim::Run::hold(seed);
     let (mut choices, mut reached) = (Choices::of(seed), Reached::default());
     crate::host::serve::tests::inline(|| {
         let (volume, _, _) = run_cycle_as(

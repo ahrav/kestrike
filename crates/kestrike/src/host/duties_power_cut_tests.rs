@@ -1976,6 +1976,7 @@ fn sweep(
 ) -> Result<Swept, String> {
     let sealed = !matches!(over, Base::Warm | Base::Dropped);
     let _facts = over.facts();
+    let _run = crate::storage::device::sim::Run::hold(seed);
     let mut choices = Choices::of(seed);
     let mut reached = Reached::default();
     let from = |base: &(Shared, Media)| (copied_store(&base.0), copied_media(&base.1));
@@ -2469,6 +2470,7 @@ fn swept_open(name: &str, base: &(Shared, Media), expected: &Held) -> Swept {
 }
 
 fn chain(seed: u64, depth: usize, shape: Shape, span: u64, over: Base) -> Swept {
+    let _run = crate::storage::device::sim::Run::hold(seed);
     let mut choices = Choices::of(seed);
     let mut draws = Choices::of(seed ^ 0x5eed_c0de);
     let mut fills = 0;
@@ -2631,6 +2633,7 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64, over: Base) -> Swept 
 }
 
 fn sweep_stale(seed: u64, prior: usize, gaps: &[usize]) -> Result<Swept, String> {
+    let _run = crate::storage::device::sim::Run::hold(seed);
     let mut choices = Choices::of(seed);
     let mut held = warm_objects();
     let mut reached = Reached::default();
@@ -2753,6 +2756,7 @@ fn sweep_stale(seed: u64, prior: usize, gaps: &[usize]) -> Result<Swept, String>
 }
 
 fn sweep_stale_tenures(seed: u64, prior: usize) -> Result<Swept, String> {
+    let _run = crate::storage::device::sim::Run::hold(seed);
     let mut choices = Choices::of(seed);
     let mut fills = 0;
     let mut held = warm_objects();
