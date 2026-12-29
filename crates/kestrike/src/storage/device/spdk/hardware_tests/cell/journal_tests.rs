@@ -1105,7 +1105,7 @@ fn a_cut_behind_a_removal_finds_the_key_absent(loaded: u64, replaced: Option<u64
     // The open block is sealed by a pass's cut alone, so the removal's block stays in memory.
     let unsealed = SuffixBounds {
         limits: SuffixLimits {
-            flush_ns: 1 << 39,
+            flush_ns: u32::MAX,
             ..crate::host::plan::SUFFIX.limits
         },
         ..crate::host::plan::SUFFIX
