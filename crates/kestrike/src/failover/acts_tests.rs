@@ -63,7 +63,7 @@ fn made() -> (Shared, VolumeId) {
     (store, made.value().volume)
 }
 
-fn plant_receipt(store: &Shared, edit: impl FnOnce(Receipt) -> Receipt) {
+pub(super) fn plant_receipt(store: &Shared, edit: impl FnOnce(Receipt) -> Receipt) {
     let key = Key::Replacement(sid());
     let write = crate::storage::store::Write::Exact {
         expect: version(store, key),

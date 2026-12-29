@@ -3954,6 +3954,28 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         shard: Shard,
         request: &Retirement,
     ) -> Result<Flip, ReconcileError> {
+        self.flip_rounds(shard, request, None)
+    }
+
+    /// `flip_approved` supplies the operator-approved spare to the reconciliation routine shared with
+    /// [`Reconciler::flip_for`].
+    #[cfg(test)]
+    pub fn flip_approved(
+        &mut self,
+        _release: &OperatorRelease,
+        shard: Shard,
+        request: &Retirement,
+        approved: (VolumeId, Host),
+    ) -> Result<Flip, ReconcileError> {
+        self.flip_rounds(shard, request, Some(approved))
+    }
+
+    fn flip_rounds(
+        &mut self,
+        shard: Shard,
+        request: &Retirement,
+        approved: Option<(VolumeId, Host)>,
+    ) -> Result<Flip, ReconcileError> {
         if request.role != Role::Active {
             return Err(ReconcileError::Conflict);
         }
@@ -3962,7 +3984,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if request.shard != shard {
             return Err(ReconcileError::Stale);
         }
-        let mut first_spare = None;
+        let mut first_spare = approved.map(Some);
         for _ in 0..FLIP_ROUNDS {
             let read = self.client.read::<ShardRecord>(Key::Shard(shard))?;
             if read.value().generation > request.target.generation {
