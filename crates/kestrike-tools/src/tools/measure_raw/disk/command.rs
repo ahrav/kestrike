@@ -538,16 +538,10 @@ impl Command<'_> {
         };
         let split = self.split.as_ref();
         let split = split.ok_or("--bytes is of the sizes of --workload")?;
-        let queue = |payload: u64| {
-            let (moved, queues) = (split.moved(payload) as f64, point.queues as f64);
-            let part = ((moved / queues / MIB as f64).ceil() as u64).saturating_mul(MIB);
-            let within = part as f64 * queues <= moved * (1.0 + ROUNDED_WITHIN);
-            let why =
-                format!("whole MiB on {queues} queues pass {payload} bytes by over 1 percent");
-            within.then_some(part).ok_or(why)
-        };
-        let ahead = queue(burst.div_ceil(self.drives.len() as u64))?;
-        let stride = queue(all)?;
+        let each = burst.div_ceil(self.drives.len() as u64);
+        let asked = [split.moved(each), split.moved(all)];
+        let [ahead, stride] =
+            asked.map(|moved| moved.div_ceil(point.queues * MIB).saturating_mul(MIB));
         let drives = self.drives.iter();
         let least = drives.map(|drive| self.span(drive)).min().unwrap_or(0);
         if ahead >= stride || stride.saturating_mul(point.queues) > least {
@@ -555,6 +549,35 @@ impl Command<'_> {
                 "--bytes {all} and --burst-bytes {burst} give a queue {ahead} of {stride} bytes \
                  ahead of the count, in a span of {least}"
             ));
+        }
+        let room = split.region(parts.iter().any(|part| part.block.one().is_none()));
+        let runs = |region: u64| {
+            let queue = jobs.first().map(|job| Job {
+                region,
+                ..job.clone()
+            });
+            queue.map_or(0, |queue| queue.length().saturating_mul(point.queues))
+        };
+        let counted = asked[1].saturating_sub(asked[0]);
+        let held = [
+            ("burst", ahead, asked[0]),
+            ("count", stride - ahead, counted),
+        ];
+        for (name, region, asked) in held.into_iter().filter(|part| part.1 > 0) {
+            let of = format!("--bytes {all} and --burst-bytes {burst} give");
+            if region < room {
+                return Err(format!(
+                    "{of} a queue {region} bytes of the {name}, and its requests take {room} or \
+                     more"
+                ));
+            }
+            let runs = runs(region);
+            if runs.abs_diff(asked) as f64 > asked as f64 * ROUNDED_WITHIN {
+                return Err(format!(
+                    "{of} a drive {runs} bytes of the {name} in whole requests on its queues, \
+                     where {asked} are asked: they differ by over 1 percent"
+                ));
+            }
         }
         let part = |job: &Job, name: &str, offset: u64, region: u64, waits: bool| Job {
             name: format!("{}-{name}", job.name),
@@ -590,11 +613,7 @@ impl Command<'_> {
                 load_ahead_s: load_s + timed.0,
                 offered_per_s: offered,
                 device_in_flight: self.device_in_flight(at, point, &parts),
-                region_bytes: own
-                    .iter()
-                    .map(|job| job.whole().unwrap_or(job.region))
-                    .min()
-                    .unwrap_or(0),
+                region_bytes: own.iter().map(Job::length).min().unwrap_or(0),
             };
             rung(drive, point, &setting, split, &parts, groups)
         });

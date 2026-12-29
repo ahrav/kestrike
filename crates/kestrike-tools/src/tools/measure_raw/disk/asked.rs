@@ -442,8 +442,10 @@ again.
 --seconds gives the whole length in place of those two, with no warm-up, and --burst-s the first of them
 that no figure counts. --bytes gives sequential writes of --workload the objects' own bytes that each drive
 takes, and --burst-bytes the first of all drives' bytes that no figure counts. Those run ahead as a job
-of their own, and the rest starts at its end. Each queue takes whole MiB, and a length that they pass by over
-1 percent is refused. settled in the record sums the counted rates over the drives and is null where a drive
+of their own, and the rest starts at its end. Each queue takes whole MiB of the burst and of the rest and
+runs the whole requests that they hold. Ahead of its condition the command refuses a burst or a rest that
+gives a queue under the least region of the workload's requests, and one whose whole requests differ from
+the bytes asked by over 1 percent. settled in the record sums the counted rates over the drives and is null where a drive
 counted for under five seconds; length and the burst repeat what was asked. A point whose drives counted for
 unlike times, the shortest under nine tenths of the longest, is refused.
 --start-at-us is an instant of CLOCK_MONOTONIC in microseconds ahead of which fio does not start, and

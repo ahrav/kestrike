@@ -74,16 +74,21 @@ impl StandIn {
         }
     }
 
-    fn producing(per_s: u64, behavior: &str) -> StandIn {
+    fn producing(per_s: u64, behavior: &str, span: u64) -> StandIn {
         let mut producer = made::Cell::new("measure-host-run-produced");
         producer.write("behavior", behavior);
+        for drive in ["drive0", "drive1"] {
+            let drive = fs::OpenOptions::new().write(true).open(producer.at(drive));
+            let sized = drive.and_then(|drive| drive.set_len(span));
+            sized.expect("the drive's length");
+        }
         let pause = |length: Duration| NOW_US.set(NOW_US.get() + length.as_micros() as u64);
         producer.timed(|| Ok(NOW_US.get()), pause);
         let host = StandIn {
             producer: Some(producer),
             ..StandIn::new()
         };
-        host.span.set(2 << 30);
+        host.span.set(span);
         host.per_s.set(per_s);
         host
     }
@@ -601,19 +606,28 @@ fn share_reads_rows_from_the_records_that_measure_raw_itself_wrote() {
         "\"length\": {\"seconds\": 50, \"bytes\": null}",
         "\"length\": {\"seconds\": null, \"bytes\": ",
     );
-    for (metric, drives, (per_s, behavior), burst_s, expected, length) in [
-        (Metric::Hit, 2, (16_299_821, ""), 20, &hit[..], seconds),
+    for (metric, drives, (per_s, behavior), (burst_s, span), expected, length) in [
+        (
+            Metric::Hit,
+            2,
+            (16_299_821, ""),
+            (20, 2 << 30),
+            &hit[..],
+            seconds,
+        ),
+        // At 50,000,000 payload bytes a second, the 30 s burst represents 1,500,000,000 payload
+        // bytes.
         (
             Metric::Fill,
             1,
             (50_000_000, "pass_s=30\n"),
-            5,
+            (30, 8 << 30),
             &fill,
             bytes,
         ),
     ] {
         let scratch = Scratch::new("measure-host-run-produced");
-        let host = StandIn::producing(per_s, behavior);
+        let host = StandIn::producing(per_s, behavior, span);
         let asked = (metric, Load::Saturation);
         ran_of(&host, &scratch.0, asked, drives, (10, burst_s)).expect("the run ends");
         let (status, record) = judged(&scratch.0);

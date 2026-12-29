@@ -135,7 +135,7 @@ impl Job {
                     .map_or(self.region, |behind| behind.stride)
                     .to_string(),
             ),
-            ("size", self.whole().unwrap_or(self.region).to_string()),
+            ("size", self.length().to_string()),
         ]);
         if let Some(behind) = self.behind {
             options.push(("offset", behind.offset.to_string()));
@@ -170,6 +170,12 @@ impl Job {
 
     pub(super) fn whole(&self) -> Option<u64> {
         self.block.one().map(|block| self.region / block * block)
+    }
+
+    /// `length` returns the bytes of one queue's pass over its region: the whole blocks of a job of
+    /// one size, and the region of a job that draws its sizes.
+    pub(super) fn length(&self) -> u64 {
+        self.whole().unwrap_or(self.region)
     }
 
     fn passed(&self, bytes: u64) -> bool {

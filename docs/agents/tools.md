@@ -4869,6 +4869,9 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
   `--burst-s` or `--burst-bytes` the part ahead that no figure counts. Read `settled` then: it sums the counted
   rates over the drives, and it is null where a drive counted for under five seconds. A point of bytes writes the
   part ahead as a job of its own, and the counted job starts at that one's end, so the queues empty once between.
+  Ahead of its condition the command refuses a point of bytes whose part ahead or counted part gives a queue
+  under the least region that the workload's requests take, and one whose whole requests in either part differ
+  from the bytes asked by over 1 percent.
 - `--start-at-us` holds a point until an instant of `CLOCK_MONOTONIC`. `condition --again` refreshes a standing
   `fresh` or `preconditioned` by one write of the span, for `fresh` behind a new discard. The rest between the two is
   `conditioned_us` of the condition's record to `fio_start_us` of the point's, fio's start as a process.

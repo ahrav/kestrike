@@ -977,6 +977,36 @@ fn workload() -> String {
     path.to_str().expect("UTF-8").to_owned()
 }
 
+fn sized(cell: &Cell, objects: [u64; 4], volume_gib: u64) -> String {
+    let kept = fs::read_to_string(workload()).expect("the workload");
+    let [first, second, third, last] = objects;
+    let large = objects.into_iter().max().unwrap_or(0);
+    let edits = [
+        (
+            "   8192,\n   15743,\n   241011,\n   8076\n",
+            format!("   {first},\n   {second},\n   {third},\n   {last}\n"),
+        ),
+        (
+            "\"large_object_bytes\": 241011",
+            format!("\"large_object_bytes\": {large}"),
+        ),
+        (
+            "\"volume_gib\": 64",
+            format!("\"volume_gib\": {volume_gib}"),
+        ),
+    ];
+    let text = edits.iter().fold(kept, |text, (from, to)| {
+        assert_eq!(text.matches(from).count(), 1, "{from}");
+        text.replace(from, to)
+    });
+    cell.write("sized.json", &text);
+    cell.at("sized.json").display().to_string()
+}
+
+/// Rounding each `EVEN` entry up to a 4 KiB boundary gives two 8,192-byte requests and two
+/// 16,384-byte requests.
+const EVEN: [u64; 4] = [8192, 15_743, 16_000, 8076];
+
 #[test]
 fn a_sweep_climbs_every_load_and_size_to_its_plateau_in_the_condition_it_made() {
     let cell = Cell::new("measure-raw-sweep");
@@ -1644,23 +1674,10 @@ fn a_cut_sweep_keeps_its_finished_climbs_and_reads_the_open_one_as_cut() {
 fn a_workload_of_one_size_ends_its_last_request_inside_each_queue_s_part() {
     let cell = Cell::new("measure-raw-one-size");
     cell.write("behavior", NOTED);
-    let kept = fs::read_to_string(workload()).expect("the workload");
-    let edits = [
-        (
-            "   8192,\n   15743,\n   241011,\n   8076\n",
-            "   241009,\n   241010,\n   241011,\n   241012\n",
-        ),
-        ("\"volume_gib\": 64", "\"volume_gib\": 59"),
-    ];
-    let one = edits.iter().fold(kept, |text, (from, to)| {
-        assert_eq!(text.matches(from).count(), 1, "{from}");
-        text.replace(from, to)
-    });
-    cell.write("one.json", &one);
     let line = format!(
         "{} {COMMON} --workload {} --load sequential-write --depth 1 --queues 2 --span 2097152",
         cell.drive(0),
-        cell.at("one.json").display()
+        sized(&cell, [241_009, 241_010, 241_011, 241_012], 59)
     );
     cell.run(Word::Point, &line).expect("the point is taken");
     let words = self::kept(&cell, "words");
@@ -1786,7 +1803,7 @@ fn a_side_of_bytes_writes_the_burst_ahead_and_counts_the_rest_from_where_it_ende
     let line = format!(
         "{} {COMMON} --workload {} {shape}",
         cell.drive(0),
-        workload()
+        sized(&cell, EVEN, 64)
     );
     cell.run(Word::Point, &line).expect("the side runs");
     assert_eq!(cell.starts(), 1);
@@ -1796,7 +1813,9 @@ fn a_side_of_bytes_writes_the_burst_ahead_and_counts_the_rest_from_where_it_ende
         let given = given.filter_map(|word| word.strip_prefix(key)?.parse::<u64>().ok());
         given.collect::<Vec<_>>()
     };
-    let (ahead, whole) = (48 << 20, 192 << 20);
+    // 1,200,275 payload bytes of `EVEN` move 1,228,800, so 400,000,000 move 409,506,155 and the
+    // burst's 100,000,000 move 102,376,539: 195.3 and 48.8 MiB on each of two queues.
+    let (ahead, whole) = (49 << 20, 196 << 20);
     assert_eq!(given("--size="), [ahead, whole - ahead]);
     assert_eq!(given("--offset="), [0, ahead]);
     assert_eq!(given("--offset_increment="), [whole; 2]);
@@ -1826,7 +1845,7 @@ fn a_side_of_bytes_writes_the_burst_ahead_and_counts_the_rest_from_where_it_ende
             "18446744073709551615",
             "in a span of 2147483648",
         ),
-        ("100000000", "1000000", "by over 1 percent"),
+        ("100000000", "16490000", "differ by over 1 percent"),
     ] {
         let line = format!("{whole} --condition preconditioned").replace(from, to);
         let refusal = cell.run(Word::Point, &line).expect_err(to);
@@ -1837,22 +1856,79 @@ fn a_side_of_bytes_writes_the_burst_ahead_and_counts_the_rest_from_where_it_ende
 }
 
 #[test]
+fn a_burst_or_a_count_under_its_requests_or_off_its_length_reaches_no_drive() {
+    const MIB: u64 = 1 << 20;
+    let one = |size: u64| Some([size; 4]);
+    let cases = [
+        (
+            one(4 * MIB),
+            (1, 64 * MIB, 2 * MIB),
+            "a queue 2097152 bytes of the burst, and its requests take 4194304 or more",
+        ),
+        (
+            one(4 * MIB),
+            (1, 10 * MIB, 8 * MIB),
+            "a queue 2097152 bytes of the count, and its requests take 4194304 or more",
+        ),
+        (
+            None,
+            (2, 400_000_000, 100_000_000),
+            "a queue 50331648 bytes of the burst, and its requests take 700825600 or more",
+        ),
+        (
+            one(4 * MIB),
+            (1, 16 * MIB, 7 * MIB),
+            "a drive 4194304 bytes of the burst in whole requests on its queues, where 7340032 \
+             are asked",
+        ),
+        (
+            one(4 * MIB),
+            (1, 17 * MIB, 8 * MIB),
+            "a drive 8388608 bytes of the count in whole requests on its queues, where 9437184 \
+             are asked",
+        ),
+        (
+            one(4096),
+            (1, 100 * MIB + 4096, 100 * MIB),
+            "a drive 1048576 bytes of the count in whole requests on its queues, where 4096 are \
+             asked",
+        ),
+    ];
+    let mut reached = Vec::new();
+    for (objects, (queues, bytes, burst), reason) in cases {
+        let cell = Cell::new("measure-raw-bytes-short");
+        let workload = objects.map_or_else(workload, |objects| sized(&cell, objects, 64));
+        let line = format!(
+            "{} {COMMON} --condition preconditioned --workload {workload} --load \
+             sequential-write --depth 2 --queues {queues} --bytes {bytes} --burst-bytes {burst}",
+            cell.drive(0)
+        );
+        let ran = cell.run(Word::Point, &line);
+        let refused = matches!(&ran, Err(refusal) if refusal.contains(reason));
+        if !refused || cell.starts() > 0 || cell.at("record").exists() {
+            reached.push(format!("{reason}: {ran:?} behind {} starts", cell.starts()));
+        }
+    }
+    assert!(reached.is_empty(), "{reached:#?}");
+}
+
+#[test]
 fn two_drives_that_write_a_burst_ahead_are_each_held_to_their_own_two_jobs() {
     let mut cell = Cell::new("measure-raw-bytes-two");
     cell.host.clock = twenty_seconds;
     cell.write("behavior", "pass_s=7\n");
     let shape =
-        "--load sequential-write --depth 2 --queues 2 --bytes 400000000 --burst-bytes 100000000";
+        "--load sequential-write --depth 2 --queues 2 --bytes 400000000 --burst-bytes 200000000";
     let line = format!(
         "{} {} --cpus 0-3 --limit-s 600 --workload {} {shape}",
         cell.drive(0),
         cell.drive(1),
-        workload()
+        sized(&cell, EVEN, 64)
     );
     cell.run(Word::Point, &line).expect("the side runs");
     let record = cell.record();
     let rates = [0, 1].map(|at| of(&record, &format!("rungs.{at}.bytes_per_s")).clone());
-    let counted = 2 * ((192 << 20) - (24 << 20)) / 7;
+    let counted = 2 * ((196 << 20) - (49 << 20)) / 7;
     assert_eq!(rates, [Value::Integer(counted), Value::Integer(counted)]);
     let settled = of(&record, "settled.bytes_per_s");
     assert_eq!(*settled, Value::Integer(2 * counted));
@@ -1865,7 +1941,7 @@ fn a_side_counts_five_seconds_of_a_drive_and_not_of_its_queues_together() {
         let mut cell = Cell::new("measure-raw-short");
         cell.host.clock = twenty_seconds;
         cell.write("behavior", &format!("pass_s={seconds}\n"));
-        let (drive, workload) = (cell.drive(0), workload());
+        let (drive, workload) = (cell.drive(0), sized(&cell, EVEN, 64));
         let line = format!("{drive} {COMMON} --workload {workload} {shape}");
         cell.run(Word::Point, &line).expect("the side runs");
         let settled = of(&cell.record(), "settled").clone();
@@ -1884,7 +1960,8 @@ fn drives_that_counted_for_unlike_times_give_no_joint_rate() {
         );
         cell.write("behavior", &behavior);
         let drives = format!("{} {}", cell.drive(0), cell.drive(1));
-        let line = format!("{drives} {COMMON} --workload {} {shape}", workload());
+        let workload = sized(&cell, EVEN, 64);
+        let line = format!("{drives} {COMMON} --workload {workload} {shape}");
         let ran = cell.run(Word::Point, &line);
         assert_eq!(ran.is_ok(), joint, "{slow}: {ran:?}");
         if let Err(why) = ran {
