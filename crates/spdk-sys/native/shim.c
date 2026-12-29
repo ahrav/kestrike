@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -67,6 +68,20 @@ uint32_t spdk_sys_nvme_csts_rdy_mask(void)
 _Static_assert(__builtin_types_compatible_p(__typeof__(spdk_pci_device_is_removed),
 					    bool(struct spdk_pci_device *)),
 	       "src/lib.rs declares spdk_pci_device_is_removed as bool(struct spdk_pci_device *)");
+
+/* An unresolved weak reference to eal_memalloc_set_page_hold evaluates to null. */
+void eal_memalloc_set_page_hold(int (*hold)(void *addr, size_t len),
+				void (*release)(void *addr, size_t len)) __attribute__((weak));
+
+int spdk_sys_page_hold_set(int (*hold)(void *addr, size_t len),
+			   void (*release)(void *addr, size_t len))
+{
+	if (!eal_memalloc_set_page_hold) {
+		return -ENOSYS;
+	}
+	eal_memalloc_set_page_hold(hold, release);
+	return 0;
+}
 
 #include "layout.inc"
 
