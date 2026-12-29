@@ -310,7 +310,9 @@ impl<'s, 'e, H: Holding, E: Send> Turns<'s, 'e, H, E> {
         for at in 0..self.owners.len() {
             self.attend(at, now);
         }
-        if self.owners.iter().all(|owner| owner.exited && owner.done) {
+        let lost = self.lost;
+        let ended = |owner: &Owner<'s, E>| owner.exited && (owner.done || owner.held || lost);
+        if self.owners.iter().all(ended) {
             self.over.get_or_insert(Over::Done);
         }
         if self.asked && self.owners.iter().all(|owner| owner.exited) {

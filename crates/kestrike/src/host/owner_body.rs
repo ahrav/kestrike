@@ -207,6 +207,10 @@ pub trait Owner: Sync {
         false
     }
 
+    fn settled(&self, _owner: usize) -> bool {
+        false
+    }
+
     fn room(&self, place: &mut Self::Place, kept: Kept) -> bool;
 
     fn refused(&self, owner: usize, step: Step, refusal: Self::Refusal);
@@ -320,6 +324,7 @@ pub fn body<O: Owner>(owner: &O, start: Start<'_, O::Seat, Entry>) -> Ending<Ent
     }
     let (kept, held) = (carried.with(end.kept), end.unproven);
     let lost = end.lost;
+    let done = done || owner.settled(at);
     owner.ended(at, end);
     Ending {
         label,

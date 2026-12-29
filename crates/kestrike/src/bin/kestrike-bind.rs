@@ -1564,7 +1564,7 @@ fn root_slip(state_dir: &Path, rule: RootRule) -> Option<Slip> {
             ),
             format!(
                 "give a --state-dir outside {dir}; an owner of a drive bound there takes {dir}/owner.0 \
-                 to {dir}/owner.3"
+                 to {dir}/owner.7"
             ),
         ),
     }
@@ -2667,7 +2667,7 @@ fn paired<P>(place: Option<P>, file: Option<&Path>) -> Result<Option<(P, &Path)>
                 .to_owned(),
         ),
         (None, Some(_)) => Err(
-            "--owner-file goes with a --state-dir owner.<k>, <k> from 0 to 3, directly below the state \
+            "--owner-file goes with a --state-dir owner.<k>, <k> from 0 to 7, directly below the state \
              directory of a bound drive"
                 .to_owned(),
         ),
@@ -7359,7 +7359,7 @@ mod tests {
             &["the state directory lies inside /run/kb", kept],
             &[
                 "give a --state-dir outside /run/kb",
-                "/run/kb/owner.0 to /run/kb/owner.3",
+                "/run/kb/owner.0 to /run/kb/owner.7",
             ],
         );
         let sibling = BindError::OtherOwner {

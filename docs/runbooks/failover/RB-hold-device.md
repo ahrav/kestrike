@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 102 |
+| Revision | 103 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -1057,10 +1057,11 @@ owner's memory, which stays mapped and counted. The other owners of the drive se
   function's VFIO group, and a release ends `VfioInUse`.
 - Ask for the reboot as [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot) does. It takes every owner of
   the drive down at once.
-- Behind the process's end, read the mark of the boot in the root and in each `owner.<k>`. A mark bars the binds and
-  the releases of its own directory alone. The root's record names the controller alone, so the proof of a quiet
-  controller can lift the root's mark: that shows nothing of a network function. Where an owner was held, release no
-  directory of the root inside that boot, whatever the marks read.
+- Behind the process's end, read the mark of the boot in the root and in each `owner.<k>`. A mark in the root bars the
+  binds and the releases of the root and of each `owner.<k>` below it, so the record of each owner names the function
+  that it was served with until a start's proofs lift the mark or the host boots again. A mark in an `owner.<k>` bars
+  that directory alone. Where an owner was held, release no directory of the root inside that boot, whatever the marks
+  read.
 - Behind the reboot bind the drive and then each `owner.<k>`, each with `--earlier-boot`.
 
 ### What an ended owner leaves in the pool

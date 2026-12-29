@@ -383,12 +383,13 @@ const METHODS: [(&str, &str, &[&str]); 2] = [
 /// The Rust sources that may hold the lab cfg's name: library files of `crates/kestrike` and sources of the owner
 /// binary. This file and the reach guard's cases hold the name as text. A test [`TEXT_CASES`] lists holds it
 /// as well and is clause 4's.
-const LAB_SOURCES: [&str; 28] = [
+const LAB_SOURCES: [&str; 29] = [
     "crates/kestrike-aws/src/bin/kestrike-owner/main.rs",
     BIND_MOD,
     "crates/kestrike/src/bind/binder.rs",
     "crates/kestrike/src/bind/boot_mark.rs",
     "crates/kestrike/src/bind/held_memory.rs",
+    "crates/kestrike/src/bind/owners_root.rs",
     ASSIGNMENT,
     RECONCILE,
     RULE,

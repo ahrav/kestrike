@@ -6,6 +6,10 @@
 //! - ONE-DIRECTORY: two `owner.<k>` of one root record two different ENIs.
 //! - INSIDE-NO-OTHER: an ancestor may have a mappings entry only when the state directory is `owner.<k>` and
 //!   that ancestor is its parent with a controller record.
+//! - ROOT-MARK: the process of a root's owners lays one mark of the boot, in the root. A bind and a release in
+//!   `owner.<k>` judge the marks of the directory above it as they judge their own, under the lock of
+//!   `owner.<k>` and whatever that directory records. A start that lays the root's mark and takes the lock of
+//!   `owner.<k>` behind it reads the record that stands there for as long as the mark does.
 //!
 //! [`check`] reads the other directories without their locks, so two concurrent binds in one root can each miss
 //! the other's record.
@@ -18,9 +22,12 @@ use std::path::{Path, PathBuf};
 
 use super::AUTHORITY_NAME;
 use super::binder::{BindError, BindRequest, OtherRecord, mappings_path};
+use super::boot_mark::{BootMarkRefusal, judged_marks};
 use super::held_directory::HeldDirectory;
 use super::host::Host;
 use super::lock::OwnerLock;
+#[cfg(any(test, kestrike_lab))]
+use super::mappings::MAPPINGS_NAME;
 use super::mappings::{Mappings, MappingsError};
 use crate::failover::record::{LocalRecord, RECORD_BYTES};
 use crate::storage::AttachShape;
@@ -92,6 +99,43 @@ pub fn drive_above(directory: &Path) -> Result<Option<OwnerPlace<'_>>, MappingsE
     };
     let drive = record(root)?.filter(|record| record.nvme.is_some());
     Ok(drive.map(|drive| OwnerPlace { root, index, drive }))
+}
+
+/// `recorded_owners` returns each `k` whose `owner.<k>` below `root`'s directory has an entry at the record's name. The
+/// caller reads the entry.
+///
+/// # Errors
+///
+/// An `owner.<k>` that does not open as a directory and an entry whose metadata does not read return their error.
+#[cfg(any(test, kestrike_lab))]
+pub(crate) fn recorded_owners(root: &OwnerLock) -> io::Result<Vec<u32>> {
+    let mut recorded = Vec::new();
+    for (owner, directory) in (0..).zip(owners(root.state_dir())) {
+        let entry = HeldDirectory::open(&directory)
+            .and_then(|directory| directory.link_metadata(OsStr::new(MAPPINGS_NAME)));
+        match entry {
+            Ok(_) => recorded.push(owner),
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(recorded)
+}
+
+/// ROOT-MARK: `unmarked` admits a directory that is no `owner.<k>` with no look above it.
+///
+/// # Errors
+///
+/// `Marked` with the refusal of a mark that is not stale or does not read, and with `Step` for a directory above
+/// `owner.<k>` that does not open or list.
+pub(super) fn unmarked(lock: &OwnerLock, boot: Option<&str>) -> Result<(), BindError> {
+    if owner_index(lock.state_dir()).is_none() {
+        return Ok(());
+    }
+    let unopened = |error| BootMarkRefusal::Step("the directory above", error);
+    let root = lock.directory().parent().map_err(unopened);
+    root.and_then(|root| judged_marks(&root, boot).map(drop))
+        .map_err(BindError::Marked)
 }
 
 /// # Errors

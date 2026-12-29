@@ -90,6 +90,7 @@ struct Slot {
     plan: Option<Plan>,
     budget: Option<EngineBudget>,
     mapped: bool,
+    spent: bool,
     port_out: bool,
     told: Option<Told>,
 }
@@ -152,11 +153,14 @@ impl<'a, F, N, Q, S> Ranged<'a, F, N, Q, S> {
                  without an IOMMU an arena is mapped in one alone"
             )
         })?;
-        if self.slot(owner)?.mapped {
+        let mut slot = self.slot(owner)?;
+        if slot.mapped {
+            slot.spent = true;
             return Err(format!(
                 "owner {owner} mapped its range's arena in this process: on a host without an \
-                 IOMMU the file stands until the drive's close gives it back, and the owner starts \
-                 again in the process's next start"
+                 IOMMU the file stands until the drive's close gives it back, so the owner starts \
+                 no more in this process, while the other owners serve on; it starts again with \
+                 the process, at the next planned restart, which ends the other owners with it"
             ));
         }
         Ok(range.as_ref())
@@ -330,7 +334,10 @@ where
             bind: self.parts.bind,
         };
         let (name, bytes) = (planned.config.state.as_path(), planned.plan.budgets());
-        let seated = self.parts.places.seat(owner, name, bytes, &seating);
+        let range = u32::try_from(owner).ok();
+        let held = range.and_then(|range| self.parts.held?.range(range));
+        let held = held.map(std::sync::Arc::as_ref);
+        let seated = self.parts.places.seat(owner, name, bytes, &seating, held);
         let (seat, rebound) = seated.map_err(|unplaced| unplaced.to_string())?;
         let mut slot = self.slot(owner)?;
         let first = slot.plan.is_none().then(|| seat.said().iter().cloned());
@@ -425,6 +432,10 @@ where
 
     fn port_stopped(&self, owner: usize) -> bool {
         self.slot(owner).is_ok_and(|slot| !slot.port_out)
+    }
+
+    fn settled(&self, owner: usize) -> bool {
+        self.slot(owner).is_ok_and(|slot| slot.spent)
     }
 
     fn room(&self, place: &mut usize, kept: Kept) -> bool {

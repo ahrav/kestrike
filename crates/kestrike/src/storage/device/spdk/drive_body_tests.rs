@@ -1343,6 +1343,8 @@ struct Ground<'g> {
     mark: Option<crate::bind::BootMark>,
     again: bool,
     overdue: Option<usize>,
+    /// The turns that the loop goes on behind the first refusal at an arena.
+    behind: u32,
 }
 
 struct Served {
@@ -1453,7 +1455,7 @@ fn served(case: &str, ground: Ground<'_>) -> Served {
     });
     let begun = || [0, 1].map(|owner| serves.began[owner].load(Ordering::Acquire));
     let stopped = || [0, 1].map(|owner| owner_body::Owner::port_stopped(&ranged, owner));
-    let (up, under) = (Cell::new(false), Cell::new(false));
+    let (up, under, passed) = (Cell::new(false), Cell::new(false), Cell::new(0));
     let ran = looped_by(
         crate::host::several::guarded(drive, ranged.serial(), &said),
         |stop| {
@@ -1468,7 +1470,8 @@ fn served(case: &str, ground: Ground<'_>) -> Served {
                     .iter()
                     .any(|line| line.contains(AT_ARENA))
             };
-            let again = begun()[1] == 2 || refused();
+            passed.set(passed.get() + u32::from(refused()));
+            let again = begun()[1] == 2 || passed.get() > ground.behind;
             up.set(up.get() || (serving && stopped() == [false, false]));
             stop.store(serving && (again || !ground.again), Ordering::Release);
         },
@@ -1518,6 +1521,7 @@ fn the_owners_of_a_planned_process_each_serve_over_their_own_plan_directory_proc
         mark: None,
         again: false,
         overdue: None,
+        behind: 0,
     };
     let Served {
         ran,
@@ -1634,6 +1638,7 @@ fn listed(case: &str, lost: Option<usize>) {
         mark: Some(laid),
         again: false,
         overdue: None,
+        behind: 0,
     };
     let Served {
         ran,
@@ -1721,6 +1726,35 @@ fn on_a_host_with_no_iommu_one_lost_owner_keeps_the_files_of_every_range_and_the
     listed("several-listed-lost", Some(1));
 }
 
+/// Owner 1 asks for its rerun once. The owners held, the tenures served and the refusals at an arena.
+fn again(
+    case: &str,
+    held: Option<&crate::bind::HeldRanges>,
+    behind: u32,
+) -> (Vec<usize>, usize, Vec<String>) {
+    let ground = Ground {
+        no_iommu: held.is_some(),
+        held,
+        lost: None,
+        mark: None,
+        again: true,
+        overdue: None,
+        behind,
+    };
+    let Served {
+        ran,
+        dir,
+        told,
+        seen,
+        ..
+    } = served(case, ground);
+    let _removed = std::fs::remove_dir_all(&dir);
+    let refused: Vec<String> = (told.into_iter())
+        .filter(|line| line.contains(AT_ARENA))
+        .collect();
+    (ran.held, seen.len(), refused)
+}
+
 #[test]
 fn beside_an_owner_held_by_its_teardown_s_deadline_under_the_lock_its_neighbour_stops_and_starts_again_over_its_own_port_alone()
  {
@@ -1733,6 +1767,7 @@ fn beside_an_owner_held_by_its_teardown_s_deadline_under_the_lock_its_neighbour_
         mark: None,
         again: true,
         overdue: Some(0),
+        behind: 0,
     };
     let Served {
         ran,
@@ -1792,40 +1827,32 @@ fn on_a_host_with_no_iommu_an_owner_s_second_start_in_the_process_is_refused_by_
     let scratch = crate::bind::ScratchStart::new("several-listed-again");
     let two = std::num::NonZeroU32::new(2).unwrap();
     let held = scratch.lock.held_ranges(scratch.pool(), two).unwrap();
-    let again = |case: &str, no_iommu: bool, held| {
-        let ground = Ground {
-            no_iommu,
-            held,
-            lost: None,
-            mark: None,
-            again: true,
-            overdue: None,
-        };
-        let Served {
-            ran,
-            dir,
-            told,
-            seen,
-            ..
-        } = served(case, ground);
-        let _removed = std::fs::remove_dir_all(&dir);
-        let refused: Vec<String> = (told.into_iter())
-            .filter(|line| line.contains(AT_ARENA))
-            .collect();
-        (ran.held, seen.len(), refused)
-    };
-    let (held_owners, served_tenures, refused) = again("several-again", false, None);
+    let (held_owners, served_tenures, refused) = again("several-again", None, 0);
     assert_eq!(
         (held_owners, served_tenures, refused),
         (vec![], 3, vec![]),
         "control: with an IOMMU the owner that asked for its rerun serves a second tenure"
     );
-    let (held_owners, served_tenures, refused) = again("several-listed-again", true, Some(&held));
+    let (held_owners, served_tenures, refused) = again("several-listed-again", Some(&held), 0);
     assert!(held_owners.is_empty() && served_tenures == 2);
     let named = "owner 1: its start is refused at Arena: owner 1 mapped its range's arena in this process: ";
     assert!(
         !refused.is_empty() && refused.iter().all(|line| line.starts_with(named)),
         "the second start names the file that stands: {refused:?}"
+    );
+}
+
+#[test]
+fn on_a_host_with_no_iommu_an_owner_that_starts_no_more_in_the_process_is_told_so_once() {
+    let scratch = crate::bind::ScratchStart::new("several-listed-once");
+    let two = std::num::NonZeroU32::new(2).unwrap();
+    let held = scratch.lock.held_ranges(scratch.pool(), two).unwrap();
+    let (_, served_tenures, refused) = again("several-listed-once", Some(&held), 1_200);
+    assert_eq!(served_tenures, 2, "premise: each owner served one tenure");
+    assert_eq!(
+        refused.len(),
+        1,
+        "two minutes behind a refusal that holds for the life of the process the loop asked no second start"
     );
 }
 

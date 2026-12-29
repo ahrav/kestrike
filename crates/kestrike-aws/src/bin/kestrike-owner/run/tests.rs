@@ -3187,3 +3187,37 @@ fn a_failed_clean_up_keeps_the_end_of_an_incarnation_that_ran_and_ends_a_start_w
         "the reset is still owed"
     );
 }
+
+/// The case whose child contains a panic on one owner's thread and reads the kept panic on another's.
+const NEIGHBOUR_CASE: &str =
+    "run::tests::an_owner_s_contained_panic_leaves_its_neighbour_s_cycle_whole";
+
+/// Two threads as two owners of one process: the first contains a panic, and the second ends its cycle whole.
+fn neighbours() {
+    one_case_child();
+    quiet_panics();
+    let struck = std::thread::spawn(|| {
+        std::panic::catch_unwind(|| panic!("owner 0's poll failed")).is_err()
+    });
+    assert!(struck.join().expect("the panic is contained"));
+    let beside = std::thread::spawn(|| {
+        Cycle::read(
+            None,
+            Some(None),
+            &Exit::Stopped,
+            None,
+            kept_panic().is_some(),
+        )
+    });
+    let cycle = beside.join().expect("the neighbour's end");
+    drop(std::panic::take_hook());
+    assert!(
+        matches!(cycle, Cycle::Whole),
+        "owner 1's own thread struck no panic, and its end reads {cycle:?}"
+    );
+}
+
+#[test]
+fn an_owner_s_contained_panic_leaves_its_neighbour_s_cycle_whole() {
+    child::run_through(alone, NEIGHBOUR_CASE, Duration::from_secs(60), neighbours);
+}
