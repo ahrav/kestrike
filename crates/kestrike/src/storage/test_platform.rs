@@ -738,6 +738,53 @@ impl super::Storage<TestPlatform> {
         })
         .ok()
     }
+
+    #[cfg(test)]
+    pub(crate) fn probe_fill_of(
+        &self,
+        now: u64,
+        n: u64,
+    ) -> Option<Result<u64, super::SuffixRefusal>> {
+        use super::recovery::delta::{Cause, Record};
+        use super::recovery::delta_tests::{remove, wide};
+        let of = |n: u64| wide(n as usize, 8 * n, 1);
+        let removed = remove(&of(n), Cause::Evict);
+        let inserted = Record::Insert(of(n + (1 << 21)));
+        let taken = self.with_suffix(|log| {
+            log.append(now, &removed)
+                .and_then(|_| log.append(now, &inserted))
+        });
+        (taken.ok()).map(|taken| taken.map(|at| at >> super::recovery::LSN_SHIFT))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn probe_tails(
+        &self,
+        record: &crate::failover::records::ShardRecord,
+        layout: &crate::failover::records::Layout,
+        read: impl FnMut(u64, &mut [u8; super::IO_UNIT]) -> bool,
+    ) -> (Vec<u64>, Vec<u64>) {
+        use super::recovery::delta_replay::{Hole, patch};
+        use super::recovery::delta_replay_tests::limits;
+        let tenure = self.with_suffix(|log| log.tenure());
+        let (shard, session) = tenure.expect("the capture mutex").expect("an open log");
+        let atomic = super::device::BlockWrite::Atomic;
+        let reader = (super::record::Crc32c::detect(), shard, session + 2);
+        let mut limits = limits();
+        limits.slot_count = 1 << 22;
+        let ancestry = record.ancestry.as_slice();
+        let replayed = patch(
+            atomic,
+            reader,
+            (layout, &limits),
+            record.cut,
+            ancestry,
+            read,
+        );
+        let (_, report, ..) = replayed.expect("the limits");
+        let lsns = |holes: &[Hole]| holes.iter().map(|hole| hole.lsn).collect();
+        (lsns(&report.damage), lsns(&report.tails))
+    }
 }
 
 impl TestPlatform {
