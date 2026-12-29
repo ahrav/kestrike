@@ -174,7 +174,7 @@ use super::incarnation::Serving;
 use super::inputs::Inputs;
 use super::lane::Plane;
 use super::supervise::{SPACED_NAME, spaced_of};
-use crate::bind::{DeviceKind, NvmeBinding, identity_reach};
+use crate::bind::{NvmeBinding, identity_reach};
 use crate::failover::bounds::Bounds;
 use crate::failover::identity::Split;
 use crate::failover::planned::Deadline;
@@ -270,8 +270,8 @@ struct Form {
 impl Form {
     /// A start tries both limits with removal slots above the table, then both with removal slots within the
     /// table. For each placement, the device's delta region precedes [`JOURNAL_MAX`].
-    fn admitted(kind: DeviceKind) -> [Self; 4] {
-        let limits = [AttachShape::delta_region(kind), JOURNAL_MAX];
+    fn admitted(region: u64) -> [Self; 4] {
+        let limits = [region, JOURNAL_MAX];
         let formed = |top: bool| limits.map(|most| Self { most, top });
         let (above, among) = (formed(true), formed(false));
         [above[0], above[1], among[0], among[1]]
@@ -1091,7 +1091,7 @@ impl Plan {
             return Err(refused(&STATED)(RATE_WAITS.to_owned()));
         }
         let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
-        let stated = (Form::admitted(kind).into_iter())
+        let stated = (Form::admitted(AttachShape::delta_region(kind)).into_iter())
             .find(|form| Self::laid(config, *form).as_ref() == Some(recorded));
         match stated {
             Some(form) => Self::regioned(config, recovery, mapped, form),
@@ -1141,7 +1141,7 @@ impl Plan {
         mapped: Option<&NvmeBinding>,
     ) -> Result<Self, Refused> {
         let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
-        let [above, _, among, _] = Form::admitted(kind);
+        let [above, _, among, _] = Form::admitted(AttachShape::delta_region(kind));
         Self::regioned(config, recovery, mapped, above)
             .or_else(|_| Self::regioned(config, recovery, mapped, among))
     }
@@ -1426,7 +1426,7 @@ impl Plan {
             walk_slots,
             rest,
             keeps,
-            region: (form, Form::admitted(kind)),
+            region: (form, Form::admitted(AttachShape::delta_region(kind))),
         };
         let arena = (planned.arena().validate())
             .map_err(|error| reservations(format!("arena config: {error:?}")))?;
