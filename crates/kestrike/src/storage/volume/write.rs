@@ -498,6 +498,17 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         pools.acquire_unclaimed(kind)
     }
 
+    pub(crate) fn fill_buffers(&self) -> (u32, Option<u32>) {
+        let pools = self.table.pools();
+        let live = |kind| {
+            let pool = pools.report(kind);
+            (pool.count - pool.retired, pool.buffer_len)
+        };
+        let ((write, _), (small, small_len)) =
+            (live(PoolKind::ReceiveWrite), live(PoolKind::ReceiveSmall));
+        (write, (small_len >= SMALL_EXTENT).then_some(small))
+    }
+
     /// Begins the write set of the fill that owns `id`'s object of `units` units, whose first extent is `locator` and whose attempt record is `attempt` under `serial`.
     /// A full array first reclaims every set with nothing outstanding whose fill ended.
     ///

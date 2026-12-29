@@ -10,8 +10,8 @@ use crate::storage::owner_fixture::{
     storage, storage_leasing, storage_marked, storage_watched,
 };
 use crate::storage::{
-    AttachShape, BufferArena, CommandToken, Crc32c, DeviceStatus, EngineBudget, RawPartition,
-    RefusalReason, Storage, SubmitRefusal, VolumeWatermarks, WorkBudget,
+    AttachShape, BufferArena, CommandToken, Crc32c, DeviceStatus, EngineBudget, PutClass,
+    RawPartition, RefusalReason, Storage, SubmitRefusal, VolumeWatermarks, WorkBudget,
 };
 
 use super::auth::{KeyEntry, KeyRing};
@@ -2217,6 +2217,55 @@ fn a_configuration_over_the_put_caps_refuses_start() {
         };
         assert_eq!(error, expected, "{config:?}");
         assert_eq!(budget, EngineBudget::new(1 << 26));
+    }
+}
+
+#[test]
+fn a_start_whose_receive_pools_fall_short_of_a_put_class_is_refused() {
+    use crate::storage::device::{PoolKind, PoolSpec, SMALL_EXTENT};
+    use crate::storage::volume_fixture::{BUFFER, arena_of, maintenance_len, specs_with};
+    let refused = |class, buffers, needed| {
+        Some(OwnerError::PutBuffers {
+            class,
+            buffers,
+            needed,
+        })
+    };
+    for ((write, small), (small_puts, peer_small_puts), expected) in [
+        ((2, 1), (0, 0), refused(PutClass::Large, 2, 3)),
+        ((3, 1), (0, 0), None),
+        ((3, 1), (2, 1), refused(PutClass::Small, 1, 2)),
+    ] {
+        let storage = storage(8);
+        let mut pools = specs_with((8, BUFFER), (write, BUFFER), maintenance_len(), 0);
+        pools.push(PoolSpec {
+            kind: PoolKind::ReceiveSmall,
+            count: small,
+            buffer_len: SMALL_EXTENT,
+        });
+        let buffers = arena_of(TestPlatform::heap(4096), &pools);
+        let receive = pool();
+        let (_end, owner_end, _net) = network(64, 8384, 92, [Faults::default(); 2]);
+        let (_other, second, _net) = network(64, 8384, 93, [Faults::default(); 2]);
+        let config = OwnerConfig {
+            put: PutConfig {
+                small_puts,
+                peer_small_puts,
+                ..OWNER.put
+            },
+            ..OWNER
+        };
+        let started = start_owner(
+            &storage,
+            &buffers,
+            &receive,
+            vec![owner_end, second],
+            config,
+            &PRINCIPALS,
+            super::auth::os_entropy,
+        );
+        let error = started.err().map(|(error, _)| error);
+        assert_eq!(error, expected, "{write} {small} {small_puts}");
     }
 }
 

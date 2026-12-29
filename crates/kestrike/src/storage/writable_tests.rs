@@ -3481,6 +3481,44 @@ fn a_retired_receive_buffer_counts_against_the_fill_bound_at_attach() {
     }
 }
 
+#[test]
+fn a_small_pool_whose_buffers_are_below_the_small_extent_counts_for_no_fill_at_attach() {
+    use super::device::{PoolKind, PoolSpec, SMALL_EXTENT};
+    use super::volume::{AttachError, Volume};
+    use super::volume_fixture::{DEPTH, TICK, arena_of, device_with, maintenance_len, specs_with};
+    let storage = wide(3, 8);
+    let short = AttachError::ReceiveBuffersBelowFills {
+        buffers: 3,
+        needed: 4,
+    };
+    for (buffer_len, refusal) in [(SMALL_EXTENT / 2, Some(short)), (SMALL_EXTENT, None)] {
+        let mut pools = specs_with((4, BUFFER), (3, BUFFER), maintenance_len(), 0);
+        pools.push(PoolSpec {
+            kind: PoolKind::ReceiveSmall,
+            count: 1,
+            buffer_len,
+        });
+        let buffers = arena_of(TestPlatform::heap(4096), &pools);
+        let (disk, _control) = device_with(7, BUFFER);
+        let mut charge = super::ledger::EngineBudget::new(1 << 24);
+        let attached = Volume::attach(
+            &storage,
+            &buffers,
+            disk,
+            crate::storage::portable::scripted::ScriptedClock::trusted(),
+            crate::storage::ServingAuthority::fixture(),
+            DEPTH,
+            TICK,
+            &mut charge,
+        );
+        assert_eq!(
+            attached.err().map(|(error, _)| error),
+            refusal,
+            "one small buffer of {buffer_len} bytes beside three receive-write buffers"
+        );
+    }
+}
+
 /// The hook runs once after the next reservation claims `head` and before its record's revalidation: it ors
 /// `bits` into `head`'s word and takes the pool gate, which [`release_gate_held_before_revalidation`] releases.
 fn hold_gate_before_revalidation(live_pool: &Pool, head: usize, bits: u64) {

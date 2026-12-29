@@ -46,8 +46,8 @@ use crate::storage::store::{Client, Store, StoreError, WatermarkLog};
 use crate::storage::{
     AHEAD, ByteBound, Cache, ControlRefusal, Disk, EngineBudget, EngineBudgetExceeded, Grant,
     Holder, JoinError, JoinedReadError, JoinedRefusal, KeyRead, KeyReadError, LookupError,
-    Platform, Preparation, PreparedLookup, ReadEvent, ReadOp, ReadRefusal, ReadStatus, Refusal,
-    Registration, ValidatedChunk, Volume, WorkBudget,
+    Platform, Preparation, PreparedLookup, PutClass, ReadEvent, ReadOp, ReadRefusal, ReadStatus,
+    Refusal, Registration, ValidatedChunk, Volume, WorkBudget,
 };
 use crate::storage::{
     Advance, CoverageError, ExtentLease, FillFailure, FillPublishError, HeaderMismatch,
@@ -279,6 +279,12 @@ pub enum OwnerError {
     FillCapacity {
         puts: u32,
         capacity: usize,
+    },
+    /// When `put.puts > 0`, the owner reports the first pool with `buffers < needed`, checking receive-write first. If `fill_buffers()` returns `Some` for the receive-small count, receive-write needs `put.puts - put.small_puts` plus one and receive-small needs `put.small_puts`. For `None`, the owner checks only receive-write, which needs `put.puts` plus one. Both additions saturate.
+    PutBuffers {
+        class: PutClass,
+        buffers: u32,
+        needed: u32,
     },
     /// `put.puts` is positive, the volume carries watermarks, and `low_units` lies below `floor`, the [`structural_floor`](crate::storage::ValidatedConfig::structural_floor) of `put.puts`, or `floor` is the error that method returns. At the floor, while every eviction counted in `in_flight_units` also counts toward `retired_units`, a read whose units rule is not short keeps at least `put.puts × Cmax + 1` units claimable for every claim that passes the retired-pressure check.
     ///
@@ -1584,6 +1590,24 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 bundle,
                 transport,
             );
+        }
+        if puts > 0 {
+            let (write, small) = bundle.volume.fill_buffers();
+            let small_puts = config.put.small_puts;
+            let large = small.map_or(puts, |_| puts - small_puts);
+            let short = [
+                (PutClass::Large, write, large.saturating_add(1)),
+                (PutClass::Small, small.unwrap_or(small_puts), small_puts),
+            ];
+            let short = short.into_iter().find(|(_, held, needed)| held < needed);
+            if let Some((class, buffers, needed)) = short {
+                let error = OwnerError::PutBuffers {
+                    class,
+                    buffers,
+                    needed,
+                };
+                return refuse(error, bundle, transport);
+            }
         }
         if puts > 0
             && let Some(terms) = storage.floor_terms()

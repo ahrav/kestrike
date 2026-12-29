@@ -9,8 +9,8 @@ use super::super::budget::WorkBudget;
 use super::super::device::{
     AttachFacts, AttachShape, BorrowUntilDrop, Buffer, BufferArena, CommandTable, CommandToken,
     Disk, IO_UNIT, PersistenceProfile, PoolKind, QuiesceProgress, Quiesced, ReadShare, Refusal,
-    Rejected, TableReport, Terminal, ValidDeviceGeometry, check_geometry, check_reserve,
-    reservation_slot_bytes, slot_of,
+    Rejected, SMALL_EXTENT, TableReport, Terminal, ValidDeviceGeometry, check_geometry,
+    check_reserve, reservation_slot_bytes, slot_of,
 };
 use super::super::extent::ExtentLocator;
 use super::super::geometry::EXTENT_PAYLOAD;
@@ -955,8 +955,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // A retired buffer never returns to the free stack, so no fill takes it.
         let receive = pooled.pool(PoolKind::ReceiveWrite);
         let small = pooled.pool(PoolKind::ReceiveSmall);
+        let small = match small.buffer_len >= SMALL_EXTENT {
+            true => small.count - small.retired,
+            false => 0,
+        };
         let (buffers, needed) = (
-            (receive.count - receive.retired).saturating_add(small.count - small.retired),
+            (receive.count - receive.retired).saturating_add(small),
             composed.fill_records.saturating_add(1),
         );
         if (buffers as usize) < needed {
