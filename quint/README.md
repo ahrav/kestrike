@@ -4669,8 +4669,9 @@ split record is whole only when the next block is valid too. Only the first
 hole of a suffix takes a class. It is damage where it lies below the suffix's
 certified end or a valid block of a later command stands behind it: a command
 starts at the durable end, so that block shows that the hole's block was
-durable. Every other first hole is the tail, and a valid block of the hole's
-own command behind it shows a command that a host loss tore (`damagedAt`).
+durable. Every other first hole is the tail: a valid block of the hole's own
+command behind it does not tell a torn command from a lost block, and the load
+takes the hole for the tail (`damagedAt`).
 Tombstones of whole records exclude their identity ahead of their suffix's
 first hole and, where that hole is damage, behind it. Behind a tail the load
 cuts them with the inserts and names no dropped insert. Inserts apply only up
