@@ -38,16 +38,16 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::super::authority_tests::{private, states};
 use super::super::descriptor;
-use super::super::fixture::make_fifo;
+use super::super::fixture::{make_fifo, temp_base};
 use super::super::mappings::STAGING_SUFFIX;
 use super::super::mappings_tests;
 use super::super::tool_tests::refuse;
-use super::child::{Child, Launch, launch};
+use super::child::{Child, HELD, Launch, file_sha256, launch};
 use super::record::{Record, label_form};
 use super::report::REPORT_NAME;
-use super::shell::{DRAIN, LEFT, PLANT, Plant, reading};
+use super::shell::{DRAIN, LEFT, OFFERS, PLANT, Plant, reading, taken};
 use super::{
-    EndLabel, Exited, Failed, LABELS, OPEN_NAME, POLICY, Program, RECORD_NAME, Stopped,
+    EndLabel, Exited, Failed, IMAGE_WAIT, LABELS, OPEN_NAME, POLICY, Program, RECORD_NAME, Stopped,
     Supervision, Waited, newest, supervise, word,
 };
 use crate::exact_child;
@@ -4860,4 +4860,311 @@ fn a_launch_gives_its_child_the_start_s_bit_in_the_environment_and_the_same_word
             assert_eq!(spaced.1, close.1);
         },
     );
+}
+
+/// The SHA-256 of the bytes of the file at `path` as 64 lowercase hexadecimal digits: the case reads the
+/// file itself and hashes what it read, with no code of the shell, so a digest the shell wrote is held to
+/// bytes the case knows apart from it.
+fn hashed(path: &Path) -> String {
+    use sha2::{Digest, Sha256};
+
+    let bytes = fs::read(path).unwrap_or_else(|error| panic!("premise: {path:?} reads: {error}"));
+    let digest = Sha256::digest(bytes);
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// One supervision of `stage` over `program`, whose one child is started with `words` and the path of the
+/// stage's file `go` behind them. The child each case gives waits for that file and then exits with status
+/// 9, the volume's last end in the cases' table, behind which the shell starts no child. A second thread
+/// makes the file once the record holds a `start` line, so the child stands while the shell writes that
+/// line, and asks for a stop where no such line came. Returns how the supervision ended and the record's
+/// lines.
+fn started_once(
+    stage: &Stage,
+    program: &Path,
+    words: &[&str],
+) -> (Result<Stopped, Failed>, Vec<String>) {
+    let stop = AtomicBool::new(false);
+    let go = stage.dir.join("go").into_os_string();
+    let words: Vec<OsString> = (words.iter().map(OsString::from).chain([go])).collect();
+    let ended = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let bound = Instant::now() + REACHED;
+            let started = || stage.record().iter().any(|line| line.starts_with("start "));
+            while !started() && Instant::now() < bound {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            stop.store(!started(), Ordering::Release);
+            stage.make("go");
+        });
+        supervise(Supervision {
+            state: &stage.state,
+            volume: VolumeId::new("vol-0a").unwrap(),
+            instance: instance(),
+            program: Program {
+                path: program,
+                words: &|_, _, _, _| words.clone(),
+                exited: &exited,
+            },
+            policy: policy(),
+            time: &Source::INITIAL,
+            cell: &StatusCell::default(),
+            stop: &stop,
+            err: &mut io::sink(),
+        })
+    });
+    (ended, stage.record())
+}
+
+/// A `start` line states the SHA-256 of the image its child runs, in one field between the tick the process
+/// started in and the command line. The child is a script the kernel starts through its interpreter, so the
+/// image is the shell's file and not the file at the program's path: the field holds the digest of the bytes
+/// the case reads of `/bin/sh`, which differs from the script's. A shell that hashed the file at the path it
+/// spawns would state the script's digest, one that hashed its own executable would state this test
+/// executable's, and the `end` line stands as it stood.
+#[test]
+fn a_start_line_states_the_sha_256_of_the_image_its_child_runs_ahead_of_the_command_line() {
+    exact_child::run(
+        "bind::supervise::tests::a_start_line_states_the_sha_256_of_the_image_its_child_runs_ahead_of_the_command_line",
+        CHILD_DEADLINE,
+        || {
+            use std::os::unix::fs::PermissionsExt;
+
+            let stage = Stage::new("supervise-image");
+            let script = stage.dir.join("child");
+            let waits = "#!/bin/sh\nwhile [ ! -e \"$1\" ]; do sleep 0.01; done\nexit 9\n";
+            fs::write(&script, waits).unwrap();
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+            let image = hashed(Path::new("/bin/sh"));
+            assert_ne!(
+                image,
+                hashed(&script),
+                "premise: the script's bytes are not its interpreter's"
+            );
+            let (ended, record) = started_once(&stage, &script, &[]);
+            assert!(matches!(ended, Ok(Stopped::Last(9))), "{ended:?}");
+            let [start, end] = &record[..] else {
+                panic!("a start and an end: {record:#?}");
+            };
+            let (pid, tick) = (field(start, "pid="), field(start, "started="));
+            assert!(tick.parse::<u64>().is_ok(), "{start}");
+            let own = format!(
+                " pid={pid} started={tick} executable-sha256={image} command={} {}",
+                script.display(),
+                stage.dir.join("go").display()
+            );
+            assert!(start.ends_with(&own), "{start}");
+            assert!(end.ends_with(" exit=9 label=fault"), "{end}");
+        },
+    );
+}
+
+/// A child whose image the supervisor cannot read is started all the same, and its `start` line states
+/// `unread` in the digest's place. The child runs a copy of the shell that its user may execute and not
+/// read, so the kernel's link of the started process refuses the supervisor's open. The shell writes the
+/// line, reads the child's end and ends the supervision behind it: a shell that refused such a start, or
+/// held it back, would write no `start` line or no `end` line, and one that hashed the file at the
+/// program's path would fail the same open and must not state a digest. Where the case's user opens such a
+/// file all the same, as the superuser does, the case judges nothing.
+#[test]
+fn a_child_whose_image_cannot_be_read_is_started_and_its_start_line_states_unread() {
+    exact_child::run(
+        "bind::supervise::tests::a_child_whose_image_cannot_be_read_is_started_and_its_start_line_states_unread",
+        CHILD_DEADLINE,
+        || {
+            use std::os::unix::fs::PermissionsExt;
+
+            let stage = Stage::new("supervise-unread");
+            let copy = stage.dir.join("unread");
+            fs::copy("/bin/sh", &copy).unwrap();
+            fs::set_permissions(&copy, fs::Permissions::from_mode(0o111)).unwrap();
+            if fs::File::open(&copy).is_ok() {
+                return super::super::fixture::not_run(
+                    "the case's user opens a file it may only execute",
+                );
+            }
+            let waits = "while [ ! -e \"$0\" ]; do sleep 0.01; done; exit 9";
+            let (ended, record) = started_once(&stage, &copy, &["-c", waits]);
+            assert!(matches!(ended, Ok(Stopped::Last(9))), "{ended:?}");
+            let [start, end] = &record[..] else {
+                panic!("a start and an end: {record:#?}");
+            };
+            let (pid, tick) = (field(start, "pid="), field(start, "started="));
+            let own = format!(
+                " pid={pid} started={tick} executable-sha256=unread command={} -c ",
+                copy.display()
+            );
+            assert!(start.contains(&own), "{start}");
+            assert!(end.ends_with(" exit=9 label=fault"), "{end}");
+        },
+    );
+}
+
+/// How long the case of the pending read watches the record for a `start` line, by its own clock. The
+/// watch stands against a shell that the held read holds: it measures no bound of the shell and is not
+/// counted from a launch.
+const PENDING: Duration = Duration::from_secs(10);
+
+/// A read of a child's image that stays pending holds neither the child's `start` line nor its supervision,
+/// and a start that is made while that read is out hands the reader no second read. The case holds the
+/// first read pending by its own pipe ([`HELD`]) until the supervision has ended. The first child stands,
+/// at the stub's `w=` step, until its read has taken the hold and its `start` line is written, so the held
+/// read is that child's: the hold records the process ID the read was given, which is the one the first
+/// `start` line states. That line states `unread`, and the child's end is read and written. The second
+/// child is started while the read is still out. The shell's reader took the first start's read and
+/// refused the second's as busy ([`OFFERS`]), where a reader that queued the second read behind the first
+/// would take it. The second line states `unread` as well, where a shell that gave each start a reader of
+/// its own would state that child's digest, since the case holds one read alone.
+/// The second child's status reaches the cell and the record, the stop reaches it, since it ends with the
+/// status of its trap, and it is reaped, all ahead of the read's release. A shell that reads the image on
+/// the thread that attends the child writes no `start` line while the read is held: the case watches the
+/// record for [`PENDING`] and then releases the read, so that shell ends, and fails at the line that says
+/// so.
+#[test]
+fn a_read_of_a_child_s_image_that_stays_pending_holds_neither_the_start_line_nor_the_child_s_supervision()
+ {
+    exact_child::run(
+        "bind::supervise::tests::a_read_of_a_child_s_image_that_stays_pending_holds_neither_the_start_line_nor_the_child_s_supervision",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-image-pending");
+            let (held, release) = io::pipe().unwrap();
+            HELD.lock().unwrap().end = Some(held);
+            let release = Mutex::new(Some(release));
+            let cell = StatusCell::default();
+            let laid = |incarnation: Incarnation, ended: Option<Ended>| {
+                vec![("serving", status(incarnation, Phase::Serving, ended))]
+            };
+            let acts = ["b,w=go,x=3", "t,f=serving,b,i"];
+            let (ended, said) = staged(&stage, &acts, &cell, &laid, |stage| {
+                let bound = Instant::now() + PENDING;
+                let started = || stage.record().iter().any(|line| line.starts_with("start "));
+                while !started() {
+                    if Instant::now() >= bound {
+                        drop(release.lock().unwrap().take());
+                        panic!(
+                            "no start line stood in the record inside the case's watch of {PENDING:?} \
+                             while the read of the child's image was held"
+                        );
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                until("the first read's take of the hold", || {
+                    HELD.lock().unwrap().taker
+                });
+                stage.make("go");
+                stage.recorded("status ", " phase=Serving");
+                let second = until("the second start", || stage.starts().get(1).cloned());
+                let serving = status(run_of(&second), Phase::Serving, Some(Ended::Rerun));
+                until("the second child's status in the cell", || {
+                    cell.take().filter(|status| *status == serving)
+                });
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
+            let told = [
+                "start 1",
+                "end 1 exit=3 label=rerun",
+                "start 2",
+                "status 2 phase=Serving",
+                "end 2 exit=0 label=stopped",
+            ];
+            assert_eq!(stage.told(), told);
+            assert_eq!(
+                OFFERS.take(),
+                [Ok(()), Err(io::ErrorKind::WouldBlock)],
+                "the reader took the first start's read and refused the second's as busy"
+            );
+            let starts: Vec<String> = (stage.record().into_iter())
+                .filter(|line| line.starts_with("start "))
+                .collect();
+            for start in &starts {
+                assert!(
+                    start.contains(" executable-sha256=unread command=/bin/sh "),
+                    "{start}"
+                );
+            }
+            assert_eq!(no_child_stands(&stage), Ok(()));
+            let hold = HELD.lock().unwrap();
+            assert!(
+                hold.end.is_none(),
+                "a read of a child's image began and took the case's hold"
+            );
+            assert_eq!(
+                hold.taker.map(|pid| pid.to_string()).as_deref(),
+                Some(field(&starts[0], "pid=")),
+                "the read that took the hold was given the first child's process ID"
+            );
+            assert!(
+                release.lock().unwrap().is_some(),
+                "the case held that read pending to the supervision's end"
+            );
+        },
+    );
+}
+
+/// The bound on a start's wait for its digest is an absolute cutoff ([`taken`]). A digest that already
+/// stands in the channel is dropped for a child whose spawn returned more than [`IMAGE_WAIT`] ago, and is
+/// taken for a child whose spawn returns now. The case sets both instants and waits for no read. A wait
+/// that gave the channel what was left of the bound, and no time behind it, takes a queued digest however
+/// late the shell comes for it.
+#[test]
+fn a_digest_that_is_ready_behind_the_bound_is_dropped_and_one_inside_the_bound_is_taken() {
+    let digest = [0x5a; 32];
+    let ready = || {
+        let (answer, answered) = std::sync::mpsc::sync_channel(1);
+        answer.send(Some(digest)).unwrap();
+        (answer, answered)
+    };
+    let late = Instant::now()
+        .checked_sub(IMAGE_WAIT + Duration::from_millis(1))
+        .expect("premise: the monotonic clock reads more than the bound");
+    let (_answer, answered) = ready();
+    assert_eq!(
+        taken(&answered, late + IMAGE_WAIT),
+        None,
+        "a spawn that returned more than the bound ago"
+    );
+    let (_answer, answered) = ready();
+    assert_eq!(
+        taken(&answered, Instant::now() + IMAGE_WAIT),
+        Some(digest),
+        "a spawn that returns now"
+    );
+}
+
+/// The digest of a candidate file is read behind a pin of its entry. [`file_sha256`] of a FIFO gives no
+/// digest and opens the FIFO for no data: an inotify watch of the FIFO stands across the call and reads no
+/// open (`data_opened` of the fixture), on a kernel whose watch does not report a pin. The control is the
+/// case's own open of the FIFO for reading, which a second watch reads: each call of `data_opened` makes a
+/// watch of its own on the same entry. A regular file beside the FIFO
+/// gives the SHA-256 of the bytes the case wrote. A read that opened the path for data ahead of the check
+/// of its type, as the open of a device runs its driver's open, is read by the watch.
+#[test]
+fn a_candidate_that_is_no_regular_file_gives_no_digest_and_is_opened_for_no_data() {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    use super::super::fixture::{NO_WATCH, data_opened, watch_tells_a_pin};
+
+    let dir = crate::scratch::own_dir(&temp_base(), "supervise-candidate", 0o700);
+    let (fifo, file) = (dir.join("fifo"), dir.join("file"));
+    make_fifo(&fifo);
+    fs::write(&file, b"the bytes of a candidate\n").unwrap();
+    let mut read = None;
+    let opened = data_opened(&fifo, || read = Some(file_sha256(&fifo)));
+    let mut options = fs::File::options();
+    let own = options.read(true).custom_flags(libc::O_NONBLOCK);
+    let control = data_opened(&fifo, || drop(own.open(&fifo).unwrap()));
+    let tells = watch_tells_a_pin(&fifo);
+    let hex =
+        |digest: [u8; 32]| -> String { digest.iter().map(|byte| format!("{byte:02x}")).collect() };
+    let regular = (file_sha256(&file).map(hex), hashed(&file));
+    fs::remove_dir_all(&dir).unwrap();
+    assert!(tells, "{NO_WATCH}");
+    assert_eq!(
+        (read, opened, control),
+        (Some(None), false, true),
+        "(the FIFO's digest, a data open of the FIFO by the read, the watch's reading of the case's own open)"
+    );
+    assert_eq!(regular.0, Some(regular.1));
 }

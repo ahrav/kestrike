@@ -172,6 +172,7 @@
         "workers::kept_model::a_second_call_takes_the_idle_worker_or_starts_one_and_the_drop_drops_neither",
         "workers::kept_model::a_call_to_a_full_set_is_refused_or_takes_the_idle_worker",
         "workers::kept_model::an_owners_drop_does_not_wait_for_a_job_and_a_later_owner_joins_its_worker",
+        "workers::kept_model::an_owners_drop_does_not_wait_for_a_job_offered_to_a_reserved_worker",
         "workers::kept_model::two_owners_that_drop_at_once_join_each_orphan_once",
         "workers::kept_model::negative_control_a_list_that_drops_with_a_handle_in_it_drops_it_unjoined",
         "workers::kept_model::negative_control_a_drop_that_lets_a_busy_worker_go_drops_its_handle_unjoined"
@@ -7695,6 +7696,14 @@
             "net::takeover_history_tests::a_deposed_tenure_s_fill_fails_behind_its_host_s_mark_with_the_reservation_script_off",
             "net::takeover_history_tests::a_deposed_tenure_s_fill_fails_at_the_reservation_with_the_mark_s_refusal_off",
             "net::takeover_history_tests::a_registered_holder_s_fill_lands_beside_another_host_s_mark_and_fails_behind_its_own"
+          ]
+        },
+        "record_cli": {
+          "modules": [
+            "format_set"
+          ],
+          "tests": [
+            "format_set::format_set_prints_the_decoder_s_own_digest_and_declared_set_and_takes_no_word_behind_it"
           ]
         },
         "sim_worker": {
