@@ -32,7 +32,7 @@
    "document": "docs/runbooks/failover/RB-shard-unserved.md",
    "region": [{"flat": true}],
    "in": ["| State `LossUnconfirmed`, and the shard record's `reach:` line reads `instance` or `attached` | The owner's host does not answer, and no other host reaches the device | [RB-blocker](RB-blocker.md#a-single-reach-shard-whose-host-does-not-answer) |"],
-   "order": ["| State `LossUnconfirmed`, and the shard record's `reach:` line reads `instance` or `attached` |", "| Class `Fresh` with attempts above 0, and the shard record's `reach:` line reads `instance` or `attached` |", "| Any class, where the row `owner-lost-unfenced` stands for the zone too |"]},
+   "order": ["| State `LossUnconfirmed`, and the shard record's `reach:` line reads `instance` or `attached` |", "| Class `Fresh` with attempts above 0, and the shard record's `reach:` line reads `instance` or `attached` |", "| Any class, where the row `owner-lost-unfenced` stands for the zone too and [step U2 of RB-route-ownership](RB-route-ownership.md#step-u2-name-the-candidates) makes this shard a candidate of it"]},
 
   {"case": "the_committed_runbooks_name_the_disk_to_bind_where_no_listed_disk_fits",
    "document": "docs/runbooks/failover/RB-shard-unserved.md",
