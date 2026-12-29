@@ -8,6 +8,7 @@
 //! - CUSTODY: a posted buffer is the peer's to write from the store of `posted` that names it until the store of `filled` that names it. A retained piece is the peer's to read from the store of `sent` that names its entry until the store of `read` that names it. [`Memory::reclaim`] returns the references of every entry below `read`.
 //! - NOTHING-LOST: if the owner has no buffer posted, the peer keeps the datagram and reports that outcome. The owner's `send` accepts the prefix that fits in free entries and returns its length.
 //! - ONE-WRITER: only the owner thread stores `posted` and `sent`; only the thread holding the lane's [`Port`] stores `filled` and `read`. An `Acquire` load of `sent` lets the peer read published entries; an `Acquire` load of `read` lets the owner reuse consumed entries.
+//! - WATCHED: a lane that a [`Watcher`] serves has two threads at the peer's end. The thread that holds the [`Port`] takes buffers, writes them and lays the finished datagram in one of the lane's two queues; the watcher alone stores `filled`. Each queue has one writer, which stores `laid`, and one reader, which stores `handed`. The watcher reads and writes no byte of the owner's arena, so it needs no place inside the port.
 //! - STOP: each peer call marks its port inside before checking `closed`. A call that observes `closed` exits before accessing the owner's buffers. [`Memory::stop`] waits for every port to exit before recalling postings and dropping references.
 
 use std::cell::UnsafeCell;
@@ -17,8 +18,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::net::{
-    DatagramError, Datagrams, FRAME_OVERHEAD, MAX_DATAGRAM, Outgoing, PacketLease, PacketPool,
-    Payload, PeerId, Received,
+    DatagramError, Datagrams, FRAME_OVERHEAD, MAX_DATAGRAM, MAX_PACKED_GETS, Outgoing, PacketLease,
+    PacketPool, Payload, PeerId, Received,
 };
 use crate::storage::{NicHold, RxPosted};
 
@@ -364,7 +365,7 @@ impl<'a> Datagrams<'a> for Memory<'a> {
                 break;
             }
             let entry = lane.entry(near.sent);
-            // SAFETY: `sent - reclaimed` is below the ring's length, so `sent` selects a writable slot. The `Release` store of `sent` publishes the entry to the peer.
+            // SAFETY: `sent - reclaimed` is below the ring's length, so `sent` selects a writable slot. The `Release` store of `sent` behind the batch publishes the entry to the peer.
             let (copied, pieces) = unsafe { (&mut *entry.copied.get(), &mut *entry.pieces.get()) };
             let mut end = datagram.header.len();
             copied[..end].copy_from_slice(datagram.header);
@@ -386,8 +387,13 @@ impl<'a> Datagrams<'a> for Memory<'a> {
             }
             near.holds.push_back(holds);
             near.sent += 1;
-            lane.sent.0.store(near.sent, Ordering::Release);
             count += 1;
+        }
+        // One store of `sent` a lane hands the batch over. The peer reads `sent` without pause, so each store costs the owner the line.
+        for (lane, near) in self.rings.lanes.iter().zip(&self.lanes) {
+            if lane.sent.0.load(Ordering::Relaxed) != near.sent {
+                lane.sent.0.store(near.sent, Ordering::Release);
+            }
         }
         if count > 0 {
             self.moved += count as u64;
@@ -410,7 +416,168 @@ impl Far {
                 taken: 0,
                 filled: 0,
                 read: 0,
+                watched: None,
+                timed: 0,
+                prompt: 0,
             }),
+        }
+    }
+
+    /// Every datagram of both lanes goes through the returned watcher from here on. `places` bounds the requests of one lane.
+    pub(crate) fn watcher(&mut self, places: u32) -> Watcher {
+        let rings = Arc::clone(&self.ports[0].rings);
+        let lanes = (self.ports.iter_mut())
+            .map(|port| {
+                let watched = Arc::new(Watched::new(places));
+                port.watched = Some(Arc::clone(&watched));
+                Handing {
+                    lane: port.lane,
+                    watched,
+                    timed: 0,
+                    prompt: 0,
+                    filled: port.filled,
+                }
+            })
+            .collect();
+        Watcher { rings, lanes }
+    }
+}
+
+/// A finished datagram on its way from the lane's thread to the watcher.
+#[derive(Clone, Copy)]
+struct Laid {
+    /// The watcher hands the datagram over at the first clock reading at or behind this instant.
+    instant: u64,
+    id: u32,
+    len: u32,
+    /// The places of the requests whose first frame this datagram carries.
+    marks: [u16; MAX_PACKED_GETS],
+    marked: u8,
+}
+
+const LAID: u64 = 1024;
+
+/// The finished datagrams of one lane, in the order in which they leave.
+struct Queue {
+    entries: Box<[UnsafeCell<Laid>]>,
+    laid: Index,
+    handed: Index,
+}
+
+// SAFETY: WATCHED gives each index one writer. A `Release` store of `laid` publishes an entry to the watcher's `Acquire` load, and one of `handed` gives its place back to the lane's thread.
+unsafe impl Sync for Queue {}
+
+impl Queue {
+    fn new() -> Self {
+        let none = Laid {
+            instant: 0,
+            id: 0,
+            len: 0,
+            marks: [0; MAX_PACKED_GETS],
+            marked: 0,
+        };
+        Self {
+            entries: (0..LAID).map(|_| UnsafeCell::new(none)).collect(),
+            laid: Index::new(),
+            handed: Index::new(),
+        }
+    }
+
+    fn entry(&self, at: u64) -> *mut Laid {
+        self.entries[(at % LAID) as usize].get()
+    }
+
+    /// Lays `one` behind the `at` datagrams laid before it. A full queue holds the lane's thread until the watcher has handed one over.
+    fn lay(&self, at: u64, one: Laid) {
+        while at - self.handed.0.load(Ordering::Acquire) >= LAID {
+            std::hint::spin_loop();
+        }
+        // SAFETY: only the lane's thread lays, and `handed` tells that the watcher has read the entry whose place `one` takes.
+        unsafe { *self.entry(at) = one };
+        self.laid.0.store(at + 1, Ordering::Release);
+    }
+
+    fn head(&self, at: u64) -> Option<Laid> {
+        if self.laid.0.load(Ordering::Acquire) == at {
+            return None;
+        }
+        // SAFETY: the lane's thread wrote this entry before its `Release` store of `laid`, which the `Acquire` load above read, and it leaves the place alone until `handed` passes `at`.
+        Some(unsafe { *self.entry(at) })
+    }
+}
+
+/// What a lane's thread shares with its watcher.
+struct Watched {
+    /// First frames, in the order of their instants.
+    timed: Queue,
+    /// Frames that leave as soon as they are made.
+    prompt: Queue,
+    /// For the request at each place, the clock's reading behind the hand-over of its first frame.
+    left: Box<[AtomicU64]>,
+}
+
+impl Watched {
+    fn new(places: u32) -> Self {
+        Self {
+            timed: Queue::new(),
+            prompt: Queue::new(),
+            left: (0..places).map(|_| AtomicU64::new(0)).collect(),
+        }
+    }
+}
+
+struct Handing {
+    lane: usize,
+    watched: Arc<Watched>,
+    timed: u64,
+    prompt: u64,
+    filled: u64,
+}
+
+impl Handing {
+    fn hand(&mut self, rings: &Rings, one: &Laid) {
+        let lane = &rings.lanes[self.lane];
+        // SAFETY: each buffer in the peer's hands takes one entry, so `filled` selects a writable slot, and by WATCHED no other thread writes it. The `Release` store of `filled` publishes the entry and, by way of the queue, the buffer's bytes to the owner.
+        unsafe { *lane.fill(self.filled).get() = (one.id, one.len) };
+        self.filled += 1;
+        lane.filled.0.store(self.filled, Ordering::Release);
+    }
+
+    fn mark(&self, one: &Laid, at: u64) {
+        for place in &one.marks[..usize::from(one.marked)] {
+            self.watched.left[usize::from(*place)].store(at, Ordering::Relaxed);
+        }
+    }
+}
+
+/// The thread that hands over the finished datagrams of an owner's lanes.
+pub(crate) struct Watcher {
+    rings: Arc<Rings>,
+    lanes: Vec<Handing>,
+}
+
+impl Watcher {
+    /// Hands each datagram over at its instant until `stopped`. A mark stands before the hand-over and is written again behind it, so an answer finds one whatever holds this thread between the two.
+    pub(crate) fn run(mut self, clock: impl Fn() -> Option<u64>, stopped: impl Fn() -> bool) {
+        let Self { rings, lanes } = &mut self;
+        while !stopped() {
+            for lane in lanes.iter_mut() {
+                while let Some(one) = lane.watched.prompt.head(lane.prompt) {
+                    lane.hand(rings, &one);
+                    lane.prompt += 1;
+                    (lane.watched.prompt.handed.0).store(lane.prompt, Ordering::Release);
+                }
+                while let Some(one) = lane.watched.timed.head(lane.timed) {
+                    let Some(now) = clock().filter(|now| *now >= one.instant) else {
+                        break;
+                    };
+                    lane.mark(&one, now);
+                    lane.hand(rings, &one);
+                    lane.mark(&one, clock().unwrap_or(now));
+                    lane.timed += 1;
+                    (lane.watched.timed.handed.0).store(lane.timed, Ordering::Release);
+                }
+            }
         }
     }
 }
@@ -421,6 +588,9 @@ pub(crate) struct Port {
     taken: u64,
     filled: u64,
     read: u64,
+    watched: Option<Arc<Watched>>,
+    timed: u64,
+    prompt: u64,
 }
 
 impl Drop for Port {
@@ -472,14 +642,41 @@ impl Port {
         self.rings.closed()
     }
 
+    /// The datagrams the owner has sent toward this peer so far.
+    pub(crate) fn sent(&self) -> u64 {
+        self.rings.lanes[self.lane].sent.0.load(Ordering::Acquire)
+    }
+
     pub(crate) fn carried(&self) -> (u64, u64) {
         (self.filled, self.read)
+    }
+
+    pub(crate) fn watched(&self) -> bool {
+        self.watched.is_some()
+    }
+
+    /// When the first frame of the request at `place` left, 0 where the watcher has not handed it over.
+    pub(crate) fn left(&self, place: u16) -> u64 {
+        let left = (self.watched.as_ref()).and_then(|watched| watched.left.get(usize::from(place)));
+        left.map_or(0, |left| left.load(Ordering::Relaxed))
+    }
+
+    /// Takes the mark of the last request at `place` away, ahead of the next one's first frame.
+    pub(crate) fn unmark(&self, place: u16) {
+        let left = (self.watched.as_ref()).and_then(|watched| watched.left.get(usize::from(place)));
+        if let Some(left) = left {
+            left.store(0, Ordering::Relaxed);
+        }
     }
 }
 
 impl Inside<'_> {
     fn lane(&self) -> &Lane {
         &self.port.rings.lanes[self.port.lane]
+    }
+
+    pub(crate) fn watched(&self) -> bool {
+        self.port.watched()
     }
 
     /// The posted buffers that `acquire` can still return.
@@ -523,8 +720,34 @@ impl Inside<'_> {
         fits
     }
 
+    /// Lays a finished datagram for the watcher, to leave at `instant` with the first frames of the requests at `marks`. Such datagrams come in the order of their instants. The port has to be watched.
+    pub(crate) fn hand_at(&mut self, posted: Posted, len: usize, instant: u64, marks: &[u16]) {
+        let Some(watched) = &self.port.watched else {
+            debug_assert!(false, "no watcher serves this lane");
+            return;
+        };
+        let mut one = Laid {
+            instant,
+            id: posted.id,
+            len: len.min(posted.room()) as u32,
+            marks: [0; MAX_PACKED_GETS],
+            marked: marks.len() as u8,
+        };
+        one.marks[..marks.len()].copy_from_slice(marks);
+        if marks.is_empty() {
+            watched.prompt.lay(self.port.prompt, one);
+            self.port.prompt += 1;
+        } else {
+            watched.timed.lay(self.port.timed, one);
+            self.port.timed += 1;
+        }
+    }
+
     pub(crate) fn hand(&mut self, posted: Posted, len: usize) {
         debug_assert!(posted.lane == self.port.lane && len <= posted.room());
+        if self.port.watched() {
+            return self.hand_at(posted, len, 0, &[]);
+        }
         let lane = self.lane();
         // SAFETY: each buffer in the peer's hands takes one entry, so `filled` selects a writable slot. The `Release` store of `filled` publishes the entry and the buffer's bytes to the owner.
         unsafe { *lane.fill(self.port.filled).get() = (posted.id, len.min(posted.room()) as u32) };

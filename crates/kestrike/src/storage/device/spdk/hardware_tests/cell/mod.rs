@@ -25,6 +25,9 @@ pub(super) mod clocked;
 #[cfg(test)]
 mod clocked_tests;
 pub(super) mod commands;
+pub(super) mod composition;
+#[cfg(test)]
+mod composition_tests;
 binding::head_form! {
     pub(super) mod counted;
     #[cfg(any(test, kestrike_lab))]
@@ -36,6 +39,8 @@ binding::head_form! {
     pub(super) mod shipped;
     #[cfg(test)]
     mod shipped_tests;
+    #[cfg(test)]
+    mod shipped_ebs_tests;
     #[cfg(test)]
     mod shipped_hdd_tests;
 }

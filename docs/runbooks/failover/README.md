@@ -913,7 +913,7 @@ modification: none
 layout: units 2455207 slots 3 slot_units 818402 entries 33554432
 next: 4
 forced: true
-fence: 12884901898
+fence: 12884901898 generation 3 epoch 10
 shard: none
 pairs: 1
 pair: host 12 exhid e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1 key epoch 3 incarnation 7 attach 3
@@ -924,6 +924,16 @@ event: seq 3 attach host 12 era 8 instance none
 
 The commands below read the store. Enter
 the commands whole, then type or paste the key on one line where they wait.
+The commands name themselves `store_read` in the shell they are entered in
+and read one key: for each further key enter `store_read` there, then the
+key. It reads under the values that the commands were entered with, which its
+`table:` and `region:` lines print. For another value, and in another shell,
+enter the commands whole again.
+The commands hold each value of the operator file once: ahead of entering
+them, replace `{store_read_profile}` in the request, and `{region}` and
+`{store_table}` on the line of their own above it, between the quotes. The
+request and the check of the reply's first field both read the table's name
+from that line.
 The commands read the key in their own subshell, into a name they unset there
 first, as a name reference and then as a variable, so no value, no attribute
 and no reference to another name that the shell holds under one of their
@@ -935,17 +945,23 @@ lines is. Behind the key check the commands print `pk:` and the
 key they read, and a decoded record opens with the decoder's `key:` line.
 Compare both lines with the key entered: a reading whose `pk:` line or
 `key:` line names another key is a reading of that other key, and the record
-of the key entered stays unread. A key
+of the key entered stays unread. Behind the `pk:` line the commands print
+`table:` and `region:`, the table's name and the Region that the request
+names: record both lines with the decode. They state what the request
+asked and name no account, which the profile selects. A line of the two
+that names nothing ends the commands there with `read failed` and no
+request: an AWS CLI that is given an empty Region can ask its profile's
+own. A key
 that the store client writes holds no newline (`fn text` above), so a listed
 key that spans lines, like any key the decoder refuses, is no record the
 reconciler reads: record it as listed and escalate it to the runbook's
 escalation owner.
 
 ```bash
-(
+store_read() (
   shopt -u nocasematch
-  unset -n LC_ALL pk probe refusal expected reply row ver val fields s &&
-  unset -v LC_ALL pk probe refusal expected reply row ver val fields s &&
+  unset -n LC_ALL pk probe refusal expected reply row ver val fields s region table &&
+  unset -v LC_ALL pk probe refusal expected reply row ver val fields s region table &&
     export LC_ALL=C && IFS= read -r pk || { echo 'key refused'; exit 2; }
   probe=0; refusal=$(printf x | kestrike-record "$pk" 2>&1) || probe=$?
   expected="kestrike-record: the 1 bytes do not decode as the record of $pk"
@@ -956,13 +972,16 @@ escalation owner.
   [ "$probe" = 1 ] || { refusal=${refusal%%$'\n'*}
     printf '%s\n' "$refusal" >&2; echo "$probe"; exit 2; }
   echo "pk: $pk"
+  region='{region}' table='{store_table}'
+  echo "table: $table"; echo "region: $region"
+  [ -n "$region" ] && [ -n "$table" ] || { echo 'read failed'; exit 2; }
   reply=$(AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb \
-      get-item --profile {store_read_profile} --region {region} --table-name {store_table} \
+      get-item --profile {store_read_profile} --region "$region" --table-name "$table" \
       --consistent-read --return-consumed-capacity TOTAL --key "{\"pk\":{\"S\":\"$pk\"}}" \
       --query '[ConsumedCapacity.TableName, Item.pk.S, Item.ver.N, Item.val.B, Item.wid.B]' \
       --output text && echo .) ||
     { echo 'read failed'; exit 2; }
-  [ "${reply%%$'\t'*}" = '{store_table}' ] || { echo 'item unreadable'; exit 2; }
+  [ "${reply%%$'\t'*}" = "$table" ] || { echo 'item unreadable'; exit 2; }
   reply=${reply#*$'\t'}
   [ "$reply" != $'None\tNone\tNone\tNone\n.' ] || { echo "no item: $pk"; exit 2; }
   [ "${reply%%$'\t'*}" = "$pk" ] || { echo 'item unreadable'; exit 2; }
@@ -981,9 +1000,11 @@ escalation owner.
     { s=$?; echo "val: $val"; exit "$s"; }
   printf '%s\n' "$fields"
 )
+store_read
 ```
 
-The commands print `pk:` and the key they read, then `ver:`, then the
+The commands print `pk:` and the key they read, then `table:` and `region:`,
+the table's name and the Region that the request names, then `ver:`, then the
 decoder's `key:` line, its `format:` line,
 the format version the value carries, and labeled lines for the record's fields, each
 under its name: volumes and instances by their IDs, hosts by their fleet
@@ -999,7 +1020,14 @@ line for each recorded pair and one `event:` line for each attachment event
 `zone:`, `slots:` and one `slot:` line for each reserved slot, with the shard,
 the generation, owner and attempt counter it was reserved for and its host. A
 replacement receipt prints `attempt:`, `phase:` (`open`, `issued` or `created`
-with its volume), `held:` and `released:` among its fields. The decoder,
+with its volume), `held:` and `released:` among its fields. A session's
+number above 0, on a `checkpoint:` or a `suffix:` line, and a `fence:` above 0 of a
+volume record or a coverage page print the words `generation` and `epoch`
+behind the number with its two parts, the quotient and the remainder by
+4,294,967,296, as `12884901898 generation 3 epoch 10`: a step that splits
+such a number reads the two parts there, and the split judges nothing. A
+shard record's own session is its `generation:` with an epoch of twice its
+`attempts:`. The decoder,
 `crates/kestrike/src/bin/kestrike-record.rs`, prints a value only where the
 record's own decoder accepts it: `Record::decode` of
 `crates/kestrike/src/failover/records.rs` (shard records, volume records and

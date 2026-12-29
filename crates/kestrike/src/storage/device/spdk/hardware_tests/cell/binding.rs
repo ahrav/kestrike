@@ -2113,7 +2113,7 @@ pub(crate) fn patch_sets() -> (Option<&'static str>, &'static str) {
 
 pub(crate) fn attach_budget(kind: &str) -> usize {
     match kind {
-        "nvme" => 1 << 30,
+        "nvme" | "hdd" => 1 << 30,
         _ => super::owner::ENGINE_BUDGET,
     }
 }
@@ -2246,6 +2246,21 @@ pub(crate) fn granted(
     granted_by(kind, rates, limits, crate::host::plan::Plan::starting)
 }
 
+/// The text of a composed workload file less its member `composition` and the attach budget that the member states, where `var` sends the run to the product's owner over the workload's tape.
+///
+/// # Errors
+///
+/// The member's refusal by its key, and a share above 0: that run plays no invalidation and no replace.
+pub(crate) fn composed(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    bytes: &[u8],
+) -> Result<Option<String>, String> {
+    match super::counted::plays(var) {
+        true => super::composition::played(bytes),
+        false => Ok(None),
+    }
+}
+
 /// [`granted`] with `start` as the constructor that decides on the rates.
 ///
 /// # Errors
@@ -2361,6 +2376,13 @@ pub(crate) fn buffers(kind: &str, rated: Option<&Rated>) -> Result<Option<(u32, 
     };
     let shaped = planned(kind, rated)?.shaped();
     Ok(Some((shaped.read_buffers, shaped.write_buffers)))
+}
+
+pub(crate) fn read_buffer(kind: &str, rated: Option<&Rated>) -> Result<Option<u32>, String> {
+    let Some(kind) = DeviceKind::parse(kind) else {
+        return Ok(None);
+    };
+    Ok(Some(planned(kind, rated)?.shaped().read_buffer_bytes))
 }
 
 /// # Errors

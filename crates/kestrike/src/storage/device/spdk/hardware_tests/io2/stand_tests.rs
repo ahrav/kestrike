@@ -535,7 +535,7 @@ fn both_forms_build_the_cell_s_values_alike_but_for_the_members_the_start_commit
     for (name, lacked) in [
         ("rig", attached),
         ("bench", attached),
-        ("plan", "        fills: None,\n"),
+        ("plan", "        fills: None,\n        full: false,\n"),
         ("refused_open", "        clock: Clock::Scripted,\n"),
     ] {
         let opened = format!("\npub(super) fn {name}");

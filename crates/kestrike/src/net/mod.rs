@@ -385,11 +385,15 @@ mod put_command_quota_tests;
 #[cfg(test)]
 mod put_conflict_tests;
 #[cfg(test)]
+mod put_ebs_checks_tests;
+#[cfg(test)]
 mod put_expired_clock_tests;
 #[cfg(test)]
 mod put_fragment_length_tests;
 #[cfg(test)]
 mod put_header_tag_tests;
+#[cfg(test)]
+mod put_held_answer_tests;
 #[cfg(test)]
 mod put_lend_tests;
 #[cfg(test)]
@@ -415,7 +419,7 @@ mod put_terminal_window_tests;
 #[cfg(test)]
 pub(crate) mod put_tests;
 #[cfg(test)]
-mod put_turn_tests;
+pub(crate) mod put_turn_tests;
 #[cfg(test)]
 mod put_waiter_bound_tests;
 #[cfg(test)]
@@ -606,9 +610,10 @@ pub use frame::{
 };
 pub(crate) use frame::{INDEX_AT, KIND_AT, REQUEST_AT};
 #[cfg(any(test, feature = "measure"))]
-pub(crate) use frame::{KEY_AT, encode_with_body_crc, parse_apart, put_offset, put_pad};
+pub(crate) use frame::{encode_with_body_crc, parse_apart, put_offset, put_pad};
 #[cfg(fuzzing)]
 pub use frame_differential::{Verdict, judge};
+pub(crate) use geometry::GET_WINDOW;
 pub use geometry::{
     BUFFERS_PER_READ, FRAGMENT_LEN, FragmentGeometry, GeometryError, GeometryInputs,
     GeometryRefusal,

@@ -681,6 +681,14 @@ impl Start<'_> {
             Ok(storage) => storage,
             Err(failed) => return self.ended(End::Failed, failed),
         };
+        let shares: Vec<_> = (storage.huge_shares().iter())
+            .map(ToString::to_string)
+            .collect();
+        let _ = writeln!(
+            self.err,
+            "kestrike-owner: run: bytes in 2 MiB pages: {}",
+            shares.join(", ")
+        );
         let caps = match plan.owner(&storage) {
             Ok(caps) => caps,
             Err(refused) => {

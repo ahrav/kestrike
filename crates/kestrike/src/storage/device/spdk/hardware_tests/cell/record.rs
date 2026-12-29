@@ -49,7 +49,11 @@ pub(crate) struct Shipped {
     journal: Value,
     store: Value,
     late_ns: Value,
+    compare: Value,
+    turn: Value,
+    bodies: Value,
     gets_left_out: Value,
+    volume_full: Value,
     phases: Vec<Value>,
 }
 
@@ -83,6 +87,13 @@ impl Shipped {
         let late = bounds
             .next()
             .filter(|first| bounds.all(|bound| bound == *first));
+        let full: Option<Vec<bool>> = lives
+            .iter()
+            .map(|life| life["volume_full"].as_bool())
+            .collect();
+        let full = full
+            .filter(|full| !full.is_empty())
+            .map(|full| full.contains(&true));
         let kept = |life: &Value| -> Vec<Value> {
             let phases = life["phases"].as_array().into_iter().flatten();
             let kept = phases.map(|phase| {
@@ -91,6 +102,7 @@ impl Shipped {
                     "phase": phase["phase"],
                     "evicted": phase["evicted"],
                     "standing_missed": phase["standing_missed"],
+                    "set_read": phase["set_read"],
                 })
             });
             kept.collect()
@@ -102,7 +114,15 @@ impl Shipped {
             journal,
             store: (lives.last()).map_or(Value::Null, |life| life["store"].clone()),
             late_ns: late.cloned().unwrap_or_default(),
+            compare: agreed("compare"),
+            turn: json!({"word": agreed("turn")}),
+            bodies: json!({
+                "word": agreed("bodies"),
+                "begins": agreed("begins"),
+                "arrival": agreed("arrival"),
+            }),
             gets_left_out: agreed("gets_left_out"),
+            volume_full: full.map_or(Value::Null, Value::from),
         }
     }
 }
@@ -539,6 +559,9 @@ fn ended_with(
         record["journal_opening"] = json!(read.and_then(|read| read.opening).map(opening));
         record["journal_phases"] = json!(read.map_or_else(Default::default, Journaled::phased));
     }
+    let (word, laid) = &attached.bodies;
+    let (bodies, fragments) = laid.clone().unzip();
+    record["bodies"] = bodies.unwrap_or_else(|| json!({"word": word.word()}));
     if let Some(shipped) = shipped {
         record["owner_code"] = json!(OWNER_CODE);
         record["owner_record"] = json!(SHIPPED);
@@ -547,14 +570,15 @@ fn ended_with(
         record["journal"] = shipped.journal;
         record["store"] = shipped.store;
         record["late_ns"] = shipped.late_ns;
+        record["compare"] = shipped.compare;
+        record["turn"] = shipped.turn;
+        record["bodies"] = shipped.bodies;
         record["owner_phases"] = json!(shipped.phases);
+        record["volume_full"] = shipped.volume_full;
         if !shipped.gets_left_out.is_null() {
             record["gets_left_out"] = shipped.gets_left_out;
         }
     }
-    let (word, laid) = &attached.bodies;
-    let (bodies, fragments) = laid.clone().unzip();
-    record["bodies"] = bodies.unwrap_or_else(|| json!({"word": word.word()}));
     if let Some(fragments) = fragments {
         record["fragments"] = fragments;
     }

@@ -202,6 +202,39 @@ fn the_join_of_a_read_s_two_commands_hands_no_digest_for_the_fragment_the_second
 }
 
 #[test]
+fn two_results_of_one_read_handed_ahead_of_both_takes_each_keep_their_own_fragments() {
+    let keys = keys();
+    let bytes = payload(8 * 8192, 36);
+    let len = bytes.len() as u64;
+    let half = 4 * 8192;
+    let note = noted(Some(SESSION));
+    let mut walk = ThreadWalk::new(Crc32c::detect());
+    let pieces = chunks(len, 0, 0..8);
+    let first = folded(&mut walk, &keys, Some(&note), &bytes, &pieces[..4]);
+    let second = folded(&mut walk, &keys, Some(&note), &bytes, &pieces[4..]);
+    let mut walks = Walks::new(Crc32c::detect(), 4, 17);
+    let mut budget = crate::storage::EngineBudget::new(1 << 20);
+    walks.hold_behind(&mut budget).expect("a row of results");
+    let ring = ring();
+    let mut lent = Lent {
+        walks: &mut walks,
+        ring: &ring,
+        endpoint: ENDPOINT,
+        session: |_: ReadOp| Some(SESSION),
+    };
+    lent.handed(OP, 0..half, &note, &first);
+    lent.handed(OP, half..len, &note, &second);
+    for (range, fragments) in [(0..half, 0..4), (half..len, 4..8)] {
+        let taken = walks.take(OP, &range, Some(SESSION));
+        assert_eq!(taken.whole, 0b1111, "{range:?}");
+        assert_eq!(taken.digests, digests(&keys.hash, &bytes, fragments));
+        assert_eq!(taken.body_crcs, expected(&bytes, &range, range.end));
+    }
+    let again = walks.take(OP, &(half..len), Some(SESSION));
+    assert_eq!((again.whole, again.body_crcs.len()), (0, 0), "taken once");
+}
+
+#[test]
 fn a_result_hands_no_digest_to_another_session_under_another_epoch_or_without_a_session() {
     let bytes = payload(40_000, 33);
     let len = bytes.len() as u64;

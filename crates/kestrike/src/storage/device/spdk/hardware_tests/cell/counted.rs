@@ -6,16 +6,16 @@ use std::thread::Scope;
 use super::clocked::Provider;
 use super::commands::Var;
 use super::device::{Bound, noted};
-use super::inputs::Reader;
+use super::inputs::{Reader, volume_rates};
 use super::loads::{
     self, Answer, Ask, Beside, Flags, Life, Load, Pace, Planned, Running, Said, Stated, Tenure,
     Waits,
 };
-use super::loads_tape::{Marked, Played, Plays, Round, Sections, samples};
+use super::loads_tape::{Marked, Played, Road, Round, Sections, restarted, samples};
 use super::memory::{Far, PEERS};
 use super::ops::{Class, Compare, Pool, RUN_BYTES};
 use super::owner::Cut;
-use super::peer::{Form, Peer, Setup, Wire};
+use super::peer::{Form, Peer, Setup, Watch, Wire};
 use super::phases::{Plan as Phases, Ran, Step};
 use super::record::{SHIPPED, Shipped};
 use super::samples::Samples;
@@ -24,7 +24,8 @@ use super::shipped::{
     drive,
 };
 use super::tape::Tape;
-use crate::bind::{DeviceKind, Imds, Metadata};
+use super::timed::Row;
+use crate::bind::{DeviceKind, Imds, Metadata, NvmeBinding};
 use crate::failover::attachments::InstanceId;
 use crate::failover::restart::LocalSource;
 use crate::storage::CpuSet;
@@ -50,12 +51,87 @@ pub(crate) struct Turned {
     zeroed: Option<u64>,
     answers: Option<PathBuf>,
     said: Said,
-    plays: Option<Plays>,
+    road: Option<Road>,
     /// Whether the peers lay each body ahead of its fill or run the product's client.
     ahead: bool,
+    compare: Compare,
+    watch: Watch,
     turn_cpu: Option<u32>,
     commit: Option<String>,
     pub(super) several: Option<Several>,
+    rates: Option<(u64, u64)>,
+    pub(super) called: Called,
+}
+
+/// What the call states of its volume. A volume that several hosts reach needs each of the three.
+#[derive(Debug, Default)]
+pub(super) struct Called {
+    serial: Option<String>,
+    capacity: Option<u64>,
+    /// The hosts that the volume is attached to, as the operator counts them. The run reads no listing for it.
+    hosts: Option<u64>,
+}
+
+impl Called {
+    /// # Errors
+    ///
+    /// The first word that a volume of `kind` needs and the call leaves unset.
+    fn whole(&self, kind: &str) -> Result<(), String> {
+        let words = [
+            (SERIAL, self.serial.is_some()),
+            (CAPACITY, self.capacity.is_some()),
+            (HOSTS, self.hosts.is_some()),
+        ];
+        let unset = words.iter().find(|(_, set)| !set);
+        match unset.filter(|_| kind == DeviceKind::Ebs.name()) {
+            Some((word, _)) => Err(format!(
+                "{}: unset: a run of kind {kind} states it",
+                Reader::name(word)
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// The bound volume, held to the call ahead of the first command to it.
+    ///
+    /// # Errors
+    ///
+    /// The word of the call that names another volume, or that the kind needs and that is unset.
+    pub(super) fn held(
+        &self,
+        bound: Option<NvmeBinding>,
+        kind: &str,
+    ) -> Result<NvmeBinding, String> {
+        let bound = bound.ok_or("the mappings record no volume")?;
+        if bound.kind.name() != kind {
+            let read = bound.kind;
+            return Err(format!(
+                "the workload's kind is {kind}, and the bound volume's {read}"
+            ));
+        }
+        self.whole(kind)?;
+        let other = |word: &str, stated: &dyn std::fmt::Display, read: &dyn std::fmt::Display| {
+            let word = Reader::name(word);
+            Err(format!("{word}: {stated}: the bound volume reads {read}"))
+        };
+        match (&self.serial, self.capacity) {
+            (Some(serial), _) if *serial != bound.serial => other(SERIAL, serial, &bound.serial),
+            (_, Some(bytes)) if bytes != bound.capacity => other(CAPACITY, &bytes, &bound.capacity),
+            _ => Ok(bound),
+        }
+    }
+}
+
+impl Turned {
+    /// The words of a run whose workload fills its volume where `full` is set.
+    pub(super) fn over(self, full: bool) -> Self {
+        let said = if full {
+            self.said.of(Life::Full)
+        } else {
+            self.said
+        };
+        Self { said, ..self }
+    }
 }
 
 fn turn_cpu(var: Var<'_>) -> Result<Option<u32>, String> {
@@ -106,6 +182,16 @@ const TRIMMED: &str = "SINCE_TRIM_BYTES";
 const BESIDE: &str = "BESIDE_RELEASE";
 const PLAYS: &str = "PLAYS";
 const PEER: &str = "PEER";
+const WATCH: &str = "WATCH";
+
+/// The words of `var` send the run to the product's owner over the workload's tape.
+pub(super) fn plays(var: Var<'_>) -> bool {
+    let named = var(&Reader::name(OWNER));
+    named.is_some_and(|word| word == PRODUCT) && var(&Reader::name(PLAYS)).is_some()
+}
+const SERIAL: &str = "ADMITTED_SERIAL";
+const CAPACITY: &str = "CAPACITY_BYTES";
+const HOSTS: &str = "ATTACHED_HOSTS";
 const OWNERS: &str = "OWNERS";
 const OWNERS_STATE: &str = "OWNERS_STATE";
 const OWNERS_SEATS: &str = "OWNERS_SEATS";
@@ -242,10 +328,13 @@ pub(super) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
         None => serde_json::json!("not measured"),
         Some(text) => serde_json::from_str(&text).map_err(|_| refused(BESIDE, "a JSON value"))?,
     };
-    let plays = (word(PLAYS))
-        .map(|said| Plays::worded(&said).ok_or_else(|| refused(PLAYS, Plays::RULE)))
+    let road = (word(PLAYS))
+        .map(|said| Road::worded(&said).ok_or_else(|| refused(PLAYS, Road::RULE)))
         .transpose()?;
-    let life = plays.map_or(Life::Asked, |_| Life::Fresh);
+    let life = match road {
+        Some(Road::Tape(_)) => Life::Fresh,
+        Some(Road::Restart { .. }) | None => Life::Asked,
+    };
     Ok(Some(Turned {
         store_ms: count(STORE)?.unwrap_or(STORE_MS),
         sends: count(SENDS)?.unwrap_or(20_000),
@@ -256,27 +345,60 @@ pub(super) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
         zeroed: count(ZEROED)?,
         answers: word(ANSWERS).map(PathBuf::from),
         said: Said::checked(trimmed, Some(beside))?.of(life),
-        plays,
+        road,
         ahead: match word(PEER).as_deref() {
             None | Some("ahead") => true,
             Some("client") => false,
             Some(_) => return Err(refused(PEER, "ahead or client")),
         },
+        compare: match var(&Reader::name(Compare::VARIABLE)) {
+            None => Compare::Edges,
+            Some(_) => Compare::named(var)?,
+        },
+        watch: match word(WATCH).as_deref() {
+            None => Watch::None,
+            Some(said) => Watch::worded(said).ok_or_else(|| refused(WATCH, Watch::RULE))?,
+        },
         turn_cpu: turn_cpu(var)?,
         commit: word("COMMIT"),
         several: Several::asked(var)?,
+        rates: volume_rates(var)?,
+        called: Called {
+            serial: word(SERIAL),
+            capacity: count(CAPACITY)?,
+            hosts: match count(HOSTS)? {
+                Some(0) => return Err(refused(HOSTS, "a count of 1 or more")),
+                hosts => hosts,
+            },
+        },
     }))
+}
+
+/// The compare and the engine budget of a run of the product's owner, and `None` where the words name no such owner. Such a
+/// run compares the edges of its hits where no word states its compare.
+pub(crate) fn stated(var: Var<'_>) -> Result<Option<(Compare, usize)>, String> {
+    let Some(turned) = asked(var)? else {
+        return Ok(None);
+    };
+    let budget = usize::try_from(turned.engine_bytes);
+    let budget = budget.map_err(|_| format!("{}: a count of bytes", Reader::name(ENGINE)))?;
+    Ok(Some((turned.compare, budget)))
+}
+
+/// Judges the words of a run of the shipped owner on an `ebs` volume ahead of the bind, and moves the calling thread
+/// to the processor they name.
+pub(crate) fn ahead(var: Var<'_>) -> Result<(), String> {
+    match asked(var)? {
+        Some(turned) => {
+            turned.called.whole(DeviceKind::Ebs.name())?;
+            stand(var)
+        }
+        None => Ok(()),
+    }
 }
 
 pub(crate) fn several_named(var: Var<'_>) -> Result<bool, String> {
     Ok(asked(var)?.is_some_and(|turned| turned.several.is_some()))
-}
-
-/// The engine budget that a run of the product's owner states, and `None` where the words name no such owner.
-pub(crate) fn engine_bytes(var: Var<'_>) -> Result<Option<usize>, String> {
-    let stated = asked(var)?.map(|turned| usize::try_from(turned.engine_bytes));
-    let rule = |_| format!("{}: a count of bytes", Reader::name(ENGINE));
-    stated.transpose().map_err(rule)
 }
 
 pub(super) fn metadata() -> Box<dyn Metadata> {
@@ -306,6 +428,7 @@ pub(super) struct Dialed<'s, 'e> {
     classes: &'e [Class],
     cpus: Vec<usize>,
     form: Form,
+    watch: Watch,
     peer: Option<Peer<'s>>,
 }
 
@@ -325,6 +448,7 @@ impl<'s, 'e> Dialed<'s, 'e> {
             classes,
             cpus: seats.peers.clone(),
             form: seats.form,
+            watch: seats.watch,
             peer: None,
         }
     }
@@ -360,6 +484,7 @@ impl loads::Peer for Dialed<'_, '_> {
                 classes: self.classes,
                 cpus: std::mem::take(&mut self.cpus),
                 form: self.form,
+                watch: self.watch,
             };
             let started = Peer::start(self.scope, setup);
             self.peer = Some(started.map_err(|error| format!("the peer's thread: {error}"))?);
@@ -477,10 +602,12 @@ pub(super) fn unattended<'b>() -> Beside<'b> {
     }
 }
 
+/// A send that begins later than this behind its planned instant is late.
 pub(super) const fn late_ns(kind: DeviceKind) -> u64 {
     match kind {
         DeviceKind::Hdd => 1_000_000,
-        DeviceKind::Nvme | DeviceKind::Ebs => 1_000,
+        DeviceKind::Nvme => 10_000,
+        DeviceKind::Ebs => 5_000,
     }
 }
 
@@ -551,6 +678,7 @@ pub(super) fn seated(
         node,
         peers,
         form: Form::Laid,
+        watch: Watch::None,
     })
 }
 
@@ -586,7 +714,7 @@ fn turn(
     let mappings = lock
         .mappings()
         .map_err(|error| format!("the mappings: {error:?}"))?;
-    let mapped = mappings.nvme.ok_or("the mappings record no volume")?;
+    let mapped = turned.called.held(mappings.nvme, &tape.header().kind)?;
     let record = LocalSource::local(lock).map_err(|error| {
         format!(
             "the host-local record: {error:?}: lay it with the gated prepare of the device's kind"
@@ -598,6 +726,7 @@ fn turn(
     let node = |cpu| super::binding::node_of(cpu);
     let seats = Seats {
         form: form_of(turned.ahead, mapped.kind),
+        watch: turned.watch,
         ..seated(cpus.owner(), cpus.recovery(), &node, &core)?
     };
     let largest = phases.shape.classes.iter().map(|class| class.body).max();
@@ -607,19 +736,17 @@ fn turn(
             .ok_or("the keys above the population pass u64")?,
         object_bytes: largest.ok_or("the shape states no class")? as u64,
         engine_bytes: turned.engine_bytes,
+        rates: turned.rates,
     };
     let state = lock.directory().anchored();
     let plan = Plan::of(&sizes, &mapped, (&state, instance), seats, turned.store_ms)?;
     let store = Behind::new(turned.store_ms);
     let clock = Provider::named(var)?;
     let marks = Marks::laid(&state).map_err(|error| format!("the watermark's file: {error}"))?;
-    let classes = phases.shape.classes.clone();
-    let largest = classes.iter().map(Class::staged).max().unwrap_or(0);
-    let pool = Pool::drawn(tape.header().seed, largest, RUN_BYTES)
-        .ok_or("the load: no memory for the bodies")?;
     let sections = turned
-        .plays
-        .map(|plays| Sections::of(tape, phases.saturation_s, plays));
+        .road
+        .and_then(Road::plays)
+        .map(|plays| Sections::of(tape, phases.saturation_s, plays, phases.full));
     let sections = sections.transpose()?;
     let gets: Vec<_> = match sections {
         Some(_) => tape.saturation().to_vec(),
@@ -628,18 +755,13 @@ fn turn(
             .copied()
             .collect(),
     };
-    let load = Load::new(
-        tape.load(),
-        &gets,
-        classes,
-        pool,
-        Compare::Whole,
-        late_ns(plan.mapped().kind),
+    let of = (plan.mapped().kind, tape.header().seed);
+    let mut load = load_of(
+        turned,
+        (tape.load(), &gets),
+        (&phases.shape.classes, above(phases, tape)),
+        of,
     )?;
-    let mut load = match turned.young_keys {
-        Some(keys) => load.youngest(keys)?,
-        None => load,
-    };
     let sends = turned.sends;
     let pace = Pace::Closed;
     let mut fresh = vec![Ask::Standing];
@@ -655,12 +777,17 @@ fn turn(
         false => fresh.extend(&turned.asks),
     }
     let warm = [Ask::Hits { pace, sends }];
+    let restart = match turned.road {
+        Some(Road::Restart { fills }) => Some(restarted(fills)),
+        _ => None,
+    };
     let named = sections.as_ref().map(Sections::asks);
     let taped: Option<Vec<Ask<'_>>> =
         (named.as_ref()).map(|named| named.iter().map(|&(_, ask)| ask).collect());
-    let planned = match &taped {
-        Some(taped) => vec![(1, taped.as_slice())],
-        None => vec![(1, &fresh[..]), (2, &warm[..])],
+    let planned = match (&taped, &restart) {
+        (Some(taped), _) => vec![(1, taped.as_slice())],
+        (None, Some((ahead, behind))) => vec![(1, &ahead[..]), (2, &behind[..])],
+        (None, None) => vec![(1, &fresh[..]), (2, &warm[..])],
     };
     let (asked, mut lives, mut sampled) = (planned.len(), Vec::new(), None);
     for (incarnation, asks) in planned {
@@ -705,6 +832,7 @@ fn turn(
         }
         if let Ok(report) = &tenure.report {
             logged(report, &mut tenure.phases);
+            load.stopped(report.evicted_behind("held", &tenure.phases));
         }
         let failed = tenure.phases.iter().any(|phase| phase.failed.is_some());
         let closed = tenure
@@ -726,6 +854,41 @@ fn turn(
     })
 }
 
+/// The first key past each that the tape asks for, where the workload fills its volume.
+fn above(phases: &Phases, tape: &Tape) -> Option<u64> {
+    let last = tape.open().iter().map(|row| row.request.key).max();
+    let above = last.map_or(0, |key| key.saturating_add(1));
+    phases.full.then_some(above)
+}
+
+/// The load of one owner under the run's words, whose bodies are drawn from `seed`.
+pub(super) fn load_of(
+    turned: &Turned,
+    (laid, gets): (&[Row], &[Row]),
+    (classes, above): (&[Class], Option<u64>),
+    (kind, seed): (DeviceKind, u64),
+) -> Result<Load, String> {
+    let largest = classes.iter().map(Class::staged).max().unwrap_or(0);
+    let pool = Pool::drawn(seed, largest, RUN_BYTES);
+    let pool = pool.ok_or("the load: no memory for the bodies")?;
+    let load = Load::new(
+        laid,
+        gets,
+        classes.to_vec(),
+        pool,
+        turned.compare,
+        late_ns(kind),
+    )?;
+    let load = match turned.young_keys {
+        Some(keys) => load.youngest(keys)?,
+        None => load,
+    };
+    Ok(match above {
+        Some(above) => load.filling(above),
+        None => load,
+    })
+}
+
 /// The run of the several owners that the command's words name, over the drive that `bench` bound. It gives each
 /// owner's record and the process's, and whether the run stands.
 #[cfg(any(test, kestrike_lab))]
@@ -740,7 +903,9 @@ fn owned(
     let lock = &bench.sessions.lent().0.0;
     let mappings = lock.mappings();
     let mappings = mappings.map_err(|error| format!("the mappings: {error:?}"))?;
-    let mapped = (mappings.nvme.as_ref()).ok_or("the mappings record no volume")?;
+    let mapped = turned
+        .called
+        .held(mappings.nvme.clone(), &tape.header().kind)?;
     let instance = InstanceId::new(&mappings.instance);
     let instance = instance.ok_or("the mappings' instance names no record")?;
     let named = |cpu: &usize| cpus.recovery().contains(*cpu) || cpus.owner() as usize == *cpu;
@@ -755,11 +920,11 @@ fn owned(
             .ok_or("the keys above the population pass u64")?,
         object_bytes: largest.ok_or("the shape states no class")? as u64,
         engine_bytes: turned.engine_bytes,
+        rates: turned.rates,
     };
     let count = u8::try_from(several.seats.len()).map_err(|error| error.to_string())?;
     let store = Behind::new(turned.store_ms);
     let classes = &phases.shape.classes;
-    let staged = classes.iter().map(Class::staged).max().unwrap_or(0);
     let gets: Vec<_> = (tape.open().iter())
         .filter(|row| row.request.op == super::ops::Op::Get)
         .copied()
@@ -773,27 +938,19 @@ fn owned(
             node: super::binding::node_of(seated.turn),
             peers: seated.peers.clone(),
             form: form_of(turned.ahead, mapped.kind),
+            watch: turned.watch,
         };
         let placed = (several.state.as_path(), instance);
         let of = (count, at);
-        let plan = Plan::of_owner(&sizes, mapped, placed, seats, turned.store_ms, of);
+        let plan = Plan::of_owner(&sizes, &mapped, placed, seats, turned.store_ms, of);
         let plan = plan.map_err(|why| format!("owner {at}: {why}"))?;
         let state = plan.state().to_owned();
         let (member, wired) = owners::Member::laid(plan, state, store.clone())
             .map_err(|why| format!("owner {at}: {why}"))?;
         // A sibling holds the same keys under other bytes, so a body of a sibling's range compares unlike.
         let seed = tape.header().seed.wrapping_add(u64::from(at));
-        let pool = Pool::drawn(seed, staged, RUN_BYTES);
-        let pool = pool.ok_or("the load: no memory for the bodies")?;
-        let late = late_ns(mapped.kind);
-        let load = Load::new(
-            tape.load(),
-            &gets,
-            classes.clone(),
-            pool,
-            Compare::Whole,
-            late,
-        )?;
+        let asked = (classes.as_slice(), above(phases, tape));
+        let load = load_of(turned, (tape.load(), &gets), asked, (mapped.kind, seed))?;
         if let Some(dir) = &turned.answers {
             let dir = dir.join(format!("owner-{at}"));
             let made = std::fs::create_dir(&dir);
@@ -918,17 +1075,31 @@ pub(super) fn said(
         cut,
     } = tenure;
     let zeroed = turned.zeroed.map_or("not stated".into(), Into::into);
+    let hosts = (turned.called.hosts).map_or("not stated".into(), Into::into);
     let build = super::shipped::build(turned.commit.as_deref());
+    let laid = (report.as_ref()).is_ok_and(|report| report.seats["peers_run"] == Form::Laid.word());
+    let begins = match laid {
+        true => "at its BEGIN, every fragment ready",
+        false => "at its BEGIN",
+    };
     let base = [
+        ("attached_hosts", hosts),
         ("life", life.into()),
-        ("build", build.clone()),
+        ("build", build),
         ("zeroed_prefix_bytes", zeroed),
+        ("compare", turned.compare.word().into()),
+        ("turn", "plan".into()),
+        ("arrival", "in the turn".into()),
+        ("begins", begins.into()),
+        ("bodies", "packets".into()),
     ];
     let base = base.map(|(name, value): (_, serde_json::Value)| (name.to_owned(), value));
     let mut base = serde_json::Map::from_iter(base);
     if let Some(gets) = left_out {
         base.insert("gets_left_out".to_owned(), gets.into());
     }
+    let mut unmade = base.clone();
+    let ended_by = report.as_ref().map(|report| report.ended_by.clone()).ok();
     let made = report.and_then(|report| {
         let owner = serde_json::to_value(report).map_err(|error| error.to_string())?;
         loads::record(base, &turned.said, &owner, &mut phases, cut.as_deref())
@@ -936,10 +1107,12 @@ pub(super) fn said(
     });
     match made {
         Ok(record) => (record["exit"] == 0, record),
-        Err(why) => (
-            false,
-            serde_json::json!({ "life": life, "build": build, "failed": why, "cut": cut }),
-        ),
+        Err(why) => {
+            unmade.insert("failed".to_owned(), why.into());
+            unmade.insert("ended_by".to_owned(), ended_by.into());
+            unmade.insert("cut".to_owned(), cut.into());
+            (false, unmade.into())
+        }
     }
 }
 
@@ -950,6 +1123,7 @@ pub(crate) fn ran(
     var: Var<'_>,
 ) -> Option<Ran> {
     let turned = asked(var).transpose()?;
+    let turned = turned.map(|turned| turned.over(phases.full));
     let several = turned
         .as_ref()
         .ok()

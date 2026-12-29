@@ -1,3 +1,11 @@
+//! One life of the product's owner in the cell, from the plan of its configuration to the driver's detach.
+//!
+//! - CELL-ORDER: the cell itself orders the claim, the withheld attach, the check, the install, the stop and the
+//!   detach of a volume that several hosts reach, each by the library's function. The order it follows is the owner
+//!   program's: `run/stage.rs` lines 106 to 174 and `run/tenure.rs` lines 427 to 464 under
+//!   `crates/kestrike-aws/src/bin/kestrike-owner/`. A change there reaches the cell by hand alone, so each record
+//!   states [`START_ORDER`].
+
 use std::cell::{Cell, RefCell};
 use std::num::{NonZeroU16, NonZeroU32};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -6,16 +14,18 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use super::super::super::disk::SpdkDisk;
+use super::super::super::native::{Native, Spdk};
+#[cfg(any(test, kestrike_lab))]
+use super::super::super::{BoundClaim, withheld};
 use super::super::{PATIENCE, Unreachable};
-use super::binding::detached;
 use super::cap::{Capped, commands};
 use super::clocked::Provider;
 use super::device::{no_iommu_allowed, noted};
 use super::loads::Flags;
 use super::memory::{Far, Memory, Rings, TX_RING};
 use super::owner::Cut;
-use super::peer::{Form, Wire};
-use crate::bind::{FreshRecords, Metadata, NvmeBinding, identity_reach};
+use super::peer::{Form, Watch, Wire};
+use crate::bind::{DeviceKind, FreshRecords, Mappings, Metadata, NvmeBinding, identity_reach};
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
 use crate::failover::fresh::Refusals;
@@ -31,8 +41,8 @@ use crate::failover::report::RecoveryStatus;
 use crate::failover::restart::LocalSource;
 pub(super) use crate::host::config::ENGINE_BYTES;
 use crate::host::config::{Client as Peer, Config};
-use crate::host::duties::{Open, PassAt, Periods, STATUS_US};
-use crate::host::fencer::{Admit, Admitted, Kept};
+use crate::host::duties::{Open, PassAt, Passes, Periods, STATUS_US};
+use crate::host::fencer::{Admit, Admitted, Connect, Connected, Kept};
 use crate::host::incarnation::{
     Announce, Composition, Device as Fenced, Ending, Held, Opening, Serving, Single, Stopped,
 };
@@ -43,7 +53,9 @@ use crate::host::recover::Role;
 use crate::host::serve::{Attachment, Endpoint};
 use crate::host::time_namespace::Source;
 use crate::host::{Duties, Exit, HostGate, Lane, incarnate};
-use crate::native::{ArenaRegistration, DmaPolicy, DmaReport, Environment, Watchdog};
+use crate::native::{
+    ArenaRegistration, DeviceStopped, DmaPolicy, DmaReport, Environment, Unregistered, Watchdog,
+};
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::net::{Datagrams, KeyEntry, Keys, Owner, PacketPool};
 use crate::storage::device::connect::{
@@ -56,15 +68,18 @@ use crate::storage::store::{
     Client, FileLog, Item, Key, Outcome, Store, Unavailable, Watermark, WatermarkLog, Write,
 };
 use crate::storage::{
-    AttachShape, BootClock, BufferArena, CpuSet, Disk, EngineBudget, FormatId, HeadSlots,
-    LinuxPlatform, PhysicalClock, Platform, PoolKind, QuiesceStatus, ReservationLimits,
-    ServingClock, Shaped, SpdkAttachError, SpdkConfig, Storage,
+    AttachShape, AuthorityRefusal, Basis, BootClock, BufferArena, CpuSet, Disk, EngineBudget,
+    FormatId, HeadSlots, LinuxPlatform, PhysicalClock, Platform, PoolKind, QuiesceStatus,
+    ReportCounts, ReservationLimits, ServingClock, Shaped, SpdkAttachError, SpdkConfig, Storage,
 };
 
 pub(super) use super::record::OWNER_CODE;
 pub(super) const LEFT_OUT: &str = "left out";
+const START_ORDER: &str = "the cell's, not the owner program's";
 pub(super) const STORE_MS: u64 = 20;
-const WORK_SIGN: &str = "a turn is work where a datagram was taken or sent, a drive command was given or ended, or the journal's pass or its store step moved on";
+const WORK_SIGN: &str = "a turn is work where a datagram was taken or sent, a drive command was given or ended, a verdict of a check was taken, an upkeep call ran, a Report was given or ended, or the journal's pass or its store step moved on";
+/// The `retry_max` and the `report_period_us` that `docs/sizing.md` states for an owner of a shared volume.
+const REPORTED: (u32, u64) = (2, 1_000_000);
 const SHARD: u32 = 1;
 const HOST: u64 = 1;
 const PATIENCE_US: u64 = 30_000_000;
@@ -175,6 +190,8 @@ pub(super) struct Sizes {
     pub keys_max: u64,
     pub object_bytes: u64,
     pub engine_bytes: u64,
+    /// The operations and the bytes of a second that the owner's configuration states of the volume.
+    pub rates: Option<(u64, u64)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -184,6 +201,7 @@ pub(super) struct Seats {
     pub node: Option<u32>,
     pub peers: Vec<usize>,
     pub form: Form,
+    pub watch: Watch,
 }
 
 impl Seats {
@@ -195,6 +213,7 @@ impl Seats {
             node: None,
             peers: Vec::new(),
             form: Form::Laid,
+            watch: Watch::None,
         }
     }
 }
@@ -239,7 +258,11 @@ impl Plan {
         use crate::storage::ReservationLimits;
         let limits = ReservationLimits::new(8, RESERVATION_COMMANDS, 100_000, 200_000)
             .map_err(|refusal| format!("reservation limits: {refusal:?}"))?;
-        let bounds = Bounds::new(8, 3, 10_000_000, 100_000, 90_000, 1_000)
+        let (retries, report_period_us) = match identity_reach(drive.kind, drive.pci) {
+            Reach::Shared => REPORTED,
+            Reach::Instance | Reach::Attached => (3, 90_000),
+        };
+        let bounds = Bounds::new(8, retries, 10_000_000, 100_000, report_period_us, 1_000)
             .map_err(|refusal| format!("bounds: {refusal:?}"))?;
         let call = store_ms.saturating_mul(1_000).saturating_add(5_000);
         let periods = Periods::new(&bounds, 150_000, 1_000_000, (call, call))
@@ -273,8 +296,8 @@ impl Plan {
             keys_max: sizes.keys_max,
             object_bytes: sizes.object_bytes,
             engine_bytes: sizes.engine_bytes,
-            volume_iops: None,
-            volume_bytes_per_sec: None,
+            volume_iops: sizes.rates.map(|(operations, _)| operations),
+            volume_bytes_per_sec: sizes.rates.map(|(_, bytes)| bytes),
             owners,
             attachment: instance,
         };
@@ -384,6 +407,10 @@ pub(super) struct Control {
     pub phase: AtomicU32,
     pub taken: AtomicU32,
     pub journal: AtomicBool,
+    pub looks: AtomicBool,
+    pub evicts: AtomicBool,
+    #[cfg(test)]
+    pub written: std::sync::atomic::AtomicU64,
 }
 
 impl Flags for Control {
@@ -403,6 +430,19 @@ impl Flags for Control {
     fn stop(&self) {
         self.stop.store(true, Ordering::Release);
     }
+
+    fn evicts(&self) -> bool {
+        self.looks.store(true, Ordering::Release);
+        let asked = std::time::Instant::now();
+        while self.looks.load(Ordering::Acquire) && asked.elapsed() < TAKEN {
+            std::thread::yield_now();
+        }
+        self.evicts.load(Ordering::Acquire)
+    }
+}
+
+fn unauthorized<D>(refused: AdmissionError) -> ConnectError<D> {
+    ConnectError::Attach(SpdkAttachError::Authority(refused))
 }
 
 pub(super) trait Device<'a, P: Platform> {
@@ -418,6 +458,16 @@ pub(super) trait Device<'a, P: Platform> {
 
     /// Takes the format of the roots that the serving owner wrote or loaded on `disk`, once a life.
     fn rooted(&mut self, _format: FormatId, _disk: &Self::Disk) {}
+
+    /// The driver of a volume that several hosts reach, with the authority of the owner's `role` installed on it.
+    fn install(&mut self, _role: Option<Role>) -> Connected<Self::Disk> {
+        Err(unauthorized(AdmissionError::Binding))
+    }
+
+    /// Stops a controller that was attached ahead of the records and that no connect took.
+    fn untaken(&mut self) -> Result<(), Cut> {
+        Ok(())
+    }
 
     fn turn(&mut self, _ticks_ns: u64) {}
 
@@ -452,6 +502,7 @@ pub(super) struct Report {
     pub store_ms: u64,
     pub store: serde_json::Value,
     pub clock: &'static str,
+    pub start_order: &'static str,
     pub start: &'static str,
     pub live_us: Option<u64>,
     pub closed_cleanly: bool,
@@ -470,14 +521,34 @@ pub(super) struct Report {
     pub phase_work: Vec<serde_json::Value>,
     pub hits_hashed: Vec<serde_json::Value>,
     pub evicted: Vec<serde_json::Value>,
+    pub passes: Vec<serde_json::Value>,
+    pub stood: Vec<serde_json::Value>,
+    pub commands: Vec<serde_json::Value>,
     pub arena_bytes: u64,
+    pub hugepages: serde_json::Value,
     pub engine_bytes: u64,
     pub keys_max: u64,
+    pub slots: u32,
+    pub depth: u16,
+    pub volume_rates: serde_json::Value,
+    pub reservation_reports: serde_json::Value,
     pub drive_seconds: Vec<serde_json::Value>,
     pub journal_from: &'static str,
     pub journal: Vec<serde_json::Value>,
     pub duties: String,
     pub lines: Vec<String>,
+}
+
+impl Report {
+    /// What the owner evicted from the begin of the phase named `name` to its last look, which the turn that sees the stop
+    /// takes.
+    pub(super) fn evicted_behind(&self, name: &str, phases: &[super::loads::Stated]) -> u64 {
+        let at = phases.iter().position(|phase| phase.name == name);
+        let ahead = self.evicted.iter().take(at.unwrap_or(phases.len()));
+        let ahead = ahead.filter_map(serde_json::Value::as_u64).sum();
+        let total = self.totals["evicted"].as_u64().unwrap_or(0);
+        at.map_or(0, |_| total.saturating_sub(ahead))
+    }
 }
 
 pub(super) struct Life<T> {
@@ -618,11 +689,16 @@ fn journal<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     owner: &Owner<'_, 'a, '_, P, D, T>,
     duties: Open,
 ) -> (bool, serde_json::Value) {
-    let read = (owner.storage()).with_suffix(|log| (log.is_open(), log.head(), log.durable()));
+    let read = (owner.storage()).with_suffix(|log| {
+        let floor = log.turning().unwrap_or(log.recorded().start);
+        let used = log.head().saturating_sub(floor);
+        (log.is_open(), log.head(), log.durable(), used)
+    });
     match read {
-        Ok((open, head, durable)) => {
+        Ok((open, head, durable, used)) => {
             let stated = serde_json::json!({
                 "open": open,
+                "blocks_in_use": used,
                 "blocks_sealed": head,
                 "blocks_durable": durable,
                 "duties": format!("{duties:?}"),
@@ -633,11 +709,139 @@ fn journal<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     }
 }
 
+/// A phase's passes by the owner's counts at its begin and its end, and the longest that ended inside it.
+#[derive(Default)]
+pub(super) struct Passed {
+    began: Passes,
+    last: Passes,
+    longest_us: u64,
+}
+
+impl Passed {
+    pub(super) fn turned(&mut self, now: Passes) {
+        if now.ended != self.last.ended {
+            self.longest_us = self.longest_us.max(now.last_us);
+        }
+        self.last = now;
+    }
+
+    pub(super) fn closed(&mut self) -> serde_json::Value {
+        let Self {
+            began,
+            last,
+            longest_us,
+        } = *self;
+        (self.began, self.longest_us) = (last, 0);
+        serde_json::json!({
+            "begun": last.begun - began.begun,
+            "ended": last.ended - began.ended,
+            "longest_ms": longest_us / 1_000,
+            "at_the_end": match last.begun > last.ended {
+                true => "a pass at work",
+                false => "no pass",
+            },
+        })
+    }
+}
+
+fn commands_stated() -> serde_json::Value {
+    let [reads, writes] = super::seconds::commands().map(|kind| kind.stated());
+    serde_json::json!({"reads": reads, "writes": writes})
+}
+
+/// The commands that the owner had given the device and not seen end.
+fn standing<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &Owner<'_, 'a, '_, P, D, T>,
+) -> serde_json::Value {
+    let volume = owner.volume_report();
+    let left = |given: u64, ended: [u64; 2]| given.saturating_sub(ended[0] + ended[1]);
+    serde_json::json!({
+        "reads": left(volume.reads_submitted, [volume.reads_done, volume.reads_failed]),
+        "writes": left(volume.writes_submitted, [volume.writes_done, volume.writes_failed]),
+        "metadata": left(volume.metadata_submitted, [volume.metadata_done, volume.metadata_failed]),
+    })
+}
+
 fn placed(at: usize, entry: serde_json::Value, into: &mut Vec<serde_json::Value>) {
     if into.len() <= at {
         into.resize(at + 1, serde_json::Value::Array(Vec::new()));
     }
     into[at] = entry;
+}
+
+/// What the owner's hook saw of the Reports by which an owner of shared reach renews its serving window.
+#[derive(Default)]
+struct Reports {
+    counts: ReportCounts,
+    /// The submission of the last Report that renewed the window, on the owner's boot clock.
+    renewed_at: Option<u64>,
+    renewals: u64,
+    longest_age_us: u64,
+    failures: u64,
+    failed: Vec<serde_json::Value>,
+}
+
+impl Reports {
+    fn ended(&self) -> u64 {
+        self.counts.ended.saturating_add(self.counts.given_up)
+    }
+
+    /// Judges one turn's reading. A Report failed where it passed its deadline, and where it ended and the window
+    /// kept its start. The first reading takes the bring-up's Reports, whose ends it did not see: of those it counts
+    /// the late ones alone.
+    fn seen(
+        &mut self,
+        (counts, start): (ReportCounts, Option<u64>),
+        now: u64,
+        refusal: impl FnOnce() -> Option<AuthorityRefusal>,
+    ) {
+        let first = self.renewed_at.is_none() && self.counts == ReportCounts::default();
+        let age = self.renewed_at.map_or(0, |at| now.saturating_sub(at));
+        self.longest_age_us = self.longest_age_us.max(age);
+        let late = counts.given_up.saturating_sub(self.counts.given_up);
+        let ended = counts.ended > self.counts.ended && !first;
+        let renewed = start.is_some() && start != self.renewed_at;
+        if renewed {
+            self.renewed_at = start;
+            self.renewals += 1;
+        }
+        self.counts = counts;
+        let unrenewed = ended && !renewed;
+        if late > 0 || unrenewed {
+            self.failures += late + u64::from(unrenewed);
+            if self.failed.len() < LINES {
+                let why = match late {
+                    0 => "it renewed nothing",
+                    _ => "it passed its deadline",
+                };
+                let refusal = refusal().map(|refusal| format!("{refusal:?}"));
+                let failed = serde_json::json!({"at_us": now, "why": why, "refusal": refusal});
+                self.failed.push(failed);
+            }
+        }
+    }
+
+    fn stated(self, bounds: &crate::failover::bounds::Bounds) -> serde_json::Value {
+        serde_json::json!({
+            "period_us": bounds.report_period(),
+            "deadline_us": bounds.report_deadline(),
+            "window_us": bounds.window(),
+            "sent": self.counts.submitted,
+            "ended": self.counts.ended,
+            "past_deadline": self.counts.given_up,
+            "renewals": self.renewals,
+            "longest_age_us": self.longest_age_us,
+            "failures": self.failures,
+            "failed": self.failed,
+        })
+    }
+}
+
+/// What the vetting step leaves for the connect, and the connect for the report.
+#[derive(Default)]
+struct Joined {
+    role: Cell<Option<Role>>,
+    ran: Cell<Option<(Shaped, u32)>>,
 }
 
 pub(super) struct Parts<'p, 's, 'a, 'm, 'l, P: Platform, V, T> {
@@ -659,9 +863,26 @@ pub(super) struct Parts<'p, 's, 'a, 'm, 'l, P: Platform, V, T> {
     pub incarnation: u64,
 }
 
+/// The owner's counts of what a turn moves: datagrams, drive commands, verdicts taken and upkeep calls.
+type Counts = [u64; 4];
+
+/// A turn that takes a verdict settles a fragment or a hit, and one whose upkeep call ran evicts or certifies. Either
+/// can pass with no datagram and no drive command.
+pub(super) fn counts<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &Owner<'_, 'a, '_, P, D, T>,
+    datagrams: u64,
+) -> Counts {
+    [
+        datagrams,
+        commands(),
+        owner.verdicts_taken(),
+        owner.maintenance_calls(),
+    ]
+}
+
 #[derive(Default)]
 pub(super) struct Sign {
-    moved: (u64, u64),
+    counts: Counts,
     pass: PassAt,
 }
 
@@ -669,10 +890,46 @@ impl Sign {
     pub(super) fn works<S: Store, L: WatermarkLog, P: Platform>(
         &mut self,
         duties: &Duties<'_, S, L, P>,
-        moved: (u64, u64),
+        counts: Counts,
     ) -> bool {
         let stepped = duties.pass_stepped(&mut self.pass);
-        std::mem::replace(&mut self.moved, moved) != moved || stepped
+        self.moved(counts) || stepped
+    }
+
+    pub(super) fn moved(&mut self, counts: Counts) -> bool {
+        std::mem::replace(&mut self.counts, counts) != counts
+    }
+}
+
+/// The turns of one phase that the thread's busy time leaves out. A turn that did nothing costs about the shortest of
+/// them, so `over_shortest_ns` bounds the work that the others may hold.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct LeftOut {
+    turns: u64,
+    ns: u64,
+    longest: u64,
+    shortest: u64,
+}
+
+impl LeftOut {
+    pub(super) fn take(&mut self, ns: u64) {
+        self.shortest = match self.turns {
+            0 => ns,
+            _ => self.shortest.min(ns),
+        };
+        self.turns += 1;
+        self.ns += ns;
+        self.longest = self.longest.max(ns);
+    }
+
+    pub(super) fn stated(&self) -> serde_json::Value {
+        serde_json::json!({
+            "turns": self.turns,
+            "ns": self.ns,
+            "longest_ns": self.longest,
+            "shortest_ns": self.shortest,
+            "over_shortest_ns": self.ns - self.shortest * self.turns,
+        })
     }
 }
 
@@ -739,8 +996,11 @@ fn gates(local: &FreshRecords<'_>) -> Result<(HostGate, StandbyGate), String> {
 
 #[cfg(not(any(test, kestrike_lab)))]
 fn gates(_: &FreshRecords<'_>) -> Result<(HostGate, StandbyGate), String> {
-    Err("the product's owner starts in a lab build of this program alone".to_owned())
+    Err(UNSTARTED.to_owned())
 }
+
+#[cfg(not(any(test, kestrike_lab)))]
+const UNSTARTED: &str = "the product's owner starts in a lab build of this program alone";
 
 fn seeded(plan: &Plan, (store, marks): (&Behind, &Marks), holder: &Holder) -> Result<(), String> {
     let shard = Shard::new(plan.shard).ok_or("the shard")?;
@@ -781,6 +1041,8 @@ fn seeded(plan: &Plan, (store, marks): (&Behind, &Marks), holder: &Holder) -> Re
     }
 }
 
+/// One life of the product's owner. An owner of shared reach fences by reservations through a connector that takes no
+/// admission; an owner of single reach is admitted ahead of its bump.
 pub(super) fn life<'s, 'a, 'm, 'l, P, V, T>(
     parts: Parts<'_, 's, 'a, 'm, 'l, P, V, T>,
 ) -> Result<Life<T>, String>
@@ -788,6 +1050,43 @@ where
     P: Platform + 'static,
     V: Device<'a, P> + 'a,
     T: Datagrams<'a>,
+{
+    let (plan, storage, arena, device) = (parts.plan, parts.storage, parts.arena, parts.device);
+    let (depth, grant) = (plan.product().depth(), plan.product().grant());
+    let joined = Joined::default();
+    let held = |disk: &V::Disk| {
+        let ran = AttachShape::admit_serving(storage, arena, disk, depth, &grant).ok();
+        let pairs = super::device::granted(disk.attach_facts()).map(|(_, queue)| queue.pairs);
+        joined.ran.set(ran.zip(pairs));
+    };
+    if plan.reach() == Reach::Shared {
+        let connect = || {
+            let connected = device.borrow_mut().install(joined.role.get());
+            connected.inspect(|(disk, _)| held(disk))
+        };
+        return lived(parts, (connect, None), &joined);
+    }
+    let single = Single {
+        mapped: plan.mapped().clone(),
+        admit: Box::new(move |reach| device.borrow_mut().admit(reach)) as Admit<'a>,
+    };
+    let connect = Admitted(|kept: Kept| {
+        let connected = device.borrow_mut().connect(kept, arena);
+        connected.inspect(|(disk, ..)| held(disk))
+    });
+    lived(parts, (connect, Some(single)), &joined)
+}
+
+fn lived<'s, 'a, 'm, 'l, P, V, T, C>(
+    parts: Parts<'_, 's, 'a, 'm, 'l, P, V, T>,
+    (connect, single): (C, Option<Single<'a>>),
+    joined: &Joined,
+) -> Result<Life<T>, String>
+where
+    P: Platform + 'static,
+    V: Device<'a, P> + 'a,
+    T: Datagrams<'a>,
+    C: Connect<V::Disk>,
 {
     let Parts {
         plan,
@@ -862,29 +1161,15 @@ where
         super::seconds::turn(now);
         now
     };
-    let role = Cell::new(None::<Role>);
     let vet = |client: &mut Client<Behind, FileLog>,
                named: Role,
                volume: &VolumeRecord,
                shard: &ShardRecord| {
-        role.set(Some(named));
+        joined.role.set(Some(named));
         crate::host::ranges::vet(product, client, named, volume, shard)
     };
     let asked = (product.spdk().queue_pairs, product.body_check_cpus().len());
     let planned = stated(&product.shaped(), asked.0, asked.1);
-    let ran_shape = Cell::new(None::<(Shaped, u32)>);
-    let shaped = &ran_shape;
-    let (depth, grant) = (product.depth(), product.grant());
-    let admit: Admit<'a> = Box::new(move |reach| device.borrow_mut().admit(reach));
-    let connect = Admitted(move |kept: Kept| {
-        let connected = device.borrow_mut().connect(kept, arena);
-        if let Ok((disk, ..)) = &connected {
-            let ran = AttachShape::admit_serving(storage, arena, disk, depth, &grant).ok();
-            let pairs = super::device::granted(disk.attach_facts()).map(|(_, queue)| queue.pairs);
-            shaped.set(ran.zip(pairs));
-        }
-        connected
-    });
     let mut witness_us = || last.get();
     let mut persist = |_: AttachKey| Err::<LocalRecord, AdmissionError>(AdmissionError::Record);
     let mut attached = || false;
@@ -925,18 +1210,15 @@ where
             connect,
             arena,
             clock: fencing,
-            single: Some(Single {
-                mapped: mapped.clone(),
-                admit,
-            }),
+            single,
         },
         clock: Box::new(BootClock::default()),
         recovery: &mut recovery,
         attachment: Attachment {
             storage,
             clock: clocks()?,
-            depth,
-            grant,
+            depth: product.depth(),
+            grant: product.grant(),
             tick: product.tick(),
         },
         endpoint: Endpoint {
@@ -979,6 +1261,9 @@ where
     let evictions = RefCell::new(Vec::new());
     let mut evicted_before = 0_u64;
     let mut rooted = false;
+    let (passes, stood) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+    let driven = RefCell::new(Vec::new());
+    let mut passed = Passed::default();
     let live_us = Cell::new(None::<u64>);
     let opening = Cell::new("refused");
     let checkers = Cell::new(0_usize);
@@ -989,11 +1274,14 @@ where
     let journals = RefCell::new(Vec::new());
     let mut journal_began = serde_json::Value::Null;
     let mut sign = Sign {
-        moved: (moved(), commands()),
+        counts: [moved(), commands(), 0, 0],
         ..Sign::default()
     };
     let (mut mark, mut told, mut looked) = (began, 0_u64, 0_u64);
+    let (mut made, mut left) = (0_u64, LeftOut::default());
+    let lefts = RefCell::new(Vec::new());
     let (mut phase, mut before) = (0_u32, [0_u64; REFUSALS.len()]);
+    let reports = RefCell::new(Reports::default());
     let stopped = Cell::new(None::<Result<(), String>>);
     let returned = RefCell::new(None::<T>);
     let ending = std::thread::scope(|threads| {
@@ -1028,15 +1316,28 @@ where
                     rooted = true;
                     device.borrow_mut().rooted(format, disk);
                 }
-                let works = sign.works(duties, (moved(), commands()));
+                let mut works = sign.works(duties, counts(owner, moved()));
+                if owner.window_basis() == Some(Basis::Report) {
+                    let mut reports = reports.borrow_mut();
+                    let before = (reports.counts.submitted, reports.ended());
+                    let read = (owner.authority_report_counts(), owner.serving_window().0);
+                    reports.seen(read, now, || owner.authority_refusal());
+                    works |= before != (reports.counts.submitted, reports.ended());
+                }
+                let turn_ns = done.saturating_sub(mark).saturating_sub(made);
                 counted.turns += 1;
                 if works {
                     counted.worked += 1;
-                    counted.busy_ns += done.saturating_sub(mark);
+                    counted.busy_ns += turn_ns;
+                } else {
+                    left.take(turn_ns);
                 }
+                let mut records = false;
+                let pass = duties.passes();
+                passed.turned(pass);
                 let asked = control.phase.load(Ordering::Acquire);
                 if asked != phase {
-                    let from = monotonic_ns();
+                    records = true;
                     let spent = [
                         counted.busy_ns,
                         heavy.get(),
@@ -1054,12 +1355,14 @@ where
                         let ended = super::seconds::end();
                         let stated = ended.iter().map(|second| second.stated());
                         placed(at, stated.collect(), &mut seconds.borrow_mut());
+                        placed(at, commands_stated(), &mut driven.borrow_mut());
                         placed(at, since(&before, &after), &mut refused.borrow_mut());
+                        placed(at, left.stated(), &mut lefts.borrow_mut());
                         let mut spans = spans.borrow_mut();
                         spans.resize(at, [0; 5]);
                         spans.push(std::array::from_fn(|at| spent[at].saturating_sub(span[at])));
                     }
-                    span = spent;
+                    (span, left) = (spent, LeftOut::default());
                     let (tag, crc) = owner.hits_hashed();
                     if phase != 0 {
                         let share = serde_json::json!({
@@ -1077,12 +1380,16 @@ where
                         evicted_before = evicted;
                     }
                     hashed_before = (tag, crc);
+                    let span = passed.closed();
+                    if phase != 0 {
+                        placed(phase as usize - 1, span, &mut passes.borrow_mut());
+                        placed(phase as usize - 1, standing(owner), &mut stood.borrow_mut());
+                    }
                     if asked != 0 {
                         super::seconds::begin();
                     }
                     (phase, before, journal_began) = (asked, after, logged);
                     control.taken.store(asked, Ordering::Release);
-                    heavy.set(heavy.get() + monotonic_ns().saturating_sub(from));
                 }
                 if !control.journal.load(Ordering::Relaxed) && now.saturating_sub(looked) >= LOOK_US
                 {
@@ -1090,9 +1397,18 @@ where
                     let (open, _) = journal(owner, duties.open());
                     control.journal.store(open, Ordering::Release);
                 }
+                #[cfg(test)]
+                control
+                    .written
+                    .store(owner.put_report().write_commands, Ordering::Release);
+                if control.looks.load(Ordering::Acquire) {
+                    let evicts = owner.report().maintenance_evicted > 0;
+                    control.evicts.store(evicts, Ordering::Release);
+                    control.looks.store(false, Ordering::Release);
+                }
                 let stopping = control.stop.load(Ordering::Acquire);
                 if stopping || now.saturating_sub(told) >= 1_000_000 {
-                    told = now;
+                    (told, records) = (now, true);
                     let (base, serve) = (owner.report(), owner.serve_report());
                     let (volume, put) = (owner.volume_report(), owner.put_report());
                     *totals.borrow_mut() = serde_json::json!({
@@ -1105,12 +1421,17 @@ where
                         "writes_submitted": volume.writes_submitted,
                         "writes_done": volume.writes_done,
                         "maintained": base.maintained,
+                        "evicted": base.maintenance_evicted,
                     });
                     let (open, logged) = journal(owner, duties.open());
                     control.journal.store(open, Ordering::Release);
                     *dutied.borrow_mut() = logged.to_string();
-                    heavy.set(heavy.get() + monotonic_ns().saturating_sub(done));
                 }
+                made = match records {
+                    true => monotonic_ns().saturating_sub(done),
+                    false => 0,
+                };
+                heavy.set(heavy.get() + made);
                 let killed = stopping && control.kill.load(Ordering::Relaxed);
                 let exit = killed.then(|| Exit::Fault(KILLED.to_owned()));
                 counted.wall_ns = done.saturating_sub(began);
@@ -1135,7 +1456,7 @@ where
                         device.contain(owner);
                         (Err(Cut::unproven("the owner")), None)
                     }
-                    Held::Transport(transport) => (Ok(()), Some(transport)),
+                    Held::Transport(transport) => (device.untaken(), Some(transport)),
                     Held::Unwound(transport) => {
                         (Err(Cut::unproven("a release that unwound")), transport)
                     }
@@ -1168,31 +1489,51 @@ where
             stated.collect(),
             &mut seconds.borrow_mut(),
         );
+        placed(
+            phase as usize - 1,
+            commands_stated(),
+            &mut driven.borrow_mut(),
+        );
     }
     let stopped = stopped.take().unwrap_or(Ok(()));
     let mut work = work.get();
     let reading = reading_ns();
-    let phase_work = (spans.take().into_iter()).map(|[busy, heavy, worked, wall, turns]| {
-        let made = heavy + worked.saturating_mul(reading);
-        serde_json::json!({
-            "busy_ns": busy.saturating_sub(made),
-            "own_ns": made,
-            "wall_ns": wall,
-            "turns": turns,
-            "worked": worked,
-        })
-    });
+    let phase_work = (spans.take().into_iter().zip(lefts.take())).map(
+        |([busy, heavy, worked, wall, turns], left)| {
+            let read = worked.saturating_mul(reading);
+            serde_json::json!({
+                "busy_ns": busy.saturating_sub(read),
+                "own_ns": heavy + read,
+                "wall_ns": wall,
+                "turns": turns,
+                "worked": worked,
+                "left_out": left,
+            })
+        },
+    );
     let phase_work = phase_work.collect();
-    work.own_ns = heavy.get() + work.worked.saturating_mul(reading);
-    work.busy_ns = work.busy_ns.saturating_sub(work.own_ns);
+    let read = work.worked.saturating_mul(reading);
+    work.own_ns = heavy.get() + read;
+    work.busy_ns = work.busy_ns.saturating_sub(read);
     let timed = store.timed();
-    let ran = shaped
+    let ran = joined
+        .ran
         .get()
         .map(|(ran, pairs)| stated(&ran, pairs, checkers.get()));
     let mut lines = opens.0;
     lines.extend(record.0);
     lines.extend(sink.0);
     let seats = &plan.seats;
+    let (backing, page) = (
+        product.backing()?,
+        product.dataplane().arena.hugepage.bytes(),
+    );
+    let page = u64::try_from(page).map_err(|_| "the page's bytes pass u64")?;
+    let rates = (plan
+        .config
+        .volume_iops
+        .zip(plan.config.volume_bytes_per_sec))
+    .map(|(operations, bytes)| serde_json::json!({"operations": operations, "bytes_per_s": bytes}));
     let report = Report {
         owner_code: OWNER_CODE,
         card: LEFT_OUT,
@@ -1205,6 +1546,7 @@ where
             "least_us": timed.map_or(0, |(.., least)| least),
         }),
         clock: "the caller's",
+        start_order: START_ORDER,
         start: opening.get(),
         live_us: live_us.get(),
         closed_cleanly: matches!(exit, Exit::Stopped) && stopped.is_ok(),
@@ -1220,6 +1562,7 @@ where
             "lane_and_recovery": seats.recovery.cpus().collect::<Vec<_>>(),
             "peers": seats.peers,
             "peers_run": seats.form.word(),
+            "watcher": seats.watch.seat(seats.form, &seats.peers),
             "node": seats.node,
         }),
         work,
@@ -1230,9 +1573,20 @@ where
         phase_work,
         hits_hashed: hashed.take(),
         evicted: evictions.take(),
-        arena_bytes: product.backing()?,
+        passes: passes.take(),
+        stood: stood.take(),
+        commands: driven.take(),
+        arena_bytes: backing,
+        hugepages: serde_json::json!({"page_bytes": page, "pages": backing.div_ceil(page)}),
         engine_bytes: plan.config.engine_bytes,
         keys_max: plan.config.keys_max,
+        slots: product.layout().entries,
+        depth: product.depth(),
+        volume_rates: serde_json::json!(rates),
+        reservation_reports: match plan.reach() {
+            Reach::Shared => reports.take().stated(&plan.config.bounds),
+            Reach::Instance | Reach::Attached => serde_json::Value::Null,
+        },
         drive_seconds: seconds.take(),
         journal_from: "the owner",
         journal: journals.take(),
@@ -1297,21 +1651,27 @@ pub(super) struct Driven {
 
 const TEARDOWN: Duration = Duration::from_secs(30);
 
-struct Drive<'r, 'e, 'l> {
-    host: &'r crate::bind::Host,
-    lock: &'l crate::bind::OwnerLock,
-    metadata: &'r dyn Metadata,
-    registration: Option<ArenaRegistration<'e>>,
-    config: SpdkConfig,
-    limits: ReservationLimits,
-    bytes: u64,
-    started: Vec<DmaReport>,
-    refused: Option<String>,
-    unstopped: bool,
+/// The custody of one life's driver, over the native layer `N`.
+pub(super) struct Drive<'r, 'e, 'l, N: Native = Spdk> {
+    pub(super) host: &'r crate::bind::Host,
+    pub(super) lock: &'l crate::bind::OwnerLock,
+    pub(super) metadata: &'r dyn Metadata,
+    pub(super) registration: Option<ArenaRegistration<'e>>,
+    pub(super) config: SpdkConfig,
+    pub(super) limits: ReservationLimits,
+    pub(super) bytes: u64,
+    pub(super) started: Vec<DmaReport>,
+    pub(super) refused: Option<String>,
+    pub(super) unstopped: bool,
+    /// The controller of a volume that several hosts reach, from its attach until a connect or a stop takes it.
+    #[cfg(any(test, kestrike_lab))]
+    pub(super) withheld: Option<withheld::Pending<'l, N>>,
+    #[cfg(not(any(test, kestrike_lab)))]
+    withheld: std::marker::PhantomData<N>,
 }
 
-impl<'l> Drive<'_, '_, 'l> {
-    fn halt(&mut self, mut disk: SpdkDisk<'l>) -> Result<(), Cut> {
+impl<'e, 'l, N: Native> Drive<'_, 'e, 'l, N> {
+    fn halt(&mut self, mut disk: SpdkDisk<'l, N>) -> Result<(), Cut> {
         let halted = (|| {
             let start = std::time::Instant::now();
             while disk.quiesce() != QuiesceStatus::Stopped {
@@ -1319,28 +1679,73 @@ impl<'l> Drive<'_, '_, 'l> {
                     return Err(Cut::new("driver-stop"));
                 }
             }
-            let taken = self.registration.take();
-            let mut registration = taken.ok_or_else(|| Cut::new("registration"))?;
             let stopped = disk.stop_proof().ok_or_else(|| Cut::new("stop-proof"))?;
-            registration
-                .device_stopped(stopped)
-                .inspect_err(|error| noted("device-stopped", error))
-                .map_err(|_| Cut::new("device-stopped"))?;
-            let watchdog = Watchdog::arm(TEARDOWN, Arc::new(Unreachable));
-            let watchdog = watchdog.map_err(|_| Cut::new("watchdog"))?;
-            let undone = registration
-                .unregister(&watchdog)
-                .inspect_err(|retained| noted("unregister", &retained.error))
-                .map_err(|_| Cut::new("unregister"))?;
-            detached(disk, &undone)
-                .then_some(())
-                .ok_or_else(|| Cut::new("detach"))
+            let undone = self.undone(stopped)?;
+            disk.detach(&undone).map_err(|_| Cut::new("detach"))
         })();
         self.unstopped |= halted.is_err();
         halted
     }
 
-    fn finish(&mut self) -> Result<(), String> {
+    fn undone(&mut self, stopped: DeviceStopped) -> Result<Unregistered<'e>, Cut> {
+        let taken = self.registration.take();
+        let mut registration = taken.ok_or_else(|| Cut::new("registration"))?;
+        registration
+            .device_stopped(stopped)
+            .inspect_err(|error| noted("device-stopped", error))
+            .map_err(|_| Cut::new("device-stopped"))?;
+        let watchdog = Watchdog::arm(TEARDOWN, Arc::new(Unreachable));
+        let watchdog = watchdog.map_err(|_| Cut::new("watchdog"))?;
+        registration
+            .unregister(&watchdog)
+            .inspect_err(|retained| noted("unregister", &retained.error))
+            .map_err(|_| Cut::new("unregister"))
+    }
+
+    fn capped(
+        &mut self,
+        disk: SpdkDisk<'l, N>,
+    ) -> Result<Capped<SpdkDisk<'l, N>>, ConnectError<Capped<SpdkDisk<'l, N>>>> {
+        Capped::new(disk, self.bytes).map_err(|(error, disk)| {
+            self.refused = Some(format!("cap: {error:?}"));
+            let _ = self.halt(disk);
+            ConnectError::Attach(SpdkAttachError::Connect)
+        })
+    }
+
+    /// Attaches the controller under the claim of the bound instance, with no authority and the medium withheld, and
+    /// verifies the arena's registration under it. It stands ahead of the owner's records and sends the volume no
+    /// reservation command, no read and no write.
+    #[cfg(any(test, kestrike_lab))]
+    pub(super) fn attach(&mut self, mappings: &Mappings) -> Result<(), String> {
+        let entry = mappings
+            .nvme
+            .as_ref()
+            .ok_or("the mappings record no volume")?;
+        let claim = BoundClaim::acquire(self.host, entry, mappings.marks.nvme);
+        let claim = claim.map_err(|error| format!("the bound claim: {error:?}"))?;
+        let registration = self.registration.as_mut().ok_or("no registration")?;
+        let claimed = (self.limits, claim);
+        let (host, lock, config) = (self.host, self.lock, self.config);
+        let attached =
+            withheld::Pending::attach(host, lock, registration, config, mappings, claimed);
+        let attached = attached.map_err(|error| format!("the withheld attach: {error:?}"))?;
+        let pending = self.withheld.insert(attached);
+        let unverified = |error| format!("the arena's registration: {error:?}");
+        registration.map().map_err(unverified)?;
+        self.started
+            .push(registration.verify().map_err(unverified)?);
+        let checked = pending.check(registration);
+        checked.map_err(|error| format!("the verified registration: {error:?}"))
+    }
+
+    #[cfg(not(any(test, kestrike_lab)))]
+    fn attach(&mut self, _: &Mappings) -> Result<(), String> {
+        Err(UNSTARTED.to_owned())
+    }
+
+    pub(super) fn finish(&mut self) -> Result<(), String> {
+        let _ = Device::<LinuxPlatform>::untaken(self);
         if self.unstopped {
             return Err("a driver's stop is unproven".to_owned());
         }
@@ -1358,8 +1763,8 @@ impl<'l> Drive<'_, '_, 'l> {
     }
 }
 
-impl<'a, 'l> Device<'a, LinuxPlatform> for Drive<'_, '_, 'l> {
-    type Disk = Capped<SpdkDisk<'l>>;
+impl<'a, 'l, N: Native> Device<'a, LinuxPlatform> for Drive<'_, '_, 'l, N> {
+    type Disk = Capped<SpdkDisk<'l, N>>;
 
     fn admit(&mut self, reach: Reach) -> Result<FreshAdmission, SpdkAttachError> {
         admit_fresh(self.host, self.lock, self.metadata, self.config, reach)
@@ -1370,13 +1775,12 @@ impl<'a, 'l> Device<'a, LinuxPlatform> for Drive<'_, '_, 'l> {
         &mut self,
         kept: Kept,
         _: &'a BufferArena<LinuxPlatform>,
-    ) -> SingleConnected<Capped<SpdkDisk<'l>>> {
-        let unconnected = |refused| Err(ConnectError::Attach(SpdkAttachError::Authority(refused)));
+    ) -> SingleConnected<Capped<SpdkDisk<'l, N>>> {
         let Some(registration) = self.registration.as_mut() else {
-            return unconnected(AdmissionError::Binding);
+            return Err(unauthorized(AdmissionError::Binding));
         };
         let (host, lock, limits) = (self.host, self.lock, self.limits);
-        let connected: SingleConnected<SpdkDisk<'l>> = match kept {
+        let connected: SingleConnected<SpdkDisk<'l, N>> = match kept {
             Kept::Admission(admitted) => {
                 let entry = admitted.entry();
                 let reach = identity_reach(entry.kind, entry.pci);
@@ -1386,7 +1790,7 @@ impl<'a, 'l> Device<'a, LinuxPlatform> for Drive<'_, '_, 'l> {
             Kept::Built(entry) => {
                 let reach = identity_reach(entry.kind, entry.pci);
                 let Ok(record) = LocalSource::local(lock) else {
-                    return unconnected(AdmissionError::Record);
+                    return Err(unauthorized(AdmissionError::Record));
                 };
                 let held = (record, reach, &entry);
                 connect_single_restart(host, lock, registration, self.config, held, limits)
@@ -1414,17 +1818,67 @@ impl<'a, 'l> Device<'a, LinuxPlatform> for Drive<'_, '_, 'l> {
         if let Some(registration) = &self.registration {
             self.started.push(registration.report());
         }
-        match Capped::new(disk, self.bytes) {
-            Ok(capped) => Ok((capped, pair, compared)),
-            Err((error, disk)) => {
-                self.refused = Some(format!("cap: {error:?}"));
-                let _ = self.halt(disk);
-                Err(ConnectError::Attach(SpdkAttachError::Connect))
+        Ok((self.capped(disk)?, pair, compared))
+    }
+
+    #[cfg(any(test, kestrike_lab))]
+    fn install(&mut self, role: Option<Role>) -> Connected<Capped<SpdkDisk<'l, N>>> {
+        let record = match role {
+            Some(Role::Fresh) => None,
+            _ => match LocalSource::local(self.lock) {
+                Ok(record) => Some(record),
+                Err(_) => return Err(unauthorized(AdmissionError::Record)),
+            },
+        };
+        let (Some(pending), Some(registration)) = (self.withheld.take(), &self.registration) else {
+            return Err(unauthorized(AdmissionError::Binding));
+        };
+        let connected = match record {
+            None => pending.install_fresh(self.metadata, registration),
+            Some(record) => pending.install_restart(registration, record),
+        };
+        match connected {
+            Ok((disk, pair)) => Ok((self.capped(disk)?, pair)),
+            Err(ConnectError::Attach(error)) => {
+                noted("attach", &error);
+                self.refused = Some(format!("attach: {error:?}"));
+                Err(ConnectError::Attach(error))
+            }
+            Err(ConnectError::Controller(disk)) => {
+                self.refused = Some("the controller's readiness sample failed".to_owned());
+                Err(ConnectError::Controller(Box::new(self.capped(*disk)?)))
+            }
+            Err(ConnectError::Unready(disk, unready)) => {
+                noted("install", &unready);
+                self.refused = Some(format!("install: {unready:?}"));
+                Err(ConnectError::Unready(
+                    Box::new(self.capped(*disk)?),
+                    unready,
+                ))
             }
         }
     }
 
-    fn stop(&mut self, disk: Capped<SpdkDisk<'l>>) -> Result<(), Cut> {
+    #[cfg(any(test, kestrike_lab))]
+    fn untaken(&mut self) -> Result<(), Cut> {
+        let Some(pending) = self.withheld.take() else {
+            return Ok(());
+        };
+        let halted = match withheld::Handed::Pending(pending).stop(PATIENCE) {
+            Err(unproven) => {
+                let cut = Cut::new(unproven.cause.to_string());
+                std::mem::forget(unproven);
+                Err(cut)
+            }
+            Ok(mut stopped) => (stopped.proof().ok_or_else(|| Cut::new("stop-proof")))
+                .and_then(|proof| self.undone(proof))
+                .and_then(|undone| stopped.detach(&undone).map_err(|_| Cut::new("detach"))),
+        };
+        self.unstopped |= halted.is_err();
+        halted
+    }
+
+    fn stop(&mut self, disk: Capped<SpdkDisk<'l, N>>) -> Result<(), Cut> {
         self.halt(disk.into_inner())
     }
 
@@ -1448,6 +1902,13 @@ fn apart(seats: &Seats, checks: &[usize]) -> Result<usize, String> {
     if shared(owner) || seats.peers.contains(&owner) {
         return Err(format!(
             "seats: processor {owner} is the owner's and another thread's"
+        ));
+    }
+    if let Watch::At(cpu) = seats.watch
+        && (shared(cpu) || cpu == owner || seats.peers.contains(&cpu))
+    {
+        return Err(format!(
+            "seats: processor {cpu} is the watcher's and another thread's"
         ));
     }
     match seats.peers.iter().find(|cpu| shared(**cpu)) {
@@ -1505,6 +1966,7 @@ fn driven(
     (started, unstopped): (&mut Vec<DmaReport>, &mut bool),
 ) -> Result<Report, String> {
     let owner = apart(plan.seats(), plan.product().body_check_cpus())?;
+    super::seconds::times_reads(plan.mapped().kind != DeviceKind::Nvme);
     let seat =
         CpuSet::from_cpus(&[owner]).ok_or("seats: the owner's processor is beyond the mask")?;
     match seat.seat_current() {
@@ -1538,7 +2000,7 @@ fn driven(
     let (lived, mut drive) = {
         let view = plan.view(&arena);
         let fencing = BootClock::default();
-        let device = RefCell::new(Drive {
+        let device = RefCell::new(Drive::<Spdk> {
             host,
             lock,
             metadata,
@@ -1549,7 +2011,14 @@ fn driven(
             started: Vec::new(),
             refused: None,
             unstopped: false,
+            withheld: Default::default(),
         });
+        let attached = match plan.reach() {
+            Reach::Shared => (lock.mappings())
+                .map_err(|error| format!("the mappings: {error:?}"))
+                .and_then(|mappings| device.borrow_mut().attach(&mappings)),
+            Reach::Instance | Reach::Attached => Ok(()),
+        };
         let opened = plan.wire(&storage).and_then(|wire| card.open(wire));
         let unstopped = || false;
         let mut clocks = || -> Result<Box<dyn PhysicalClock>, String> {
@@ -1561,6 +2030,7 @@ fn driven(
             }
         };
         let lived = view.and_then(|view| {
+            attached?;
             let transport = opened?;
             let moved = || card.moved();
             life(Parts {

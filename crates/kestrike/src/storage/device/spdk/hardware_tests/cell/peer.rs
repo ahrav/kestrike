@@ -13,8 +13,8 @@ use super::ops::{Class, Op};
 use crate::net::{
     Caps, Client, ClientConfig, ClientMemory, ClientRequest, DatagramError, Datagrams,
     EndpointConfig, FRAGMENT_LEN, FRAME_OVERHEAD, FetchConfig, FragmentGeometry, HEADER_LEN,
-    KEY_AT, KIND_AT, KeyEntry, Kind, Outcome, Outgoing, OwnerConfig, PacketLease, PacketPool,
-    PeerId, PrepareRefused, Received, Releases, RequestId, SMALL_FRAGMENTS, SessionState,
+    KIND_AT, KeyEntry, Kind, Outcome, Outgoing, OwnerConfig, PacketLease, PacketPool, PeerId,
+    PrepareRefused, REQUEST_AT, Received, Releases, RequestId, SMALL_FRAGMENTS, SessionState,
     ShardRoutes, SupplyRefused, UploadConfig, UploadOutcome, sources,
 };
 use crate::storage::test_platform::TestPlatform;
@@ -62,18 +62,18 @@ impl Wire {
 #[derive(Debug, Clone, Copy)]
 struct Event {
     kind: u8,
-    key: [u8; 32],
+    /// The request the frame names.
+    wire: u64,
     at: u64,
 }
 
 const TAPPED_OUT: [Kind; 4] = [Kind::Get, Kind::PutBegin, Kind::PutData, Kind::Invalidate];
 const TAPPED_IN: [Kind; 2] = [Kind::PutReady, Kind::PutAck];
 
-fn tapped(frame: &[u8], taps: &[Kind]) -> Option<(u8, [u8; 32])> {
+fn tapped(frame: &[u8], taps: &[Kind]) -> Option<(u8, u64)> {
     let kind = *frame.get(KIND_AT)?;
-    let key = frame.get(KEY_AT..KEY_AT + 32)?;
-    (taps.iter().any(|tapped| *tapped as u8 == kind))
-        .then(|| (kind, key.try_into().unwrap_or([0; 32])))
+    let wire = frame.get(REQUEST_AT..)?.first_chunk()?;
+    (taps.iter().any(|tapped| *tapped as u8 == kind)).then(|| (kind, u64::from_be_bytes(*wire)))
 }
 
 struct Link {
@@ -119,10 +119,10 @@ impl<'m> Datagrams<'m> for Link {
             let events = self.events.get_mut();
             let took = self.took.get();
             let read = inside.take(|pieces| {
-                if let Some((kind, key)) = tapped(pieces[0], &TAPPED_IN) {
+                if let Some((kind, wire)) = tapped(pieces[0], &TAPPED_IN) {
                     events.push(Event {
                         kind,
-                        key,
+                        wire,
                         at: took,
                     });
                 }
@@ -199,9 +199,9 @@ impl<'m> Datagrams<'m> for Link {
             inside.hand(posted, len);
             let mut at = None;
             for frame in datagram.header.as_chunks::<HEADER_LEN>().0 {
-                if let Some((kind, key)) = tapped(frame, &TAPPED_OUT) {
+                if let Some((kind, wire)) = tapped(frame, &TAPPED_OUT) {
                     let at = *at.get_or_insert_with(|| (self.clock)().unwrap_or(0));
-                    self.events.get_mut().push(Event { kind, key, at });
+                    self.events.get_mut().push(Event { kind, wire, at });
                 }
             }
             count += 1;
@@ -239,12 +239,48 @@ pub(crate) struct Setup<'e> {
     /// One processor carries both sessions on one thread; two carry one session each.
     pub(crate) cpus: Vec<usize>,
     pub(crate) form: Form,
+    pub(crate) watch: Watch,
+}
+
+/// Who hands a session's finished datagrams over, each at its instant.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Watch {
+    /// The session's own thread, between its other work.
+    #[default]
+    None,
+    /// A thread on the second of the peers' two processors; the first then carries both sessions.
+    Second,
+    /// A thread on a processor of its own.
+    At(usize),
+}
+
+impl Watch {
+    pub(crate) const RULE: &str = "none, second or a processor of its own";
+
+    pub(crate) fn worded(word: &str) -> Option<Self> {
+        match word {
+            "none" => Some(Self::None),
+            "second" => Some(Self::Second),
+            cpu => cpu.parse().ok().map(Self::At),
+        }
+    }
+
+    /// The watcher's processor beside peers on `cpus`. The product's client waits for its instants itself.
+    pub(crate) fn seat(self, form: Form, cpus: &[usize]) -> Option<usize> {
+        match self {
+            _ if form == Form::Client => None,
+            Self::None => None,
+            Self::Second => cpus.get(1).copied(),
+            Self::At(cpu) => Some(cpu),
+        }
+    }
 }
 
 const OPENING: u8 = 1;
 pub(super) const READY: u8 = 2;
 
-const LEAD_NS: u64 = 2_000_000;
+/// From a phase's offer to its first instant: longer than the owner's thread takes to read its journal and its counters at the phase's word.
+const LEAD_NS: u64 = 50_000_000;
 pub(super) const NEAR_NS: u64 = 2_000;
 const WAIT_US: u64 = 10_000_000;
 const INVALIDATE_WAIT_US: u64 = 1_000_000;
@@ -322,24 +358,46 @@ pub(crate) struct Peer<'s> {
     threads: Vec<(Arc<Shared>, Option<ScopedJoinHandle<'s, ()>>)>,
     /// The thread of each send of the latest offer.
     threads_of: Vec<u8>,
+    /// Each thread's answers that `take` has fetched and not handed on.
+    left: [VecDeque<Answer>; PEERS],
     taken: usize,
+    /// The thread that hands the sessions' finished datagrams over. It ends behind theirs.
+    watcher: Option<(Arc<Shared>, Option<ScopedJoinHandle<'s, ()>>)>,
 }
 
 impl<'s> Peer<'s> {
     pub(crate) fn start<'e>(scope: &'s Scope<'s, 'e>, setup: Setup<'e>) -> std::io::Result<Self> {
         let Setup {
-            far,
+            mut far,
             wire,
             bodies,
             classes,
-            cpus,
+            mut cpus,
             form,
+            watch,
         } = setup;
         let mut peer = Self {
             threads: Vec::with_capacity(PEERS),
             threads_of: Vec::new(),
+            left: Default::default(),
             taken: 0,
+            watcher: None,
         };
+        if let Some(cpu) = watch.seat(form, &cpus) {
+            cpus.retain(|peer| *peer != cpu);
+            let watcher = far.watcher(wire.bounds().0);
+            let shared = Arc::new(Shared::default());
+            let state = Arc::clone(&shared);
+            let thread = std::thread::Builder::new()
+                .name("cell-watch".to_owned())
+                .spawn_scoped(scope, move || {
+                    if let Err(failed) = seat(Some(cpu)) {
+                        state.mail().failed.get_or_insert(failed);
+                    }
+                    watcher.run(loads::clock, || state.stopped());
+                })?;
+            peer.watcher = Some((shared, Some(thread)));
+        }
         let mut lanes: Vec<_> = far.ports.into_iter().enumerate().collect();
         let split = if cpus.len() < PEERS { PEERS } else { 1 };
         let mut cpus = cpus.into_iter();
@@ -366,8 +424,8 @@ impl<'s> Peer<'s> {
     }
 
     fn failed(&self) -> Result<(), String> {
-        let mut failed =
-            (self.threads.iter()).filter_map(|(shared, _)| shared.mail().failed.clone());
+        let mut failed = (self.threads.iter().chain(&self.watcher))
+            .filter_map(|(shared, _)| shared.mail().failed.clone());
         failed.next().map_or(Ok(()), Err)
     }
 
@@ -380,13 +438,19 @@ impl<'s> Peer<'s> {
                 return Err("a peer's thread panicked".to_owned());
             }
         }
+        if let Some((shared, thread)) = &mut self.watcher {
+            shared.stop.store(true, Ordering::Release);
+            if thread.take().is_some_and(|thread| thread.join().is_err()) {
+                return Err("the watcher's thread panicked".to_owned());
+            }
+        }
         self.failed()
     }
 }
 
 impl Drop for Peer<'_> {
     fn drop(&mut self) {
-        for (shared, _) in &self.threads {
+        for (shared, _) in self.threads.iter().chain(&self.watcher) {
             shared.stop.store(true, Ordering::Release);
         }
     }
@@ -401,7 +465,7 @@ struct Flight {
     send: usize,
     session: usize,
     id: Option<RequestId>,
-    invalidate: u64,
+    wire: u64,
     until_us: u64,
     op: Op,
     kind: usize,
@@ -426,9 +490,37 @@ pub(super) struct Phase {
     published: usize,
     pub(super) closed: bool,
     waiting: [VecDeque<usize>; 3],
+    /// For each kind, the reading at which the last start took the place that the kind's next send misses, until no send of the kind waits for a place.
+    full: [Option<u64>; 3],
+    /// The reading at the latest start.
+    started: u64,
+    /// Whether every place of a send's kind was taken at its planned instant, or earlier sends of the kind still waited for one.
+    pub(super) waited: Vec<bool>,
+    /// Offer threads share this map. Each key maps to `u64::MAX` during a claimed fill and to `answer.end` after `End::Stored`. Other fill outcomes remove the entry.
+    filled: Arc<Mutex<HashMap<[u8; 32], u64>>>,
 }
 
 impl Phase {
+    pub(super) fn of(
+        (sends, mine, closed): (Arc<[Planned]>, Vec<u32>, bool),
+        filled: Arc<Mutex<HashMap<[u8; 32], u64>>>,
+    ) -> Self {
+        Self {
+            begin: 0,
+            next: 0,
+            answers: vec![None; mine.len()],
+            waited: vec![false; mine.len()],
+            mine,
+            published: 0,
+            closed,
+            waiting: Default::default(),
+            full: [None; 3],
+            started: 0,
+            sends,
+            filled,
+        }
+    }
+
     pub(super) fn send(&self, at: usize) -> Planned {
         self.sends[self.mine[at] as usize]
     }
@@ -455,15 +547,15 @@ impl Phase {
         Ok(now)
     }
 
-    /// A fill behind a get of its key starts behind the get's miss, waits while the get has no answer, and stays unsent behind any other answer.
+    /// A fill with `behind` waits until the preceding get has an answer. It then starts, or stays unsent where `answer` stored `End::Unsent` for it.
     fn stand(&self, at: usize) -> Stand {
         if !self.send(at).behind {
             return Stand::Start;
         }
         match at.checked_sub(1).and_then(|get| self.answers[get]) {
             None => Stand::Wait,
-            Some(get) if get.end_kind.missed() => Stand::Start,
-            Some(_) => Stand::Leave,
+            Some(_) if self.left_out(at) => Stand::Leave,
+            Some(_) => Stand::Start,
         }
     }
 
@@ -471,15 +563,15 @@ impl Phase {
         self.answers[at].is_some_and(|answer| answer.end_kind == End::Unsent)
     }
 
-    /// Starts each send that is due at `now` and finds a place. A closed phase keeps the sends' order; in a paced one a send without a place holds back its own kind alone.
+    /// Starts each send that is due at `until` and finds a place; `now` is the clock's reading. A closed phase keeps the sends' order; in a paced one a send without a place holds back its own kind alone.
     pub(super) fn admit(
         &mut self,
-        now: u64,
+        (now, until): (u64, u64),
         kind_of: impl Fn(&Planned) -> Result<usize, String>,
         mut start: impl FnMut(usize, Planned, usize) -> bool,
     ) -> Result<bool, String> {
         let mut admitted = false;
-        while self.next_due() <= now {
+        while self.next_due() <= until {
             let (at, planned) = (self.next, self.send(self.next));
             let kind = kind_of(&planned)?;
             match self.stand(at) {
@@ -491,25 +583,62 @@ impl Phase {
             self.next += 1;
         }
         for kind in [GETS, LARGE, SMALL] {
-            let mut place = 0;
+            let (mut place, mut short) = (0, false);
             while let Some(&at) = self.waiting[kind].get(place) {
+                let send = self.send(at);
                 match self.stand(at) {
                     Stand::Wait => {
                         place += 1;
                         continue;
                     }
                     Stand::Leave => self.answers[at] = Some(UNSENT),
-                    Stand::Start if start(at, self.send(at), kind) => admitted = true,
-                    Stand::Start => break,
+                    Stand::Start if start(at, send, kind) => {
+                        let instant = self.begin.saturating_add(send.at);
+                        self.waited[at] = self.full[kind].is_some_and(|full| full <= instant);
+                        self.started = now;
+                        admitted = true;
+                    }
+                    Stand::Start => {
+                        self.full[kind].get_or_insert(self.started);
+                        short = true;
+                        break;
+                    }
                 }
                 self.waiting[kind].remove(place);
+            }
+            if !short {
+                self.full[kind] = None;
             }
         }
         Ok(admitted)
     }
 
-    pub(super) fn answer(&mut self, send: usize, answer: Answer) {
-        self.answers[send] = Some(answer);
+    /// A missed get claims its key in `filled` for the fill behind it when the key is absent or its entry is below `answer.sent`. Otherwise, the get marks that fill `End::Unsent`.
+    pub(super) fn answer(&mut self, at: usize, answer: Answer) {
+        self.answers[at] = Some(Answer {
+            waited: self.waited[at],
+            ..answer
+        });
+        let (send, fill) = (self.send(at), at + 1);
+        if send.behind {
+            let mut filled = self.filled.lock().unwrap_or_else(PoisonError::into_inner);
+            match answer.end_kind {
+                End::Stored => filled.insert(send.key, answer.end),
+                _ => filled.remove(&send.key),
+            };
+        } else if fill < self.len() && self.send(fill).behind {
+            let claims = answer.end_kind.missed() && {
+                let mut filled = self.filled.lock().unwrap_or_else(PoisonError::into_inner);
+                let free = (filled.get(&send.key)).is_none_or(|&end| end < answer.sent);
+                if free {
+                    filled.insert(send.key, u64::MAX);
+                }
+                free
+            };
+            if !claims {
+                self.answers[fill] = Some(UNSENT);
+            }
+        }
     }
 
     /// Hands on the answers that stand in the sends' order, and returns whether every send has one.
@@ -542,6 +671,7 @@ const UNSENT: Answer = Answer {
     end: 0,
     own: 0,
     copied: false,
+    waited: false,
     end_kind: End::Unsent,
 };
 
@@ -668,7 +798,7 @@ fn run(
             principal,
             caps: Caps { slots, window },
             fetch: FetchConfig {
-                retry_us: FetchConfig::DEFAULT_RETRY_US,
+                retry_us: WAIT_US,
                 attempts: FetchConfig::DEFAULT_ATTEMPTS,
                 window,
                 boxes,
@@ -700,7 +830,7 @@ fn run(
         bodies,
         classes,
         flights: Vec::new(),
-        keys: HashMap::new(),
+        wires: HashMap::new(),
         retiring: Vec::new(),
         phase: None,
         openings: 0,
@@ -728,7 +858,8 @@ struct Turn<'m, 'e> {
     classes: &'e [Class],
     flights: Vec<Option<Flight>>,
     free: Vec<usize>,
-    keys: HashMap<[u8; 32], Vec<usize>>,
+    /// The flight of each request, by its session, whether it is an INVALIDATE, and the number its frames carry.
+    wires: HashMap<(usize, bool, u64), usize>,
     retiring: Vec<(usize, RequestId)>,
     phase: Option<Phase>,
     openings: u32,
@@ -762,7 +893,7 @@ impl Turn<'_, '_> {
         let now_us = now / 1_000;
         let (wire, classes, begin) = (self.wire, self.classes, phase.begin);
         let admitted = phase.admit(
-            now,
+            (now, now),
             |planned| wire.kind(classes, planned),
             |send, planned, kind| self.start((send, begin), planned, kind, now_us),
         )?;
@@ -820,38 +951,26 @@ impl Turn<'_, '_> {
             let mut events = session.client.transport().events.borrow_mut();
             for event in events.drain(..) {
                 let kind = event.kind;
-                let op = match kind {
-                    kind if kind == Kind::Get as u8 => Op::Get,
-                    kind if kind == Kind::Invalidate as u8 => Op::Invalidate,
-                    _ => Op::Fill,
+                let once = kind == Kind::Invalidate as u8;
+                let slot = self.wires.get(&(at, once, event.wire));
+                let Some(flight) = slot.and_then(|&slot| self.flights[slot].as_mut()) else {
+                    continue;
                 };
-                let slots = self.keys.get(&event.key).map_or(&[][..], Vec::as_slice);
-                for &slot in slots {
-                    let Some(flight) = self.flights[slot].as_mut() else {
-                        continue;
-                    };
-                    if flight.session != at || flight.op != op {
-                        continue;
+                if kind == Kind::PutData as u8 {
+                    if flight.first_data == 0 {
+                        flight.first_data = event.at;
                     }
-                    if kind == Kind::PutData as u8 {
-                        if flight.first_data == 0 {
-                            flight.first_data = event.at;
-                        }
-                        if !flight.acked {
-                            flight.last_data = event.at;
-                        }
-                    } else if kind == Kind::PutReady as u8 {
-                        if flight.ready == 0 {
-                            flight.ready = event.at;
-                        }
-                    } else if kind == Kind::PutAck as u8 {
-                        flight.acked = true;
-                    } else if flight.sent == 0 {
-                        flight.sent = event.at;
-                    } else {
-                        continue;
+                    if !flight.acked {
+                        flight.last_data = event.at;
                     }
-                    break;
+                } else if kind == Kind::PutReady as u8 {
+                    if flight.ready == 0 {
+                        flight.ready = event.at;
+                    }
+                } else if kind == Kind::PutAck as u8 {
+                    flight.acked = true;
+                } else if flight.sent == 0 {
+                    flight.sent = event.at;
                 }
             }
         }
@@ -879,17 +998,17 @@ impl Turn<'_, '_> {
                 Op::Get => client
                     .get_intended(planned.key, metadata, body, due_us, now_us, WAIT_US)
                     .ok()
-                    .map(|id| (Some(id), 0)),
+                    .and_then(|id| Some((Some(id), client.get_wire(id)?))),
                 Op::Fill => client
                     .put(planned.key, CacheVersion(0), now_us, WAIT_US)
                     .ok()
-                    .map(|id| (Some(id), 0)),
+                    .and_then(|id| Some((Some(id), client.put_wire(id)?))),
                 Op::Invalidate => client
                     .invalidate(planned.key, 0, 0)
                     .ok()
                     .map(|request| (None, request)),
             };
-            let Some((id, invalidate)) = started else {
+            let Some((id, wire)) = started else {
                 continue;
             };
             session.held[kind] += 1;
@@ -897,7 +1016,7 @@ impl Turn<'_, '_> {
                 send,
                 session: at,
                 id,
-                invalidate,
+                wire,
                 until_us: now_us.saturating_add(INVALIDATE_WAIT_US),
                 op: planned.op,
                 kind,
@@ -916,7 +1035,7 @@ impl Turn<'_, '_> {
                 self.flights.len() - 1
             });
             self.flights[slot] = Some(flight);
-            self.keys.entry(planned.key).or_default().push(slot);
+            self.wires.insert((at, id.is_none(), wire), slot);
             return true;
         }
         false
@@ -945,13 +1064,7 @@ impl Turn<'_, '_> {
             }
         }
         for (at, done) in invalidated {
-            let slots = self.keys.get(&done.key).map_or(&[][..], Vec::as_slice);
-            let found = slots.iter().copied().find(|&slot| {
-                self.flights[slot].as_ref().is_some_and(|flight| {
-                    flight.session == at && flight.id.is_none() && flight.invalidate == done.request
-                })
-            });
-            if let Some(slot) = found {
+            if let Some(&slot) = self.wires.get(&(at, true, done.request)) {
                 self.end(phase, slot, End::Stored);
             }
         }
@@ -1035,30 +1148,29 @@ impl Turn<'_, '_> {
             0 => 0,
             ready => flight.last_data.saturating_sub(ready),
         };
-        phase.answers[flight.send] = Some(Answer {
-            sent: flight.sent,
-            first_data: flight.first_data,
-            end: match end_kind {
-                End::Unanswered => 0,
-                _ => session.client.transport().took.get(),
+        phase.answer(
+            flight.send,
+            Answer {
+                sent: flight.sent,
+                first_data: flight.first_data,
+                end: match end_kind {
+                    End::Unanswered => 0,
+                    _ => session.client.transport().took.get(),
+                },
+                own,
+                copied: flight.op == Op::Fill,
+                waited: false,
+                end_kind,
             },
-            own,
-            copied: flight.op == Op::Fill,
-            end_kind,
-        });
+        );
         session.held[flight.kind] -= 1;
         if let Some(id) = flight.id
             && !session.client.retire(id)
         {
             self.retiring.push((flight.session, id));
         }
-        let key = phase.send(flight.send).key;
-        if let Some(slots) = self.keys.get_mut(&key) {
-            slots.retain(|&held| held != slot);
-            if slots.is_empty() {
-                self.keys.remove(&key);
-            }
-        }
+        self.wires
+            .remove(&(flight.session, flight.id.is_none(), flight.wire));
         self.free.push(slot);
     }
 }
@@ -1094,17 +1206,9 @@ impl loads::Peer for Peer<'_> {
         }
         let closed = sends.last().is_none_or(|last| last.at == 0);
         let sends: Arc<[Planned]> = sends.into();
+        let filled = Arc::default();
         let mut phases: Vec<_> = (mine.into_iter())
-            .map(|mine| Phase {
-                begin: 0,
-                next: 0,
-                answers: vec![None; mine.len()],
-                mine,
-                published: 0,
-                closed,
-                waiting: Default::default(),
-                sends: Arc::clone(&sends),
-            })
+            .map(|mine| Phase::of((Arc::clone(&sends), mine, closed), Arc::clone(&filled)))
             .collect();
         let mut mails: Vec<_> = (self.threads.iter())
             .map(|(shared, _)| shared.mail())
@@ -1124,11 +1228,14 @@ impl loads::Peer for Peer<'_> {
 
     fn take(&mut self, into: &mut Vec<Answer>) -> Result<bool, String> {
         self.failed()?;
-        let mut mails: Vec<_> = (self.threads.iter())
-            .map(|(shared, _)| shared.mail())
-            .collect();
+        // The queues are swapped out under the lock and read behind it: `into` grows by copies that would hold a peer's thread at its next answers.
+        for ((shared, _), left) in self.threads.iter().zip(&mut self.left) {
+            if left.is_empty() {
+                std::mem::swap(&mut shared.mail().answers, left);
+            }
+        }
         while let Some(&thread) = self.threads_of.get(self.taken) {
-            let Some(answer) = mails[usize::from(thread)].answers.pop_front() else {
+            let Some(answer) = self.left[usize::from(thread)].pop_front() else {
                 break;
             };
             into.push(answer);

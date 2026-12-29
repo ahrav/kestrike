@@ -821,7 +821,6 @@ pub(super) fn record(
         .as_ref()
         .map(|early| json!({"owner": early.owner, "at_ns": early.at_ns, "why": early.why}));
     let record = json!({
-        "counts": "a run and no row: no figure of it is counted",
         "owners_count": owners.len(),
         "over": served.over,
         "shared_medium": shared_medium,
@@ -890,15 +889,18 @@ fn figure(span_ns: u64, times: &mut Times) -> (u64, Value) {
     (per_second, stated)
 }
 
-fn fell(op: Op, paced: bool, owner: &Offered<'_>) -> (u64, u64) {
-    let (mut refused, mut late) = (0, 0);
+/// The refused sends, those that the peer began late, and those that were late since every place in the owner was taken.
+fn fell(op: Op, paced: bool, owner: &Offered<'_>) -> [u64; 3] {
+    let [mut refused, mut late, mut waited] = [0; 3];
     for (send, answer) in owner.counted().filter(|(send, _)| send.op == op) {
         refused += u64::from(matches!(answer.end_kind, End::Refused(_)));
         let due = owner.begin.saturating_add(send.at);
         let behind = answer.sent.saturating_sub(due);
-        late += u64::from(paced && answer.sent != 0 && behind > owner.late_ns);
+        let behind = paced && answer.sent != 0 && behind > owner.late_ns;
+        late += u64::from(behind && !answer.waited);
+        waited += u64::from(behind && answer.waited);
     }
-    (refused, late)
+    [refused, late, waited]
 }
 
 fn shared(op: Op, paced: bool, (begin, end): (u64, u64), owners: &[Offered<'_>]) -> Option<Value> {
@@ -917,13 +919,16 @@ fn shared(op: Op, paced: bool, (begin, end): (u64, u64), owners: &[Offered<'_>])
         each.push(times);
     }
     let span = end - begin;
-    let (mut refused, mut late) = (0_u64, 0_u64);
+    const FELL: [&str; 3] = ["refused", "late", "waited_for_a_place"];
+    let mut fallen = [0_u64; 3];
     let mut stated = Vec::with_capacity(owners.len());
     for (owner, times) in owners.iter().zip(each.iter_mut()) {
         let (rate, mut figure) = figure(span, times);
         let fell = fell(op, paced, owner);
-        (figure["refused"], figure["late"]) = (json!(fell.0), json!(fell.1));
-        (refused, late) = (refused.saturating_add(fell.0), late.saturating_add(fell.1));
+        for (at, name) in FELL.into_iter().enumerate() {
+            figure[name] = json!(fell[at]);
+            fallen[at] = fallen[at].saturating_add(fell[at]);
+        }
         stated.push((rate, figure));
     }
     let least = (stated.iter().enumerate()).min_by_key(|(_, (rate, _))| *rate);
@@ -931,7 +936,9 @@ fn shared(op: Op, paced: bool, (begin, end): (u64, u64), owners: &[Offered<'_>])
         json!({"owner": owner, "per_second": rate, "p99_ns": stated["p99_ns"]})
     });
     let mut sum = figure(span, &mut pooled).1;
-    (sum["refused"], sum["late"]) = (json!(refused), json!(late));
+    for (name, count) in FELL.into_iter().zip(fallen) {
+        sum[name] = json!(count);
+    }
     Some(json!({
         "owners": stated.iter().map(|(_, stated)| stated).collect::<Vec<_>>(),
         "sum": sum,

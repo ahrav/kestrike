@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 use super::cap::Capped;
 use super::counted::{asked, beside, form_of, late_ns, logged, said, seated, stand, unattended};
 use super::loads::{Ask, Load, Pace, Tenure};
+use super::loads_tape::restarted;
 use super::measure_tests::{inputs, provenance, released, whole};
 use super::ops::{BLOCK, BLOCKS, Class, Compare, Op, Pool, Request};
 use super::owner::{CellRig, Cut};
@@ -13,7 +14,8 @@ use super::peer::Form;
 use super::phases::Ran;
 use super::record::{Attached, Provenance, Shipped, cell_ended};
 use super::shipped::{
-    Behind, Card, Control, Device, KILLED, Marks, Parts, Plan, Report, Seats, Sign, Sizes, life,
+    Behind, Card, Control, Device, KILLED, LeftOut, Marks, Parts, Passed, Plan, Report, Seats,
+    Sign, Sizes, counts, life,
 };
 use super::sim::Sim;
 use super::timed::Row;
@@ -23,8 +25,10 @@ use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::InstanceId;
 use crate::failover::records::Reach;
 use crate::failover::restart::LocalSource;
+use crate::host::duties::Passes;
 use crate::host::duties::capture_tests::waiting_for_its_write;
 use crate::host::fencer::Kept;
+use crate::net::put_turn_tests::taking_one_verdict_each;
 use crate::storage::device::connect::{Compared, ConnectError, FreshAdmission, SingleConnected};
 use crate::storage::device::sim::{Media, SimDisk};
 use crate::storage::owner_fixture::TestPlatform;
@@ -40,6 +44,7 @@ const SIZES: Sizes = Sizes {
     keys_max: 1024,
     object_bytes: 253_888,
     engine_bytes: crate::host::config::ENGINE_BYTES,
+    rates: None,
 };
 
 pub(super) fn entry(kind: DeviceKind) -> NvmeBinding {
@@ -55,8 +60,16 @@ pub(super) fn entry(kind: DeviceKind) -> NvmeBinding {
     }
 }
 
-fn facts(capacity: u64) -> Option<AttachFacts> {
-    let (kind, shape) = crate::host::plan::planned_shape("nvme");
+fn facts(kind: DeviceKind) -> fn(u64) -> Option<AttachFacts> {
+    match kind {
+        DeviceKind::Nvme => |capacity| facts_of("nvme", capacity),
+        DeviceKind::Hdd => |capacity| facts_of("hdd", capacity),
+        DeviceKind::Ebs => |capacity| facts_of("ebs", capacity),
+    }
+}
+
+fn facts_of(word: &str, capacity: u64) -> Option<AttachFacts> {
+    let (kind, shape) = crate::host::plan::planned_shape(word);
     let mut facts = facts_for(capacity, shape.buffer_bytes);
     facts.kind = kind;
     facts.identify.grant(QueueGrant {
@@ -186,7 +199,7 @@ fn lived(
     let view = ground.plan.view(&arena).expect("the receive view");
     let fencing = BootClock::default();
     let mut sim = Sim::new(&arena, SIZES.volume_bytes);
-    sim.facts = Some(facts);
+    sim.facts = Some(facts(ground.mapped.kind));
     sim.depth = ground.plan.product().depth();
     if let Some(media) = &ground.media {
         sim.media = Rc::clone(media);
@@ -252,6 +265,10 @@ const CLASSES: [Class; 2] = [
 ];
 
 fn load() -> Load {
+    load_of(KEYS)
+}
+
+fn load_of(keys: u64) -> Load {
     let rows = |op| {
         let row = |key| Row {
             offset_us: None,
@@ -262,7 +279,7 @@ fn load() -> Load {
                 class: (key % 2) as usize,
             },
         };
-        (0..KEYS).map(row).collect::<Vec<_>>()
+        (0..keys).map(row).collect::<Vec<_>>()
     };
     let pool = Pool::drawn(7, 200_064, BLOCKS * BLOCK * 64).expect("a pool");
     let (laid, asked) = (rows(Op::Fill), rows(Op::Get));
@@ -339,10 +356,24 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
             &report.drive_seconds,
             &report.journal,
             &report.evicted,
+            &report.passes,
+            &report.stood,
+            &report.commands,
         ];
-        assert_eq!(phased.map(Vec::len), [asks.len(); 5], "{report:?}");
+        assert_eq!(phased.map(Vec::len), [asks.len(); 8], "{report:?}");
+        for phase in &report.phase_work {
+            let of = |path: &str| phase.pointer(path).and_then(serde_json::Value::as_u64);
+            let of = |path: &str| of(path).unwrap_or_else(|| panic!("{path}: {phase}"));
+            assert_eq!(of("/worked") + of("/left_out/turns"), of("/turns"));
+            assert_eq!(
+                of("/busy_ns") + of("/own_ns") + of("/left_out/ns"),
+                of("/wall_ns"),
+                "{phase}"
+            );
+        }
         let (passed, record) = said(&turned, (incarnation as usize, Some(7)), tenure);
         assert!(passed, "{record}");
+        assert_eq!(record["compare"], "edges", "{start}");
         records.push(record);
     }
 
@@ -380,15 +411,26 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
         ("store", records[2]["store"].clone()),
         ("owner_code", "of the product".into()),
         ("owner_record", "cell-shipped".into()),
-        ("late_ns", 1_000.into()),
+        ("late_ns", 10_000.into()),
+        ("compare", "edges".into()),
+        ("turn", serde_json::json!({"word": "plan"})),
+        (
+            "bodies",
+            serde_json::json!({
+                "word": "packets",
+                "begins": "at its BEGIN, every fragment ready",
+                "arrival": "in the turn",
+            }),
+        ),
         ("gets_left_out", 7.into()),
+        ("volume_full", false.into()),
         (
             "owner_phases",
             serde_json::json!([
-                {"life": 1, "phase": "lay", "evicted": 0, "standing_missed": 0},
-                {"life": 1, "phase": "hits", "evicted": 0, "standing_missed": 0},
-                {"life": 2, "phase": "hits", "evicted": 0, "standing_missed": 0},
-                {"life": 3, "phase": "hits", "evicted": 0, "standing_missed": 0},
+                {"life": 1, "phase": "lay", "evicted": 0, "standing_missed": 0, "set_read": "as laid"},
+                {"life": 1, "phase": "hits", "evicted": 0, "standing_missed": 0, "set_read": "as laid"},
+                {"life": 2, "phase": "hits", "evicted": 0, "standing_missed": 0, "set_read": "as the owner left it"},
+                {"life": 3, "phase": "hits", "evicted": 0, "standing_missed": 0, "set_read": "as the owner left it"},
             ]),
         ),
     ];
@@ -398,10 +440,114 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
     assert!(records[2]["store"]["calls"].as_u64() > Some(0));
 }
 
+/// The plan holds 1,024 keys, so the owner evicts at least 140 of the 1,164 that the first life fills. The owner behind the
+/// stop answers each key that the first one answered, but for as many as were evicted.
 #[test]
-fn a_send_is_late_from_a_millisecond_on_hdd_and_from_a_microsecond_on_nvme_and_ebs() {
+fn a_restart_on_a_full_volume_of_hdd_and_nvme_serves_what_the_owner_ahead_of_it_answered() {
+    const LAID: u64 = 1_100;
+    const FILLS: u64 = 64;
+    for kind in [DeviceKind::Hdd, DeviceKind::Nvme] {
+        let _supplied = crate::storage::device::assume_supplies(kind);
+        let turned = asked(&words(&product())).expect("the words read");
+        let turned = turned.expect("the product's owner is named").over(true);
+        let (mut ground, mut load) = (ground(kind, 0), load_of(LAID).filling(0));
+        let (ahead, behind) = restarted(FILLS);
+        let (mut answered, mut evicted) = (0, 0);
+        for (incarnation, asks) in [(1, &ahead[..]), (2, &behind[..])] {
+            let mut tenure = lived(&mut ground, incarnation, &mut load, (asks, false));
+            assert_eq!(tenure.cut, None, "{kind:?}: {:?}", tenure.report);
+            let report = tenure.report.clone().expect("the owner's report");
+            logged(&report, &mut tenure.phases);
+            load.stopped(report.evicted_behind("held", &tenure.phases));
+            let last = tenure.phases.last().expect("the last phase");
+            let counts = (last.name, last.offered, last.ended, last.missed);
+            let counted: Vec<u64> = report
+                .evicted
+                .iter()
+                .filter_map(serde_json::Value::as_u64)
+                .collect();
+            evicted += counted.iter().sum::<u64>();
+            if incarnation == 1 {
+                assert_eq!((counts.0, counts.1), ("held", LAID + FILLS), "{kind:?}");
+                assert_eq!(counts.2 + counts.3, LAID + FILLS, "{kind:?}");
+                assert!(
+                    counts.2 <= SIZES.keys_max && evicted >= 140,
+                    "{kind:?} {counts:?}"
+                );
+                answered = counts.2;
+            } else {
+                assert_eq!((counts.0, counts.1), ("kept", answered), "{kind:?}");
+                assert_eq!(report.start, "warm", "{kind:?}");
+            }
+            let (passed, record) = said(&turned, (incarnation as usize, None), tenure);
+            assert!(passed, "{kind:?}: {record}");
+        }
+    }
+}
+
+#[test]
+fn a_phase_states_the_passes_between_its_own_ends_and_the_longest_that_ended_inside_it() {
+    let at = |begun, ended, last_us| Passes {
+        begun,
+        ended,
+        last_us,
+    };
+    let stated = |begun: u64, ended: u64, longest_ms: u64, at_the_end: &str| {
+        serde_json::json!({
+            "begun": begun,
+            "ended": ended,
+            "longest_ms": longest_ms,
+            "at_the_end": at_the_end,
+        })
+    };
+    let mut passed = Passed::default();
+    for turn in [at(1, 0, 0), at(1, 1, 90_000)] {
+        passed.turned(turn);
+    }
+    assert_eq!(passed.closed(), stated(1, 1, 90, "no pass"));
+    for turn in [
+        at(1, 1, 90_000),
+        at(2, 1, 90_000),
+        at(2, 2, 30_000),
+        at(3, 3, 12_999),
+        at(4, 3, 12_999),
+    ] {
+        passed.turned(turn);
+    }
+    assert_eq!(passed.closed(), stated(3, 2, 30, "a pass at work"));
+    passed.turned(at(4, 3, 12_999));
+    assert_eq!(passed.closed(), stated(0, 0, 0, "a pass at work"));
+}
+
+#[test]
+fn the_cell_attaches_nvme_and_hdd_under_the_allowance_of_the_product_s_plan() {
+    for kind in [DeviceKind::Nvme, DeviceKind::Hdd] {
+        let _supplied = crate::storage::device::assume_supplies(kind);
+        let planned = ground(kind, 0).plan.product().allowance();
+        let budget = super::binding::attach_budget(kind.name());
+        assert_eq!(budget, planned, "{kind:?}");
+    }
+}
+
+#[test]
+fn a_send_is_late_past_a_millisecond_on_hdd_10_microseconds_on_nvme_and_5_on_ebs() {
     let bounds = [DeviceKind::Hdd, DeviceKind::Nvme, DeviceKind::Ebs].map(late_ns);
-    assert_eq!(bounds, [1_000_000, 1_000, 1_000]);
+    assert_eq!(bounds, [1_000_000, 10_000, 5_000]);
+}
+
+/// The plan admits several fills of a session at once, so a fill takes the place of one that ended while others are
+/// under way. What the peer noted for the ended fill then meets a fill whose serial the owner has not named.
+#[test]
+fn a_lay_of_more_fills_than_the_plan_has_places_ends_with_each_one_stored() {
+    let kind = DeviceKind::Nvme;
+    let _supplied = crate::storage::device::assume_supplies(kind);
+    let tenure = lived(
+        &mut ground(kind, 0),
+        1,
+        &mut load_of(400),
+        (&[Ask::Standing], false),
+    );
+    assert_eq!((&tenure.cut, tenure.phases[0].ended), (&None, 400));
 }
 
 /// Two nodes of eight processors, two a core: `n` and `n + 8` share a core, and node 1 holds the odd numbers.
@@ -429,7 +575,9 @@ fn seats_keep_the_owner_s_core_and_each_peer_s_core_to_themselves_on_the_owner_s
     );
 }
 
-fn words<'w>(pairs: &'w [(&'w str, String)]) -> impl Fn(&str) -> Option<std::ffi::OsString> + 'w {
+pub(super) fn words<'w>(
+    pairs: &'w [(&'w str, String)],
+) -> impl Fn(&str) -> Option<std::ffi::OsString> + 'w {
     |name| {
         let short = name.strip_prefix("KESTRIKE_CELL_")?;
         let (_, word) = pairs.iter().find(|(named, _)| *named == short)?;
@@ -510,7 +658,7 @@ fn a_turn_in_which_a_pass_waits_for_its_write_is_no_work() {
     let mut sign = Sign::default();
     let (mut waited, mut counted, mut stepped) = (0, 0, 0);
     waiting_for_its_write(500, |duties, waits| {
-        let works = u64::from(sign.works(duties, (0, 0)));
+        let works = u64::from(sign.works(duties, [0; 4]));
         match waits {
             true => (waited, counted) = (waited + 1, counted + works),
             false => stepped += works,
@@ -520,6 +668,42 @@ fn a_turn_in_which_a_pass_waits_for_its_write_is_no_work() {
     assert!(
         stepped >= 4,
         "the walk, the encode's start, its end and the write each count: {stepped}"
+    );
+}
+
+#[test]
+fn a_turn_that_takes_a_verdict_or_runs_upkeep_is_work_with_no_datagram() {
+    let mut sign = Sign::default();
+    let (mut calls, mut verdicts) = (0, 0);
+    let (mut others, mut upkeep, mut counted) = (0, 0, 0);
+    taking_one_verdict_each(500, |owner, takes| {
+        let works = u64::from(sign.moved(counts(owner, 0)));
+        let ran = u64::from(owner.maintenance_calls() > calls);
+        calls = owner.maintenance_calls();
+        match takes {
+            true => verdicts += works,
+            false => (others, upkeep, counted) = (others + 1, upkeep + ran, counted + works),
+        }
+    });
+    assert_eq!(verdicts, 500);
+    assert_eq!((others, counted), (1_500, upkeep));
+    assert!(
+        (1..others).contains(&upkeep),
+        "upkeep ran in {upkeep} turns"
+    );
+}
+
+#[test]
+fn the_turns_left_out_state_their_time_above_the_shortest_of_them() {
+    let mut left = LeftOut::default();
+    for ns in [700, 250, 300, 250] {
+        left.take(ns);
+    }
+    assert_eq!(
+        left.stated(),
+        serde_json::json!({
+            "turns": 4, "ns": 1_500, "longest_ns": 700, "shortest_ns": 250, "over_shortest_ns": 500,
+        })
     );
 }
 
@@ -552,7 +736,7 @@ const STEPS: [&str; 23] = [
 ];
 
 /// Each reach of a file of the counted command into the product's owner, with its reason.
-const REACHES: [(&str, &str, &str); 33] = [
+const REACHES: [(&str, &str, &str); 42] = [
     (
         "shipped.rs",
         "owner.volume_disk",
@@ -562,6 +746,21 @@ const REACHES: [(&str, &str, &str); 33] = [
         "shipped.rs",
         "owner.volume_format_id",
         "reads the format of the roots",
+    ),
+    (
+        "shipped.rs",
+        "counts(owner",
+        "a reader over a shared borrow",
+    ),
+    (
+        "shipped.rs",
+        "owner.verdicts_taken",
+        "reads a count: a verdict settles a fragment or a hit with no datagram and no drive command",
+    ),
+    (
+        "shipped.rs",
+        "owner.maintenance_calls",
+        "reads a count: an upkeep call evicts or certifies with no datagram and no drive command",
     ),
     (
         "shipped.rs",
@@ -637,18 +836,40 @@ const REACHES: [(&str, &str, &str); 33] = [
         "journal(owner",
         "a reader over a shared borrow",
     ),
+    ("shipped.rs", "owner.authority_refusal", "reads a cause"),
+    (
+        "shipped.rs",
+        "owner.authority_report_counts",
+        "reads a count",
+    ),
     ("shipped.rs", "owner.body_check_threads", "reads a count"),
     (
         "shipped.rs",
         "duties.pass_stepped",
         "compares where the pass stands with where it stood a turn before",
     ),
+    ("shipped.rs", "duties.passes", "reads counts"),
+    (
+        "shipped.rs",
+        "standing(owner",
+        "a reader over a shared borrow",
+    ),
     ("shipped.rs", "owner.hits_hashed", "reads a count"),
     ("shipped.rs", "owner.put_report", "reads counters"),
     ("shipped.rs", "owner.report", "reads counters"),
     ("shipped.rs", "owner.serve_report", "reads counters"),
+    (
+        "shipped.rs",
+        "owner.serving_window",
+        "reads the window's start",
+    ),
     ("shipped.rs", "owner.storage", "reads the journal's log"),
     ("shipped.rs", "owner.volume_report", "reads counters"),
+    (
+        "shipped.rs",
+        "owner.window_basis",
+        "reads what renews the window",
+    ),
     (
         "shipped.rs",
         "refusals(owner",

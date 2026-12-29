@@ -24,7 +24,7 @@ use super::super::{Binder, Host, spawn_quiet};
 use super::gated::{
     ByRecord, Lined, Mained, Noted, OTHER_CAUSE, OWNER_CASE, PROCESS, Process, UNREAD_STATUS,
     Unkilled, by_kill, counted, exit_of, kind_stated, main_of, on_disk, owner_with, prepare_by,
-    recording, started, started_at, wait_status,
+    prepare_each, recording, started, started_at, wait_status,
 };
 use super::{KIND, Local, SERIAL, VOLUME};
 use crate::failover::records::Reach;
@@ -608,7 +608,7 @@ fn each_entry_runs_under_the_kind_s_label_and_the_shared_commands() {
 
 /// `prepare` lays the cycle's record for a local NVMe disk and for an `st1` volume, under the volume the kind
 /// states, and exits 2 with nothing laid for kind `hdd` with a stated serial. A `prepare` that hands every
-/// kind on lays a record for the third.
+/// kind on lays a record for the third. A volume of kind `ebs` takes the record of shared reach.
 #[test]
 fn prepare_lays_no_record_for_a_directly_attached_rotating_disk() {
     let host = Host::system();
@@ -640,7 +640,16 @@ fn prepare_lays_no_record_for_a_directly_attached_rotating_disk() {
             7
         };
         assert_eq!(prepare_by(&var(pairs), &host, laid), 7, "{pairs:?}");
+        assert_eq!(prepare_each(&var(pairs), &host, laid), 7, "{pairs:?}");
     }
+    let shared = |stated: Var<'_>, signed: Reach| {
+        assert_eq!(stated(&Reader::name(VOLUME)), Some(st1.1.into()));
+        assert_eq!(signed, Reach::Shared);
+        7
+    };
+    let ebs = var(&[st1, (KIND, "ebs")]);
+    assert_eq!(prepare_each(&ebs, &host, shared), 7);
+    assert_eq!(prepare_each(&direct, &host, unlaid), 2);
 }
 
 /// A process whose wait status was collected ahead of the kill's read ends the kill with `PROCESS`, no

@@ -12,7 +12,7 @@ use super::observed::{made, quoted, snapshot, started};
 /// Each model under `quint/` with the names `properties` prints for it: the property of each
 /// passing, unmutated check or simulation of the model's family, and each name of the model that
 /// such a property reaches through its conjuncts.
-const MODELS: [(&str, &[&str]); 56] = [
+const MODELS: [(&str, &[&str]); 57] = [
     (
         "allowance.qnt",
         &[
@@ -129,6 +129,7 @@ const MODELS: [(&str, &[&str]); 56] = [
             "LoadKeepsRecords",
             "LoadTakesItsOwn",
             "LossIsTold",
+            "NamedSlotIsNotWritten",
             "NamedSlotStands",
             "PayloadStands",
             "PlaceHasNoEarlierWrite",
@@ -596,6 +597,24 @@ const MODELS: [(&str, &[&str]); 56] = [
             "UncertifiedBounded",
             "UnnamedHoldsNothing",
             "closedSafety",
+            "safety",
+        ],
+    ),
+    (
+        "tail.qnt",
+        &[
+            "EndedFillIsUnlisted",
+            "FailedPageIsKept",
+            "HandedOutIsUnnamed",
+            "HitServesItsOwnBytes",
+            "ListedIsWritten",
+            "LostPageIsHeld",
+            "LostPageLosesItsOwnersAlone",
+            "OtherOwnersStand",
+            "PageWaitsOneTurnAtMost",
+            "TailIsWrittenOnce",
+            "UnitWaitsForItsWrites",
+            "progress",
             "safety",
         ],
     ),

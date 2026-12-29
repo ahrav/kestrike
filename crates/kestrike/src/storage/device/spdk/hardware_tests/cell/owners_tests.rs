@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use super::cap::Capped;
-use super::counted::{Seated, Several, asked as asked_of, late_ns, unattended, unmarked};
+use super::counted::{Seated, Several, asked as asked_of, late_ns, load_of, unattended, unmarked};
 use super::lent::entered;
 use super::loads::{Answer, Ask, End, Load, Pace, Planned, Stated, Tenure};
 use super::ops::{BLOCK, BLOCKS, Class, Compare, Op, Pool, Request};
@@ -13,7 +13,7 @@ use super::owner_tests::Scratch;
 use super::owners::{
     Laid, Lease, Member, Offered, Ranges, Served, judged, lived, phase, record, run, seated,
 };
-use super::peer::Form;
+use super::peer::{Form, Watch};
 use super::shipped::{Behind, Device, KILLED, Plan, Report, Seats, Sizes};
 use super::sim::Sim;
 use super::timed::Row;
@@ -44,6 +44,7 @@ const SIZES: Sizes = Sizes {
     keys_max: 1024,
     object_bytes: 253_888,
     engine_bytes: crate::host::config::ENGINE_BYTES,
+    rates: None,
 };
 const KEYS: u64 = 8;
 const THEIRS: u64 = 256;
@@ -398,19 +399,20 @@ impl Ranges for Simulated {
     }
 }
 
+fn row(op: Op, key: u64) -> Row {
+    Row {
+        offset_us: None,
+        request: Request {
+            op,
+            key,
+            version: 1,
+            class: 0,
+        },
+    }
+}
+
 fn load(at: u64) -> Load {
-    let rows = |op| {
-        let row = |key| Row {
-            offset_us: None,
-            request: Request {
-                op,
-                key,
-                version: 1,
-                class: 0,
-            },
-        };
-        (0..KEYS).map(row).collect::<Vec<_>>()
-    };
+    let rows = |op| (0..KEYS).map(move |key| row(op, key)).collect::<Vec<_>>();
     let pool = Pool::drawn(7 + at, CLASS.staged(), BLOCKS * BLOCK * 64).expect("a pool");
     let (laid, asked) = (rows(Op::Fill), rows(Op::Get));
     let late = late_ns(DeviceKind::Nvme);
@@ -758,6 +760,7 @@ fn answered(sent: u64, end: u64, end_kind: End) -> Answer {
         end,
         own: 0,
         copied: false,
+        waited: false,
         end_kind,
     }
 }
@@ -798,6 +801,7 @@ fn a_phase_s_sum_counts_each_owner_s_ends_inside_the_window_that_all_share() {
         serde_json::json!({
             "count": count, "per_second": per_second,
             "p50_ns": p50, "p90_ns": 3_000, "p99_ns": 3_000, "refused": 0, "late": 0,
+            "waited_for_a_place": 0,
         })
     };
     let hits = &stated["hits"];
@@ -881,6 +885,7 @@ fn placed(
         node: Some(0),
         peers: threads.1.to_vec(),
         form: Form::Laid,
+        watch: Watch::None,
     };
     let at = (setup.state.as_path(), instance);
     Plan::of_owner(&SIZES, &drive.drive, at, seats, 0, (owners, index)).unwrap()
@@ -1009,6 +1014,47 @@ fn the_words_of_two_owners_name_their_count_their_seats_their_state_and_the_reco
     assert!(beside.starts_with("KESTRIKE_CELL_OWNERS: "), "{beside}");
     let alone = worded(&[("OWNERS_STATE", "/var/lib/owners")]).expect_err("no count");
     assert_eq!(alone, "KESTRIKE_CELL_OWNERS_STATE: set with no OWNERS");
+}
+
+/// A load of several owners that compared every hit whole, whatever the run's word, spends the peers' processors on it.
+#[test]
+fn the_load_of_each_owner_takes_the_run_s_compare_and_reads_its_own_keys_whole() {
+    let compared = |word: Option<&'static str>| {
+        let mut words = vec![
+            ("OWNER", "product"),
+            ("SINCE_TRIM_BYTES", "0"),
+            ("BESIDE_RELEASE", "{}"),
+        ];
+        words.extend(word.map(|word| ("COMPARE", word)));
+        let words: std::collections::HashMap<String, std::ffi::OsString> = (words.into_iter())
+            .map(|(name, word)| (format!("KESTRIKE_CELL_{name}"), word.into()))
+            .collect();
+        let turned = asked_of(&|name| words.get(name).cloned()).unwrap().unwrap();
+        let rows = |op| (0..256).map(move |key| row(op, key)).collect::<Vec<_>>();
+        let (laid, open) = (rows(Op::Fill), rows(Op::Get));
+        let of = (DeviceKind::Nvme, 7);
+        let mut load = load_of(&turned, (&laid, &open), (&[CLASS], None), of).unwrap();
+        load.phase(Ask::Standing).unwrap();
+        let mut whole = |ask| {
+            let sends = load.phase(ask).unwrap().sends;
+            sends
+                .iter()
+                .filter(|send| send.compare == Compare::Whole)
+                .count()
+        };
+        let hits = Ask::Hits {
+            pace: Pace::Closed,
+            sends: 256,
+        };
+        (whole(Ask::Own), whole(hits))
+    };
+    let (own, hits) = compared(None);
+    assert_eq!(own, 256, "every byte of an own key is read");
+    assert!(
+        hits < 64,
+        "{hits} of 256 hits are read whole under the edges"
+    );
+    assert_eq!(compared(Some("whole")), (256, 256));
 }
 
 /// The first whole run on a drive ended with 1, since the judge of samples was handed the empty file of a run that takes

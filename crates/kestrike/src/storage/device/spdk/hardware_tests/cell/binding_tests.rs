@@ -728,7 +728,7 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         ("exercise_tests.rs".to_owned(), 1),
         ("holds_tests/gone.rs".to_owned(), 1),
         ("journal_tests.rs".to_owned(), 1),
-        ("measure.rs".to_owned(), 1),
+        ("measure.rs".to_owned(), 2),
         ("measure_steps_tests.rs".to_owned(), 2),
         ("measure_tests.rs".to_owned(), 1),
         ("merge_tests.rs".to_owned(), 2),
@@ -1089,6 +1089,7 @@ fn the_record_items_that_the_shared_files_name_are_items_of_the_start_commit() {
         "owners_tests.rs",
         "shipped.rs",
         "shipped_tests.rs",
+        "shipped_ebs_tests.rs",
         "shipped_hdd_tests.rs",
     ];
     tree.retain(|(path, _)| {
@@ -1445,7 +1446,7 @@ fn the_binder_s_swept_staging_name_rule_is_named_in_the_binding_file_alone() {
 }
 
 #[test]
-fn the_kind_nvme_s_attach_budget_stands_in_the_binding_file_and_the_measure_reads_it_twice() {
+fn the_attach_budget_of_nvme_and_hdd_stands_in_the_binding_file_and_the_measure_reads_it_twice() {
     use super::binding::attach_budget;
     use super::owner::ENGINE_BUDGET;
     let (head, start) = (include_str!("binding.rs"), include_str!("binding_start.rs"));
@@ -1456,9 +1457,10 @@ fn the_kind_nvme_s_attach_budget_stands_in_the_binding_file_and_the_measure_read
     assert_eq!(recipe.matches("| `attach_budget` | ").count(), 1);
     let own = if head == start { 1 << 28 } else { 1 << 30 };
     assert_eq!((ENGINE_BUDGET, attach_budget("nvme")), (1 << 28, own));
+    assert_eq!(attach_budget("hdd"), own);
     for kind in [
         "ebs",
-        "hdd",
+        "HDD",
         "io2",
         "io2-served",
         "",
@@ -3154,7 +3156,7 @@ const REPLACEMENTS: [(&str, &str, &str); 84] = [
         concat!(
             "pub(crate) fn attach_budget(kind: &str) -> usize {\n",
             "    match kind {\n",
-            "        \"nvme\" => 1 << 30,\n",
+            "        \"nvme\" | \"hdd\" => 1 << 30,\n",
             "        _ => super::owner::ENGINE_BUDGET,\n",
             "    }\n",
         ),
@@ -3288,6 +3290,21 @@ const REPLACEMENTS: [(&str, &str, &str); 84] = [
             "    granted_by(kind, rates, limits, crate::host::plan::Plan::starting)\n",
             "}\n",
             "\n",
+            "/// The text of a composed workload file less its member `composition` and the attach budget that the member states, where `var` sends the run to the product's owner over the workload's tape.\n",
+            "///\n",
+            "/// # Errors\n",
+            "///\n",
+            "/// The member's refusal by its key, and a share above 0: that run plays no invalidation and no replace.\n",
+            "pub(crate) fn composed(\n",
+            "    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,\n",
+            "    bytes: &[u8],\n",
+            ") -> Result<Option<String>, String> {\n",
+            "    match super::counted::plays(var) {\n",
+            "        true => super::composition::played(bytes),\n",
+            "        false => Ok(None),\n",
+            "    }\n",
+            "}\n",
+            "\n",
             "/// [`granted`] with `start` as the constructor that decides on the rates.\n",
             "///\n",
             "/// # Errors\n",
@@ -3403,6 +3420,13 @@ const REPLACEMENTS: [(&str, &str, &str); 84] = [
             "    };\n",
             "    let shaped = planned(kind, rated)?.shaped();\n",
             "    Ok(Some((shaped.read_buffers, shaped.write_buffers)))\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn read_buffer(kind: &str, rated: Option<&Rated>) -> Result<Option<u32>, String> {\n",
+            "    let Some(kind) = DeviceKind::parse(kind) else {\n",
+            "        return Ok(None);\n",
+            "    };\n",
+            "    Ok(Some(planned(kind, rated)?.shaped().read_buffer_bytes))\n",
             "}\n",
             "\n",
             "/// # Errors\n",
@@ -3853,6 +3877,13 @@ const REPLACEMENTS: [(&str, &str, &str); 84] = [
             "    }\n",
             "}\n",
             "\n",
+            "pub(crate) fn composed(\n",
+            "    _var: &dyn Fn(&str) -> Option<std::ffi::OsString>,\n",
+            "    _bytes: &[u8],\n",
+            ") -> Result<Option<String>, String> {\n",
+            "    Ok(None)\n",
+            "}\n",
+            "\n",
             "pub(crate) fn selected(\n",
             "    _kind: &str,\n",
             "    _rated: Option<&Rated>,\n",
@@ -3949,6 +3980,10 @@ const REPLACEMENTS: [(&str, &str, &str); 84] = [
             "}\n",
             "\n",
             "pub(crate) fn buffers(_kind: &str, _rated: Option<&Rated>) -> Result<Option<(u32, u32)>, String> {\n",
+            "    Ok(None)\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn read_buffer(_kind: &str, _rated: Option<&Rated>) -> Result<Option<u32>, String> {\n",
             "    Ok(None)\n",
             "}\n",
             "\n",

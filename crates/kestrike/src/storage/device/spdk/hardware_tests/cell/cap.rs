@@ -101,7 +101,12 @@ unsafe impl<D: Disk> Disk for Capped<D> {
     ) -> Result<(), SubmitRefusal> {
         self.admit(device)?;
         // SAFETY: For an admitted `device`, the caller must satisfy the inner driver's `submit_read` preconditions for the unchanged `token`, `device`, and `memory`.
-        unsafe { self.disk.submit_read(token, device, memory) }.inspect(|()| commanded(1))
+        unsafe { self.disk.submit_read(token, device, memory) }?;
+        commanded(1);
+        (self.out).asked(token, device.byte_len(), || {
+            self.disk.geometry().queue_depth
+        });
+        Ok(())
     }
 
     unsafe fn submit_write(

@@ -1,7 +1,7 @@
 use std::sync::atomic::Ordering;
 
 use super::loads::{Answer, Ask, End, Load, Pace, Peer, Planned, Waits, clock, tenure};
-use super::loads_tape::{Marked, Played, Plays, Sections, Write, right, samples};
+use super::loads_tape::{Marked, Played, Plays, Road, Sections, Write, right, samples};
 use super::loads_tests::{BEGIN, CLASSES, Flagged, STORAGE_PRESSURE, Scripted, answered, beside};
 use super::ops::{BLOCK, BLOCKS, Compare, Op, Pool, Request};
 use super::samples::FILE_LIMIT;
@@ -41,7 +41,7 @@ fn load(tape: &Tape) -> Load {
 
 fn played(peer: impl Peer) -> (Option<String>, String, bool) {
     let tape = tape();
-    let sections = Sections::of(&tape, 2, plays(2, false)).expect("the sections");
+    let sections = Sections::of(&tape, 2, plays(2, false), false).expect("the sections");
     let (mut load, asks) = (load(&tape), sections.asks());
     let flags = Flagged::default();
     let marked = Marked::over(&flags);
@@ -189,7 +189,7 @@ fn a_run_cut_inside_a_phase_leaves_that_phase_open_behind_its_answered_rows() {
 #[test]
 fn a_new_key_s_first_get_alone_plans_a_fill_and_the_saturation_counts_ahead() {
     let tape = tape();
-    let sections = Sections::of(&tape, 60, plays(611, true)).expect("the sections");
+    let sections = Sections::of(&tape, 60, plays(611, true), false).expect("the sections");
     let row = |offset_us, op, key, class| Row {
         offset_us: Some(offset_us),
         request: Request {
@@ -225,10 +225,10 @@ fn a_new_key_s_first_get_alone_plans_a_fill_and_the_saturation_counts_ahead() {
         ),
     ];
     assert_eq!(sections.asks(), asks);
-    assert!(Sections::of(&tape, 60, plays(0, false)).is_err());
-    assert!(Sections::of(&tape, 60, plays(u64::MAX, false)).is_err());
+    assert!(Sections::of(&tape, 60, plays(0, false), false).is_err());
+    assert!(Sections::of(&tape, 60, plays(u64::MAX, false), false).is_err());
     assert_eq!(
-        Sections::of(&tape, 0, plays(611, false))
+        Sections::of(&tape, 0, plays(611, false), false)
             .expect("no saturation")
             .asks()
             .len(),
@@ -284,6 +284,24 @@ fn the_word_that_plays_a_tape_reads_strictly() {
     ] {
         assert_eq!(Plays::worded(word), None, "{word}");
     }
+    let road = |word: &str| Road::worded(word);
+    assert_eq!(road("restart:64"), Some(Road::Restart { fills: 64 }));
+    assert_eq!(
+        road("tape:611").and_then(Road::plays),
+        Some(plays(611, false))
+    );
+    assert_eq!(road("restart:64").and_then(Road::plays), None);
+    for word in [
+        "restart",
+        "restart:",
+        "restart:0",
+        "restart:064",
+        "restart:+4",
+        "restart:4:4",
+        "warm:4",
+    ] {
+        assert_eq!(road(word), None, "{word}");
+    }
 }
 
 const NEW: u64 = 64;
@@ -310,17 +328,20 @@ fn new_keys(laid: bool) -> Tape {
 
 #[test]
 fn a_tape_that_asks_no_laid_key_plays_its_fills_alone_and_a_mix_plays_each_behind_its_get() {
-    let sends = |laid: bool| {
+    let sends = |laid: bool, full: bool| {
         let tape = new_keys(laid);
-        let sections = Sections::of(&tape, 0, plays(2, false)).expect("the sections");
-        let (mut load, asks) = (load(&tape), sections.asks());
+        let sections = Sections::of(&tape, 0, plays(2, false), full).expect("the sections");
+        let (load, asks) = (load(&tape), sections.asks());
+        let mut load = if full { load.filling(0) } else { load };
         load.phase(asks[0].1).expect("the lay");
         let sends = load.phase(asks[1].1).expect("the open section").sends;
         let counted = |op: Op| sends.iter().filter(|send| send.op == op).count() as u64;
         let counts = (counted(Op::Fill), counted(Op::Get), sections.left_out());
         (counts, sends)
     };
-    let (alone, fills) = sends(false);
+    assert_eq!(sends(false, true).0, (NEW, 0, NEW));
+    assert_eq!(sends(true, true).0, (NEW + 1, NEW + 1, 0));
+    let (alone, fills) = sends(false, false);
     assert_eq!(alone, (NEW, 0, NEW));
     assert!(fills.iter().all(|fill| !fill.behind));
     let due = |at: usize| at as u64 * 1_000_000;
@@ -331,7 +352,7 @@ fn a_tape_that_asks_no_laid_key_plays_its_fills_alone_and_a_mix_plays_each_behin
             .all(|(at, fill)| fill.at == due(at))
     );
 
-    let (mix, sends) = sends(true);
+    let (mix, sends) = sends(true, false);
     assert_eq!(mix, (NEW, NEW + 1, 0));
     assert!(!sends[0].behind && sends[0].op == Op::Get);
     for (at, pair) in sends[1..].as_chunks::<2>().0.iter().enumerate() {

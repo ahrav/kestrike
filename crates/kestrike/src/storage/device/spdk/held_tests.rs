@@ -16,7 +16,7 @@ const HDD: usize = 3;
 const CONFIG: SpdkConfig = SpdkConfig {
     queue_depth: 8,
     queue_pairs: 2,
-    timeout_io_us: 5_000_000,
+    timeout_io_us: Some(5_000_000),
     timeout_admin_us: 5_000_000,
     slice: None,
 };

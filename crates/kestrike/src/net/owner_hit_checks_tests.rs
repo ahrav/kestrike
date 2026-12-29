@@ -91,6 +91,7 @@ fn a_get_over_two_read_buffers(walked: bool) -> ((u64, u64), u64, u32) {
         2,
         "premise: the object lies in two read buffers"
     );
+    assert_eq!(owner.verdicts_taken(), 2, "one verdict for each read");
     (
         owner.staged_digests(),
         after.validated_bytes - before.validated_bytes,
@@ -122,7 +123,7 @@ fn a_checking_thread_that_makes_the_sums_alone_leaves_every_digest_to_the_sender
     assert_eq!(taken, 4);
 }
 
-fn a_get_through_two_threads(epochs: [u32; 2], first: usize) -> (u64, u64) {
+fn a_get_through_two_threads(epochs: [u32; 2], ends: [u32; 2]) -> (u64, u64) {
     let (metadata, body) = (10, 3 * FRAGMENT + 5);
     let storage = storage_reading_ahead(8);
     let buffers = arena(8);
@@ -139,6 +140,7 @@ fn a_get_through_two_threads(epochs: [u32; 2], first: usize) -> (u64, u64) {
         .expect("a taker for each thread");
     let (mut owner, control) =
         start_on(OWNER, &storage, device, &receive, Mux::new(vec![owner_end]));
+    owner.hold_results(&mut budget).expect("a row of results");
     let mut threads = epochs.map(|epoch| {
         let keys = KeyRing::load(&PRINCIPALS[..1], &entries()[..1], epoch, &mut budget)
             .expect("the thread's copy of the keys");
@@ -161,7 +163,7 @@ fn a_get_through_two_threads(epochs: [u32; 2], first: usize) -> (u64, u64) {
         20_000,
         |clients| {
             turns += 1;
-            for (wait, at) in [(40, first), (80, 1 - first)] {
+            for (at, wait) in ends.into_iter().enumerate() {
                 let (keys, walk) = &mut threads[at];
                 while turns > wait && takers[at].take_one_with(&mut Keyed { walk, keys }) {
                     taken[at] += 1;
@@ -181,16 +183,16 @@ fn a_get_through_two_threads(epochs: [u32; 2], first: usize) -> (u64, u64) {
 #[test]
 fn a_key_change_between_the_two_threads_of_one_hit_leaves_the_later_epoch_s_digests_to_the_sender()
 {
-    for first in [0, 1] {
+    for ends in [[40, 80], [80, 40], [40, 40]] {
         for (epochs, made, sent) in [
             ([1, 1], 0b1101, 0b0010),
             ([1, 2], 0b0001, 0b1110),
             ([2, 1], 0b1100, 0b0011),
         ] {
             assert_eq!(
-                a_get_through_two_threads(epochs, first),
+                a_get_through_two_threads(epochs, ends),
                 (made, sent),
-                "keys of the epochs {epochs:?}, thread {first} first"
+                "keys of the epochs {epochs:?}, the threads end behind the turns {ends:?}"
             );
         }
     }
@@ -407,7 +409,7 @@ fn rest() {
     std::thread::sleep(std::time::Duration::from_micros(50));
 }
 
-fn wrongly_tagged(scene: &Scene<'_, '_>, peer: usize, frame: &[u8]) -> Vec<u8> {
+pub(super) fn wrongly_tagged(scene: &Scene<'_, '_>, peer: usize, frame: &[u8]) -> Vec<u8> {
     let mut header: [u8; HEADER_LEN] = *frame.first_chunk().expect("a whole header");
     header[AUTHENTICATED_LEN] ^= 1;
     let route = (OWNER.endpoint, Direction::ClientToOwner);

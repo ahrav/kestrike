@@ -70,6 +70,7 @@ pub(super) fn plan() -> Plan {
         limit_us: u64::MAX,
         samples_limit: FILE_LIMIT,
         fills: None,
+        full: false,
     }
 }
 

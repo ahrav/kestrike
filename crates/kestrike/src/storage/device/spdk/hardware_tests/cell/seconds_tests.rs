@@ -1,7 +1,7 @@
 //! These tests check per-second measurements under [`Capped`] for delayed write completions, a single outstanding write, a polling stall, and a read-only phase.
 
 use super::cap::Capped;
-use super::seconds::{self, Second};
+use super::seconds::{self, Commands, Second};
 use crate::storage::device::sim::{SimControl, SimDisk, Unwind};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::{arena_with, attached, config_for};
@@ -220,4 +220,67 @@ fn a_pick_that_unwinds_in_a_phase_hands_the_table_the_completion_it_pushed() {
     seconds::end();
     assert!(picked.is_err(), "the pick's unwind reaches the caller");
     assert!(matches!(drive.out.as_slice(), [Terminal::Written { .. }]));
+}
+
+/// Two reads go out at 1,000 us, one more read and a write at 3,000 us. The device ends all that stand at 5,000 us and
+/// at 9,000 us, where a write of 8,000 us had joined them. The write of 9,000 us has no end inside the phase.
+#[test]
+fn a_phase_counts_the_commands_the_driver_took_and_times_those_it_ended_by_their_kind() {
+    let arena = arena_with(4, 8);
+    let mut drive = Drive::over(&arena);
+    drive.write(7, UNIT);
+    seconds::begin();
+    drive.poll(1_000, true);
+    drive.read(0);
+    drive.read(1);
+    drive.poll(3_000, false);
+    drive.read(2);
+    drive.write(3, UNIT);
+    assert_eq!(drive.poll(5_000, true), 4);
+    drive.poll(8_000, false);
+    drive.write(4, UNIT);
+    assert_eq!(drive.poll(9_000, true), 1);
+    drive.write(5, UNIT);
+    seconds::end();
+    let reads = Commands {
+        count: 3,
+        timed: 3,
+        sum_us: 4_000 + 4_000 + 2_000,
+        longest_us: 4_000,
+    };
+    let writes = Commands {
+        count: 3,
+        timed: 2,
+        sum_us: 2_000 + 1_000,
+        longest_us: 2_000,
+    };
+    assert_eq!(seconds::commands(), [reads, writes]);
+    let stated = serde_json::json!({"count": 3, "timed": 3, "mean_us": 3_333, "longest_us": 4_000});
+    assert_eq!(reads.stated(), stated);
+    let none = serde_json::json!({"count": 0, "timed": 0, "mean_us": null, "longest_us": null});
+    seconds::begin();
+    assert_eq!(
+        seconds::commands().map(|kind| kind.stated()),
+        [none.clone(), none]
+    );
+    seconds::end();
+    drive.poll(10_000, true);
+}
+
+#[test]
+fn a_thread_that_times_no_read_counts_it_and_times_the_write_beside_it() {
+    let arena = arena_with(4, 8);
+    let mut drive = Drive::over(&arena);
+    seconds::times_reads(false);
+    seconds::begin();
+    drive.poll(1_000, true);
+    drive.read(0);
+    drive.read(1);
+    assert_eq!(drive.poll(3_000, true), 2);
+    drive.read(2);
+    drive.write(3, UNIT);
+    assert_eq!(drive.poll(5_000, true), 2);
+    seconds::end();
+    let counted = seconds::commands().map(|kind| (kind.count, kind.timed, kind.sum_us));
+    assert_eq!(counted, [(3, 0, 0), (1, 1, 2_000)]);
 }

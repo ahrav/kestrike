@@ -656,7 +656,7 @@ impl<P: Platform> Storage<P> {
         };
         let unwalked = |selected: bool| if selected { count } else { 0 };
         if parked == 0 && retired == 0 {
-            self.set_asks(false, false);
+            self.set_asks(false, false, false);
             access.release();
             return Ok(ServiceReport {
                 first,
@@ -784,8 +784,9 @@ impl<P: Platform> Storage<P> {
         let retired = tables.state.ledger.retired != 0;
         let fills = self.returns.fills.load(Ordering::Relaxed);
         let runs = self.maintain.runs.pressed.load(Ordering::Relaxed);
-        let asks = half || (slots != 0 && (fills || runs || Self::pressed(live, tables)));
-        self.set_asks(asks, retired);
+        let presses = slots != 0 && (fills || Self::pressed(live, tables));
+        let room = half || (slots != 0 && runs);
+        self.set_asks(room || presses, presses, retired);
     }
 
     /// Whether a claim finds the pool short: under half of the low-unit mark or of the free-slot floor is free, or
@@ -800,9 +801,13 @@ impl<P: Platform> Storage<P> {
             || tables.longest_part_run() < live.telemetry().kept_run()
     }
 
-    fn set_asks(&self, asks: bool, awaited: bool) {
+    fn set_asks(&self, asks: bool, presses: bool, awaited: bool) {
         let words = &self.returns;
-        for (word, value) in [(&words.asks, asks), (&words.awaited, awaited)] {
+        for (word, value) in [
+            (&words.asks, asks),
+            (&words.presses, presses),
+            (&words.awaited, awaited),
+        ] {
             if word.load(Ordering::Relaxed) != value {
                 word.store(value, Ordering::Relaxed);
             }

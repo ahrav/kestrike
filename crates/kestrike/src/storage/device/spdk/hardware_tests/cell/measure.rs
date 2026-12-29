@@ -3029,7 +3029,7 @@ pub(crate) fn checked_over(
     let cpus = cpus()?;
     startable(&cpus)?;
     let inputs = Inputs::read(var)?;
-    let (compare, end, clock, fills) = match arena {
+    let (mut compare, end, clock, fills) = match arena {
         Arena::Cell => (
             Compare::named(var)?,
             End::named(var)?,
@@ -3039,6 +3039,14 @@ pub(crate) fn checked_over(
         #[cfg(test)]
         Arena::Stand => (Compare::Whole, End::Refill, Provider::Scripted, None),
     };
+    let mut budget: Option<usize> = None;
+    binding::head_form! {
+        if matches!(arena, Arena::Cell)
+            && let Some((stated, bytes)) = super::counted::stated(var)?
+        {
+            (compare, budget) = (stated, Some(bytes));
+        }
+    }
     let gets = match arena {
         Arena::Cell => gets_named(var)?,
         #[cfg(test)]
@@ -3110,8 +3118,10 @@ pub(crate) fn checked_over(
         .ok_or("the clock")?;
     let bytes =
         regular(&inputs.workload).map_err(|error| unread("WORKLOAD", &inputs.workload, &error))?;
-    let workload =
-        Workload::parse(&bytes).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
+    let named = |error: String| format!("KESTRIKE_CELL_WORKLOAD: {error}");
+    let plain = binding::composed(var, &bytes).map_err(named)?;
+    let text = plain.as_deref().map_or(&bytes[..], str::as_bytes);
+    let workload = Workload::parse(text).map_err(named)?;
     let seeded = workload.seeds.contains(&inputs.seed);
     Reader::held(
         "SEED",
@@ -3121,15 +3131,10 @@ pub(crate) fn checked_over(
     )?;
     let mut plan = workload.plan(&inputs.run, inputs.bytes, limit_us);
     plan.shape.cpus = Some(cpus);
+    plan.full = plain.is_some();
     let volume = workload.volume_bytes();
     let rule = format!("the workload's volume size, {volume} bytes");
     Reader::held("BYTES", inputs.bytes, &rule, inputs.bytes == volume)?;
-    let mut budget: Option<usize> = None;
-    binding::head_form! {
-        if matches!(arena, Arena::Cell) {
-            budget = super::counted::engine_bytes(var)?;
-        }
-    }
     // The storage of the product's owner takes the bytes that its run states.
     let budgeted = |record: Option<Record>, concurrency: u32| match budget {
         Some(bytes) => Some(Record::budgeted(record, concurrency, bytes)),
@@ -3206,6 +3211,7 @@ pub(crate) fn checked_over(
     // The judge is handed the sealed copy's path, so it reads the bytes this preflight read.
     let inputs = Inputs {
         targets: targets.as_ref().map(Pinned::path),
+        composed: plan.full,
         ..inputs
     };
     let executable_sha256 =
@@ -4058,6 +4064,11 @@ fn measure() {
 
 pub(crate) fn run() -> ! {
     super::said::entered();
+    super::binding::head_form! {
+        if let Err(why) = super::counted::ahead(&|name| std::env::var_os(name)) {
+            std::process::exit(usage(&why));
+        }
+    }
     // SAFETY: If `KESTRIKE_CELL_STEP` is set, the starter transfers sole ownership of the two descriptors it names to this process. `run` calls `command` once and exits.
     let exit = unsafe { command(&|name| std::env::var_os(name), &ebs) };
     std::process::exit(exit);

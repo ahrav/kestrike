@@ -1857,6 +1857,7 @@ impl Shaped {
             hold_full: self.hold_full,
             read_buffers: None,
             write_buffers: None,
+            read_buffer_bytes: None,
             fills: None,
             gets: None,
             packets: None,

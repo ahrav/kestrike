@@ -941,6 +941,8 @@ pub(crate) struct Inputs {
     pub(crate) admitted_serial: Option<String>,
     /// The operations and the bytes the volume is stated to complete in a second, which `KESTRIKE_CELL_VOLUME_IOPS` and `KESTRIKE_CELL_VOLUME_BYTES_PER_SEC` set together.
     pub(crate) volume_rates: Option<(u64, u64)>,
+    /// The workload file ends with the member `composition`, whose tape `measure-composed tape` prints.
+    pub(crate) composed: bool,
 }
 
 pub(crate) struct Reader<'v>(pub(crate) &'v dyn Fn(&str) -> Option<OsString>);
@@ -1262,27 +1264,7 @@ impl Inputs {
             let rule = "1 to 20 printable ASCII characters with no space and no =";
             Reader::held("ADMITTED_SERIAL", serial, rule, serial_formed(serial))?;
         }
-        // A refusal of a rate names both variables behind the rule its value breaks, a value that is no UTF-8 as well.
-        let rate = |short: &str| {
-            let refused =
-                |rate: &str, rule: &str| Reader::refused(short, rate, &format!("{rule}: {RATES}"));
-            let Some(rate) = (reader.0)(&Reader::name(short)) else {
-                return Ok(None);
-            };
-            let rate = rate.into_string();
-            let rate = rate.map_err(|torn| refused(&torn.to_string_lossy(), "a value in UTF-8"))?;
-            above_zero(&rate)
-                .map(Some)
-                .ok_or_else(|| refused(&rate, COUNT))
-        };
-        // The bound on the command table takes the lesser of the two rates, so one without the other would
-        // bind a run by half of what the volume guarantees.
-        let volume_rates = match (rate("VOLUME_IOPS")?, rate("VOLUME_BYTES_PER_SEC")?) {
-            (None, None) => None,
-            (Some(operations), Some(bytes)) => Some((operations, bytes)),
-            (Some(_), None) => return Err(lone_rate("VOLUME_IOPS")),
-            (None, Some(_)) => return Err(lone_rate("VOLUME_BYTES_PER_SEC")),
-        };
+        let volume_rates = volume_rates(reader.0)?;
         Ok(Self {
             run,
             cycle,
@@ -1303,11 +1285,44 @@ impl Inputs {
             hugepages,
             admitted_serial,
             volume_rates,
+            composed: false,
         })
     }
 }
 
 const COUNT: &str = "a whole number of digits alone, 1 to 18446744073709551615";
+
+/// The operations and the bytes of a second that the words of a call state of its volume, `None` where neither is
+/// set.
+///
+/// # Errors
+///
+/// A value that breaks its rule, one that is no UTF-8 as well, and one rate set without the other. Each names both
+/// variables.
+pub(crate) fn volume_rates(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<Option<(u64, u64)>, String> {
+    let rate = |short: &str| {
+        let refused =
+            |rate: &str, rule: &str| Reader::refused(short, rate, &format!("{rule}: {RATES}"));
+        let Some(rate) = var(&Reader::name(short)) else {
+            return Ok(None);
+        };
+        let rate = rate.into_string();
+        let rate = rate.map_err(|torn| refused(&torn.to_string_lossy(), "a value in UTF-8"))?;
+        above_zero(&rate)
+            .map(Some)
+            .ok_or_else(|| refused(&rate, COUNT))
+    };
+    // The bound on the command table takes the lesser of the two rates, so one without the other would
+    // bind a run by half of what the volume guarantees.
+    match (rate("VOLUME_IOPS")?, rate("VOLUME_BYTES_PER_SEC")?) {
+        (None, None) => Ok(None),
+        (Some(operations), Some(bytes)) => Ok(Some((operations, bytes))),
+        (Some(_), None) => Err(lone_rate("VOLUME_IOPS")),
+        (None, Some(_)) => Err(lone_rate("VOLUME_BYTES_PER_SEC")),
+    }
+}
 
 /// A refusal of either rate names both variables, behind the rule its value breaks.
 const RATES: &str = "KESTRIKE_CELL_VOLUME_IOPS and KESTRIKE_CELL_VOLUME_BYTES_PER_SEC are the two rates a volume is provisioned for";
@@ -1685,6 +1700,7 @@ impl Workload {
             limit_us,
             samples_limit: super::samples::FILE_LIMIT,
             fills: None,
+            full: false,
         }
     }
 

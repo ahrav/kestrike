@@ -53,6 +53,37 @@ impl Second {
     }
 }
 
+/// The commands of one kind that the driver took in a phase. A command that ended inside the phase it was taken in has a
+/// time: from the clock reading of the turn that sent it to that of the poll that handed out its end.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Commands {
+    pub(crate) count: u64,
+    pub(crate) timed: u64,
+    pub(crate) sum_us: u64,
+    pub(crate) longest_us: u64,
+}
+
+impl Commands {
+    fn ended(&mut self, us: u64) {
+        self.timed += 1;
+        self.sum_us = self.sum_us.saturating_add(us);
+        self.longest_us = self.longest_us.max(us);
+    }
+
+    pub(crate) fn stated(&self) -> Value {
+        let timed = self.timed > 0;
+        json!({
+            "count": self.count,
+            "timed": self.timed,
+            "mean_us": self.sum_us.checked_div(self.timed),
+            "longest_us": timed.then_some(self.longest_us),
+        })
+    }
+}
+
+const READS: usize = 0;
+const WRITES: usize = 1;
+
 struct Closed {
     least: Option<u32>,
     median_us: Option<u64>,
@@ -72,11 +103,37 @@ struct Tally {
     gap_steps: Vec<(u16, u64)>,
 }
 
+const NONE: Commands = Commands {
+    count: 0,
+    timed: 0,
+    sum_us: 0,
+    longest_us: 0,
+};
+
+/// The reads and the writes of the thread's phase, or of its last phase behind that one's end.
+pub(crate) fn commands() -> [Commands; 2] {
+    COMMANDS.get()
+}
+
+fn counted(kind: usize, count: impl FnOnce(&mut Commands)) {
+    let mut commands = COMMANDS.get();
+    count(&mut commands[kind]);
+    COMMANDS.set(commands);
+}
+
 thread_local! {
     static PHASE: Cell<u64> = const { Cell::new(0) };
     static PHASES: Cell<u64> = const { Cell::new(0) };
     static NOW: Cell<u64> = const { Cell::new(UNREAD) };
     static TALLY: RefCell<Option<Tally>> = const { RefCell::new(None) };
+    static COMMANDS: Cell<[Commands; 2]> = const { Cell::new([NONE; 2]) };
+    static TIMES_READS: Cell<bool> = const { Cell::new(true) };
+}
+
+/// Whether the calling thread notes the time of each read command. The note and its look-up cost tens of nanoseconds a read, which
+/// a hit on a local drive pays for with a share of its time.
+pub(crate) fn times_reads(on: bool) {
+    TIMES_READS.set(on);
 }
 
 pub(crate) fn begin() {
@@ -85,6 +142,7 @@ pub(crate) fn begin() {
     PHASE.set(phase);
     NOW.set(UNREAD);
     TALLY.set(Some(Tally::new()));
+    COMMANDS.set([NONE; 2]);
 }
 
 pub(crate) fn turn(at_us: u64) {
@@ -216,6 +274,7 @@ struct Sent {
     token: u64,
     at_us: u64,
     bytes: u32,
+    kind: usize,
     live: bool,
 }
 
@@ -295,6 +354,7 @@ impl Drop for Passed<'_, '_, '_> {
 pub(crate) struct Out {
     phase: u64,
     table: Table,
+    writes: u32,
     picked: Vec<Completion>,
 }
 
@@ -303,6 +363,7 @@ impl Out {
         let phase = PHASE.get();
         if phase != 0 && self.phase != phase {
             self.phase = phase;
+            self.writes = 0;
             self.table.slots.clear();
             self.table
                 .sized((depth() as usize).max(4).saturating_mul(2));
@@ -311,25 +372,53 @@ impl Out {
     }
 
     pub(crate) fn sent(&mut self, token: CommandToken, bytes: u32, depth: impl FnOnce() -> u32) {
-        if self.open(depth) {
+        if self.took(token, bytes, WRITES, depth) {
+            self.writes += 1;
+        }
+    }
+
+    pub(crate) fn asked(&mut self, token: CommandToken, bytes: u32, depth: impl FnOnce() -> u32) {
+        if TIMES_READS.get() {
+            self.took(token, bytes, READS, depth);
+        } else if PHASE.get() != 0 {
+            counted(READS, |commands| commands.count += 1);
+        }
+    }
+
+    fn took(
+        &mut self,
+        token: CommandToken,
+        bytes: u32,
+        kind: usize,
+        depth: impl FnOnce() -> u32,
+    ) -> bool {
+        let open = self.open(depth);
+        if open {
+            counted(kind, |commands| commands.count += 1);
             self.table.put(Sent {
                 token: token.raw(),
                 at_us: NOW.get(),
                 bytes,
+                kind,
                 live: true,
             });
         }
+        open
     }
 
     pub(crate) fn polled<D: Disk>(&mut self, disk: &mut D, sink: &mut CompletionSink<'_>) {
         if !self.open(|| disk.geometry().queue_depth) {
             return disk.pick_completions(sink);
         }
-        let (held, at_us) = (self.table.held, NOW.get());
+        let (held, at_us) = (self.writes, NOW.get());
         if at_us != UNREAD {
             TALLY.with_borrow_mut(|tally| {
                 tally.iter_mut().for_each(|tally| tally.polled(at_us, held))
             });
+        }
+        // No write stands and no read carries a time, so no completion has an entry to look up.
+        if held == 0 && !TIMES_READS.get() {
+            return disk.pick_completions(sink);
         }
         let room = sink.remaining();
         self.picked.reserve(room);
@@ -341,10 +430,21 @@ impl Out {
         if passed.picked.is_empty() {
             return;
         }
-        let table = &mut self.table;
+        let (table, writes) = (&mut self.table, &mut self.writes);
         TALLY.with_borrow_mut(|tally| {
             for done in passed.picked.iter() {
-                if let (Some(sent), Some(tally)) = (table.take(done.token.raw()), tally.as_mut()) {
+                let Some(sent) = table.take(done.token.raw()) else {
+                    continue;
+                };
+                if sent.at_us != UNREAD && at_us != UNREAD {
+                    let took_us = at_us.saturating_sub(sent.at_us);
+                    counted(sent.kind, |commands| commands.ended(took_us));
+                }
+                if sent.kind == READS {
+                    continue;
+                }
+                *writes -= 1;
+                if let Some(tally) = tally.as_mut() {
                     let whole = done.status.classify(sent.bytes) == Classification::Success;
                     tally.ended(sent.at_us, whole.then_some(sent.bytes));
                 }

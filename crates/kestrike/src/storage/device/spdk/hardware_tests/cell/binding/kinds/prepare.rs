@@ -16,7 +16,16 @@ KESTRIKE_CELL_SERIAL and KESTRIKE_CELL_KIND. The gated guide states the cases un
 that one host reaches\".";
 
 pub(super) fn prepare_command(var: Var<'_>) -> i32 {
-    prepare_by(var, &Host::system(), lay)
+    prepare_each(var, &Host::system(), lay)
+}
+
+/// Kind `ebs` names its volume by the volume ID alone and lays the record of shared reach.
+pub(super) fn prepare_each(var: Var<'_>, host: &Host, lay: impl Fn(Var<'_>, Reach) -> i32) -> i32 {
+    let var: Var<'_> = &once_each(var, vec![Reader::name(KIND)]);
+    match Reader(var).set(KIND) {
+        Ok(Some(kind)) if kind == super::super::KIND => lay(var, Reach::Shared),
+        _ => prepare_by(var, host, lay),
+    }
 }
 
 pub(super) fn kind_stated(var: Var<'_>) -> Result<(), String> {
