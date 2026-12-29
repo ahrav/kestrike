@@ -2359,8 +2359,9 @@ What the read does not see:
       same line, with `--detached` or without. Run no bind and no release of `{bind_state_dir}` in this boot,
       and remove no entry `cell-unstopped` and none at a name `cell-unstopped.<pid>.aside`. The way on is a
       reboot of `{bind_host}` and, behind it, the bind with `--earlier-boot`
-      ([The bind at boot](#the-bind-at-boot)): stop, and escalate to `{escalation_owner}` with the output for
-      the reboot, which
+      ([The bind at boot](#the-bind-at-boot)), or one start of that directory's owner whose line ends
+      `the next start goes on`, behind which a bind and a release are open again: stop, and escalate to
+      `{escalation_owner}` with the output for the reboot, which
       [RB-hold-device](RB-hold-device.md#a-start-that-the-mark-of-the-boot-refuses) asks for by its step M1.
       Every other line that opens `kestrike-bind: Marked:` names an entry that does not read as the mark of
       another boot and carries the line that an owner's start prints for it: the table of that step M1 gives

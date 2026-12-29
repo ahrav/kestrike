@@ -67,6 +67,12 @@ pub(crate) struct Certificate {
     mark: InstanceMark,
 }
 
+impl Certificate {
+    pub(crate) fn names(&self, address: &str, mark: InstanceMark) -> bool {
+        self.address == address && self.mark == mark
+    }
+}
+
 pub(crate) trait Port {
     type Config: Config;
     type Registers: Registers;
