@@ -3763,12 +3763,34 @@ made again: keep the unit stopped and take the zone to the escalation that
 step W1 names.
 
 The table is the zone. A loop that starts over a table that holds records
-takes them for its own zone's, whatever its directory lists and over an
-empty watermark too: the key of a shard record holds the shard's number and
+takes them for its own zone's, over an empty watermark too, once one live
+attach entry of a shard's active volume binds an instance that its
+directory lists, in any state, or once none of those entries binds an
+instance: the key of a shard record holds the shard's number and
 no zone, and a record made in the table that the loop opened passes the
 client's `Namespace` check
 ([Store restore](../runbooks/failover/RB-store-degraded.md#store-restore)).
 A zone that shall begin empty needs a table of its own.
+
+A loop whose table binds instances, and none that its directory lists,
+holds every step: its warm-up hold stays on, `warm-up-unended` fires,
+`shard-unserved` pages for each shard whose owner's report it reads and
+finds not serving, and the journal reads once
+`tick <n>: no live attach entry in store table "<table>" names an instance of directory file <path>, so the loop holds every step`.
+The `table` or `region` word then names another fleet's table, or the
+directory file is another zone's or was written anew without the zone's
+retired hosts. A zone's own directory passes, since each later version
+keeps every host with its instance.
+
+Settle first whose table it is, by the operator's own record of the zone's
+table and Region. Where it is another fleet's, stop the unit and set the
+word right: the watermark then holds that table's marks, as below. Add no
+row to the directory there. One listed instance ends the hold for every
+record of the table, and a loop that writes then moves that fleet's
+standbys. Where the table is the zone's own, the hold ends in the same run
+at a directory that lists one of those instances, and a retired host
+counts. List each host that the entries bind, since the end of the hold
+shows one right row and says nothing of the others.
 
 Nothing binds the watermark's marks to a table. The client holds a shard
 record to the opened table's `TableId` and each marked record to its mark.
@@ -4462,8 +4484,9 @@ reads `Silent`, or `Fresh` where its owner reads `Lost`. An owner that
 holds or parks therefore does not make its shard's row read `Blocked`.
 While the admitted directory lists a host in the zone,
 `complete` never lists `reports`. The warm-up hold ends once the settle
-time has passed and each source has read complete on some tick of the run
-(the store: answered, as below), so it stays on for a run whose every
+time has passed, each source has read complete on some tick of the run
+(the store: answered, as below) and one such tick read the table's records
+as this zone's ([State directory](#state-directory)), so it stays on for a run whose every
 admitted directory listed a host in the zone. An admitted directory with no host in the zone counts as a
 complete report read, and a later directory that adds hosts does not
 restore the hold.
@@ -5816,7 +5839,10 @@ new file with
 which replaces the name; `cp` over the name of a file that runs fails
 with `Text file busy`. Bring the new build's unit file where it differs,
 with the site's own settings carried over, and reload the service manager
-(`systemctl daemon-reload`). Restart the unit
+(`systemctl daemon-reload`). Ahead of the restart make the read that
+`docs/runbooks/failover/RB-control-plane.md` gives for a planned restart
+under "What the code does": `part.owners_ended` beside
+`part.flags.store` of the last `status.json`. Restart the unit
 (`systemctl restart kestrike-reconciler`), since without a restart the
 former file runs until its next exit. Read the new run as step 3 of
 `docs/runbooks/failover/RB-control-plane.md` reads a start. Where the new

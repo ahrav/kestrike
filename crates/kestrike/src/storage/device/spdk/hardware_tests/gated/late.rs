@@ -90,6 +90,9 @@ pub(crate) struct Line {
 
 pub(crate) type Clock = Box<dyn Fn() -> Option<u64>>;
 
+/// The shortest stretch between two completion picks that [`Reports::away`] lists.
+const AWAY_US: u64 = 5_000;
+
 pub(crate) struct Reports {
     plan: Plan,
     clock: Clock,
@@ -98,6 +101,8 @@ pub(crate) struct Reports {
     base: Option<u64>,
     armed: Option<Arc<AtomicBool>>,
     ahead: Option<u64>,
+    picked_us: Option<u64>,
+    away: Vec<(u64, u64)>,
 }
 
 impl Reports {
@@ -109,6 +114,8 @@ impl Reports {
             base: None,
             armed: None,
             ahead: None,
+            picked_us: None,
+            away: Vec::new(),
         }
     }
 
@@ -124,6 +131,23 @@ impl Reports {
 
     pub(crate) fn lines(&self) -> &[Line] {
         &self.lines
+    }
+
+    fn picks(&mut self) {
+        let Some(now) = (self.clock)() else {
+            return;
+        };
+        let before = self.picked_us.replace(now);
+        self.away.extend(
+            before
+                .map(|from| (from, now))
+                .filter(|(from, now)| now.saturating_sub(*from) >= AWAY_US),
+        );
+    }
+
+    /// The stretches of [`AWAY_US`] or more between two completion picks, as the clock's readings at both picks.
+    pub(crate) fn away(&self) -> &[(u64, u64)] {
+        &self.away
     }
 }
 
@@ -291,6 +315,7 @@ unsafe impl<D: Disk> Disk for Late<D> {
     }
 
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
+        self.reports.borrow_mut().picks();
         let clock = Rc::clone(&self.reports);
         let mut read = None;
         let mut now = move || *read.get_or_insert_with(|| (clock.borrow().clock)());
@@ -370,6 +395,10 @@ impl<W> Kept<W> {
 
     pub(crate) fn lines(&self) -> Vec<Line> {
         self.reports.borrow().lines().to_vec()
+    }
+
+    pub(crate) fn away(&self) -> Vec<(u64, u64)> {
+        self.reports.borrow().away().to_vec()
     }
 
     pub(crate) fn reports(&self) -> Rc<RefCell<Reports>> {

@@ -18,6 +18,7 @@ use super::volume_fixture::{
 use super::writable_tests::{bytes, try_reserve_at, wide_config, wide_from};
 use super::{ReadEvent, ReadStatus};
 use crate::bind::DeviceKind;
+use crate::sim::round::{Act, Actor, round};
 
 const PAYLOAD: usize = 3 * 8192 + 100;
 
@@ -67,6 +68,16 @@ pub(crate) fn run(
     run_apart(dev, from, fault, None).0
 }
 
+/// [`run`] with each poll of the volume at the clock value `now`.
+fn run_at(
+    dev: &mut Device<'_, '_>,
+    from: usize,
+    fault: impl Fn(usize) -> Option<Fault>,
+    now: u64,
+) -> Vec<ReadStatus> {
+    run_from(dev, from, fault, None, now).0
+}
+
 fn apart(dev: &mut Device<'_, '_>) -> super::HitTaker {
     let mut budget = super::EngineBudget::new(1 << 20);
     let takers = dev.volume.check_hits_apart(1, &mut budget);
@@ -77,7 +88,17 @@ fn run_apart(
     dev: &mut Device<'_, '_>,
     from: usize,
     fault: impl Fn(usize) -> Option<Fault>,
+    taker: Option<&mut super::HitTaker>,
+) -> (Vec<ReadStatus>, usize) {
+    run_from(dev, from, fault, taker, 0)
+}
+
+fn run_from(
+    dev: &mut Device<'_, '_>,
+    from: usize,
+    fault: impl Fn(usize) -> Option<Fault>,
     mut taker: Option<&mut super::HitTaker>,
+    now: u64,
 ) -> (Vec<ReadStatus>, usize) {
     let mut out = Vec::with_capacity(16);
     let mut ends = Vec::new();
@@ -91,7 +112,14 @@ fn run_apart(
             }
         }
         seen = tokens.len();
-        step(&mut dev.volume, &dev.control, &mut out);
+        let mut tick = || dev.control.tick(64);
+        let mut poll = || {
+            let _ = dev.volume.poll_storage(now, &mut out);
+        };
+        round(&mut [
+            Act::new(Actor::Disk(0), &mut tick),
+            Act::new(Actor::Volume(0), &mut poll),
+        ]);
         if let Some(taker) = taker.as_deref_mut() {
             while taker.take_one() {
                 taken += 1;
@@ -236,8 +264,62 @@ fn a_place_the_device_named_unreadable_twice_stays_taken_behind_a_full_hold_set_
 const OF_THE_PATH: [DeviceStatus; 2] =
     [DeviceStatus::Nvme(0x04 << 1), DeviceStatus::Nvme(0x82 << 1)];
 
+/// One tick of a path mark, in the microseconds of the volume's poll clock.
+const TICK: u64 = 1 << 20;
+
 #[test]
-fn a_place_that_ends_every_read_with_a_status_of_the_path_keeps_its_object_at_two_commands_a_get() {
+fn a_place_that_fails_gets_with_a_status_of_the_path_four_ticks_apart_loses_its_object() {
+    for status in OF_THE_PATH {
+        let storage = storage();
+        let buffers = arena();
+        let _kind = held(DeviceKind::Nvme);
+        let mut dev = Device::new(&storage, &buffers);
+        let extent = {
+            let lease = published(&storage, &mut dev, &key(1), 0, &bytes(PAYLOAD, 1));
+            held_units(&storage, lease.id())
+        };
+        let free = storage
+            .domain_report()
+            .expect("a watched storage")
+            .free_units;
+        let mut reader = storage.register().unwrap();
+        let mut commands = 0;
+        for (get, now) in [0, 4 * TICK - 1, 4 * TICK].into_iter().enumerate() {
+            let lease = lookup(&mut reader, &key(1), 3).unwrap_or_else(|refused| {
+                panic!("{status:?}: the GET at {now} finds the object: {refused:?}")
+            });
+            let from = reads(&dev.control).len();
+            dev.volume.read(lease, u64::MAX).unwrap();
+            let ends = run_at(&mut dev, from, |_| Some(Fault::Status(status)), now);
+            assert_eq!(ends, [ReadStatus::DeviceError], "{status:?}: {now}");
+            commands += reads(&dev.control).len() - from;
+            let mut evicted = 0;
+            for _ in 0..8 {
+                evicted += maintain(&storage).evicted;
+                settle(&mut dev.volume, &dev.control);
+            }
+            assert_eq!(evicted, usize::from(get == 2), "{status:?}: {now}");
+        }
+        assert_eq!(commands, 6, "{status:?}: two commands a GET");
+        assert!(missing(&storage, 1), "{status:?}: the object left");
+        assert_eq!(write_holds(&storage), (Vec::new(), 0), "{status:?}");
+        let report = storage.pool_report().expect("a live storage");
+        assert_eq!(
+            (report.holds_refused, report.kept_units),
+            (0, 0),
+            "{status:?}"
+        );
+        let read = storage.domain_report().expect("a watched storage");
+        assert_eq!(
+            read.free_units,
+            free + u64::from(extent.1),
+            "{status:?}: the place is free again"
+        );
+    }
+}
+
+#[test]
+fn an_object_read_thirty_times_inside_four_ticks_of_a_fault_of_the_path_stays_in_its_place() {
     for status in OF_THE_PATH {
         let storage = storage();
         let buffers = arena();
@@ -249,16 +331,17 @@ fn a_place_that_ends_every_read_with_a_status_of_the_path_keeps_its_object_at_tw
         };
         let mut reader = storage.register().unwrap();
         let before = reads(&dev.control).len();
-        for get in 1..=30 {
+        for get in 0..30 {
+            let now = get * (4 * TICK - 1) / 29;
             let lease = lookup(&mut reader, &key(1), 3).unwrap_or_else(|refused| {
-                panic!("{status:?}: GET {get} finds the object: {refused:?}")
+                panic!("{status:?}: the GET at {now} finds the object: {refused:?}")
             });
             let from = reads(&dev.control).len();
             dev.volume.read(lease, u64::MAX).unwrap();
-            let ends = run(&mut dev, from, |_| Some(Fault::Status(status)));
-            assert_eq!(ends, [ReadStatus::DeviceError], "{status:?}: GET {get}");
+            let ends = run_at(&mut dev, from, |_| Some(Fault::Status(status)), now);
+            assert_eq!(ends, [ReadStatus::DeviceError], "{status:?}: {now}");
             for _ in 0..8 {
-                assert_eq!(maintain(&storage).evicted, 0, "{status:?}: GET {get}");
+                assert_eq!(maintain(&storage).evicted, 0, "{status:?}: {now}");
                 settle(&mut dev.volume, &dev.control);
             }
         }

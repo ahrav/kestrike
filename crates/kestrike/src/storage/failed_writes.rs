@@ -1,12 +1,14 @@
 //! When `record` claims an entry, `FailedWrites` retains the failed write's unit range until service returns an overlapping extent.
 //! When a read command fails twice the same way, a successful `record_read` marks its object for eviction. For [`ReadFault::Check`] and [`ReadFault::Place`] it also records the command's unit range, which `take_read` clears when service returns an overlapping extent.
+//! For [`ReadFault::Path`], the first failure can leave a mark on the command's first unit. A later failure on that unit can mark its object for eviction if the mark's age modulo `2^24` ticks is at least [`APART`].
 //!
 //! The writer holds the slot's counted write right through `record`, and the reader holds its counted read right through `record_read`. After service observes a zero count, it holds the pool gate during `take` and `take_read`. This synchronization must make the recorder's relaxed stores visible to `take` and `take_read`.
 //!
 //! Invariants:
 //! - An empty entry is zero. A recorded entry holds the bits of a locator of at least one unit, which are nonzero.
-//! - `record` writes an entry by a compare-exchange from zero, and `take` clears an entry it read, so each clear removes the range its take matched.
+//! - `record` tries to claim a zero entry by compare-exchange before it tries to replace a mark, and `take` clears an entry it read, so each clear removes the range its take matched.
 //! - When `record_read` returns `true`, entries hold both the read range and its object. If `record_read` inserts the `READ`-tagged range and then fails to record the object, it clears that range. Failed write ranges remain available for `take`.
+//! - A mark carries [`PLACE`] alone of the three tag bits, so it is nonzero and differs from every range and every object entry. `take` and `take_read` skip it.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -23,10 +25,22 @@ const PLACE: u64 = 1 << 38;
 const OBJECT: u64 = 1 << 39;
 const SLOT: u64 = (1 << 37) - 1;
 pub(crate) const INCARNATION: u32 = (1 << 23) - 1;
+const TAGS: u64 = READ | PLACE | OBJECT;
+/// A mark holds its unit in the bits below the tags and, from this bit up, the low 24 bits of the tick at which `record_read` wrote it.
+const TICK_SHIFT: u32 = 40;
+const TICK: u64 = (1 << 24) - 1;
+/// The owner's poll supplies `now` in microseconds; one tick spans `2^20` microseconds (about 1.05 s).
+const TICK_UNITS: u32 = 20;
+/// The least age in ticks at which a mark's unit counts as failed again.
+const APART: u64 = 4;
+/// The least age in ticks at which another unit's mark can take a mark's entry.
+const KEEP: u64 = 64;
 
 /// The second failed read of one command determines how the pool handles the command's units.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReadFault {
+    /// The device ended the second read short of the command's length or with a status other than Unrecovered Read Error. On eviction for a path fault, the pool returns the object's units to the free set.
+    Path,
     /// The second read returns the same bytes that failed the first read's check. The pool offers the units to the hold set.
     Check,
     /// The device ended the second read with Unrecovered Read Error. The pool keeps the units out of the free set while the volume stays attached.
@@ -45,17 +59,21 @@ impl FailedWrites {
         }
     }
 
-    /// Returns false when every entry is taken and `span` is dropped.
+    /// `record` claims a zero entry, or else an entry that holds a mark. It returns false and discards `span` if both attempts fail.
     ///
     /// The caller holds a counted write right of the incarnation that owns `span`'s units through the call.
     pub(crate) fn record(&self, span: ExtentLocator) -> bool {
         debug_assert!(span.len_units() > 0, "a write command covers a unit");
         let bits = span.bits();
-        self.ranges.iter().any(|entry| {
-            entry
-                .compare_exchange(0, bits, Ordering::Relaxed, Ordering::Relaxed)
-                .is_ok()
-        })
+        let takes = |marks: bool| {
+            self.ranges.iter().any(|entry| {
+                let seen = entry.load(Ordering::Relaxed);
+                (if marks { is_mark(seen) } else { seen == 0 })
+                    && (entry.compare_exchange(seen, bits, Ordering::Relaxed, Ordering::Relaxed))
+                        .is_ok()
+            })
+        };
+        takes(false) || takes(true)
     }
 
     /// Clears each recorded range that shares a unit with `extent` and returns whether one did.
@@ -68,18 +86,25 @@ impl FailedWrites {
     /// Records the range `span` of a read and its `object` in two entries, and returns whether both stand.
     ///
     /// A failed pairing preserves preexisting entries. `record_read` clears the range only if the call inserted it and then failed to record `object`.
+    /// For [`ReadFault::Path`] the one entry is the object's, and `record_read` records it only when [`Self::again`] returns true.
     ///
-    /// The caller holds a counted read right of `object` through the call.
+    /// `now` is the clock value of the poll that applied the command's terminal; a path fault alone reads it. The caller holds a counted read right of `object` through the call.
     pub(crate) fn record_read(
         &self,
         span: ExtentLocator,
         object: AllocationId,
         fault: ReadFault,
+        now: u64,
     ) -> bool {
         let slot = object.slot().0 as u64;
         let low = u64::from(object.incarnation() & INCARNATION);
         let named = OBJECT | (slot & SLOT) | (1 << 63) | (low << 40);
         let place = match fault {
+            ReadFault::Path => {
+                return slot <= SLOT
+                    && self.again(span, now)
+                    && (self.stands(named) || self.record(ExtentLocator::from_bits(named)));
+            }
             ReadFault::Check => span.bits() | READ,
             ReadFault::Place => span.bits() | READ | PLACE,
         };
@@ -105,6 +130,37 @@ impl FailedWrites {
         if let Some(entry) = self.ranges.iter().find(holds) {
             entry.store(0, Ordering::Relaxed);
         }
+    }
+
+    /// `again` returns true when an entry holds a mark of `span`'s first unit whose age is [`APART`] ticks or more, and leaves that mark as it is.
+    /// `again` returns false for a younger matching mark or a miss. On a miss, if the scan found an empty entry or a mark at least [`KEEP`] ticks old, `again` tries once to insert the mark at the first such entry.
+    ///
+    /// The age is the tick of `now` minus the mark's tick, taken in the low 24 bits, so a true age reads as its remainder by `2^24` ticks.
+    fn again(&self, span: ExtentLocator, now: u64) -> bool {
+        let unit = span.start_unit() | PLACE;
+        let tick = (now >> TICK_UNITS) & TICK;
+        let mut room = None;
+        for entry in &self.ranges {
+            let bits = entry.load(Ordering::Relaxed);
+            if bits == 0 {
+                room = room.or(Some((entry, bits)));
+            }
+            if !is_mark(bits) {
+                continue;
+            }
+            let age = tick.wrapping_sub(bits >> TICK_SHIFT) & TICK;
+            if bits & !(TICK << TICK_SHIFT) == unit {
+                return age >= APART;
+            }
+            if age >= KEEP {
+                room = room.or(Some((entry, bits)));
+            }
+        }
+        if let Some((entry, bits)) = room {
+            let mark = unit | tick << TICK_SHIFT;
+            let _ = entry.compare_exchange(bits, mark, Ordering::Relaxed, Ordering::Relaxed);
+        }
+        false
     }
 
     /// `take_read` clears each recorded read range that shares a unit with `extent`. It returns `None` if it clears none, `Some(ReadFault::Place)` if any cleared range carries `PLACE`, and `Some(ReadFault::Check)` otherwise.
@@ -153,7 +209,7 @@ impl FailedWrites {
         let mut taken = None;
         for entry in &self.ranges {
             let bits = entry.load(Ordering::Relaxed);
-            if bits == 0 || bits & OBJECT != 0 || bits & tagged != tagged {
+            if bits == 0 || bits & OBJECT != 0 || is_mark(bits) || bits & tagged != tagged {
                 continue;
             }
             let (low, high) = bounds(ExtentLocator::from_bits(bits));
@@ -169,6 +225,10 @@ impl FailedWrites {
 /// The mark that an entry of these bits can take: a range of units takes none.
 fn rests(bits: u64) -> u64 {
     if bits & OBJECT != 0 { RESTS } else { 0 }
+}
+
+fn is_mark(bits: u64) -> bool {
+    bits & TAGS == PLACE
 }
 
 fn bounds(span: ExtentLocator) -> (u64, u64) {
@@ -229,7 +289,7 @@ mod tests {
         for unit in 1..FAILED_WRITE_LIMIT as u64 {
             assert!(failed.record(span(unit, 1)), "{unit}");
         }
-        assert!(!failed.record_read(span(100, 2), object(7), ReadFault::Check));
+        assert!(!failed.record_read(span(100, 2), object(7), ReadFault::Check, 0));
         assert_eq!(failed.leaving(0), None, "no object is asked to leave");
         assert!(
             failed.record(span(200, 1)),
@@ -240,7 +300,7 @@ mod tests {
             "no entry holds the read"
         );
         assert!(failed.take(span(1, 2)), "two entries clear");
-        assert!(failed.record_read(span(100, 2), object(7), ReadFault::Check));
+        assert!(failed.record_read(span(100, 2), object(7), ReadFault::Check, 0));
         let (_, _, slot, low) = failed.leaving(0).expect("the object asks to leave");
         assert_eq!((slot, low), (7, 1));
         assert!(
@@ -252,14 +312,14 @@ mod tests {
     #[test]
     fn a_read_s_range_that_stands_alone_takes_its_object_s_entry_at_the_next_failure() {
         let failed = FailedWrites::new();
-        assert!(failed.record_read(span(100, 2), object(7), ReadFault::Check));
+        assert!(failed.record_read(span(100, 2), object(7), ReadFault::Check, 0));
         let (at, bits, ..) = failed.leaving(0).expect("the object asks to leave");
         failed.left(at, bits);
         for unit in 1..FAILED_WRITE_LIMIT as u64 {
             assert!(failed.record(span(unit, 1)), "{unit}");
         }
         assert!(
-            !failed.record_read(span(100, 2), object(7), ReadFault::Check),
+            !failed.record_read(span(100, 2), object(7), ReadFault::Check, 0),
             "the range stands and no entry is free for the object"
         );
         assert!(
@@ -267,7 +327,7 @@ mod tests {
             "the refused read left its range in its entry"
         );
         assert!(failed.take(span(1, 1)));
-        assert!(failed.record_read(span(100, 2), object(7), ReadFault::Check));
+        assert!(failed.record_read(span(100, 2), object(7), ReadFault::Check, 0));
         assert!(failed.leaving(0).is_some(), "the object asks to leave");
         assert!(
             !failed.record(span(200, 1)),
@@ -285,7 +345,7 @@ mod tests {
     fn behind_a_storm_of_failed_reads_each_object_whose_read_fails_twice_leaves() {
         let failed = FailedWrites::new();
         let place = |n: u64| span(1_000 + n, 1);
-        let fails = |n: u64| failed.record_read(place(n), object(n), ReadFault::Check);
+        let fails = |n: u64| failed.record_read(place(n), object(n), ReadFault::Check, 0);
         let leaves = |between: Option<u64>| {
             let (at, bits, slot, _) = failed.leaving(0)?;
             failed.left(at, bits);
@@ -319,23 +379,140 @@ mod tests {
         let failed = FailedWrites::new();
         for n in 0..31 {
             assert!(
-                failed.record_read(span(1_000 + n, 1), object(n), ReadFault::Check),
+                failed.record_read(span(1_000 + n, 1), object(n), ReadFault::Check, 0),
                 "{n}"
             );
         }
         assert!(failed.record(span(10, 4)));
-        assert!(!failed.record_read(span(2_000, 1), object(40), ReadFault::Check));
+        assert!(!failed.record_read(span(2_000, 1), object(40), ReadFault::Check, 0));
         assert!(
             failed.record(span(20, 4)),
             "a table that keeps the read's range in its last entry drops this write's range"
         );
         for n in 41..50 {
             assert!(
-                !failed.record_read(span(2_000 + n, 1), object(n), ReadFault::Check),
+                !failed.record_read(span(2_000 + n, 1), object(n), ReadFault::Check, 0),
                 "{n}"
             );
         }
         assert!(failed.take(span(10, 4)), "the first write's range stands");
         assert!(failed.take(span(20, 4)), "the second write's range stands");
+    }
+
+    /// One tick of a mark, in the units of `now`.
+    const T: u64 = 1 << 20;
+
+    fn path(failed: &FailedWrites, unit: u64, slot: usize, now: u64) -> bool {
+        let object = AllocationId::new(super::super::tables::SlotIndex(slot), 1);
+        failed.record_read(span(unit, 4), object, ReadFault::Path, now)
+    }
+
+    fn leaving(failed: &FailedWrites) -> Vec<usize> {
+        let mut slots = Vec::new();
+        let mut from = 0;
+        while let Some((at, _, slot, _)) = failed.leaving(from) {
+            slots.push(slot);
+            from = at + 1;
+        }
+        slots
+    }
+
+    #[test]
+    fn a_path_fault_marks_its_object_from_the_failure_of_a_unit_four_ticks_behind_its_first() {
+        let failed = FailedWrites::new();
+        assert!(!path(&failed, 8, 1, 10 * T), "the first failure of unit 8");
+        assert!(!path(&failed, 8, 1, 14 * T - 1), "three ticks behind it");
+        assert_eq!(leaving(&failed), [0usize; 0]);
+        assert!(path(&failed, 8, 1, 14 * T), "four ticks behind it");
+        assert_eq!(leaving(&failed), [1]);
+        assert!(
+            !path(&failed, 12, 2, 14 * T),
+            "the first failure of unit 12"
+        );
+        assert!(path(&failed, 8, 3, 15 * T), "the mark of unit 8 stands");
+        assert_eq!(leaving(&failed), [1, 3]);
+        assert_eq!(failed.take_read(span(0, 64)), None, "the units are free");
+        assert!(!failed.take(span(0, 64)), "a take passes the marks");
+        assert!(path(&failed, 12, 2, 18 * T), "which stand behind the takes");
+    }
+
+    #[test]
+    fn marks_fill_the_array_and_a_range_or_an_object_takes_the_entry_of_one() {
+        let failed = FailedWrites::new();
+        let units = 0..FAILED_WRITE_LIMIT as u64;
+        for unit in units.clone() {
+            assert!(!path(&failed, unit * 4, unit as usize, 5 * T), "{unit}");
+        }
+        assert!(!path(&failed, 1000, 70, 5 * T), "every entry holds a mark");
+        assert!(
+            !path(&failed, 1000, 70, 9 * T),
+            "the array dropped the mark"
+        );
+        assert!(failed.record(span(2000, 1)), "a failed write");
+        let place = AllocationId::new(super::super::tables::SlotIndex(80), 1);
+        assert!(failed.record_read(span(3000, 1), place, ReadFault::Place, 9 * T));
+        let again = units.filter(|unit| path(&failed, unit * 4, *unit as usize, 9 * T));
+        assert_eq!(
+            again.count(),
+            FAILED_WRITE_LIMIT - 3,
+            "three marks gave way"
+        );
+        assert!(failed.take(span(2000, 1)));
+        assert_eq!(failed.take_read(span(3000, 1)), Some(ReadFault::Place));
+    }
+
+    #[test]
+    fn a_mark_keeps_its_entry_for_63_ticks_against_the_mark_of_another_unit() {
+        let failed = FailedWrites::new();
+        for unit in 0..FAILED_WRITE_LIMIT as u64 {
+            assert!(!path(&failed, unit * 4, unit as usize, 0), "{unit}");
+        }
+        assert!(
+            !path(&failed, 1000, 70, 63 * T),
+            "every mark keeps its entry"
+        );
+        assert!(
+            !path(&failed, 1000, 70, 67 * T),
+            "tick 63 left no mark of it"
+        );
+        assert!(path(&failed, 1000, 70, 71 * T), "tick 67 took an old entry");
+        let failed = FailedWrites::new();
+        for unit in 0..FAILED_WRITE_LIMIT as u64 {
+            assert!(!path(&failed, unit * 4, unit as usize, 0), "{unit}");
+        }
+        assert!(
+            !path(&failed, 1000, 70, 64 * T),
+            "a mark 64 ticks old gives way"
+        );
+        assert!(path(&failed, 1000, 70, 68 * T));
+    }
+
+    #[test]
+    fn a_marks_age_is_the_difference_of_two_ticks_in_their_low_24_bits() {
+        let failed = FailedWrites::new();
+        let end = 1u64 << 24;
+        assert!(!path(&failed, 8, 1, (end - 2) * T));
+        assert!(
+            !path(&failed, 8, 1, (end + 1) * T),
+            "three ticks, over the end"
+        );
+        assert!(
+            path(&failed, 8, 1, (end + 2) * T),
+            "four ticks, over the end"
+        );
+        assert!(
+            !path(&failed, 12, 2, u64::MAX),
+            "the last tick of the clock"
+        );
+        assert!(
+            path(&failed, 12, 2, 3 * T),
+            "four ticks, over the clock's end"
+        );
+        assert!(!path(&failed, 16, 3, 5 * T));
+        assert!(
+            !path(&failed, 16, 3, (5 + end + 3) * T),
+            "2^24 ticks read as none"
+        );
+        assert!(path(&failed, 16, 3, (5 + end + 4) * T));
     }
 }
