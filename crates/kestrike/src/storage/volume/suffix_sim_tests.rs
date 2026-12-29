@@ -4790,6 +4790,42 @@ fn a_required_suffix_refuses_every_change_until_it_opens() {
     );
 }
 
+/// A copy of the candidate's extents that finds no memory is no state of the log. The tenure requires a log that
+/// never opened, and the publication's interposition ahead of its capture hold arms the allocator's one refusal:
+/// behind it the publication asks the allocator for nothing ahead of the room of that copy, so the refusal meets
+/// the copy's reservation, which the case reads from the count of fired refusals. The fill is refused
+/// `History(Room)`, the refusal a PUT answers with `ObjectPressure`, and not by the log's state: the same fill
+/// with memory, behind it, is refused `Unopened` by the log, whose open would clear that refusal and would supply
+/// no memory. A refusal that read the log's state at the failed copy would give `Unopened` for the first fill.
+/// The refusing allocator stands in a test build with debug assertions on, and so does the case.
+#[cfg(debug_assertions)]
+#[test]
+fn a_fill_whose_entry_finds_no_memory_is_refused_as_room_under_a_required_log_that_never_opened() {
+    use super::super::super::publication::INTERPOSE_BEFORE_INHIBITION;
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let mut dev = cold(&storage, &buffers);
+    storage.require_suffix().unwrap();
+    let fired = crate::instrument::refusals();
+    INTERPOSE_BEFORE_INHIBITION.with(|hook| hook.set(Some(|_| crate::instrument::refuse_next())));
+    let roomless = publish(&storage, &mut dev, &key(2), &[2; 40]).err();
+    assert_eq!(
+        crate::instrument::refusals() - fired,
+        1,
+        "premise: the copy's reservation met the one refusal"
+    );
+    assert_eq!(
+        roomless,
+        Some(FillPublishError::History(SuffixShort::Room)),
+        "memory is no state of the log"
+    );
+    assert_eq!(
+        publish(&storage, &mut dev, &key(2), &[2; 40]).err(),
+        Some(FillPublishError::History(SuffixShort::Unopened)),
+        "with memory the log refuses the same fill by its state"
+    );
+}
+
 /// A fill and a removal of `key(1)`'s entry each refuse `History` and change no membership word or log state, and
 /// the entry still serves. The fill's refusal carries `short`, how the log the caller built stands: `Unopened` for
 /// a required log that never opened and `Room` for one closed behind its open.
