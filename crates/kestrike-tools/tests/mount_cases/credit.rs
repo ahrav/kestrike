@@ -557,7 +557,7 @@ fn an_output_changed_or_removed_behind_the_receipt_and_a_receipt_that_binds_none
             );
             assert_eq!(
                 report.reasons("missing-result"),
-                [unread.clone()],
+                std::slice::from_ref(&unread),
                 "{file} {name}"
             );
         }
