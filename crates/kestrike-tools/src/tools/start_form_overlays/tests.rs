@@ -5,7 +5,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::check::{BROKEN, NO_VERDICT, Run, UNWRITTEN, checked};
+use super::check::{BROKEN, NO_VERDICT, Run, UNWRITTEN, checked, unconfirmed};
 use super::lock::packages;
 use super::table::{CELL, IO2_ROW, Install, Lock, ROWS, Row};
 use crate::environ::{Environ, set};
@@ -955,6 +955,193 @@ fn a_recorded_signal_and_a_refused_line_each_decide_the_exit_of_a_passing_run() 
     let unwritten = "start-form-overlays: standard output takes no line\n".to_owned();
     assert_eq!(found, (UNWRITTEN, unwritten));
     assert_eq!(fixture.left(), (Vec::new(), 1));
+}
+
+/// The stand-in for a supervisor whose stop of the build does not complete: it records its
+/// working directory, which is the start tree, and its process id, runs until SIGTERM and answers
+/// that signal with exit 125. With no SIGTERM it ends by itself behind a minute.
+const UNSTOPPED: &str = "#!/bin/sh\n\
+    trap 'exit 125' TERM\n\
+    pwd > \"$0.cwd\"\n\
+    echo $$ > \"$0.pid\"\n\
+    n=0\n\
+    while [ \"$n\" -lt 1200 ]; do sleep 0.05; n=$((n + 1)); done\n";
+
+/// An end of the supervisor that does not confirm the build's stop is said on standard error
+/// behind the removal, and the exit stays the row's own. The supervisor's exit 125 gives the line
+/// beside a row with no verdict and beside a broken one, so the line does not hang on the row's
+/// outcome; a supervisor that SIGKILL ended gives it, so it does not hang on the code 125, and
+/// the run goes on to the next row; a signal recorded during the build, which the supervisor
+/// answers with 125, gives the line ahead of the signal's; and where the row's directory stays as
+/// well, the two are one line. The supervisor's exits 124 and 101 give no such line. Each expected
+/// tree is the working directory a stand-in recorded.
+#[test]
+fn a_stop_of_the_build_that_is_not_confirmed_is_said_behind_the_removal_and_keeps_the_exit() {
+    let Some(fixture) = Fixture::admitted() else {
+        return;
+    };
+    let rows = [fixture.row("one")];
+    let unstopped = |tree: &str, words: &str| {
+        format!(
+            "start-form-overlays: {tree}: the build's stop is not confirmed ({words}), so a \
+             process of it can still run and write there\n"
+        )
+    };
+    // The start tree of a build of this run, counted from the last start of the stand-in for Cargo.
+    let tree = |back: usize| {
+        let cwd = fixture.recorded("cargo.cwd");
+        let trees: Vec<&str> = cwd.lines().collect();
+        trees[trees.len() - 1 - back].to_owned()
+    };
+    let unnamed = |exit: i32| {
+        format!("one: no verdict: the build failed with no compiler error, Cargo's exit {exit}\n")
+    };
+    let exit_file = fixture.root.join("bin/tools.exit");
+
+    fs::write(&exit_file, "125").unwrap();
+    let (exit, out, said) = fixture.run(&rows);
+    let line = unstopped(&tree(0), "the supervisor's exit 125");
+    // Cargo's standard error is empty, so its tail is one empty line ahead of the tool's.
+    assert_eq!(
+        (exit, out, said),
+        (NO_VERDICT, unnamed(125), format!("\n{line}")),
+        "exit 125 behind a build with no error"
+    );
+    assert_eq!(fixture.left(), (Vec::new(), 1), "the removal is made");
+    let laid = message(
+        "E0599",
+        "no method named ring",
+        Some(("src/kind/measure.rs", 4)),
+        None,
+    );
+    fixture.plan("one", &failing(&[laid]));
+    let (exit, out, said) = fixture.run(&rows);
+    let broken = "one: src/kind/measure.rs:4: error[E0599]: no method named ring\n";
+    let line = unstopped(&tree(0), "the supervisor's exit 125");
+    assert_eq!(
+        (exit, out.as_str(), said),
+        (BROKEN, broken, line),
+        "exit 125 behind an error in a laid file"
+    );
+
+    // The stand-in supervisor replaces itself by the stand-in for Cargo, so a plan that ends its
+    // own process by SIGKILL ends the supervisor by that signal.
+    fs::remove_file(&exit_file).unwrap();
+    fixture.plan("one", "kill -KILL $$\n");
+    let (exit, out, said) = fixture.run(&[fixture.row("one"), fixture.row("two")]);
+    let both = format!("{}two: compiles over {}\n", unnamed(-9), fixture.start);
+    let line = unstopped(&tree(1), "signal 9 ended the supervisor");
+    assert_eq!(
+        (exit, out, said),
+        (NO_VERDICT, both, format!("\n{line}")),
+        "a supervisor that a signal ended, and the row behind it"
+    );
+
+    // A directory the removal cannot empty, beside an end that confirms no stop: one line.
+    fixture.plan(
+        "one",
+        "mkdir ../held && : > ../held/file && chmod 500 ../held\nkill -KILL $$\n",
+    );
+    let (exit, out, said) = fixture.run(&rows);
+    let tree_of = tree(0);
+    let directory = Path::new(&tree_of)
+        .parent()
+        .expect("a tree has a directory");
+    let held = directory.join("held");
+    // A process that may write everywhere, root among them, empties the directory.
+    let stays = held.exists();
+    if stays {
+        fs::set_permissions(&held, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::remove_dir_all(directory).unwrap();
+    }
+    let line = match stays {
+        true => format!(
+            "start-form-overlays: {tree_of} stays: {}: PermissionDenied; the build's stop is not \
+             confirmed (signal 9 ended the supervisor), so a process of it can still run and \
+             write there\n",
+            directory.display()
+        ),
+        false => unstopped(&tree_of, "signal 9 ended the supervisor"),
+    };
+    assert_eq!(
+        (exit, out, said),
+        (NO_VERDICT, unnamed(-9), format!("\n{line}")),
+        "a directory that stays beside a stop that is not confirmed"
+    );
+
+    fs::write(&exit_file, "124").unwrap();
+    fixture.plan("one", "");
+    let limit = format!("one: no verdict: the build passed its limit of {LIMIT}\n");
+    assert_eq!(
+        fixture.run(&rows),
+        (NO_VERDICT, limit, String::new()),
+        "exit 124"
+    );
+    fs::remove_file(&exit_file).unwrap();
+    fixture.plan(
+        "one",
+        "echo 'error: failed to run custom build command' >&2\nexit 101\n",
+    );
+    let shown = "error: failed to run custom build command\n";
+    assert_eq!(
+        fixture.run(&rows),
+        (NO_VERDICT, unnamed(101), shown.to_owned()),
+        "exit 101"
+    );
+
+    // A signal recorded while the build runs: the tool sends the supervisor SIGTERM, which this
+    // stand-in answers with exit 125.
+    installed(&fixture.root.join("bin/tools"), UNSTOPPED);
+    let interrupt = Interrupt::new();
+    let pid = fixture.root.join("bin/tools.pid");
+    let found = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            if stands_within(&pid, std::time::Duration::from_secs(60)) {
+                interrupt.record(libc::SIGTERM);
+            }
+        });
+        fixture.run_in(&rows, &fixture.caller, &interrupt)
+    });
+    let cwd = fixture.recorded("tools.cwd");
+    let line = unstopped(cwd.trim_end(), "the supervisor's exit 125");
+    let said = format!("\n{line}start-form-overlays: signal 15\n");
+    assert_eq!(
+        found,
+        (143, String::new(), said),
+        "a signal recorded during the build"
+    );
+    assert_eq!(fixture.left(), (Vec::new(), 1));
+}
+
+/// What each end of the supervisor says of the build's stop, from supplied results. A supervisor
+/// that did not start ran no build, so its error names no process that can still run, where a
+/// wait that failed behind a start does; the exit 125 and an end by a signal confirm no stop, and
+/// every other exit confirms it.
+#[test]
+fn the_supervisor_s_end_confirms_the_build_s_stop_or_names_why_not() {
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::ExitStatus;
+
+    let exited = |code: i32| Ok(Ok(ExitStatus::from_raw(code << 8)));
+    let unstarted = Err(io::Error::from(io::ErrorKind::NotFound));
+    assert_eq!(unconfirmed(&unstarted), None, "a start that failed");
+    let unwaited = Ok(Err(io::Error::other("the wait failed")));
+    assert_eq!(
+        unconfirmed(&unwaited).as_deref(),
+        Some("the supervisor's wait failed: Other")
+    );
+    assert_eq!(
+        unconfirmed(&exited(125)).as_deref(),
+        Some("the supervisor's exit 125")
+    );
+    let killed = Ok(Ok(ExitStatus::from_raw(libc::SIGKILL)));
+    assert_eq!(
+        unconfirmed(&killed).as_deref(),
+        Some("signal 9 ended the supervisor")
+    );
+    for code in [0, 101, 124, 143] {
+        assert_eq!(unconfirmed(&exited(code)), None, "exit {code}");
+    }
 }
 
 fn checkout() -> PathBuf {

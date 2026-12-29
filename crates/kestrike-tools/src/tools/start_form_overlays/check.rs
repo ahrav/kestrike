@@ -12,7 +12,10 @@
 //! messages give the row's lines.
 //!
 //! The directory goes on every way out of a row: the worktree by `git worktree remove`, then the
-//! directory with the build's files and its target directory. A recorded SIGINT, SIGTERM or SIGHUP
+//! directory with the build's files and its target directory. Where the supervisor's end does not
+//! confirm the build's stop, by its exit 125, by a signal that ended it or by a wait that failed
+//! behind its start, the removal is made all the same and the tree is then named on standard
+//! error, since a process of the build can still run and write there. A recorded SIGINT, SIGTERM or SIGHUP
 //! ends the build through the supervisor, which takes SIGTERM and stops its process group, and
 //! then takes the same way out. The kernel sends the supervisor SIGTERM when the tool's process
 //! ends, so a SIGKILL of the tool while the build runs ends the build as well; the directory then
@@ -35,6 +38,7 @@
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Write};
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ExitStatus, Stdio};
 use std::time::Duration;
@@ -288,6 +292,27 @@ fn waited(supervisor: &mut Child, interrupt: &Interrupt) -> io::Result<ExitStatu
     supervisor.wait()
 }
 
+/// `unconfirmed` reads the supervisor's end for whether the build's processes have stopped. The
+/// outer result is the supervisor's start and the inner one the wait for it. A supervisor that did
+/// not start ran no build, and one that exits with another code than [`lane_supervise::UNREAD`]
+/// has cleared the build's process group ahead of its exit. Behind each other end a process of
+/// the build can still run, and the function returns the words for that end: `the supervisor's
+/// exit 125`, `signal N ended the supervisor`, and `the supervisor's wait failed: KIND` for a wait
+/// that failed behind a start.
+pub(super) fn unconfirmed(ended: &io::Result<io::Result<ExitStatus>>) -> Option<String> {
+    match ended {
+        Err(_) => None,
+        Ok(Err(error)) => Some(format!("the supervisor's wait failed: {:?}", error.kind())),
+        Ok(Ok(ended)) => match (ended.code(), ended.signal()) {
+            (Some(code), _) if code == i32::from(lane_supervise::UNREAD) => {
+                Some(format!("the supervisor's exit {code}"))
+            }
+            (None, Some(signal)) => Some(format!("signal {signal} ended the supervisor")),
+            _ => None,
+        },
+    }
+}
+
 /// `compiled` builds the library's test target of the row's package in the start tree, at the
 /// check depth, under the supervisor and the run's limit, and reads Cargo's messages. Cargo's
 /// standard output goes to `messages.json` and its standard error to `cargo.log`, both in the
@@ -295,13 +320,15 @@ fn waited(supervisor: &mut Child, interrupt: &Interrupt) -> io::Result<ExitStatu
 /// at its limit always gets the limit's line, behind each error the compiler had reported by then.
 /// A row whose messages do not read gets no verdict with the messages' path and the error's kind,
 /// whatever the supervisor's exit, and the limit's line behind it at the limit: no row is judged on
-/// messages that were not read.
+/// messages that were not read. Where the supervisor's end does not confirm the build's stop,
+/// `stop` takes the words of [`unconfirmed`] for it.
 fn compiled(
     run: &Run<'_>,
     row: &Row<'_>,
     place: &RowTree,
     cargo: &Environ,
     said: &mut dyn Write,
+    stop: &mut Option<String>,
 ) -> Outcome {
     let [messages, log] = ["messages.json", "cargo.log"].map(|name| place.directory.join(name));
     let opened = File::create(&messages).and_then(|taken| Ok((taken, File::create(&log)?)));
@@ -322,7 +349,9 @@ fn compiled(
         Ok(())
     });
     drop((taken, kept));
-    let ended = started.and_then(|mut supervisor| waited(&mut supervisor, run.interrupt));
+    let ended = started.map(|mut supervisor| waited(&mut supervisor, run.interrupt));
+    *stop = unconfirmed(&ended);
+    let ended = ended.and_then(|ended| ended);
     let limit = || format!("no verdict: the build passed its limit of {}", run.limit);
     let timed_out =
         matches!(&ended, Ok(ended) if ended.code() == Some(i32::from(lane_supervise::TIMED_OUT)));
@@ -401,7 +430,8 @@ fn pinned(children: &Environ, tree: &Path) -> Environ {
 
 /// `built` lays the row's overlay of `head` into the row's directory, readies the install's
 /// record and the lock, and compiles. It reads the record of signals once, behind those steps
-/// and ahead of the build: a signal recorded by then ends the row with no build.
+/// and ahead of the build: a signal recorded by then ends the row with no build. `stop` is the
+/// one [`compiled`] takes.
 fn built(
     run: &Run<'_>,
     row: &Row<'_>,
@@ -409,6 +439,7 @@ fn built(
     place: &RowTree,
     children: &Environ,
     said: &mut dyn Write,
+    stop: &mut Option<String>,
 ) -> Outcome {
     if let Err(words) = laid(row.overlay, run.top, head, &place.tree, children) {
         return no_verdict(format!("the lay failed: {words}"));
@@ -433,10 +464,15 @@ fn built(
     if run.interrupt.recorded().is_some() {
         return no_verdict("a signal ended the row");
     }
-    compiled(run, row, place, &cargo, said)
+    compiled(run, row, place, &cargo, said, stop)
 }
 
-/// `judged` judges one row and returns its outcome with the refusal of a directory that stays.
+/// `judged` judges one row and returns its outcome with the one text for standard error on the
+/// row's tree. The row's directory is removed whatever the build's supervisor answered. The text
+/// is `TREE stays: WORDS` for a directory that stays; `TREE: the build's stop is not confirmed
+/// (WORDS), so a process of it can still run and write there` behind an end of the supervisor that
+/// [`unconfirmed`] names; and the first with `; ` and the second's words behind `TREE: ` where
+/// both hold.
 fn judged(
     run: &Run<'_>,
     row: &Row<'_>,
@@ -464,13 +500,27 @@ fn judged(
         Ok(place) => place,
         Err(words) => return (no_verdict(words), None),
     };
-    let outcome = built(run, row, head, &place, children, said);
-    (outcome, place.removed(run.top, children).err())
+    let mut stop = None;
+    let outcome = built(run, row, head, &place, children, said, &mut stop);
+    let stays = place.removed(run.top, children).err();
+    let unstopped = stop.map(|words| {
+        format!(
+            "the build's stop is not confirmed ({words}), so a process of it can still run and \
+             write there"
+        )
+    });
+    let named = match (stays, unstopped) {
+        (Some(stays), Some(unstopped)) => Some(format!("{stays}; {unstopped}")),
+        (None, Some(unstopped)) => Some(format!("{}: {unstopped}", place.tree.display())),
+        (stays, None) => stays,
+    };
+    (outcome, named)
 }
 
 /// `checked` judges each row of `run` and returns the tool's exit. It writes one line a row on
 /// `out`, or one line for each error of a row, each with its characters that are no printing ones
-/// escaped, so a refusal of several lines stays one line; and each notice on `said`.
+/// escaped, so a refusal of several lines stays one line; and each notice on `said`, with one line
+/// for a row whose directory stays or whose build's stop is not confirmed.
 ///
 /// The exit is 0 where every row compiles; [`BROKEN`] where a row has an error in a laid file;
 /// else [`NO_VERDICT`] where a row got no verdict, where a refusal stands ahead of every row or

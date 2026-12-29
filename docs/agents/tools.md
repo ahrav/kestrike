@@ -4793,7 +4793,15 @@ a name beside the digest script among them, gives the rows that read it no verdi
 The row's directory goes on every way out of the row, a refusal and a recorded signal included: the
 worktree through `git worktree remove --force --force`, then the directory with Cargo's messages, its
 log and the build directory. A directory that cannot be removed is named on standard error as
-`start-form-overlays: TREE stays: WORDS`, and a run that would exit 0 then exits 3. The steps ahead of
+`start-form-overlays: TREE stays: WORDS`, and a run that would exit 0 then exits 3. The supervisor's
+end confirms that the build's processes have stopped, but for three ends: its exit 125, a signal that
+ended the supervisor itself, and a wait for it that failed behind its start. Behind one of those the
+tool makes the same removal and then says on standard error
+`start-form-overlays: TREE: the build's stop is not confirmed (WORDS), so a process of it can still run and write there`,
+with the end in `WORDS`; where the directory stays as well, the two are one line,
+`start-form-overlays: TREE stays: WORDS; the build's stop is not confirmed (WORDS), so a process of it can still run and write there`.
+The tool stops no such process, and the exit stays the row's own: 3, 1, or 128 plus the number behind
+a recorded signal. The steps ahead of
 the build, the lay, the install's reads and `cargo metadata`, run to their end with no read of the
 record of signals between them: a signal recorded during them takes effect behind the last of them,
 ahead of the build, which then does not start. The kernel sends the
@@ -4832,7 +4840,9 @@ limit, a
 change that is not committed, an index mark and a status that Git warned beside, the exchanged file's
 name at `HEAD`, a macro's call site and two primary spans beside a row
 with no verdict in both orders, the lock, each refused lay, each scratch directory the tool refuses, a
-recorded signal and a refused line of a passing run, the table against the cell's recipe, the walk
+recorded signal and a refused line of a passing run, a stop of the build that the supervisor's end does
+not confirm, by its exit 125, by a signal that ended it and behind a recorded signal, with a directory
+that stays beside it, and what each end of the supervisor confirms, the table against the cell's recipe, the walk
 for start forms, and SIGINT, SIGHUP, SIGTERM and SIGKILL sent to a second process of the test
 executable while its stand-in supervisor runs. The fixtures stand beside the test executable, in the
 build's own directory, since the tool refuses a scratch directory below a shared one; on a host that
