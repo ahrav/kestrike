@@ -751,6 +751,7 @@ fn a_given_phase_sends_its_rows_at_their_own_instants() {
     let steady = Ask::Given {
         name: "steady",
         sends: &rows,
+        flood: false,
     };
     let hits = Ask::Hits {
         pace: Pace::Closed,
@@ -772,10 +773,13 @@ fn a_given_phase_sends_its_rows_at_their_own_instants() {
     assert_eq!(asked, ops.into_iter().zip(keys).collect::<Vec<_>>());
     assert_eq!((sent[0].body, sent[3].body), (lay[1].body, lay[2].body));
     let steady = &mut tenure.phases[1];
-    assert_eq!((steady.name, steady.pace), ("steady", Pace::Given));
+    assert_eq!(
+        (steady.name, steady.pace),
+        ("steady", Pace::Given { flood: false })
+    );
     assert_eq!((steady.offered, steady.ended, steady.late), (4, 4, 1));
     assert_eq!(steady.gets[0].quantile(1_000), Some(42_000));
-    assert!(load.evicting());
+    assert!(!load.evicting());
     let refused = [
         [given(0, Op::Fill, 2, 1)],
         [given(0, Op::Fill, 9, 2)],
@@ -787,12 +791,21 @@ fn a_given_phase_sends_its_rows_at_their_own_instants() {
     ];
     for (at, sends) in refused.iter().enumerate() {
         let name = "steady";
-        assert!(load.phase(Ask::Given { name, sends }).is_err(), "{at}");
+        assert!(
+            load.phase(Ask::Given {
+                name,
+                sends,
+                flood: false
+            })
+            .is_err(),
+            "{at}"
+        );
     }
     let backward = [given(5, Op::Get, 1, 1), given(4, Op::Get, 2, 1)];
     let backward = Ask::Given {
         name: "steady",
         sends: &backward,
+        flood: false,
     };
     assert!(load.phase(backward).is_err());
 }
@@ -1077,14 +1090,62 @@ fn the_gets_ask_the_youngest_keys_alone_and_a_phase_s_name_holds_its_letters() {
         "a-name-of-more-than-thirty-two-letters",
     ] {
         let sends = &sends;
-        assert!(load.phase(Ask::Given { name, sends }).is_err(), "{name}");
+        assert!(
+            load.phase(Ask::Given {
+                name,
+                sends,
+                flood: false
+            })
+            .is_err(),
+            "{name}"
+        );
     }
     let name = "steady-2";
     assert!(
         load.phase(Ask::Given {
             name,
-            sends: &sends
+            sends: &sends,
+            flood: false,
         })
         .is_ok()
+    );
+}
+
+#[test]
+fn a_flood_fails_below_99_late_sends_in_100_and_a_tape_s_sections_run_with_no_refill_between() {
+    let rows: Vec<Row> = (0..100)
+        .map(|at| match at {
+            50 => given(at * 10, Op::Fill, 9, 1),
+            _ => given(at * 10, Op::Get, at % 4, 1),
+        })
+        .collect();
+    let run = |late: usize| {
+        let mut load = load(4, Compare::Whole);
+        let mut peer = Scripted::new(|round, index, send: &Planned| match round {
+            1 if index < late => answered(send, 1_001, 40_000),
+            _ => answered(send, 0, 40_000),
+        });
+        let mix = Ask::Given {
+            name: "steady",
+            sends: &rows,
+            flood: true,
+        };
+        let hits = Ask::Hits {
+            pace: Pace::Closed,
+            sends: 4,
+        };
+        let (mut tenure, ..) = ran(&mut load, &[Ask::Standing, mix, hits], &mut peer);
+        let names: Vec<_> = tenure.phases.iter().map(|phase| phase.name).collect();
+        let pace = tenure.phases[1].json(told())["pace"].clone();
+        (tenure.cut, names, pace)
+    };
+    assert_eq!(
+        run(99),
+        (None, vec!["lay", "steady", "hits"], json!("flood"))
+    );
+    assert_eq!(run(100).0, None);
+    assert_eq!(
+        run(98).0.as_deref(),
+        Some("steady: 98 of 100 sends of a flood began late, fewer than 99 in 100")
     );
 }

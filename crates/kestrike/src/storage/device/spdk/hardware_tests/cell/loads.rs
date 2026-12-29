@@ -16,6 +16,8 @@ use crate::net::Status;
 pub(super) const LATE_NS: u64 = 1_000;
 /// A paced phase fails when more than one in `LATE_IN` counted sends is late.
 pub(super) const LATE_IN: u64 = 1_000;
+/// A flood offers more sends than the drive can serve, so its phase fails when fewer than `FLOOD_IN_100` of each 100 counted sends are late.
+pub(super) const FLOOD_IN_100: u64 = 99;
 /// In a mix, send `i` fills a new key when `i % MIX == MIX - 1` and issues a get otherwise.
 pub(super) const MIX: u64 = 20;
 /// A lay or a refill offers a refused fill again in at most `LAY_ROUNDS` rounds.
@@ -77,13 +79,15 @@ pub(super) enum Pace {
     Half(u64),
     NineTenths(u64),
     /// Each send carries its own planned instant.
-    Given,
+    Given {
+        flood: bool,
+    },
 }
 
 impl Pace {
     fn even(self) -> Option<(u64, u64)> {
         match self {
-            Self::Closed | Self::Given => None,
+            Self::Closed | Self::Given { .. } => None,
             Self::Half(rate) => Some((rate, 5)),
             Self::NineTenths(rate) => Some((rate, 9)),
         }
@@ -94,7 +98,8 @@ impl Pace {
             Self::Closed => "closed",
             Self::Half(_) => "half",
             Self::NineTenths(_) => "nine-tenths",
-            Self::Given => "given",
+            Self::Given { flood: false } => "given",
+            Self::Given { flood: true } => "flood",
         }
     }
 
@@ -131,6 +136,7 @@ pub(super) enum Ask<'r> {
     Given {
         name: &'static str,
         sends: &'r [Row],
+        flood: bool,
     },
 }
 
@@ -375,7 +381,6 @@ impl Load {
             Op::Get => Some(self.send(at, Op::Get, Keyed { key, class }, 1)),
             Op::Fill if !standing && request.version == 1 => {
                 self.fresh = self.fresh.max(key.checked_add(1)?);
-                self.evicting = true;
                 Some(self.send(at, Op::Fill, Keyed { key, class }, 1))
             }
             Op::Fill | Op::Invalidate => None,
@@ -394,7 +399,10 @@ impl Load {
                 passes,
             } => ("fills", pace, passes.checked_mul(laid), sends),
             Ask::Mix { pace, sends, lead } => ("mix", pace, Some(lead), sends),
-            Ask::Given { name, sends } => (name, Pace::Given, Some(0), sends.len() as u64),
+            Ask::Given { name, sends, flood } => {
+                let pace = Pace::Given { flood };
+                (name, pace, Some(0), sends.len() as u64)
+            }
         };
         let worded = |byte: u8| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-');
         if !(1..=32).contains(&name.len()) || !name.bytes().all(worded) {
@@ -782,7 +790,13 @@ impl Stated {
 
     pub(super) fn judge(&mut self) {
         let (late, offered) = (self.late, self.offered);
-        if late.saturating_mul(LATE_IN) > offered {
+        if self.pace == (Pace::Given { flood: true }) {
+            if late.saturating_mul(100) < offered.saturating_mul(FLOOD_IN_100) {
+                self.fail(|| {
+                    format!("{late} of {offered} sends of a flood began late, fewer than {FLOOD_IN_100} in 100")
+                });
+            }
+        } else if late.saturating_mul(LATE_IN) > offered {
             self.fail(|| {
                 format!("{late} of {offered} sends began more than {LATE_NS} ns behind their planned instants")
             });
