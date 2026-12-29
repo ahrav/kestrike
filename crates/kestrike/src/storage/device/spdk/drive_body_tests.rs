@@ -1,0 +1,521 @@
+//! Each case calls `body` on the thread that constructed `Rig`.
+
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::sync::mpsc::{self, Sender};
+
+use super::*;
+use crate::failover::report::Ended;
+use crate::host::link::Incarnation;
+use crate::host::owner_body::{self, Entry, Held, Kept, Step, Tenure};
+use crate::host::owners::{Pulse, Start};
+use crate::native::Watchdog;
+use crate::storage::test_platform::TestPlatform;
+use crate::storage::{BufferArena, Storage};
+
+const LANDED: u64 = 8;
+const OPENED: u64 = 100;
+const TENURE_UNITS: u64 = 1000;
+const BESIDE: u64 = 32;
+
+fn byte(unit: u64) -> u8 {
+    (unit % 199) as u8 + 1
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum How {
+    Plan(u64),
+    Panic(u64),
+}
+
+type Lease<'l> = SpdkDisk<'l, Scripted, Lent>;
+
+fn status(done: &Completion) -> u16 {
+    match done.status {
+        crate::storage::DeviceStatus::Nvme(raw) => raw,
+        other => panic!("the driver reports NVMe status words: {other:?}"),
+    }
+}
+
+fn picks(disk: &mut Lease<'_>, want: usize, tries: usize) -> Vec<(u64, u16)> {
+    let mut got = Vec::new();
+    for _ in 0..tries {
+        if got.len() >= want {
+            break;
+        }
+        let room = want - got.len();
+        let mut out: Vec<Completion> = Vec::with_capacity(room);
+        disk.pick_completions(&mut CompletionSink::new(&mut out, room));
+        got.extend(out.iter().map(|done| (done.token.raw(), status(done))));
+    }
+    got
+}
+
+fn page(pages: &mut [u8], token: u64) -> &mut [u8] {
+    &mut pages[token as usize * PAGE..][..PAGE]
+}
+
+struct Rig {
+    at: String,
+    setup: crate::bind::authority_tests::Setup,
+    dir: std::path::PathBuf,
+    drive: RefCell<Lender>,
+    load: RefCell<Load>,
+    now: Cell<u64>,
+    how: Cell<How>,
+    landed: RefCell<Vec<u64>>,
+    beside: RefCell<VecDeque<u64>>,
+    read: Cell<(usize, usize)>,
+    proofs: RefCell<Option<Sender<DeviceStopped>>>,
+    waits: Cell<u32>,
+    pending: Cell<u32>,
+    ends: RefCell<Vec<owner_body::End>>,
+    refused: RefCell<Vec<Step>>,
+}
+
+// SAFETY: Each case confines all access to `Rig`, including calls to `body`, to the thread that constructed it.
+unsafe impl Sync for Rig {}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        let _removed = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl Rig {
+    fn new(case: &str) -> Self {
+        let mut drive = local_drive(case);
+        let load = Load::start(&mut drive);
+        let dir = crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "drive-body", 0o700);
+        let mut made = std::fs::DirBuilder::new();
+        std::os::unix::fs::DirBuilderExt::mode(&mut made, 0o700);
+        made.create(dir.join("owner.0"))
+            .expect("the owner's state directory");
+        Self {
+            at: case.to_owned(),
+            setup: crate::bind::authority_tests::Setup::new(),
+            dir,
+            drive: RefCell::new(drive),
+            load: RefCell::new(load),
+            now: Cell::new(0),
+            how: Cell::new(How::Plan(0)),
+            landed: RefCell::default(),
+            beside: RefCell::default(),
+            read: Cell::new((0, 0)),
+            proofs: RefCell::new(None),
+            waits: Cell::new(0),
+            pending: Cell::new(0),
+            ends: RefCell::default(),
+            refused: RefCell::default(),
+        }
+    }
+
+    fn holder(&self) -> (Turn, Vec<usize>) {
+        self.now.set(self.now.get() + 1);
+        polled_by(|| self.drive.borrow_mut().turn(self.now.get()))
+    }
+
+    fn beside(&self) {
+        let mut load = self.load.borrow_mut();
+        load.turn(&self.at);
+        let unit = BESIDE + self.beside.borrow().len() as u64;
+        page(&mut load.owner.pages, BESIDE).fill(byte(unit));
+        let taken = load.owner.submit(true, BESIDE, unit);
+        assert_eq!(taken, Ok(()), "{}: the neighbour's fill is taken", self.at);
+        let landed = load.owner.pick(1);
+        assert_eq!(
+            landed,
+            [(BESIDE, 0)],
+            "{}: the neighbour's fill lands",
+            self.at
+        );
+        self.beside.borrow_mut().push_back(unit);
+    }
+
+    fn neighbour_reads_its_fills(&self) -> usize {
+        let mut load = self.load.borrow_mut();
+        let units: Vec<u64> = self.beside.borrow().iter().copied().collect();
+        for &unit in &units {
+            page(&mut load.owner.pages, BESIDE).fill(UNREAD);
+            assert_eq!(load.owner.submit(false, BESIDE, unit), Ok(()));
+            assert_eq!(load.owner.pick(1), [(BESIDE, 0)]);
+            let read = page(&mut load.owner.pages, BESIDE);
+            assert!(
+                read.iter().all(|&got| got == byte(unit)),
+                "{}: unit {unit} of the neighbour reads the fill that landed",
+                self.at
+            );
+        }
+        units.len()
+    }
+
+    fn run(
+        &self,
+        number: u64,
+        entry: Option<Entry>,
+        how: How,
+    ) -> crate::host::owners::Ending<Entry> {
+        self.how.set(how);
+        let seat = self.drive.borrow_mut().lend(0).expect("the range is free");
+        let (send, proof) = mpsc::channel();
+        *self.proofs.borrow_mut() = Some(send);
+        let (stop, pulse) = (AtomicBool::new(false), Pulse::default());
+        let start = Start {
+            owner: 0,
+            incarnation: Incarnation::new(number).unwrap(),
+            ended: None,
+            unsettled: false,
+            seat,
+            entry,
+            stop: &stop,
+            pulse: &pulse,
+            proof,
+        };
+        let ending = owner_body::body(self, start);
+        let (turned, polled) = self.holder();
+        let phase = self.drive.borrow().shared.phase(0);
+        assert_eq!(
+            (turned, polled, phase),
+            (Turn::Lending, vec![], SeatPhase::Free),
+            "{} {how:?}: the range is free in the holder's first turn behind the body's return",
+            self.at
+        );
+        assert_eq!(held_by_device(PAIRS_OF_RANGE_0), 0, "{} {how:?}", self.at);
+        assert_eq!(controller_calls(), 0, "{} {how:?}: {:?}", self.at, calls());
+        ending
+    }
+
+    fn serve(&self, number: u64, disk: &mut Lease<'_>, pages: &mut [u8], open: u64) -> Vec<u64> {
+        let at = &self.at;
+        let landed = self.landed.borrow().clone();
+        for (token, &unit) in landed.iter().enumerate() {
+            page(pages, token as u64).fill(UNREAD);
+            assert_eq!(submit(disk, pages, false, token as u64, unit), Ok(()));
+        }
+        let back = picks(disk, landed.len(), 8);
+        assert_eq!(
+            back.len(),
+            landed.len(),
+            "{at}: tenure {number} reads each landed fill back"
+        );
+        for (token, &unit) in landed.iter().enumerate() {
+            let read = page(pages, token as u64);
+            assert!(
+                back.contains(&(token as u64, 0)) && read.iter().all(|&got| got == byte(unit)),
+                "{at}: tenure {number} opens with unit {unit} as an earlier tenure's fill left it"
+            );
+        }
+        let first = number * TENURE_UNITS;
+        for token in 0..LANDED {
+            page(pages, token).fill(byte(first + token));
+            assert_eq!(submit(disk, pages, true, token, first + token), Ok(()));
+        }
+        let acknowledged = picks(disk, LANDED as usize, 8);
+        let whole = (0..LANDED).all(|token| acknowledged.contains(&(token, 0)));
+        assert!(
+            whole,
+            "{at}: tenure {number} lands its fills: {acknowledged:?}"
+        );
+        (self.landed.borrow_mut()).extend((0..LANDED).map(|token| first + token));
+        let earlier = self.landed.borrow().clone();
+        for token in 0..open {
+            let (write, unit) = match token % 2 {
+                0 => (true, first + OPENED + token),
+                _ => (false, earlier[token as usize % earlier.len()]),
+            };
+            page(pages, token).fill(if write { byte(unit) } else { UNREAD });
+            assert_eq!(submit(disk, pages, write, token, unit), Ok(()));
+        }
+        assert!(unanswered(|| picks(disk, open as usize, 1)).is_empty());
+        assert_eq!(
+            (disk.witness().accepted, held_by_device(PAIRS_OF_RANGE_0)),
+            (open as usize, open as usize),
+            "{at}: premise: {open} fills and hits of tenure {number} are open at the device"
+        );
+        self.beside();
+        let (read, hits) = self.read.get();
+        self.read.set((read + landed.len(), hits));
+        earlier
+    }
+
+    fn stopped<'l>(
+        &self,
+        (number, earlier): (u64, &[u64]),
+        mut disk: Lease<'l>,
+        pages: &mut [u8],
+        open: u64,
+    ) -> Tenure<(), Lease<'l>> {
+        let at = &self.at;
+        let early = picks(&mut disk, open.div_ceil(2) as usize, 1);
+        assert!(
+            early.iter().all(|&(_, raw)| raw == 0) && (open == 0 || !early.is_empty()),
+            "{at}: the commands that ended ahead of the stop are picked: {early:?}"
+        );
+        let first = number * TENURE_UNITS;
+        for &(token, _) in &early {
+            match token % 2 {
+                0 => self.landed.borrow_mut().push(first + OPENED + token),
+                _ => {
+                    let unit = earlier[token as usize % earlier.len()];
+                    let hit = page(pages, token).iter().all(|&got| got == byte(unit));
+                    assert!(hit, "{at}: the hit of unit {unit} carries its fill");
+                    let (read, hits) = self.read.get();
+                    self.read.set((read, hits + 1));
+                }
+            }
+        }
+        let proof = (1..).find_map(|call| {
+            let (status, polled) = polled_by(|| match call {
+                1 if open > 1 => unanswered(|| disk.quiesce()),
+                _ => disk.quiesce(),
+            });
+            assert!(
+                only(&polled, PAIRS_OF_RANGE_0),
+                "{at}: the stop polls the pairs of the ending range alone: {polled:?}"
+            );
+            let (turned, polled) = self.holder();
+            assert_eq!(
+                (turned, polled),
+                (Turn::Lending, vec![]),
+                "{at}: the holder polls no pair of a range that stops"
+            );
+            self.beside();
+            assert!(call < 8, "{at}: the stop ends once the device answered");
+            match status {
+                QuiesceStatus::Stopped => Some(disk.stop_proof()),
+                QuiesceStatus::Pending => {
+                    self.pending.set(self.pending.get() + 1);
+                    None
+                }
+                other => panic!("{at}: call {call} of the stop reads {other:?}"),
+            }
+        });
+        Tenure {
+            label: Some(Ended::Stopped),
+            planned: true,
+            unpublished: None,
+            client: Some(()),
+            returned: Some(disk),
+            proof: proof.flatten(),
+        }
+    }
+
+    fn drained_behind_the_unwind(&self) {
+        let at = &self.at;
+        let phase = |rig: &Self| rig.drive.borrow().shared.phase(0);
+        assert_eq!(
+            phase(self),
+            SeatPhase::Ended,
+            "{at}: the unwind dropped the driver"
+        );
+        self.beside();
+        self.now.set(self.now.get() + 1);
+        let (turned, polled) =
+            polled_by(|| unanswered(|| self.drive.borrow_mut().turn(self.now.get())));
+        assert_eq!(turned, Turn::Lending, "{at}");
+        assert!(
+            !polled.is_empty() && only(&polled, PAIRS_OF_RANGE_0),
+            "{at}: the holder polls the pairs of the ended range alone: {polled:?}"
+        );
+        let refused = self.drive.borrow_mut().lend(0).err();
+        assert_eq!(
+            refused,
+            Some(LendRefusal::Taken),
+            "{at}: no pair is lent with a command open"
+        );
+        let early = self.drive.borrow_mut().ended_proof(0);
+        assert!(early.is_none(), "{at}: no proof with a command open");
+        for turn in 1.. {
+            if phase(self) == SeatPhase::Free {
+                break;
+            }
+            let (turned, polled) = self.holder();
+            assert_eq!(turned, Turn::Lending, "{at}: turn {turn}");
+            assert!(only(&polled, PAIRS_OF_RANGE_0), "{at}: {polled:?}");
+            self.beside();
+            assert!(turn < 8, "{at}: the drain ends once the device answered");
+        }
+        let proof = self.drive.borrow_mut().ended_proof(0);
+        let proof = proof.expect("the holder's drain proves the ended tenure's stop");
+        let proofs = self.proofs.borrow();
+        let sent = proofs.as_ref().expect("a start").send(proof);
+        assert!(sent.is_ok(), "{at}: the body waits for the holder's proof");
+    }
+}
+
+impl owner_body::Owner for Rig {
+    type Platform = TestPlatform;
+    type Seat = Seat<Scripted>;
+    type Place = ();
+    type Env = Environment;
+    type Client = ();
+    type Returned<'l>
+        = Lease<'l>
+    where
+        Self: 'l;
+    type Serial<'g>
+        = ()
+    where
+        Self: 'g;
+    type Refusal = String;
+
+    fn place(&self, _: usize, kept: Kept) -> Result<(), String> {
+        assert!(
+            kept.is_none(),
+            "{}: each end of the range kept nothing",
+            self.at
+        );
+        Ok(())
+    }
+
+    fn lock(&self, owner: usize) -> Result<OwnerLock, String> {
+        let state = self.dir.join(format!("owner.{owner}"));
+        OwnerLock::acquire(&state).map_err(|error| error.to_string())
+    }
+
+    fn storage(&self, _: usize) -> Result<Storage<TestPlatform>, String> {
+        Ok(crate::storage::warm_sim::storage(1))
+    }
+
+    fn env(&self) -> Environment {
+        Environment::detached()
+    }
+
+    fn arena(&self, _: usize) -> Result<BufferArena<TestPlatform>, String> {
+        Ok(registration_tests::new_arena())
+    }
+
+    fn serial(&self) {}
+
+    fn register<'a>(
+        &self,
+        _: usize,
+        env: &'a Environment,
+        arena: &'a BufferArena<TestPlatform>,
+    ) -> Result<ArenaRegistration<'a>, String> {
+        Ok(registration_tests::ready(env, arena))
+    }
+
+    fn tenure<'l>(&self, held: Held<'l, '_, '_, Self>) -> Tenure<(), Lease<'l>> {
+        let sample = crate::failover::assignment_tests::record();
+        let binding = Binding {
+            volume: NAMES[held.owner].to_owned(),
+            ..sample.binding().clone()
+        };
+        let record = LocalRecord::fresh(binding, sample.pair().key, || Some([7; 16])).unwrap();
+        let places = (self.setup.host(), held.lock);
+        let lent =
+            SpdkDisk::<'_, Scripted, Lent>::lent(held.seat, places, held.registration, record);
+        let mut disk = lent.expect("the range's record is this instance's");
+        let facts = disk.facts.clone();
+        disk.set_facts_as(DeviceKind::Nvme, facts);
+        let pages: &'static mut [u8] = Box::leak(vec![0; TABLE as usize * PAGE].into_boxed_slice());
+        let base = pages.as_mut_ptr().addr();
+        disk.registered = Some((base, usize::MAX - base));
+        disk.medium_withheld = false;
+        let number = held.incarnation.get();
+        match self.how.get() {
+            How::Plan(open) => {
+                let earlier = self.serve(number, &mut disk, pages, open);
+                held.stop.store(true, Ordering::Release);
+                self.stopped((number, &earlier), disk, pages, open)
+            }
+            How::Panic(open) => {
+                self.serve(number, &mut disk, pages, open);
+                SCRIPT.with_borrow_mut(|script| script.poll_unwinds = true);
+                let picked = picks(&mut disk, 1, 1);
+                unreachable!("the poll unwinds out of the owner's turn: {picked:?}")
+            }
+        }
+    }
+
+    fn watchdog(&self) -> Result<Watchdog, String> {
+        Ok(registration_tests::watchdog())
+    }
+
+    fn patience(&self) -> Duration {
+        self.waits.set(self.waits.get() + 1);
+        self.drained_behind_the_unwind();
+        Duration::from_secs(1)
+    }
+
+    fn room(&self, _: &mut (), _: Kept) -> bool {
+        true
+    }
+
+    fn refused(&self, _: usize, step: Step, _: String) {
+        self.refused.borrow_mut().push(step);
+    }
+
+    fn ended(&self, _: usize, end: owner_body::End) {
+        self.ends.borrow_mut().push(end);
+    }
+}
+
+#[test]
+fn under_its_body_an_owner_stops_by_plan_and_ends_by_a_panic_with_fills_and_hits_open_and_its_neighbour_loses_none()
+ {
+    let rig = Rig::new("body-ends");
+    let tenures = [
+        (1, How::Plan(96)),
+        (2, How::Panic(32)),
+        (3, How::Plan(1)),
+        (4, How::Plan(0)),
+    ];
+    let mut entry = None;
+    for (number, how) in tenures {
+        let ending = rig.run(number, entry, how);
+        let end = rig
+            .ends
+            .borrow_mut()
+            .pop()
+            .expect("the body tells each end");
+        assert!(
+            end.kept.is_none() && end.undo.is_none() && !end.unproven,
+            "{how:?}: the end undoes its registration on the range's proof and keeps nothing: {end:?}"
+        );
+        let struck = matches!(how, How::Panic(_));
+        assert_eq!(
+            (end.unwound, end.note.is_some()),
+            (struck, struck),
+            "{how:?}: {end:?}"
+        );
+        let label = if struck { Ended::Rerun } else { Ended::Stopped };
+        assert_eq!(
+            (ending.label, ending.planned, ending.entry, ending.last),
+            (Some(label), !struck, Some(Entry::default()), false),
+            "{how:?}"
+        );
+        if number == 1 {
+            assert!(
+                rig.pending.get() > 0,
+                "premise: the first stop found commands that its pick had left open"
+            );
+        }
+        entry = ending.entry;
+    }
+    assert_eq!(
+        rig.waits.get(),
+        1,
+        "the body waits for the holder's proof behind the unwound tenure alone"
+    );
+    assert!(
+        rig.refused.borrow().is_empty(),
+        "{:?}",
+        rig.refused.borrow()
+    );
+    let (read, hits) = rig.read.get();
+    let landed = rig.landed.borrow().len();
+    assert!(
+        landed > 3 * LANDED as usize && read >= 3 * landed - 6 * LANDED as usize - 2 && hits > 0,
+        "each later tenure read back the fills that landed ahead of it: {landed} landed, {read} read, {hits} hits"
+    );
+    let fills = rig.neighbour_reads_its_fills();
+    let load = rig.load.borrow();
+    assert!(
+        fills >= 8 && load.hits == load.sent && load.hits >= 8 * NEIGHBOUR_BURST,
+        "the neighbour lost no hit and no landed fill: {} of {} hits, {fills} fills",
+        load.hits,
+        load.sent
+    );
+}

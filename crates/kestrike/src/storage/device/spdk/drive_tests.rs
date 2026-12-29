@@ -249,7 +249,7 @@ fn seated(
 }
 
 fn submit(
-    disk: &mut Driver,
+    disk: &mut SpdkDisk<'_, Scripted, Lent>,
     pages: &mut [u8],
     write: bool,
     token: u64,
@@ -2242,6 +2242,8 @@ fn the_loop_holds_a_blank_drive_s_later_range_with_no_end_until_the_first_range_
 
 #[path = "drive_acts_tests.rs"]
 mod acts;
+#[path = "drive_body_tests.rs"]
+mod body;
 
 /// Each 128-entry queue pair holds 96 commands. Each two-pair range has a depth limit of 96.
 const ENTRIES: u32 = 128;
