@@ -514,9 +514,14 @@ the unit is the model's; the row below states when the code returns a retired sl
 
 The guarantee rests on a rule that the code keeps on when service may return a retired slot. A returned slot
 holds no right. While admission is open, a slot whose position names a block of the suffix returns only once
-that block lies inside the durable prefix. A slot at `NO_RECORD`, the position of a retirement while the
-suffix holds no recorded removal, waits on no block and returns at any prefix, and the reserved word
-`UNSTAGED` does not return (`crates/kestrike/src/storage/recovery/durable.rs`, the module's documentation:
+that block lies inside the durable prefix and, in the tree that holds this sentence, below the certified end that
+the store acknowledged to the tenure. The answer of the certifying write is not the only road of that
+acknowledgment: where that answer was lost and the write committed, the tenure's own later read of the shard
+record returns the raised end, and the tenure's next store step over that read adopts it (`certain_end` in
+`crates/kestrike/src/storage/checkpoint.rs`, called by `lends` in `crates/kestrike/src/host/duties.rs`). A slot
+at `NO_RECORD`, the position of a retirement while the suffix holds no recorded removal, waits on no block and
+returns at any prefix, and the reserved word `UNSTAGED` does not return
+(`crates/kestrike/src/storage/recovery/durable.rs`, the module's documentation:
 "[`NO_RECORD`] marks a slot that waits on no block, and [`UNSTAGED`] is a reserved word that [`reusable`] refuses while admission is open").
 Once its call observed admission closed, the function that applies the rule returns every slot with no right
 left, whatever its position, as the row below states. The rule is no storage assumption, so
