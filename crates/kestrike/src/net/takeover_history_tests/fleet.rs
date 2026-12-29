@@ -4040,7 +4040,8 @@ struct Short {
 /// gives the last reading the rise's turns took of their clock (`host::serve::bring_up`): an earlier turn's, or
 /// zero on a first turn, where the short turn ended ahead of its read, as a turn that ends on a label with no
 /// enrolled record or on a held-back first format does. The fleet gives the reading of the tenure's clock at
-/// this call, which is the time of the last round that stepped the tenure, so an entry's recovery age can read
+/// this call, which is the time of the last round that stepped the tenure or that its paused host's clock ran
+/// through (`Serving::pause`), so an entry's recovery age can read
 /// greater by the rounds between those two readings. A round that steps the tenure between its short turn and
 /// this call polls the owner as well (`Serving::turn_owner`), so the final status and the fallback's verdict
 /// are built from the owner as the last such round left it.
