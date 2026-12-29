@@ -43,6 +43,14 @@ pub(crate) fn sample(original_override: Option<&str>) -> Mappings {
     }
 }
 
+pub(crate) fn marked(record: Mappings) -> Mappings {
+    let marks = Marks {
+        nvme: record.nvme.as_ref().map(|_| super::InstanceMark::of(4711)),
+        eni: record.eni.as_ref().map(|_| super::InstanceMark::of(4712)),
+    };
+    Mappings { marks, ..record }
+}
+
 pub(crate) fn eni(next_hops: usize) -> EniBinding {
     EniBinding {
         eni: Eni {
@@ -752,7 +760,7 @@ fn the_owner_lock_admits_one_holder_at_a_time() {
         std::io::ErrorKind::WouldBlock
     );
     drop(held);
-    assert!(OwnerLock::acquire(&dir).is_ok());
+    assert!(super::fixture::acquired_once_free(&dir).is_ok());
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -3494,7 +3502,7 @@ fn a_record_of_format_5_without_a_device_s_mark_or_with_a_malformed_one_is_refus
 }
 
 #[test]
-fn a_record_of_format_4_holds_no_mark_and_the_writer_refuses_a_record_that_holds_one() {
+fn the_writer_writes_format_5_with_the_mark_of_each_device_and_format_4_with_none() {
     let dir = scratch("mark-in-4");
     let path = dir.join("mappings");
     let mut owner = sample(None);
@@ -3530,5 +3538,25 @@ fn a_record_of_format_4_holds_no_mark_and_the_writer_refuses_a_record_that_holds
         assert_eq!(refused, Err(std::io::ErrorKind::InvalidInput), "{marks:?}");
         assert_eq!(fs::read_to_string(&path).unwrap(), four, "{marks:?}");
     }
+    let mut client = owner.clone();
+    client.nvme = None;
+    client.marks.nvme = Some(super::InstanceMark::of(4711));
+    client.marks.eni = Some(super::InstanceMark::of(4712));
+    let refused = client.write(&path).map_err(|error| error.kind());
+    assert_eq!(refused, Err(std::io::ErrorKind::InvalidInput));
+    let both = Mappings {
+        marks: Marks {
+            nvme: Some(super::InstanceMark::of(4711)),
+            eni: Some(super::InstanceMark::of(u64::MAX)),
+        },
+        ..owner.clone()
+    };
+    both.write(&path).unwrap();
+    let five = fs::read_to_string(&path).unwrap();
+    let fields = four.strip_prefix("format=4\n").unwrap();
+    let (nvme, eni) = fields.split_at(fields.find("eni.id=").unwrap());
+    let expected = format!("format=5\n{nvme}nvme.mark=4711\n{eni}eni.mark=18446744073709551615\n");
+    assert_eq!(five, expected);
+    assert_eq!(Mappings::read(&path).ok(), Some(both));
     fs::remove_dir_all(dir).unwrap();
 }

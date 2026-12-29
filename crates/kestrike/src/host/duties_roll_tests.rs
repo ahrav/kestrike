@@ -452,7 +452,7 @@ fn successor_tenure(
     use crate::host::serve::tests::content;
     use crate::net::{Outcome as Fetched, SessionState};
     use crate::storage::WorkBudget;
-    use crate::storage::warm_sim::{object_key, region};
+    use crate::storage::warm_sim::{layout, object_key, region};
     use std::cell::RefCell;
 
     let c = Identity::standby();
@@ -464,6 +464,7 @@ fn successor_tenure(
         .chain(missing.iter().map(|n| (*n, None)))
         .collect();
     staged_restart_as(c, world.clone(), |mut stage| {
+        stage.rounds.write_once(&layout());
         let store = stage.store.clone();
         left.attempts.0 = shard_record(&store).attempts;
         let mut duties = step_duties_for(&stage, Some(policy_every(NEVER)), c.host)
@@ -666,6 +667,7 @@ fn rolled_after_a_cut_at_the_bound(dropped: Dropped) -> Vec<String> {
     RESUMED.with(|cell| cell.set(None));
     let stalled = Cell::new(false);
     staged_over(volume, |mut stage| {
+        stage.rounds.write_once(&crate::storage::warm_sim::layout());
         let store = stage.store.clone();
         let policy = policy_every(20_000_000);
         let mut duties = step_duties(&stage, Some(policy)).rolling(deadline(), 0);
@@ -1188,6 +1190,7 @@ fn late_tenure(
     reset();
     let (exit, (kinds, resumed, stages, window, suffixed, above), volume) =
         staged_over(volume, |mut stage| {
+            stage.rounds.write_once(&crate::storage::warm_sim::layout());
             let store = Unanswered::over(&stage.store, Arm::Timeout { commit: false });
             let armed = std::rc::Rc::clone(&store.armed);
             let short = Deadline::new(LATE_CAP_US).unwrap();
@@ -2627,7 +2630,7 @@ fn restart_request_at_the_bound(next: Option<Box<dyn super::Composes>>) -> (Exit
     use super::step_tests::Churn;
     use crate::failover::planned::Kind;
     use crate::failover::takeover::tests::designate;
-    use crate::storage::warm_sim::region;
+    use crate::storage::warm_sim::{layout, region};
 
     let volume = warm_volume_certified(0);
     designate(&volume.0, None);
@@ -2640,6 +2643,7 @@ fn restart_request_at_the_bound(next: Option<Box<dyn super::Composes>>) -> (Exit
     reset();
     crate::net::owner_drain_tests::reset_drains();
     let (exit, after, refused) = staged_over(volume, |mut stage| {
+        stage.rounds.write_once(&layout());
         let store = stage.store.clone();
         let storage = stage.storage;
         let mut duties = step_duties(&stage, Some(policy_every(NEVER)))
@@ -2971,6 +2975,25 @@ fn a_repeated_transfer_request_behind_a_deadline_resume_takes_the_pass_of_the_re
         "the pass of the resumed try"
     );
     assert_eq!(late.record.owner, target, "the transfer committed");
+}
+
+#[test]
+fn the_line_of_a_roll_behind_a_failed_metadata_write_names_its_cause_and_its_start() {
+    use crate::host::duties::StrayedRoll;
+
+    let at_once = StrayedRoll::AtOnce.to_string();
+    let aged = StrayedRoll::Aged {
+        least_us: 50_000_000,
+    }
+    .to_string();
+    for line in [&at_once, &aged] {
+        assert!(line.contains("(journal-write-failed)"), "{line}");
+    }
+    assert!(
+        at_once.ends_with("it starts with no wait for the tenure's age"),
+        "{at_once}"
+    );
+    assert!(aged.contains("once the tenure is 50 s old"), "{aged}");
 }
 
 /// Which turn of [`roll_held_to_its_deadline`] pauses between its sample and its steps.

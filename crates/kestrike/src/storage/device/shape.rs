@@ -300,8 +300,7 @@ pub struct Shaped {
     /// a volume to it.
     pub open_writes: u32,
     /// The work an owner funds one turn's maintenance call with, in multiples of its storage's least, which the
-    /// storage states once it is initialized. One funds the least; a kind's row sets more where its PUTs retire
-    /// more slots a turn than the least returns.
+    /// storage states once it is initialized. One funds the least.
     pub maintain: u32,
 }
 
@@ -548,7 +547,7 @@ impl AttachShape {
                 queue: 96,
                 follows: Follows::Always,
                 read_share: ReadShare::Kept,
-                maintain: 1,
+                maintain: 4,
                 reads: None,
                 write_join: 0,
                 whole_unit: true,
@@ -585,6 +584,14 @@ impl AttachShape {
         }
     }
 
+    /// `kind` determines `VolumeConfig::payload_parts`.
+    pub(crate) const fn payload_parts(kind: DeviceKind) -> u32 {
+        match kind {
+            DeviceKind::Nvme => 8,
+            DeviceKind::Ebs | DeviceKind::Hdd => 1,
+        }
+    }
+
     pub(crate) const fn grant_bytes(kind: DeviceKind) -> (u64, u64) {
         match kind {
             DeviceKind::Nvme => (32 << 20, 8 << 20),
@@ -607,6 +614,14 @@ impl AttachShape {
         }
     }
 
+    /// The most blocks a tenure's suffix log holds above its certified end on a device of `kind`.
+    pub(crate) const fn suffix_uncertified(kind: DeviceKind) -> u64 {
+        match kind {
+            DeviceKind::Nvme => 2_048,
+            DeviceKind::Ebs | DeviceKind::Hdd => 256,
+        }
+    }
+
     /// The slots one walk turn of a capture pass visits on a device of `kind`: the entries of ten checkpoint units
     /// on an instance NVMe drive and of one unit on a volume and on a rotating disk.
     pub(crate) const fn walk_slots(kind: DeviceKind) -> u32 {
@@ -619,16 +634,37 @@ impl AttachShape {
     /// The most blocks of a tenure's suffix log that one write command carries on a device of `kind`.
     pub(crate) const fn suffix_run(kind: DeviceKind) -> u64 {
         match kind {
-            DeviceKind::Hdd => 64,
-            DeviceKind::Nvme | DeviceKind::Ebs => 1,
+            DeviceKind::Hdd | DeviceKind::Nvme | DeviceKind::Ebs => 1,
         }
     }
 
-    /// The suffix-log writer emits run form 0.
+    /// Maintenance keeps one object slot free for each `free_slot_share` slots on a device of `kind`.
+    pub(crate) const fn free_slot_share(kind: DeviceKind) -> usize {
+        match kind {
+            DeviceKind::Nvme => 256,
+            DeviceKind::Ebs | DeviceKind::Hdd => 1_024,
+        }
+    }
+
+    pub(crate) const fn suffix_wait_ns(kind: DeviceKind) -> u64 {
+        match kind {
+            DeviceKind::Hdd => 215_000_000,
+            DeviceKind::Nvme | DeviceKind::Ebs => 0,
+        }
+    }
+
+    /// The most blocks of a tenure's suffix log that are not yet durable on a device of `kind`, the open block
+    /// included.
+    pub(crate) const fn suffix_queue(kind: DeviceKind) -> usize {
+        match kind {
+            DeviceKind::Nvme => 128,
+            DeviceKind::Ebs | DeviceKind::Hdd => 8,
+        }
+    }
+
     pub(crate) const RUN_FORM_WRITTEN: u32 = 0;
 
-    /// The replay reads run forms 0 to 1.
-    pub(crate) const RUN_FORMS_READ: (u32, u32) = (0, 1);
+    pub(crate) const RUN_FORMS_READ: (u32, u32) = (0, 2);
 
     pub(crate) const SHARED_PASS: (u64, u64) = Self::pass_share(DeviceKind::Ebs);
 
@@ -974,6 +1010,18 @@ mod tests {
                 AttachShape::queue_entries(kind),
             );
             assert_eq!(row, (pairs, entries), "{kind}");
+        }
+    }
+
+    #[test]
+    fn the_row_of_nvme_asks_eight_payload_parts_and_the_rows_of_ebs_and_hdd_one() {
+        let rows = [
+            (DeviceKind::Nvme, 8),
+            (DeviceKind::Ebs, 1),
+            (DeviceKind::Hdd, 1),
+        ];
+        for (kind, parts) in rows {
+            assert_eq!(AttachShape::payload_parts(kind), parts, "{kind}");
         }
     }
 

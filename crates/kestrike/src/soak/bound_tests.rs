@@ -4620,6 +4620,35 @@ fn the_bound_run_s_source_installs_its_sigterm_guard_behind_the_environment_s_st
     );
 }
 
+#[test]
+fn the_soak_s_two_sources_ask_frame_held_ahead_of_the_memory_a_device_is_given() {
+    let rows = [
+        (
+            include_str!("bound.rs"),
+            "\nfn bound_run<",
+            "frames_held(DmaObserved::read(&NativeDma),bound.allow_no_iommu)?;",
+            "Environment::initialize_reserved(",
+        ),
+        (
+            include_str!("acceptance.rs"),
+            "\npub(super) fn opened(",
+            "frames_held(DmaObserved::read(&NativeDma),allow_no_iommu)?;",
+            "inspection_arena(",
+        ),
+    ];
+    for (source, head, asked, taken) in rows {
+        let text = &source[source.find(head).unwrap()..];
+        let body =
+            crate::oracle::guard_tests::tokens(&text[..text.find("\n}\n").unwrap()]).concat();
+        let parts: Vec<&str> = body.split(asked).collect();
+        let [ahead, behind] = parts[..] else {
+            panic!("{head}: the body asks once: {body}");
+        };
+        assert!(!ahead.contains(taken), "{head}: {taken} ahead: {ahead}");
+        assert!(behind.contains(taken), "{head}: {taken} behind: {behind}");
+    }
+}
+
 fn sim_run<W: std::io::Write>(storage: &Storage<TestPlatform>, receipt: W) -> Option<SoakFailure> {
     sim_run_for(storage, receipt, Duration::from_millis(200))
 }
@@ -6712,4 +6741,24 @@ fn a_close_request_that_stands_ahead_of_an_attach_ends_the_run_by_the_signal_s_n
             drop(serving);
         },
     );
+}
+
+#[test]
+fn a_soak_run_under_no_iommu_is_refused_ahead_of_its_environment_where_the_kernel_may_move_a_page()
+{
+    use crate::native::{DmaObserved, OpenRoad, OpenRoads};
+    let area = OpenRoad::ContiguousMemory { bytes: 128 << 20 };
+    let open = DmaObserved {
+        guest_iommu: Some(false),
+        vfio_no_iommu: Some(true),
+        movable: Some(OpenRoads(area, Some(OpenRoad::SoftOffline))),
+    };
+    let line = "registration: Frames: no IOMMU pins a huge page here, and the kernel may move one that a device addresses: CmaTotal: 131072 kB: take numa_cma= off the kernel's command line, add cma=0 there and boot the host; and vm.enable_soft_offline = 1: set vm.enable_soft_offline=0";
+    assert_eq!(super::bound::frames_held(open, true), Err(line.to_owned()));
+    assert_eq!(super::bound::frames_held(open, false), Ok(()));
+    let held = DmaObserved {
+        movable: None,
+        ..open
+    };
+    assert_eq!(super::bound::frames_held(held, true), Ok(()));
 }
