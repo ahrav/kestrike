@@ -3557,13 +3557,17 @@ fn a_report_that_is_not_installed_is_said_once_and_changes_no_start() {
 }
 
 /// A wait's error that is no interruption ends the supervision behind the agent's turn, which takes what the
-/// turn's frames published. The child writes one frame the shell refuses and waits. Inside the shell's line
-/// for that frame, on the shell's thread, the case lets the child go on and waits for its end through a
-/// descriptor of its own, which reaps it: the child's three `Starting` statuses and its final status stand
-/// in the pipe then. The turn that said the line has three reads left, so the final status is read by the
-/// next turn, whose `poll` reads the child's descriptor ended and whose wait answers that no child stands.
-/// The supervision ends on that error with the cell empty. A shell that returned the wait's error ahead of
-/// its agent's turn would leave the final status in the cell, and a seal due in that turn unmade.
+/// turn's frames published. The child writes its start line and waits. Once a first report stands, the
+/// case puts a directory at the report's staging name, so the next due seal is not installed, and the
+/// shell says so once, from its agent's turn, which stands behind that turn's frames. Inside that line, on
+/// the shell's thread, the case lets the child go on and waits for its end through a descriptor of its own,
+/// which reaps it: the child's final status, the park of a setup fault's, stands in the pipe then, one
+/// frame, behind the frames of the turn that said the line. Every later `poll` reads the child's descriptor
+/// ended, so the turn that reads that status and publishes it is the one whose wait answers that no child
+/// stands, whatever a turn's count of reads is. The record holds the status's line, which the shell writes
+/// behind the cell's publish, so the frame was written and published, and the supervision ends on `ECHILD`
+/// with the cell empty. A shell that returned the wait's error ahead of its agent's turn would leave the
+/// final status in the cell.
 #[test]
 fn a_wait_s_error_ends_the_supervision_behind_the_agent_s_turn() {
     exact_child::run(
@@ -3572,15 +3576,14 @@ fn a_wait_s_error_ends_the_supervision_behind_the_agent_s_turn() {
         || {
             let stage = Stage::keyed("supervise-wait-error");
             let cell = StatusCell::default();
-            let laid = |incarnation: Incarnation, ended: Option<Ended>| {
-                vec![
-                    ("starting", starting(&stage, incarnation, ended)),
-                    ("final", setup_fault(&stage, incarnation)),
-                ]
+            let fault = Exit::Fault("volume attach: Closed".to_owned());
+            let laid = |incarnation: Incarnation, _: Option<Ended>| {
+                vec![("final", setup_fault(&stage, incarnation).parked(&fault))]
             };
+            let uninstalled = "the report file was not replaced: Is a directory (os error 21)\n";
             let reaped = AtomicBool::new(false);
             let blocked = |line: &[u8]| {
-                if line.ends_with(b"is refused and dropped: Length\n") {
+                if line.ends_with(uninstalled.as_bytes()) {
                     let began = until("the start", || stage.starts().first().cloned());
                     let process = kept_threads::descriptor::of_process(began.pid).unwrap();
                     stage.make("go");
@@ -3597,17 +3600,24 @@ fn a_wait_s_error_ends_the_supervision_behind_the_agent_s_turn() {
                 policy: policy(),
                 said: &blocked,
             };
-            let act = "b,f=short,w=go,f=starting,f=starting,f=starting,f=final,x=6";
-            let (ended, said) = ran(&stage, &[act], &staging, |_| {
+            let (ended, said) = ran(&stage, &["b,w=go,f=final,x=6"], &staging, |stage| {
+                until("the start", || stage.starts().first().cloned());
+                until("a first report", || sealed(stage));
+                let at = stage.state.join(format!("{REPORT_NAME}{STAGING_SUFFIX}"));
+                until("a directory at the report's staging name", || {
+                    DirBuilder::new().mode(0o700).create(&at).ok()
+                });
                 until("the case's reap of the child", || {
                     reaped.load(Ordering::Acquire).then_some(())
                 });
             });
-            assert!(matches!(ended, Err(Failed::Wait(_))), "{ended:?}");
-            let one_line =
-                said.lines().count() == 1 && said.ends_with("is refused and dropped: Length\n");
-            assert!(one_line, "{said}");
+            let Err(Failed::Wait(error)) = &ended else {
+                panic!("a wait's error: {ended:?}");
+            };
+            assert_eq!(error.raw_os_error(), Some(libc::ECHILD), "{error}");
+            assert_eq!(said, format!("kestrike-owner: supervise: {uninstalled}"));
             assert_eq!(stage.starts().len(), 1);
+            assert_eq!(stage.told(), ["start 1", "status 1 phase=Parked"]);
             assert_eq!(
                 cell.take(),
                 None,
