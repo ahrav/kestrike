@@ -566,7 +566,6 @@ pub enum HeadSlots {
 }
 
 impl HeadSlots {
-    #[cfg(test)]
     pub(crate) fn of(a: &Probed, b: &Probed) -> Self {
         let blank = |probed: &Probed| matches!(probed, Some(Err(Undecodable::Blank)));
         match (a, b, valid(a), valid(b)) {

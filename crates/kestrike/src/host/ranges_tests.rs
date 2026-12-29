@@ -1,11 +1,12 @@
-use super::{first_start, head, other_layouts, vet};
+use super::{first_start, head, inputs, other_layouts, vet};
 use crate::bind::{DeviceKind, NvmeBinding};
 use crate::failover::fresh::tests as fresh_tests;
+use crate::failover::identity::Split;
 use crate::failover::records::{
     Label, LabelState, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::host::plan::Plan;
-use crate::host::plan::tests::{configured, cpus};
+use crate::host::plan::tests::{configured, cpus, shared_by};
 use crate::host::recover::Role;
 use crate::host::recover_reach_tests::mapped;
 use crate::net::ownership::Shard;
@@ -28,7 +29,9 @@ fn entry(kind: DeviceKind, name: &str) -> NvmeBinding {
 }
 
 fn ranged(name: &str) -> Plan {
-    Plan::of_range(&configured(), cpus(), &entry(DeviceKind::Nvme, name)).unwrap()
+    let (_, split) = Split::of(name).expect("a range's name");
+    let config = shared_by(split.count());
+    Plan::of_range(&config, cpus(), &entry(DeviceKind::Nvme, name)).unwrap()
 }
 
 fn whole(kind: DeviceKind, name: &str) -> Plan {
@@ -373,4 +376,69 @@ fn the_vetting_step_holds_the_records_check_and_the_read_of_the_drive_s_other_la
     );
     assert!(refused.is_err());
     assert_eq!(asked(&store), before, "and no read follows it");
+}
+
+/// The head that the inputs of the last of a drive's two ranges state for `slots`, over a store that holds
+/// the first range's record and its shard's, labelled `first` under `id` or with no label.
+pub(crate) fn stated(slots: HeadSlots, id: FormatId, first: Option<LabelState>) -> Option<Head> {
+    use crate::failover::takeover::tests::{c_host, holder_of};
+    use crate::storage::test_platform::TestPlatform;
+    let first = first_shard(FIRST, first.map(|state| Label { state, id }));
+    let live = VolumeRecord {
+        shard: Some(first.shard),
+        ..volume(FIRST, VolumeState::Active)
+    };
+    let store = stored(&[live]);
+    seed_shard(&store, first);
+    let drive = entry(DeviceKind::Nvme, DRIVE);
+    let plan = Plan::of_owner(&shared_by(2), cpus(), Some(&drive), 1).unwrap();
+    let storage = plan.storage(TestPlatform::heap(4096)).unwrap();
+    let range = entry(DeviceKind::Nvme, LAST);
+    let own = (crate::storage::store_tests::shard(), holder_of(c_host()));
+    let given = inputs(&plan, &mut client(&store), own, (&storage, &range), slots);
+    let given = given.expect("the store answers");
+    given.expect("the plan's inputs").head()
+}
+
+#[test]
+fn an_owner_of_a_later_range_takes_its_inputs_from_the_constructor_that_states_its_drive_s_head() {
+    use crate::failover::takeover::tests::{c_host, holder_of};
+    use crate::storage::test_platform::TestPlatform;
+    let drive = entry(DeviceKind::Nvme, DRIVE);
+    let shard = crate::storage::store_tests::shard();
+    let first = first_shard(FIRST, named(LabelState::Committed));
+    let live = VolumeRecord {
+        shard: Some(first.shard),
+        ..volume(FIRST, VolumeState::Active)
+    };
+    let store = stored(&[live]);
+    seed_shard(&store, first);
+    let committed = Head {
+        slots: SLOTS,
+        first: Labeled::Committed(ID),
+    };
+    for (owner, name, head) in [(0u8, FIRST, None), (1, LAST, Some(committed))] {
+        let plan = Plan::of_owner(&shared_by(2), cpus(), Some(&drive), owner).unwrap();
+        let storage = plan.storage(TestPlatform::heap(4096)).unwrap();
+        let range = entry(DeviceKind::Nvme, name);
+        let before = asked(&store);
+        let holder = || holder_of(c_host());
+        let places = (&storage, &range);
+        let given = inputs(&plan, &mut client(&store), (shard, holder()), places, SLOTS);
+        let given = given
+            .expect("the store answers")
+            .expect("the plan's inputs");
+        assert_eq!(given.head(), head, "owner {owner}");
+        assert_eq!(
+            asked(&store) > before,
+            owner > 0,
+            "owner {owner}: only a later range reads the first range's records"
+        );
+        let plain = plan.inputs(shard, holder(), (&storage, Some(&range)));
+        assert_eq!(
+            plain.is_some(),
+            owner == 0,
+            "owner {owner}: the constructor that states no head gives a later range no inputs"
+        );
+    }
 }

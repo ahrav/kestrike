@@ -1,9 +1,13 @@
+use super::inputs::Inputs;
 use super::plan::Plan;
 use super::recover::{Role, labeled};
+use crate::bind::NvmeBinding;
 use crate::failover::identity::{DRIVE_DIGITS, Split};
+use crate::failover::poll::Holder;
 use crate::failover::records::{ShardRecord, VolumeId, VolumeRecord, VolumeState};
+use crate::net::ownership::Shard;
 use crate::storage::store::{Client, Key, Store, StoreError, WatermarkLog};
-use crate::storage::{Head, HeadSlots, Labeled};
+use crate::storage::{Head, HeadSlots, Labeled, Platform, Storage};
 
 fn other_layouts(plan: &Plan, volume: &str) -> Vec<String> {
     let ranges = |drive: &str, skip: Option<u8>| -> Vec<String> {
@@ -118,6 +122,18 @@ pub fn head<S: Store, L: WatermarkLog>(
     headed(labeled(&record))
 }
 
+pub fn inputs<P: Platform, S: Store, L: WatermarkLog>(
+    plan: &Plan,
+    client: &mut Client<S, L>,
+    (shard, holder): (Shard, Holder),
+    (storage, mapped): (&Storage<P>, &NvmeBinding),
+    slots: HeadSlots,
+) -> Result<Option<Inputs>, String> {
+    let head = head(plan, client, &mapped.volume, slots)?;
+    let inputs = plan.unheaded(shard, holder, (storage, Some(mapped)));
+    Ok(inputs.map(|inputs| head.map_or(inputs, |head| inputs.headed(head))))
+}
+
 #[cfg(test)]
 #[path = "ranges_tests.rs"]
-mod tests;
+pub(crate) mod tests;

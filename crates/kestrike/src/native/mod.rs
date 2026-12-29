@@ -308,8 +308,8 @@ pub(crate) use pci::{BUS_MASTER, Command, MEMORY};
 pub use pin::{PinError, PinStep};
 pub use recovery::{RecoveryEpisode, RecoveryStage, RecoveryWatch};
 pub use registration::{
-    ArenaRegistration, Capacity, DeviceLease, DeviceStopped, Memlock, RegistrationError,
-    RegistrationStep, Retained, Unregistered,
+    ArenaRegistration, Capacity, DeviceLease, DeviceStopped, Memlock, RangeTenure,
+    RegistrationError, RegistrationStep, Retained, Unregistered,
 };
 pub(crate) use registration::{Kept, Readiness, RegistrationId};
 pub(crate) use watchdog::{Disarm, Reserved};
