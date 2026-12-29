@@ -2150,7 +2150,7 @@
   {"case": "the_committed_recovery_guide_reads_a_checkpoint_its_tenure_has_read_named_past_the_assumed_number",
    "document": "crates/kestrike/src/host/plan.rs",
    "region": [],
-   "in": ["const CAPTURE_CEILING_NS: u64 = 60_000_000_000;", "time_ceiling_ns: CAPTURE_CEILING_NS,", "const SLOTS: u64 = 4;", "let pass = (run, self.walk_slots, delta_blocks(&self.layout) / SLOTS);"]},
+   "in": ["const CAPTURE_CEILING_NS: u64 = 60_000_000_000;", "time_ceiling_ns: CAPTURE_CEILING_NS,", "const SLOTS: u64 = 4;", "defer_blocks: delta_blocks(&self.layout) / SLOTS,"]},
   {"case": "the_committed_recovery_guide_reads_a_checkpoint_its_tenure_has_read_named_past_the_assumed_number",
    "document": "crates/kestrike/src/failover/serving.rs",
    "region": [],
