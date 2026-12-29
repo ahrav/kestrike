@@ -317,10 +317,11 @@ udev keeps an event for each writer that closed the drive while the command held
 the drive for about 90 ms for each once the lock is gone. So where kestrike-bind reads the drive as
 in use, the command asks again every 200 ms, for 180 s and no longer than --limit-s, and bind_asks
 counts the asks. Behind many write climbs that takes a minute or more.
-kestrike-bind refuses a drive by its kind or its namespaces, and refused holds its reason. A bind
-that stays in use or fails in another way ends the command with exit 1 and is no answer on the
-drive. So does one that fails on the host's IOMMU posture or the drive's IOMMU group, which
-kestrike-bind also names where it cannot read them, and one on a host that keeps starting processes.
+kestrike-bind refuses a drive by its kind or by more than one namespace on its controller, and
+refused holds its reason. A bind that stays in use or fails in another way ends the command with
+exit 1 and is no answer on the drive. So does one that fails on the host's IOMMU posture or the
+drive's IOMMU group, which kestrike-bind also names where it cannot read them, and one on a host
+that keeps starting processes.
 SPDK's driver gives a queue 256 entries, or the drive's count where that is fewer, and keeps a quarter
 free. A request above the drive's largest transfer takes several entries, and what finds none waits in
 that driver, so device_in_flight is null. That wait is in the latency. A split request also takes one

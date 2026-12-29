@@ -297,6 +297,7 @@ fn a_binder_s_refusal_is_told_from_a_binder_that_gives_no_answer() {
         ),
         ("identity: kind-pci kind=ebs pci=1d0f:0065", 1, true),
         ("identity: namespaces count=2", 1, true),
+        ("identity: namespaces count=0", 1, false),
         ("identity: kind-model kind=nvme model=unreadable", 1, false),
         ("identity: kind-pci kind=nvme pci=unreadable", 1, false),
         ("Group", 1, false),
@@ -1307,6 +1308,10 @@ fn the_words_that_this_road_takes_of_kestrike_bind_stand_in_the_binder_s_sources
     }
     let unread = "None => f.write_str(\"unreadable\"),";
     assert_eq!(identity.matches(unread).count(), 2);
+    holds(
+        &identity,
+        "Self::Namespaces(count) => write!(f, \"namespaces count={count}\"),",
+    );
     let keys = |text: &str, ahead: &str| -> Vec<String> {
         let keys = text.split(ahead).skip(1);
         let keys = keys.filter_map(|key| key.split_once(['=', '"']));

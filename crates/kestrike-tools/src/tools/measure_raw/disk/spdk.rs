@@ -255,7 +255,9 @@ impl Seat {
             Ok(Some(status)) => {
                 let said = binder.log().unwrap_or_else(|unread| unread);
                 let own = said.split("; ").find(|line| !opens(line, &NOTICES));
-                let own = own.filter(|line| !line.ends_with("unreadable"));
+                let own = own.filter(|line| {
+                    !line.ends_with("unreadable") && !line.ends_with("namespaces count=0")
+                });
                 let own = own.unwrap_or_default();
                 let answer = match status.code() {
                     Some(1) if opens(own, &IN_USE) => Answer::InUse,

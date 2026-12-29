@@ -4813,9 +4813,9 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
   drive reads the same.
 - With `--workload FILE` a sweep adds one climb for each load, of `size` `"workload"`, which draws
   the sizes of that workload; `split` of the record lists them with their percents.
-  `payload_bytes_per_s` is then an estimate by the mix asked. A point at `--rate` runs each size as
-  a job of its own on the same processors: `parts` holds the rates and the percentiles of each, and
-  the payload follows from what each moved.
+  `payload_bytes_per_s` is then an estimate by the mix asked. On the kernel's road a point at `--rate`
+  runs each size as a job of its own on the same processors: `parts` holds the rates and the
+  percentiles of each, and the payload follows from what each moved.
 - A sweep has no fixed length: it takes the runs of each climb, 12 s each, and the condition ahead of
   each load. Two passes over the whole drive open `preconditioned` and `sustained`, whatever the
   span. Set `--limit-s` with room: a sweep that reaches it keeps its finished climbs and exits 1.
@@ -4902,9 +4902,11 @@ bash scripts/tool.sh measure-raw point --road spdk --kind nvme --drive /dev/nvme
   lock, and holds the drive for about 90 ms for each once the lock is gone. `bind_asks` in the record
   counts the asks. `kestrike-bind --help` lets no caller start it again on its status 1; this command
   does so for its two answers of a drive in use alone, which come ahead of every driver write.
-- A refusal of the drive itself, by its kind or its namespaces, stands in `drives[].spdk.refused`, and
-  the command exits 1. `Group` and `Posture` are no such refusal, since `kestrike-bind` also gives them
-  for a read that failed.
+- A refusal of the drive itself, by its kind or by more than one namespace on its controller, stands in
+  `drives[].spdk.refused`, and the command exits 1. `Group` and `Posture` are no such refusal, since
+  `kestrike-bind` also gives them for a read that failed.
+- A point at `--rate` runs each size on processors of its own, so `--cpus` gives each drive `--queues`
+  times the number of sizes.
 - A request above the drive's largest transfer is split. `lat_ns` holds the time that its parts wait for
   room in the queue. It leaves out another wait: SPDK gives a queue 512 request objects, a split request
   takes one for each part and one more, and a request that finds too few goes back to fio, whose clock
