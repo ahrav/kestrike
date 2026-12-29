@@ -236,7 +236,8 @@ fn each_label_field_prints_each_variant_as_the_contract_s_table_lists_it() {
         SuffixOnly Local Driver Ready HostId FirstReport NotHolding Unobserved Bump Preempt SecondReport
         NotSole Coverage Stale Restart Predecessor TakeOver Unparsed Holder Register SecondUnparsed
         Superseded Origin Persist EnrollWrite EnrollRefused Acquire Report Hold Write Read Activation
-        Confirm Named Fencing Fence UnresolvedPage Release Retention Unfenced Window];
+        Confirm Named Fencing Fence UnresolvedPage Release Retention Unfenced Window
+        GeometryMismatch];
     let set = |r: &mut HostReport, v| first(r).recovery.check = Some(v);
     row(
         "recovery.check",
