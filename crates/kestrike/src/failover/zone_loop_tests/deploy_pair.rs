@@ -18,6 +18,7 @@ enum Shape {
     PairedOwnerForeign,
     PairedOwnerFlips,
     PairedOwnerStarting,
+    CanaryStandbyAway,
 }
 
 impl Shape {
@@ -92,10 +93,25 @@ struct Seen {
     held: Option<(usize, Reason)>,
     alarm: Option<usize>,
     paired: Option<ShardState>,
+    held_ticks: usize,
+    /// The last tick on which shard 2's record named the canary's host as standby.
+    stood: usize,
+    /// The first tick that read `Done`, with the standby named in shard 2's record on that tick.
+    done: Option<(usize, Option<crate::failover::records::Host>)>,
 }
 
 fn tick(cell: &mut Actuated, shape: Shape, seen: &mut Seen) {
-    let survey = turn_as(cell, |owned| shape.edits(owned));
+    let away = shape == Shape::CanaryStandbyAway;
+    if away {
+        cell.fixture.stopped.insert((2, PAIRED));
+    }
+    let keep = |owned: &mut VolumeEntry| {
+        shape.edits(owned);
+        true
+    };
+    let waits = |number: u64, shard: u32| !(away && (number, shard) == (2, PAIRED));
+    let survey = surveyed_waiting(cell, keep, waits);
+    let survey = acted(cell, survey);
     let outcome = cell.zone.deployed().unwrap().clone();
     let admitted =
         (outcome.admitted.iter()).map(|action| (action.host.get(), action.shard.0.get()));
@@ -104,6 +120,14 @@ fn tick(cell: &mut Actuated, shape: Shape, seen: &mut Seen) {
     seen.ticks += 1;
     if let (State::Held, Some(reason)) = (outcome.state, outcome.reason) {
         seen.held.get_or_insert((seen.ticks, reason));
+        seen.held_ticks += 1;
+    }
+    let standby = cell.shard(PAIRED).standby;
+    if standby == Some(host(2)) {
+        seen.stood = seen.ticks;
+    }
+    if seen.done.is_none() && outcome.state == State::Done {
+        seen.done = Some((seen.ticks, standby));
     }
     if outcome.hold_alarm {
         seen.alarm.get_or_insert(seen.ticks);
@@ -210,4 +234,26 @@ fn control_the_pairs_unread_admit_the_loop_s_next_host_beside_the_withdrawn_owne
     let unread = with_plant(Plant::PairsUnread, || rolled(Shape::PairedOwnerWithdrawn));
     assert!(changed());
     assert_eq!(unread.admitted, [(2, CANARY), (4, NEXT)]);
+}
+
+#[test]
+fn the_loop_s_wave_holds_beside_a_canary_whose_standby_stops_waiting_until_another_host_waits_for_the_shard()
+ {
+    for behind in [1, 5] {
+        let read = rolled_from(Shape::CanaryStandbyAway, behind);
+        let lack = LANDING + behind;
+        assert_eq!(
+            read.held,
+            Some((lack, Reason::Enrolling)),
+            "{behind} ticks behind the landing: the loop's gate read `Done` at {:?} beside shard 2, whose \
+             standby does not wait",
+            read.done
+        );
+        let (done, standby) = read.done.unwrap();
+        assert_eq!(standby, Some(host(1)), "{behind}: the first `Done`");
+        assert!(done > read.stood + 1, "{behind}");
+        assert_eq!(read.held_ticks, read.stood + 2 - lack, "{behind}");
+        assert_eq!(read.admitted, [(2, CANARY), (4, NEXT)], "{behind}");
+        assert_eq!(read.paired, Some(ShardState::Protected), "{behind}");
+    }
 }
