@@ -16,8 +16,10 @@ use crate::net::Status;
 pub(super) const LATE_NS: u64 = 1_000;
 /// A paced phase fails when more than one in `LATE_IN` counted sends is late.
 pub(super) const LATE_IN: u64 = 1_000;
-/// A flood offers more sends than the drive can serve, so its phase fails when fewer than `FLOOD_IN_100` of each 100 counted sends are late.
+/// A flood passes when at least `FLOOD_IN_100` per 100 judged gets are late. Judged fills can independently satisfy the same threshold when they equal or outnumber judged gets.
 pub(super) const FLOOD_IN_100: u64 = 99;
+pub(super) const FLOOD_NS: u64 = 1_000_000;
+const FLOOD_HEAD_NS: u64 = 8_000_000_000;
 /// In a mix, send `i` fills a new key when `i % MIX == MIX - 1` and issues a get otherwise.
 pub(super) const MIX: u64 = 20;
 /// A lay or a refill offers a refused fill again in at most `LAY_ROUNDS` rounds.
@@ -594,6 +596,7 @@ pub(super) struct Stated {
     pub(super) missed: u64,
     pub(super) refused: BTreeMap<u8, u64>,
     pub(super) late: u64,
+    pub(super) flood: [(u64, u64); 2],
     pub(super) copied: u64,
     pub(super) unanswered: u64,
     pub(super) unlike: u64,
@@ -613,6 +616,15 @@ pub(super) struct Stated {
 }
 
 pub(super) const ROW: usize = 48;
+
+fn flood_head(sends: &[Planned]) -> u64 {
+    let tenth = sends.last().map_or(0, |last| last.at / 10);
+    let fills = sends.iter().filter(|send| send.op == Op::Fill).count();
+    match fills >= sends.len() - fills {
+        true => tenth.max(FLOOD_HEAD_NS),
+        false => tenth,
+    }
+}
 
 fn row(begin: u64, send: &Planned, answer: &Answer) -> [u8; ROW] {
     let (kind, code) = match answer.end_kind {
@@ -650,6 +662,7 @@ impl Stated {
             missed: 0,
             refused: BTreeMap::new(),
             late: 0,
+            flood: [(0, 0); 2],
             copied: 0,
             unanswered: 0,
             unlike: 0,
@@ -705,6 +718,7 @@ impl Stated {
             return;
         }
         let paced = self.pace != Pace::Closed;
+        let head = flood_head(sends);
         self.lead = (self.lead).saturating_add(lead.min(sends.len()) as u64);
         self.begin.get_or_insert(begin);
         self.end = self.end.max(answers.iter().map(|answer| answer.end).max());
@@ -767,6 +781,11 @@ impl Stated {
             });
             let ready = behind.map_or(from, |(_, answer)| from.max(answer.end));
             self.late += u64::from(began && answer.sent.saturating_sub(ready) > LATE_NS);
+            if self.pace == (Pace::Given { flood: true }) && began && send.at > head {
+                let (late, judged) = &mut self.flood[usize::from(fill)];
+                *late += u64::from(answer.sent.saturating_sub(ready) >= FLOOD_NS);
+                *judged += 1;
+            }
             let sent_data = fill && answer.first_data != 0;
             let mut kept = !sent_data || self.fills_own[class].take(answer.own);
             match answer.end_kind {
@@ -807,9 +826,13 @@ impl Stated {
     pub(super) fn judge(&mut self) {
         let (late, offered) = (self.late, self.offered);
         if self.pace == (Pace::Given { flood: true }) {
-            if late.saturating_mul(100) < offered.saturating_mul(FLOOD_IN_100) {
+            let bound = |&(late, judged): &(u64, u64)| {
+                judged > 0 && late.saturating_mul(100) >= judged.saturating_mul(FLOOD_IN_100)
+            };
+            let [gets, fills] = self.flood;
+            if !(bound(&gets) || fills.1 >= gets.1 && bound(&fills)) {
                 self.fail(|| {
-                    format!("{late} of {offered} sends of a flood began late, fewer than {FLOOD_IN_100} in 100")
+                    format!("{} of {} gets and {} of {} fills of a flood began late behind its head, fewer than {FLOOD_IN_100} in 100 of either", gets.0, gets.1, fills.0, fills.1)
                 });
             }
         } else if late.saturating_mul(LATE_IN) > offered {
@@ -858,6 +881,10 @@ impl Stated {
             stated["stated_rate"] = json!(rate);
         }
         stated["thread"] = json!({"busy_ns": busy, "own_ns": own});
+        if self.pace == (Pace::Given { flood: true }) {
+            let [gets, fills] = self.flood.map(|(late, judged)| json!([late, judged]));
+            stated["flood_late"] = json!({"gets": gets, "fills": fills});
+        }
         if let Some((begin, end)) = self.begin.zip(self.end) {
             (stated["begin_ns"], stated["end_ns"]) = (json!(begin), json!(end));
         }

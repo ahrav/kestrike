@@ -12,7 +12,7 @@ use super::owner_tests::Scratch;
 use super::phases::{self, Step};
 use super::timed::Row;
 
-const CLASSES: [Class; 2] = [
+pub(super) const CLASSES: [Class; 2] = [
     Class {
         metadata: 64,
         body: 936,
@@ -22,8 +22,8 @@ const CLASSES: [Class; 2] = [
         body: 8_192,
     },
 ];
-const BEGIN: u64 = 5_000_000;
-const STORAGE_PRESSURE: u8 = 9;
+pub(super) const BEGIN: u64 = 5_000_000;
+pub(super) const STORAGE_PRESSURE: u8 = 9;
 const REQUEST_PRESSURE: u8 = 7;
 const IN_PROGRESS: u8 = 25;
 const MISSING: u8 = 1;
@@ -50,7 +50,7 @@ fn load(keys: u64, compare: Compare) -> Load {
     Load::new(&laid, &asked, CLASSES.to_vec(), pool, compare).expect("a load")
 }
 
-fn answered(send: &Planned, late: u64, took: u64) -> Answer {
+pub(super) fn answered(send: &Planned, late: u64, took: u64) -> Answer {
     let sent = BEGIN + send.at + late;
     let fill = send.op == Op::Fill;
     Answer {
@@ -71,14 +71,14 @@ fn ended(send: &Planned, end_kind: End) -> Answer {
     }
 }
 
-struct Scripted<F> {
+pub(super) struct Scripted<F> {
     answer: F,
     offered: Vec<Vec<Planned>>,
     pending: Vec<Answer>,
 }
 
 impl<F: FnMut(usize, usize, &Planned) -> Answer> Scripted<F> {
-    fn new(answer: F) -> Self {
+    pub(super) fn new(answer: F) -> Self {
         Self {
             answer,
             offered: Vec::new(),
@@ -113,9 +113,9 @@ impl<F: FnMut(usize, usize, &Planned) -> Answer> Peer for Scripted<F> {
 }
 
 #[derive(Default)]
-struct Flagged {
-    live: AtomicBool,
-    stop: AtomicBool,
+pub(super) struct Flagged {
+    pub(super) live: AtomicBool,
+    pub(super) stop: AtomicBool,
     phases: Mutex<Vec<u32>>,
 }
 
@@ -133,7 +133,7 @@ impl Flags for Flagged {
     }
 }
 
-fn beside() -> Beside<'static> {
+pub(super) fn beside() -> Beside<'static> {
     Beside {
         step: None,
         limit_ns: u64::MAX,
@@ -1130,17 +1130,18 @@ fn the_gets_ask_the_youngest_keys_alone_and_a_phase_s_name_holds_its_letters() {
 }
 
 #[test]
-fn a_flood_fails_below_99_late_sends_in_100_and_a_tape_s_sections_run_with_no_refill_between() {
-    let rows: Vec<Row> = (0..100)
+fn a_flood_fails_below_99_late_gets_in_100_behind_its_head_and_a_tape_s_sections_run_with_no_refill_between()
+ {
+    let rows: Vec<Row> = (0..1_001)
         .map(|at| match at {
             50 => given(at * 10, Op::Fill, 9, 1),
             _ => given(at * 10, Op::Get, at % 4, 1),
         })
         .collect();
-    let run = |late: usize| {
+    let run = |timely: usize| {
         let mut load = load(4, Compare::Whole);
         let mut peer = Scripted::new(|round, index, send: &Planned| match round {
-            1 if index < late => answered(send, 1_001, 40_000),
+            1 if index >= timely => answered(send, 1_000_000, 40_000),
             _ => answered(send, 0, 40_000),
         });
         let mix = Ask::Given {
@@ -1163,11 +1164,13 @@ fn a_flood_fails_below_99_late_sends_in_100_and_a_tape_s_sections_run_with_no_re
         assert_eq!(run.2, ["lay", "steady", "hits"]);
         run.1
     };
-    assert_eq!(late(run(99)), None);
-    assert_eq!(late(run(100)), None);
+    assert_eq!(late(run(110)), None);
+    assert_eq!(late(run(0)), None);
     assert_eq!(
-        late(run(98)).as_deref(),
-        Some("98 of 100 sends of a flood began late, fewer than 99 in 100")
+        late(run(111)).as_deref(),
+        Some(
+            "890 of 900 gets and 0 of 0 fills of a flood began late behind its head, fewer than 99 in 100 of either"
+        )
     );
 }
 
@@ -1201,4 +1204,27 @@ fn a_fill_behind_a_miss_is_late_from_the_miss_s_answer_and_no_refill_follows_a_g
     assert_eq!(run(End::Refused(MISSING), 1_000), (0, Some(131_000)));
     assert_eq!(run(End::Miss, 1_001), (1, Some(131_001)));
     assert_eq!(run(End::Hit, 1_000), (1, Some(131_000)));
+}
+
+#[test]
+fn a_flood_whose_fills_alone_wait_reads_the_fills_due_behind_eight_seconds() {
+    let rows: Vec<Row> = (0..200)
+        .map(|at: u64| match at % 2 {
+            0 => given(at * 50_000, Op::Get, 1, 1),
+            _ => given(at * 50_000, Op::Fill, 100 + at, 1),
+        })
+        .collect();
+    let mut load = load(4, Compare::Whole);
+    let mut peer = Scripted::new(|round, _, send: &Planned| {
+        let waits = round == 1 && send.op == Op::Fill && send.at > 8_000_000_000;
+        answered(send, if waits { 1_000_000 } else { 0 }, 40_000)
+    });
+    let mix = Ask::Given {
+        name: "steady",
+        sends: &rows,
+        flood: true,
+    };
+    let (tenure, ..) = ran(&mut load, &[Ask::Standing, mix], &mut peer);
+    assert_eq!(tenure.cut, None);
+    assert_eq!(tenure.phases[1].flood, [(0, 19), (20, 20)]);
 }
