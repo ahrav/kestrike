@@ -150,7 +150,7 @@ impl<'l> CallerStage<LinuxPlatform> for Stage<'l> {
     }
 
     fn stop(&mut self) -> Result<Option<DeviceStopped>, String> {
-        // A controller that no end of the incarnation stopped: the handle of a connect that never ran.
+        // A controller that no end of the incarnation stopped: the handle that no connect took.
         if let Some(pending) = self.pending.take() {
             self.halt(LabHanded::Pending(pending))?;
         }
