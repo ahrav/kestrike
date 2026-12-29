@@ -31,8 +31,9 @@ command's key check reads it as written. Behind the key check the commands
 print `pk:` and the key they read, and the decoded record opens with the
 command's `key:` line: compare both with the key you entered. Behind the
 `pk:` line they print `table:` and `region:`, the table's name and the
-Region that the request names: the lines under them are a reading of that
-store. A key that the
+Region that the request names. A line of the two that names nothing ends
+the commands there with `read failed` and no request: an AWS CLI that is
+given an empty Region can ask its profile's own. A key that the
 store client writes holds no newline, so a listed key that spans lines, like
 any key the command refuses, is no record the reconciler reads: record it as
 listed and escalate it.
@@ -53,6 +54,7 @@ listed and escalate it.
     echo "pk: $pk"
     region='<region>' table='<table>'
     echo "table: $table"; echo "region: $region"
+    [ -n "$region" ] && [ -n "$table" ] || { echo 'read failed'; exit 2; }
     reply=$(AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb \
         get-item --profile <profile> --region "$region" --table-name "$table" \
         --consistent-read --return-consumed-capacity TOTAL --key "{\"pk\":{\"S\":\"$pk\"}}" \

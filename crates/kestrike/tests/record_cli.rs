@@ -1388,6 +1388,9 @@ fn the_help_s_example_asks_the_store_for_the_key_entered_and_for_none_it_did_not
         (aliased, "shard#7\n", 2),
         ("pk=('shard#9' 'shard#8')", "shard#7\n", 2),
         ("declare -u val; declare -i ver=9", "shard#7\n", 2),
+        ("declare -u table; declare -i region", "shard#7\n", 2),
+        ("readonly table=x", "shard#7\n", 0),
+        ("readonly region=x", "shard#7\n", 0),
         ("", "shard#7\nshard#9\n", 2),
     ] {
         let output = run_entered(&dir, prefix, entered.as_bytes(), &versioned(ver));
@@ -1430,6 +1433,48 @@ fn the_help_s_example_decodes_with_each_operator_value_replaced_in_one_place() {
         format!("pk: shard#7\n{STORE}ver: 5\n{fields}")
     );
     assert_eq!(asked(&stderr), request("shard#7"));
+}
+
+/// A Region or a table that the operator's line leaves empty ends the example under its two lines with `read
+/// failed` and with no request: an AWS CLI that is given an empty Region can ask its profile's own, and the lines
+/// would then name no Region over a reply. A value that holds a space reaches the request as one argument and
+/// prints whole; the stand-in's reply opens with `t`, so a table of another name reads `item unreadable`. An
+/// example that passes a value unquoted asks under two arguments there.
+#[test]
+fn the_help_s_example_asks_nothing_under_an_empty_value_and_passes_each_value_as_one_argument() {
+    let dir = example_dir("values");
+    for (region, table, outcome, asks) in [
+        ("", "t", "read failed", false),
+        ("r", "", "read failed", false),
+        ("r", "t u", "item unreadable", true),
+        ("r s", "t", "read failed", true),
+    ] {
+        let script = example_text()
+            .replace("<profile>", "read")
+            .replace("<region>", region)
+            .replace("<table>", table);
+        let reply = match region {
+            "r" => VALID,
+            _ => "exit 255",
+        };
+        let output = run_script(&dir, "", &script, b"shard#7\n", reply);
+        let case = format!("{region:?} {table:?}");
+        let stderr = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{case}: {stderr}");
+        assert_eq!(
+            text(&output.stdout),
+            format!("pk: shard#7\ntable: {table}\nregion: {region}\n{outcome}\n"),
+            "{case}"
+        );
+        let read = match asks {
+            true => request("shard#7")
+                .replace("arg r\n", &format!("arg {region}\n"))
+                .replace("arg t\n", &format!("arg {table}\n")),
+            false => String::new(),
+        };
+        assert_eq!(asked(&stderr), read, "{case}");
+        assert_eq!(decodes(&dir), 1, "{case}");
+    }
 }
 
 fn store_read_section(readme: &str) -> &str {
