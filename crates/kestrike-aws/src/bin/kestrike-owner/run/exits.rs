@@ -56,10 +56,13 @@ pub(crate) enum End {
     /// The run exits with `Marked` (status 10) before acquiring dataplane memory.
     Marked = 10,
     Planned = 11,
+    /// A stop of a device was not proven on a listed host, inside the incarnation's stop, at a deadline or
+    /// behind an unwind: the start's files and the mark of the boot stay.
+    Left = 13,
 }
 
 /// Each end with its status and the words the usage text gives it, in status order.
-pub(crate) const ENDS: [(End, u8, &str); 12] = [
+pub(crate) const ENDS: [(End, u8, &str); 13] = [
     (
         End::Stopped,
         End::Stopped.status(),
@@ -69,8 +72,8 @@ pub(crate) const ENDS: [(End, u8, &str); 12] = [
     (
         End::Failed,
         End::Failed.status(),
-        "the start ended short behind an accepted configuration and key file, with no device left in reach \
-         of memory: the run's line says where",
+        "the start ended short behind an accepted configuration and key file: the run's line says where, and \
+         says that the start's files and the mark of the boot stay where a device was left in reach of memory",
     ),
     (
         End::Refused,
@@ -134,6 +137,13 @@ pub(crate) const ENDS: [(End, u8, &str); 12] = [
         "the serving tenure ended as planned: a roll at its bound, a restart request, or a transfer that \
          left the records naming the tenure; the next incarnation resolves its role from the records",
     ),
+    (
+        End::Left,
+        End::Left.status(),
+        "a stop of a device was not proven on a host that may run without an IOMMU, inside the \
+         incarnation's stop, at a deadline or behind an unwind: the start's files and the mark of the boot \
+         stay, and the next start proves the devices quiet or asks for a reboot of the host",
+    ),
 ];
 
 /// The words of `--ended`, each with the label it names: `none` where the last end left no label, at a first
@@ -192,7 +202,7 @@ pub(crate) fn exited(status: i32, carried: Option<Label>) -> Exited {
         Some(End::Held) => Some(Label::Held),
         Some(End::Deposed) => Some(Label::Deposed),
         Some(End::Fault | End::Cycle) => Some(Label::Fault),
-        Some(End::Waits | End::Unwritten) | None => None,
+        Some(End::Waits | End::Unwritten | End::Left) | None => None,
     };
     Exited {
         label,
@@ -218,8 +228,8 @@ pub(crate) fn usage() -> String {
         usage.push_str(&format!("\n  {status}  {words}"));
     }
     usage.push_str(
-        "\n  behind a start or a stop that leaves a device unproven the process does not end: it keeps its \
-         custody and waits to be contained",
+        "\n  behind a start or a stop that leaves a device unproven on a host with an IOMMU the process does \
+         not end: it keeps its custody, and its line asks for its end",
     );
     usage
 }

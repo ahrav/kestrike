@@ -48,12 +48,6 @@
 //!   store's client, and only then brings the dataplane up, whose owner stage takes its bound claim ahead of
 //!   every acquisition and, behind a claim that held, attaches the volume's controller with the medium
 //!   withheld. The incarnation is the bring-up's body.
-//! - KEPT-IN-REACH: an end that left a device in reach keeps the process (`hold`) and returns no status, on
-//!   a host with an IOMMU and on one without, and so does a bring-up that unwinds, or whose body, the
-//!   incarnation, unwinds: no whole release is proven behind it. A kept process keeps what its stage held:
-//!   the stage is never dropped. An end whose release was held with no device left in reach returns its
-//!   status, and the start never gives the owner lock back ahead of it: the lock ends with the process, as
-//!   the bring-up asks of its caller behind a held release.
 //! - DRAINED: the run's end offers its last line to the handoff in front of standard error and ends both
 //!   handoffs behind a bounded wait for their drain threads, standard output's first, so a line a handoff
 //!   took is written before the process ends, the open's line among them. The stop guard stands from ahead
@@ -94,14 +88,14 @@ use kestrike::host::link::Incarnation;
 use kestrike::host::plan::{self, Plan};
 use kestrike::host::time_namespace::{self, Source};
 use kestrike::host::{HostGate, LabQualification};
-use kestrike::native::{Ended, MarkKeeper, bring_up, short_pool};
+use kestrike::native::{Ended, LEFT, MarkKeeper, bring_up, short_pool};
 use kestrike::net::OwnerConfig;
 use kestrike::soak::recorded_layout;
 use kestrike::storage::device::{MarkAhead, marked_ahead, quiet_boot};
 use kestrike::storage::{CpuSet, EngineBudget, LinuxPlatform, Storage};
 
 use super::exits::{End, LABELS, TAKEOVERS, takeover_word, usage, word};
-use super::hold::{Parked, hold, in_reach};
+use super::hold::{Parked, Unproven, in_reach};
 use super::lines::{Lines, kept_panic, quiet_panics, written};
 use super::stage::Stage;
 use super::tenure::{Cycle, Outcome, Parts, incarnation};
@@ -378,13 +372,10 @@ pub(crate) fn held(reading: Result<u64, String>, budgets: u64) -> Result<(), Unh
     }
 }
 
-/// What `up`, the bring-up with the incarnation as its body and with its release, left behind it
-/// (KEPT-IN-REACH): the custody of its end, or of its unwind, which stops here. An unwind is kept, since it
-/// returned no whole release and where it began cannot be told, and so is an end that left a device in
-/// reach of memory (`hold::in_reach`), each with its cause. Every other end is released, with the run's end
-/// and its last line and with whether its release was held: behind a held release the bring-up's caller
-/// keeps the owner lock for the life of the process.
-pub(crate) fn left(up: impl FnOnce() -> Ended<Outcome, String>) -> Custody<((End, String), bool)> {
+pub(crate) fn left(
+    ends: bool,
+    up: impl FnOnce() -> Ended<Outcome, String>,
+) -> Custody<((End, String), bool)> {
     let ended = match catch_unwind(AssertUnwindSafe(up)) {
         Ok(ended) => ended,
         Err(unwound) => {
@@ -392,11 +383,13 @@ pub(crate) fn left(up: impl FnOnce() -> Ended<Outcome, String>) -> Custody<((End
             std::mem::forget(unwound);
             let why = "the dataplane's start, the incarnation behind it or its release unwound, and no whole \
                        release is proven; a device may be left in reach of memory";
-            return Custody::Kept(why.to_owned());
+            return match ends {
+                true => Custody::Left(((End::Left, format!("{why}; {LEFT}")), true)),
+                false => Custody::Kept(why.to_owned()),
+            };
         }
     };
     let reach = in_reach(&ended);
-    let files = matches!(&ended.release, Err(held) if held.cause.unported());
     let held = ended.release.is_err();
     let release = match ended.release {
         Ok(_) => String::new(),
@@ -413,10 +406,11 @@ pub(crate) fn left(up: impl FnOnce() -> Ended<Outcome, String>) -> Custody<((End
         Ok(outcome) => closed(outcome),
     };
     line.push_str(&release);
-    match (files, reach) {
-        (true, _) => Custody::Left(((end, line), held)),
-        (false, true) => Custody::Kept(format!("{line}; a device is left in reach of memory")),
-        (false, false) => Custody::Released(((end, line), held)),
+    let reached = "a device is left in reach of memory";
+    match (reach, ends) {
+        (true, true) => Custody::Left(((end, format!("{line}; {reached}; {LEFT}")), held)),
+        (true, false) => Custody::Kept(format!("{line}; {reached}")),
+        (false, _) => Custody::Released(((end, line), held)),
     }
 }
 
@@ -776,7 +770,8 @@ impl Start<'_> {
             }
             let starved = OnceCell::new();
             let ran = Cell::new(false);
-            let custody = left(|| {
+            let unproven = Unproven::of(files.is_some(), &lines.err);
+            let custody = left(files.is_some(), || {
                 keys.with_view(|keys| {
                     let parts = Parts {
                         gate: &gate,
@@ -800,13 +795,14 @@ impl Start<'_> {
                         out: &lines.out,
                         err: &lines.err,
                         status,
+                        unproven: &unproven,
                     };
                     let ended = bring_up(
                         &dataplane,
                         &mappings,
                         MarkKeeper::Caller(lock),
                         files.clone(),
-                        Arc::new(Parked),
+                        Arc::new(Parked(unproven.clone())),
                         &lines.err,
                         LinuxPlatform,
                         &mut budget,
@@ -874,7 +870,7 @@ impl Start<'_> {
                 std::mem::forget(lock);
                 ended
             }
-            Ok((Custody::Kept(why), _)) => hold(&why),
+            Ok((Custody::Kept(why), _)) => Unproven::Parks.hold(&why),
             Err(ended) => ended,
         }
     }

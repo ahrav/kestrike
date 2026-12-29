@@ -1056,22 +1056,28 @@ pub(crate) fn registers_at(bdf: &str) -> io::Result<PortRegisters> {
     }
 }
 
-pub(crate) fn unstopped(mut lines: &Handoff, why: &str, contained: bool) {
-    let act = match contained {
-        true => "the host's IOMMU contains the function, so end the process",
-        false => "send it no signal, and ask for a reboot of the host by a platform reset",
+pub const LEFT: &str = "this process ends with its files left in the hugepage pool and the mark of this boot in place: this owner's next start proves the devices quiet, or asks for a reboot of the host";
+
+pub(crate) fn unstopped(
+    mut lines: &Handoff,
+    why: &str,
+    supervisor: &dyn Supervisor,
+    contained: bool,
+) {
+    let act = match (supervisor.leaves(), contained) {
+        (true, _) => LEFT,
+        (false, true) => {
+            "this process keeps the memory that the function can write: the host's IOMMU contains the function, so end the process"
+        }
+        (false, false) => {
+            "this process keeps the memory that the function can write: send it no signal, and ask for a reboot of the host by a platform reset"
+        }
     };
-    let line = format!(
-        "no stop is shown of {why}; this process keeps the memory that the function can write: {act}\n"
-    );
-    let _ = lines.write(line.as_bytes());
+    let _ = lines.write(format!("no stop is shown of {why}; {act}\n").as_bytes());
 }
 
 pub(crate) fn unported(mut lines: &Handoff, why: &str) {
-    let line = format!(
-        "no stop is shown of {why}; this start ends with its files left in the hugepage pool and the mark of this boot in place: the mark refuses this owner's next start until a reboot of the host, unless that start proves the function quiet\n"
-    );
-    let _ = lines.write(line.as_bytes());
+    let _ = lines.write(format!("no stop is shown of {why}; {LEFT}\n").as_bytes());
 }
 
 /// The name of the driver that serves the port `info` was read from.
@@ -1392,7 +1398,7 @@ impl EnaPort<'_> {
         self.state = State::Lost;
         if let Some(lines) = self.lines {
             let why = format!("the function at {}: {why}", self.bdf());
-            unstopped(lines, &why, self.contained);
+            unstopped(lines, &why, &*self.supervisor, self.contained);
         }
         if self.lease.is_some() {
             self.supervisor.contain();
