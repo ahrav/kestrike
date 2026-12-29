@@ -51,7 +51,7 @@ impl<H: Held, P: Copy + Send + 'static> Checker<H, P, Std> {
         }
     }
 
-    /// `start_with` binds the worker thread to `cpu`. When a job-ring pop returns empty, the worker exits if `stopping` is set; otherwise it calls `source.take_one()`.
+    /// `start_with` binds the worker thread to `cpu`. The worker calls `source.take_one()` once ahead of each job's pass and once a turn while the job ring is empty, and exits when a pop behind a set `stopping` returns empty.
     pub(crate) fn start_with(
         capacity: u32,
         cpu: usize,

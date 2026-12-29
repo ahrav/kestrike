@@ -468,8 +468,10 @@ impl Source for Units {
     }
 }
 
+/// Two units wait with no job pushed, and the thread takes both. Job 0 finds no unit and its pass waits at the case's gate, while jobs 1 and 2 are pushed and three units arrive. Behind the gate the thread takes one unit ahead of the pass of job 1, one ahead of the pass of job 2 and the third with no job left. A thread that passed every waiting job ahead of the source would record jobs 1 and 2 ahead of the three units.
 #[test]
-fn the_thread_takes_the_source_s_units_where_no_job_waits_and_every_job_ahead_of_them() {
+fn the_thread_takes_one_unit_of_the_source_ahead_of_each_job_s_pass_and_the_rest_where_no_job_waits()
+ {
     let ring = keyed(&KEY, 1);
     let pool = test_pool(4, 1).unwrap();
     let (left, gate) = (Arc::new(AtomicU32::new(2)), Arc::new(AtomicU32::new(0)));
@@ -509,13 +511,12 @@ fn the_thread_takes_the_source_s_units_where_no_job_waits_and_every_job_ahead_of
     for place in 0..3 {
         assert_eq!(taken(&mut checker).place, place);
     }
-    within("three units behind the jobs", || {
-        left.load(Ordering::Acquire) == 0
-    });
+    within("the third unit", || left.load(Ordering::Acquire) == 0);
     assert!(checker.end().is_empty());
     let order = order.lock().expect("the order");
-    let jobs = [Some(0), Some(1), Some(2)];
-    assert_eq!(*order, [&[None; 2][..], &jobs[..], &[None; 3][..]].concat());
+    let unit = None;
+    let turns = [unit, unit, Some(0), unit, Some(1), unit, Some(2), unit];
+    assert_eq!(*order, turns);
 }
 
 #[test]
