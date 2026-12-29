@@ -189,7 +189,10 @@ pub(super) fn condition(of: String, record: &Doc, kind: &str) -> Result<Settings
 
 pub(super) fn declared(series: &Series) -> Settings {
     let of = "the series".to_owned();
-    let held = vec![("condition", series.condition.clone())];
+    let held = vec![
+        ("condition", series.condition.clone()),
+        ("sizes", sizes(&series.workload)),
+    ];
     Settings { of, held }
 }
 

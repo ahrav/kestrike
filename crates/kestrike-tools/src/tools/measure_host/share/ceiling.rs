@@ -276,14 +276,7 @@ impl Series {
         let mut ceiling = self.ceiling()?;
         let burst = settings::asked_burst(self, ceiling.payload_per_s);
         ceiling.settings = ceiling.settings.with(settings::BURST, burst);
-        if ceiling.settings.get("condition") != self.condition {
-            let made = ceiling.settings.get("condition");
-            let why = format!(
-                "the ceiling is of {made} and the series of {}",
-                self.condition
-            );
-            return Err(refusal("unlike", why));
-        }
+        settings::declared(self).alike(&ceiling.settings)?;
         if self.metric != Metric::Hit && ceiling.settings.get("write guarantee") != "write through"
         {
             let cache = ceiling.settings.get("write guarantee");
