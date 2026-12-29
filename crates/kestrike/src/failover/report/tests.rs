@@ -183,7 +183,7 @@ fn owner_serving() -> (HostState, Vec<VolumeEntry>) {
         entries_refused: Some(1),
         other_version_frames: Some(7),
         other_version_statuses: Some(4),
-        unstarted_owners: None,
+        unstarted_owners: Some(2),
     };
     let entry = VolumeEntry {
         tenure: Some((
@@ -765,6 +765,7 @@ pub(crate) fn view(report: &HostReport) -> Value {
         "entries_refused": report.host.entries_refused,
         "other_version_frames": report.host.other_version_frames,
         "other_version_statuses": report.host.other_version_statuses,
+        "unstarted_owners": report.host.unstarted_owners,
         "entries": report.entries.iter().map(entry_view).collect::<Vec<_>>(),
     })
 }
@@ -2402,6 +2403,7 @@ mod field_by_field {
         let entries_refused = take_u64(&mut r)?;
         let other_version_frames = take_u64(&mut r)?;
         let other_version_statuses = take_u64(&mut r)?;
+        let unstarted_owners = take_u64(&mut r)?;
         let mut entries: Vec<VolumeEntry> = Vec::with_capacity(count);
         for _ in 0..count {
             let entry = take_entry(&mut r)?;
@@ -2426,7 +2428,7 @@ mod field_by_field {
                 entries_refused,
                 other_version_frames,
                 other_version_statuses,
-                unstarted_owners: None,
+                unstarted_owners,
             },
             entries,
         })
@@ -2841,7 +2843,7 @@ fn mac_and_bounds() {
         flipped[at] ^= 1;
         let expected = match at {
             0..4 => ReportError::Magic,
-            4 => ReportError::Schema { found: 0x010e },
+            4 => ReportError::Schema { found: 0x010f },
             5 => ReportError::Length,
             _ if at == HEADER_LEN - 2 => ReportError::Length,
             _ => ReportError::Tag,
@@ -3862,7 +3864,7 @@ fn a_sealed_schema_6_report_refuses_by_schema() {
 #[test]
 fn the_stated_instance_round_trips_and_a_field_that_is_no_instance_id_refuses() {
     let (state, entries) = owner_serving();
-    let at = HEADER_LEN + HOST_LEN - 48;
+    let at = HEADER_LEN + HOST_LEN - 57;
     assert_eq!(at, 48 + 226);
     for stated in [Some(STATED), Some("i-01234567"), None] {
         let host = HostState {
@@ -4491,10 +4493,7 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
         writer: writer(1).envelope.id,
         sequence: u64::MAX - 1,
         sealed_at_us: u64::MAX,
-        host: HostState {
-            unstarted_owners: host.unstarted_owners.filter(|_| SCHEMA >= 15),
-            ..host
-        },
+        host,
         entries: entries.clone(),
     };
     assert_eq!(report, expected);
@@ -7074,10 +7073,10 @@ fn answers() -> (String, [usize; 3]) {
 }
 
 const ANSWERS: (u16, u16, u16, &str) = (
-    14,
     15,
     15,
-    "13615c0715e8ae849e01860bf70896b457556fa1db5dae6052c650fb22405b1a",
+    15,
+    "0d15773eac7db3e77528439cab9fc8ebff88addeba55c7a4f9df51c2ced08af6",
 );
 
 #[test]
@@ -7151,8 +7150,8 @@ pub(crate) fn tables_digest(contract: &Value) -> String {
 }
 
 const TABLES: (u16, &str) = (
-    14,
-    "7dba72f925eaefb744dc745a52c6ac104b4eaeffaccbd2a1f60c48df489d8c13",
+    15,
+    "4a82f9169d3d5014b258e6529407a2ff893d48971aa1d662d6b464fdc221bcd0",
 );
 
 #[test]
@@ -7277,7 +7276,7 @@ fn each_label_table_holds_its_pinned_labels_at_each_schema_and_link_version_this
     let contract = contract();
     assert_eq!(
         (READS, SCHEMA, link::READS, link::VERSION),
-        ((9, 15), 14, (10, 15), 15),
+        ((9, 15), 15, (10, 15), 15),
         "HELD states schemas 9 to 15, of which statuses of link versions 10 to 15 carry 9 to 14"
     );
     let listed = contract["labels"].as_object().unwrap().keys();
@@ -7403,9 +7402,9 @@ fn each_label_table_holds_its_pinned_labels_at_each_schema_and_link_version_this
         let mut planted = contract.clone();
         let labels = planted["labels"][table].as_array_mut().unwrap();
         labels.push("a-later-label".into());
-        let (held, found) = (pins[5].0, pins[5].0 + 1);
+        let (held, found) = (pins[6].0, pins[6].0 + 1);
         let refusal = format!(
-            "`{table}` lists {found} labels where schema 14 holds {held}; a label joins a table under a new number \
+            "`{table}` lists {found} labels where schema 15 holds {held}; a label joins a table under a new number \
              alone: the report takes schema 16 and the link version 16, and `Tables::at` and `HELD` state each \
              table at that schema"
         );

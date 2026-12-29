@@ -99,8 +99,8 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
     let twelve = sealed_as::<ENTRY_12>(12, id, &counted, &[counting], (1, 0));
     let thirteen = sealed_as::<ENTRY_13>(13, id, &counted, &[counting], (1, 0));
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
-    let fourteen = writer.seal(&counted, &[counting], 0, 0).unwrap();
-    let fifteen = sealed_as::<ENTRY_13>(15, id, &counted, &[counting], (1, 0));
+    let fifteen = writer.seal(&counted, &[counting], 0, 0).unwrap();
+    let fourteen = sealed_as::<ENTRY_13>(14, id, &counted, &[counting], (1, 0));
     assert_eq!(
         (
             nine.len(),
@@ -547,7 +547,7 @@ fn an_unread_first_damage_beside_a_failed_unit_reads_at_schemas_11_and_12_and_re
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
     let sealed = writer.seal(&state(), &[later], 0, 0).unwrap();
     let report = Reader::default().accept(&sealed, key).unwrap();
-    assert_eq!((report.schema, report.entries), (14, vec![later]));
+    assert_eq!((report.schema, report.entries), (15, vec![later]));
     let one = entry(1, Some(3));
     let id = (host(1), &KEY, [9; 16]);
     for (schema, sealed) in [
@@ -1060,11 +1060,11 @@ fn a_schema_13_entry_carries_three_wide_counts_and_the_volume_s_holdings_in_its_
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
     let written = writer.seal(&state(), &[held], 0, 0).unwrap();
     let report = Reader::default().accept(&written, key).unwrap();
-    assert_eq!((report.schema, report.entries), (14, vec![held]));
-    let tag = written.len() - TAG_LEN;
+    assert_eq!((report.schema, report.entries), (15, vec![held]));
+    let tag = sealed.len() - TAG_LEN;
     assert_eq!(
-        written[48..tag],
-        sealed[48..tag],
+        written[48 + 283..tag + 9],
+        sealed[48 + 274..tag],
         "the writer seals the entry whole"
     );
 }
@@ -1132,6 +1132,7 @@ fn the_schema_9_writer_s_sealed_reports_read_as_that_writer_stated_them() {
     let units = ".entries[0].retention.disputed_units";
     let frames = ".other_version_frames";
     let statuses = ".other_version_statuses";
+    let owners = ".unstarted_owners";
     let (evicted, missed) = (".entries[0].evicted", ".entries[0].missed");
     let late = ".entries[0].reports_late";
     let (reads, writes) = (".entries[0].read_errors", ".entries[0].write_errors");
@@ -1151,20 +1152,21 @@ fn the_schema_9_writer_s_sealed_reports_read_as_that_writer_stated_them() {
             &[
                 exit, evicted, slots, free, members, floor, holds, missed, reads, read_wide, late,
                 blocks, units, expired, wide, witness, writes, write_wide, frames, statuses,
+                owners,
             ][..],
         ),
         (
             "replacement-restarting",
             &[
                 exit, evicted, slots, free, members, floor, holds, missed, reads, read_wide, late,
-                witness, writes, write_wide, frames, statuses,
+                witness, writes, write_wide, frames, statuses, owners,
             ][..],
         ),
         (
             "standby-unavailable",
             &[
                 exit, evicted, slots, free, members, floor, holds, missed, reads, read_wide, late,
-                witness, writes, write_wide, frames, statuses,
+                witness, writes, write_wide, frames, statuses, owners,
             ][..],
         ),
     ];
@@ -1192,6 +1194,7 @@ fn the_schema_10_writer_s_sealed_reports_read_as_that_writer_stated_them() {
     let units = ".entries[0].retention.disputed_units";
     let frames = ".other_version_frames";
     let statuses = ".other_version_statuses";
+    let owners = ".unstarted_owners";
     let (evicted, missed) = (".entries[0].evicted", ".entries[0].missed");
     let late = ".entries[0].reports_late";
     let (reads, writes) = (".entries[0].read_errors", ".entries[0].write_errors");
@@ -1210,21 +1213,21 @@ fn the_schema_10_writer_s_sealed_reports_read_as_that_writer_stated_them() {
             "owner-serving",
             &[
                 evicted, slots, free, members, floor, holds, missed, reads, read_wide, late,
-                blocks, units, wide, writes, write_wide, frames, statuses,
+                blocks, units, wide, writes, write_wide, frames, statuses, owners,
             ][..],
         ),
         (
             "replacement-restarting",
             &[
                 evicted, slots, free, members, floor, holds, missed, reads, read_wide, late,
-                writes, write_wide, frames, statuses,
+                writes, write_wide, frames, statuses, owners,
             ][..],
         ),
         (
             "standby-unavailable",
             &[
                 evicted, slots, free, members, floor, holds, missed, reads, read_wide, late,
-                writes, write_wide, frames, statuses,
+                writes, write_wide, frames, statuses, owners,
             ][..],
         ),
     ];
