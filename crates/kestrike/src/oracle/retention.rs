@@ -153,7 +153,9 @@
 //! live-only label whose visibility ends in the tenure are all excused: by a
 //! witnessed publication of the cut beside the refusal or the cover that the
 //! ends report, or by a publication of the tenure, which the ends then
-//! select. Where
+//! select. Another captured label takes such an order as well where its rows
+//! in the tenure are refusals and excused ends alone, since its witnessed
+//! publication may be the cut's. Where
 //! no order holds such an explanation for both, the later of the two rows
 //! shows a live-only entry. The rule on a dropped cut reads two hits of a
 //! later tenure in the same way ([`revived`]). A label that the cut did not
@@ -3175,7 +3177,10 @@ fn judge_cut(
 /// had landed. Beside an acknowledged publication that the cut cannot hold,
 /// a restored label counts for nothing, since that one alone lands. Another
 /// captured label that the tenure uses with no restore counts as a restored
-/// one does, and a publication of the tenure explains its use as well. A
+/// one does, and a publication of the tenure explains its use as well. Where
+/// its rows in the tenure are refusals and excused ends alone, an order that
+/// excuses them explains it too: its witnessed publication may be the cut's,
+/// and the label is then live-only. A
 /// live-only label counts as well where every one of its ends in the tenure
 /// is excused. An order that excuses them, a witnessed publication of the
 /// cut beside the refusal or the cover, or one that lands a publication of
@@ -3227,9 +3232,26 @@ fn judge_live_only(
             .filter_map(|(row, _)| Some((row, landed(live, log, row)?)))
             .collect()
     };
+    // The other captured labels that a witnessed publication of the cut can
+    // stand for. Where it stands, the label is live-only, so its refusals and
+    // its ends in the tenure are read as a live-only label's are.
+    let mut either: Vec<&Row> = Vec::new();
+    for &(entry, _) in owed {
+        let captures = owed.iter().map(|&(other, _)| other);
+        let latest = (captures.filter(|other| alike(other, entry))).max_by_key(|e| e.responded);
+        let latest = latest.is_some_and(|latest| std::ptr::eq(latest, entry));
+        let known = (live_only.iter().chain(&either)).any(|known| alike(known, entry));
+        if latest && !known && !witnessed(entry).is_empty() {
+            either.push(entry);
+        }
+    }
     let mut refusals: Vec<&Row> = Vec::new();
     for &row in live.iter().filter(|row| row.records_event()) {
-        let Some(&entry) = live_only.iter().find(|entry| names(row, entry)) else {
+        let named = live_only
+            .iter()
+            .chain(&either)
+            .find(|entry| names(row, entry));
+        let Some(&entry) = named else {
             continue;
         };
         let origins = witnessed(entry);
@@ -3299,7 +3321,7 @@ fn judge_live_only(
     // end or refusal with the orders that excuse them all.
     let mut used: Vec<Option<usize>> = Vec::new();
     let mut excused: Vec<Option<(usize, Vec<Explanation<'_>>)>> = Vec::new();
-    for &entry in &live_only {
+    for &entry in live_only.iter().chain(&either) {
         // One order has to excuse the ends by eviction that count as
         // refusals, and every other end from its own row on.
         let refused = (refusals.iter())
@@ -3343,6 +3365,7 @@ fn judge_live_only(
                 .map(|place| (place, excusing())),
         );
     }
+    let mut standing = excused.split_off(live_only.len());
     let mut lands =
         |labels: &[&[Explanation<'_>]]| holds_one_of_each(live, log, labels, &mut *search);
     let mut credited: Vec<Credited<'_>> = Vec::new();
@@ -3407,10 +3430,19 @@ fn judge_live_only(
                 let own = own.filter(|&(_, segment)| segment == tenure);
                 by.extend(own.map(|(row, _)| row));
             }
+            let mut by = landings_of(live, log, &by);
+            // Where every row of the tenure that names the label is a
+            // refusal or an excused end, and none restores it, the witnessed
+            // publication may stand.
+            let known = |known: &&Row| std::ptr::eq(*known, entry);
+            let place = either.iter().position(known).filter(|_| !restored);
+            if let Some((_, orders)) = place.and_then(|place| standing[place].take()) {
+                by.extend(orders);
+            }
             credited.push(Credited {
                 at,
                 entry,
-                by: landings_of(live, log, &by),
+                by,
                 alone: true,
             });
         }
@@ -3456,10 +3488,11 @@ struct Credited<'r> {
     entry: &'r Row,
     /// What can explain it: a publication of the tenure for a used live-only
     /// label, one without the witness that the cut can hold for a restored
-    /// one, either of the two for another captured label that the tenure
-    /// uses, and for a label whose ends are all excused either a publication
-    /// of the tenure or a witnessed publication of the cut beside the refusal
-    /// or the cover that took the label out.
+    /// one, and either of the two for another captured label that the tenure
+    /// uses, beside the orders that excuse it where its rows are refusals and
+    /// excused ends alone. A label whose ends are all excused stands on a
+    /// publication of the tenure, or on a witnessed publication of the cut
+    /// beside the refusal or the cover that took the label out.
     by: Vec<Explanation<'r>>,
     /// Whether the label counts beside another only where one of its
     /// explanations lands by itself, as every label but a used live-only one

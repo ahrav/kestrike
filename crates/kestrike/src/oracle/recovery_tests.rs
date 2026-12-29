@@ -2533,6 +2533,107 @@ fn a_use_with_no_restore_joins_the_excused_end_of_another_label() {
     }
 }
 
+/// The recovery's refusal of a captured label that owes nothing is no use of
+/// it in the joint order.
+///
+/// The captures are those of the case above: A from a witnessed attempt at
+/// version one and a plain one at version three, B from a witnessed attempt
+/// at version two. T1 records a timed-out cover of versions two and three,
+/// an end of B by expiry and an eviction of A. Where T1 restores nothing,
+/// the eviction is the recovery's refusal: one order lands versions one and
+/// two and the cover, the end reports the cover, and T1 refuses version one.
+/// The history passes.
+///
+/// Behind T1's restore of C the eviction selects a member. Version one is
+/// the live-only A's, and version three needs the cover refused, which
+/// leaves the end to select the live-only B. The history fails at the
+/// eviction. With a cover of version two alone it passes: one order lands
+/// the cover and version three, which T1 may hold and evict.
+///
+/// A restore of A behind the refusal stands on version three, as every
+/// restore of the label does, so the order that refuses version one explains
+/// nothing of it: the history fails at the restore.
+#[test]
+fn a_refusal_of_a_label_that_owes_nothing_is_no_use_of_it() {
+    use super::outcome::VisibilityCause::Expiry;
+    use super::preservation::preserved;
+    use super::tenure_golden::{CUT, T1};
+    // The history where the eviction of A stands behind T1's restore of C
+    // (`behind`), which T1 serves, or in a tenure that restores nothing but A
+    // behind the eviction (`restored`).
+    let history = |cover: Cover, behind: bool, restored: bool| {
+        let mut s = Script::new();
+        witnessed_attempt(&mut s, None);
+        attempt(&mut s, 3, None);
+        s.untrusted_next(K);
+        attempt_of_b(&mut s, 2, None);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        s.captured(RECOVERED, (K, B), CUT, (0, 2));
+        if behind {
+            s.publish(J, C, BODY);
+            s.captured(RECOVERED, (J, C), CUT, (0, 3));
+        }
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        if behind {
+            restore_c(&mut s);
+            let served = s.lookup(J, HIT, Some(C));
+            s.deliver(served, J, C, BODY, Outcome::Complete, bytes(J, C, BODY));
+        }
+        let mut invalidation = s.begin_invalidate(K);
+        invalidation.set_covers(cover);
+        s.close_custody(invalidation, TIMED_OUT);
+        s.ended(K, B, Expiry);
+        s.evict(K, A);
+        if restored {
+            s.restore(K, A, CUT);
+        }
+        s.finish()
+    };
+    let account = |history: &History| {
+        let told = |verdict| match verdict {
+            Verdict::Violation(failed) => (failed.rule.text(), failed.op),
+            verdict => panic!("{verdict:?}"),
+        };
+        preserved(history).map_err(told).map(|accounts| {
+            let counts = accounts
+                .iter()
+                .map(|account| (account.members, account.served));
+            counts.collect::<Vec<_>>()
+        })
+    };
+    let both = Cover::Range { lo: 2, hi: 3 };
+    let of_b = Cover::Range { lo: 2, hi: 2 };
+    let passes = [
+        ("refused", history(both, false, false), (0, 0)),
+        (
+            "held, a cover of version two alone",
+            history(of_b, true, false),
+            (1, 1),
+        ),
+    ];
+    for (case, history, counts) in passes {
+        judges(case, &history, Due::Passes);
+        assert_eq!(account(&history), Ok(vec![counts]), "{case}, the account");
+    }
+    let fails = [
+        ("held", history(both, true, false), ActionKind::Evict),
+        (
+            "refused, then restored",
+            history(both, false, true),
+            ActionKind::Restore,
+        ),
+    ];
+    for (case, history, kind) in fails {
+        judges(case, &history, Due::LiveOnly(kind));
+        let row = (history.rows().iter()).rfind(|row| row.kind == kind);
+        let shown = (
+            "a recovery restored a live-only entry",
+            row.expect("the row that shows the member").op,
+        );
+        assert_eq!(account(&history), Err(shown), "{case}, the account");
+    }
+}
+
 /// A removal of a live-only entry's label in T1, which restores nothing of
 /// its key, selects a member that T1 held.
 ///
