@@ -271,6 +271,7 @@ mod suffix_remove_tests;
 mod suffix_retry_tests;
 #[cfg(test)]
 mod suffix_rewrite_tests;
+mod tail;
 #[cfg(test)]
 mod tail_unit_tests;
 #[cfg(test)]

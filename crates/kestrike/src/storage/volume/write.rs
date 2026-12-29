@@ -201,7 +201,8 @@ pub(super) struct WriteRecord<'s> {
     /// The first unit of the extent the set writes now.
     pub(super) start_unit: u64,
     /// Units of the extent the set writes now; `progress.len_units` counts every extent of the object.
-    pub(super) extent_units: u32,
+    pub(super) extent_units: u16,
+    pub(super) apart: bool,
     pub(super) progress: WriteProgress,
     /// A failed device write or a submit unwind sets `device_failed` for the rest of the set's lifetime. A successful device write preserves the flag even if the serving token refuses the fill.
     pub(super) device_failed: bool,
@@ -217,7 +218,7 @@ pub(super) struct WriteRecord<'s> {
 
 impl WriteRecord<'_> {
     fn writes_one_extent_object(&self) -> bool {
-        self.extent_units == self.progress.len_units
+        u32::from(self.extent_units) + u32::from(self.apart) == self.progress.len_units
     }
 }
 
@@ -328,6 +329,7 @@ pub(super) struct Run<'a> {
     pub(super) len: u32,
     pub(super) small: bool,
     pub(super) members: Vec<Member>,
+    pub(super) page: Option<super::tail::Page>,
 }
 
 impl Run<'_> {
@@ -340,6 +342,7 @@ impl Run<'_> {
             len: 0,
             small: false,
             members: Vec::with_capacity(members),
+            page: None,
         }
     }
 }
@@ -366,6 +369,10 @@ impl Ending {
 }
 
 /// A write command lies inside one held extent, whose locator the same limits admitted.
+fn units_of(extent: ExtentLocator) -> u16 {
+    u16::try_from(extent.len_units()).expect("a held extent spans at most 64 units")
+}
+
 fn span_of(first_unit: u64, units: u32) -> ExtentLocator {
     ExtentLocator::new(first_unit, units).expect("a command inside a held extent fits a locator")
 }
@@ -550,7 +557,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.write_join > 0
     }
 
-    fn class_join(&self, small: bool) -> u32 {
+    pub(super) fn class_join(&self, small: bool) -> u32 {
         match (small, self.small_join) {
             (true, Some(small)) => small.min(self.write_join),
             _ => self.write_join,
@@ -660,7 +667,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let record = WriteRecord {
             authority: self.serving_token(),
             start_unit: locator.start_unit(),
-            extent_units: locator.len_units(),
+            extent_units: units_of(locator),
+            apart: false,
             progress: WriteProgress {
                 len_units: units,
                 ..WriteProgress::default()
@@ -692,7 +700,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     pub(crate) fn next_extent(&mut self, set: WriteSet, locator: ExtentLocator) {
         if let Some(record) = self.writes.get_mut(set.slot, set.generation) {
             record.start_unit = locator.start_unit();
-            record.extent_units = locator.len_units();
+            record.extent_units = units_of(locator);
         }
     }
 
@@ -858,7 +866,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return Err((buffer, refusal));
         }
         if self.write_join > 0 {
-            let remaining = (record.extent_units - offset_units) as usize * IO_UNIT;
+            let remaining = (u32::from(record.extent_units) - offset_units) as usize * IO_UNIT;
             // Between ticks, `observe_unwound` counts a volume loss if a tick, `close`, `flush_writes` or `write_at` unwound while armed.
             self.observe_unwound();
             let joins = ordered && listed.is_none();
@@ -868,7 +876,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             if ordered && !self.open_runs.is_empty() {
                 self.armed.set(true);
                 let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
-                self.flush_open_runs(false);
+                self.flush_open_runs(None);
                 withdrawal.returned();
                 self.armed.set(false);
                 // A refusal this flush saved on the set comes ahead of the `TableFull` of a run that stays open: the set sends no later segment, so its segment has no retry to wait for.
@@ -922,7 +930,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 },
             ));
         }
-        let remaining = (record.extent_units - offset_units) as usize * IO_UNIT;
+        let remaining = (u32::from(record.extent_units) - offset_units) as usize * IO_UNIT;
         let max = self.write_max as usize;
         let room = max - (offset_units as usize * IO_UNIT) % max;
         let len = remaining.min(room) as u32;
@@ -1022,7 +1030,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let Some(record) = self.writes.get_mut(set.slot, set.generation) else {
             return Err((buffer, Refusal::Closed));
         };
-        let remaining = (record.extent_units - offset_units) as usize * IO_UNIT;
+        let remaining = (u32::from(record.extent_units) - offset_units) as usize * IO_UNIT;
         let len = remaining.min(self.write_max as usize) as u32;
         let Some(range) = self.descriptor.device_range(
             record.start_unit,
@@ -1159,6 +1167,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             len: member.units * IO_UNIT as u32,
             small,
             members: std::mem::take(&mut run.members),
+            page: None,
         };
         run.members.push(member);
         self.open_runs.push_back(index);
@@ -1207,7 +1216,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if self.open_runs.is_empty() {
             return (0, false);
         }
-        self.flush_open_runs(true)
+        let held = self.held(self.turn_writes.is_none());
+        self.flush_open_runs(held)
+    }
+
+    fn held(&mut self, turn_ends: bool) -> Option<u32> {
+        match self.write_join {
+            0 => self.held_page(turn_ends),
+            _ => self.held_run(),
+        }
     }
 
     /// A flush keeps the newest run open if its state is `RunState::Open`, it holds fewer bytes than its JOIN-CLASS bound, and the device meets the hold threshold. With `hold_full` false, the device must have at least [`HOLD_WRITES`] outstanding writes. With `hold_full` true, the device must have at least one outstanding write, `adjoining` must be true, and [`write_room`](Self::write_room) must return zero. `write_held.saturating_sub(open_runs.len() as u32)` counts outstanding device writes.
@@ -1227,9 +1244,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// [`flush_runs`](Self::flush_runs) calls `flush_open_runs` only when `open_runs` holds at least one run.
     /// `flush_open_runs` stays out of line, so a poll with no open run builds no stack frame for the pass.
     #[inline(never)]
-    fn flush_open_runs(&mut self, hold: bool) -> (u32, bool) {
+    fn flush_open_runs(&mut self, held: Option<u32>) -> (u32, bool) {
         let mut submitted = 0;
-        let held = if hold { self.held_run() } else { None };
         for &index in &self.open_runs {
             if held != Some(index) {
                 self.runs[index as usize].state = RunState::Sealed;
@@ -1268,13 +1284,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 return (submitted, false);
             }
             let run = &mut self.runs[index as usize];
-            let Some(buffer) = run.buffer.take() else {
+            let Some(mut buffer) = run.buffer.take() else {
                 unreachable!("an open run holds its members' bytes")
             };
             let Ok(range) = super::super::device::DeviceRange::new(run.start, run.len) else {
                 unreachable!("a run is the union of adjacent member ranges")
             };
             run.state = RunState::Submitting;
+            self.seal_page(index, &mut buffer);
             self.open_runs.pop_front();
             self.unwound_writes += 1;
             let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
@@ -1368,6 +1385,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             buffer.bytes_mut().copy_within(skip..skip + len as usize, 0);
         }
         (run.start, run.len) = (first, len);
+        self.cut_page(index);
         true
     }
 
@@ -1390,7 +1408,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.observe_unwound();
         self.armed.set(true);
         let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
-        self.flush_runs();
+        let held = self.held(true);
+        self.flush_open_runs(held);
         withdrawal.returned();
         self.armed.set(false);
     }
@@ -1485,7 +1504,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         run.buffer = None;
         run.token = None;
         run.members.clear();
+        let page = run.page.take();
         self.idle_runs.push(index);
+        if let Some(page) = page {
+            self.end_page(page, ending);
+        }
         all
     }
 
@@ -1650,6 +1673,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     self.writes.remove(slot);
                 }
             }
+        }
+    }
+
+    pub(crate) fn stands_apart(&mut self, set: WriteSet) {
+        if let Some(record) = self.writes.get_mut(set.slot, set.generation) {
+            record.apart = true;
         }
     }
 

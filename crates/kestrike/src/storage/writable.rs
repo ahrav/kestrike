@@ -123,6 +123,7 @@ use super::record::{
 use super::reserve::ReserveError;
 use super::row::FillFailure;
 use super::tables::Naming;
+use super::tail_page::TailPromise;
 use super::volume::{Volume, WriteProgress, WriteSet};
 use crate::index::{Key, Prefetch, RouteError, ShardIndex};
 
@@ -286,6 +287,7 @@ pub struct WritableFill<'s, 'a, P: Platform> {
     admitted: bool,
     refuted: bool,
     kept: KeptTail,
+    promise: Option<TailPromise<'s>>,
     /// `bound` is zero while the reservation owns a filling slot. After a bind, the slot is resident and `bound` counts the credits the fill must return.
     pub(super) bound: u8,
     pub(super) busy: bool,
@@ -368,6 +370,14 @@ struct Staging<'a> {
     lent: [Run; 2],
     /// The chunk checksum words of a header segment that left with pieces owed.
     sums: [u32; SUMS],
+    tail: Tail,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tail {
+    Within,
+    Owed,
+    Joined,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -397,6 +407,10 @@ impl<'a> Staging<'a> {
             running: crc.start(),
             lent: [Run::default(); 2],
             sums: [0; SUMS],
+            tail: match u64::from(locator.len_units()) < layout.record_units() {
+                true => Tail::Owed,
+                false => Tail::Within,
+            },
         }
     }
 
@@ -484,8 +498,8 @@ impl<'s, P: Platform> FillAttempt<'s, P> {
             budget,
         );
         // Held without a destructor, like the record, so no unwinding path drops it by address; a refusal disposes of it explicitly, and a panic in the revalidation leaves the extent charged and the record occupied.
-        let reservation = match claimed {
-            Ok(reservation) => ManuallyDrop::new(reservation),
+        let (reservation, promise) = match claimed {
+            Ok((reservation, promise)) => (ManuallyDrop::new(reservation), promise),
             Err(
                 refusal @ (FillReserveError::PayloadFull
                 | FillReserveError::CleanReserve
@@ -504,7 +518,7 @@ impl<'s, P: Platform> FillAttempt<'s, P> {
         revalidated(
             storage,
             record,
-            reservation,
+            (reservation, promise),
             ReadinessRead::Skipped,
             tries,
             budget,
@@ -613,7 +627,10 @@ pub(super) enum ReadinessRead {
 fn revalidated<'s, 'a, P: Platform>(
     storage: &'s Storage<P>,
     record: AttemptRecord<'s>,
-    reservation: ManuallyDrop<ExtentReservation<'s, P>>,
+    (reservation, promise): (
+        ManuallyDrop<ExtentReservation<'s, P>>,
+        Option<TailPromise<'s>>,
+    ),
     readiness: ReadinessRead,
     tries: usize,
     budget: &mut WorkBudget,
@@ -658,6 +675,7 @@ fn revalidated<'s, 'a, P: Platform>(
                 admitted: false,
                 refuted: false,
                 kept,
+                promise,
                 bound: 0,
                 busy: false,
             })
@@ -785,7 +803,7 @@ impl<'s, P: Platform> PlacingFill<'s, P> {
         revalidated(
             storage,
             record,
-            reservation,
+            (reservation, None),
             ReadinessRead::Read,
             tries,
             budget,
@@ -1083,7 +1101,9 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         self.lends(volume)?;
         let (layout, segment) = (&self.extent.layout, Cut::of(volume).bound(0));
         let received = self.received - self.extent.offset;
-        let two = layout.record_len() > segment && layout.record_len() <= 2 * segment;
+        let two = staging.tail == Tail::Within
+            && layout.record_len() > segment
+            && layout.record_len() <= 2 * segment;
         let starts = layout
             .chunk(staging.chunk)
             .is_some_and(|range| range.start == received);
@@ -1146,7 +1166,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         self.admitted = false;
         let whole = (layout.payload_len(), true, true);
         let flushed = flush(
-            staging,
+            (staging, &self.kept, &mut self.promise),
             &mut self.reservation,
             &self.record,
             volume,
@@ -1337,7 +1357,9 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             && !span.is_multiple_of(unit)
             && piece.backs();
         let whole = fronts || offset.is_multiple_of(unit) && (span.is_multiple_of(unit) || backs);
-        if (self.received == 0 && !fronts) || !whole || joins {
+        let apart = self.reservation.layout().is_member()
+            && self.received + len as u64 == self.object.payload_len();
+        if (self.received == 0 && !fronts) || !whole || joins || apart {
             return self.copy_lent(volume, piece, checksum, budget);
         }
         if let Err(refusal) = self.offered(volume, len, budget) {
@@ -1403,7 +1425,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             // A fill that sends ahead passes the whole admission again at its next piece, ahead of the retry of a submit this flush leaves staged.
             self.admitted &= !ahead;
             if flush(
-                staging,
+                (staging, &self.kept, &mut self.promise),
                 &mut self.reservation,
                 &self.record,
                 volume,
@@ -1495,7 +1517,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             || received == extent.layout.payload_len()
         {
             flush(
-                staging,
+                (staging, &self.kept, &mut self.promise),
                 &mut self.reservation,
                 &self.record,
                 volume,
@@ -1604,8 +1626,9 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         }
         if self.staging.is_none() {
             let locator = self.locate(0).ok_or(ReceiveError::TableFull)?;
+            let whole = self.extent.layout.record_units() as u32;
             let first = volume
-                .acquire_fill_buffer(locator.len_units())
+                .acquire_fill_buffer(whole)
                 .map_err(|_| ReceiveError::PoolExhausted)?;
             let id = self.reservation.id();
             let units = self.object.units();
@@ -1614,6 +1637,9 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             else {
                 return Err(ReceiveError::PoolExhausted);
             };
+            if locator.len_units() < whole {
+                volume.stands_apart(set);
+            }
             self.staging = Some(Staging::new(
                 set,
                 locator,
@@ -1695,7 +1721,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             // A refusal leaves its segment staged; the next call retries it before taking a byte.
             if at + count as u64 == end
                 && flush(
-                    staging,
+                    (staging, &self.kept, &mut self.promise),
                     &mut self.reservation,
                     &self.record,
                     volume,
@@ -1870,6 +1896,9 @@ fn submit_segment<'s, 'a, P: Platform, D: Disk>(
     let cut = Cut::of(volume);
     let start = cut.start(index);
     let end = cut.bound(index).min(u64::from(locator.len_units()) * unit);
+    if start == end {
+        return Ok(());
+    }
     if let Err(short) = budget.debit_command(WorkKind::Update, 0, (end - start) as usize) {
         return Err((buffer, ReceiveError::Budget(short)));
     }
@@ -2047,7 +2076,7 @@ fn carried_back(crc: Crc32c, value: u32, len: u64) -> u32 {
 /// `staging` submits a full later segment first. After all payload bytes arrive and all later segments have been submitted, it submits the first segment with its header encoded and its tail zeroed. While pieces are `owed`, submission requires `ahead`; submitting the first segment also requires room in `sums` to retain its chunk checksums.
 #[inline(always)]
 fn flush<'s, 'a, P: Platform, D: Disk>(
-    staging: &mut Staging<'a>,
+    (staging, kept, promise): (&mut Staging<'a>, &KeptTail, &mut Option<TailPromise<'s>>),
     reservation: &mut ExtentReservation<'s, P>,
     record: &AttemptRecord<'s>,
     volume: &mut Volume<'s, 'a, P, D>,
@@ -2090,7 +2119,7 @@ fn flush<'s, 'a, P: Platform, D: Disk>(
         if sent {
             let _ = volume.ring();
         }
-        return Ok(());
+        return join(staging, kept, promise, volume);
     };
     let first = match first {
         First::Submitted => unreachable!("a submitted header segment is matched above"),
@@ -2142,11 +2171,33 @@ fn flush<'s, 'a, P: Platform, D: Disk>(
         let _ = volume.ring();
     }
     match submitted {
-        Ok(()) => Ok(()),
+        Ok(()) => join(staging, kept, promise, volume),
         Err((first, refusal)) => {
             staging.first = First::Sealed(first);
             Err(refusal)
         }
+    }
+}
+
+#[inline(always)]
+fn join<'s, P: Platform, D: Disk>(
+    staging: &mut Staging<'_>,
+    kept: &KeptTail,
+    promise: &mut Option<TailPromise<'s>>,
+    volume: &mut Volume<'s, '_, P, D>,
+) -> Result<(), ReceiveError> {
+    if staging.tail != Tail::Owed || !matches!(staging.first, First::Submitted) {
+        return Ok(());
+    }
+    let Some(tail) = kept.bytes() else {
+        unreachable!("the record's last bytes were copied ahead of its header segment")
+    };
+    match volume.join_tail(staging.set, tail, promise) {
+        Ok(()) => {
+            staging.tail = Tail::Joined;
+            Ok(())
+        }
+        Err(refusal) => Err(ReceiveError::of_submit(refusal, volume.is_lost())),
     }
 }
 impl<P: Platform> WritableFill<'_, '_, P> {
@@ -2163,6 +2214,7 @@ impl<P: Platform> WritableFill<'_, '_, P> {
             self.record.depart();
         }
         drop(self.staging.take());
+        drop(self.promise.take());
         return_fill_credits(self.storage);
     }
 
@@ -2268,7 +2320,7 @@ fn claim<'s, P: Platform>(
     metadata_len: Option<usize>,
     body_len: Option<usize>,
     budget: &mut WorkBudget,
-) -> Result<ExtentReservation<'s, P>, FillReserveError> {
+) -> Result<(ExtentReservation<'s, P>, Option<TailPromise<'s>>), FillReserveError> {
     let ((live, root), geometry, _) = admitted_geometry(storage, admitted, metadata_len, body_len)?;
     // The decision was made for these lengths, and `reserve_storage` sends a decision of several extents to `reserve_sequence`, so this one has one extent.
     debug_assert_eq!(geometry.extents(), 1);
@@ -2280,6 +2332,10 @@ fn claim<'s, P: Platform>(
         &storage.record,
     )
     .map_err(FillReserveError::Layout)?;
+    let layout = match live.image.tables.shares_tails() {
+        true => layout.sharing(),
+        false => layout,
+    };
     Ok(storage.reserve_layout(live, layout, Some(fingerprint), budget)?)
 }
 

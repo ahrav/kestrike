@@ -30,6 +30,7 @@ use super::super::record::{
 use super::super::recovery::checkpoint::UNIT_LEN;
 use super::super::recovery::{Area, JournalWords};
 use super::super::register::Registration;
+use super::super::tail_page::TAIL_ROWS;
 use super::clock::Clock;
 use super::composed::{Composed, Counts, Driven, Pooled};
 use super::config::{AttachError, TickConfig};
@@ -457,6 +458,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) runs: Box<[super::write::Run<'a>]>,
     pub(super) open_runs: std::collections::VecDeque<u32>,
     pub(super) idle_runs: Vec<u32>,
+    pub(super) tails: super::tail::Tails,
     /// Indexed by a token's table-slot bits; holds the full token, compared on every terminal.
     pub(super) tokens: Box<[Option<Mapped>]>,
     /// Terminals taken from the table and not yet applied, at most `terminal_burst`.
@@ -656,6 +658,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // this answer sizes the Report scratch and the write share alike.
         let limits = disk.reservation_limits();
         let read_ops = composed.read_ops;
+        let runs = RunSizes::of(&composed, depth);
         // The relaxed swap elects a single attach through the bit's modification order.
         if storage.attached().swap(true, Ordering::Relaxed) {
             return Err((AttachError::AlreadyAttached, disk));
@@ -801,16 +804,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             write_join: storage.write_join,
             segment_end: 0,
             adjoining: false,
-            runs: (0..run_records(storage.write_join, depth))
-                .map(|_| super::write::Run::idle(storage.write_join as usize / IO_UNIT))
+            runs: (0..runs.records)
+                .map(|_| super::write::Run::idle(runs.members))
                 .collect(),
-            open_runs: std::collections::VecDeque::with_capacity(run_records(
-                storage.write_join,
-                depth,
-            )),
-            idle_runs: (0..run_records(storage.write_join, depth) as u32)
-                .rev()
-                .collect(),
+            tails: super::tail::Tails::new(runs.pages),
+            open_runs: std::collections::VecDeque::with_capacity(runs.records),
+            idle_runs: (0..runs.records as u32).rev().collect(),
             tokens: vec![None; usize::from(depth)].into_boxed_slice(),
             scratch: Vec::with_capacity(tick.terminal_burst as usize),
             report: VolumeReport::default(),
@@ -1047,6 +1046,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let max_chunks = (u64::from(max_units) * UNIT).div_ceil(u64::from(chunk_len)) as u32;
         // Saturating, so a count past `u32::MAX` meets the envelope check instead of wrapping.
         let pinned = usize::from(depth).saturating_mul((write_join as usize / IO_UNIT).max(1));
+        let runs = RunSizes::of(composed, depth);
         let write_sets =
             u32::try_from(composed.fill_records.saturating_add(pinned)).unwrap_or(u32::MAX);
         let response_buffers = pooled.pool(PoolKind::ReadResponse).count as usize;
@@ -1072,11 +1072,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 .saturating_mul(read.windows() as usize)
                 .saturating_mul(size_of::<u32>()),
             Records::<WriteRecord<'s>>::metadata_bytes(write_sets),
-            run_records(write_join, depth).saturating_mul(
+            runs.records.saturating_mul(
                 size_of::<super::write::Run<'a>>()
-                    + (write_join as usize / IO_UNIT) * size_of::<super::write::Member>()
+                    + runs.members * size_of::<super::write::Member>()
                     + 2 * size_of::<u32>(),
             ),
+            super::tail::Tails::bytes(runs.pages),
             usize::from(depth) * size_of::<Option<Mapped>>(),
             (tick.terminal_burst as usize).saturating_mul(size_of::<Terminal<'a>>()),
             clock.bytes,
@@ -2363,6 +2364,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 .is_none_or(|(_, set)| set.progress.outstanding_commands == 0)),
             "a write set outstanding after a proven stop"
         );
+        self.settle_tails(true);
         let Ok(disk) = self.table.release_idle() else {
             unreachable!("a quiesced table holds no pending or abandoned record")
         };
@@ -2589,11 +2591,23 @@ pub(super) fn read_end(locator: ExtentLocator, block: u32, whole_unit: bool) -> 
 }
 
 /// The volume allocates one run record per table slot when `write_join > 0`.
-fn run_records(write_join: u32, depth: u16) -> usize {
-    if write_join == 0 {
-        0
-    } else {
-        usize::from(depth)
+#[derive(Clone, Copy)]
+struct RunSizes {
+    records: usize,
+    members: usize,
+    pages: usize,
+}
+
+impl RunSizes {
+    fn of(composed: &Composed<'_>, depth: u16) -> Self {
+        let shares = composed.tail_slots != 0;
+        let depth = usize::from(depth);
+        let kept = |stands: bool, count: usize| if stands { count } else { 0 };
+        Self {
+            records: kept(composed.write_join > 0 || shares, depth),
+            members: composed.write_join as usize / IO_UNIT + kept(shares, usize::from(TAIL_ROWS)),
+            pages: kept(shares, depth),
+        }
     }
 }
 
