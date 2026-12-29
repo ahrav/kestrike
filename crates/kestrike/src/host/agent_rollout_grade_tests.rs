@@ -41,6 +41,13 @@ const SECOND: u8 = 40;
 /// The rounds a tenure runs behind its last read while it waits for its checkpoint's name in the record.
 const PATIENCE: u64 = 4_000;
 
+thread_local! {
+    static NO_USE_LOG: RefCell<Vec<(VolumeEntry, ShardRecord)>> = const { RefCell::new(Vec::new()) };
+    static NO_USE_OVERSIZE: Cell<bool> = const { Cell::new(false) };
+    static NO_USE_BEHIND: Cell<i32> = const { Cell::new(2) };
+    static NO_USE_LIFE: Cell<u64> = const { Cell::new(u64::MAX) };
+}
+
 /// What a tenure's client asks for: one GET of each object of `saved`, then `fills` objects of the tenure's own
 /// from `fresh` up, each filled and read `reads` times.
 #[derive(Clone, Copy)]
@@ -98,7 +105,8 @@ fn fill_turn<'w>(
     }
     let (fill, _) = filling.take()?;
     let mut budget = WorkBudget::new(1024);
-    Some(owner.publish_fill(fill, u64::MAX, 2, &mut budget).is_ok())
+    let life = NO_USE_LIFE.with(Cell::get);
+    Some(owner.publish_fill(fill, life, 2, &mut budget).is_ok())
 }
 
 /// The traffic of one tenure, shared by the round script, which sends the GETs, and the duties' turn, which
@@ -256,7 +264,13 @@ fn ran<'w>(
                 let Traffic {
                     filling, filled, ..
                 } = &mut *traffic;
-                if let Some(published) = fill_turn(a, storage, filling, (n, &content(n, n))) {
+                if NO_USE_OVERSIZE.with(Cell::get) {
+                    let decided = storage.decide_admission(Some(4), Some(64 << 20));
+                    let decided = format!("{decided:?}");
+                    println!("PFILL object={n} decided={decided}");
+                    filled.push(decided.starts_with("Admit"));
+                } else if let Some(published) = fill_turn(a, storage, filling, (n, &content(n, n)))
+                {
                     filled.push(published);
                 }
             }
@@ -284,7 +298,7 @@ fn ran<'w>(
                 if reported && (!plan.captures || named || waited) {
                     behind.set(behind.get() + 1);
                 }
-                finished.set(behind.get() >= 2);
+                finished.set(behind.get() >= NO_USE_BEHIND.with(Cell::get));
             }
             exit
         },
@@ -581,6 +595,7 @@ fn wave(left: Left, spec: Spec, (id, from, target): Release) -> (Waved, Left) {
             let linking = (spec.plan, carried.get(), a_host(), incarnation);
             ran(stage, (&mut owner, base_us), linking, &mut |sealed| {
                 last_sealed = Some(sealed);
+                NO_USE_LOG.with(|log| log.borrow_mut().push((sealed.entry, sealed.record)));
                 world.records.insert(sealed.record.shard, sealed.record);
                 world.entries.insert(sealed.record.shard, sealed.entry);
                 let outcome = ticked(&mut gate, &mut world, &mut pending, &mut next);
@@ -613,7 +628,9 @@ fn wave(left: Left, spec: Spec, (id, from, target): Release) -> (Waved, Left) {
         incarnations: incarnation,
     };
     let fills = usize::from(spec.plan.fills);
-    assert_eq!(second.filled, vec![true; fills], "each FILL published");
+    if !NO_USE_OVERSIZE.with(Cell::get) {
+        assert_eq!(second.filled, vec![true; fills], "each FILL published");
+    }
     let waved = Waved {
         ahead,
         second,
@@ -1044,4 +1061,312 @@ fn a_restart_under_a_refused_clock_halts_the_wave_on_its_omitted_entries_whateve
         assert_eq!(release_failures(&waved), Vec::<&str>::new());
         assert_eq!(waved.last, (State::Halted, Some(Reason::LoadDamage)));
     }
+}
+
+const ABSENT: [u8; 10] = [60, 61, 62, 63, 64, 65, 66, 67, 68, 69];
+const ABSENT_THEN_ONE: [u8; 10] = [60, 61, 62, 63, 64, 65, 66, 67, 68, 1];
+const HOUR_NS: u64 = 3_600_000_000_000;
+const BACK: Release = (2, gate_tests::NEW, gate_tests::OLD);
+
+#[derive(Clone, Copy)]
+struct NoUse {
+    name: &'static str,
+    plan: Plan,
+    linger: usize,
+    oversize: bool,
+    behind: i32,
+    life: u64,
+    ahead_ns: u64,
+    back: bool,
+}
+
+fn no_use_clock(ahead_ns: u64) -> ClockReading {
+    ClockReading {
+        earliest: TRUSTED.earliest + ahead_ns,
+        latest: TRUSTED.latest + ahead_ns,
+        ..TRUSTED
+    }
+}
+
+fn no_use_print(name: &str, waved: &Waved, logged: &[(VolumeEntry, ShardRecord)]) {
+    use crate::failover::report::alarm_tests::{entry_rows, fired_on_entries};
+    let gets: Vec<String> = (waved.second.gets.iter())
+        .map(|(n, outcome, bytes)| format!("{n}:{outcome:?}:{}", bytes.len()))
+        .collect();
+    println!(
+        "PROW {name} installed={} gets=[{}] filled={:?} ahead={:?} next={:?} last={:?} reports={}",
+        waved.second.installed,
+        gets.join(" "),
+        waved.second.filled,
+        waved.ahead,
+        waved.next,
+        waved.last,
+        logged.len(),
+    );
+    let mut before = None;
+    for (at, ((entry, record), read)) in logged.iter().zip(&waved.reads).enumerate() {
+        let session = session_of(record.generation.get() as u32, record.attempts * 2);
+        let own = (record.checkpoint).is_some_and(|named| named.session == session);
+        let line = format!(
+            "tenure={:?} phase={:?} served={:?} missed={:?} evicted={:?} defects={:?} first_hit_us={:?} \
+             fill_us={:?} publication_due={:?} installed_omitted_expired={:?} captures={:?} \
+             holds_refused={:?} members_free_slots={:?} entry_checkpoint={:?} record_attempts={} \
+             record_names_own={own} grade={:?} state={:?} reason={:?} unreleased={}",
+            entry.tenure,
+            entry.phase,
+            entry.served,
+            entry.missed,
+            entry.evicted,
+            entry.read_defects,
+            entry.times.first_hit_us,
+            entry.times.fill_us,
+            entry.publication_due,
+            (entry.retention).map(|kept| (kept.installed, kept.omitted, kept.expired)),
+            (entry.captures.refused, entry.captures.abandoned),
+            entry.holds_refused,
+            (entry.holdings.members, entry.holdings.free_slots),
+            entry.checkpoint.map(|named| named.session),
+            record.attempts,
+            read.grade,
+            read.state,
+            read.reason,
+            read.unreleased,
+        );
+        if before.as_ref() != Some(&line) || at + 1 == logged.len() {
+            println!("PREP {name} report={at} {line}");
+        }
+        before = Some(line);
+    }
+    if let Some((entry, _)) = logged.first() {
+        println!("PENTRY {name} report=0 {entry:?}");
+    }
+    let tenures: std::collections::BTreeSet<String> = (logged.iter())
+        .map(|(entry, _)| format!("{:?}", entry.tenure))
+        .collect();
+    println!("PTENURES {name} {tenures:?}");
+    let entries: Vec<VolumeEntry> = logged.iter().map(|(entry, _)| *entry).collect();
+    let (counted, timed) = entry_rows();
+    for id in &counted {
+        let fired = fired_on_entries(id, &entries);
+        if fired == 0 {
+            continue;
+        }
+        let first = (1..=entries.len())
+            .find(|upto| fired_on_entries(id, &entries[..*upto]) > 0)
+            .expect("a prefix that fires");
+        println!(
+            "PALARM {name} row={id} fired={fired} first_at_report={} over_reports={}",
+            first - 1,
+            entries.len()
+        );
+    }
+    println!(
+        "PALARMS {name} counted_rows={} timed_rows={} over_reports={}",
+        counted.len(),
+        timed.len(),
+        entries.len()
+    );
+}
+
+fn no_use_row(row: NoUse) {
+    let name = row.name;
+    NO_USE_LOG.with(|log| log.borrow_mut().clear());
+    NO_USE_LIFE.with(|cell| cell.set(row.life));
+    let spec = Spec {
+        plan: row.plan,
+        linger: row.linger,
+        clock: no_use_clock(row.ahead_ns),
+        ..restarted(same, 0, 0)
+    };
+    let left = first();
+    let ahead_entry = left.sealed.entry;
+    let ahead_record = left.sealed.record;
+    NO_USE_OVERSIZE.with(|cell| cell.set(row.oversize));
+    NO_USE_BEHIND.with(|cell| cell.set(row.behind));
+    let (waved, left) = wave(left, spec, FORTH);
+    NO_USE_OVERSIZE.with(|cell| cell.set(false));
+    NO_USE_BEHIND.with(|cell| cell.set(2));
+    NO_USE_LIFE.with(|cell| cell.set(u64::MAX));
+    let logged = NO_USE_LOG.with(|log| log.borrow().clone());
+    println!(
+        "PAHEAD {name} tenure={:?} served={:?} missed={:?} evicted={:?} first_hit_us={:?} fill_us={:?} \
+         members_free_slots={:?} record_attempts={} record_checkpoint={:?}",
+        ahead_entry.tenure,
+        ahead_entry.served,
+        ahead_entry.missed,
+        ahead_entry.evicted,
+        ahead_entry.times.first_hit_us,
+        ahead_entry.times.fill_us,
+        (
+            ahead_entry.holdings.members,
+            ahead_entry.holdings.free_slots
+        ),
+        ahead_record.attempts,
+        ahead_record.checkpoint.map(|named| named.session),
+    );
+    no_use_print(name, &waved, &logged);
+    if row.back {
+        NO_USE_LOG.with(|log| log.borrow_mut().clear());
+        let returning = Spec {
+            clock: no_use_clock(row.ahead_ns),
+            ..restarted(same, 0, 0)
+        };
+        let (back, _) = wave(left, returning, BACK);
+        let logged = NO_USE_LOG.with(|log| log.borrow().clone());
+        no_use_print(&format!("{name}-back"), &back, &logged);
+    }
+}
+
+fn no_use(name: &'static str, saved: &'static [u8], fills: u8, reads: usize) -> NoUse {
+    NoUse {
+        name,
+        plan: Plan {
+            saved,
+            fresh: SECOND,
+            fills,
+            reads,
+            captures: true,
+        },
+        linger: 6,
+        oversize: false,
+        behind: 2,
+        life: u64::MAX,
+        ahead_ns: 0,
+        back: false,
+    }
+}
+
+#[test]
+fn no_use_p_s0() {
+    no_use_row(NoUse {
+        back: true,
+        ..no_use("p-s0", &SAVED, 1, 1)
+    });
+}
+
+#[test]
+fn no_use_p_i0() {
+    no_use_row(NoUse {
+        linger: PAST_THE_BOUND,
+        ..no_use("p-i0", &[], 0, 0)
+    });
+}
+
+#[test]
+fn no_use_p_a0() {
+    no_use_row(NoUse {
+        linger: PAST_THE_BOUND,
+        ..no_use("p-a0", &ABSENT, 0, 0)
+    });
+}
+
+#[test]
+fn no_use_p_a0f() {
+    no_use_row(NoUse {
+        linger: PAST_THE_BOUND,
+        ..no_use("p-a0f", &ABSENT, 2, 0)
+    });
+}
+
+#[test]
+fn no_use_p_a1() {
+    no_use_row(no_use("p-a1", &ABSENT_THEN_ONE, 0, 0));
+}
+
+#[test]
+fn no_use_p_a2() {
+    no_use_row(no_use("p-a2", &ABSENT, 2, 1));
+}
+
+#[test]
+fn no_use_p_a4() {
+    no_use_row(NoUse {
+        life: HOUR_NS,
+        ahead_ns: 2 * HOUR_NS,
+        back: true,
+        ..no_use("p-a4", &SAVED, 2, 1)
+    });
+}
+
+#[test]
+fn no_use_p_a4_control() {
+    no_use_row(NoUse {
+        life: HOUR_NS,
+        back: true,
+        ..no_use("p-a4c", &SAVED, 2, 1)
+    });
+}
+
+#[test]
+fn no_use_p_b0() {
+    no_use_row(no_use("p-b0", &SAVED, 0, 0));
+}
+
+#[test]
+fn no_use_p_b1() {
+    let row = no_use("p-b1", &SAVED, 0, 0);
+    no_use_row(NoUse {
+        plan: Plan {
+            captures: false,
+            ..row.plan
+        },
+        linger: PAST_THE_BOUND,
+        ..row
+    });
+}
+
+#[test]
+fn no_use_p_b2() {
+    no_use_row(NoUse {
+        oversize: true,
+        ..no_use("p-b2", &SAVED, 2, 0)
+    });
+}
+
+#[test]
+fn no_use_p_long_a0() {
+    no_use_row(NoUse {
+        behind: 10,
+        linger: PAST_THE_BOUND,
+        ..no_use("p-long-a0", &ABSENT, 0, 0)
+    });
+}
+
+#[test]
+fn no_use_p_long_i0() {
+    no_use_row(NoUse {
+        behind: 10,
+        linger: PAST_THE_BOUND,
+        ..no_use("p-long-i0", &[], 0, 0)
+    });
+}
+
+#[test]
+fn no_use_p_long_a1() {
+    no_use_row(NoUse {
+        behind: 10,
+        ..no_use("p-long-a1", &ABSENT_THEN_ONE, 0, 0)
+    });
+}
+
+#[test]
+fn a_restart_whose_load_ends_six_of_ten_saved_objects_holds_the_wave_at_its_canary() {
+    NO_USE_LIFE.with(|cell| cell.set(HOUR_NS));
+    let left = first();
+    let spec = Spec {
+        clock: no_use_clock(2 * HOUR_NS),
+        ..restarted(same, 2, 1)
+    };
+    let (waved, _) = wave(left, spec, FORTH);
+    NO_USE_LIFE.with(|cell| cell.set(u64::MAX));
+    assert_eq!(waved.second.installed, 4, "the load installs four of ten");
+    assert_eq!(saved_reads(&waved, &SAVED), (4, 0, 6));
+    assert_eq!(fresh_reads(&waved, &SAVED), (2, 2));
+    let last = last_read(&waved);
+    assert_eq!(last.retained, Some((Some(4), Some(0))));
+    assert_eq!(
+        waved.next,
+        [],
+        "the wave admits the next host behind a restart that answered six of ten saved objects as missing"
+    );
 }
