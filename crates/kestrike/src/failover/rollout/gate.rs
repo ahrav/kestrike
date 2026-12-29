@@ -3332,8 +3332,15 @@ impl Gate {
     }
 
     fn end_outrun(&mut self, observation: &Observation<'_>) {
+        let bounds = self.bounds;
         for row in &mut self.actions {
-            if row.progress == Progress::Unverified && outrun(row, observation) {
+            let ends = row.progress == Progress::Unverified && outrun(row, observation);
+            if ends
+                && !matches!(
+                    grade(&row.action, observation, &bounds),
+                    Grade::Unhealthy(_)
+                )
+            {
                 row.progress = Progress::Abandoned {
                     past: true,
                     spent: true,
@@ -6121,7 +6128,7 @@ fn outrun(row: &Admitted, observation: &Observation<'_>) -> bool {
     owned(&row.action, observation).is_some_and(|(record, entry, build)| {
         let faulted =
             Some(record.attempts) == attempts.checked_add(1) && entry.ended == Some(Ended::Fault);
-        build != digest && record.attempts > attempts && (row.unsent || faulted)
+        build != digest && record.attempts > attempts && usable(entry) && (row.unsent || faulted)
     })
 }
 
