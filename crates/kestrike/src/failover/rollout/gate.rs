@@ -2552,6 +2552,7 @@ impl Gate {
         }
         let mut admitted = Vec::new();
         self.grade_all(observation);
+        self.end_outrun(observation);
         self.read_ends(observation);
         self.shed(observation);
         let taken = self.changes(observation);
@@ -3322,6 +3323,17 @@ impl Gate {
         }
         if let Some(started) = self.wave.as_mut() {
             started.ends += ends;
+        }
+    }
+
+    fn end_outrun(&mut self, observation: &Observation<'_>) {
+        for row in &mut self.actions {
+            if row.progress == Progress::Unverified && outrun(row, observation) {
+                row.progress = Progress::Abandoned {
+                    past: true,
+                    spent: true,
+                };
+            }
         }
     }
 
@@ -6067,14 +6079,32 @@ fn tenure_of(action: &Action, observation: &Observation<'_>) -> Option<(u32, boo
     let ActionKind::Restart { digest, .. } = action.kind else {
         return None;
     };
+    let (record, entry, build) = owned(action, observation)?;
+    (build == digest).then_some((record.attempts, entry.ended == Some(Ended::Fault)))
+}
+
+fn owned<'a>(
+    action: &Action,
+    observation: &Observation<'a>,
+) -> Option<(&'a ShardRecord, &'a VolumeEntry, [u8; 32])> {
     let (shard, generation, _) = action.shard;
     let record = observation.shard(shard)?.record?;
     let report = observation.report(action.host)?;
     let entry = owner_entry(report, record)?;
-    let stands = record.owner == action.host
-        && record.generation == generation
-        && report.host.build.digest == Some(digest);
-    stands.then_some((record.attempts, entry.ended == Some(Ended::Fault)))
+    let stands = record.owner == action.host && record.generation == generation;
+    stands.then_some((record, entry, report.host.build.digest?))
+}
+
+fn outrun(row: &Admitted, observation: &Observation<'_>) -> bool {
+    let ActionKind::Restart { digest, .. } = row.action.kind else {
+        return false;
+    };
+    let (_, _, attempts) = row.action.shard;
+    owned(&row.action, observation).is_some_and(|(record, entry, build)| {
+        let faulted =
+            Some(record.attempts) == attempts.checked_add(1) && entry.ended == Some(Ended::Fault);
+        build != digest && record.attempts > attempts && (row.unsent || faulted)
+    })
 }
 
 /// The identity of a wave action: a digest of its release, host, shard and `(g, E)`, so a restarted gate derives the
