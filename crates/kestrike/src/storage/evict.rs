@@ -78,7 +78,9 @@
 //! [`Storage::commit_bundle`], which prepays the commit (hash, gate tries, the
 //! chain walk's bound, the fill-table scan) and the final mark try, so a
 //! chosen commit has sufficient budget. A window step reads up to [`PASS`]
-//! slot records under the pool gate, outside the allowance. [`SELECT_MIN`] plus that
+//! slot records under the pool gate, outside the allowance. Policy
+//! selections collectively visit at most [`HAND_PASS`] members per
+//! maintenance call. [`SELECT_MIN`] plus that
 //! bundle is the least allowance that makes one decision; less does nothing
 //! beyond the refusal.
 //!
@@ -130,6 +132,11 @@ pub(crate) const SELECT_MIN: usize = SELECT_CONTROLS + SELECT_PER_VISIT;
 
 /// The final mark try: one gate attempt and one update.
 const MARK_TRY: usize = 2;
+
+/// Policy selections collectively visit at most `HAND_PASS` members per
+/// maintenance call, matching the maximum number of slot records a window
+/// step reads.
+pub(crate) const HAND_PASS: usize = PASS;
 
 /// Why an eviction step did nothing at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -215,7 +222,8 @@ pub(crate) struct EvictReport {
     /// Whether a mark is still pending when the call returns.
     pub mark_pending: bool,
     pub blocked_by_readers_or_io: bool,
-    /// Selection stopped because its allowance ended.
+    /// Selection stopped because its allowance ended or it made the `most`
+    /// visits its caller allowed.
     pub budget_exhausted: bool,
     /// Selection chose no victim because of the retired allowance `T`.
     /// Either the round over the domain's members, which can span steps,
@@ -312,14 +320,17 @@ impl<P: Platform> Storage<P> {
         budget: &mut WorkBudget,
         admit: impl FnOnce(&mut Tables<'_>, &mut WorkBudget) -> bool,
     ) -> Result<EvictReport, EvictError> {
-        self.removal_step(budget, |tables, budget| match admit(tables, budget) {
-            true => Admit::Policy,
-            false => Admit::Rest,
+        self.removal_step(budget, HAND_PASS, |tables, budget| {
+            match admit(tables, budget) {
+                true => Admit::Policy,
+                false => Admit::Rest,
+            }
         })
     }
 
     /// `admit` can return `Admit::Rest` to skip selection, `Admit::Policy` to request policy selection, or
-    /// `Admit::Place(units)` to request one window step with `units`.
+    /// `Admit::Place(units)` to request one window step with `units`. A policy selection visits at most `most`
+    /// members.
     ///
     /// # Errors
     ///
@@ -327,6 +338,7 @@ impl<P: Platform> Storage<P> {
     pub(crate) fn removal_step(
         &self,
         budget: &mut WorkBudget,
+        most: usize,
         admit: impl FnOnce(&mut Tables<'_>, &mut WorkBudget) -> Admit,
     ) -> Result<EvictReport, EvictError> {
         let live = self.live_pool().ok_or(EvictError::TornDown)?;
@@ -382,7 +394,8 @@ impl<P: Platform> Storage<P> {
                     tables.queue().set_hand(slot as u32);
                 }
             }
-            let (visits, spare) = (steps / SELECT_PER_VISIT, steps % SELECT_PER_VISIT);
+            let (funded, spare) = (steps / SELECT_PER_VISIT, steps % SELECT_PER_VISIT);
+            let (visits, bounded) = (funded.min(most), funded > most);
             let round = &self.maintain.allowance;
             let limit = self.maintain.kept_limit.load(Ordering::Relaxed);
             let kept = tables.domain.bound_since.clamp(1, limit.max(1));
@@ -390,7 +403,7 @@ impl<P: Platform> Storage<P> {
             let chosen = select_within_allowance(
                 tables,
                 live,
-                (visits, spare),
+                (visits, spare, bounded),
                 (round, newest),
                 &mut report,
                 &mut ahead,
@@ -791,11 +804,12 @@ impl Victim {
 /// If the hand's candidate tests fail, [`walk`] starts with the queue hand
 /// present on entry to `select`, and its counts add to the report values
 /// present then. A choice sets `ahead` to the member the hand then names.
+/// `bounded` is true when the allowance funds more visits than `visits`.
 #[inline(always)]
 fn select(
     tables: &mut Tables<'_>,
     live: &Pool,
-    (visits, newest): (usize, Newest<'_>),
+    (visits, bounded, newest): (usize, bool, Newest<'_>),
     report: &mut EvictReport,
     ahead: &mut u32,
 ) -> Option<Victim> {
@@ -803,6 +817,7 @@ fn select(
         newest.restart(&mut tables.queue());
     }
     let at = tables.queue().start();
+    let carried = newest.sweep.resume(at);
     let ordered = tables.places() != 0;
     if at != POLICY_NONE && visits != 0 {
         let records = live.records();
@@ -842,7 +857,12 @@ fn select(
             }
         }
     }
-    let walked = walk(tables.queue(), live.records(), (visits, ordered), newest);
+    let walked = walk(
+        tables.queue(),
+        live.records(),
+        (visits, ordered, bounded),
+        (newest, carried),
+    );
     let kept = walked.held + walked.unpublished + walked.detached_seen + walked.newest;
     report.visited += walked.visited;
     report.cleared += walked.visited - kept - usize::from(walked.found.is_some());
@@ -879,7 +899,7 @@ fn select(
 fn select_within_allowance(
     tables: &mut Tables<'_>,
     live: &Pool,
-    (visits, spare): (usize, usize),
+    (visits, spare, bounded): (usize, usize, bool),
     (round, newest): (&AllowanceRound, Newest<'_>),
     report: &mut EvictReport,
     ahead: &mut u32,
@@ -901,7 +921,7 @@ fn select_within_allowance(
         let members = tables.queue().members_len();
         (None, left.min(members), funded, rooms)
     } else {
-        let chosen = select(tables, live, (visits, newest), report, ahead)?;
+        let chosen = select(tables, live, (visits, bounded, newest), report, ahead)?;
         let units = tables.held_units(chosen.id.slot().0);
         if fits(units) {
             report.units = units as usize;
@@ -1282,6 +1302,11 @@ pub(super) struct SweepWords {
     start: AtomicU64,
     victims: std::sync::atomic::AtomicU32,
     loaded: AtomicU64,
+    /// The state of a walk that stopped at its caller's bound on members:
+    /// the member it stopped at in bits 8 through 39, its count of whole
+    /// passes in bits 2 and 3, `moved` in bit 1 and `whole` in bit 0; or
+    /// [`NO_ROUND`].
+    carried: AtomicU64,
 }
 
 impl SweepWords {
@@ -1290,7 +1315,29 @@ impl SweepWords {
             start: AtomicU64::new(0),
             victims: std::sync::atomic::AtomicU32::new(0),
             loaded: AtomicU64::new(0),
+            carried: AtomicU64::new(NO_ROUND),
         }
+    }
+
+    fn carry(&self, at: u32, (whole, wholes, moved): (bool, usize, bool)) {
+        let state = (wholes as u64) << 2 | u64::from(moved) << 1 | u64::from(whole);
+        self.carried
+            .store(u64::from(at) << 8 | state, Ordering::Relaxed);
+    }
+
+    /// `at` identifies the member the hand names when the walk resumes.
+    fn resume(&self, at: u32) -> Option<(bool, usize, bool)> {
+        let carried = self.carried.load(Ordering::Relaxed);
+        if carried == NO_ROUND {
+            return None;
+        }
+        self.carried.store(NO_ROUND, Ordering::Relaxed);
+        let state = (
+            carried & 1 != 0,
+            (carried >> 2 & 3) as usize,
+            carried & 2 != 0,
+        );
+        (carried >> 8 == u64::from(at)).then_some(state)
     }
 
     fn read(&self) -> Sweep {
@@ -1396,20 +1443,27 @@ struct Walked {
 /// The SIEVE walk over the domain for at most `visits` visits, the
 /// number the allowance funds; the caller debits the visits made as one
 /// total when the walk ends.
+///
+/// A bounded walk saves its state when `visited == visits` and
+/// `at != POLICY_NONE`; `carried` holds the state saved at the hand's member.
 #[inline(never)]
 fn walk(
     mut queue: Queue<'_>,
     records: &[Record],
-    (visits, ordered): (usize, bool),
-    newest: Newest<'_>,
+    (visits, ordered, bounded): (usize, bool, bool),
+    (newest, carried): (Newest<'_>, Option<(bool, usize, bool)>),
 ) -> Walked {
     let mut at = queue.start();
     let mut walked = Walked::default();
-    let (mut whole, mut wholes, mut moved) = (at == queue.tail(), 0, false);
+    let fresh = (at == queue.tail(), 0, false);
+    let (mut whole, mut wholes, mut moved) = carried.unwrap_or(fresh);
     let mut visited = 0;
     while at != POLICY_NONE {
         if visited == visits {
             walked.budget_exhausted = true;
+            if bounded {
+                newest.sweep.carry(at, (whole, wholes, moved));
+            }
             break;
         }
         visited += 1;
