@@ -178,9 +178,10 @@ fn a_new_volume_s_plan_lays_out_four_delta_blocks_a_key_up_to_65536_on_nvme_and_
         assert_eq!(sized(16_384, kind), (65_539, row, flush_ns), "{kind:?}");
         assert_eq!(sized(65_536, kind), (65_539, row, flush_ns), "{kind:?}");
     }
+    let row = (2_048, 8, 2_048, 1_024);
     for kind in [None, Some(DeviceKind::Ebs)] {
-        assert_eq!(sized(16_384, kind), (16_387, WIDE, 1), "{kind:?}");
-        assert_eq!(sized(65_536, kind), (16_387, WIDE, 1), "{kind:?}");
+        assert_eq!(sized(16_384, kind), (16_387, row, 1), "{kind:?}");
+        assert_eq!(sized(65_536, kind), (16_387, row, 1), "{kind:?}");
     }
 }
 
@@ -1254,13 +1255,7 @@ fn a_plan_of_a_million_keys_keeps_its_kind_s_share_and_reserve_of_slots_free_and
 /// of 110 objects, so the retired allowance is 2 x 55 x 63 + 1 units, 6,931. At 4,000,000,000 stated bytes a
 /// second, 80 ms yields 320,000,000 bytes: 78,125 units and 4,678 objects of 68,400 bytes. The low-unit mark
 /// stands above the allowance by the units of the plan's PUTs and one unit, 63 units a large PUT and 4 a small
-/// one. The base free-slot mark is one slot per 1,024, rounded down: 195 of 200,064 slots and 976 of 1,000,064.
-/// At 4,000,000,000 bytes per second, `min_free_slots` includes another 4,678 slots for the 80 ms fill.
-///
-/// At `keys_max = 200_000`, the layout prefix occupies 35,920 units. On the 1 GiB volume, the payload/32 cap
-/// limits the 80 ms reserve to 7,069 units, reducing at-rest capacity from 3,482 to 3,370 objects of 63 units
-/// each. On the 10 GiB and 64 GiB volumes the reserve is 78,125 units, reducing at-rest capacity by 1,240
-/// objects: from 40,893 to 39,653 and from 265,588 to 264,348.
+/// one.
 #[test]
 fn a_plan_of_a_stated_rate_keeps_what_the_rate_fills_in_80_ms_above_its_allowance_and_its_two_marks()
  {
@@ -1291,24 +1286,39 @@ fn a_plan_of_a_stated_rate_keeps_what_the_rate_fills_in_80_ms_above_its_allowanc
         (2 * 55 * 63 + 1, 320_000_000 / 4_096, 320_000_000 / 68_400),
         (6_931, 78_125, 4_678)
     );
+    assert_eq!(
+        (
+            64 + 7_016,
+            1_280_000_000 / 4_096,
+            1_280_000_000 / 68_400
+        ),
+        (7_080, 312_500, 18_713)
+    );
     for (keys, share) in [(200_000, 195), (1_000_000, 976)] {
         let (_, retired, low, slots, _) = read(64, keys, None);
         assert_eq!(
             (retired, low, slots),
-            (6_931, 6_931, share),
+            (6_931, 6_931, 7_080),
             "{keys} keys and no stated rate"
         );
         let (_, retired, low, slots, _) = read(64, keys, Some(4_000_000_000));
         assert_eq!(
             (retired, low, slots),
-            (6_931 + 78_125, 6_931 + 78_125, share + 4_678),
-            "{keys} keys at 4,000,000,000 bytes a second"
+            (6_931 + 78_125, 6_931 + 78_125, share + 7_016),
+            "{keys} keys at 4,000,000,000 bytes a second: a plan with small places rests a slot for each unit \
+             its rate rests, up to the 7,016 above the keys, which is more than the rate's 4,678 objects"
         );
     }
+    let (_, retired, low, slots, _) = read(64, 1_000_000, Some(16_000_000_000));
+    assert_eq!(
+        (retired, low, slots),
+        (6_931 + 312_500, 6_931 + 312_500, 976 + 18_713),
+        "1,000,000 keys at 16,000,000,000 bytes a second: the share and the rate's slots stand above 7,080"
+    );
     let rows = [
-        (1, 226_224, 7_069, 3_370),
-        (10, 2_585_520, 78_125, 39_653),
-        (64, 16_741_296, 78_125, 264_348),
+        (1, 225_540, 7_048, 3_359),
+        (10, 2_584_836, 78_125, 39_642),
+        (64, 16_740_612, 78_125, 264_337),
     ];
     for (gib, units, rest, at_rest) in rows {
         let (payload, retired, low, _, promised) = read(gib, 200_000, Some(4_000_000_000));

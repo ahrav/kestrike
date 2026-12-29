@@ -3963,15 +3963,15 @@ fn a_cut_at_every_round_of_an_instance_reach_tenure_over_a_sealed_area_restarts_
         assert!(cuts.plain.reached(region, region) > 0, "{region} landed");
     }
     for reached in [
-        " 28 short of the ledger and 42 over a durable floor;",
+        " 32 short of the ledger and 55 over a durable floor;",
         " 12 that changed payload bytes under a waiting two-unit write;",
-        " 73 behind an acknowledged cover;",
+        " 76 behind an acknowledged cover;",
         " 74 ahead of the first named checkpoint and 59 behind it over a served object;",
-        " chain 8 cuts, 4 over a ledger; identity 9adb7088af5c56e8",
+        " chain 8 cuts, 4 over a ledger; identity e0185023e13222db",
     ] {
         assert!(
             line.contains(reached),
-            "{reached}: {line}: a tenure behind an earlier suffix takes its first fill once its log opens, and a due suffix step and a due page leave in one lane job; the identity folds each line's round"
+            "{reached}: {line}: a tenure behind an earlier suffix takes its first fill once its log opens, and a due suffix step and a due page leave in one lane job. A checkpoint-unit command goes out beside a journal block, which moves the rounds of a pass's commands: 32 cuts short of the ledger and 55 over a durable floor, where 28 and 42 stood, and 76 behind an acknowledged cover, where 73 stood; the identity folds each line's round"
         );
     }
 }
@@ -3988,15 +3988,15 @@ fn a_cut_at_every_round_of_an_attached_reach_tenure_over_an_atomic_area_restarts
         assert!(cuts.plain.reached(region, region) > 0, "{region} landed");
     }
     for reached in [
-        " 14 short of the ledger and 31 over a durable floor;",
+        " 15 short of the ledger and 38 over a durable floor;",
         " 3 that changed payload bytes under a waiting two-unit write;",
-        " 47 behind an acknowledged cover;",
+        " 48 behind an acknowledged cover;",
         " 46 ahead of the first named checkpoint and 42 behind it over a served object;",
-        " chain 8 cuts, 4 over a ledger; identity df5fd925a4631f67",
+        " chain 8 cuts, 4 over a ledger; identity 3697f590233bd570",
     ] {
         assert!(
             line.contains(reached),
-            "{reached}: {line}: a tenure behind an earlier suffix takes its first fill once its log opens, and a due suffix step and a due page leave in one lane job; the identity folds each line's round"
+            "{reached}: {line}: a tenure behind an earlier suffix takes its first fill once its log opens, and a due suffix step and a due page leave in one lane job. A checkpoint-unit command goes out beside a journal block, which moves the rounds of a pass's commands: 15 cuts short of the ledger and 38 over a durable floor, where 14 and 31 stood, and 48 behind an acknowledged cover, where 47 stood; the identity folds each line's round"
         );
     }
 }

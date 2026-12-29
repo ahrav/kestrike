@@ -3793,11 +3793,11 @@ fn journal_at_rest(round: &Round<'_, '_>) -> bool {
 }
 
 /// Whether the head of the tenure's suffix log stands within half a margin of the point where a planned restart is due.
-fn journal_spent(round: &Round<'_, '_>) -> bool {
+fn journal_spent(round: &Round<'_, '_>, margin: u64) -> bool {
     let left = round
         .storage
         .with_suffix(|log| log.bound().saturating_sub(log.head()));
-    left.is_ok_and(|left| left <= SUFFIX.margin + SUFFIX.margin / 2)
+    left.is_ok_and(|left| left <= margin + margin / 2)
 }
 
 #[test]
@@ -4488,7 +4488,7 @@ fn popular_reads(cell: &Popular) -> (u64, u64, (u64, u64)) {
             if cut.is_some() {
                 return;
             }
-            let ending = open && !cell.rolls && journal_spent(round);
+            let ending = open && !cell.rolls && journal_spent(round, plan.suffix.margin);
             let resting = ending || (cell.rolls && refused > 0 && !cell.through);
             let reader = &mut round.clients[1];
             if let Some(index) = putting {
@@ -8416,11 +8416,17 @@ fn an_eviction_a_replacement_and_an_expiry_on_a_full_cache_each_leave_it_inside_
     assert_eq!(ends, [UploadOutcome::Published; 10]);
     let rests = [
         (6, 68, 0, 1, 0),
-        (5, 69, 0, 2, 0),
+        (6, 68, 0, 1, 0),
         (6, 68, 0, 2, 0),
-        (6, 68, 0, 3, 0),
+        (6, 68, 0, 2, 1),
     ];
-    assert_eq!(reads, rests);
+    assert_eq!(
+        reads, rests,
+        "the members, the free slots, the claims in flight, the evictions and the expiries behind the seventh \
+         key, the replacement, the short-lived key and the key behind its expiry. At four times the least work \
+         a turn the replacement evicts no resident, and the expired object leaves by the Expiry stage where \
+         the hand took it at the least work"
+    );
     let served = [
         (Fetched::Complete, object(2)),
         (Fetched::Missing, Vec::new()),
@@ -9962,7 +9968,8 @@ fn an_owner_from_the_plan_whose_pass_outlasts_the_cap_rolls_twice_over_one_pass(
     use crate::host::duties::roll_tests::{reset, resumed_reason, started_kind, starts};
 
     const RESIDENTS: u64 = 5_200;
-    const CHANGES: u64 = 16_387 - SUFFIX.margin;
+    const MARGIN: u64 = 1_024;
+    const CHANGES: u64 = 16_387 - MARGIN;
     const SLOW: u64 = 34_000;
     let config = Config {
         endpoint: OWNER.endpoint,
@@ -9979,7 +9986,8 @@ fn an_owner_from_the_plan_whose_pass_outlasts_the_cap_rolls_twice_over_one_pass(
     let cap_us = serving.roll.map(|(cap, _)| cap.cap_us());
     assert_eq!(cap_us, Some(10_000_000));
     assert_eq!(3 * SLOW * ROUND_US, 10_200_000);
-    assert_eq!(delta_blocks(&plan.layout()) - SUFFIX.margin, CHANGES);
+    assert_eq!(plan.suffix.margin, MARGIN);
+    assert_eq!(delta_blocks(&plan.layout()) - MARGIN, CHANGES);
     let volume = Volume::fresh(&plan, config.volume_bytes);
     designate(&volume.store, Host::new(9));
     let key = |n: u64| {
@@ -9993,7 +10001,7 @@ fn an_owner_from_the_plan_whose_pass_outlasts_the_cap_rolls_twice_over_one_pass(
         reset();
         let most = match rolls.is_empty() {
             true => CHANGES,
-            false => CHANGES - SUFFIX.margin,
+            false => CHANGES - MARGIN,
         };
         let slow = published + most >= RESIDENTS;
         let (mut upload, mut open, mut taken) = (None, false, 0_u64);
