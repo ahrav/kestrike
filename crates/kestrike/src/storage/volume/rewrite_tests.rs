@@ -546,3 +546,82 @@ fn a_volume_closed_under_a_waiting_rewrite_ends_its_held_hit_quiesced() {
     assert_eq!(writes(&dev), fills, "a closed volume sends no rewrite");
     drop(lease);
 }
+
+fn one_reading_short<'s>(dev: &mut Device<'s, '_>, lease: &ExtentLease<'s, TestPlatform>, n: u8) {
+    let payload = bytes(THREE_UNITS, u64::from(n));
+    let before = report(dev).rewrites;
+    let first = (1..=BAR).find(|_| {
+        assert_eq!(dev.read(lease), payload);
+        report(dev).rewrites == before + 1
+    });
+    assert!(
+        first.is_some(),
+        "premise: object {n}'s first bar lies within one bar"
+    );
+    assert_eq!(dev.read(lease), payload);
+    let each = u32::from(count(dev, lease));
+    assert!(
+        (1..=2).contains(&each),
+        "premise: one or two blocks a reading"
+    );
+    while u32::from(count(dev, lease)) + each < BAR {
+        assert_eq!(dev.read(lease), payload);
+    }
+    assert_eq!(
+        report(dev).rewrites,
+        before + 1,
+        "premise: object {n} stands one reading short of its bar"
+    );
+}
+
+#[test]
+fn behind_a_rewrite_that_the_device_failed_no_other_object_is_rewritten_and_none_leaves() {
+    const OBJECTS: u8 = 4;
+    let storage = storage();
+    let buffers = arena();
+    let _kind = held(DeviceKind::Nvme);
+    let mut dev = Device::new(&storage, &buffers);
+    assert!(turn_on(&mut dev));
+    let leases: Vec<_> = (1..=OBJECTS)
+        .map(|n| publish(&storage, &mut dev, n, THREE_UNITS))
+        .collect();
+    for (n, lease) in (1..=OBJECTS).zip(&leases) {
+        one_reading_short(&mut dev, lease, n);
+    }
+    let mut sent_and_failed = 0;
+    for (n, lease) in (1..=OBJECTS).zip(&leases) {
+        dev.control.clear_capture();
+        let sent = writes(&dev);
+        let hit = dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
+        let mut ends = Ends::default();
+        for _ in 0..8 {
+            if writes(&dev) > sent || !ends.done.is_empty() {
+                break;
+            }
+            steps(&mut dev, 1, &mut ends);
+        }
+        if writes(&dev) > sent {
+            let rewrite = tokens(&dev, Operation::Write)[0];
+            dev.control.fault(rewrite, Fault::Status(UNRECOVERED));
+            sent_and_failed += 1;
+        }
+        steps(&mut dev, 4, &mut ends);
+        assert!(
+            ends.complete(hit, &bytes(THREE_UNITS, u64::from(n))),
+            "object {n}'s hit is answered whole: {:?}",
+            ends.done
+        );
+    }
+    let after = report(&dev);
+    drop(leases);
+    for _ in 0..8 {
+        let _ = storage.maintain(&mut generous());
+    }
+    let gone = (1..=OBJECTS).filter(|n| missing(&storage, *n)).count();
+    settle(&mut dev.volume, &dev.control);
+    assert_eq!(
+        (sent_and_failed, after.failed, gone),
+        (1, 1, 1),
+        "the device failed each rewrite it was sent; every object stood at its bar"
+    );
+}

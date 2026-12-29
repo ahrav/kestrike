@@ -998,10 +998,11 @@ impl Behind {
         let named = |key: &u64| filled(key).is_some_and(|row| self.names(*key, row.session));
         let (named, unnamed): (Vec<u64>, Vec<u64>) = lost.partition(named);
         let covers = |account: &Account| account.accounts(&opening.reason_code);
+        let Self { refused, .. } = self;
         let (account, accounted) = match opening.open {
             Opened::Warm => (&self.account, unnamed.is_empty()),
             Opened::Refused => (&self.account, self.account.as_ref().is_some_and(covers)),
-            Opened::Cold => (&self.refused, self.refused.is_some()),
+            Opened::Cold => (refused, refused.is_some()),
         };
         let code = result["reason_code"].as_str();
         let replaced = code.is_some_and(|code| ["check:3", "check:open"].contains(&code));

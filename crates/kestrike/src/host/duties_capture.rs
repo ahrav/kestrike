@@ -893,7 +893,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             unit_ns: capture.policy.paced_unit_ns(),
             graded: capture.policy.graded(),
             stepped: capture.policy.stepped(),
-            timed: capture.timed,
+            timed: capture.timed && !capture.policy.presses_once(),
             pass: match capture.measured {
                 Some((run_us, beside_us)) => PassTime::Measured {
                     passes: [
@@ -1524,6 +1524,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             cut,
             epoch,
             staged,
+            holds: super::again_holds(self.periods.view_us),
             loss: owner.loss_word(),
         };
         match self.lane.submit(Job::Publish(Box::new(publish))) {

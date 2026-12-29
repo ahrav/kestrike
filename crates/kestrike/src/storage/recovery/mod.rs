@@ -134,6 +134,8 @@ mod layout_tests;
 #[cfg(test)]
 mod load_guard_tests;
 pub(crate) mod look;
+#[cfg(test)]
+mod partial_command_tests;
 mod persisted;
 #[cfg(test)]
 mod persisted_tests;

@@ -433,6 +433,7 @@ pub struct QueueGrant {
     /// Commands one queue pair holds accepted at once.
     pub commands: u32,
     pub pairs: u32,
+    pub part: u32,
 }
 
 /// The device a driver attached, as the binding recorded it and attach
@@ -461,6 +462,14 @@ pub struct AttachFacts {
     pub block_write: BlockWrite,
     /// `read_share` states whether the volume's fill writes may hold the read share's idle slots.
     pub read_share: ReadShare,
+}
+
+impl AttachFacts {
+    pub fn part_grant(&self) -> Option<(u32, u32)> {
+        super::shape::AttachShape::part_bytes(self.kind)?;
+        let queue = self.identify.queue()?;
+        Some((queue.part, queue.commands))
+    }
 }
 
 /// `ReadShare` determines whether fill writes may borrow idle read slots.
