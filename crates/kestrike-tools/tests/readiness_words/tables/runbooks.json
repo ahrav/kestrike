@@ -4868,7 +4868,7 @@
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
    "document": "crates/kestrike/src/bind/binder.rs",
    "region": [{"flat": true}, {"after": "let unkept = |error| BindError::Step {"}, {"before": "fn move_recorded("}],
-   "order": ["step: \"mappings\",", "mappings.write_in(lock.directory(), record)", "return Err(unkept(error));", "true => BindError::EarlierKept {", "false => unkept(error),", "let mut moved = Vec::new();", "let error = match (self.restore_moved(&mappings, &moved), &earlier) {", "Err(both) => unkept(both),", "Err(discard) if moved.is_empty() => unkept(discard),", "unkept(io::Error::new(discard.kind(), text))", "(Err(restore), _) => { return Err(BindError::Unrestored(Box::new((error, restore)))); }"],
+   "order": ["step: \"mappings\",", "mappings.write_in(lock.directory(), record)", "return Err(unkept(error));", "true => BindError::EarlierKept {", "false => unkept(error),", "let mut moved = Vec::new();", "let error = match (self.restore_moved(&mappings, &moved), &earlier) {", "Err(both) => unkept(both),", "Err(discard) => {", "UNSYNCED.with_borrow_mut(|unsynced| unsynced.push(kept));", "true => unkept(discard),", "unkept(io::Error::new(discard.kind(), text))", "(Err(restore), _) => { return Err(BindError::Unrestored(Box::new((error, restore)))); }"],
    "count": {"unkept(": 5}},
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
    "document": "crates/kestrike/src/bind/binder.rs",
