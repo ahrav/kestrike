@@ -27919,6 +27919,7 @@
         "storage::device::spdk::record_tests::pending_records_in_sparse_slots_drain_in_ceil_m_over_room_calls"
       ],
       "controls": [],
+      "no_control": "the failing form of the six tests is the stored plant i10-free-ahead-of-proof, a patch no crate compiles, which frees the driver's queue pairs at each disable step ahead of the look at its register read and names a_started_disable_frees_after_its_proof_and_drains_every_abort as its proof: under it each of the six fails at its assertion that no free precedes the proving read",
       "reference": "the Scripted fixture's call log and handle log, register answers and Free-origin callbacks, judged by disable_proven, and the table's terminal ledger; planted mutations recorded outside the repository"
     },
     {
