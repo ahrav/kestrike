@@ -1980,7 +1980,7 @@ impl LocalRecords for Answering {
 }
 
 #[test]
-fn a_failed_local_write_and_no_metadata_answer_alone_of_the_persist_errors_ask_for_no_flip() {
+fn a_failed_local_write_no_metadata_answer_and_a_5xx_alone_of_the_persist_errors_ask_for_no_flip() {
     use crate::failover::admission::{IoCause, LocalEntry, LocalStep, MetadataFault, Unwritten};
     use crate::failover::assignment::AssignmentError;
     use crate::failover::record::RecordError;
@@ -2002,7 +2002,11 @@ fn a_failed_local_write_and_no_metadata_answer_alone_of_the_persist_errors_ask_f
         (metadata(MetadataFault::NoAnswer(IoCause::Os(111))), None),
         (metadata(MetadataFault::Status(401)), read),
         (metadata(MetadataFault::Status(404)), read),
-        (metadata(MetadataFault::Status(503)), read),
+        (metadata(MetadataFault::Status(499)), read),
+        (metadata(MetadataFault::Status(500)), None),
+        (metadata(MetadataFault::Status(503)), None),
+        (metadata(MetadataFault::Status(599)), None),
+        (metadata(MetadataFault::Status(600)), read),
         (metadata(MetadataFault::NotUnderstood(malformed)), read),
         (AdmissionError::Instance, read),
         (AdmissionError::Record, read),

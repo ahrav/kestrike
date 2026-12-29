@@ -131,7 +131,8 @@ impl AdmissionError {
     /// undetermined.
     pub(super) const fn reruns(&self) -> bool {
         match self {
-            Self::DurableWrite(_) | Self::Metadata(MetadataFault::NoAnswer(_)) => true,
+            Self::DurableWrite(_)
+            | Self::Metadata(MetadataFault::NoAnswer(_) | MetadataFault::Status(500..=599)) => true,
             Self::Metadata(MetadataFault::Status(_) | MetadataFault::NotUnderstood(_))
             | Self::Instance
             | Self::Record

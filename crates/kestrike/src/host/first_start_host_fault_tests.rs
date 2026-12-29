@@ -329,9 +329,10 @@ impl Metadata for Another {
 }
 
 #[test]
-fn a_first_start_with_no_answer_from_the_metadata_service_runs_again_and_opens_on_the_next() {
+fn a_first_start_with_no_answer_or_a_5xx_from_the_metadata_service_runs_again_and_opens_on_the_next()
+ {
     let os = |errno| move || io::Error::from_raw_os_error(errno);
-    let rows: [(&str, Box<dyn Metadata>); 4] = [
+    let rows: [(&str, Box<dyn Metadata>); 5] = [
         (
             "NoAnswer(timed out)",
             failing_once(|| io::ErrorKind::TimedOut.into()),
@@ -347,6 +348,10 @@ fn a_first_start_with_no_answer_from_the_metadata_service_runs_again_and_opens_o
         (
             "NoAnswer(Network is unreachable (os error 101))",
             failing_once(os(libc::ENETUNREACH)),
+        ),
+        (
+            "Status(503)",
+            failing_once(|| io::Error::new(io::ErrorKind::InvalidData, Answered(503))),
         ),
     ];
     for (named, metadata) in rows {
@@ -367,16 +372,12 @@ fn a_first_start_with_no_answer_from_the_metadata_service_runs_again_and_opens_o
 fn an_answer_of_the_metadata_service_other_than_this_host_s_instance_asks_for_the_flip() {
     use io::ErrorKind::{FileTooLarge, InvalidData, NotFound};
     let status = |kind, status| move || io::Error::new(kind, Answered(status));
-    let answers: [(&str, Box<dyn Metadata>); 6] = [
+    let answers: [(&str, Box<dyn Metadata>); 5] = [
         ("Instance", Box::new(Another)),
         ("Metadata(Status(404))", failing_once(status(NotFound, 404))),
         (
             "Metadata(Status(401))",
             failing_once(status(InvalidData, 401)),
-        ),
-        (
-            "Metadata(Status(503))",
-            failing_once(status(InvalidData, 503)),
         ),
         (
             "Metadata(NotUnderstood(invalid data))",

@@ -467,7 +467,7 @@ later record that closed either. With no such record, or where one of the reads 
     sector size and capacity no attach accepts), an unreadable or mismatched marker file, the key, a
     consumed attempt,
     the record codec or entropy. The entry does not say which. A failed write of the local record and a metadata
-    service that gave no answer are not among them: such a start asks for nothing, reads `next` `stop` and runs again
+    service that gave no answer or a 5xx status are not among them: such a start asks for nothing, reads `next` `stop` and runs again
     ([RB-blocker](RB-blocker.md#a-fresh-acquisition-that-refused-with-no-retirement-request)). An earlier `bump` with store class `unknown` and `next`
     `flip` in `{evidence_store}` shows retention for that run's binding and key incarnation. It does not identify this
     `persist` refusal, even on the same host and volume. A matching marker shows which attachment and key incarnation
