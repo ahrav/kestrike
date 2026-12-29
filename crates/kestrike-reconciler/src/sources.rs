@@ -31,8 +31,8 @@ use kestrike::storage::store::{Item, Key, Version, Watermark, WatermarkLog, Writ
 pub struct NoReports;
 
 impl ReportSource for NoReports {
-    fn latest(&mut self, _: Host) -> Result<Option<Vec<u8>>, Unreachable> {
-        Err(Unreachable)
+    fn latest(&mut self, hosts: &[Host]) -> Vec<Result<Option<Vec<u8>>, Unreachable>> {
+        hosts.iter().map(|_| Err(Unreachable)).collect()
     }
 }
 
@@ -312,6 +312,14 @@ impl<X: Exchange, C: FnMut() -> io::Result<u64>> Exchange for Noted<X, C> {
         self.exchange.write(key, write)
     }
 
+    fn write_all(&mut self, writes: &[(String, &Write)]) -> Vec<Result<Version, Fault>> {
+        self.exchange.write_all(writes)
+    }
+
+    fn pause(&mut self, us: u64) -> Option<u64> {
+        self.exchange.pause(us)
+    }
+
     fn limit(&self, key: &str) -> usize {
         self.exchange.limit(key)
     }
@@ -371,8 +379,8 @@ pub struct Sources<R, I, V, C> {
 }
 
 impl<R: ReportSource, I, V, C> ReportSource for Sources<R, I, V, C> {
-    fn latest(&mut self, host: Host) -> Result<Option<Vec<u8>>, Unreachable> {
-        self.reports.latest(host)
+    fn latest(&mut self, hosts: &[Host]) -> Vec<Result<Option<Vec<u8>>, Unreachable>> {
+        self.reports.latest(hosts)
     }
 }
 

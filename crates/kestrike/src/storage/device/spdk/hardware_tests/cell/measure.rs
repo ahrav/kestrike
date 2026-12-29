@@ -80,9 +80,10 @@ pub(crate) fn load_figures(text: &str) -> Option<String> {
         .then(|| figures.join(" "))
 }
 
+/// `opened` returns the regular file at `path`, opened for reading, and `None` for any other entry. It takes the entry through [`state::unfollowed`], by the directory ahead of the path's last name and that name: the entry is pinned with no link followed at its last name and nothing opened for data, its type is read on the pin, and a regular file is opened through the pin's descriptor path and handed on only where its device and inode are the pin's. An open for data of a device node runs its driver, and one of a FIFO releases a writer that waits on it or waits for one itself, so no entry is opened for data ahead of the read of its type. For an entry of another type that helper hands on the pin, which `opened` refuses by its own read of the type. A last name that is not UTF-8 reads as no entry.
 fn opened(path: &Path) -> Option<File> {
-    let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
-    let file = (OpenOptions::new().read(true).custom_flags(flags).open(path)).ok()?;
+    let (dir, name) = (path.parent()?, path.file_name()?.to_str()?);
+    let file = state::unfollowed(dir, name).ok()??;
     file.metadata().ok()?.is_file().then_some(file)
 }
 
@@ -99,38 +100,41 @@ fn bounded(path: &Path, limit: usize) -> Option<Vec<u8>> {
     within(opened(path)?, limit)
 }
 
-/// `mount` returns the mount id of `file` and whether `file` is the root of that mount.
+/// `mount` returns the mount id of `file` and whether `file` is the root of that mount. A call that returns 0 and wrote no record reads as one that gave no mount id.
 fn mount(file: &File) -> Option<(u64, bool)> {
-    let mut found = std::mem::MaybeUninit::<libc::statx>::uninit();
+    let mut found = std::mem::MaybeUninit::<libc::statx>::zeroed();
     let flags = libc::AT_EMPTY_PATH | libc::AT_NO_AUTOMOUNT;
     let (fd, mask) = (file.as_raw_fd(), libc::STATX_MNT_ID);
-    // SAFETY: the path is a NUL-terminated empty string and `found` is writable for one `statx` record.
+    // SAFETY: the path is a NUL-terminated empty string, `file` keeps its descriptor open across the call, and `found` is writable for one `statx` record.
     let result = unsafe { libc::statx(fd, c"".as_ptr(), flags, mask, found.as_mut_ptr()) };
     if result != 0 {
         return None;
     }
-    // SAFETY: a zero result means the kernel filled the whole record.
+    // SAFETY: all-zero bytes are a valid `statx` record, so the zeroed record is initialized whether or not the call wrote to it.
     let found = unsafe { found.assume_init() };
     let root = libc::STATX_ATTR_MOUNT_ROOT as u64;
     let known = found.stx_mask & mask != 0 && found.stx_attributes_mask & root != 0;
     known.then_some((found.stx_mnt_id, found.stx_attributes & root != 0))
 }
 
+/// Whether `file` stands on a file system of the type `own`. A call that returns 0 and wrote no record reads as another type: no type this file asks for is 0.
 fn on(file: &File, own: libc::c_long) -> bool {
-    let mut found = std::mem::MaybeUninit::<libc::statfs>::uninit();
-    // SAFETY: `found` is writable for one `statfs` record.
+    let mut found = std::mem::MaybeUninit::<libc::statfs>::zeroed();
+    // SAFETY: `file` keeps its descriptor open across the call, and `found` is writable for one `statfs` record.
     if unsafe { libc::fstatfs(file.as_raw_fd(), found.as_mut_ptr()) } != 0 {
         return false;
     }
-    // SAFETY: a zero result means the kernel filled the whole record.
+    // SAFETY: all-zero bytes are a valid `statfs` record, so the zeroed record is initialized whether or not the call wrote to it.
     let found = unsafe { found.assume_init() };
     found.f_type == own
 }
 
-fn base(root: &Path, own: libc::c_long) -> Option<u64> {
-    let root = File::open(root).ok()?;
+/// `base` returns the directory `root`, held by a descriptor that is open for no data, with its mount id, where `root` is no mount root or stands on a file system of the type `own`. The caller keeps the descriptor until it has compared that id with another entry's: the open descriptor holds the root's mount in place, so the id names that mount for as long.
+fn base(root: &Path, own: libc::c_long) -> Option<(File, u64)> {
+    let flags = libc::O_PATH | libc::O_DIRECTORY;
+    let root = (OpenOptions::new().read(true).custom_flags(flags).open(root)).ok()?;
     let (base, mounted) = mount(&root)?;
-    (!mounted || on(&root, own)).then_some(base)
+    (!mounted || on(&root, own)).then_some((root, base))
 }
 
 fn shown(root: &Path, own: libc::c_long, path: &Path, limit: usize) -> Option<Vec<u8>> {
@@ -144,7 +148,7 @@ fn shown_where(
     limit: usize,
     admits: impl FnOnce(&File) -> bool,
 ) -> Option<Vec<u8>> {
-    let base = base(root, own)?;
+    let (_held, base) = base(root, own)?;
     let file = opened(path)?;
     if mount(&file)?.0 != base || !admits(&file) {
         return None;
@@ -160,7 +164,7 @@ fn sys_directory(sys: &Path, dir: &Path) -> io::Result<File> {
     let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
     let opened = (OpenOptions::new().read(true).custom_flags(flags)).open(dir)?;
     let found = base(sys, libc::SYSFS_MAGIC).zip(mount(&opened));
-    match found.is_some_and(|(base, (id, _))| base == id) {
+    match found.is_some_and(|((_held, base), (id, _))| base == id) {
         true => Ok(opened),
         false => Err(io::Error::other("the directory is on another mount")),
     }
@@ -2880,7 +2884,7 @@ fn located(path: &Path) -> io::Result<PathBuf> {
     Ok(fs::canonicalize(standing)?.join(below))
 }
 
-/// Owned top-level names and their staged variants recognized by [`binding::staged_record`] reserve their subtrees under `state`. Ownership includes this process's record and samples aside names ([`state::aside_name`]) because the pre-run sweep removes files at those paths.
+/// Owned top-level names and their staged variants recognized by [`binding::staged_record`] reserve their subtrees under `state`. Ownership includes this process's record and samples aside names ([`state::aside_name`]) because the pre-run sweep removes files at those paths. A first name that [`binding::swept`] accepts as it is spelled, ahead of any strip of a staging suffix, reserves its subtree as well: the acquisition of the owner lock unlinks an eligible file at such a staging name, `mappings.tmp`, `authority.tmp`, and `authority-refused-` or `authority-unconfirmed-` with 64 lowercase hexadecimal digits and `.tmp`, compared byte for byte by the binder's own rule. The start form's `binding::swept` accepts no name, since the start commit's acquisition sweeps nothing.
 pub(crate) fn owned(state: &Path, entry: &Path) -> bool {
     let own = [
         super::record::RECORD,
@@ -2900,10 +2904,11 @@ pub(crate) fn owned(state: &Path, entry: &Path) -> bool {
     let below = entry.strip_prefix(state).ok();
     let first = below.and_then(|below| below.components().next());
     first.is_some_and(|first| {
-        let name = first.as_os_str().as_encoded_bytes();
-        let name = binding::staged_record(name).unwrap_or(name);
+        let spelled = first.as_os_str().as_encoded_bytes();
+        let name = binding::staged_record(spelled).unwrap_or(spelled);
         let store = crate::soak::STORE_DIR.as_bytes();
-        own.iter().any(|own| own.as_bytes() == name)
+        binding::swept(spelled)
+            || own.iter().any(|own| own.as_bytes() == name)
             || asides.iter().any(|aside| aside.as_bytes() == name)
             || name.split(|byte| *byte == b'.').next() == Some(store)
     })
@@ -3128,15 +3133,15 @@ impl StepEnds {
     }
 }
 
-/// `stepping` requires open ends of distinct pipes: read-only `go` and write-only `ready`. It rejects `O_PATH` descriptors and preserves status flags. On failure, it closes both descriptors.
+/// `stepping` requires open ends of distinct pipes: read-only `go` and write-only `ready`. It rejects `O_PATH` descriptors and preserves status flags. A call of `fstat` that returns 0 and wrote no record reads as no pipe end. On failure, it closes both descriptors.
 pub(crate) fn stepping((go, ready): (OwnedFd, OwnedFd)) -> Result<StepEnds, String> {
     let piped = |fd: i32, mode: libc::c_int| {
-        let mut found = std::mem::MaybeUninit::<libc::stat>::uninit();
+        let mut found = std::mem::MaybeUninit::<libc::stat>::zeroed();
         // SAFETY: `found` is writable for one `stat` record.
         if unsafe { libc::fstat(fd, found.as_mut_ptr()) } != 0 {
             return None;
         }
-        // SAFETY: a zero result means the kernel filled the whole record.
+        // SAFETY: all-zero bytes are a valid `stat` record, so the zeroed record is initialized whether or not the call wrote to it.
         let found = unsafe { found.assume_init() };
         // SAFETY: `F_GETFL` takes only the descriptor and command arguments.
         let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };

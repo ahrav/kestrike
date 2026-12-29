@@ -391,6 +391,8 @@ impl<'w> Mutations<'w> {
         (n, payload): (u8, &[u8]),
     ) -> Option<Result<(), String>> {
         match fill(owner, storage, &mut self.filling, (n, payload)) {
+            // A fill refused for room while a retired slot awaits its return waits for the next round.
+            None if self.filling.is_none() && storage.awaits_certified() => None,
             None if self.filling.is_none() => Some(Err("fill begin or reservation".to_owned())),
             None => {
                 let failed = (self.filling.as_ref())
@@ -535,7 +537,7 @@ fn live<'w>(
                     asked = Some((n, rounds.get(n), Vec::new()));
                 }
                 if let Some((n, id, bytes)) = asked.as_mut()
-                    && let Some(outcome) = rounds.fetched(*id, bytes)
+                    && let Some(outcome) = rounds.fetched_late(*id, bytes)
                 {
                     if waits.get() {
                         early.push((*n, got(outcome, bytes)));
@@ -548,7 +550,7 @@ fn live<'w>(
                     pending = Some((n, rounds.get(n), Vec::new()));
                 }
                 if let Some((n, id, bytes)) = pending.as_mut()
-                    && let Some(outcome) = rounds.fetched(*id, bytes)
+                    && let Some(outcome) = rounds.fetched_late(*id, bytes)
                 {
                     match got(outcome, bytes) {
                         Ok(bytes) => _ = served.insert(*n, bytes),
@@ -802,6 +804,7 @@ impl World {
         let volume = (self.volume.0.clone(), self.volume.1.clone());
         let (registry, store) = (self.registry.clone(), self.volume.0.clone());
         let ledger = (&mut self.held, &mut self.choices);
+        let _reserve = (plan.keys == *KEYS.end()).then(super::step_tests::plan_reserve_in_small);
         let opened = tapped(&tap, || {
             inline(|| {
                 staged_unsettled_as(identity, (volume, registry), link, |staged| match staged {
@@ -1822,6 +1825,47 @@ fn a_live_owner_beside_reads_that_all_fail_answers_the_hit_read_ahead_and_a_miss
         "the first entry sealed behind the last answer reads serving and live, and the case's stop ends the \
          tenure"
     );
+}
+
+fn beside_two_keys(firsts: usize, seconds: usize) -> Beside {
+    let world = World::seeded(1);
+    let mut later = vec![1_u8; firsts];
+    later.extend(std::iter::repeat_n(2_u8, seconds));
+    beside_failing_reads(&world, 1, &later)
+}
+
+#[test]
+fn a_second_key_s_failed_reads_behind_254_raise_the_wide_count_and_fire_read_failed_once() {
+    use crate::failover::report::alarm_tests::fired_on_entries;
+    let (one, two) = (beside_two_keys(260, 0), beside_two_keys(260, 40));
+    assert_eq!(
+        (one.failed, two.failed),
+        (260, 300),
+        "the device failed one read for each GET behind the first"
+    );
+    let bytes = [one.entry.read_errors, two.entry.read_errors];
+    assert_eq!(bytes, [Some(254), Some(254)]);
+    let wide = [one.entry.read_failed, two.entry.read_failed];
+    assert_eq!(wide, [Some(260), Some(300)]);
+    assert_eq!(
+        fired_on_entries("read-failed", &[one.entry, two.entry]),
+        1,
+        "the 40 failed reads of the second key are one rise"
+    );
+    assert_eq!(fired_on_entries("read-failed", &[one.entry, one.entry]), 0);
+}
+
+#[test]
+fn a_second_key_s_failed_reads_below_254_raise_both_counts_and_fire_read_failed_once() {
+    use crate::failover::report::alarm_tests::fired_on_entries;
+    let (one, two) = (beside_two_keys(100, 0), beside_two_keys(100, 40));
+    assert_eq!((one.failed, two.failed), (100, 140));
+    let bytes = [one.entry.read_errors, two.entry.read_errors];
+    assert_eq!(bytes, [Some(100), Some(140)]);
+    let wide = [one.entry.read_failed, two.entry.read_failed];
+    assert_eq!(wide, [Some(100), Some(140)]);
+    assert_eq!(fired_on_entries("read-failed", &[one.entry, two.entry]), 1);
+    assert_eq!(fired_on_entries("read-failed", &[one.entry, one.entry]), 0);
 }
 
 #[path = "duties_read_span_tests.rs"]
