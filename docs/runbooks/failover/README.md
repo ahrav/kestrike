@@ -333,6 +333,14 @@ runbook's `Revision` number, and of a `rehearsal` of other keys, such as one
 without `record_sha256`, a second line, `readiness: the runbook index: `,
 names the member at fault as a path from the index's top.
 
+A `check` that takes the entry exits 0 and prints the entry's status under
+`runbooks` of its document, by the entry's `id`, and under `open.runbooks` the
+line of each entry that still holds the gate. `check` reads no word table,
+and a row of those tables can hold a header cell that the recording set: the
+same change sets such a row, as the item on the cells `Revision` and `Status`
+under [Changing a runbook or the rows it answers](#changing-a-runbook-or-the-rows-it-answers)
+states.
+
 ## Changing a runbook or the rows it answers
 
 - A change of an alarm row's `runbook`, `severity` or `route`, of an operator
@@ -359,6 +367,17 @@ names the member at fault as a path from the index's top.
   changes `crates/kestrike/src/failover/report/alarms.json` recomputes it
   the same way. A change to a runbook's text alone moves no pin:
   `runbooks_sha256` covers `index.json`, not the runbooks' bytes.
+- A row of the readiness word tables
+  (`crates/kestrike-tools/tests/readiness_words/tables/`) whose `region` is
+  `[{"row": "Revision"}]` or `[{"row": "Status"}]` holds that cell of its
+  `document`'s header by `equals`. A change that sets such a cell, as a
+  change that raises a revision and the recording of a rehearsal do, sets
+  each row that holds the cell, in the same change. `check` reads no table
+  and passes without that.
+  `cargo test -p kestrike-tools --test tools -- readiness_words` holds the
+  rows: its case `every_word_row_of_the_tables_holds` names a row that holds
+  another cell by its table, its number there, its case and its document,
+  with both cells.
 - A change that moves a line of RB-activation sets the line numbers of the table of blocked reads ahead of its
   step 1 in the same change; the case
   `a_committed_activation_lists_each_blocked_read_ahead_of_step_1_and_numbers_step_12_s_checks` of
