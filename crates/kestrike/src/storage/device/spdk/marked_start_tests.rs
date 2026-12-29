@@ -95,7 +95,7 @@ impl Place {
         for name in ["arena", "library-0", "library-1"].iter().take(files) {
             held.mapped(name, len, |_| Ok(())).unwrap();
         }
-        held.path().to_owned()
+        held.killed()
     }
 
     /// Plants the mark a killed owner leaves: the running boot's id.
@@ -756,6 +756,92 @@ fn a_proven_lift_gives_back_the_files_of_each_earlier_start_and_leaves_another_o
     let next = lock.held_memory(&place.pool()).unwrap();
     next.mapped("arena", 4096, |_| Ok(())).unwrap();
     assert_eq!(count(next.path()), 1, "the next start holds its own");
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    let listed = fs::read_dir(dir).into_iter().flatten();
+    let name = |entry: io::Result<fs::DirEntry>| entry.unwrap().file_name().into_string().unwrap();
+    let mut names: Vec<_> = listed.map(name).collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_lift_keeps_the_files_of_a_start_whose_lock_is_held_and_of_one_that_made_none() {
+    let place = Place::new("0000:c8:1d.0");
+    place.killed();
+    let dead = place.held(2, 4096);
+    let living = place.rig.setup.lock.held_memory(&place.pool()).unwrap();
+    living.mapped("arena", 4096, |_| Ok(())).unwrap();
+    let older = place.held(1, 4096);
+    fs::set_permissions(&older, fs::Permissions::from_mode(0o700)).unwrap();
+    let unfilled = place.rig.setup.lock.held_memory(&place.pool()).unwrap();
+
+    let double = Double::over(Scene::killed());
+    let left = read(&place, &double, place.shown(), Place::bound());
+    assert_eq!(names(living.path()), ["arena"], "a living start's names");
+    assert_eq!(names(&older), ["arena"], "a start of a build with no lock");
+    assert!(unfilled.path().exists(), "a living start with no file yet");
+    assert!(!dead.exists(), "the ended start's files go");
+    let line = left.marked.expect("the start ends with the lift's line");
+    let words = "; 2 files of 8192 bytes in length of this owner's earlier starts went back";
+    assert!(
+        line.contains(words) && line.contains("no lock shows that its start ended"),
+        "{line}"
+    );
+    assert_eq!(place.standing(), None, "the mark is removed");
+}
+
+#[test]
+fn a_start_killed_at_any_step_of_the_removal_leaves_the_mark_and_the_next_one_ends_it() {
+    let place = Place::new("0000:c8:1c.0");
+    let other = place.pool().join("kestrike-held-1-2/0");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("arena"), [0; 64]).unwrap();
+    let lift = || {
+        let double = Double::over(Scene::killed());
+        read(&place, &double, place.shown(), Place::bound()).marked
+    };
+    let mut kills = 0;
+    loop {
+        place.killed();
+        let mark = place.standing();
+        let dead = [place.held(2, 4096), place.held(1, 4096)];
+        crate::bind::KILLED_AT.set(Some(kills));
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(lift));
+        crate::bind::KILLED_AT.set(None);
+        if ran.is_ok() {
+            assert!(place.standing().is_none() && dead.iter().all(|start| !start.exists()));
+            break;
+        }
+        assert_eq!(place.standing(), mark, "step {kills}: the mark stands");
+        let line = lift().expect("the next start ends with the lift's line");
+        assert!(
+            line.ends_with("; the next start goes on"),
+            "step {kills}: {line}"
+        );
+        assert!(!line.contains(" stay: "), "step {kills}: {line}");
+        assert_eq!(
+            place.standing(),
+            None,
+            "step {kills}: the next start lifts it"
+        );
+        assert!(
+            dead.iter().all(|start| !start.exists()),
+            "step {kills}: no file is left"
+        );
+        assert_eq!(
+            names(&other),
+            ["arena"],
+            "step {kills}: another owner's file"
+        );
+        kills += 1;
+    }
+    assert_eq!(
+        kills,
+        3 + 2 + 1,
+        "three files, two directories and the mark"
+    );
 }
 
 #[test]
