@@ -628,8 +628,10 @@ volume is read more than some 50 times for each time its bytes are written,
 plan its reads at 0.6 of the drive's rate. At the drive's full rate a volume
 of 97.5 GB comes there in about seven minutes, and one over the whole drive
 in about seven hours. A load of 95 gets for each 5 puts of the same sizes
-writes its volume anew each 19 times that it reads it, and stays below the
-count.
+writes as many bytes as the volume holds for each 19 times that it reads
+them. That keeps a place below the count only where puts or evictions reach
+it in turn. A popular object that no put replaces stays where it is, and its
+reads go on counting.
 
 ## On a device of the kind hdd
 
