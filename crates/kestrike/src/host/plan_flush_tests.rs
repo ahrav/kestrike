@@ -1404,12 +1404,14 @@ struct Spell {
 /// microseconds into the fills every device command, a payload write and the journal's block write alike, is
 /// answered `late_us` microseconds behind its submission. The script's own fills stand for later BEGINs: it offers
 /// none in a round whose owner holds a PUT that waits for the journal, ahead of its grant or at its publication.
-/// `bounds` replaces the plan's bounds. The tenure ends 300 ms behind the spell.
+/// `bounds` replaces the plan's bounds. `held` caps the blocks of one journal command, and zero leaves the plan's
+/// run. The tenure ends 300 ms behind the spell.
 fn fills_in_flight_through_a_spell(
     bounds: Option<SuffixBounds>,
     spell: (u64, u64),
     late_us: u64,
     each: usize,
+    held: usize,
 ) -> Spell {
     let (config, plan, volume) = drive_plan();
     super::SLOTS.set(Some(each as u32));
@@ -1431,6 +1433,7 @@ fn fills_in_flight_through_a_spell(
             return;
         }
         let now_ns = round.now * 1_000;
+        crate::storage::SuffixLog::hold_runs(held);
         let log = round.storage.with_suffix(|log| {
             let backlog = log.backlog(|| Some(now_ns));
             let held = backlog.map_or((0, 0), |held| (held.blocks, held.age_ns.unwrap_or(0)));
@@ -1508,18 +1511,20 @@ fn fills_in_flight_through_a_spell(
     }
 }
 
+/// The comparison run limits each journal write command to one block. The queue of 128 blocks stands full, and a
+/// fill that asks for room waits at its publication.
 #[test]
 fn fills_in_flight_through_a_spell_of_slow_writes_wait_for_the_journal_and_none_is_refused() {
     const LATE_US: u64 = 1_500;
     crate::storage::ROOM_UNASKED.set(true);
-    let unasked = fills_in_flight_through_a_spell(None, (300_000, 500_000), LATE_US, 11);
+    let unasked = fills_in_flight_through_a_spell(None, (300_000, 500_000), LATE_US, 11, 1);
     crate::storage::ROOM_UNASKED.set(false);
     let puts = unasked.report;
     assert!(
         puts.failed_publish > 0 && unasked.refused == puts.failed_publish + puts.refused_journal,
         "premise: a publication that asks no room is refused behind its body in the spell: {unasked:?}"
     );
-    let spell = fills_in_flight_through_a_spell(None, (300_000, 500_000), LATE_US, 11);
+    let spell = fills_in_flight_through_a_spell(None, (300_000, 500_000), LATE_US, 11, 1);
     let puts = spell.report;
     assert_eq!(spell.in_flight, 22, "eleven fills a client");
     assert_eq!(
@@ -1542,5 +1547,52 @@ fn fills_in_flight_through_a_spell_of_slow_writes_wait_for_the_journal_and_none_
         spell.took_us.len() >= 400 && longest_us <= 14 * LATE_US,
         "a fill begun in the spell waits six block writes for its grant at the most, one write for its body \
          and six block writes for its record: {spell:?}"
+    );
+}
+
+#[test]
+fn sixteen_blocks_a_command_drain_a_spell_of_1_5_ms_writes_and_under_writes_of_6_ms_the_queue_fills_and_no_fill_is_refused()
+ {
+    const SPELL: (u64, u64) = (300_000, 500_000);
+    const FLUSH_US: u64 = 250;
+    // `READ_US` accounts for sampling delay in the queue-age bounds.
+    const READ_US: u64 = 200;
+    let unrefused = |spell: &Spell| {
+        let puts = spell.report;
+        let refusals = (spell.refused, spell.pressed);
+        refusals == (0, 0) && (puts.failed_publish, puts.refused_journal) == (0, 0)
+    };
+    let short = fills_in_flight_through_a_spell(None, SPELL, 1_500, 11, 0);
+    assert!(unrefused(&short), "{short:?}");
+    assert_eq!(
+        (short.report.record_waits, short.report.journal_waits),
+        (0, 0),
+        "no fill waits for the journal: {short:?}"
+    );
+    assert!(
+        short.queued.0 <= 16 && short.queued.1 <= FLUSH_US + 2 * 1_500 + READ_US,
+        "one command carries what waited through the write before it, so the oldest block waits the flush \
+         interval and two writes: {short:?}"
+    );
+    let longest_us = short.took_us.last().copied().unwrap_or(0);
+    assert!(
+        short.took_us.len() >= 400 && longest_us <= 2 * 1_500,
+        "a fill begun in the spell takes its body's write and no wait for the journal: {short:?}"
+    );
+    let long = fills_in_flight_through_a_spell(None, SPELL, 6_000, 11, 0);
+    assert!(unrefused(&long), "{long:?}");
+    assert!(
+        long.report.record_waits > 0 && long.queued.0 == 128,
+        "premise: writes of 6 ms seal more blocks than 16 a command carry, so the queue stood full and fills \
+         waited at their publication: {long:?}"
+    );
+    assert!(
+        long.queued.1 <= FLUSH_US + 8 * 6_000 + 3 * READ_US,
+        "128 blocks leave in eight commands: {long:?}"
+    );
+    let longest_us = long.took_us.last().copied().unwrap_or(0);
+    assert!(
+        long.took_us.len() >= 400 && longest_us <= 2 * 6_000,
+        "a fill begun in the spell waits one command for its record beside its body's write: {long:?}"
     );
 }

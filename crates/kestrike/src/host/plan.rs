@@ -446,7 +446,7 @@ pub(super) const SUFFIX_SMALL: SuffixBounds = SuffixBounds {
 /// arithmetic. Every result carries `flush_ns` and `rest_ns`.
 fn suffix_bounds(
     (flush_ns, rest_ns): (u32, u32),
-    (uncertified, queue, run): (u64, usize, u64),
+    (uncertified, queue, gathered): (u64, usize, u64),
     region: u64,
 ) -> SuffixBounds {
     let (step, margin) = (uncertified, uncertified / 2);
@@ -461,7 +461,7 @@ fn suffix_bounds(
             step,
             margin,
         },
-        (false, true) if run > 1 => SuffixBounds {
+        (false, true) if gathered > 1 => SuffixBounds {
             limits: SuffixLimits {
                 queue_blocks: queue.min(SUFFIX.limits.uncertified as usize),
                 ..SUFFIX.limits
@@ -1210,7 +1210,7 @@ impl Plan {
         let kept = (
             AttachShape::suffix_uncertified(kind),
             AttachShape::suffix_queue(kind),
-            AttachShape::suffix_run(kind),
+            AttachShape::suffix_gathered(kind),
         );
         let reach = mapped.map_or(Reach::Shared, |entry| identity_reach(entry.kind, entry.pci));
         let queue_pairs = mapped.map_or(1, |entry| AttachShape::queue_pairs(entry.kind));
@@ -1342,7 +1342,7 @@ impl Plan {
         let marked = (requests.slots(), (shaped.puts, shaped.small_puts));
         let share = (
             AttachShape::free_slot_share(kind),
-            AttachShape::suffix_run(kind),
+            AttachShape::suffix_gathered(kind),
         );
         // A sizing whose marks do not hold the rest plans without it.
         let rested = watermarked(storage, (keys, above), marked, share, rest);
