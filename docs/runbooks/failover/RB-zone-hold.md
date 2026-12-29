@@ -573,17 +573,24 @@ escalate to `{escalation_owner}` with the rows.
   execution of RB-zone-return that has recorded neither completion nor rollback, nor its abandonment, or cannot
   show that there is none, the opposite value `false` is not written and the hold stays set, and the restore
   writes the previous content with `zone_hold` `true` at a version above both in the place of `false` and stops,
-  as this Rollback orders. Where `{evidence_store_wait}`, as the Action counts it, passes inside the read that
-  this Rollback asks ahead of a restore that writes `false`, the operation then open counts as not completed and
-  that read as one that cannot show that there is no such run, also where the store answers later, and for that
-  read alone this order holds in the place of the Action's stop past that wait: in the same holding of the lock
-  and ahead of the release that the stop orders, make that write of the previous content with `zone_hold` `true`
-  at a version above both by the README's rule for the repair of a refused edit, take the repair to its own end,
-  then release the lock and stop; where the repair cannot be begun or does not end admitted, change nothing
-  more, leave the unit running, keep the kept copy and its digest, release the lock, take the README's
-  escalation and stop; in either case write no `false`, make no second restore and make or await no further
-  operation in `{evidence_store}` in that holding, and the record that the read ended on that wait and the
-  records of the restore go with the next write `{evidence_store}` takes from this run.
+  as this Rollback orders. At the read that this Rollback asks ahead of a restore that writes `false` over a set
+  that the reads since the attempt do not rule out as admitted, the claim of the run that makes the restore
+  counts, where that run is a run of RB-zone-return that has started a host in step 3 of that runbook (a run of
+  RB-zone-return that has started no host in that step is not meant) and has recorded neither completion nor
+  rollback, nor its abandonment, as does the claim of another execution of RB-zone-return that has recorded none
+  of the three, also where that read finds no such execution, so that the restore writes the previous content
+  with `zone_hold` `true` at a version above both in the place of `false` and stops, as this Rollback orders.
+  Where `{evidence_store_wait}`, as the Action counts it, passes inside the read that this Rollback asks ahead
+  of a restore that writes `false`, the operation then open counts as not completed and that read as one that
+  cannot show that there is no such run, also where the store answers later, and for that read alone this order
+  holds in the place of the Action's stop past that wait: in the same holding of the lock and ahead of the
+  release that the stop orders, make that write of the previous content with `zone_hold` `true` at a version
+  above both by the README's rule for the repair of a refused edit, take the repair to its own end, then release
+  the lock and stop; where the repair cannot be begun or does not end admitted, change nothing more, leave the
+  unit running, keep the kept copy and its digest, release the lock, take the README's escalation and stop; in
+  either case write no `false`, make no second restore and make or await no further operation in
+  `{evidence_store}` in that holding, and the record that the read ended on that wait and the records of the
+  restore go with the next write `{evidence_store}` takes from this run.
   A run that relies on an inherited hold records its rollback as its end in its Evidence under this step,
   naming the same execution as the claim.
   Where a run stops while it still needs the hold, as a run of [RB-zone-return](RB-zone-return.md) that has
