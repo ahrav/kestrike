@@ -1301,7 +1301,9 @@ fn a_role_the_lane_ended_on_a_signal_behind_its_last_case_stays_refused_with_its
 
 /// The interrupter signals a process only where it carries this fixture's state. With the id of a
 /// process that does not, a `sleep` this case starts, in the file the stand-in writes, the helper
-/// ends with the panic of its refusal of that process, and the process lives on. The `sleep`
+/// ends with the panic of its refusal of that process, by the words of a living process whose
+/// environment was read and lacks the state, and the process lives on: a refusal for another
+/// cause, as an environment that could not be read, is not this one. The `sleep`
 /// starts with SIGTERM at its default action and unblocked, whatever this process inherited, and
 /// the case then sends it one through the child's own pidfd and reads the status of a process
 /// that the signal ended: the process that lived on is one that a SIGTERM ends. A helper that
@@ -1348,9 +1350,14 @@ fn the_interrupter_signals_no_process_that_lacks_the_lane_s_state() {
     let _ = stray.wait();
     let refusal = helped.expect_err("the helper refuses the process");
     let said = panic_text(&*refusal);
+    let lacking = format!(
+        "the process {} is no process of this case: it carries no token",
+        stray.id()
+    );
     assert!(
-        said.starts_with("the process the stand-in named carries the lane's state"),
-        "the helper's panic is its refusal of the process: {said}"
+        said.starts_with("the process the stand-in named carries the lane's state")
+            && said.contains(&lacking),
+        "the helper's panic is its refusal of a process that lacks the state: {said}"
     );
     assert_eq!(ended, None, "the stray process took no signal");
     assert_eq!(
