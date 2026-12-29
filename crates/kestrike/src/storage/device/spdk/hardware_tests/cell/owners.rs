@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::loads::{Answer, End, Planned, Times};
+use super::loads::{Answer, End, LATE_NS, Planned, Times};
 use super::ops::Op;
 use super::shipped::{Control, Plan, Report};
 use crate::bind::supervise::POLICY;
@@ -200,6 +200,16 @@ fn figure(span_ns: u64, times: &mut Times) -> (u64, Value) {
     (per_second, stated)
 }
 
+fn fell(op: Op, paced: bool, owner: &Offered<'_>) -> (u64, u64) {
+    let (mut refused, mut late) = (0, 0);
+    for (send, answer) in owner.counted().filter(|(send, _)| send.op == op) {
+        refused += u64::from(matches!(answer.end_kind, End::Refused(_)));
+        let due = owner.begin.saturating_add(send.at);
+        late += u64::from(paced && answer.sent != 0 && answer.sent.saturating_sub(due) > LATE_NS);
+    }
+    (refused, late)
+}
+
 fn shared(op: Op, paced: bool, (begin, end): (u64, u64), owners: &[Offered<'_>]) -> Option<Value> {
     let mut each = Vec::with_capacity(owners.len());
     for owner in owners {
@@ -215,14 +225,24 @@ fn shared(op: Op, paced: bool, (begin, end): (u64, u64), owners: &[Offered<'_>])
     }
     let mut pooled = Times::pooled(&each.iter().collect::<Vec<_>>())?;
     let span = end - begin;
-    let stated: Vec<(u64, Value)> = (each.iter_mut()).map(|times| figure(span, times)).collect();
+    let (mut refused, mut late) = (0_u64, 0_u64);
+    let mut stated = Vec::with_capacity(owners.len());
+    for (owner, times) in owners.iter().zip(each.iter_mut()) {
+        let (rate, mut figure) = figure(span, times);
+        let fell = fell(op, paced, owner);
+        (figure["refused"], figure["late"]) = (json!(fell.0), json!(fell.1));
+        (refused, late) = (refused.saturating_add(fell.0), late.saturating_add(fell.1));
+        stated.push((rate, figure));
+    }
     let least = (stated.iter().enumerate()).min_by_key(|(_, (rate, _))| *rate);
     let least = least.map(|(owner, (rate, stated))| {
         json!({"owner": owner, "per_second": rate, "p99_ns": stated["p99_ns"]})
     });
+    let mut sum = figure(span, &mut pooled).1;
+    (sum["refused"], sum["late"]) = (json!(refused), json!(late));
     Some(json!({
         "owners": stated.iter().map(|(_, stated)| stated).collect::<Vec<_>>(),
-        "sum": figure(span, &mut pooled).1,
+        "sum": sum,
         "least": least,
     }))
 }

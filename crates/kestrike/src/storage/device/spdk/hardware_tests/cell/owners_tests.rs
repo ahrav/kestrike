@@ -975,7 +975,7 @@ fn a_phase_s_sum_counts_each_owner_s_ends_inside_the_window_that_all_share() {
     let figure = |count: u64, per_second: u64, p50: u64| {
         serde_json::json!({
             "count": count, "per_second": per_second,
-            "p50_ns": p50, "p90_ns": 3_000, "p99_ns": 3_000,
+            "p50_ns": p50, "p90_ns": 3_000, "p99_ns": 3_000, "refused": 0, "late": 0,
         })
     };
     let hits = &stated["hits"];
@@ -995,7 +995,7 @@ fn a_phase_s_sum_counts_each_owner_s_ends_inside_the_window_that_all_share() {
 fn a_paced_phase_times_a_send_from_its_planned_instant_and_a_refused_fill_is_no_end() {
     let sends = [asked(Op::Fill, 0), asked(Op::Fill, 2_000)];
     let stored = |sent, end| answered(sent, end, End::Stored);
-    let first = [stored(1_500, 2_500), stored(3_000, 6_000)];
+    let first = [stored(2_400, 2_500), stored(3_000, 6_000)];
     let second = [
         stored(2_000, 3_000),
         answered(4_000, 5_000, End::Refused(9)),
@@ -1019,6 +1019,14 @@ fn a_paced_phase_times_a_send_from_its_planned_instant_and_a_refused_fill_is_no_
     );
     assert_eq!(fills["sum"]["count"], 2);
     assert_eq!(fills["sum"]["p99_ns"], 1_500);
+    let fell = |of: &serde_json::Value| (of["refused"].clone(), of["late"].clone());
+    assert_eq!(
+        fell(&fills["owners"][0]),
+        (0.into(), 1.into()),
+        "handed over 1,400 ns behind its instant"
+    );
+    assert_eq!(fell(&fills["owners"][1]), (1.into(), 0.into()));
+    assert_eq!(fell(&fills["sum"]), (1.into(), 1.into()));
 }
 
 #[test]
