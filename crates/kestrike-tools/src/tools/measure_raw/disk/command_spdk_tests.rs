@@ -623,7 +623,9 @@ fn the_queue_map_of_the_record_is_the_one_that_the_returned_drive_has() {
 #[test]
 fn a_returned_drive_that_does_not_read_or_stays_locked_is_refused_by_that_cause() {
     let silent = "returning='echo > \"$dir/bound$minor/device/serial\"'\n";
-    let locked = "returning='flock -x \"$dir/drive$minor\" sleep 2 > /dev/null 2>&1 &\n\
+    let locked = "returning='touch \"$dir/held\"\n\
+                  flock -x \"$dir/drive$minor\" sh -c \"while [ -e \\\"\\$0/held\\\" ]; do sleep 0.05; done\" \
+                  \"$dir\" > /dev/null 2>&1 &\n\
                   while flock -xn \"$dir/drive$minor\" true; do sleep 0.01; done'\n";
     for (behavior, cause) in [
         (silent, "device/serial\" states nothing"),
@@ -1595,9 +1597,15 @@ fn an_fio_that_ignores_sigint_is_waited_for_as_long_as_the_wait_behind_it_and_no
     );
 }
 
+const UNLIKE_SHARES: &str = r##"trap 'stated=$(sed -E "0,/\"usr_cpu\": 1.5/s//\"usr_cpu\": 9.5/
+0,/\"usr_cpu\": 1.5/s//\"usr_cpu\": 9.5/" /proc/$$/fd/1)
+printf "%s\n" "$stated" > /proc/$$/fd/1' EXIT
+"##;
+
 #[test]
 fn each_size_of_a_paced_point_polls_on_processors_of_its_own() {
     let cell = seated("measure-raw-apart");
+    cell.write("spdk-behavior", UNLIKE_SHARES);
     cell.write("proc/self/status", "Cpus_allowed_list:\t0-5\n");
     cell.write("sys/devices/system/cpu/online", "0-5\n");
     for cpu in 2..6 {
@@ -1620,7 +1628,7 @@ fn each_size_of_a_paced_point_polls_on_processors_of_its_own() {
     assert_eq!(cpus.collect::<Vec<_>>(), ["0,1", "2,3", "4,5"]);
     assert_eq!(
         *of(&cell.record(), "rungs.0.processor_percent"),
-        Value::Decimal("3.50".to_owned())
+        Value::Decimal("6.17".to_owned())
     );
     fs::remove_file(cell.at("record")).expect("the record goes");
     let ran_before = lines(&cell, "order");
