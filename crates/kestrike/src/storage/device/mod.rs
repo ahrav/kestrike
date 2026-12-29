@@ -234,9 +234,9 @@ pub use spdk::BoundClaim;
 pub use spdk::CanaryError;
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use spdk::QuietCertificate;
+pub use spdk::connect;
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use spdk::held;
-pub use spdk::connect;
 #[cfg(all(feature = "measure", not(test)))]
 #[doc(hidden)]
 pub use spdk::measure;

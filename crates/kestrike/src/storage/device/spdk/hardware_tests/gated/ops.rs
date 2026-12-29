@@ -146,15 +146,15 @@ struct Flight {
     doing: Stage,
 }
 
-pub(in crate::storage::device::spdk::hardware_tests) enum Stage {
+pub(super) enum Stage {
     Fill(Filling),
     Invalidate(Invalidating),
     Get(Getting),
 }
 
-pub(in crate::storage::device::spdk::hardware_tests) type Limits = ((u32, u32), usize);
+pub(super) type Limits = ((u32, u32), usize);
 
-pub(in crate::storage::device::spdk::hardware_tests) fn limits(classes: &[Class]) -> Limits {
+pub(super) fn limits(classes: &[Class]) -> Limits {
     let caps = (classes.iter().copied().filter_map(lengths))
         .fold((0, 0), |(metadata, body), (m, b)| {
             (metadata.max(m), body.max(b))
@@ -164,7 +164,7 @@ pub(in crate::storage::device::spdk::hardware_tests) fn limits(classes: &[Class]
 }
 
 impl Stage {
-    pub(in crate::storage::device::spdk::hardware_tests) fn of(
+    pub(super) fn of(
         request: Request,
         (classes, (caps, largest)): (&[Class], Limits),
         seed: u64,
@@ -197,7 +197,7 @@ impl Stage {
         }
     }
 
-    pub(in crate::storage::device::spdk::hardware_tests) fn step<'m, D: Datagrams<'m>>(
+    pub(super) fn step<'m, D: Datagrams<'m>>(
         &mut self,
         client: &mut Client<'m, D>,
         request: Request,
@@ -240,9 +240,9 @@ impl Stage {
 /// `Deadlines` compares the turn clock's reading `now_us` with an operation's wait. The wait passes at `end_us`,
 /// and the operation is late `BACKSTOP_US` after `end_us`.
 #[derive(Clone, Copy)]
-pub(in crate::storage::device::spdk::hardware_tests) struct Deadlines {
-    pub(in crate::storage::device::spdk::hardware_tests) now_us: u64,
-    pub(in crate::storage::device::spdk::hardware_tests) end_us: u64,
+pub(super) struct Deadlines {
+    pub(super) now_us: u64,
+    pub(super) end_us: u64,
 }
 
 impl Deadlines {
@@ -260,16 +260,13 @@ impl Deadlines {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(in crate::storage::device::spdk::hardware_tests) enum Retire {
+pub(super) enum Retire {
     Upload(RequestId),
     Get(RequestId),
 }
 
 impl Retire {
-    pub(in crate::storage::device::spdk::hardware_tests) fn retired<'m, D: Datagrams<'m>>(
-        self,
-        client: &mut Client<'m, D>,
-    ) -> bool {
+    pub(super) fn retired<'m, D: Datagrams<'m>>(self, client: &mut Client<'m, D>) -> bool {
         match self {
             Self::Upload(id) => {
                 client.abandon(id);
@@ -281,12 +278,12 @@ impl Retire {
 }
 
 #[derive(Default)]
-pub(in crate::storage::device::spdk::hardware_tests) struct Step {
-    pub(in crate::storage::device::spdk::hardware_tests) outcome: Option<Outcome>,
+pub(super) struct Step {
+    pub(super) outcome: Option<Outcome>,
     seen: Option<Seen>,
-    pub(in crate::storage::device::spdk::hardware_tests) retire: Option<Retire>,
-    pub(in crate::storage::device::spdk::hardware_tests) verified: Option<Verified>,
-    pub(in crate::storage::device::spdk::hardware_tests) refused_as: Option<String>,
+    pub(super) retire: Option<Retire>,
+    pub(super) verified: Option<Verified>,
+    pub(super) refused_as: Option<String>,
 }
 
 impl Step {
@@ -313,7 +310,7 @@ impl Step {
     }
 }
 
-pub(in crate::storage::device::spdk::hardware_tests) struct Filling {
+pub(super) struct Filling {
     lengths: (u32, u32),
     body: Vec<u8>,
     put: Option<RequestId>,
@@ -414,7 +411,7 @@ impl Filling {
     }
 }
 
-pub(in crate::storage::device::spdk::hardware_tests) struct Invalidating {
+pub(super) struct Invalidating {
     key: [u8; 32],
     high: u64,
     sent: Vec<u64>,
@@ -452,7 +449,7 @@ impl Invalidating {
     }
 }
 
-pub(in crate::storage::device::spdk::hardware_tests) struct Getting {
+pub(super) struct Getting {
     lengths: (u32, u32),
     split: (u32, u32),
     manifests: (Option<(u32, u32)>, bool),
