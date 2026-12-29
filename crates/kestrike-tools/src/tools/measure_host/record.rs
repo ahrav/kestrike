@@ -37,12 +37,15 @@ fn owner((unit, verdict): &(Unit, Verdict)) -> String {
     let lines = verdict.text().replace("MEASURE ", "");
     let lines = lines.lines().map(str::to_owned);
     let notes = verdict.notes().iter().map(|note| quoted(note));
+    let queue = unit
+        .queue
+        .map(|[asked, held]| object(members! { "pairs_requested": asked, "pairs": held }));
     object(members! {
         "serial": unit.stated("serial"), "namespace": unit.stated("namespace"),
         "cpu": unit.cpu, "samples_sha256": unit.stated("samples_sha256"),
         "share_ppm": unit.generator_ppm, "measures": listed(lines), "notes": listed(notes),
         "clock": unit.stated("clock"), "shape_selected": unit.stated("shape_selected"),
-        "queue": unit.stated("queue"),
+        "queue": or_null(queue),
     })
 }
 

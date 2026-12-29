@@ -213,22 +213,27 @@ impl Members {
         )
     }
 
-    fn queued(&mut self) -> Result<(), Refusal> {
-        let queue = self.object("queue")?;
+    fn part(&self, key: &str) -> Result<Option<Members>, String> {
+        match self.member(key) {
+            Err(_) | Ok(Value::Null) => Ok(None),
+            Ok(_) => self.object(key).map(Some),
+        }
+    }
+
+    fn queued(&self) -> Result<Option<[u64; 2]>, Refusal> {
+        let io = self.part("io")?;
+        let Some(queue) = io.map_or(Ok(None), |io| io.part("queue"))? else {
+            return Ok(None);
+        };
         let (asked, held) = (queue.number("pairs_requested")?, queue.number("pairs")?);
         if asked != held {
             let why = format!(
                 "{} states {held} queue pairs where {asked} were asked",
-                self.0
+                queue.0
             );
             return Err(refusal("queue", why));
         }
-        let counts = [("pairs_requested", asked), ("pairs", held)];
-        let counts = counts.map(|(name, count)| (name.to_owned(), Value::Integer(count)));
-        self.1.retain(|(name, _)| name != "queue");
-        self.1
-            .push(("queue".to_owned(), Value::Object(counts.into())));
-        Ok(())
+        Ok(Some([asked, held]))
     }
 
     fn generator(&self, bound: u64) -> Result<(u128, [u128; 3]), Refusal> {
@@ -299,6 +304,7 @@ pub(super) struct Unit {
     pub(super) generator_ppm: u128,
     pub(super) saturation: [u128; 3],
     pub(super) short: bool,
+    pub(super) queue: Option<[u64; 2]>,
 }
 
 impl Unit {
@@ -403,9 +409,7 @@ impl Unit {
         let selected = record.member("shape_selected").unwrap_or(&Value::Null);
         let selected = matches!(selected, Value::Null | Value::Bool(_));
         record.known("shape_selected", "boolean", selected)?;
-        if *record.member("queue").unwrap_or(&Value::Null) != Value::Null {
-            record.queued()?;
-        }
+        let queue = record.queued()?;
         let cpu = record.object("cpus")?.number("owner")?;
         record.known("cpus", "owner of 32 bits", cpu >> 32 == 0)?;
         Ok(Unit {
@@ -418,6 +422,7 @@ impl Unit {
             generator_ppm,
             saturation,
             short,
+            queue,
         })
     }
 
