@@ -133,9 +133,10 @@
 //!
 //! What the terms cost, and what stands open:
 //!
-//! - Maintenance evicts an owner from the plan down to `min(keys_max, (P - floor) / c)`
-//!   objects of the largest size its storage places, which is what the owner keeps at rest while maintenance
-//!   can evict. The index
+//! - Maintenance reduces the owner's resident count to `min(S - F, (P - floor) / c)` objects of the largest size
+//!   its storage places. `S` is the layout's entry count. `F` is the free-slot floor `min_free_slots`: the greater
+//!   of the slots above `keys_max`, and the device kind's share of `keys_max + SPARE` plus the slots that removals
+//!   hold (`free_slots`). `S - F` is at most `keys_max`. The index
 //!   admits an entry for each object slot, and the free-slot floor limits the volume's growth at its keys.
 //!   Maintenance evicts for slot headroom while `free_slots + filling_slots + in_flight < min_free_slots`.
 //!   The placeable ceiling is the storage's count for the empty payload,
@@ -148,7 +149,7 @@
 //!   configuration keeps its 1,024 keys, and a volume whose units bind first keeps fewer than its
 //!   keys: `object_bytes` is one object's cap and `keys_max` the configured key count, which sizes the layout's
 //!   entries, its delta region and the free-slot floor, and the plan holds no volume to the product of the two.
-//!   While eviction is blocked, the resident object count can exceed `min(keys_max, (P - floor) / c)`.
+//!   While eviction is blocked, the resident object count can exceed `min(S - F, (P - floor) / c)`.
 //!   A lease keeps its object resident, and a tenure blocks eviction when its journal reaches its bound. A fresh
 //!   tenure ahead of its first publication records no removal and evicts, but for two spans in which a capture
 //!   pass holds the suffix required ahead of its opening, and a removal is refused: a pass behind one that an
