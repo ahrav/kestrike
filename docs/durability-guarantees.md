@@ -112,10 +112,11 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   "kept for the receipt's attempt."). Behind a graceful detach the fence's clean listings rest on a premise
   of the provider's control plane, which `docs/storage-assumptions.md` holds as the row DETACH-RELEASE: that
   such a listing omits an instance only once the process that holds the device released it. The row
-  DETACHED-STATUS of that record holds a second premise, which bears on the loss rule alone: a volume with no
-  attachment may list no status value for the loss rule to read, and the flip behind the fence can then stay
-  unwritten. The withdrawal of an attempt and the enrollment beside a pending receipt need a value as well, so
-  behind a detach of every host such a shard can remain without a serving owner until the volume lists a value or a person acts, but a loss flip that was sent earlier can still commit, and a new one can proceed sooner if `loss_kept` holds, the judgement is complete and the other flip checks pass.
+  DETACHED-STATUS of that record holds a second premise: a volume with no attachment may list no status value.
+  The loss rule reads a volume in state `error` by that state and waits for no value. In another state such a
+  volume reads neither lost nor available, and the flip behind the fence can then stay
+  unwritten. The withdrawal of an attempt and the enrollment beside a pending receipt need the reading as well, so
+  behind a detach of every host such a shard can remain without a serving owner until the volume lists a value, reads `error` or a person acts, but a loss flip that was sent earlier can still commit, and a new one can proceed sooner if `loss_kept` holds, the judgement is complete and the other flip checks pass.
   The second flip needs no evidence of a loss. It serves a retirement request that a host raised
   for the active volume, and only under an operator's release; the request alone moves nothing
   (`crates/kestrike/src/failover/reconcile.rs`, the documentation of `StandbyGate`:
@@ -226,7 +227,8 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   the shard over behind the attempt is named standby on that entry again only once the settle time above has passed
   (`ZoneLoop::detach_reaches`), so a transfer back to it stands behind the request under REQUEST-SETTLE. A detach of an
   instance that a gone entry alone binds ends no entry. A volume whose attachments the attempt took and which then
-  lists no status value is neither flipped nor withdrawn by a reconciler that holds no evidence of its own detach: the
+  lists another state than `error` with no status value is neither flipped nor withdrawn by a reconciler that holds
+  no evidence of its own detach: the
   shard waits under `Alarm(Fence)`. A loss that comes ahead of a stopped withdrawal's run of healthy ticks leaves the
   receipt over a retired spare, and the shard waits under `Alarm(Foreign)` for an operator. An owner's mark beside a named spare keeps the loss path
   closed, so where that standby is lost and the volume reads lost as well, the shard waits under `Alarm(Fence)` for an
