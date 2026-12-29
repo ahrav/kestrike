@@ -79,8 +79,8 @@ const SLOW: Table = Table {
     slots: 1_539_998,
     units: 37_562,
     members: 1_532_000,
-    walk_slots: Some(410),
-    unit_us: Some(2_200),
+    walk_slots: Some(4_100),
+    unit_us: Some(2_000),
     stall_us: None,
 };
 
@@ -395,13 +395,46 @@ fn an_owner_of_1_532_000_objects_whose_unit_commands_take_2_2_ms_each_refuses_no
     assert_eq!(
         refused,
         [(3_036, 0), (3_400, 0)],
-        "the fills refused for the journal's room in a minute. One command at a time, the 1,168 commands of a pass \
-         take 2.57 s, and the region of 16,387 blocks carries some 2,450 a second under them"
+        "the fills refused for the journal's room in a minute. One command at a time, each 2 ms at the device and a \
+         turn of the owner on either side, the 1,168 commands of a pass take 2.57 s, and the region of 16,387 \
+         blocks carries some 2,900 a second under them"
     );
 }
 
 #[test]
-fn an_owner_of_1_532_000_objects_starts_six_passes_in_a_minute_at_1_000_journal_blocks_a_second_and_one_at_rest()
+fn a_step_from_900_to_3_000_journal_blocks_a_second_beside_a_pass_over_1_532_000_objects_refuses_no_fill()
+ {
+    const LASTS_US: u64 = 4_000_000;
+    let steps_us = [33_250_000_u64, 33_500_000, 34_500_000];
+    let runs = steps_us.map(|at_us| {
+        let load = vec![(0, 900), (at_us, 3_000), (at_us + LASTS_US, 900)];
+        std::thread::spawn(move || turned(&SLOW, &[(0, 20_000)], Vec::leak(load)))
+    });
+    let mut refused = Vec::new();
+    for (at_us, run) in steps_us.into_iter().zip(runs) {
+        let run = run.join().expect("the tenure ends");
+        let row = format!("a step at {at_us} us");
+        assert_eq!(run.exit, Exit::Stopped, "{row}: {run:?}");
+        assert!(
+            (run.begun.iter()).any(|(begun_us, left)| {
+                begun_us.abs_diff(at_us) <= 1_200_000 && (5_000..6_000).contains(left)
+            }),
+            "premise, {row}: it falls beside a pass that 900 blocks a second started: {run:?}"
+        );
+        whole((&SLOW, 37_367), &run, &row);
+        assert_eq!(run.other, 0, "{row}: {run:?}");
+        refused.push((at_us, run.capacity));
+    }
+    assert_eq!(
+        refused,
+        steps_us.map(|at_us| (at_us, 0)),
+        "the fills refused for the journal's room. At 900 blocks a second a pass begins with some 5,500 blocks left, \
+         which 3,000 a second fill in 1.8 s, and one command at a time the pass takes 2.7 s"
+    );
+}
+
+#[test]
+fn an_owner_of_1_532_000_objects_starts_five_passes_in_a_minute_at_1_000_journal_blocks_a_second_and_one_at_rest()
  {
     let loaded = std::thread::spawn(|| turned(&SLOW, &[(0, 20_000)], &[(0, 1_000)]));
     let rest = turned(&SLOW, &[(0, 20_000)], &[(0, 0)]);
@@ -410,7 +443,7 @@ fn an_owner_of_1_532_000_objects_starts_six_passes_in_a_minute_at_1_000_journal_
     whole((&SLOW, 37_367), &rest, "at rest");
     let begun: Vec<u64> = loaded.begun.iter().map(|(_, left)| *left).collect();
     assert!(
-        begun.len() == 6 && begun[1..].iter().all(|left| (6_200..6_450).contains(left)),
+        begun.len() == 5 && begun[1..].iter().all(|left| (5_900..6_050).contains(left)),
         "each pass behind the tenure's first begins with the blocks that it lets in at its paced share and the \
          margin left: {loaded:?}"
     );
@@ -451,7 +484,7 @@ fn an_owner_of_1_532_000_objects_starts_one_pass_for_each_half_of_its_region_at_
         stall_us: Some(STALL_US),
         ..SLOW
     };
-    let rows = [(&SLOW, 3_300..3_800), (&STALLED, 900..1_400)];
+    let rows = [(&SLOW, 4_400..4_900), (&STALLED, 2_000..2_600)];
     let runs = rows
         .each_ref()
         .map(|&(table, _)| std::thread::spawn(move || turned(table, &[(0, 20_000)], &[(0, RATE)])));
@@ -469,7 +502,7 @@ fn an_owner_of_1_532_000_objects_starts_one_pass_for_each_half_of_its_region_at_
         assert_eq!((run.capacity, run.other), (0, 0), "{row}: {run:?}");
         assert!(
             least.contains(&run.least_left),
-            "{row}: a pass of some 1.9 s begins with the 3.4 s of half the region, and a second's stall in one takes \
+            "{row}: a pass of some 1.5 s begins with the 3.4 s of half the region, and a second's stall in one takes \
              2,400 blocks of what it leaves: {run:?}"
         );
     }

@@ -1785,7 +1785,7 @@ behind such a write:
   last block, and none is due earlier. The log keeps room through it while the
   pressed pass lets in no more than that half. On a simulated volume of 2.2 ms
   a unit command an owner of 1,532,000 objects that wrote 2,400 blocks a
-  second had some 3,500 of them left at the least, about 1.5 seconds of a
+  second had some 4,600 of them left at the least, about 1.9 seconds of a
   volume that stalls beside the pass. The first pass that a tenure starts
   while its log's head rises is due half the region's blocks ahead of that
   last block, where the blocks it lets in and the margin are fewer: the
