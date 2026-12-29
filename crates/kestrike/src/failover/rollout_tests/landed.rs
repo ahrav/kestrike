@@ -35,7 +35,7 @@ const LANDED: &[Row] = &[
     ("Assignment", (3, 3), (3, 3)),
     ("Frame", (4, 4), (4, 4)),
     ("ClockContract", (2, 2), (2, 2)),
-    ("Mappings", (4, 5), (4, 4)),
+    ("Mappings", (4, 5), (5, 5)),
     ("Link", (10, 13), (13, 13)),
     ("Report", (9, 12), (12, 12)),
     ("Request", (1, 1), (1, 1)),
@@ -45,7 +45,7 @@ const LANDED: &[Row] = &[
     ("TakeoverFence", (2, u32::MAX), (2, 2)),
     ("WaveGrade", (2, u32::MAX), (2, 2)),
     ("GenerationWait", (1, 1), (1, 1)),
-    ("SuffixRun", (0, 1), (0, 0)),
+    ("SuffixRun", (0, 2), (0, 0)),
     ("SuffixBound", (1, 2), (2, 2)),
 ];
 
