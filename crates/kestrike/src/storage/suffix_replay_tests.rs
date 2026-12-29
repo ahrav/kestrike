@@ -534,6 +534,25 @@ fn session_of(session: u64) -> u64 {
     SESSION - 2 + session
 }
 
+/// Whether [`delta::open`] opens `bytes` as a block of the LSN and session of the model's `block`, whatever they hold.
+fn opens(block: &Block, bytes: &[u8]) -> bool {
+    let expected = delta::Block {
+        shard: shard(),
+        session: session_of(block.session),
+        lsn: block.lsn as u64,
+    };
+    let (crc, atomic, mut bytes) = (Crc32c::detect(), BlockWrite::Atomic, bytes.to_vec());
+    delta::open(
+        crc,
+        atomic,
+        expected,
+        expected.session,
+        &mut bytes,
+        Vec::new(),
+    )
+    .is_ok()
+}
+
 fn replay_layout() -> Layout {
     let slots = layout(2);
     Layout {
@@ -1293,6 +1312,7 @@ impl Replay {
                     (block.lsn, block.session, block.recs.is_empty()) == (-1, 0, true)
                         && unit.iter().all(|&byte| byte == UNWRITTEN)
                 }
+                Some(block) if block.damaged => self.part(block).is_some() && !opens(block, unit),
                 Some(block) => self.reads(block, unit),
                 None => false,
             };

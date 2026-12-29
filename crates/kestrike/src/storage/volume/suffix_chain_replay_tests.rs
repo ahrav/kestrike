@@ -6,13 +6,19 @@ use std::rc::Rc;
 
 use serde_json::Value;
 
-use crate::failover::records::{ShardRecord, Suffix};
+use crate::failover::flip::plant::{BREAK, Break};
+use crate::failover::records::{Ancestry, ShardRecord, Suffix};
+use crate::failover::report::RecoveryStatus;
 use crate::failover::restart::tests as restart_tests;
 use crate::failover::retire::Target;
 use crate::failover::takeover::tests::{Card, Reservation, a_holds_c_registered};
+use crate::host::HostGate;
+use crate::host::fallback::reach_tests::Host;
+use crate::host::fallback::tests::{commits, owner};
+use crate::host::fallback::{Fallback, fall_back};
 use crate::host::renewal::Renewal;
 use crate::storage::capture_replay_tests::{int, parsed};
-use crate::storage::checkpoint::tests::{open_loaded_under_refused_bounds, tenure_of};
+use crate::storage::checkpoint::tests::{open_loaded, open_loaded_under_refused_bounds, tenure_of};
 use crate::storage::checkpoint::{
     Checkpoint, PossiblyNamed, StagedCheckpoint, SuffixBounds, WriteRefused, certify, publish,
     reserve_unbound,
@@ -71,6 +77,9 @@ const RUNS: [(&str, usize); 24] = [
     ("wholeBehindDamage", 1),
     ("damagedTail", 1),
 ];
+/// The runs whose successor drops a damaged history and whose next tenure opens cold, each to its last state.
+const DROPS: [(&str, usize); 2] = [(REMOVED, 1), ("coldFallback", 1)];
+const REMOVED: &str = "coldFallbackRemovedKey";
 const BLOCKS: u64 = 4;
 const RESERVE: u64 = 3;
 const KEYS: [u8; 2] = [1, 2];
@@ -100,6 +109,7 @@ struct State {
     chain: Vec<Recorded>,
     owed: u64,
     cut: u64,
+    named: bool,
     phase: String,
     recovered: Vec<Mutation>,
     damage: bool,
@@ -108,7 +118,7 @@ struct State {
 
 impl State {
     fn history(&self) -> Vec<Recorded> {
-        let own = (self.start < self.reserved).then_some(Recorded {
+        let own = (self.named && self.start < self.reserved).then_some(Recorded {
             session: self.session,
             start: self.start,
             certified: self.certified,
@@ -142,9 +152,19 @@ struct World {
     sealed: BTreeMap<i64, Vec<u8>>,
     sequence: u64,
     captures: u32,
+    /// The units of the slot that a drop left unnamed and those of the intact blocks, as they stood ahead of it.
+    dropped: Vec<(u64, Vec<u8>)>,
 }
 
 type Opened = Result<(Read<ShardRecord>, bool), WriteRefused>;
+
+fn bounds(step: u64) -> SuffixBounds {
+    SuffixBounds {
+        limits: SUFFIX_LIMITS,
+        step,
+        margin: 1,
+    }
+}
 
 impl World {
     fn new(driver: Driver) -> Self {
@@ -161,6 +181,7 @@ impl World {
             sealed: BTreeMap::new(),
             sequence: 0,
             captures: 9,
+            dropped: Vec::new(),
         };
         let staged = world.staged(&mut possible, predecessor_session().get(), &[]);
         world.records = shard_store(staged.named(), false);
@@ -239,7 +260,15 @@ impl World {
 
     fn agree(&self, st: &State) -> Result<(), String> {
         let record = *self.held().0.value();
-        if record.cut != st.cut {
+        if record.checkpoint.is_some() != st.named {
+            return Err("checkpoint name".into());
+        }
+        // A drop leaves the floor of required history at the reserved end in the model and writes the cut 0 in the code.
+        let (cut, floor) = match st.named || self.dropped.is_empty() {
+            true => (st.cut, st.cut),
+            false => (0, st.start),
+        };
+        if (record.cut, st.cut) != (cut, floor) {
             return Err("cut".into());
         }
         let session = |session: &u64| self.sessions.get(session).copied();
@@ -368,15 +397,92 @@ impl World {
 
     fn opens(&self, storage: &Storage<TestPlatform>, ends: &LoadedEnds, step: u64) -> Opened {
         let (read, own, mut possible) = self.held();
-        let bounds = SuffixBounds {
-            limits: SUFFIX_LIMITS,
-            step,
-            margin: 1,
-        };
+        let bounds = bounds(step);
         let mut client = client(&self.records);
         let held = (read, own);
         open_loaded_under_refused_bounds(&mut client, &mut possible, held, (storage, ends), bounds)
             .0
+    }
+
+    /// The store lane's open over a record that names no checkpoint: it asks the store nothing and leaves the log
+    /// closed. The slot that the drop left unnamed and the intact blocks stand on the medium behind it.
+    fn unopened(
+        &self,
+        storage: &Storage<TestPlatform>,
+        ends: &LoadedEnds,
+        st: &State,
+    ) -> Result<(), String> {
+        let (read, own, mut possible) = self.held();
+        let asked = self.records.0.borrow().asked();
+        let (mut client, bounds) = (client(&self.records), bounds(st.reserve()));
+        let held = (read.clone(), own);
+        let opened = open_loaded(&mut client, &mut possible, held, (storage, ends), bounds).0;
+        let unread = self.records.0.borrow().asked() == asked;
+        let closed = storage.with_suffix(|log| !log.is_open()) == Ok(true);
+        if !unread || !closed || opened != Ok((read, false)) {
+            return Err(format!("open of an unnamed record {opened:?}"));
+        }
+        let stands = |(unit, bytes): &(u64, Vec<u8>)| self.unit(*unit)[..] == bytes[..];
+        assert!(
+            !self.dropped.is_empty() && self.dropped.iter().all(stands),
+            "premise: the dropped slot and the intact blocks stand on the medium"
+        );
+        self.resident(storage, &st.live)
+    }
+
+    /// The successor whose warm load refuses the damaged history: one restart, one bring-up and one `fall_back`
+    /// over what the bring-up handed out, which drops the checkpoint that load was given by one write of the record.
+    fn falls_back(&mut self, before: &State, st: &State) -> Result<(), String> {
+        let record = *self.held().0.value();
+        let named = record.checkpoint.expect("premise: a named checkpoint");
+        let slot = (0..named.units).map(|at| layout().prefix_unit(named.slot, at).unwrap());
+        let intact = (before.region.values()).filter(|b| b.lsn >= 0 && !b.damaged);
+        let blocks = intact.map(|b| u64::from(block_unit(b.lsn as u64)));
+        let units = slot.chain(blocks);
+        self.dropped = units.map(|unit| (unit, self.unit(unit).to_vec())).collect();
+        let storage = storage(1);
+        let world = (&self.records, &self.reservation, &self.media);
+        let written = || (self.records.0.borrow().asked(), commits(&self.records));
+        let fallen = Host::over(world, &storage).run(|brought, _, _, given| {
+            let Err(unbrought) = brought else {
+                return Err("a load over damage that went live".to_owned());
+            };
+            let refused = owner(unbrought);
+            let outcome = refused.volume_metadata_outcome();
+            let damage = refused.recovery_report().warm.suffix_damage;
+            if !matches!(outcome, MetadataOutcome::Unloadable(_)) || damage == 0 {
+                return Err(format!("load {outcome:?} with {damage} damaged suffixes"));
+            }
+            self.resident(&storage, &st.live)?;
+            let (asked, committed) = written();
+            let mut client = client(&self.records);
+            let recovery = &mut { RecoveryStatus::NO_ATTEMPT };
+            let gate = HostGate::qualified();
+            let fallen = fall_back(&gate, unbrought, &mut client, given, recovery);
+            match written() == (asked + 1, committed + 1) {
+                true => Ok(fallen),
+                false => Err("store requests of a drop".into()),
+            }
+        })?;
+        let phase = match fallen {
+            Fallback::Dropped(_) => "dropped",
+            _ => "refused",
+        };
+        if st.phase != phase {
+            return Err(format!("phase {phase}"));
+        }
+        self.agree(st)?;
+        let dropped = ShardRecord {
+            attempts: record.attempts + ((st.session - before.session) / 2) as u32,
+            checkpoint: None,
+            cut: 0,
+            ancestry: Ancestry::default(),
+            ..record
+        };
+        match *self.held().0.value() == dropped {
+            true => Ok(()),
+            false => Err("record of a drop".into()),
+        }
     }
 
     fn recorded(
@@ -556,7 +662,9 @@ impl World {
             }
             _ => ends,
         };
-        if st.ev != "load" {
+        if !st.named {
+            self.unopened(&storage, &ends, &st).map_err(named)?;
+        } else if st.ev != "load" {
             let opened = self.opens(&storage, &ends, st.reserve());
             self.recorded(&storage, opened, &st).map_err(named)?;
         }
@@ -615,6 +723,7 @@ impl World {
             "land" if self.driver == Driver::LateBlockLost && before.phase != "serving" => {}
             "land" | "complete" => self.landed(before, after),
             "corrupt" => self.damaged(before, after),
+            "fallBack" => return self.falls_back(before, after),
             "publish" => return self.publishes(after),
             "certify" => {
                 let (read, own, mut possible) = self.held();
@@ -763,6 +872,68 @@ fn an_altered_chain_trace_fails_at_the_state_it_changes() {
             let ever = var(trace, 9, "ever").clone();
             *var(trace, 9, "live") = ever;
         }),
+    ];
+    for (name, error, edit) in rows {
+        let edited = altered(run(name).json, edit);
+        assert_eq!(replay(&edited, Driver::Faithful).unwrap_err(), error);
+    }
+}
+
+#[test]
+fn a_dropped_history_and_the_cold_open_behind_it_replay_to_their_last_state() {
+    let replayed = DROPS.map(|(name, _)| (name, replay(run(name).json, Driver::Faithful)));
+    let expected = DROPS.map(|(name, loads)| (name, Ok(loads)));
+    assert_eq!(replayed, expected);
+}
+
+#[test]
+fn a_drop_that_keeps_the_checkpoint_fails_at_the_drop() {
+    BREAK.with(|plant| plant.set(Some(Break::KeepsCheckpoint)));
+    let kept = replay(run(REMOVED).json, Driver::Faithful);
+    BREAK.with(|plant| plant.set(None));
+    assert_eq!(kept.unwrap_err(), "state 14: checkpoint name");
+}
+
+#[test]
+fn an_altered_drop_trace_fails_at_the_state_and_the_component_it_changes() {
+    type Edit = fn(&mut Value);
+    let rows: [(&str, &str, Edit); 10] = [
+        ("tombLost", "state 1: cut", |trace| {
+            *var(trace, 1, "cut") = int(1);
+        }),
+        (REMOVED, "state 14: checkpoint name", |trace| {
+            *var(trace, 14, "named") = true.into();
+        }),
+        (REMOVED, "state 14: cut", |trace| {
+            *var(trace, 14, "cut") = int(1);
+        }),
+        (REMOVED, "state 14: ancestry", |trace| {
+            *var(trace, 14, "chain") = serde_json::json!([{
+                "session": int(2), "start": int(0), "certified": int(3), "end": int(3)
+            }]);
+        }),
+        (REMOVED, "state 14: phase dropped", |trace| {
+            *var(trace, 14, "phase") = "refused".into();
+        }),
+        (REMOVED, "state 14: record of a drop", |trace| {
+            *var(trace, 14, "session") = int(6);
+        }),
+        (REMOVED, "state 14: installed entries", |trace| {
+            *var(trace, 14, "live") = var(trace, 14, "ever").clone();
+        }),
+        (REMOVED, "state 15: installed entries", |trace| {
+            *var(trace, 15, "recovered") = var(trace, 15, "ever").clone();
+        }),
+        (REMOVED, "state 15: installed entries", |trace| {
+            *var(trace, 15, "live") = var(trace, 15, "ever").clone();
+        }),
+        (
+            REMOVED,
+            "state 15: damage of a load that ended Open",
+            |trace| {
+                *var(trace, 15, "damage") = true.into();
+            },
+        ),
     ];
     for (name, error, edit) in rows {
         let edited = altered(run(name).json, edit);

@@ -1,5 +1,6 @@
 //! The replay maps the tenure model's outgoing transfer to the duties' inline lane. The lane writes during
-//! submission and holds the completion for later adoption.
+//! submission and holds the completion for later adoption. A second replay takes the suffix model's drain that returns to
+//! service through the duties' deadline and the owner's admission of a fill on each side of it.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -7,12 +8,14 @@ use std::rc::Rc;
 use serde_json::{Value, json};
 
 use super::{
-    Answer, Built, Due, HELD_TURNS, LARGE_FILL, LARGE_FILLED, Plant, TestDuties, holding,
-    pass_idle, probed, record_of, requested_with, transfer_request, warm, with_cell, with_plant,
+    Answer, Built, DOWN, Due, FILL_AFTER_RESUME, HELD_TURNS, LARGE_FILL, LARGE_FILLED, OUTAGE,
+    OUTAGE_CAP_US, Outage, Plant, TestDuties, holding, pass_idle, probed, record_of,
+    requested_with, transfer_request, warm, with_cell, with_plant,
 };
 use crate::bind::fixture::ReplayScratch;
+use crate::failover::planned::{Deadline, State as Stage};
 use crate::failover::records::{Host, ShardRecord};
-use crate::failover::report::{ExitStatus, Restart};
+use crate::failover::report::{ExitStatus, Restart, Resume};
 use crate::failover::serving::{Cause, State};
 use crate::host::{Exit, Rerun};
 use crate::net::{DrainStage, Handoff};
@@ -351,4 +354,127 @@ fn generated_handoff_traces_replay() {
         "core replay: traces={} actions={actions} agreement=all",
         TRACES.len()
     );
+}
+
+const RESUME: &str =
+    include_str!("../storage/suffix_replay_fixtures/handoffResumeAdmitsFill.itf.json");
+
+/// The first module of the suffix model, whose digest each of its traces records.
+fn suffix_module() -> &'static [u8] {
+    let file = include_str!("../../../../quint/suffix.qnt");
+    let close = file
+        .find("\n}\n")
+        .expect("the model closes its first module");
+    &file.as_bytes()[..close + "\n}\n".len()]
+}
+
+fn fills_stopped(duties: &TestDuties<'_>) -> bool {
+    duties.planned_state() == Some(Stage::FillsStopped)
+}
+
+/// Replays the suffix model's drain that returns to service over the duties and their owner. The store falls silent
+/// once fills stop, so the machine resumes at the request's deadline, and one fill ends on each side of the resume.
+fn replay_resume(json: &str) -> Result<usize, String> {
+    let trace = opened::<i64>(json, suffix_module(), "suffix")?;
+    if trace.meta["recipe"] != json!(["stopFills", "resumeDrain", "fill(1, 1, false)"])
+        || trace.states.len() != 4
+    {
+        return Err("fixture recipe".into());
+    }
+    let samples = Rc::new(RefCell::new([None::<(ShardRecord, u64)>; 3]));
+    let observe = Rc::clone(&samples);
+    let sample = move |turn: super::Turn<'_, '_>| {
+        let resumed = super::super::roll_tests::resumed_reason();
+        let serves = turn.owner.authority_report().state == State::Serving;
+        let at = match turn.owner.draining() {
+            None if serves && resumed == Some(Resume::Deadline) => 2,
+            None if serves && resumed.is_none() && at_open(turn.duties) => 0,
+            Some(DrainStage::Fills) if LARGE_FILLED.get() == Some(false) => 1,
+            _ => return,
+        };
+        let held = (record_of(turn.store), turn.owner.tenure().get());
+        observe.borrow_mut()[at].get_or_insert(held);
+    };
+    let drained = || {
+        requested_with(
+            (warm(), transfer_request, |_| true),
+            Answer::Commit,
+            Built::BOTH,
+            Deadline::new(OUTAGE_CAP_US).unwrap(),
+            |_| {},
+            |_| {},
+        )
+    };
+    let silent = Some((Stage::FillsStopped, Outage::Silent));
+    let stopped: Due = fills_stopped;
+    let left = probed(sample, || {
+        with_cell(&DOWN, false, || {
+            with_cell(&OUTAGE, silent, || {
+                with_cell(&LARGE_FILL, Some((stopped, 40)), || {
+                    with_cell(&FILL_AFTER_RESUME, true, drained)
+                })
+            })
+        })
+    });
+    let var = |i: usize, name: &str| &trace.states[i][format!("suffixCase::suffix::{name}")];
+    let recorded = [
+        "session",
+        "start",
+        "certified",
+        "reserved",
+        "chain",
+        "cut",
+        "named",
+    ];
+    let samples = *samples.borrow();
+    let turns = [
+        ("serving", "no serving owner"),
+        ("fillsStopped", "no fill refused"),
+        ("serving", "no resume at the deadline"),
+    ];
+    for (i, (phase, unseen)) in turns.into_iter().enumerate() {
+        let sampled = samples[i].ok_or_else(|| format!("state {i}: {unseen}"))?;
+        if *var(i, "phase") != phase {
+            return Err(format!("state {i}: phase"));
+        }
+        let moved = recorded.iter().any(|name| var(i, name) != var(0, name));
+        if moved || Some(sampled) != samples[0] {
+            return Err(format!("state {i}: record or tenure"));
+        }
+    }
+    let open = var(3, "open").as_array().map(Vec::as_slice);
+    let filled = matches!(open, Some([record]) if record["kind"] == "ins");
+    let resumed = Some(ExitStatus::Resumed(Resume::Deadline));
+    if (Some(filled), true, resumed) != (left.filled, left.admission_open, left.status) {
+        return Err(format!("state 3: fill {:?}", left.filled));
+    }
+    Ok(3)
+}
+
+#[test]
+fn a_drain_taken_back_to_service_replays_through_the_next_fill() {
+    assert_eq!(replay_resume(RESUME), Ok(3));
+}
+
+#[test]
+fn duties_that_withdraw_at_the_deadline_disagree_at_the_resume() {
+    use super::super::roll_tests::{Plant, with_plant};
+    let withdrawn = with_plant(Plant::DeadlineWithdraws, || replay_resume(RESUME));
+    let error = "state 2: no resume at the deadline";
+    assert_eq!(withdrawn.unwrap_err(), error);
+}
+
+#[test]
+fn an_altered_resume_trace_fails_at_the_state_and_the_component_it_changes() {
+    for (error, i, name, value) in [
+        ("state 1: phase", 1, "phase", json!("serving")),
+        ("state 2: phase", 2, "phase", json!("fillsStopped")),
+        ("state 2: record or tenure", 2, "session", json!(4)),
+        ("state 3: fill Some(true)", 3, "open", json!([])),
+    ] {
+        let altered = edited(RESUME, |trace| {
+            trace["states"][i][format!("suffixCase::suffix::{name}")] = value;
+        });
+        assert_eq!(replay_resume(&altered).unwrap_err(), error);
+    }
 }
