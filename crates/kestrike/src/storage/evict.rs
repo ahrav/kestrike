@@ -92,7 +92,9 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use super::allocation::{AllocationId, Departure, Owned, RetireOutcome, retire_held};
 use super::budget::{BudgetExhausted, WorkBudget, WorkKind};
+use super::extent::ExtentLocator;
 use super::gate::GateError;
+use super::held::Held;
 use super::os::Platform;
 use super::owner::{Pool, Storage};
 use super::policy::{Domain, MARK_EXPIRED, MARK_NONE, POLICY_NONE, PendingMark, PolicySlot, Queue};
@@ -237,6 +239,10 @@ pub(crate) struct EvictReport {
     pub units: usize,
     pub scanned: usize,
     pub window: Option<Stepped>,
+    /// `room` is true when `late_units() > 1`, `self.maintain.fits()` holds,
+    /// and `makes_room` finds a run of at least `late_units()` units through
+    /// the chosen direct extent.
+    pub room: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -390,6 +396,23 @@ impl<P: Platform> Storage<P> {
                 &mut ahead,
             );
             counted = chosen.is_some_and(|victim| newest.counts(tables.domain, victim.id));
+            if let Some(victim) = &chosen
+                && let Held::Direct(extent) = tables.held(victim.id.slot().0)
+            {
+                let late = tables.late_units();
+                if late > 1 && self.maintain.fits() {
+                    let last = std::array::from_fn(|at| {
+                        let bits = self.maintain.victims[at].load(Ordering::Relaxed);
+                        ExtentLocator::from_bits(bits)
+                    });
+                    report.room = makes_room(tables, extent, late, &last);
+                }
+                let at = self.maintain.victim_at.load(Ordering::Relaxed);
+                self.maintain.victims[at % BESIDE].store(extent.bits(), Ordering::Relaxed);
+                self.maintain
+                    .victim_at
+                    .store(at.wrapping_add(1), Ordering::Relaxed);
+            }
             pay_visits(budget, report.visited);
             let priced = budget.debit_n(WorkKind::Comparison, PRICE * report.priced);
             debug_assert!(priced.is_ok(), "the pass's visits left a comparison each");
@@ -1118,6 +1141,68 @@ const VICTIMS_A_MEMBER: u64 = 4;
 
 const PREVIEW_LINKS: usize = 64;
 
+/// The room test treats up to `BESIDE` additional extents as free.
+pub(super) const BESIDE: usize = 16;
+
+pub(super) struct Preview {
+    pub(super) fit: u8,
+    /// The first candidate examined when the scan began at the member
+    /// `from` names, else [`POLICY_NONE`].
+    pub(super) first: u32,
+    /// The member the scan stopped at in the high half and its incarnation
+    /// in the low half, or [`NO_ROUND`].
+    pub(super) next: u64,
+}
+
+/// Returns the member in the high half of `cursor` while it is linked at
+/// the incarnation in the low half.
+fn standing(records: &[Record], cursor: u64) -> Option<u32> {
+    let record = records.get((cursor >> 32) as usize)?;
+    let current = word::checked(record.ident.load(Ordering::Relaxed));
+    let stands = current & word::LINKED != 0 && word::incarnation(current) == cursor as u32;
+    stands.then_some((cursor >> 32) as u32)
+}
+
+/// Returns true when `extent`, the free units and the units of `beside`
+/// form a run of `units` units around `extent` inside its part. When
+/// `extent` is shorter than `units`, `makes_room` returns false if the
+/// part-clipped search window exceeds 128 units.
+fn makes_room(
+    tables: &mut Tables<'_>,
+    extent: ExtentLocator,
+    units: u64,
+    beside: &[ExtentLocator; BESIDE],
+) -> bool {
+    let (start, len) = (extent.start_unit(), u64::from(extent.len_units()));
+    if len >= units {
+        return true;
+    }
+    let extents = tables.extents();
+    let (part_low, part_high) = extents.part_of(start);
+    let reach = units - len;
+    let low = start.saturating_sub(reach).max(part_low);
+    let high = (start + len + reach).min(part_high);
+    if high - low < units || high - low > 128 {
+        return false;
+    }
+    let mut free = extents.free_in(low, (high - low) as u32);
+    for held in beside.iter().chain([&extent]) {
+        let from = held.start_unit().max(low);
+        let to = (held.start_unit() + u64::from(held.len_units())).min(high);
+        for unit in from..to {
+            free |= 1 << (unit - low);
+        }
+    }
+    let (mut left, mut right) = (start - low, start - low);
+    while left > 0 && free >> (left - 1) & 1 == 1 {
+        left -= 1;
+    }
+    while right < high - low && free >> right & 1 == 1 {
+        right += 1;
+    }
+    right - left >= units
+}
+
 #[derive(Clone, Copy)]
 struct Newest<'a> {
     steps: &'a [AtomicU64],
@@ -1427,23 +1512,37 @@ fn prefetch_after_selection(tables: &Tables<'_>, live: &Pool, victim: usize, nex
 }
 
 impl<P: Platform> Storage<P> {
-    /// `candidates_fit` takes at most `PREVIEW_LINKS` steps and counts candidates for which `held_units` is at least `units`. It stops after examining `most` candidates for which `Newest::turns` is false. On `POLICY_NONE` or a candidate for which `Newest::turns` is true, the scan restarts at the tail the first time and stops the second time.
-    pub(super) fn candidates_fit(&self, tables: &mut Tables<'_>, units: u64, most: u8) -> u8 {
+    /// `candidates_fit` follows at most `PREVIEW_LINKS` links and examines up to `most` candidates for which `Newest::turns` is false. At `POLICY_NONE` or a candidate for which `Newest::turns` is true, the scan restarts at the tail on the first encounter and stops on the second.
+    pub(super) fn candidates_fit(
+        &self,
+        tables: &mut Tables<'_>,
+        units: u64,
+        most: u8,
+        from: u64,
+    ) -> Preview {
+        let mut preview = Preview {
+            fit: 0,
+            first: POLICY_NONE,
+            next: NO_ROUND,
+        };
         let Some(live) = self.live_pool() else {
-            return 0;
+            return preview;
         };
         let limit = self.maintain.kept_limit.load(Ordering::Relaxed);
         let kept = tables.domain.bound_since.clamp(1, limit.max(1));
         let newest = Newest::of(live, tables.domain, kept, &self.maintain.sweep);
         let records = live.records();
         let domain = *tables.domain;
-        let mut at = match domain.hand {
-            POLICY_NONE => domain.tail,
-            hand => hand,
+        let resumed = standing(records, from);
+        let mut at = match (resumed, domain.hand) {
+            (Some(member), _) => member,
+            (None, POLICY_NONE) => domain.tail,
+            (None, hand) => hand,
         };
-        let (mut fit, mut seen, mut turned) = (0, 0, false);
+        let mut examined = [ExtentLocator::from_bits(0); BESIDE];
+        let (mut seen, mut turned) = (0, false);
         for _ in 0..PREVIEW_LINKS {
-            if seen == most || (at == POLICY_NONE && turned) {
+            if seen == usize::from(most).min(BESIDE) || (at == POLICY_NONE && turned) {
                 break;
             }
             if at == POLICY_NONE {
@@ -1462,12 +1561,29 @@ impl<P: Platform> Storage<P> {
                     (turned, at) = (true, domain.tail);
                     continue;
                 }
+                if resumed.is_some() && preview.first == POLICY_NONE {
+                    preview.first = at;
+                }
+                match tables.held(at as usize) {
+                    Held::Direct(extent) => examined[seen] = extent,
+                    Held::Sequence { .. } => {
+                        let held = u64::from(tables.held_units(at as usize));
+                        preview.fit += u8::from(held >= units);
+                    }
+                }
                 seen += 1;
-                fit += u8::from(u64::from(tables.held_units(at as usize)) >= units);
             }
             at = record.prev();
         }
-        fit
+        for extent in examined {
+            let room = extent.len_units() > 0 && makes_room(tables, extent, units, &examined);
+            preview.fit += u8::from(room);
+        }
+        if let Some(record) = records.get(at as usize) {
+            let incarnation = word::incarnation(record.ident.load(Ordering::Relaxed));
+            preview.next = u64::from(at) << 32 | u64::from(incarnation);
+        }
+        preview
     }
 
     /// Asks the cache for the record of the member after `ahead`, the member
