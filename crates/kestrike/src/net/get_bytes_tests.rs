@@ -197,6 +197,27 @@ fn a_get_whose_bytes_pass_the_limit_keeps_its_slot_and_waits_while_a_smaller_get
     });
 }
 
+#[test]
+fn two_large_gets_start_their_reads_beside_two_small_gets_that_are_charged_their_record_bytes() {
+    scene_with(WIDER, &PRINCIPALS, |mut scene: Scene<'_, '_>| {
+        bounded(&mut scene, 70_000);
+        scene.refresh(0);
+        scene.refresh(1);
+        let before = accepted(&scene);
+        offer(&mut scene, 0, 0, SMALL);
+        offer(&mut scene, 0, 1, SMALL);
+        offer(&mut scene, 0, 2, LARGE);
+        offer(&mut scene, 1, 0, LARGE);
+        assert_eq!(
+            (accepted(&scene) - before, scene.owner.get_waits()),
+            (4, [0, 0]),
+            "two records of 1,000 bytes of body and two of 24,476 stand under 70,000 bytes; an owner that \
+             charged a small GET its buffer of 16,384 bytes would hold the second large GET back"
+        );
+        assert_eq!(pressures(&scene), 0, "no GET met a pressure status");
+    });
+}
+
 fn four_large_gets_of_one_client_under(limit: u64) -> usize {
     let mut waited = 0;
     scene_four_slots(FOUR_SLOTS, &PRINCIPALS, |mut scene: Scene<'_, '_>| {
