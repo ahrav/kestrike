@@ -335,8 +335,7 @@ fn a_rated_plan_takes_its_slots_shares_fill_records_rights_leases_marks_and_pool
     assert_eq!((shaped.gets, shaped.puts), (128, 32));
     assert_eq!((plan.depth(), plan.spdk().queue_depth), (192, 192));
     assert_eq!(plan.grant().operations, Some(16_000));
-    // A poll submits and takes as many commands as the table of 192 holds, where the plan of no stated rate
-    // takes 8.
+    // A poll's two bursts are the table's 192, where the plan of no stated rate keeps 8.
     let tick = plan.tick();
     assert_eq!((tick.submit_burst, tick.terminal_burst), (192, 192));
     assert_eq!(planned(&configured()).map(|plan| plan.tick()), Ok(TICK));
