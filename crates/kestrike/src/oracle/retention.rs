@@ -147,8 +147,8 @@
 //!
 //! What explains two labels of one key has to hold in one legal order. It
 //! covers each live-only label that the activated tenure uses, by a
-//! publication of that tenure, and each label it restores that a witnessed
-//! publication could have supplied as well, by one without the witness. Where
+//! publication of that tenure, and each label it restores, by a publication
+//! without the witness that the cut can hold. Where
 //! no order lands such a publication for both, the later of the two rows
 //! shows a live-only entry. The rule on a dropped cut reads two hits of a
 //! later tenure in the same way ([`revived`]). A label that the tenure
@@ -3087,10 +3087,11 @@ fn judge_cut(
 ///
 /// What explains two labels of one key has to hold in one legal order
 /// ([`lands_one_of_each`]). A label counts where it is live-only and used,
-/// and where the tenure restored it and a publication with the witness could
-/// have been its origin as well: the restore stands on a publication
-/// without it. Beside an acknowledged publication that the cut cannot hold,
-/// a restored label counts for nothing, since no witness does. Where every
+/// and where the tenure restored it: the restore stands on a publication
+/// without the witness that the cut can hold ([`held`]). An attempt behind
+/// the capture explains no restore, since the capture shows that the label
+/// had landed. Beside an acknowledged publication that the cut cannot hold,
+/// a restored label counts for nothing, since that one alone lands. Where every
 /// choice of the publications fails, the later of the two rows shows a
 /// live-only entry. A label that the tenure neither uses nor restores
 /// constrains nothing.
@@ -3260,10 +3261,9 @@ fn judge_live_only(
             continue;
         };
         let origins = reading(live, log, entry, &[]);
-        let (witnessed, by): (Vec<&Row>, Vec<&Row>) = (origins.candidates.into_iter())
-            .map(|(row, _)| row)
-            .partition(|row| row.provider.is_some());
-        if !witnessed.is_empty() && !origins.republished {
+        if !origins.republished {
+            let candidates = origins.candidates.into_iter().map(|(row, _)| row);
+            let by = candidates.filter(|row| row.provider.is_none()).collect();
             let restored = true;
             credited.push(Credited {
                 at,

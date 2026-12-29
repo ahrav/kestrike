@@ -1777,10 +1777,19 @@ fn a_publication_that_cannot_supply_a_hit_does_not_explain_it() {
 /// The same holds where the tenure restores A, which T0 attempted at version
 /// three without the witness as well, and where T1 dropped the cut and the
 /// tenure behind it reads both.
+///
+/// It holds as well where no attempt at A carries the witness. The restore of
+/// A shows that version three stands uncovered, since the cut can hold no
+/// other. A retry that T0 made behind the capture was refused, and it does
+/// not explain the restore in its place. One that T0 made ahead of the
+/// capture can. With no retry the reading of B fails by itself. With a cover
+/// of version four alone, and with A restored ahead of the cover, one order
+/// explains both.
 #[test]
 fn two_labels_of_one_key_are_explained_in_one_legal_order() {
     use super::outcome::{LoadCause, VisibilityCause};
     use super::tenure_golden::{CUT, T1, T2};
+    let live_only = "a recovery restored a live-only entry";
     fn reads_b(s: &mut Script) {
         attempt_of_b(s, 4, Some(100));
         let read = s.begin_lookup(K, ClockSample::Seconds(1));
@@ -1873,6 +1882,54 @@ fn two_labels_of_one_key_are_explained_in_one_legal_order() {
     hit_at(&mut s, 1);
     let read = Due::LiveOnly(ActionKind::Lookup);
     judges("a cover of both, B ended and never read", &s.finish(), read);
+
+    const RETRIES_A: Rows = |s| attempt(s, 6, None);
+    let restored = Some((ActionKind::Restore, Some(A)));
+    let read = Some((ActionKind::Lookup, Some(B)));
+    for (case, ahead, behind, covers, due) in [
+        (
+            "a retry behind the capture",
+            OMITS,
+            RETRIES_A,
+            EITHER,
+            restored,
+        ),
+        ("no retry", OMITS, OMITS, EITHER, read),
+        ("a retry ahead of it", RETRIES_A, OMITS, EITHER, None),
+        ("a cover of B alone", OMITS, RETRIES_A, COVERS_B, None),
+    ] {
+        for restores_first in [false, true] {
+            let mut s = Script::new();
+            OF_A(&mut s);
+            ahead(&mut s);
+            s.untrusted_next(K);
+            attempt_of_b(&mut s, 2, None);
+            s.captured(RECOVERED, (K, A), CUT, (0, 1));
+            s.captured(RECOVERED, (K, B), CUT, (0, 2));
+            behind(&mut s);
+            s.activate(RECOVERED, Some(T1), Some(CUT));
+            if restores_first {
+                RESTORES(&mut s);
+            }
+            reads_b(&mut s);
+            covers(&mut s);
+            if !restores_first {
+                RESTORES(&mut s);
+            }
+            let history = s.finish();
+            let case = format!("no witness of A, {case}, A restored first {restores_first}");
+            let failed = match check(&history) {
+                Verdict::Pass(_) => None,
+                Verdict::Violation(failed) => {
+                    assert_eq!(failed.rule.text(), live_only, "{case}");
+                    let row = history.rows().iter().rfind(|row| row.op == failed.op);
+                    row.map(|row| (row.kind, row.label))
+                }
+                verdict @ Verdict::Inconclusive(_) => panic!("{case}: {verdict:?}"),
+            };
+            assert_eq!(failed, due.filter(|_| !restores_first), "{case}");
+        }
+    }
 }
 
 /// A removal of a live-only entry's label in T1, which restores nothing of
