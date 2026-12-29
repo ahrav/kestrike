@@ -372,7 +372,7 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
             }
         };
         let functions = || self.shown_stopped(env, owners);
-        match several::close(ran, functions, registration, &watchdog) {
+        match several::close(ran, functions, registration, &watchdog, None) {
             Closed::Released { mark: back, .. } => {
                 *mark = back;
                 self.ran.extend([

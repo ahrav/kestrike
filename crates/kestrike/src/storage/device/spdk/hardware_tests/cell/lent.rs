@@ -416,7 +416,7 @@ pub(super) fn held(
         }
     };
     // The environment was allowed the controller alone, so the process holds no network function to show stopped.
-    match several::close(ran, || Ok(()), registration, &watchdog) {
+    match several::close(ran, || Ok(()), registration, &watchdog, None) {
         Closed::Released { .. } => (Ok(served), End::Whole),
         Closed::Kept { held, drive, left } => {
             std::mem::forget((drive, left));
