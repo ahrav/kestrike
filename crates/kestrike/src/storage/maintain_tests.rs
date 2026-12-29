@@ -1644,7 +1644,7 @@ fn headroom_eviction_and_its_reclaim_debit_no_io() {
 /// eight-unit target above the seven free units nine one-unit objects
 /// leave, and the 35-slot target above their 31 free slots, the first
 /// in-flight unit meets the unit target while the slot target stays short;
-/// one headroom stage commits the four victims the slot target takes.
+/// two headroom stages commit the four victims the slot target takes, two each.
 /// Headroom eviction stops when free plus in-flight slots reach the slot
 /// target.
 #[test]
@@ -1665,7 +1665,7 @@ fn headroom_commits_victims_up_to_the_slot_target_and_an_expired_member_stands_o
     }
     // The first victim meets the unit target; the slot target takes four.
     let domain = storage.domain_report().unwrap();
-    assert_eq!((first.evicted, evictions), (4, 4), "{domain:?}");
+    assert_eq!((first.evicted, evictions), (2, 4), "{domain:?}");
     assert_eq!((domain.in_flight, domain.in_flight_units), (4, 4));
     assert_eq!(domain.free_units + domain.in_flight_units, 11);
     assert_eq!(domain.free_slots + domain.in_flight, min_free_slots);
@@ -4430,4 +4430,82 @@ fn every_fill_read_inside_a_tenth_of_the_pool_behind_its_publication_is_found() 
             reads.len()
         );
     }
+}
+
+/// A volume of 64 units under a low-unit mark of 16 that held 63 residents of one unit, less the residents of
+/// `freed`, whose units have returned.
+fn pool_under_a_mark_of_sixteen(freed: &[u8]) -> Storage<TestPlatform> {
+    let body_cap = 4 * crate::storage::IO_UNIT - 2048;
+    let storage = storage_arena(64, Some(watermarks(16, 1)), body_cap, 1, 0, 96);
+    for n in 1..=63u8 {
+        publish_big(&storage, n);
+    }
+    for &n in freed {
+        super::attempt_tests::invalidate(&storage, &key(n)).unwrap();
+    }
+    let _ = storage.certify(&mut generous()).unwrap();
+    storage.service(&mut generous()).unwrap();
+    storage
+}
+
+#[test]
+fn a_call_takes_two_victims_from_a_volume_under_its_mark_unless_a_fill_waits_or_half_the_mark_is_gone()
+ {
+    const APART: [u8; 9] = [2, 9, 16, 23, 30, 37, 44, 51, 58];
+    let storage = pool_under_a_mark_of_sixteen(&APART);
+    let at_rest = storage.domain_report().unwrap();
+    assert_eq!(
+        (
+            at_rest.free_units,
+            at_rest.longest_run,
+            at_rest.kept_run,
+            at_rest.members
+        ),
+        (10, 1, 0, 54),
+        "premise: ten free units lie apart, six under the mark and two over half of it, and no fill asked for a run"
+    );
+    let calls: Vec<usize> = (0..4).map(|_| maintain(&storage).evicted).collect();
+    assert_eq!(
+        calls,
+        [2, 2, 2, 0],
+        "the six units the volume lacks leave in three calls. The wrong form takes the six in the first call"
+    );
+
+    let storage = pool_under_a_mark_of_sixteen(&APART);
+    assert_eq!(maintain(&storage).evicted, 2);
+    for n in 64..=66u8 {
+        publish_big(&storage, n);
+    }
+    let calls: Vec<usize> = (0..4).map(|_| maintain(&storage).evicted).collect();
+    assert_eq!(
+        calls,
+        [3, 2, 2, 0],
+        "three fills behind the first call take three units, so the second call takes three victims and leaves \
+         the volume as short as the first left it. The wrong form takes two victims in each call whatever \
+         arrived, and its free units fall with each fill"
+    );
+
+    let storage = pool_under_a_mark_of_sixteen(&APART);
+    let refused = storage
+        .reserve(
+            Some(0),
+            Some(4 * crate::storage::IO_UNIT - 2048),
+            &mut generous(),
+        )
+        .map(drop);
+    assert_eq!(refused, Err(ReserveError::PayloadFull));
+    assert_eq!(storage.domain_report().unwrap().kept_run, 4);
+    let first = maintain(&storage).evicted;
+    assert!(
+        first >= 6,
+        "a fill of four units found no run, so the first call takes the six units the volume lacks: {first}"
+    );
+
+    let storage = pool_under_a_mark_of_sixteen(&APART[..3]);
+    assert_eq!(storage.domain_report().unwrap().free_units, 4);
+    assert_eq!(
+        maintain(&storage).evicted,
+        12,
+        "four free units are under half of the mark, so the first call takes the twelve units the volume lacks"
+    );
 }

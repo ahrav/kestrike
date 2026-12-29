@@ -1527,7 +1527,23 @@ fn a_record_of_an_earlier_boot_of_this_instance_ends_the_run_with_status_2_and_n
             let release = format!(": kestrike-bind --release --state-dir {state}");
             assert!(printed[1].ends_with(&release), "{stderr}");
         } else {
-            assert_eq!(printed, ["kestrike-soak: mappings: Instance"]);
+            let record = fs::canonicalize(&*dir).unwrap().join("mappings");
+            let record = record.display();
+            let expected = [
+                "kestrike-soak: mappings: Instance".to_owned(),
+                format!(
+                    "kestrike-soak: cause: the record {record} holds another instance ID than \
+                     /sys/devices/virtual/dmi/id/board_asset_tag reads on this host, as a record \
+                     written on another instance does"
+                ),
+                format!(
+                    "kestrike-soak: remedy: where the binding meant belongs to another directory, \
+                     give KESTRIKE_MAPPINGS the mappings path of that one; otherwise escalate with \
+                     this output to the owner of the host's bindings, and leave the record {record} \
+                     in place"
+                ),
+            ];
+            assert_eq!(printed, expected);
         }
         assert_eq!(fs::read(&mappings).unwrap(), bytes, "{case}");
         assert!(

@@ -241,7 +241,7 @@ fn checks() -> Vec<(String, Check)> {
     rows
 }
 
-fn pages(entry: VolumeEntry) -> Vec<String> {
+pub(super) fn pages(entry: VolumeEntry) -> Vec<String> {
     let catalog = catalog();
     let rows = catalog["rows"].as_array().unwrap();
     let report = |row: &&serde_json::Value| row["source"] == "report";

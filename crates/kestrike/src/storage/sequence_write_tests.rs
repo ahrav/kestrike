@@ -554,6 +554,11 @@ fn a_failed_sequence_at_the_hold_cap_holds_the_failed_extent_it_pops_first_and_r
         "the last extent, popped first, takes the last entry, and the full set refuses the first extent"
     );
     assert_eq!(
+        storage.pool_report().map(|report| report.holds_refused),
+        Some(1),
+        "the pool counts the first extent's refused hold alone: no command of the second extent failed"
+    );
+    assert_eq!(
         pool(&storage).0.free / IO_UNIT,
         free - held as usize,
         "the replacement's other extents are free again"

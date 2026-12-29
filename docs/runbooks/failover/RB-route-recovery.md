@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 117 |
+| Revision | 118 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `shard-recovering`, `fresh-refused`, `owner-stalled`, `owner-ended-fault`, `metadata-unsupported`, `first-format-held`, `record-uncompletable`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
@@ -179,7 +179,7 @@ the seal and is at most 3 s old, and the next start's first status takes that
 status's place a backoff of 1 s or more and the launch behind the end. Where no sealed report has carried the
 last status's count of refused starts when that first status takes its place, the agent keeps the last status,
 and the next sealed report carries its entry in place of the next start's own, once for the tenure
-(`keep_refused` in `host/agent.rs`). So the page comes with the first report sealed behind the tenure's last
+(`keep_last` in `host/agent.rs`). So the page comes with the first report sealed behind the tenure's last
 status, or with the second. It comes with the first where that seal falls within 3 s of the status or behind
 the next start's first status, and with the second where the first seal falls more than 3 s behind the status
 and ahead of the next start's first status. A next start whose first status reaches the agent behind the second
