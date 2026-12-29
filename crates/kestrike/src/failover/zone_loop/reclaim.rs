@@ -2137,9 +2137,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.fences.get(&shard)?.from_us
     }
 
-    pub(crate) fn fence_kept(&self, shard: Shard) -> Option<u64> {
+    /// Whether the fence of `shard` keeps a first listing, and the time it holds the listing under.
+    pub(crate) fn fence_kept(&self, shard: Shard) -> Option<Option<u64>> {
         let fencing = self.fences.get(&shard)?;
-        fencing.kept.as_ref().map(|(at, _)| *at)
+        fencing.kept.as_ref().map(|(at, _)| Some(*at))
     }
 
     pub(crate) fn fence_origin(&self, shard: Shard) -> Option<u64> {

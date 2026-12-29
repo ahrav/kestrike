@@ -101,7 +101,7 @@ fn flip_tick_over(ahead: impl FnOnce(&mut Cell, &Lost)) -> (Cell, Lost) {
     ahead(&mut cell, &lost);
     let mut kept = None;
     for _ in 0..FLIP_TICKS {
-        kept = cell.zone.fence_kept(shard(1));
+        kept = cell.zone.fence_kept(shard(1)).flatten();
         if kept.is_some() {
             break;
         }
@@ -1405,7 +1405,7 @@ fn relisting_behind_a_shed_gone_row(stated: bool) {
             let unknown = Err(ReconcileError::Store(StoreError::Unknown));
             assert_eq!(flipped_by_peer, unknown, "peer {peer}");
         } else {
-            let kept = cell.zone.fence_kept(shard(1));
+            let kept = cell.zone.fence_kept(shard(1)).flatten();
             let kept = kept.expect("the fence keeps a first listing");
             while cell.now_us < kept + SETTLE_US {
                 turn(&mut cell);
@@ -1489,7 +1489,7 @@ fn moved_each_settle_period(cell: &mut Cell, lost: &Lost, keys: &[Key]) -> (u64,
     assert!(staged < deadline);
     let mut moves = keys.iter().cycle();
     for _ in 0..FLIP_TICKS {
-        let kept = cell.zone.fence_kept(shard(1));
+        let kept = cell.zone.fence_kept(shard(1)).flatten();
         if kept.is_some_and(|kept| cell.now_us >= kept + SETTLE_US) {
             let key = *moves.next().unwrap();
             written_back(cell.store().clone(), key)();
@@ -2283,7 +2283,7 @@ fn a_peer_s_flip_parked_at_the_version_that_refused_a_loop_s_barrier_is_refused_
             let world = &mut peer.fixture.world;
             stalled.actuate(&gate, &theirs, peer.now_us, world).unwrap();
             turn(&mut peer);
-            kept = peer.zone.fence_kept(shard(1));
+            kept = peer.zone.fence_kept(shard(1)).flatten();
         }
         assert!(!flipped(&peer, &lost));
         let owner = instance(lost.owner.get());
@@ -2317,7 +2317,7 @@ fn a_peer_s_flip_parked_at_the_version_that_refused_a_loop_s_barrier_is_refused_
         let mut kept = None;
         while kept.is_none_or(|kept| cell.now_us < kept + SETTLE_US) {
             assert_eq!(turn(cell).detaches, []);
-            kept = cell.zone.fence_kept(shard(1));
+            kept = cell.zone.fence_kept(shard(1)).flatten();
         }
         park(cell, Key::Shard(shard(1)));
         turn(cell);
@@ -3201,7 +3201,7 @@ fn flip_tick_beside(third: Host) -> (Cell, Lost) {
     named(&mut cell);
     let mut kept = None;
     for _ in 0..FLIP_TICKS {
-        kept = cell.zone.fence_kept(shard(1));
+        kept = cell.zone.fence_kept(shard(1)).flatten();
         if kept.is_some() {
             break;
         }
@@ -3229,7 +3229,7 @@ fn the_mark_binds_the_owner_s_looked_up_instance_and_the_retirement_ends_that_en
     named(&mut cell);
     let mut kept = None;
     for _ in 0..FLIP_TICKS {
-        kept = cell.zone.fence_kept(shard(1));
+        kept = cell.zone.fence_kept(shard(1)).flatten();
         if kept.is_some() {
             break;
         }
@@ -3636,7 +3636,7 @@ fn relisting_by_a_stated_instance(bound: bool, silent: bool) {
     }
     let mut kept = None;
     for _ in 0..FLIP_TICKS {
-        kept = cell.zone.fence_kept(shard(1));
+        kept = cell.zone.fence_kept(shard(1)).flatten();
         if kept.is_some() {
             break;
         }
@@ -3733,7 +3733,7 @@ fn a_relisting_that_a_displaced_host_first_states_beside_a_failed_records_read_b
     named(&mut cell);
     let mut kept = None;
     for _ in 0..FLIP_TICKS {
-        kept = cell.zone.fence_kept(shard(1));
+        kept = cell.zone.fence_kept(shard(1)).flatten();
         if kept.is_some() {
             break;
         }
@@ -3853,7 +3853,7 @@ fn flip_tick_beside_enrolled(third: Host) -> (Cell, Lost) {
     named(&mut cell);
     let mut kept = None;
     for _ in 0..FLIP_TICKS {
-        kept = cell.zone.fence_kept(shard(1));
+        kept = cell.zone.fence_kept(shard(1)).flatten();
         if kept.is_some() {
             break;
         }
@@ -3925,7 +3925,7 @@ fn the_barrier_ends_the_standby_s_entry_with_its_looked_up_instance_and_the_flip
     named(&mut cell);
     let mut kept = None;
     for _ in 0..FLIP_TICKS {
-        kept = cell.zone.fence_kept(shard(1));
+        kept = cell.zone.fence_kept(shard(1)).flatten();
         if kept.is_some() {
             break;
         }
@@ -4262,7 +4262,7 @@ fn a_second_loop_with_no_fence_writes_the_barrier(behind: Behind) {
     };
     let mut kept = None;
     for _ in 0..FLIP_TICKS {
-        kept = cell.zone.fence_kept(shard(1));
+        kept = cell.zone.fence_kept(shard(1)).flatten();
         if kept.is_some() {
             break;
         }
@@ -4429,7 +4429,7 @@ fn standing_barrier(span: Span) -> (Vec<u64>, bool) {
     };
     let mut kept = None;
     for _ in 0..FLIP_TICKS {
-        kept = cell.zone.fence_kept(shard(1));
+        kept = cell.zone.fence_kept(shard(1)).flatten();
         if kept.is_some() {
             break;
         }

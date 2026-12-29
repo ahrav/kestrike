@@ -93,7 +93,7 @@ fn generation_once(cell: &Cell, lost: &Lost) {
 
 fn kept(cell: &mut Cell) -> u64 {
     for _ in 0..FLIP_TICKS {
-        if let Some(at) = cell.zone.fence_kept(shard(1)) {
+        if let Some(at) = cell.zone.fence_kept(shard(1)).flatten() {
             return at;
         }
         turn(cell);
@@ -230,7 +230,11 @@ fn an_unreadable_entry_or_a_failed_listing_drops_the_first_listing() {
             Some(Verdict::Wait(Reason::Settling)),
             "{unread:?}"
         );
-        assert_eq!(cell.zone.fence_kept(shard(1)), Some(clean.at), "{unread:?}");
+        assert_eq!(
+            cell.zone.fence_kept(shard(1)),
+            Some(Some(clean.at)),
+            "{unread:?}"
+        );
         let turns = turns_to_flip(&mut cell, &lost);
         let (last, waits) = turns.split_last().unwrap();
         for waited in waits {
@@ -332,7 +336,7 @@ fn a_whole_listing_that_holds_the_volume_with_no_attachment_keeps_the_first_list
     assert!(row.is_some_and(|row| row.attachments.is_empty()), "{row:?}");
     world.faults.surveys.push_back(rows);
     let standing = turn(&mut cell);
-    assert_eq!(cell.zone.fence_kept(shard(1)), Some(at));
+    assert_eq!(cell.zone.fence_kept(shard(1)), Some(Some(at)));
     let turns = turns_to_flip(&mut cell, &lost);
     let flip_at = turns.last().unwrap().at;
     assert_eq!(
@@ -734,7 +738,12 @@ fn a_fence_past_its_bound_alarms_on_ticks_whose_write_and_call_budgets_are_spent
         assert!(!flipped(&cell, &lost), "{}", waited.at);
         assert_eq!(receipt(&cell, 1).unwrap().attempt, 1);
         let kept_now = cell.zone.fence_kept(shard(1));
-        assert_eq!(kept_now, (waited.at < bound).then_some(at), "{}", waited.at);
+        assert_eq!(
+            kept_now,
+            (waited.at < bound).then_some(Some(at)),
+            "{}",
+            waited.at
+        );
     }
     assert_eq!(alarms, 2);
     (cell.bounds, cell.zone.bounds) = (bounds.clone(), bounds);
@@ -1393,7 +1402,7 @@ fn a_binding_the_displaced_record_gains_between_the_two_listings_restarts_the_pa
         Some(Replaced::Flipped)
     );
     assert!(cell.store().0.borrow().flips.is_empty());
-    assert_eq!(cell.zone.fence_kept(shard(1)), Some(refused.at));
+    assert_eq!(cell.zone.fence_kept(shard(1)), Some(Some(refused.at)));
 }
 
 #[test]
@@ -1406,7 +1415,7 @@ fn a_relisting_another_step_reads_drops_the_first_listing_and_postpones_the_flip
         let relisted = [unread.unwrap_or(owner.as_str()).to_owned()];
         let beside = cell.shard(2).active;
         cell.zone.saw(&mut fresh, beside, &relisted);
-        assert_eq!(cell.zone.fence_kept(shard(1)), Some(at), "{unread:?}");
+        assert_eq!(cell.zone.fence_kept(shard(1)), Some(Some(at)), "{unread:?}");
         cell.zone.saw(&mut fresh, lost.active, &relisted);
         assert_eq!(cell.zone.fence_kept(shard(1)), None, "{unread:?}");
         let seen = cell.now_us;
@@ -3147,9 +3156,9 @@ fn a_fence_listing_takes_its_survey_s_clock_reading_under_a_later_actuation() {
     at = short + TICK_US;
     late_round(&mut cell, at, late);
     let first = cell.zone.fence_kept(shard(1));
-    assert_eq!(first, Some(at), "the first listing's survey");
+    assert_eq!(first, Some(Some(at)), "the first listing's survey");
     at += TICK_US;
-    let boundary = first.unwrap() + SETTLE_US;
+    let boundary = first.flatten().unwrap() + SETTLE_US;
     while at + TICK_US < boundary {
         late_round(&mut cell, at, late);
         assert!(!flipped(&cell, &lost), "{at}");

@@ -767,7 +767,7 @@ pub(super) fn fenced(cell: &mut Cell) -> VolumeId {
     let spare = named(cell);
     let settle_us = cell.bounds.config().detach_settle_us;
     for _ in 0..FLIP_TICKS {
-        let kept = cell.zone.fence_kept(shard(1));
+        let kept = cell.zone.fence_kept(shard(1)).flatten();
         if kept.is_some_and(|at| cell.now_us >= at + settle_us) {
             return spare;
         }

@@ -1123,7 +1123,7 @@ fn two_loops_over_a_relisting() -> Pair {
             .actuate(&gate, &theirs, ahead.now_us, world)
             .unwrap();
         turn(&mut ahead);
-        kept = ahead.zone.fence_kept(shard(1));
+        kept = ahead.zone.fence_kept(shard(1)).flatten();
     }
     let owner = instance(lost.owner.get());
     ahead.fixture.world.attach(lost.active, owner);
