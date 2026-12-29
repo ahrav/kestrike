@@ -7591,11 +7591,8 @@ fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_
     assert_eq!(bounds, (1_835_008, 1_835_008, 1_835_008, 1_835_008));
     CapturePolicy::new(widest, 0, &mut side).expect("the largest side list alone");
     let sum = read + warm + side.used();
-    // Every block of the one suffix is charged, 736,324,131 bytes, where the records of 1,027 were: the sum with
-    // both guards at their limit stands under three halves of the least allowance, and the plan's allowance adds
-    // the coverage's share and the arena to it.
     assert_eq!(blocks, 16_387);
-    let bound = 3 * BUDGET / 2;
+    let bound = BUDGET + (16 << 20);
     assert!(sum <= bound, "{read} + {warm} + {}", side.used());
     assert!(bound - sum < 32 << 20, "{sum}");
 }
@@ -7781,7 +7778,7 @@ fn a_shard_created_at_the_coverage_ceiling_loads_every_page_full_inside_a_warm_s
         "the pages' entries add no byte to the attach's charge"
     );
     assert!(past + beside <= plan.allowance(), "{past} + {beside}");
-    assert!(within < shares, "{within} < {shares}");
+    assert_eq!(within, shares, "the split of the blocks over suffixes");
     assert!(
         shares + beside <= plan.allowance(),
         "four suffixes: {shares} + {beside}"
@@ -9998,11 +9995,11 @@ fn the_plan_admits_a_sizing_at_an_engine_bytes_of_its_charge_and_refuses_it_one_
         "needs more than one owner or a larger `engine_bytes`, which the host's memory bounds";
     assert!(past.refusal.contains(lifted), "{}", past.refusal);
     let most = keyed(1_834_944, ENGINE_BYTES).expect("the default's most keys");
-    assert_eq!(most.budgets(), 3_061_870_620);
+    assert_eq!(most.budgets(), 2_533_399_074);
     let plan = keyed(1_835_008, 303_971_664).expect("the sizing plans at its charge");
     assert_eq!(plan.storage.engine_budget().limit(), 303_971_664);
     let start = plan.allowance() as u64;
-    assert!(start > 3 << 29, "{start}");
+    assert!(start > 1 << 30, "{start}");
     assert_eq!(plan.budgets(), 303_971_664 + (1 << 30) + start);
     let under = keyed(1_835_008, 303_971_663).expect_err("one byte under the charge");
     assert_eq!(under.keys, named);
@@ -10040,7 +10037,7 @@ fn the_capture_s_headroom_stands_at_one_gib_under_the_absent_key_the_start_s_all
     // share beside the entries' terms.
     assert_eq!(
         found,
-        [1_719_587_740, 1_713_543_201, 1_709_054_521, 1_709_054_521]
+        [1_191_116_194, 1_185_071_655, 1_180_582_975, 1_180_582_975]
     );
     let small = sized(1 << 30, KIB, 100_000).expect("the sizing plans");
     let flat = (small.allowance(), small.headroom(), small.budgets());
@@ -10152,8 +10149,8 @@ fn a_warm_attach_past_the_default_s_keys_fits_the_plan_s_allowance_beside_the_st
     let bytes = 64_u64 << 30;
     let rows = [
         (None, 100_000_u64, 1_u64 << 30, false),
-        (None, 1_880_000, 1 << 30, true),
-        (None, 2_050_000, 1 << 30, true),
+        (None, 1_880_000, 1 << 30, false),
+        (None, 2_050_000, 1 << 30, false),
         (Some(DeviceKind::Nvme), 2_050_000, 1 << 30, true),
         (None, 8_000_000, 2 << 30, true),
     ];
@@ -10267,7 +10264,7 @@ fn the_start_s_allowance_is_the_warm_terms_over_the_arena_s_own_charge_and_grows
             ..configured()
         })
     };
-    let grown = 73 << 20;
+    let grown = 768 << 20;
     let rows = [
         (8_u64 << 30, 4_096, ENGINE_BYTES, false),
         (64 << 30, 8_000_000, 2 << 30, true),

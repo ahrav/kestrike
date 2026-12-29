@@ -348,7 +348,7 @@ impl Recorder {
         warm.suffix_tails = load.suffix.tails.len() as u32 - warm.suffix_closed;
         let behind = load.suffix.behind.iter();
         warm.suffix_behind = behind.fold(0, |sum, (_, count)| sum.saturating_add(*count));
-        warm.suffix_dropped = load.suffix.dropped.len() as u64;
+        warm.suffix_dropped = load.suffix.dropped;
         warm.suffix_unread = load.suffix.unread.len() as u64;
         warm.suffix_wide = load.suffix.wide;
         warm.first_unread_lsn = load.suffix.first_missed;

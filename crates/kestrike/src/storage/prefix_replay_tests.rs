@@ -710,7 +710,7 @@ impl Driver {
         .map_err(|refusal| format!("recover: {refusal:?}"))?;
         drive(&mut reader, &image, |_| 0);
         let slot = Inline::load(reader);
-        let withheld = slot.slot_withheld > 0 || !slot.suffix.withheld.is_empty();
+        let withheld = slot.slot_withheld > 0 || slot.suffix.withheld > 0;
         match (&slot.damage, slot.load()) {
             (None, GuardedLoad::Warm(_)) if withheld || !slot.installable() => {
                 Err("recover: a load that does not install".into())

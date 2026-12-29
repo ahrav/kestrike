@@ -8278,7 +8278,7 @@ fn a_checkpoint_unit_waits_from_a_journal_command_s_posted_error_until_its_retry
 #[test]
 fn a_journal_command_that_the_device_tears_ahead_of_its_first_block_reads_as_the_tail_by_the_command_its_blocks_name()
  {
-    use super::super::super::recovery::delta_replay::replay;
+    use super::super::super::recovery::delta_replay_oracle::replay;
     use super::super::super::recovery::delta_replay_tests::limits;
     use super::super::super::recovery::delta_tests::wide;
     let _kind = of_hdd();

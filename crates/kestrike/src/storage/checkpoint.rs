@@ -70,7 +70,8 @@ pub use super::recovery::checkpoint::{
 };
 use super::recovery::delta::blocks as delta_blocks;
 pub use super::recovery::delta::removes_a_block;
-use super::recovery::delta_replay::{bytes as replay_bytes, region_end, replayed};
+use super::recovery::delta_replay::{region_end, replayed};
+use super::recovery::held::Bound;
 pub use super::recovery::suffix::SuffixLimits;
 use super::recovery::suffix::widest_span;
 use super::recovery::{CaptureEntry, CaptureError};
@@ -1758,7 +1759,7 @@ fn planted_unknown() -> bool {
 }
 
 /// The upper bound of [`SlotReader`]'s `windows`. A slot read holds a window from its issue until every destination
-/// applied its facts, and a suffix read from its issue until the read completes.
+/// applied its facts, and a suffix read from its issue until it lands, or, behind `LANDED_READS` landed ones, until a replay job took one.
 pub const WINDOWS: usize = 2 * READ_DEPTH;
 
 const LOST_UNITS: usize = 4;
@@ -1882,14 +1883,13 @@ impl SlotReader {
         (limits, destinations): (&LoadLimits, usize),
         (read_len, windows): (u64, usize),
     ) -> Result<usize, ReaderRefusal> {
-        let runs =
-            || replayed(ancestry, cut, layout).map(|lsns| lsns.end.saturating_sub(lsns.start));
-        runs()
-            .try_fold(0u64, u64::checked_add)
-            .ok_or(ReaderRefusal::Slot)?;
-        let suffixes = runs().try_fold(0usize, |sum, blocks| {
-            sum.checked_add(replay_bytes(blocks, limits.extents)?)
-        });
+        let mut runs = replayed(ancestry, cut, layout);
+        runs.try_fold(0u64, |sum, run| {
+            sum.checked_add(run.end.saturating_sub(run.start))
+        })
+        .ok_or(ReaderRefusal::Slot)?;
+        let suffixes =
+            Bound::of(ancestry, cut, layout, limits).and_then(|bound| bound.bytes(read_len));
         let windows = (windows, read_len as usize);
         SlotDecode::bytes(
             (named.units, layout.slot_units),

@@ -2113,52 +2113,74 @@ fn the_sizing_page_states_the_plan_s_figures() {
          {wait} microseconds each wrote 1,998 to 2,001 blocks a second at each pace"
     ));
     let margin = SUFFIX.margin;
-    // A publication of one extent takes 16 bytes of part header and 80 of body, and a replay holds 865 bytes for
-    // its record and 120 for its extent: the storage's own case works the same sums against its charge.
-    let (room, taken, held) = (delta_room() as u64, 16 + 72 + 8, 865 + 120);
-    let records = |blocks: u64| (blocks * room * held).div_ceil(taken);
-    let parts = 2 * room.div_ceil(16) * 32;
-    let charged = |blocks: u64| blocks * IO_UNIT as u64 + parts + records(blocks);
+    let (room, taken) = (delta_room() as u64, 16 + 72 + 8);
+    let fixed = 2 * room.div_ceil(16) * 32 + 255 * 55 * 168 + 1_024 * (96 + 64) + 32 * 262_144;
+    let replayed = |blocks: u64, slots: u64| {
+        let (mut left, mut sum) = (blocks * room, 0);
+        let kinds = [
+            (48, 8, 1 << 18),
+            (300, taken, slots),
+            (136, 57, slots),
+            (212, taken, 3 * slots),
+        ];
+        for (held, payload, most) in kinds {
+            let count = left.div_ceil(payload).min(most);
+            sum += count * held;
+            left = left.saturating_sub(count * payload);
+        }
+        sum + 192 * blocks + fixed
+    };
+    let slots = |keys: u64| u64::from(sized(64 * GIB, keys, 1024).layout.entries);
+    let (few_keys, many_keys) = (480_000, 1_834_944);
+    let longer = 65_539;
     page.states(&format!(
-        "{} bytes for the block and {} bytes for its records, the {held} bytes that a replay holds for a \
-         publication of one extent over the {taken} bytes that record takes of the block. A full region of \
-         {} blocks is charged {} bytes and one of {few} blocks {}",
-        grouped(IO_UNIT as u64),
-        grouped(records(1)),
-        grouped(delta),
-        grouped(charged(delta)),
-        grouped(charged(few))
+        "A replay is charged for what the records of its blocks can leave standing: 262,144 extents of 48 bytes for \
+         publications of more extents than one, then 300 bytes for a publication of one extent that can live, at \
+         most one a slot, 136 for a removal that names an entry of the checkpoint, at most one for each of its \
+         entries, and 212 for a publication past the slots that no removal names, at most the slots again for \
+         each suffix behind the first. It counts them in that order as far as the blocks' payload holds them, 8 \
+         bytes of it an extent, {taken} a publication and 57 a removal, and adds 192 bytes a block and {} bytes.",
+        grouped(fixed)
     ));
-    let quarter = delta / 4;
-    let four = 3 * charged(quarter) + charged(delta - 3 * quarter);
+    let lifted = |keys: u64, kind: Option<DeviceKind>| {
+        let config = configured(64 * GIB, keys, 1_024, 1 << 30).expect("the sizing configures");
+        let mapped = kind.map(crate::host::recover_reach_tests::mapped);
+        let plan = Plan::of(&config, CpuSet::empty(), mapped.as_ref());
+        plan.expect("the sizing plans")
+    };
+    for keys in [few_keys, many_keys] {
+        let asked = [None, Some(DeviceKind::Nvme), Some(DeviceKind::Hdd)];
+        let asked = asked.map(|kind| grouped(lifted(keys, kind).allowance() as u64));
+        let held = u64::from(lifted(keys, None).layout().entries);
+        page.states(&format!(
+            "| {} | {} | {} | {} | {} | {} |",
+            grouped(keys),
+            asked[0],
+            asked[1],
+            asked[2],
+            grouped(replayed(delta, held)),
+            grouped(replayed(longer, held))
+        ));
+    }
     let share = BUDGET as u64 / 5;
     page.states(&format!(
-        "A full delta region in four suffixes is {} bytes of a warm start's charges, and the coverage's share \
-         {}.",
-        grouped(four),
+        "A full delta region in four suffixes is {} bytes of a warm start's charges at 1,000,000 keys, and the \
+         coverage's share {}.",
+        grouped(replayed(delta, slots(1_000_000))),
         grouped(share)
     ));
     let flat = BUDGET as u64;
     let allowed = |keys: u64| sized(64 * GIB, keys, 1024).allowance as u64;
     let most = most_keys(64 * GIB, 1024);
-    assert_eq!([allowed(4_096), allowed(93_000)], [flat; 2]);
-    let (million, full) = (allowed(1_000_000), allowed(most));
-    let sentence = format!(
+    assert_eq!([allowed(4_096), allowed(1_000_000)], [flat; 2]);
+    page.states(&format!(
         "On a volume of 64 GiB with objects of 1,024 bytes the allowance is {} bytes at 4,096 keys and at \
-         93,000, {} at 1,000,000 and {} at {}, the most keys the absent `engine_bytes` admits there.",
+         1,000,000, and {} at {}, the most keys the absent `engine_bytes` admits there. An owner of 1,000,000 \
+         keys or fewer asks what it asked under the earlier charge.",
         grouped(flat),
-        grouped(million),
-        grouped(full),
+        grouped(allowed(most)),
         grouped(most)
-    );
-    page.states(&sentence);
-    let sentence = format!(
-        "28 owners of 1,000,000 keys ask {} bytes more for their starts than under that charge, and 219 such \
-         owners {}.",
-        grouped(28 * (million - flat)),
-        grouped(219 * (million - flat))
-    );
-    page.states(&sentence);
+    ));
     page.states(&format!(
         "A block holds {} bytes of records with their part headers: a publication takes {taken} of them, a \
          removal 73 and a replacement 153.",
@@ -2872,15 +2894,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     let prefix = |earlier: bool| local(million, hdd, earlier).layout().units * unit;
     let charged = |kind, earlier| local(million, kind, earlier).allowance() as u64;
-    let more = charged(hdd, false) - charged(hdd, true);
-    assert_eq!(more, charged(nvme, false) - charged(nvme, true));
     page.states(&format!(
-        "The longer region adds {} bytes to the prefix and, for an owner of {} keys of 1,024 bytes on 64 GiB, {} \
-         bytes to the most a start charges, since a warm start is charged the records of every block of a full \
-         region: on `hdd` {} bytes over {} blocks where {} take {}, and on `nvme` {} where they take {}.",
+        "The longer region adds {} bytes to the prefix, and a warm start is charged for what the records of a \
+         full region can leave standing: for an owner of {} keys of 1,024 bytes on 64 GiB a start asks {} bytes \
+         at the most on `hdd` over {} blocks where {} take {}, and on `nvme` {} where they take {}.",
         grouped(prefix(false) - prefix(true)),
         grouped(million),
-        grouped(more),
         grouped(charged(hdd, false)),
         grouped(longer),
         grouped(delta),

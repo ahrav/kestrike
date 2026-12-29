@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use super::capture::CaptureEntry;
 use super::delta::*;
 use super::delta_replay::*;
+use super::delta_replay_oracle::{Report, SuffixLoad, alike, bytes, replay};
 use super::delta_tests::{
     SESSION, block, packed, packed_as, packed_at, packed_in, packed_sectored, push, remove,
     renamed, shard, wide,
@@ -97,12 +98,12 @@ pub(crate) fn limits() -> LoadLimits {
 
 impl Medium {
     /// The suffix-only replay of `ancestry` from `cut`, as [`Medium::replay`] reads it.
-    fn patch(&self, cut: u64, ancestry: &[Suffix]) -> (Vec<CaptureEntry>, SuffixReport, Patch) {
+    fn patch(&self, cut: u64, ancestry: &[Suffix]) -> (Vec<CaptureEntry>, Report, Patch) {
         let (live, report, patch, _) = self.patched(cut, ancestry);
         (live, report, patch)
     }
 
-    fn checked(&self, cut: u64, ancestry: &[Suffix]) -> (SuffixReport, Checked) {
+    fn checked(&self, cut: u64, ancestry: &[Suffix]) -> (Report, Checked) {
         let (_, report, _, checked) = self.patched(cut, ancestry);
         (report, checked)
     }
@@ -111,14 +112,14 @@ impl Medium {
         &self,
         cut: u64,
         ancestry: &[Suffix],
-    ) -> (Vec<CaptureEntry>, SuffixReport, Patch, Checked) {
+    ) -> (Vec<CaptureEntry>, Report, Patch, Checked) {
         let layout = Layout {
             units: crate::failover::records::FIRST_SLOT_UNIT + (1 << 20),
             slots: 0,
             slot_units: 0,
             entries: 0,
         };
-        patch(
+        alike(
             crate::storage::device::BlockWrite::Atomic,
             (Crc32c::detect(), shard(), SESSION),
             (&layout, &limits()),
@@ -1774,7 +1775,9 @@ fn keys_of_one_wordwise_xor_are_searched_in_a_logarithmic_count_of_comparisons()
         key[8..16].copy_from_slice(&at.to_le_bytes());
         Probe(key)
     };
-    let held = Bucketed::new((0..HELD).map(|at| key(2 * at)), |probe| &probe.0);
+    let held = Bucketed::new(HELD as usize, (0..HELD).map(|at| key(2 * at)), |probe| {
+        &probe.0
+    });
     let most = 2 * (HELD.ilog2() as usize + 1);
     for at in 0..2 * HELD {
         let probe = key(at);
@@ -1835,7 +1838,7 @@ fn a_patch_gives_an_overlong_extent_its_exact_fate() {
 /// The patch of a replay that found nothing keeps every entry.
 #[test]
 fn an_empty_patch_keeps_every_entry() {
-    let patch = Patch::new(&SuffixReport::default(), std::iter::empty());
+    let patch = Patch::empty();
     assert!(patch.is_empty());
     assert_eq!(patch.fate_of(&owner(0, &[(3, 2)])), Fate::Kept);
 }
@@ -1955,9 +1958,9 @@ fn an_insert_or_a_new_entry_that_no_writer_makes_is_a_saved_hole_and_supersedes_
             std::slice::from_ref(&p),
             "{case}: the insert takes no slot from P"
         );
-        let holed = SuffixReport {
+        let holed = Report {
             damage: hole(0),
-            ..SuffixReport::default()
+            ..Report::default()
         };
         assert_eq!(
             load.report, holed,
@@ -1974,7 +1977,7 @@ fn an_insert_or_a_new_entry_that_no_writer_makes_is_a_saved_hole_and_supersedes_
             new,
         };
         let load = loaded(replace);
-        let holed = SuffixReport {
+        let holed = Report {
             excluded: ids(std::slice::from_ref(&p)),
             ..holed
         };
@@ -2009,9 +2012,9 @@ fn an_insert_or_a_new_entry_that_no_writer_makes_is_a_saved_hole_and_supersedes_
         cause: Cause::Evict,
     };
     let load = loaded(removal.clone());
-    let excluding = SuffixReport {
+    let excluding = Report {
         excluded: vec![named],
-        ..SuffixReport::default()
+        ..Report::default()
     };
     assert_eq!(
         (load.entries, &load.report),
@@ -2427,20 +2430,20 @@ fn a_withheld_damage_hole_leaves_the_limited_holes_and_the_unread_lsns_stay_sort
         (&mixed.unread, &mixed.disputed, mixed.missed),
         (&vec![0, 5, 7], &vec![0, 5], 3)
     );
-    let other = SuffixReport {
+    let other = Report {
         damage: vec![chunk],
         limited: vec![0],
-        ..SuffixReport::default()
+        ..Report::default()
     };
     assert_eq!(
         other.damage_cause(),
         Some(LoadCause::Saved),
         "the list names one LSN, and it is another than the read hole's"
     );
-    let unread = SuffixReport {
+    let unread = Report {
         damage: mixed.damage[..1].to_vec(),
         limited: vec![9],
-        ..SuffixReport::default()
+        ..Report::default()
     };
     assert_eq!(
         (unread.damage[0].cause, unread.damage_cause()),
@@ -2750,9 +2753,9 @@ fn a_suffix_another_sessions_suffix_follows_is_read_only_below_its_certified_end
         lsn: 1,
         cause: BlockHole::Closed,
     };
-    let closed = SuffixReport {
+    let closed = Report {
         tails: vec![stop],
-        ..SuffixReport::default()
+        ..Report::default()
     };
     assert_eq!(load.report, closed, "the stop is the report's one finding");
     assert!(load.installable(), "a load with the stop's tail installs");
@@ -2781,9 +2784,9 @@ fn a_suffix_another_sessions_suffix_follows_is_read_only_below_its_certified_end
     let (load, asked, [p, y, x, z]) = closed_tail((SESSION, SESSION), Vec::from, |_| true);
     assert_eq!(load.entries, vec![y.clone(), x.clone(), z]);
     assert_eq!(asked, vec![0, 1, 2, 3]);
-    let whole = SuffixReport {
+    let whole = Report {
         excluded: ids(std::slice::from_ref(&p)),
-        ..SuffixReport::default()
+        ..Report::default()
     };
     assert_eq!(
         load.report, whole,
@@ -2793,9 +2796,9 @@ fn a_suffix_another_sessions_suffix_follows_is_read_only_below_its_certified_end
     let (load, asked, [p, y, x, _]) = closed_tail((older, SESSION), |[a, _]| vec![a], |_| true);
     assert_eq!(load.entries, vec![y, x]);
     assert_eq!(asked, vec![0, 1, 2]);
-    let whole = SuffixReport {
+    let whole = Report {
         excluded: ids(std::slice::from_ref(&p)),
-        ..SuffixReport::default()
+        ..Report::default()
     };
     assert_eq!(
         load.report, whole,
@@ -2879,7 +2882,7 @@ fn pins_that_the_replay_today_applies_a_removal_that_names_a_later_tenures_ident
     // The pinned reading: the judge returns the first reading that fails.
     let judged = |load: &SuffixLoad| {
         let report = &load.report;
-        let rest = SuffixReport {
+        let rest = Report {
             excluded: Vec::new(),
             paired: 0,
             ..report.clone()
@@ -2894,7 +2897,7 @@ fn pins_that_the_replay_today_applies_a_removal_that_names_a_later_tenures_ident
             Err("the report is not installable")
         } else if report.paired != 1 {
             Err("the report does not count the excluded insert's present pair")
-        } else if rest != SuffixReport::default() {
+        } else if rest != Report::default() {
             Err("the report differs from a default report beside its exclusion")
         } else {
             Ok(())
@@ -2909,9 +2912,9 @@ fn pins_that_the_replay_today_applies_a_removal_that_names_a_later_tenures_ident
     assert_eq!(judged(&control), Err(LIVE), "the control's first reading");
     let live = SuffixLoad {
         entries: vec![p, x],
-        report: SuffixReport {
+        report: Report {
             excluded: vec![own],
-            ..SuffixReport::default()
+            ..Report::default()
         },
     };
     assert_eq!(control, live, "the control's whole load: X is live");
@@ -2982,7 +2985,7 @@ fn the_replay_applies_an_earlier_tenures_block_behind_the_later_tenures_last_blo
     };
     let first_failed_reading = |[p, q, x]: &[CaptureEntry; 3], load: &SuffixLoad| {
         let report = &load.report;
-        let rest = SuffixReport {
+        let rest = Report {
             excluded: Vec::new(),
             tails: Vec::new(),
             ..report.clone()
@@ -2995,7 +2998,7 @@ fn the_replay_applies_an_earlier_tenures_block_behind_the_later_tenures_last_blo
             Err("the tail is not the unwritten block behind A's")
         } else if !load.installable() {
             Err("the report is not installable")
-        } else if rest != SuffixReport::default() {
+        } else if rest != Report::default() {
             Err("the report differs from a default report beside its exclusion and its tail")
         } else {
             Ok(())
@@ -3032,13 +3035,13 @@ fn the_replay_applies_an_earlier_tenures_block_behind_the_later_tenures_last_blo
             ),
         "A's block fails the session check of its header: {tail:?}"
     );
-    let rest = SuffixReport {
+    let rest = Report {
         tails: Vec::new(),
         ..control.report.clone()
     };
     assert_eq!(
         rest,
-        SuffixReport::default(),
+        Report::default(),
         "the control's report holds its tail alone"
     );
 }
@@ -3089,7 +3092,7 @@ fn a_replace_with_a_malformed_pair_that_a_later_remove_names_leaves_a_saved_hole
     // The judge returns the first reading that fails.
     let judged = |load: &SuffixLoad| {
         let report = &load.report;
-        let rest = SuffixReport {
+        let rest = Report {
             excluded: Vec::new(),
             damage: Vec::new(),
             ..report.clone()
@@ -3104,7 +3107,7 @@ fn a_replace_with_a_malformed_pair_that_a_later_remove_names_leaves_a_saved_hole
             Err("the hole is not saved damage")
         } else if load.installable() {
             Err("the report is installable")
-        } else if rest != SuffixReport::default() {
+        } else if rest != Report::default() {
             Err("the report differs from a default report beside its exclusions and its hole")
         } else {
             Ok(())
@@ -3115,9 +3118,9 @@ fn a_replace_with_a_malformed_pair_that_a_later_remove_names_leaves_a_saved_hole
     assert_eq!(judged(&control), Err(LIVE), "the first control's reading");
     let live = SuffixLoad {
         entries: vec![o.clone()],
-        report: SuffixReport {
+        report: Report {
             excluded: gone[1..].to_vec(),
-            ..SuffixReport::default()
+            ..Report::default()
         },
     };
     assert_eq!(control, live, "the first control's whole load: O is live");
@@ -3129,10 +3132,10 @@ fn a_replace_with_a_malformed_pair_that_a_later_remove_names_leaves_a_saved_hole
     );
     let whole = SuffixLoad {
         entries: Vec::new(),
-        report: SuffixReport {
+        report: Report {
             excluded: gone.clone(),
             paired: 1,
-            ..SuffixReport::default()
+            ..Report::default()
         },
     };
     assert_eq!(
@@ -3810,7 +3813,7 @@ fn an_insert_of_more_extents_than_the_reader_s_limit_supersedes_by_key_slot_and_
             load.entries, kept,
             "{name}: the entries under a limit that holds the INSERT, without it"
         );
-        let counted = SuffixReport {
+        let counted = Report {
             wide: left_out,
             ..all.report
         };
@@ -4360,7 +4363,7 @@ fn seeded_histories_replay_alike_under_a_two_extent_limit_and_under_one_that_hol
             under.report.wide, left_out as u64,
             "seed {seed}: `wide` is the count of the entries that only the wider limit keeps"
         );
-        let counted = SuffixReport {
+        let counted = Report {
             wide: under.report.wide,
             paired: under.report.paired,
             ..all.report
@@ -4519,7 +4522,7 @@ fn the_later_of_two_inserts_past_the_reader_s_limit_on_one_unit_supersedes_the_e
             "history {row}: {:?}",
             under.report
         );
-        let counted = SuffixReport {
+        let counted = Report {
             wide: under.report.wide,
             paired: under.report.paired,
             ..all.report

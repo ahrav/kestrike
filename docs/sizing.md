@@ -270,19 +270,42 @@ from the layout's entries:
   pass's charges: 88 bytes an entry for its copy of the cut, 4,105 bytes for
   each unit of the checkpoint slot, and a thirty-second of that sum.
 
-A full delta region in four suffixes is 736,371,941 bytes of a warm start's
-charges, and the coverage's share 214,748,364. An earlier build charged a
+A full delta region in four suffixes is 223,913,700 bytes of a warm start's
+charges at 1,000,000 keys, and the coverage's share 214,748,364. An earlier build charged a
 start the records of 1,027 blocks a suffix and no coverage, and its
 allowance stood at 1,073,741,824 bytes for every sizing the absent
 `engine_bytes` admits.
 On a volume of 64 GiB with objects of 1,024 bytes the allowance is
-1,073,741,824 bytes at 4,096 keys and at 93,000, 1,418,055,589 at 1,000,000
-and 1,713,291,864 at 1,817,612, the most keys the absent `engine_bytes`
-admits there.
-An owner of 93,000 keys or fewer asks what it asked under the earlier
-charge.
-28 owners of 1,000,000 keys ask 9,640,785,420 bytes more for their starts
-than under that charge, and 219 such owners 75,404,714,535.
+1,073,741,824 bytes at 4,096 keys and at 1,000,000, and 1,184,820,318 at
+1,817,612, the most keys the absent `engine_bytes` admits there. An owner of
+1,000,000 keys or fewer asks what it asked under the earlier charge.
+
+The replay of the suffixes applies each removal as it reads the removal's
+block and keeps no block behind it, so its memory follows the objects. A
+replay is charged for what the records of its blocks can leave standing:
+262,144 extents of 48 bytes for publications of more extents than one, then
+300 bytes for a publication of one extent that can live, at most one a slot,
+136 for a removal that names an entry of the checkpoint, at most one for
+each of its entries, and 212 for a publication past the slots that no
+removal names, at most the slots again for each suffix behind the first. It
+counts them in that order as far as the blocks' payload holds them, 8 bytes
+of it an extent, 96 a publication and 57 a removal, and adds 192 bytes a
+block and 10,924,584 bytes. A publication past the slots stands where a
+takeover's load left an expired entry out: the next tenure fills that slot
+again and writes no removal. A suffix whose standing records pass that count
+is no owner's, and the start refuses it `Entries` with the cause `Limit`.
+
+The start's allowance on 64 GiB with objects of 1,024 bytes under an
+`engine_bytes` of 1,073,741,824, and the replay's part of it for the region
+of each length:
+
+| `keys_max` | `ebs` | `nvme` | `hdd` | 16,387 blocks | 65,539 blocks |
+| --- | --- | --- | --- | --- | --- |
+| 480,000 | 1,073,741,824 | 1,073,741,824 | 1,073,741,824 | 211,820,408 | 558,240,744 |
+| 1,834,944 | 1,200,379,686 | 1,796,608,922 | 1,806,793,646 | 223,913,700 | 784,141,608 |
+
+An `ebs` volume holds the first region and an `nvme` or `hdd` volume the
+second.
 
 An owner's process allocates a pass's memory and writes each page of it ahead
 of its read of its role, and a tenure keeps it from pass to pass: the copy in
@@ -300,8 +323,8 @@ The line `budgets` of the command prints both with their sum, and an owner's
 start ends with status 1 on a host whose available memory is below that sum.
 At 20,000,000 keys of 1,024 bytes on 128 GiB the engine charge is
 3,110,337,872 bytes. Under an `engine_bytes` of 4,294,967,296 the start's
-allowance is about 8,497 MB, the capture's headroom 3,881,394,861 bytes
-and the sum about 16,673 MB.
+allowance is about 7,968 MB, the capture's headroom 3,881,394,861 bytes
+and the sum about 16,145 MB.
 
 The layout follows `keys_max` and no budget, so a start under a changed
 `engine_bytes` opens warm over a volume that the same `keys_max` laid out.
@@ -466,8 +489,8 @@ each takes:
   bound a role's charges at 2,415,919,104 bytes together, and the hugepages
   stand beside that sum. Near the most keys of the first table a warm
   start's charges pass the start budget: at 1,834,944 keys of 1,024 bytes
-  on 1 GiB the start's allowance is 1,719,587,740 bytes and the three
-  budgets hold 3,061,765,020 bytes. A larger owner's three budgets are larger, and so
+  on 1 GiB the start's allowance is 1,191,116,194 bytes and the three
+  budgets hold 2,533,293,474 bytes. A larger owner's three budgets are larger, and so
   is the start budget of an owner whose entries, beside a full delta region
   and the coverage's share, lift a warm start's charges
   past that size ([A larger owner](#a-larger-owner)). An owner's coverage stands beside both: at most
@@ -992,14 +1015,13 @@ its keys. Below those keys its words say that no `keys_max` plans the
 record, so a return to that build takes a new volume, which starts cold.
 
 - **What it costs in bytes.** The longer region adds 201,326,592 bytes to
-  the prefix and, for an owner of 1,000,000 keys of 1,024 bytes on 64 GiB,
-  2,277,516,648 bytes to the most a start charges, since a warm start is
-  charged the records of every block of a full region: on `hdd`
-  3,724,270,968 bytes over 65,539 blocks where 16,387 take 1,446,754,320,
-  and on `nvme` 3,718,264,704 where they take 1,440,748,056. The three
-  budgets of an owner of 16,384 such keys sum to 4,687,261,494 bytes on
-  `hdd` and 4,691,908,356 on `nvme`, where 2,415,919,104 held a region of
-  16,387 blocks. A start whose host reports less memory available than that
+  the prefix, and a warm start is charged for what the records of a full
+  region can leave standing: for an owner of 1,000,000 keys of 1,024 bytes
+  on 64 GiB a start asks 1,415,737,016 bytes at the most on `hdd` over
+  65,539 blocks where 16,387 take 1,073,741,824, and on `nvme` 1,405,405,376
+  where they take 1,073,741,824. The three budgets of an owner of 16,384
+  such keys sum to 2,415,919,104 bytes on `hdd` and 2,415,919,104 on `nvme`,
+  where 2,415,919,104 held a region of 16,387 blocks. A start whose host reports less memory available than that
   sum ends ahead of its storage, with both counts in its line.
 - **What a restart reads.** A restart behind a tenure that filled the longer
   region reads 268,447,744 bytes of delta blocks, in 1,025 commands of
@@ -1229,13 +1251,9 @@ every reach:
   and the delta blocks are the one bound of what a tenure records above the
   cut of its last settled checkpoint. A block holds 3,980 bytes of records
   with their part headers: a publication takes 96 of them, a removal 73 and
-  a replacement 153. A warm start is charged for each block above the cut
-  it loads, whatever the block holds: 4,096 bytes for the block and 40,837
-  bytes for its records, the 985 bytes that a replay holds for a
-  publication of one extent over the 96 bytes that record takes of the
-  block. A full region of 16,387 blocks is charged 736,324,131 bytes and
-  one of 259 blocks 11,653,443
-  (`bytes` in `crates/kestrike/src/storage/recovery/delta_replay.rs`). A
+  a replacement 153. A warm start is charged for what the blocks above
+  the cut it loads can leave standing ([A larger owner](#a-larger-owner),
+  `Bound::bytes` in `crates/kestrike/src/storage/recovery/held.rs`). A
   replay keeps the publications of up to as many extents as the storage's
   largest object takes, which is one for every plan. It counts a
   publication of more extents, keeps no entry of it and supersedes by its
@@ -2175,7 +2193,7 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   hosts in all, or 26 to keep a standby for each shard with one host lost.
   Where they have three colors, 23 hosts and 24 are enough. A host of 10
   roles takes 11 network
-  interfaces, 11 CPUs, 10 volume attachments, 30,554,691,440 bytes of memory
+  interfaces, 11 CPUs, 10 volume attachments, 25,269,975,980 bytes of memory
   and 210 hugepages of 2 MiB, beside what the native environment takes. The
   coverage of 10 owners adds at most 7,633,631,200 bytes where each shard's
   pages stand at the create's ceiling.

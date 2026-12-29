@@ -142,6 +142,7 @@ pub enum Cause {
     Expire = 2,
 }
 
+#[cfg(any(test, fuzzing))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Record {
     Insert(CaptureEntry),
@@ -165,7 +166,7 @@ const REMOVE: u8 = 2;
 const REPLACE: u8 = 3;
 
 /// The bytes of a REMOVE body.
-const REMOVE_LEN: usize = 57;
+pub(super) const REMOVE_LEN: usize = 57;
 /// The bytes of an INSERT body before its extents.
 pub(super) const INSERT_FIXED: usize = 72;
 /// The bytes of the widest body, a REPLACE of `EXTENT_LIMIT` extents.
@@ -235,6 +236,7 @@ impl Change<'_> {
     }
 }
 
+#[cfg(any(test, fuzzing))]
 impl Record {
     /// The record's content, borrowed.
     #[cfg(test)]
@@ -266,18 +268,66 @@ impl Record {
     }
 
     /// The record of kind byte `kind` with body `bytes`, or `None` when the bytes are not exactly one body.
-    #[inline]
     pub fn decode(kind: u8, bytes: &[u8]) -> Option<Self> {
-        match kind {
-            INSERT => entry(bytes).map(Self::Insert),
-            REMOVE => removal(bytes).map(|(identity, cause)| Self::Remove { identity, cause }),
-            REPLACE => {
-                let (old, cause) = removal(bytes.get(..REMOVE_LEN)?)?;
-                let new = entry(&bytes[REMOVE_LEN..])?;
-                Some(Self::Replace { old, cause, new })
-            }
-            _ => None,
+        match halves(kind, bytes)? {
+            (None, Some(new)) => Some(Self::Insert(new.entry())),
+            (Some((identity, cause)), None) => Some(Self::Remove { identity, cause }),
+            (Some((old, cause)), Some(new)) => Some(Self::Replace {
+                old,
+                cause,
+                new: new.entry(),
+            }),
+            (None, None) => None,
         }
+    }
+}
+
+/// `inserted` returns `Inserted` only after `shaped_under` accepts the tail and extents. The extent words borrow the
+/// INSERT body's bytes.
+#[derive(Debug, Clone, Copy)]
+pub struct Inserted<'a> {
+    pub identity: Identity,
+    pub deadline_ns: u64,
+    pub lifetime_ms: u32,
+    pub tail: u16,
+    words: &'a [[u8; 8]],
+}
+
+impl Inserted<'_> {
+    pub fn extents(&self) -> impl ExactSizeIterator<Item = u64> + Clone + '_ {
+        self.words.iter().map(|word| u64::from_le_bytes(*word))
+    }
+
+    #[cfg(any(test, fuzzing))]
+    pub fn entry(&self) -> CaptureEntry {
+        CaptureEntry {
+            key: self.identity.key,
+            allocation: self.identity.allocation,
+            session: self.identity.session,
+            version: self.identity.version,
+            deadline_ns: self.deadline_ns,
+            lifetime_ms: self.lifetime_ms,
+            tail: self.tail,
+            extents: self.extents().collect(),
+        }
+    }
+}
+
+pub type Halves<'a> = (Option<(Identity, Cause)>, Option<Inserted<'a>>);
+
+/// `halves` returns the REMOVE and INSERT halves when `bytes` encodes exactly one valid body for `kind`; otherwise it
+/// returns `None`.
+#[inline]
+pub fn halves(kind: u8, bytes: &[u8]) -> Option<Halves<'_>> {
+    match kind {
+        INSERT => inserted(bytes).map(|new| (None, Some(new))),
+        REMOVE => removal(bytes).map(|old| (Some(old), None)),
+        REPLACE => {
+            let old = removal(bytes.get(..REMOVE_LEN)?)?;
+            let new = inserted(&bytes[REMOVE_LEN..])?;
+            Some((Some(old), Some(new)))
+        }
+        _ => None,
     }
 }
 
@@ -310,26 +360,23 @@ fn removal(bytes: &[u8]) -> Option<(Identity, Cause)> {
     (bytes.len() == REMOVE_LEN).then(|| (identity(bytes), cause))
 }
 
-fn entry(bytes: &[u8]) -> Option<CaptureEntry> {
+fn inserted(bytes: &[u8]) -> Option<Inserted<'_>> {
     let count = usize::from(u16_at(bytes.get(..INSERT_FIXED)?, 70));
     let identity = (bytes.len() == INSERT_FIXED + 8 * count).then(|| identity(bytes))?;
-    let words = bytes[INSERT_FIXED..].as_chunks::<8>().0;
-    let entry = CaptureEntry {
-        key: identity.key,
-        allocation: identity.allocation,
-        session: identity.session,
-        version: identity.version,
+    let new = Inserted {
+        identity,
         deadline_ns: u64_at(bytes, 56),
         lifetime_ms: u32::from_le_bytes(bytes[64..68].try_into().unwrap()),
         tail: u16_at(bytes, 68),
-        extents: words.iter().map(|word| u64::from_le_bytes(*word)).collect(),
+        words: bytes[INSERT_FIXED..].as_chunks::<8>().0,
     };
-    shaped(&entry).then_some(entry)
+    shaped_under(new.tail, new.extents(), &mut Vec::new()).then_some(new)
 }
 
 const _: () = assert!(DIRECT_UNITS < 128, "a span's length takes seven bits");
 
 /// Whether `entry` passes the load guard's per-entry check with positive, direct and pairwise disjoint extents.
+#[cfg(test)]
 pub fn shaped(entry: &CaptureEntry) -> bool {
     shaped_in(entry, &mut Vec::new())
 }
@@ -337,10 +384,17 @@ pub fn shaped(entry: &CaptureEntry) -> bool {
 /// Like [`shaped`], using reusable scratch space in `sorted`: every call leaves it empty and keeps its capacity. The
 /// call allocates only when the spans need the sort and the entry's extent count exceeds that capacity.
 pub fn shaped_in(entry: &CaptureEntry, sorted: &mut Vec<u64>) -> bool {
+    shaped_under(entry.tail, entry.extents.iter().copied(), sorted)
+}
+
+fn shaped_under(
+    tail: u16,
+    extents: impl ExactSizeIterator<Item = u64> + Clone,
+    sorted: &mut Vec<u64>,
+) -> bool {
     sorted.clear();
-    let spans = || entry.extents.iter().map(|&bits| span(bits));
-    let direct = |&bits: &u64| super::load_guard::direct(bits);
-    if !entry_in_bounds(entry.extents.len(), entry.tail) || !entry.extents.iter().all(direct) {
+    let spans = || extents.clone().map(span);
+    if !entry_in_bounds(extents.len(), tail) || !extents.clone().all(super::load_guard::direct) {
         return false;
     }
     // Spans each ending by the next one's start are disjoint as they lie; others sort first, as `start << 7 | length`.
@@ -899,4 +953,11 @@ impl Assembler {
     pub fn reset(&mut self) {
         (self.open, self.last, self.resumed) = (None, None, true);
     }
+}
+
+pub fn identities<'a>(&(head, body): &Part<'a>) -> impl Iterator<Item = Identity> + use<'a> {
+    let first = body.get(..REMOVE_LEN - 1).filter(|_| head.index == 0);
+    let new = body.get(REMOVE_LEN..2 * REMOVE_LEN - 1);
+    let new = new.filter(|_| head.index == 0 && head.kind == REPLACE);
+    first.into_iter().chain(new).map(identity)
 }
