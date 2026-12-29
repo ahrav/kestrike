@@ -5,9 +5,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use super::composed_tests::{Composed, composed};
 use super::fetch::Outcome;
 use super::owner_tests::{key, payload};
+use crate::bind::BootMarkRefusal;
+use crate::bind::authority_tests::Setup;
 use crate::failover::report::{Ended, Phase};
-use crate::host::owners::tests::{Line, Seat, Stage, began, ran, status};
-use crate::host::owners::{Ending, Over, Start};
+use crate::host::owners::tests::{Line, Seat, Stage, began, ran_held, status};
+use crate::host::owners::{Ending, Over, Ran, Start};
 use crate::native::mock::MockPort;
 use crate::native::{Port, RecoveryStage};
 use crate::storage::owner_fixture::storage;
@@ -54,6 +56,7 @@ struct Ports {
     kept: [Mutex<Option<Kept>>; 2],
     fails: AtomicBool,
     rounds: Mutex<Vec<Round>>,
+    unproven: AtomicBool,
 }
 
 impl Ports {
@@ -62,6 +65,7 @@ impl Ports {
             kept: [(); 2].map(|()| Mutex::new(Some(Kept(MockPort::open())))),
             fails: AtomicBool::new(false),
             rounds: Mutex::default(),
+            unproven: AtomicBool::new(false),
         }
     }
 
@@ -98,6 +102,7 @@ impl Ports {
         pulse.seated();
         let mut port = self.port(owner);
         let mut label = Ended::Stopped;
+        let held;
         if port.stops > 0 {
             let fails = owner == 0 && self.fails.load(Ordering::Acquire);
             (port.receive, port.restart_error) = (None, fails.then_some(libc::EIO));
@@ -123,10 +128,13 @@ impl Ports {
                 stop.load(Ordering::Acquire)
             });
             let mut c = c.into_inner();
-            assert!(Port::stop(c.port()).is_ok(), "the port's stop proves");
+            if owner == 0 && self.unproven.load(Ordering::Acquire) {
+                c.port().proven_stops = 0;
+            }
+            held = Port::stop(c.port()).is_err();
             port = std::mem::replace(c.port(), MockPort::open());
         } else {
-            assert!(Port::stop(&mut port).is_ok(), "the port's stop proves");
+            held = Port::stop(&mut port).is_err();
         }
         *self.kept[owner].lock().unwrap() = Some(Kept(port));
         drop(seat);
@@ -138,6 +146,7 @@ impl Ports {
             unpublished: None,
             entry: entry.or(Some(100 + owner as u64)),
             last: false,
+            held,
         }
     }
 }
@@ -166,7 +175,8 @@ fn two_owners_each_serve_their_own_client_over_their_own_port_and_one_stops_and_
         }
     };
     let body = |start: Start<'_, Seat<'_>, u64>| ports.incarnation(&stage, start);
-    assert_eq!(ran(&stage, 2, &mut script, &body), Over::Requested);
+    let ended = ran_held(&stage, 2, &mut script, &body);
+    assert_eq!(ended, (Over::Requested, Vec::new()));
 
     let rounds = ports.rounds.lock().unwrap().clone();
     let foreign: Vec<_> = rounds.iter().filter(|round| !round.own).collect();
@@ -208,7 +218,8 @@ fn an_owner_whose_port_fails_its_start_serves_nothing_and_the_other_owner_serves
         }
     };
     let body = |start: Start<'_, Seat<'_>, u64>| ports.incarnation(&stage, start);
-    assert_eq!(ran(&stage, 2, &mut script, &body), Over::Requested);
+    let ended = ran_held(&stage, 2, &mut script, &body);
+    assert_eq!(ended, (Over::Requested, Vec::new()));
 
     let rounds = ports.rounds.lock().unwrap().clone();
     let foreign: Vec<_> = rounds.iter().filter(|round| !round.own).collect();
@@ -227,4 +238,68 @@ fn an_owner_whose_port_fails_its_start_serves_nothing_and_the_other_owner_serves
     let starts = stage.count(began(0)) as u32 - 1;
     assert_eq!((failed.restarts, failed.stops), (starts, starts + 1));
     assert_eq!(other.stages, [RecoveryStage::Stop]);
+}
+
+#[test]
+fn an_owner_whose_port_s_stop_is_unproven_starts_no_more_and_is_named_while_the_other_serves_on() {
+    let (stage, ports) = (Stage::default(), Ports::two());
+    let (mut told, mut beside) = (None, None);
+    let mut script = || {
+        if told.is_none() && ports.served(0, false) >= 1 && ports.served(1, false) >= 1 {
+            told = Some(ports.served(1, false));
+            ports.unproven.store(true, Ordering::Release);
+            stage.words[0].store(true, Ordering::Release);
+        }
+        let cleaned = stage.count(|line| *line == Line::Cleaned(0)) == 1;
+        let waited = told.is_some_and(|told| ports.served(1, false) >= told + 30);
+        if beside.is_none() && cleaned && waited {
+            beside = Some(ports.served(1, false));
+            stage.stop.store(true, Ordering::Release);
+            stage.log(Line::AskedAll);
+        }
+    };
+    let body = |start: Start<'_, Seat<'_>, u64>| ports.incarnation(&stage, start);
+    let ended = ran_held(&stage, 2, &mut script, &body);
+    assert_eq!(ended, (Over::Requested, vec![0]));
+
+    let counts = (stage.count(began(0)), stage.count(began(1)));
+    assert_eq!(
+        counts,
+        (1, 1),
+        "thirty rounds are three backoffs of a restart"
+    );
+    let rounds = ports.rounds.lock().unwrap().clone();
+    let foreign: Vec<_> = rounds.iter().filter(|round| !round.own).collect();
+    assert!(foreign.is_empty(), "each client reads its own: {foreign:?}");
+    assert!(
+        beside > told,
+        "the other owner served on: {told:?} to {beside:?}"
+    );
+    assert_eq!(ports.port(1).stages, [RecoveryStage::Stop]);
+}
+
+const BOOT: &str = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+
+#[test]
+fn the_loop_s_caller_lifts_the_boot_s_mark_only_where_no_ending_left_its_registration_held() {
+    let ran = |held: &[usize]| Ran {
+        over: Over::Requested,
+        holder: (),
+        held: held.to_vec(),
+    };
+    let held = Setup::new();
+    let laid = held.lock.lay_boot_mark(BOOT).unwrap();
+    assert!(ran(&[1]).lifts(Some(laid)).is_none());
+    assert!(
+        matches!(held.lock.lay_boot_mark(BOOT), Err(BootMarkRefusal::Taken)),
+        "the mark stands behind an ending that left its registration held"
+    );
+    assert!(held.lock.admit_boot(Some(BOOT)).is_err());
+
+    let clean = Setup::new();
+    let laid = clean.lock.lay_boot_mark(BOOT).unwrap();
+    let mark = ran(&[]).lifts(Some(laid)).expect("no held ending");
+    clean.lock.lift_boot_mark(mark).unwrap();
+    assert!(clean.lock.admit_boot(Some(BOOT)).is_ok());
+    assert!(ran(&[]).lifts(None).is_none(), "a drive with no mark");
 }
