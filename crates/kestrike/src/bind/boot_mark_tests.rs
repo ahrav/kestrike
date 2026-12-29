@@ -1747,3 +1747,32 @@ fn each_act_goes_through_the_held_directory_and_none_by_its_path() {
     assert_eq!(entries_of(&held), []);
     assert_eq!(state.entries(), stand_in, "the stand-in's mark stands");
 }
+
+crate::failover_unit_test! {
+fn a_full_disk_lay_then_the_next_admit() {
+    let state = State::new();
+    let script = [(RecordStep::Link, Scripted::Errno(libc::ENOSPC))];
+    let (laid, _) = scripted_run(&script, |_| {}, || state.lock.lay_boot_mark(BOOT));
+    eprintln!("BOOT lay {}", told(laid));
+    eprintln!("BOOT entries {:?}", state.entries());
+    let again = state.lock.lay_boot_mark(BOOT);
+    match &again {
+        Ok(_) => eprintln!("BOOT again ok"),
+        Err(error) => eprintln!("BOOT again {error:?}"),
+    }
+    eprintln!("BOOT admit {}", told(state.lock.admit_boot(Some(BOOT))));
+    if let Ok(laid) = again {
+        let (lifted, _) = scripted_run(
+            &[(RecordStep::Unlink, Scripted::Errno(libc::ENOSPC))],
+            |_| {},
+            || state.lock.lift_boot_mark(laid),
+        );
+        eprintln!("BOOT lift {}", told(lifted));
+        eprintln!("BOOT after-lift {:?}", state.entries());
+        eprintln!(
+            "BOOT admit-after-lift {}",
+            told(state.lock.admit_boot(Some(BOOT)))
+        );
+    }
+}
+}

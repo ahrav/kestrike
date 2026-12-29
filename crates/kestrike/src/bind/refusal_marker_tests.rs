@@ -2064,3 +2064,54 @@ fn a_failed_retention_of_a_named_refusal_outside_the_layout_is_followed_by_a_par
         "the park commits no bump, so the record still admits the first start's request"
     );
 }
+
+crate::failover_unit_test! {
+fn a_full_disk_on_the_refusal_marker_then_the_next_start() {
+    use crate::bind::record_step::scripted_run;
+    let mut clean = World::over(new_shard());
+    let (clean_ran, clean_steps) = scripted_run(
+        &[],
+        |_| {},
+        || clean.start(Start::failing_write(Failed(None))),
+    );
+    eprintln!(
+        "MARKER clean end={:?} marked={} local={:?} steps={:?}",
+        clean_ran.end,
+        clean.marked(),
+        clean.local(),
+        clean_steps
+    );
+    let mut full = World::over(new_shard());
+    let outcomes = [
+        (RecordStep::Create, Scripted::Pass),
+        (RecordStep::Create, Scripted::Errno(libc::ENOSPC)),
+    ];
+    let (full_ran, full_steps) = scripted_run(
+        &outcomes,
+        |_| {},
+        || full.start(Start::failing_write(Failed(None))),
+    );
+    eprintln!(
+        "MARKER full end={:?} marked={} local={:?} steps={:?}",
+        full_ran.end,
+        full.marked(),
+        full.local(),
+        full_steps
+    );
+    let next = full.start(Start::default());
+    eprintln!(
+        "MARKER next end={:?} marked={} local={:?} trace={:?}",
+        next.end,
+        full.marked(),
+        full.local(),
+        next.trace
+    );
+    let clean_next = clean.start(Start::default());
+    eprintln!("MARKER clean-next end={:?} marked={}", clean_next.end, clean.marked());
+    assert!(
+        matches!(full.local(), Err(Local::Retained)),
+        "a full disk keeps the retained refusal: {:?}",
+        full.local()
+    );
+}
+}
