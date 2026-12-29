@@ -2111,7 +2111,7 @@ pub(crate) fn judged_under(
                     version,
                     bytes,
                     at_us,
-                    ..
+                    judged_error,
                 } => {
                     let at_us = at_us.filter(|at| {
                         exchange.is_some_and(|(sent, received)| (sent..=received).contains(at))
@@ -2120,7 +2120,7 @@ pub(crate) fn judged_under(
                         (Some(issued), 0) => resolved(pattern, &issued[key as usize], key, &bytes)?,
                         _ => version,
                     };
-                    Answer::hit(pattern, key, version, &bytes, at_us)
+                    Answer::hit(pattern, key, version, &bytes, at_us).judged(judged_error)
                 }
                 Replied::Miss => Answer::Miss,
                 Replied::Foreign => return Err("the owner is of another run or cycle".to_owned()),
