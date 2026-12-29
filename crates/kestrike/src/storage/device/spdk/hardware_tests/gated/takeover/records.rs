@@ -78,13 +78,16 @@ pub(super) struct Terminals {
 }
 
 /// The stream of the former's writes: the extents as `[start, end)` in bytes of the device, and the first
-/// sequence number. `ended` is null while the stream may still submit.
+/// sequence number. `together` is whether a pick found the driver with an accepted write of each extent at once
+/// (LIVE-ANSWER of `disk.rs`), and says nothing of a write that is still out. `ended` is null while the stream may still
+/// submit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Pending {
     #[serde(flatten)]
     pub(super) of: Of,
     pub(super) extents: Vec<[u64; 2]>,
     pub(super) first: u64,
+    pub(super) together: bool,
     pub(super) ended: Option<Ended>,
 }
 

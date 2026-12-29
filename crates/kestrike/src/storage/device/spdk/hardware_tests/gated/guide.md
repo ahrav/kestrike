@@ -420,6 +420,7 @@ directory.
 | `session`, `ask` | the tenure's session and the number of the ask it answers |
 | `extents` | the four named extents as `[start, end)`, in bytes of the device |
 | `first` | the sequence number of the stream's first write |
+| `together` | whether, at a pick that offered them to the device, the driver held one accepted write on each of the four named extents together. The disk sets it by that finding alone. It stays `true` for the stream through a further ask and in the closing record, and a stream that ends with no such pick states `false`. It says nothing of whether a write was still out at the former's end |
 | `ended` | `null` while the disk may still submit, and for good where the owner was killed or the disk could not confirm the closing record. Behind an end that the disk saw: `submitted`, the count of the writes, one whose submit unwound among them; `terminals`, how many ended with each raw status, each entry a `status` (`{"nvme": n}` or `{"kernel": n}`) and its `count`; `outstanding`, the writes with no terminal that the disk counted. Each of those may have landed, and may still land until the driver's stop is proven: neither that stop nor a pick of the driver that unwound is a terminal. The disk states the end at once, with each write still out as outstanding. It goes on counting, and states the end once more behind the last terminal or the hand-back's wait, also behind a pick that unwound. |
 
 A block repeats one word of 32 bytes: `pending` and a zero byte, then the session, the extent's index and the
@@ -451,7 +452,8 @@ An exact readback is a result only where the disk itself waited as long as the c
 exits 1 with no line elsewhere, and the record stays in the state directory with the wait that the disk made. A record
 of another session than the start's accepted open, or one that does not state the four named extents in their order
 with an equal extent only behind a whole transfer, is neither an answer nor a base: both commands exit 1 with no line,
-ask for nothing and leave it. `pending` holds a standing `cell-pending.<start>` to the same.
+ask for nothing and leave it. `pending` holds a standing `cell-pending.<start>` to the same. A record that lacks one of
+its members ends a command in the same way: no member has a default.
 
 Each of the two exits 1 with its line where an extent is not equal to its verified block, by a failed command or
 by another byte. A write of the former that lands behind the verified block and ahead of a read shows in that

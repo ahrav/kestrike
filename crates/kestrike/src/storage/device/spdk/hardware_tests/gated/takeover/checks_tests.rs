@@ -29,8 +29,8 @@ use super::block::{Block, Differs, Tag};
 use super::commands::{WALKED, overwrite, pending, readback, waited};
 use super::disk::{Kept, Recorder};
 use super::disk_tests::{
-    CONFLICT, FIRST, Handle, LANDED, OWN, SESSION, STEPPED_US, armed, asks, free, own, passed,
-    picked, roomy, turn, turned, unit,
+    CONFLICT, FIRST, Handle, LANDED, OWN, SESSION, STEPPED_US, armed, asks, free, lacking, own,
+    passed, picked, roomy, turn, turned, unit,
 };
 use super::form::Form;
 use super::form::{EXTENTS, UNIT};
@@ -879,6 +879,15 @@ impl Played {
         })
     }
 
+    /// `pending` with no answer to an ask of its own.
+    fn streams(&self) -> Answered {
+        let by = (own_euid(), Form::Own);
+        let command = |timing: Timing<'_>, out: &mut _| {
+            pending(&self.exercise, by, shape().bytes, timing, out)
+        };
+        self.answering(|_| (), command)
+    }
+
     /// The number of the ask that stands.
     fn asked(&self) -> Option<u64> {
         let ask = recorded::<Ask>(self.cycle.dir(), ASK, 1, self.cycle.base()).unwrap();
@@ -940,6 +949,17 @@ fn readback_of(of: Of, waited_us: u64, unequal: Option<usize>) -> String {
         of,
         waited_us,
         extents,
+    })
+}
+
+/// The record of a running stream over the four named extents.
+fn stream_of(of: Of) -> String {
+    line(&Pending {
+        of,
+        extents: rows(None).map(|row| row.range).to_vec(),
+        first: 1,
+        together: true,
+        ended: None,
     })
 }
 
@@ -1064,6 +1084,18 @@ fn a_record_that_does_not_state_four_whole_reads_of_the_named_extents_is_no_answ
         assert_eq!(further, [refused(), refused()], "readback {at} stands");
         played.gone("readback");
     }
+}
+
+/// A record that lacks a member has no default for it: the command that finds one exits 1 with no line, asks for nothing
+/// and leaves it.
+#[test]
+fn a_record_that_lacks_a_member_ends_a_command_ahead_of_its_ask() {
+    let played = Played::new();
+    let stream = stream_of(played.of(1));
+    let lacks = lacking(&stream, "together");
+    played.lays("pending", &lacks);
+    assert_eq!(played.streams(), refused(), "no word on the four writes");
+    assert_eq!(played.text("pending"), Some(lacks));
 }
 
 /// The readback waits no longer than its own wait: a record that states a time ahead of the command's clock, as one from
@@ -1198,14 +1230,7 @@ fn a_record_of_another_session_and_a_stream_behind_the_overwrite_end_a_check_ahe
     );
     assert_eq!(played.text("readback"), Some(foreign));
     played.gone("readback");
-    let stream = |ask| {
-        line(&Pending {
-            of: played.of(ask),
-            extents: rows(None).map(|row| row.range).to_vec(),
-            first: 1,
-            ended: None,
-        })
-    };
+    let stream = |ask| stream_of(played.of(ask));
     played.lays("overwrite", &overwrite_of(played.of(2), None));
     played.lays("pending", &stream(3));
     assert_eq!(
@@ -1224,15 +1249,14 @@ fn a_record_of_another_session_and_a_stream_behind_the_overwrite_end_a_check_ahe
 #[test]
 fn a_second_command_beside_one_that_waits_for_its_answer_exits_2_and_leaves_its_ask() {
     let played = Played::new();
-    let by = (own_euid(), Form::Own);
     let refused = || ((2, String::new()), None, AT_US);
     let beside = |of: Of| {
         let stood = played.text(ASK);
-        let streamed = played.answering(
-            |_| (),
-            |timing, out| pending(&played.exercise, by, shape().bytes, timing, out),
-        );
-        let further = [streamed, played.over(|_| ()), played.back(0, |_| ())];
+        let further = [
+            played.streams(),
+            played.over(|_| ()),
+            played.back(0, |_| ()),
+        ];
         assert_eq!(further, [refused(), refused(), refused()]);
         assert_eq!(played.text(ASK), stood);
         played.lays("overwrite", &overwrite_of(of, None));

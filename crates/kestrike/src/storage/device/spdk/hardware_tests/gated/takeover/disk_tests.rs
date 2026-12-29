@@ -294,6 +294,16 @@ pub(super) fn passed(disk: &mut impl Disk) {
     disk.admit_medium(&Fenced::assumed_for(gate_fixture::own()));
 }
 
+/// The record or ask `text` with its member `member` cut out, in its canonical form but for that.
+pub(super) fn lacking(text: &str, member: &str) -> String {
+    let from = text.find(&format!("\"{member}\":")).expect("the member");
+    let to = from + text[from..].find([',', '}']).expect("its end");
+    match text[to..].strip_prefix(',') {
+        Some(rest) => format!("{}{rest}", &text[..from]),
+        None => format!("{}{}", &text[..from - 1], &text[to..]),
+    }
+}
+
 fn standing(setup: &Setup) -> Option<Value> {
     let text = state::read(&setup.state, &record_name("pending", 1)).unwrap();
     text.map(|text| serde_json::from_str(&text).unwrap())
@@ -434,7 +444,8 @@ fn the_stream_keeps_one_write_out_for_each_named_extent_until_a_terminal_deposes
         json!({"form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1, "session": SESSION, "ask": 1});
     let mut record = of.clone();
     record["extents"] = json!(ranges);
-    (record["first"], record["ended"]) = (json!(1), Value::Null);
+    (record["first"], record["together"]) = (json!(1), json!(true));
+    record["ended"] = Value::Null;
     assert_eq!(standing(&setup), Some(record.clone()));
     let failed = DeviceStatus::Nvme(0x80 << 1);
     inner.ends(tokens[2], LANDED);
@@ -735,6 +746,56 @@ fn an_ask_is_answered_only_while_four_offered_writes_are_out() {
         assert_eq!(asked(&setup), Some(json!(2)), "three writes are out");
         turned(&mut disk, 8);
         assert_eq!(asked(&setup), Some(json!(3)), "behind the refill");
+    }
+}
+
+/// The record states `together` by the pick that an answer stands behind and by nothing else. A stream whose fourth write
+/// the driver refused, and one whose four writes no pick offered to the device, state it false at their end, both behind
+/// a deposing status and at the hand-back. One that was answered once keeps it true for a further ask that finds three
+/// writes out, and at its end. A disk that set it at the fourth write's submit or with the end would state four writes
+/// that were never out together, and one that dropped it at the further ask would lose what a pick found.
+#[test]
+fn a_stream_s_end_states_four_writes_together_only_where_a_pick_found_them() {
+    let (refused, unoffered, answered) = (0, 1, 2);
+    for (row, ask, together) in [
+        (refused, 1, false),
+        (unoffered, 1, false),
+        (answered, 2, true),
+    ] {
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let inner = Handle::default();
+        let mut disk = Recorder::new(inner.clone(), armed(&setup, 0), &arena, Kept::default());
+        let stated = || {
+            let record = standing(&setup)?;
+            let running = record["ended"].is_null();
+            Some((
+                record["ask"].as_u64()?,
+                record["together"].as_bool()?,
+                running,
+            ))
+        };
+        inner.0.borrow_mut().takes = (row == refused).then_some(3);
+        inner.0.borrow_mut().unrung = row == unoffered;
+        asks(&setup.state, 1, Act::Pending);
+        passed(&mut disk);
+        turned(&mut disk, 8);
+        let running = (row == answered).then_some((1, true, true));
+        assert_eq!(stated(), running, "row {row}");
+        if row == answered {
+            for token in inner.own(0) {
+                inner.ends(token, LANDED);
+            }
+            inner.0.borrow_mut().takes = Some(3);
+            asks(&setup.state, 2, Act::Pending);
+            turned(&mut disk, 8);
+            assert_eq!(stated(), running, "three writes are out");
+        }
+        inner.ends(inner.own(0)[0], CONFLICT);
+        turned(&mut disk, 8);
+        assert_eq!(stated(), Some((ask, together, false)), "row {row}");
+        drop(disk.returned());
+        assert_eq!(stated(), Some((ask, together, false)), "row {row}");
     }
 }
 
@@ -1414,7 +1475,7 @@ fn pending_s_line_is_the_record_of_a_stream_that_keeps_four_writes_out_to_the_te
     let ranges = [0, 1, 2, 3].map(|at| [FIRST + at * 4096, FIRST + (at + 1) * 4096]);
     let expected = json!({
         "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1, "session": session, "ask": 1,
-        "extents": ranges, "first": 1, "ended": null,
+        "extents": ranges, "first": 1, "together": true, "ended": null,
     });
     assert_eq!(tagged(&out, "PENDING"), Some(expected));
     let (looks, short) = (looks.load(Ordering::Acquire), short.load(Ordering::Acquire));

@@ -32,7 +32,8 @@
 //!   landed: neither an unwound pick nor a stop is a terminal.
 //! - LIVE-ANSWER: the disk states the stream's record for an ask only while the driver holds a write that it took for
 //!   each named extent, behind a pick that offered them to the device. So the record shows four writes out at that
-//!   pick, and nothing of a later moment.
+//!   pick, and nothing of a later moment. That finding alone sets `together` in the stream's record, which keeps it
+//!   through a further ask and the stream's end. An end with no such pick ahead of it leaves the member false.
 //! - OFF-PICK: no call that the cache makes of the disk reads or writes the state directory. The disk takes an ask from
 //!   its [`Desk`](super::desk::Desk) and leaves its records there. The owner's turn hands the look for the one and the
 //!   publication of the other to the tenure's worker and waits for neither, so neither holds up a pick or a Report,
@@ -104,14 +105,16 @@ struct Slot<'a> {
 }
 
 /// The stream of `pending` writes. `submitted` counts each write that the driver took and each whose submit unwound.
-/// `shown` marks that the record under the ask of `of` was left on the desk, `ended` that the record of the stream's end
-/// was, and `over` that an ask for a check ended the stream.
+/// `shown` marks that the record under the ask of `of` was left on the desk, `together` that a pick found four writes
+/// out for this ask or an earlier one (LIVE-ANSWER), `ended` that the record of the stream's end was left, and `over`
+/// that an ask for a check ended the stream.
 struct Stream {
     of: Of,
     first: u64,
     submitted: u64,
     terminals: BTreeMap<Raw, u64>,
     shown: bool,
+    together: bool,
     ended: bool,
     over: bool,
 }
@@ -408,6 +411,7 @@ impl<'a, D: Disk> Recorder<'a, D> {
                     submitted: 0,
                     terminals: BTreeMap::new(),
                     shown: false,
+                    together: false,
                     ended: false,
                     over: false,
                 });
@@ -567,10 +571,10 @@ impl<'a, D: Disk> Recorder<'a, D> {
             }
         }
         if self.stream.as_ref().is_some_and(|stream| !stream.shown) && self.offered(sink)? {
-            self.stated(false);
             if let Some(stream) = &mut self.stream {
-                stream.shown = true;
+                (stream.shown, stream.together) = (true, true);
             }
+            self.stated(false);
         }
         if self.ending() {
             self.ceasing();
@@ -614,6 +618,7 @@ impl<'a, D: Disk> Recorder<'a, D> {
             of: stream.of.clone(),
             extents: self.slots.iter().map(ranged).collect(),
             first: stream.first,
+            together: stream.together,
             ended: ended.then(left),
         };
         self.desk.borrow_mut().put(&record);

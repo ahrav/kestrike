@@ -74,6 +74,7 @@ fn answering(
                 of: ask.of,
                 extents: RANGES.to_vec(),
                 first: 1,
+                together: true,
                 ended: None,
             };
             if let Some(record) = streams(running) {
