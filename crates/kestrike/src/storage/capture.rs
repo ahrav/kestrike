@@ -938,7 +938,11 @@ impl<P: Platform> Storage<P> {
     }
 
     pub(crate) fn hasten_returns(&self) {
-        let _ = self.with_suffix_counted(super::recovery::suffix::SuffixLog::hasten);
+        let Some(pool) = self.live_pool() else {
+            return;
+        };
+        let tail = pool.suffix_tail.load(Ordering::Relaxed);
+        let _ = self.with_suffix_counted(|log| log.hasten(tail));
     }
 
     /// Whether the tenure's suffix log can take the widest record of a FILL of `extents` extents, a REPLACE, as
