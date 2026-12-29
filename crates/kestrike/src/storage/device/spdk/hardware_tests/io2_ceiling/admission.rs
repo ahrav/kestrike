@@ -19,7 +19,7 @@ use super::fio::{fio_named, fio_of, fio_placed};
 use super::held::{guarded_lock_beside, held_admitted};
 use super::node::{UNNAMED, node_of, node_opened};
 use super::probe::probed;
-use super::reserved::{aliased, colliding_input, reserved_input, unlocked};
+use super::reserved::{aliased, colliding_input, reserved_input, serial_reader, unlocked};
 use super::sums::Sums;
 
 /// The class `characterization` alone. Every other class is a measure of the cache, and a raw figure recorded under one would stand as the cache's.
@@ -128,6 +128,7 @@ pub(super) fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admiss
         return Err(refusal.to_owned());
     }
     let serial = serial_named(var)?;
+    let var = &serial_reader(var, serial.as_deref());
     // The input check seals a copy of the tools, which a run starts as root, so their path is held ahead of it: behind this read no other account can change what the seal takes.
     if let Some(tools) = var("KESTRIKE_CELL_TOOLS") {
         held_alone("TOOLS", Path::new(&tools))?;
@@ -146,7 +147,7 @@ pub(super) fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admiss
         return Err(name.to_owned());
     }
     fio_named(var)?;
-    let named = serial.ok_or(UNNAMED)?;
+    let named = serial.as_deref().ok_or(UNNAMED)?;
     let spans = (plan.steady_s, plan.saturation_s);
     limit_admitted(inputs.limit_s, spans)?;
     let sums = Sums::of_workload(&workload).ok_or(
@@ -190,7 +191,7 @@ pub(super) fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admiss
     // The checks above compare paths. A hard link of a reserved entry is found by its numbers alone.
     aliased(var, &inputs, &binding::held_state(&lock), &fio)?;
     // The probed volume is held to the serial that the caller names, ahead of all that a run does to it.
-    let device = probed(&inputs.base(), OsStr::new(&named), &binder, &lock)?;
+    let device = probed(&inputs.base(), OsStr::new(named), &binder, &lock)?;
     let host = binder.host().clone();
     let rdev = node_of(&host, (&device.serial, &device.namespace), &node_opened)?;
     Ok(Admission {

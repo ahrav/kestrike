@@ -523,6 +523,29 @@ impl<P: Platform> Storage<P> {
         }
     }
 
+    /// Routing `key` spends part of `budget`. [`service_fills`](Self::service_fills) receives the selected shard and the remaining budget.
+    ///
+    /// # Errors
+    ///
+    /// `service_fills_of` returns `NoIndex` when the index is absent, `BudgetExhausted` when `budget` cannot cover the hash pass, and `Contended` when routing finds no enabled shard. It propagates errors from [`service_fills`](Self::service_fills).
+    pub fn service_fills_of(
+        &self,
+        key: &Key,
+        tries: usize,
+        budget: &mut WorkBudget,
+    ) -> Result<FillServiceReport, FillServiceError> {
+        let index = self.index().ok_or(FillServiceError::NoIndex)?;
+        let route =
+            index
+                .hasher
+                .route(key, &index.geometry, budget)
+                .map_err(|error| match error {
+                    RouteError::BudgetExhausted => FillServiceError::BudgetExhausted,
+                    RouteError::NoEnabledShard => FillServiceError::Contended,
+                })?;
+        self.service_fills(route.shard(), tries, budget)
+    }
+
     /// The fill table of `shard`, or `None` for a shard with `F = 0`, an
     /// unknown shard, no index or a drained owner.
     #[inline]

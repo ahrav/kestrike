@@ -1218,7 +1218,10 @@ impl Host {
         Self::drain(Self::regular(path).ok()?, sink)
     }
 
-    fn drain(mut file: File, mut sink: impl FnMut(&[u8])) -> Option<()> {
+    /// `drain` reads `file` from its offset to its end in one pass, handing `sink` each piece of at most
+    /// [`CHUNK`] bytes in order and retrying a read the kernel interrupts; `None` when a read fails, after
+    /// `sink` has seen every earlier piece.
+    pub(crate) fn drain(mut file: File, mut sink: impl FnMut(&[u8])) -> Option<()> {
         let mut buffer = [0u8; CHUNK];
         loop {
             match file.read(&mut buffer) {

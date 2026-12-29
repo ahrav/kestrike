@@ -116,22 +116,27 @@ fn a_directory_or_a_fifo_at_the_open_is_no_source_after_a_file_takes_its_path() 
 }
 
 #[test]
-fn sibling_descriptors_check_the_type_and_consume_at_most_one_excess_byte() {
+fn sibling_descriptors_check_the_type_and_read_no_byte_of_a_file_above_the_limit() {
     let scratch = Scratch::new("sibling-read");
     let path = scratch.0.join("regular");
     let file = File::create_new(&path).unwrap();
+    let mut read = 0;
     assert_eq!(
-        sibling_text(File::open(&path).unwrap()).as_deref(),
+        sibling_text(File::open(&path).unwrap(), &mut read)
+            .ok()
+            .as_deref(),
         Some("")
     );
     let (reader, writer) = UnixStream::pair().unwrap();
     drop(writer);
-    assert_eq!(sibling_text(File::from(OwnedFd::from(reader))), None);
+    let socket = File::from(OwnedFd::from(reader));
+    assert_eq!(sibling_text(socket, &mut read).ok(), None);
     let limit = 8 << 20;
     file.set_len(limit + 2).unwrap();
     let mut reader = File::open(&path).unwrap();
-    assert_eq!(sibling_text(reader.try_clone().unwrap()), None);
-    assert_eq!(reader.stream_position().unwrap(), limit + 1);
+    let over = sibling_text(reader.try_clone().unwrap(), &mut read);
+    assert_eq!(over.ok(), None);
+    assert_eq!((reader.stream_position().unwrap(), read), (0, 0));
 }
 
 #[test]
@@ -386,21 +391,25 @@ fn an_include_whose_held_name_is_removed_is_left_as_written_under_a_package_name
     let removed = || fs::remove_file(&outside).unwrap();
 
     fs::write(&outside, "body").unwrap();
-    assert_eq!(sibling_with(&part, &package, || {}), None);
-    assert_eq!(sibling_with(&part, &package, removed), None);
+    assert_eq!(sibling_with(&part, &package, &mut 0, || {}).ok(), None);
+    assert_eq!(sibling_with(&part, &package, &mut 0, removed).ok(), None);
 
     fs::write(&outside, "body").unwrap();
     fs::hard_link(&outside, scratch.0.join("second")).unwrap();
-    assert_eq!(sibling_with(&part, &package, removed), None);
+    assert_eq!(sibling_with(&part, &package, &mut 0, removed).ok(), None);
 
     let inside = source.join("inside");
     fs::write(&inside, "body").unwrap();
     assert_eq!(
-        sibling_with(&inside, &package, || {}).as_deref(),
+        sibling_with(&inside, &package, &mut 0, || {})
+            .ok()
+            .as_deref(),
         Some("body")
     );
     assert_eq!(
-        sibling_with(&inside, &package, || fs::remove_file(&inside).unwrap()),
+        sibling_with(&inside, &package, &mut 0, || fs::remove_file(&inside)
+            .unwrap())
+        .ok(),
         None
     );
 }
@@ -799,7 +808,7 @@ fn a_strict_splice_charges_each_sibling_file_it_reads_spliced_or_left_as_written
     fs::create_dir_all(&source).unwrap();
     let root = source.join("lib.rs");
     let limit: usize = 8 << 20;
-    let list = format!("mod child;\n{}", "/".repeat(limit / 2));
+    let list = format!("mod child;\n{}\n", "/".repeat(limit / 2));
     for name in ["first.rs", "second.rs"] {
         fs::write(source.join(name), &list).unwrap();
     }
@@ -926,7 +935,9 @@ fn an_include_inside_a_package_the_kernel_spells_otherwise_than_the_caller_is_sp
             }
         };
         assert_eq!(
-            sibling_with(&inside, &package, respelled).as_deref(),
+            sibling_with(&inside, &package, &mut 0, respelled)
+                .ok()
+                .as_deref(),
             Some("body"),
             "a directory at the caller's spelling: {taken}"
         );
@@ -947,14 +958,16 @@ fn an_include_under_a_directory_that_takes_the_package_s_path_behind_its_hold_is
     fs::write(other.join("src/outside"), "body").unwrap();
     let part = source.join("part");
     symlink(other.join("src/outside"), &part).unwrap();
-    assert_eq!(sibling_with(&part, &package, || {}), None);
+    assert_eq!(sibling_with(&part, &package, &mut 0, || {}).ok(), None);
     let replaced = || {
         fs::rename(&package, scratch.0.join("kept")).unwrap();
         fs::rename(&other, &package).unwrap();
     };
-    assert_eq!(sibling_with(&part, &package, replaced), None);
+    assert_eq!(sibling_with(&part, &package, &mut 0, replaced).ok(), None);
     assert_eq!(
-        sibling_with(&package.join("src/outside"), &package, || {}).as_deref(),
+        sibling_with(&package.join("src/outside"), &package, &mut 0, || {})
+            .ok()
+            .as_deref(),
         Some("body")
     );
 }
@@ -978,9 +991,11 @@ fn an_include_under_a_directory_named_as_the_kernel_spells_a_removed_package_is_
         fs::remove_dir(&source).unwrap();
         fs::remove_dir(&package).unwrap();
     };
-    assert_eq!(sibling_with(&part, &package, removed), None);
+    assert_eq!(sibling_with(&part, &package, &mut 0, removed).ok(), None);
     assert_eq!(
-        sibling_with(&named.join("outside"), &named, || {}).as_deref(),
+        sibling_with(&named.join("outside"), &named, &mut 0, || {})
+            .ok()
+            .as_deref(),
         Some("body")
     );
 }
@@ -1035,9 +1050,185 @@ fn a_sibling_include_is_read_where_four_descriptor_slots_are_free() {
         .err()
         .and_then(std::io::Error::raw_os_error);
     drop(opened);
-    let read = sibling_with(&inside, &package, || {});
+    let read = sibling_with(&inside, &package, &mut 0, || {}).ok();
     soft_descriptor_limit(replaced);
     assert_eq!(fits, [true, true, true, true, false]);
     assert_eq!(fifth, Some(libc::EMFILE));
     assert_eq!(read.as_deref(), Some("body"));
+}
+
+/// A strict walk reads the sibling of each include it takes or refuses the root: an include
+/// that names a file it cannot read, at a scope the build compiles, stands for items the
+/// reader does not hold, so no test of that root is certified beside it. Each kind is
+/// refused with the sibling's path, the root that includes it and the kind's reason: a
+/// file that is absent, an entry that is no regular file, a link that resolves outside the
+/// package, a file this process may not open, one above the limit and one outside UTF-8.
+/// The readable sibling beside it is spliced, and the walk over a package's roots
+/// leaves the unreadable include as written. A process that passes permission checks reads
+/// a file of mode 0, so that kind is asked only where the open is refused. The splice of
+/// an inline module's scope refuses as the splice of the root's own does.
+#[test]
+fn a_strict_splice_refuses_a_root_for_each_sibling_it_cannot_read() {
+    use std::ffi::OsStr;
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::{Reader, Start};
+
+    let limit: usize = 8 << 20;
+    let k = OsStr::new("k");
+    let root = "include!(\"gone.rs\");\ninclude!(\"body.rs\");\n#[test]\nfn t() {}\n";
+    let kinds = [
+        ("absent", "No such file or directory"),
+        ("directory", "is no regular file"),
+        ("outside", "resolves outside the package"),
+        ("denied", "Permission denied"),
+        ("large", "holds more than 8388608 bytes"),
+        ("encoded", "holds bytes outside UTF-8"),
+    ];
+    let mut found = Vec::new();
+    for (kind, _) in kinds {
+        let scratch = Scratch::new("sibling-unread");
+        let package = scratch.0.join("crates/k");
+        let source = package.join("src");
+        fs::create_dir_all(&source).unwrap();
+        let (lib, gone) = (source.join("lib.rs"), source.join("gone.rs"));
+        fs::write(&lib, root).unwrap();
+        fs::write(source.join("body.rs"), "#[test]\nfn kept() {}\n").unwrap();
+        match kind {
+            "absent" => {}
+            "directory" => fs::create_dir(&gone).unwrap(),
+            "outside" => {
+                fs::write(scratch.0.join("outside.rs"), "fn helper() {}\n").unwrap();
+                symlink(scratch.0.join("outside.rs"), &gone).unwrap();
+            }
+            "denied" => {
+                fs::write(&gone, "fn helper() {}\n").unwrap();
+                fs::set_permissions(&gone, fs::Permissions::from_mode(0o000)).unwrap();
+                if !denied(&gone) {
+                    eprintln!("this process reads a file of mode 0, so the kind is not asked");
+                    continue;
+                }
+            }
+            "large" => fs::write(&gone, vec![b'/'; limit + 1]).unwrap(),
+            _ => fs::write(&gone, [b'a', 0xff]).unwrap(),
+        }
+        let mut reader = Reader::new(&scratch.0);
+        let read = reader.declares_test_from("t", k, Start::Library);
+        let told = match read {
+            Ok(declared) => format!("read, and t is a test: {declared}"),
+            Err(refused) => {
+                assert_eq!(refused.path(), gone, "{kind}");
+                assert_eq!(refused.error().kind(), std::io::ErrorKind::InvalidData);
+                let words = refused.error().to_string();
+                assert!(
+                    words.contains(&lib.display().to_string()),
+                    "{kind}: {words}"
+                );
+                words
+            }
+        };
+        found.push((kind, told));
+        let lenient = crate_roots(&package).unwrap();
+        let written = "include!(\"gone.rs\");\n#[test]\nfn kept() {}\n\n#[test]\nfn t() {}\n";
+        assert_eq!(lenient, [("lib.rs", written.to_owned())], "{kind}");
+        if kind == "denied" {
+            fs::set_permissions(&gone, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        if kind != "absent" {
+            cleared(&gone);
+        }
+        fs::write(&gone, "fn helper() {}\n").unwrap();
+        let mut reader = Reader::new(&scratch.0);
+        for id in ["t", "kept"] {
+            let read = reader.declares_test_from(id, k, Start::Library);
+            assert!(read.unwrap(), "{kind}: {id}");
+        }
+    }
+    for (kind, told) in &found {
+        let (_, reason) = kinds.iter().find(|(name, _)| name == kind).unwrap();
+        assert!(told.contains(reason), "{kind}: {told}");
+    }
+    let scratch = Scratch::new("sibling-unread-module");
+    let source = scratch.0.join("crates/k/src");
+    fs::create_dir_all(&source).unwrap();
+    let within = "mod m {\n    include!(\"gone.rs\");\n    #[test]\n    fn t() {}\n}\n";
+    fs::write(source.join("lib.rs"), within).unwrap();
+    let mut reader = Reader::new(&scratch.0);
+    let refused = reader
+        .declares_test_from("m::t", k, Start::Library)
+        .unwrap_err();
+    assert_eq!(refused.path(), source.join("gone.rs"));
+    let words = refused.error().to_string();
+    assert!(words.contains("No such file or directory"), "{words}");
+}
+
+/// Every byte a splice reads from a sibling file is charged to its root, ahead of the
+/// answer on the file's text: a sibling left as written for its encoding costs its bytes as
+/// one that is spliced does. Two siblings outside UTF-8 whose bytes pass the limit of a root
+/// with its includes in all refuse the walk over a package's roots with the root's path,
+/// where one such sibling is left as written.
+#[test]
+fn a_splice_charges_the_bytes_of_a_sibling_it_leaves_as_written_for_its_encoding() {
+    let scratch = Scratch::new("sibling-read-charge");
+    let package = scratch.0.join("package");
+    let source = package.join("src");
+    fs::create_dir_all(&source).unwrap();
+    let limit: usize = 8 << 20;
+    let outside = vec![0xff_u8; limit / 2 + 1];
+    fs::write(source.join("first.rs"), &outside).unwrap();
+    let mut read = 0;
+    let refused = sibling_text(File::open(source.join("first.rs")).unwrap(), &mut read);
+    let words = refused.unwrap_err().to_string();
+    assert_eq!(words, "the file holds bytes outside UTF-8");
+    assert_eq!(read, outside.len() as u64);
+    let one = "include!(\"first.rs\");\n";
+    fs::write(source.join("lib.rs"), one).unwrap();
+    assert_eq!(crate_roots(&package).unwrap(), [("lib.rs", one.to_owned())]);
+    fs::write(source.join("second.rs"), &outside).unwrap();
+    let two = format!("{one}include!(\"second.rs\");\n");
+    fs::write(source.join("lib.rs"), &two).unwrap();
+    let refused = crate_roots(&package).unwrap_err();
+    assert_eq!(refused.path(), source.join("lib.rs"));
+    assert_eq!(refused.error().kind(), std::io::ErrorKind::FileTooLarge);
+}
+
+/// A line comment that ends a sibling with no line feed runs on, in the spliced text,
+/// through the rest of the include's line: an attribute there, which gates the item on the
+/// next line in the build, is a comment's text to the reader. A strict splice refuses such
+/// a sibling with its path, so the module below is credited in no build that leaves it out;
+/// the same sibling with its line feed, or with a block comment at its end, is spliced, and
+/// the gate is weighed. The walk over a package's roots splices the sibling as it stands.
+#[test]
+fn a_strict_splice_refuses_a_sibling_that_ends_in_a_line_comment_with_no_line_feed() {
+    use std::ffi::OsStr;
+
+    use super::{Reader, Start};
+
+    let scratch = Scratch::new("sibling-comment-end");
+    let source = scratch.0.join("crates/k/src");
+    fs::create_dir_all(&source).unwrap();
+    let (lib, part) = (source.join("lib.rs"), source.join("part.rs"));
+    let root = "include!(\"part.rs\"); #[cfg(any())]\nmod gone {\n    #[test]\n    fn t() {}\n}\n";
+    fs::write(&lib, root).unwrap();
+    let k = OsStr::new("k");
+    fs::write(&part, "fn helper() {}\n// end").unwrap();
+    let mut reader = Reader::new(&scratch.0);
+    let refused = reader
+        .declares_test_from("gone::t", k, Start::Library)
+        .unwrap_err();
+    assert_eq!(refused.path(), part);
+    assert_eq!(refused.error().kind(), std::io::ErrorKind::InvalidData);
+    let words = refused.error().to_string();
+    assert!(words.contains(&lib.display().to_string()), "{words}");
+    assert!(words.contains("ends in a line comment"), "{words}");
+    let lenient = crate_roots(&scratch.0.join("crates/k")).unwrap();
+    let run_on =
+        "fn helper() {}\n// end #[cfg(any())]\nmod gone {\n    #[test]\n    fn t() {}\n}\n";
+    assert_eq!(lenient, [("lib.rs", run_on.to_owned())]);
+    for closed in ["fn helper() {}\n// end\n", "fn helper() {}\n/* end */"] {
+        fs::write(&part, closed).unwrap();
+        let mut reader = Reader::new(&scratch.0);
+        let read = reader.declares_test_from("gone::t", k, Start::Library);
+        assert!(!read.unwrap(), "{closed:?}");
+    }
 }

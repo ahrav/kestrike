@@ -1722,6 +1722,7 @@ fn a_replay_named_for_the_detect_witnesses_requires_committed_traces_in_every_re
                     | "coverage"
                     | "creation"
                     | "detect"
+                    | "displaced"
                     | "keyops"
                     | "loss"
                     | "prefix"

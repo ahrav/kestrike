@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use super::super::cell::inputs::Reader;
 use super::super::cell::measure::fits;
+use super::reserved::SERIAL_VARIABLE;
 
 /// A refusal of the variable `short` by its name, the value it holds and the rule it breaks. This cell has no writer of a shown value, so `value` stands whole, with its control characters as they are, where this tree's form escapes them and cuts a value above 200 bytes.
 pub(super) fn refused(short: &str, value: &str, rule: &str) -> String {
@@ -43,7 +44,7 @@ pub(super) fn supplied(owner: u32, mode: u32, caller: u32) -> bool {
 pub(super) fn serial_named(
     var: &dyn Fn(&str) -> Option<OsString>,
 ) -> Result<Option<String>, String> {
-    let Some(value) = var("KESTRIKE_CELL_ADMITTED_SERIAL") else {
+    let Some(value) = var(SERIAL_VARIABLE) else {
         return Ok(None);
     };
     let refused = |value: &str, rule: &str| Err(refused("ADMITTED_SERIAL", value, rule));

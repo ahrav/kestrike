@@ -275,11 +275,12 @@ fn a_setting_on_a_typecheck_or_replay_refuses() {
     settings_refusals(&[Command::Typecheck, Command::Replay]);
 }
 
-/// The session replay's test reads the checkout's model and reports the agreement of its traces alone. So a replay that
-/// carries a setting, a mutation or extra text, or that declares a violation, a depth or a lasso, gets no input text,
-/// with or without a model file to read, and no command, and the judge answers each of four logs for it with the same
-/// refusal, where the clean replay gets its facts from two of them. A setting is refused first, then a mutation or
-/// extra text, then a declared outcome.
+/// `inputs` (with or without a model file), `command` and the judge on all four logs report the same refusal for each
+/// row: a setting, a mutation, extra text, a declared violation, depth or lasso, a named invariant or temporal
+/// property, or an empty step. The invariant and temporal-property rows also cover empty names. The judge takes the
+/// clean replay's facts from two of the four logs. Refusal precedence is: setting, mutation or extra text, declared
+/// outcome, then named property or step. `Case` refuses a nonempty step of the session family, so the step row is the
+/// empty one.
 #[test]
 fn an_altered_session_replay_is_refused_by_its_inputs_by_its_command_and_by_the_judge() {
     let clean = session_case("connect-replay");
@@ -384,7 +385,31 @@ fn an_altered_session_replay_is_refused_by_its_inputs_by_its_command_and_by_the_
     };
     let lasso = CaseFields {
         lasso: true,
+        ..clean.clone()
+    };
+    let invariant = CaseFields {
+        invariant: Some("safety".into()),
+        ..clean.clone()
+    };
+    let temporal = CaseFields {
+        temporal: Some("live".into()),
+        ..clean.clone()
+    };
+    let unnamed_invariant = CaseFields {
+        invariant: Some(String::new()),
+        ..clean.clone()
+    };
+    let unnamed_temporal = CaseFields {
+        temporal: Some(String::new()),
+        ..clean.clone()
+    };
+    let unnamed_step = CaseFields {
+        step: Some(String::new()),
         ..clean
+    };
+    let violated_invariant = CaseFields {
+        invariant: invariant.invariant.clone(),
+        ..violation.clone()
     };
     let set_mutated = CaseFields {
         mutations: mutated.mutations.clone(),
@@ -403,6 +428,10 @@ fn an_altered_session_replay_is_refused_by_its_inputs_by_its_command_and_by_the_
         "connect-replay: the session replay's verdict is the agreement of its traces, which shows no violation, depth or lasso"
             .into(),
     );
+    let property = Refusal(
+        "connect-replay: the session replay's verdict is the agreement of its traces, which checks no invariant, temporal property or step"
+            .into(),
+    );
     for (row, altered, refused) in [
         ("a mutation", mutated, &edited),
         ("extra text", extended, &edited),
@@ -412,8 +441,14 @@ fn an_altered_session_replay_is_refused_by_its_inputs_by_its_command_and_by_the_
         ("a violation with a trace length", traced, &outcome),
         ("a depth", deep, &outcome),
         ("a lasso", lasso, &outcome),
+        ("an invariant", invariant, &property),
+        ("a temporal property", temporal, &property),
+        ("an empty invariant", unnamed_invariant, &property),
+        ("an empty temporal property", unnamed_temporal, &property),
+        ("an empty step", unnamed_step, &property),
         ("a setting and a mutation", set_mutated, &setting),
         ("a mutation and a violation", mutated_violation, &edited),
+        ("a violation and an invariant", violated_invariant, &outcome),
     ] {
         let case = Case::try_from(altered).unwrap();
         let inputs = DISPATCH.inputs(&case, &source()).map(drop);

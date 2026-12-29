@@ -80,6 +80,10 @@ const PASS: Duration = Duration::from_millis(10);
 /// that value is nonempty; otherwise the stand-in appends its PID to `STUB_PIDS` and runs until a
 /// signal ends it. A `TERM` there appends its PID to `STUB_PIDS.stopped` and ends it with 143.
 /// A doctest run (`--doc`) exits 0, so the first long command of a fuzz lane is its frame run.
+/// With `STUB_CONTROL_DIR`, a command that names a `negative_control_` case is one control's run: it
+/// has 11 words and prints that control's file, and any other form exits 97. With `STUB_RUN` as well, a
+/// command of more than 11 words is the run of the inventory's whole list, which can hold cases of that
+/// name too, and it reaches the last arm.
 pub(crate) const STUB_CARGO: &str = r#"#!/usr/bin/env bash
 [ -z "${STUB_ENV_DUMP:-}" ] || env > "$STUB_ENV_DUMP"
 if [ -n "${STUB_WATCH:-}" ]; then
@@ -124,7 +128,7 @@ case " $* " in
   *" --list --ignored "*) [ -z "${STUB_IGNORED:-}" ] || { cat "$STUB_IGNORED"; exit 0; } ;;
   *" --list "*) [ -z "${STUB_LIST:-}" ] || { cat "$STUB_LIST"; exit 0; } ;;
   *"::negative_control_"*)
-    if [ -n "${STUB_CONTROL_DIR:-}" ]; then
+    if [ -n "${STUB_CONTROL_DIR:-}" ] && { [ "$#" -le 11 ] || [ -z "${STUB_RUN:-}" ]; }; then
         [ "$#" -eq 11 ] || exit 97
         case "${10}" in ''|*[!a-zA-Z0-9_:]*) exit 97 ;; esac
         [ "$*" = "+$NIGHTLY miri test --locked -p kestrike --lib -- --exact ${10} --test-threads=1" ] || exit 97
@@ -391,7 +395,8 @@ impl Lane {
         fs::write(self.path("outside/kept"), "kept\n").expect("the entry beyond the mount");
         let mut mounted = self.command("unshare");
         mounted
-            .args(["--user", "--map-root-user", "--mount", "bash", "-c"])
+            .args(["--user", "--map-root-user", "--mount"])
+            .args(["--propagation", "unchanged", "bash", "-c"])
             .arg("mount --bind \"$OUTSIDE\" \"$HELD\" || exit 77; exec \"$@\"")
             .arg("bash")
             .arg(command.get_program())

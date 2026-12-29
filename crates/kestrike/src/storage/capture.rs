@@ -297,7 +297,7 @@ impl Pool {
         (entry.session, entry.version) = (session, version);
         entry.deadline_ns = expiry.deadline_ns;
         entry.lifetime_ms = expiry.lifetime_ms;
-        entry.tail = tables.tails[slot];
+        entry.tail = tables.tail(slot);
         Ok(ident & word::VISITED != 0)
     }
     /// The identity of `id`, a member, as its record header carries it, read under the caller's pool hold.
@@ -711,7 +711,7 @@ impl<P: Platform> Storage<P> {
             let Some(Held::Direct(locator)) = Held::decode(tables.held_locator(slot)) else {
                 return Err(MembersUnread::Ended);
             };
-            sink(locator, tables.tails[slot]);
+            sink(locator, tables.tail(slot));
         }
         Ok(MembersVisited {
             stamp: (pool.epoch().0, pool.insert_step.load(Ordering::Relaxed)),
@@ -848,6 +848,11 @@ impl<P: Platform> Storage<P> {
     pub(crate) fn strayed(&self) -> bool {
         self.live_pool()
             .is_none_or(|pool| pool.journal_words().strayed())
+    }
+
+    pub(crate) fn kept_units(&self) -> u64 {
+        self.live_pool()
+            .map_or(0, |pool| pool.kept_units.load(Ordering::Relaxed))
     }
 
     /// A storage with no live pool reads `false`, where [`Storage::strayed`] reads `true`.
@@ -1102,6 +1107,11 @@ impl<P: Platform> Storage<P> {
 
     pub(crate) fn asks_certified(&self) -> bool {
         self.is_live() && self.returns.asks.load(Ordering::Relaxed)
+    }
+
+    /// Returns `true` when the request reported by [`asks_certified`](Self::asks_certified) serves a claim.
+    pub(crate) fn presses_certified(&self) -> bool {
+        self.is_live() && self.returns.presses.load(Ordering::Relaxed)
     }
 
     /// Whether a retired slot awaits its return, so a claim refused for room may find that room behind the next
