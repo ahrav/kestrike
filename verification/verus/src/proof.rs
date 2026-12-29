@@ -1300,16 +1300,18 @@ pub(crate) proof fn local_count_holds(p: int, c: int, h: int)
 }
 
 /// The control of the extent geometry: the contract of each production
-/// function refuses the answer of one planted form. For an object of one
-/// extent's payload and one byte more, a count that drops the remainder is
-/// one extent and a second extent that is not cut at the length ends at
-/// 507,904; a charge of the payload alone leaves a 112-byte header out;
-/// and a total that charges the last extent as a full one is 128 units.
+/// function refuses the answer of one planted form. The object holds one
+/// extent's payload and one byte more, under windows of 4096 bytes: a count
+/// that drops the remainder is one extent, and a second extent that is not
+/// cut at the length ends at 507,904. The first extent's header takes 360
+/// bytes, 108 fixed and 63 table entries of 4, so it charges 63 units, and
+/// a charge of the payload alone is 62. The last extent charges one unit,
+/// and a total that charges it as a full one is 126.
 pub(crate) proof fn each_planted_extent_geometry_breaks_its_contract() {
     assert(!call_ensures(crate::geometry::extent_count, (253_953u64,), 1u64));
     assert(!call_ensures(crate::geometry::extent_span, (253_953u64, 1u64), (253_952u64, 507_904u64)));
-    assert(!call_ensures(crate::geometry::extent_units, (112u64, 4096u64), 1u64));
-    assert(!call_ensures(crate::geometry::object_units, (2u64, 64u64, 1u64), 128u64));
+    assert(!call_ensures(crate::geometry::extent_units, (360u64, 253_952u64), 62u64));
+    assert(!call_ensures(crate::geometry::object_units, (2u64, 63u64, 1u64), 126u64));
 }
 
 /// The control of the prefix translation: on a volume of three units whose
