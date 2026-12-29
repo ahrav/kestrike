@@ -171,6 +171,62 @@ fn a_written_record_stands_whole_at_its_name_and_reads_back_and_a_removal_leaves
 }
 
 #[test]
+fn a_record_of_the_reader_s_most_bytes_is_written_and_one_byte_more_is_refused_with_the_record_as_it_stood()
+ {
+    let place = Place::new("held-record-bound");
+    let at = place.state.join(HELD_RECORD_NAME);
+    let sized = |bytes: usize| {
+        let mut record = HeldRecord {
+            entries: record().entries[..1].to_vec(),
+            ..record()
+        };
+        let files = &mut record.entries[0].files;
+        files.clear();
+        let named = |file: usize, pad: &str| (format!("library-{file:04}-{pad}"), 2_097_152);
+        files.extend((0..600).map(|file| named(file, &"x".repeat(80))));
+        let short = record.encode().unwrap().len();
+        let files = &mut record.entries[0].files;
+        files.pop();
+        files.push(named(599, &"y".repeat(bytes - short + 80)));
+        assert_eq!(
+            record.encode().unwrap().len(),
+            bytes,
+            "premise: the text's length"
+        );
+        record
+    };
+    let (most, more) = (sized(65_536), sized(65_537));
+    place.lock.write_held_record(&most).unwrap();
+    assert_eq!(place.lock.held_record().unwrap(), Some(most.clone()));
+    let refused = place.lock.write_held_record(&more);
+    let mut names: Vec<String> = fs::read_dir(&place.state)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with(HELD_RECORD_NAME))
+        .collect();
+    names.sort();
+    assert_eq!(
+        (
+            refused.map_err(|error| error.to_string()),
+            fs::read(&at).unwrap().len(),
+            place.lock.held_record().map_err(|error| error.kind()),
+            names
+        ),
+        (
+            Err(
+                "the held-memory record is 65537 bytes long, and its reader takes 65536".to_owned()
+            ),
+            65_536,
+            Ok(Some(most)),
+            vec![HELD_RECORD_NAME.to_owned()]
+        ),
+        "(the write of one byte more; the record's length; the record read; the entries at the record's \
+         name and beside it). A writer with no bound installs a record that every later start refuses \
+         as one that does not read"
+    );
+}
+
+#[test]
 fn an_entry_at_the_record_s_name_that_holds_another_text_reads_as_invalid_data() {
     let place = Place::new("held-record-unread");
     let at = place.state.join(HELD_RECORD_NAME);
@@ -182,4 +238,50 @@ fn an_entry_at_the_record_s_name_that_holds_another_text_reads_as_invalid_data()
     fs::remove_file(&at).unwrap();
     fs::create_dir(&at).unwrap();
     assert!(place.lock.held_record().is_err(), "a directory at the name");
+}
+
+#[test]
+fn a_write_removes_the_whole_record_a_killed_write_staged_and_keeps_every_other_entry_at_that_name()
+{
+    let place = Place::new("held-record-staged");
+    let (at, staged) = (
+        place.state.join(HELD_RECORD_NAME),
+        place.state.join(format!("{HELD_RECORD_NAME}.tmp")),
+    );
+    let one = HeldRecord {
+        entries: record().entries[..1].to_vec(),
+        ..record()
+    };
+    let one_text = one.encode().unwrap();
+    place.lock.write_held_record(&record()).unwrap();
+    fs::write(&staged, TEXT).unwrap();
+    let written = place.lock.write_held_record(&one);
+    assert_eq!(
+        (
+            written.as_ref().map_err(std::io::Error::kind),
+            fs::read_to_string(&at).ok(),
+            staged.exists()
+        ),
+        (Ok(&()), Some(one_text.clone()), false),
+        "(the write beside a whole record at the staging name; the record; whether the staged entry \
+         stands): {written:?}. A writer that sweeps nothing refuses every later record of the state \
+         directory behind one killed write"
+    );
+    let cut = &TEXT[..TEXT.len() - 1];
+    fs::write(&staged, cut).unwrap();
+    let written = place.lock.write_held_record(&record());
+    assert_eq!(
+        (
+            written.as_ref().map_err(std::io::Error::kind),
+            fs::read_to_string(&at).ok(),
+            fs::read_to_string(&staged).ok().as_deref()
+        ),
+        (
+            Err(std::io::ErrorKind::AlreadyExists),
+            Some(one_text),
+            Some(cut)
+        ),
+        "(the write beside a text at the staging name that is no whole record; the record; the entry): \
+         {written:?}"
+    );
 }

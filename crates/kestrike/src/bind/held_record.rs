@@ -2,12 +2,13 @@
 //! the hugepage files backing each recorded start's device memory.
 
 use std::ffi::OsStr;
+use std::fs::File;
 use std::io;
 
 use super::binder::formed_boot_id;
 use super::canonical_number;
 use super::lock::OwnerLock;
-use super::mappings::Mappings;
+use super::mappings::{Family, Mappings, sweep};
 
 pub const HELD_RECORD_NAME: &str = "held-memory";
 
@@ -136,6 +137,19 @@ fn name() -> &'static OsStr {
     OsStr::new(HELD_RECORD_NAME)
 }
 
+fn read(file: &File) -> io::Result<Option<HeldRecord>> {
+    let bytes = Mappings::read_opened(file, READ_BYTES, |_| true)?;
+    Ok(std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(HeldRecord::decode))
+}
+
+const FAMILY: Family<'static> = Family {
+    names: &|name| name == HELD_RECORD_NAME.as_bytes(),
+    bound: READ_BYTES,
+    whole: &|_, file| read(file).map(|record| record.is_some()),
+};
+
 impl OwnerLock {
     /// `held_record` returns `Ok(None)` when opening the record yields `NotFound`.
     pub fn held_record(&self) -> io::Result<Option<HeldRecord>> {
@@ -144,11 +158,7 @@ impl OwnerLock {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
-        let bytes = Mappings::read_opened(&file, READ_BYTES, |_| true)?;
-        let decoded = std::str::from_utf8(&bytes)
-            .ok()
-            .and_then(HeldRecord::decode);
-        decoded
+        read(&file)?
             .map(Some)
             .ok_or_else(|| io::ErrorKind::InvalidData.into())
     }
@@ -157,6 +167,14 @@ impl OwnerLock {
         let text = record
             .encode()
             .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+        let long = u64::try_from(text.len()).unwrap_or(u64::MAX);
+        if long > READ_BYTES {
+            let bound = format!(
+                "the held-memory record is {long} bytes long, and its reader takes {READ_BYTES}"
+            );
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, bound));
+        }
+        let _kept = sweep(self.directory(), &[FAMILY]);
         Mappings::write_private_in(self.directory(), name(), text.as_bytes())
     }
 

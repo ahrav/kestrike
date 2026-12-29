@@ -641,7 +641,13 @@ its length in bytes. Where that directory holds no file beside `arena` at
 an attach, no file of the start holds the native library's memory: the run
 attaches nothing and ends at exit status 2 with a line that begins
 `kestrike-soak: held memory: the native library made no file in`, and it
-removes its own files and the mark it wrote.
+removes its own files and the mark it wrote. A run that is killed while it
+writes the record can leave a whole record at `held-memory.tmp` in the
+state directory, which the next write of the record removes. Another entry
+at that name stays, and a run beside it ends at exit status 2, ahead of its
+attach, with a line that begins `kestrike-soak: held memory: the record:`.
+With no run, bind or owner at work on the state directory, move that entry
+to another name and start again.
 
 The files keep the memory from being given out again. They do not keep
 its pages at their physical place: that rests on the kernel's two settings

@@ -27296,7 +27296,9 @@
         "bind::held_record::tests::a_record_of_two_starts_encodes_to_its_text_and_the_text_decodes_to_the_record",
         "bind::held_record::tests::a_text_that_departs_from_the_record_s_form_in_one_place_decodes_to_no_record",
         "bind::held_record::tests::a_written_record_stands_whole_at_its_name_and_reads_back_and_a_removal_leaves_none",
-        "bind::held_record::tests::an_entry_at_the_record_s_name_that_holds_another_text_reads_as_invalid_data"
+        "bind::held_record::tests::an_entry_at_the_record_s_name_that_holds_another_text_reads_as_invalid_data",
+        "bind::held_record::tests::a_record_of_the_reader_s_most_bytes_is_written_and_one_byte_more_is_refused_with_the_record_as_it_stood",
+        "bind::held_record::tests::a_write_removes_the_whole_record_a_killed_write_staged_and_keeps_every_other_entry_at_that_name"
       ],
       "controls": [
         {
