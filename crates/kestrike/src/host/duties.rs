@@ -42,9 +42,8 @@
 //! left unanswered returns the open to its View with the latch set, and the next Open sends the certification
 //! writes the viewed record still lacks and no other request before it refuses `Spent`.
 //!
-//! The record view runs once per view period: the duties snapshot the last Report the authority evaluated and the
-//! last listing, then submit a [`Job::View`]. Its completion feeds [`Owner::observe_shard_view`], refreshes the
-//! freshness clock or marks a failed read, using the view's send time on the serving clock for either outcome, and
+//! A completed [`Job::View`] feeds [`Owner::observe_shard_view`] and uses its send time on the serving clock to
+//! refresh the freshness clock or mark a failed read. The view completion
 //! runs [`Owner::owner_poll`] over the snapshot, the reads and that send time. A view whose volume read fails polls
 //! with the standby binding of the last volume record, the peers the instance lookup bound and the instances that
 //! record's attach and ended entries bound, when READ-ORDER admits it. A missing or undecodable view record ends the
@@ -303,6 +302,8 @@ fn throttle_hold(view_us: u64, row: u32) -> u64 {
     (view_us >> halvings).max(1)
 }
 
+const VIEW_RETRY_US: u64 = 1_000;
+
 /// The assumed attachment-listing period.
 pub const LISTING_US: u64 = 60_000_000;
 
@@ -477,6 +478,7 @@ pub struct Duties<'l, S, L, P: Platform> {
     open_from: Option<u64>,
     viewing: Option<Snapshot>,
     view_at: u64,
+    view_retried: bool,
     /// The views the duties submitted this tenure; the completed view is number `views`, since one is outstanding at
     /// a time.
     pub(super) views: u64,
@@ -656,6 +658,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             open_from: None,
             viewing: None,
             view_at: 0,
+            view_retried: false,
             views: 0,
             peers: None,
             listing_at: 0,
@@ -1309,6 +1312,12 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             .any(|e| matches!(e, StoreError::Codec(_) | StoreError::Absent));
         let ended = client_withdrawn(owner, errors.into_iter().flatten(), now) || refused;
         self.view_at = self.view_at.max(now.saturating_add(1));
+        let failed =
+            shard.is_err() && !ended && owner.window_basis() == Some(crate::storage::Basis::Record);
+        if failed && !self.view_retried {
+            self.view_at = self.view_at.min(now.saturating_add(VIEW_RETRY_US));
+        }
+        self.view_retried = failed;
         let (volume, shard) = (volume.ok(), shard.ok());
         if let Some(read) = &shard {
             self.target = Some(Target::of(read.value()));
