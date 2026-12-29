@@ -4,7 +4,7 @@ use super::device::{AttachFacts, AttachShape, CommandToken, DeviceStatus, Operat
 use super::hit_tests::published;
 use super::lookup::LookupError;
 use super::lookup_tests::lookup;
-use super::maintain::{MaintainReport, Maintained};
+use super::maintain::{MaintainDue, MaintainReport, Maintained};
 use super::maintain_tests::{generous, storage_arena, watermarks};
 use super::owner::Storage;
 use super::owner_fixture::{held_units, invalidate, write_holds};
@@ -1013,6 +1013,51 @@ fn a_replacement_that_aborts_leaves_the_unreadable_object_to_the_next_tries() {
     attempt.abort();
     let evicted: usize = (0..3).map(|_| maintain(&storage).evicted).sum();
     assert_eq!(evicted, 1);
+    assert!(missing(&storage, 1));
+    settle(&mut dev.volume, &dev.control);
+}
+
+/// A read that fails twice leaves its object's eviction to the maintenance calls, so the storage answers `Now`
+/// while that eviction waits: behind a call that settled, and behind each call whose try a held shard gate refused.
+#[test]
+fn a_maintenance_call_is_due_while_an_eviction_behind_a_failed_read_waits() {
+    let storage = storage();
+    let buffers = arena();
+    let _kind = held(DeviceKind::Nvme);
+    let mut dev = Device::new(&storage, &buffers);
+    let lease = published(&storage, &mut dev, &key(1), 0, &bytes(PAYLOAD, 1));
+    let settles = (0..16).any(|_| {
+        let _ = maintain(&storage);
+        matches!(storage.maintain_due(), MaintainDue::Settled { .. })
+    });
+    assert!(settles, "premise: a call settles behind the publication");
+    let from = reads(&dev.control).len();
+    dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
+    let ends = run(&mut dev, from, |_| Some(Fault::Status(UNRECOVERED)));
+    assert_eq!(ends, [ReadStatus::DeviceError]);
+    drop(lease);
+    let waits = || {
+        let pool = storage.live_pool().unwrap();
+        pool.failed_writes.leaving(0).is_some()
+    };
+    assert!(waits(), "premise: the second failed read left an eviction");
+    let mut due = vec![storage.maintain_due()];
+    let gate = super::attempt_tests::gate(&storage).try_lock().unwrap();
+    for call in 0..6 {
+        let report = least(&storage);
+        assert_eq!(report.evicted, 0, "{call}: {report:?}");
+        assert!(waits(), "{call}: the held shard gate refused the try");
+        due.push(storage.maintain_due());
+    }
+    drop(gate);
+    assert_eq!(
+        due,
+        [MaintainDue::Now; 7],
+        "the word behind the second failed read and behind each of six calls under the held shard gate. A word \
+         that reads the call's snapshot alone answers `Settled` behind a call that made no try, and an owner that \
+         asks the word then leaves the unreadable object in the index"
+    );
+    assert_eq!(least(&storage).evicted + least(&storage).evicted, 1);
     assert!(missing(&storage, 1));
     settle(&mut dev.volume, &dev.control);
 }

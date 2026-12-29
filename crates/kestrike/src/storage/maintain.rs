@@ -936,7 +936,10 @@ impl<P: Platform> Storage<P> {
             return MaintainDue::Now;
         };
         let seen = &self.maintain.seen;
-        if self.closed().load(Ordering::Relaxed) || !seen.settled.load(Ordering::Relaxed) {
+        if self.closed().load(Ordering::Relaxed)
+            || !seen.settled.load(Ordering::Relaxed)
+            || pool.failed_writes.leaving(0).is_some()
+        {
             return MaintainDue::Now;
         }
         let words = pool.journal_words();
