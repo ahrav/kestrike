@@ -631,6 +631,17 @@ const LISTED_BY_ANOTHER_CRATE: &[&str] = &[
     "refusal::the_refusal_s_check_fails_for_a_program_that_answers_with_a_print_or_another_status",
     "format_set::format_set_prints_the_reconciler_s_set_and_reads_no_configuration",
     "format_set::format_set_with_a_configuration_behind_it_exits_2_with_the_usage_and_no_set",
+    "viewers::sealed::sealed_prints_the_part_of_the_configuration_s_zone_as_the_contract_s_view_gives_it",
+    "viewers::sealed::a_named_field_prints_that_member_s_json_on_one_line",
+    "viewers::sealed::each_field_the_contract_names_outside_the_rows_is_taken",
+    "viewers::sealed::sealed_ends_1_for_an_absent_an_unread_and_a_refused_status_and_for_one_with_no_part_of_the_zone",
+    "viewers::sealed::sealed_ends_2_for_a_refused_command_line_and_for_a_refused_configuration",
+    "viewers::report::report_prints_each_sealed_case_as_the_contract_s_report_gives_it",
+    "viewers::report::report_ends_1_for_an_absent_an_unread_and_a_refused_report_file",
+    "viewers::report::report_ends_2_for_a_refused_command_line_and_for_a_refused_directory_file",
+    "viewers::each_word_ends_0_beside_a_held_lock_of_the_state_directory",
+    "viewers::each_word_ends_1_where_standard_output_refuses_its_report",
+    "host_report::tests::each_label_field_prints_each_variant_as_the_contract_s_table_lists_it",
 ];
 
 /// The tests of [`LISTED_BY_ANOTHER_CRATE`] that a holder of another job behind the `workspace`
