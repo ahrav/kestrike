@@ -1188,6 +1188,8 @@ fn named<N: Native>(disk: &SpdkDisk<'_, N>) -> Option<(String, u32)> {
 
 const METADATA_OPTIONS: &str = "the soak needs the instance metadata service on (HttpEndpoint enabled), its session tokens (IMDSv2) and a response hop limit that reaches this process (HttpPutResponseHopLimit)";
 
+const OTHER_FUNCTION: &str = "the function at the recorded address shows another mark than the record states, or none; keep the record as it is, release nothing by address, and compare the attachment with the record by kestrike-inspect bind-record";
+
 fn unconnected(error: &std::io::Error) -> String {
     format!("instance metadata: {error}; {METADATA_OPTIONS}")
 }
@@ -1248,9 +1250,14 @@ pub(super) fn attach_refusal(
     failed: Option<Unanswered>,
 ) -> String {
     use crate::failover::admission::AdmissionError;
+    use crate::storage::{IdentityPart, SpdkAttachError};
     let line = format!("attach: {error}");
-    let crate::storage::SpdkAttachError::Authority(admission) = *error else {
-        return line;
+    let admission = match *error {
+        SpdkAttachError::Authority(admission) => admission,
+        SpdkAttachError::Identity(IdentityPart::Instance) => {
+            return format!("{line}\nkestrike-soak: attach: {OTHER_FUNCTION}");
+        }
+        _ => return line,
     };
     let cause = match (admission, failed) {
         (AdmissionError::Instance | AdmissionError::Az, Some(failed)) => match failed.status {
@@ -1380,7 +1387,7 @@ pub(super) fn claimed(
     match claim {
         Some(claim) => Ok(claim),
         None => DeviceClaim::acquire_marked(host, nvme, mark)
-            .map_err(|error| format!("attach: {error}")),
+            .map_err(|error| attach_refusal(&error, None)),
     }
 }
 
@@ -1450,7 +1457,7 @@ fn held_store(
     let claim = (reach != Reach::Shared)
         .then(|| DeviceClaim::acquire_marked(host, &nvme, mark))
         .transpose()
-        .map_err(|error| format!("attach: {error}"))?;
+        .map_err(|error| attach_refusal(&error, None))?;
     let prepared = super::store::open_held(lock, held, &nvme)?;
     Ok((nvme, reach, prepared, claim))
 }
