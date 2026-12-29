@@ -18,7 +18,7 @@ use super::super::run::{RELEASE, helped, said};
 use super::asked::{self, Asked, Condition, DEPTH_MAX, MIB, Point, SIZE_LEAST, Word, processors};
 use super::climb::{Bound, climbed, reaches, rises};
 use super::drive::{Counts, Drive, Host, held_name};
-use super::rung::{Block, Group, Job, Load, Side, groups};
+use super::rung::{Block, Group, Job, Load, Side, groups, summed};
 use super::settle::{Limits, OVERWRITE_S, Overwrite, WINDOW_RUNS, overwritten};
 use super::spdk::Seats;
 use super::split::Split;
@@ -501,7 +501,8 @@ impl Command<'_> {
         let parted = read.chunks(read.len() / self.drives.len());
         for ((drive, moved), groups) in self.drives.iter().zip(each).zip(parted) {
             for (what, at) in [("read", 0), ("written", 1)] {
-                let stated: u64 = groups.iter().map(|group| group.sides[at].bytes).sum();
+                let mut bytes = groups.iter().map(|group| group.sides[at].bytes);
+                let stated = bytes.try_fold(0, summed)?;
                 if moved[at] < stated / SECTOR_BYTES {
                     return Err(format!(
                         "the kernel counts {} sectors {what} on {:?}, and fio states {}",

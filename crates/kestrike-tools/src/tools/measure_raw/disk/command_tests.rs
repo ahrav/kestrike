@@ -1702,5 +1702,22 @@ fn a_paced_split_runs_one_job_a_size_and_holds_each_size_s_p99() {
     assert_eq!(cell.starts(), 1);
 }
 
+#[test]
+fn sizes_of_one_drive_whose_bytes_pass_64_bits_together_are_refused_in_the_record() {
+    let mut cell = Cell::new("measure-raw-wide-bytes");
+    cell.host.clock = |_, _| Duration::from_millis(1 << 40);
+    let wide = "cap=$((1 << 62))\n\
+                gain='0 + (span = 1 << 40) * 0 + ((1 << 62) / unit + 1) * held[numjobs] / span + 1'\n";
+    cell.write("behavior", wide);
+    let (drive, workload) = (cell.drive(0), workload());
+    let shape = "--load random-read --depth 1 --queues 2 --rate 1000000000";
+    let line = format!("{drive} {COMMON} --workload {workload} {shape}");
+    let refusal = cell.run(Word::Point, &line).expect_err("bytes of no drive");
+    assert!(refusal.contains("whose sum passes 64 bits"), "{refusal}");
+    let record = cell.record();
+    assert_eq!(*of(&record, "refusal"), text(&refusal));
+    assert_eq!(*of(&record, "exit"), Value::Integer(1));
+}
+
 #[path = "command_spdk_tests.rs"]
 mod spdk;
