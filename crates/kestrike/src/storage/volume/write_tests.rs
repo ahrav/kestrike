@@ -13,7 +13,9 @@ use super::super::allocation::AllocationId;
 use super::super::attempt_tests::{departed, records, service};
 use super::super::budget::WorkBudget;
 use super::super::device::sim::{Attempt, Captured, Fault};
-use super::super::device::{CommandToken, DeviceStatus, IO_UNIT, Operation, PoolKind, Refusal};
+use super::super::device::{
+    CommandToken, DeviceStatus, Disk, IO_UNIT, Operation, PoolKind, Refusal,
+};
 use super::super::extent::ExtentLocator;
 use super::super::fill::Record;
 use super::super::free::WINDOW;
@@ -35,9 +37,11 @@ use super::super::writable_tests::{
     bytes, partition, reserve, reserve_at, reserve_until_refused, wide, wide_over,
 };
 use super::super::{CacheVersion, LookupError, RawPartition, ReserveError};
+use super::attach::Bound;
 use super::volume_tests::{TICK, TestVolume, arena, attach, storage, write, write_set};
+use super::write::Ending;
 use super::write_guard::{self, Guarded};
-use super::{KeyReadError, RawRead, ReadStatus};
+use super::{KeyReadError, RawRead, ReadStatus, Volume};
 use crate::index::{Identity, Key, KeyHasher, ShardIndex, summary_bits};
 
 /// The panic `Volume::write_at` raises when the slot's word refuses the install.
@@ -2479,4 +2483,17 @@ fn negative_control_a_stale_pair_for_the_ended_fill_s_key_fails_the_snapshot() {
         Sibling::BeforeEnd,
         Mode::StalePair,
     );
+}
+
+impl<D: Disk> Volume<'_, '_, TestPlatform, D> {
+    /// Applies a written terminal of `units` units to the write set of `token`'s command once more, as a volume that
+    /// compares no token with the commands it has ended does.
+    pub(crate) fn count_again(&mut self, token: CommandToken, units: u32) {
+        let set = self.bound.iter().find_map(|&(bound, owner)| match owner {
+            Bound::Write { set, .. } if bound == token => Some(set),
+            _ => None,
+        });
+        let slot = set.expect("the token of a write").slot;
+        self.apply_write(slot, Ending::Written, ExtentLocator::new(0, units).unwrap());
+    }
 }

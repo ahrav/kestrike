@@ -12288,7 +12288,7 @@
           "violation": "extent 0: a fill with a failed write is ready to publish"
         },
         {
-          "test": "storage::sequence_write_tests::negative_control_a_duplicate_credited_to_the_final_write_completes_the_fill",
+          "test": "storage::sequence_write_tests::negative_control_a_first_write_counted_twice_completes_the_fill",
           "violation": "a duplicate stands in for no missing write"
         }
       ],

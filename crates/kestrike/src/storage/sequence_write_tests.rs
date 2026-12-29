@@ -1037,13 +1037,14 @@ fn a_fill_write_in_a_lent_read_slot_lands_new_old_or_its_damage_row() {
     }
 }
 
-/// Completes the first write of a fill four times and its final write never. Where `credited`, a fifth completion comes in
-/// under the final write's token.
-fn a_fill_whose_final_write_never_completes(credited: bool) {
+/// Completes the first write of a fill four times and its final write, which is as long, never. Where `counted`, the
+/// volume counts one of the three repeats as a write of the fill.
+fn a_fill_whose_final_write_never_completes(counted: bool) {
     let storage = storage();
     let buffers = arena_with(4, 4);
     let mut dev = Device::new(&storage, &buffers);
-    let payload = payload(2, 3);
+    // The second extent's record takes one whole buffer.
+    let payload = bytes(EXTENT_PAYLOAD as usize + 15_000, 3);
     let total: usize = extent_writes(&storage, payload.len()).iter().sum();
     let (mut first, mut last) = (None, None);
     let mut fill = reserve(&storage, &key(1), &payload);
@@ -1090,16 +1091,13 @@ fn a_fill_whose_final_write_never_completes(credited: bool) {
         step(&mut dev.volume, &dev.control, &mut out);
         out.clear();
     }
-    if credited {
-        dev.control.inject(
-            Completion {
-                token: last.unwrap(),
-                status: DeviceStatus::Nvme(0),
-            },
-            Injection::Duplicate,
-        );
-        step(&mut dev.volume, &dev.control, &mut out);
-        out.clear();
+    assert!(
+        dev.volume.table_tokens().contains(&(last.unwrap(), true)),
+        "premise: the final write has no terminal"
+    );
+    if counted {
+        dev.volume
+            .count_again(first.unwrap(), BUFFER / IO_UNIT as u32);
     }
     assert!(
         dev.volume.report().stale >= stale + 3,
@@ -1126,10 +1124,10 @@ fn duplicate_first_completions_never_stand_in_for_a_missing_final_write() {
     a_fill_whose_final_write_never_completes(false);
 }
 
-/// The planted volume credits a duplicate to the final write, as one that counts completions and reads no token would.
+/// The planted volume counts the first write again at its second terminal, as one that ends no token at the first would.
 #[test]
 #[should_panic(expected = "a duplicate stands in for no missing write")]
-fn negative_control_a_duplicate_credited_to_the_final_write_completes_the_fill() {
+fn negative_control_a_first_write_counted_twice_completes_the_fill() {
     a_fill_whose_final_write_never_completes(true);
 }
 
