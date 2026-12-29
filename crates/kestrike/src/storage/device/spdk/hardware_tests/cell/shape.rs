@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 
 use super::super::super::limits::{Limits, NamespaceFacts};
 use super::super::TICK;
-use super::binding::session_at;
-use super::device::{limits, requested};
+use super::binding::{Rated, session_at};
+use super::device::{limits, queue_depth};
 use super::json::{self, Field};
 use super::owner::{BUFFER_BYTES, ENGINE_BUDGET, OwnerFile, Shape, sourced, variant};
 use super::tools::sha256_of;
@@ -59,6 +59,10 @@ pub(crate) struct Values {
     /// A zero `write_join` preserves the six-member JSON form.
     #[serde(skip_serializing_if = "is_zero")]
     pub(crate) write_join: u32,
+    #[serde(skip_serializing_if = "is_unset")]
+    pub(crate) best_fit: bool,
+    #[serde(skip_serializing_if = "is_unset")]
+    pub(crate) hold_full: bool,
     /// The buffers of the read and the write pool, where the host's plan states them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) read_buffers: Option<u32>,
@@ -66,6 +70,13 @@ pub(crate) struct Values {
     pub(crate) write_buffers: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) fills: Option<u32>,
+    /// `kept_tails` reports whether the host's plan configures kept tails for the volume's kind, regardless of the place count.
+    #[serde(skip)]
+    pub(crate) kept_tails: bool,
+}
+
+fn is_unset(value: &bool) -> bool {
+    !*value
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -82,9 +93,12 @@ impl Values {
             table_depth: TABLE_DEPTH,
             metadata_commands: METADATA_COMMANDS,
             write_join: 0,
+            best_fit: false,
+            hold_full: false,
             read_buffers: None,
             write_buffers: None,
             fills: None,
+            kept_tails: false,
         }
     }
 
@@ -205,7 +219,7 @@ impl Record {
                     table_depth,
                     metadata_commands,
                 ],
-                [write_join],
+                [write_join, best_fit, hold_full],
             ) = Field::root(&root).members_with(
                 [
                     "read_ops",
@@ -215,7 +229,7 @@ impl Record {
                     "table_depth",
                     "metadata_commands",
                 ],
-                ["write_join"],
+                ["write_join", "best_fit", "hold_full"],
             )?;
             Ok(Values {
                 read_ops: whole(&read_ops, u32::MAX)?,
@@ -225,9 +239,12 @@ impl Record {
                 table_depth: whole(&table_depth, u16::MAX)?,
                 metadata_commands: whole(&metadata_commands, u32::MAX)?,
                 write_join: write_join.map_or(Ok(0), |join| whole(&join, u32::MAX))?,
+                best_fit: best_fit.map_or(Ok(false), |field| field.boolean())?,
+                hold_full: hold_full.map_or(Ok(false), |field| field.boolean())?,
                 read_buffers: None,
                 write_buffers: None,
                 fills: None,
+                kept_tails: false,
             })
         };
         let values = read().map_err(|error: String| format!("{VARIABLE}: {error}"))?;
@@ -238,17 +255,27 @@ impl Record {
         })
     }
 
-    /// The shape, the storage poll and the buffers of the host's plan for a volume of `kind`.
-    pub(crate) fn selected(kind: &str) -> Result<Option<Self>, String> {
-        let members = super::binding::selected(kind);
+    /// The shape, the storage poll and the buffers of the host's plan for a volume of `kind`, at the rates and under the limits of `rated` where the run states its volume's rates.
+    ///
+    /// # Errors
+    ///
+    /// The plan's refusal of that start, in the plan's words, and the errors of [`parse`](Self::parse).
+    pub(crate) fn selected(kind: &str, rated: Option<&Rated>) -> Result<Option<Self>, String> {
+        let members = super::binding::selected(kind, rated)?;
         let read = |members: Value| Self::parse(members.to_string().as_bytes());
         let record = members.map(read).transpose()?;
-        let (read_buffers, write_buffers) = super::binding::buffers(kind).unzip();
+        let (read_buffers, write_buffers) = super::binding::buffers(kind, rated)?.unzip();
+        let tick = super::binding::tick(kind, rated)?;
+        let kept_tails = super::binding::keeps(kind, rated)?;
+        let row = crate::storage::AttachShape::named(kind);
         Ok(record.map(|record| Self {
-            tick: super::binding::tick(kind),
+            tick,
             values: Values {
                 read_buffers,
                 write_buffers,
+                kept_tails,
+                best_fit: row.is_some_and(|row| row.best_fit),
+                hold_full: row.is_some_and(|row| row.hold_full),
                 ..record.values
             },
             ..record
@@ -319,7 +346,7 @@ pub(crate) fn granted(capacity: u64, values: &Values) -> Result<Limits, String> 
         boundary: 0,
         max_queue_size: IO_QUEUE,
     };
-    let granted = namespace.limits(requested(values.table_depth).queue_depth);
+    let granted = namespace.limits(queue_depth(values.table_depth));
     granted.map_err(|error| format!("{error:?}"))
 }
 
@@ -421,6 +448,10 @@ unsafe impl Disk for Dry {
     fn attach_facts(&self) -> Option<&AttachFacts> {
         self.facts.as_ref()
     }
+
+    fn ring(&mut self) -> u32 {
+        0
+    }
 }
 
 pub(crate) struct Planner {
@@ -503,6 +534,7 @@ fn stopped(units: u32) -> OwnerFile {
         session: 0,
         captured: Captured { named, entries: 0 },
         nonce: DRY_NONCE,
+        format: None,
     }
 }
 

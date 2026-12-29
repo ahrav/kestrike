@@ -233,9 +233,7 @@ fn a_prompt_fill() {
         }
         assert_eq!(parked(&scene), 1, "premise: the GET parked");
         finish_upload(&mut scene, put, &object);
-        let transfer = |header: &Header| {
-            header.request == request && matches!(header.kind, Kind::Start | Kind::Data)
-        };
+        let transfer = |header: &Header| header.request == request && header.kind == Kind::Data;
         for _ in 0..200 {
             if parked(&scene) == 0 {
                 break;
@@ -510,7 +508,7 @@ fn the_owners_rule() {
             scene.inject(1, &get);
             let sent = sent_in(&mut scene, 2);
             assert!(
-                (sent.iter()).any(|sent| matches!(sent.kind, Kind::Start | Kind::Data))
+                (sent.iter()).any(|sent| sent.kind == Kind::Data)
                     && (sent.iter()).all(|sent| {
                         sent.request == hit && !matches!(sent.kind, Kind::Parked | Kind::Error)
                     }),
@@ -1117,11 +1115,12 @@ fn a_requests_end_leaves_the_queued_answer_of_its_peers_other_parked_request() {
 
 /// A parked GET's answers and its wake under the one-token pacer. Three
 /// duplicates and a GET of another key arrive in one receive step: the
-/// duplicates share one answer, which takes the pacer's token, and the
-/// other GET's START takes the next, 25 turns behind it. Then the fill
+/// duplicates share one answer, which takes the pacer's token. The other
+/// GET's DATA takes the next pacing token, 25 turns after the PARKED answer
+/// takes its token. Then the fill
 /// publishes while a duplicate arrives in every turn, so an answer stands
-/// queued in the turn of the wake: the wake empties it, and the read's
-/// START is the next frame toward the reader, with no PARKED frame behind.
+/// queued in the turn of the wake. The wake drains the queued PARKED answer,
+/// and DATA leaves for the reader next.
 fn a_paced_wake() {
     scene_with(PACED, &PRINCIPALS, |mut scene| {
         let (put, object) = open_upload(&mut scene);
@@ -1145,8 +1144,8 @@ fn a_paced_wake() {
         assert!(
             sent.len() == 2
                 && answers(&sent[0], at)
-                && (sent[1].kind, sent[1].request) == (Kind::Start, hit),
-            "a round's duplicates of a parked GET take one pacing token, and the START of the peer's other GET the next: {sent:?}"
+                && (sent[1].kind, sent[1].request) == (Kind::Data, hit),
+            "a round's duplicates of a parked GET take one pacing token, and the DATA of the peer's other GET the next: {sent:?}"
         );
         assert_eq!(
             counts(&scene, &before),
@@ -1181,10 +1180,9 @@ fn a_paced_wake() {
         sent.extend(sent_in(&mut scene, 60));
         assert!(
             held == 1
-                && (sent.first())
-                    .is_some_and(|sent| (sent.kind, sent.request) == (Kind::Start, at))
+                && (sent.first()).is_some_and(|sent| (sent.kind, sent.request) == (Kind::Data, at))
                 && sent.iter().all(|sent| sent.kind != Kind::Parked),
-            "the wake empties the answer queued in its turn ({held}), and the read's START leaves next: {sent:?}"
+            "the wake empties the answer queued in its turn ({held}), and the read's DATA leaves next: {sent:?}"
         );
     });
 }
@@ -1195,9 +1193,9 @@ fn a_parked_gets_answers_take_one_pacing_token_a_round_and_none_behind_its_wake(
 }
 
 /// The planted owner queues an answer for each of the three duplicates, so
-/// the answers take the pacer's next token ahead of the other GET's START.
+/// the answers take the pacer's next token ahead of the other GET's DATA.
 #[test]
-#[should_panic(expected = "the START of the peer's other GET the next")]
+#[should_panic(expected = "the DATA of the peer's other GET the next")]
 fn negative_control_an_owner_that_queues_an_answer_for_each_frame_fails_the_paced_wake() {
     PLANT.with(|plant| plant.set(Plant::AnswerEach));
     a_paced_wake();
@@ -1209,9 +1207,9 @@ fn negative_control_an_owner_that_queues_an_answer_for_each_frame_fails_the_pace
 /// share even after their ladder ends. The peer cancels two more GETs
 /// while the device holds both reads, so the two draining records fill
 /// the remaining two places of the share.
-/// The peer's next GET, of a key whose object the owner holds, is then
-/// refused `RequestPressure` by the owner within ten turns, far inside its
-/// deadline, and counts as a refusal at the peer's share, while the parked
+/// The peer's next GET, of a key whose object the owner holds, waits behind
+/// a draining record. The owner refuses the first retry with `RequestPressure` before the GET's deadline and no later than `retry_us + 10 * TURN_US` after the initial GET.
+/// The refusal counts at the peer's share, while the parked
 /// GETs wait on. Forty turns behind the end of one of them by its caller's
 /// cancel, the peer's next GET of that key is admitted and reads its
 /// object. The GET that stays parked is the one its caller did not cancel:
@@ -1236,14 +1234,17 @@ fn a_full_share() {
             "premise: two draining records stand beside client 1's GETs in its share of four requests"
         );
         let refusals = scene.owner.serve_report().refused_pressure.peer;
+        let waits = scene.owner.serve_report().waited;
         let asked = scene.turn * TURN_US;
         let next = super::get_of(&mut scene, 1, 1, WAIT_US);
         let _ = super::collect(&mut scene, 1, next);
+        let repeat_us = client_config(1).fetch.retry_us;
         let refused = (scene.clients[1].terminal(next)).map(|ended| {
-            let prompt = ended.decided_us - asked <= 10 * TURN_US;
+            let prompt = ended.decided_us - asked <= repeat_us + 10 * TURN_US;
             (ended.outcome, ended.decided_by, prompt)
         });
         let counted = scene.owner.serve_report().refused_pressure.peer - refusals;
+        let waited = scene.owner.serve_report().waited - waits;
         let waiting = gets.map(|id| {
             (scene.clients[1].terminal(id)).map(|ended| (ended.outcome, ended.decided_by))
         });
@@ -1276,12 +1277,12 @@ fn a_full_share() {
                 Decider::Owner,
                 true
             )),
-            "the next GET's refusal by the owner within ten turns"
+            "the next GET's refusal by the owner at its first repeat"
         );
         assert_eq!(
-            (counted, waiting, parked(&scene)),
-            (1, [None, None], 2),
-            "the refusal's count at the peer's share, and the two parked GETs, which wait on"
+            (counted, waited, waiting, parked(&scene)),
+            (1, 1, [None, None], 2),
+            "the refusal's count at the peer's share behind one wait, and the two parked GETs, which wait on"
         );
         scene.clients[1].cancel(gets[0]);
         super::drive(&mut scene, 40);
@@ -1354,7 +1355,7 @@ fn a_reader_whose_parked_and_draining_gets_fill_its_share_has_its_next_get_refus
 /// each of those apart, under words of its own, ahead of the one assertion
 /// it is expected to fail: the next GET's refusal.
 #[test]
-#[should_panic(expected = "the next GET's refusal by the owner within ten turns")]
+#[should_panic(expected = "the next GET's refusal by the owner at its first repeat")]
 fn negative_control_parked_gets_that_end_as_silent_give_up_their_places() {
     PLANT.with(|plant| plant.set(Plant::NoAnswer));
     a_full_share();

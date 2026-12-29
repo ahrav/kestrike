@@ -656,9 +656,9 @@ fn a_marker_whose_write_fails_is_told_as_a_store_that_a_further_run_can_take_the
     remove(&state);
 }
 
-type Copy = Vec<(std::ffi::OsString, Vec<u8>)>;
+pub(super) type Copy = Vec<(std::ffi::OsString, Vec<u8>)>;
 
-fn copied(state: &Path) -> Copy {
+pub(super) fn copied(state: &Path) -> Copy {
     let entries = std::fs::read_dir(state.join("soak-store")).unwrap();
     let copy = entries.map(|entry| {
         let entry = entry.unwrap();
@@ -667,7 +667,7 @@ fn copied(state: &Path) -> Copy {
     copy.collect()
 }
 
-fn restored(state: &Path, copy: &Copy) {
+pub(super) fn restored(state: &Path, copy: &Copy) {
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     let store = state.join("soak-store");
     for entry in std::fs::read_dir(&store).unwrap() {

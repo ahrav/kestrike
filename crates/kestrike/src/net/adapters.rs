@@ -29,6 +29,7 @@ use crate::storage::Storage;
 use crate::storage::lenses::Binding;
 use crate::storage::owner_fixture::{TestPlatform, last_sample};
 
+use super::geometry::FragmentGeometry;
 use super::owner_tests::TestOwner;
 use super::put_tests::{After, Scene};
 use super::requests::RequestId;
@@ -144,6 +145,8 @@ pub(super) struct Attempt<'t> {
     pub(super) name: u8,
     pub(super) label: Label,
     pub(super) object: Vec<u8>,
+    /// `first` defaults to [`FRAGMENT`]. When `put_first` returns `Some`, `supply` uses that length to slice the object.
+    pub(super) first: u32,
     pub(super) serial: Option<Serial>,
     pub(super) receipt: (u32, u32),
     /// Leading fragments recorded as received: the owner's receipt base for the attempt's serial at the last observation.
@@ -198,6 +201,7 @@ impl<'t> Attempt<'t> {
             name,
             label,
             object,
+            first: FRAGMENT as u32,
             serial: None,
             receipt: (0, 0),
             validated: 0,
@@ -219,8 +223,9 @@ impl<'t> Attempt<'t> {
 
     /// The bytes of fragment `index` of the object.
     fn piece(&self, index: u32) -> &[u8] {
-        let start = index as usize * FRAGMENT;
-        &self.object[start..self.object.len().min(start + FRAGMENT)]
+        let total = self.object.len() as u64;
+        let range = FragmentGeometry::cut_fragment(self.first, index, total);
+        &self.object[range.start as usize..range.end as usize]
     }
 
     /// Supplies fragment `index` and records the source slot that took
@@ -231,6 +236,10 @@ impl<'t> Attempt<'t> {
         rec: &mut Recorder,
         index: u32,
     ) -> bool {
+        let Some(first) = scene.clients[0].put_first(self.id) else {
+            return false;
+        };
+        self.first = first;
         if scene.clients[0]
             .supply(self.id, index, self.piece(index))
             .is_err()
@@ -399,10 +408,12 @@ impl<'t> Attempt<'t> {
     /// every turn, until the client decides the attempt and every
     /// source slot returned.
     pub(super) fn run(&mut self, scene: &mut Scene<'_, '_>, rec: &mut Recorder, turns: u64) {
-        let count = self.object.len().div_ceil(FRAGMENT) as u32;
+        let total = self.object.len() as u64;
         let mut next = 0;
         for _ in 0..turns {
-            while next < count && self.supply(scene, rec, next) {
+            while u64::from(next) < FragmentGeometry::cut_fragments(self.first, total)
+                && self.supply(scene, rec, next)
+            {
                 next += 1;
             }
             drive(scene, 1);

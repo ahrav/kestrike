@@ -1,9 +1,14 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::super::super::fill;
-use super::super::volume_tests::{ATTEMPT_SERIAL, BUFFER, attach_shaped, device_granting};
+use super::super::super::record::RecordConfig;
+use super::super::super::volume_fixture::OfKind;
+use super::super::volume_tests::{
+    ATTEMPT, ATTEMPT_SERIAL, BUFFER, attach_shaped, device_granting, sized_units, storage_edited,
+};
 use super::super::write::{HOLD_WRITES, RunState};
 use super::*;
+use crate::bind::DeviceKind;
 
 const HOLD: usize = HOLD_WRITES as usize;
 
@@ -473,6 +478,72 @@ fn a_run_that_a_flush_sealed_goes_out_at_the_next_flush_with_the_count_at_the_de
     drain(&mut volume, &control);
 }
 #[test]
+fn a_run_that_the_count_would_hold_is_sealed_at_a_spent_allowance_and_goes_out_at_the_next_turn_s_flush()
+ {
+    let storage = deep_storage(JOIN);
+    let arena = deep_arena();
+    let (mut volume, control) = deep(&storage, &arena);
+    let mut units = vec![1; CASE];
+    units.extend([1, 1]);
+    let sets = adjacent(&storage, &mut volume, &units);
+    occupy(&mut volume, &arena, &control, &sets, HOLD);
+    assert_eq!(segment(&mut volume, &arena, sets[CASE].1, 1, 1), Ok(()));
+    volume.begin_write_turn(0);
+    volume.flush_writes();
+    assert_eq!(
+        (accepted_writes(&control).len(), newest(&volume)),
+        (HOLD, (RunState::Sealed, 1, UNIT)),
+        "a spent allowance seals the run that the count would hold open"
+    );
+    volume.begin_write_turn(1);
+    volume.flush_writes();
+    assert_eq!(
+        accepted_writes(&control)[HOLD..],
+        [(start(&storage, &sets, CASE), UNIT)],
+        "the sealed run goes out at the next turn's flush with the count at the device"
+    );
+    assert_eq!(
+        (volume.open_runs.len(), control.outstanding()),
+        (0, HOLD + 1)
+    );
+    held_matches_census(&volume, "the sealed run sent");
+    drain(&mut volume, &control);
+}
+#[test]
+fn a_flush_that_a_spent_allowance_stops_at_an_older_run_leaves_the_newest_run_open() {
+    let storage = deep_storage(JOIN);
+    let arena = deep_arena();
+    let (mut volume, control) = deep(&storage, &arena);
+    let mut units = vec![1; CASE];
+    units.extend([1, 1, 1, 1]);
+    let sets = adjacent(&storage, &mut volume, &units);
+    occupy(&mut volume, &arena, &control, &sets, HOLD);
+    for index in [CASE, CASE + 2] {
+        assert_eq!(segment(&mut volume, &arena, sets[index].1, 1, 1), Ok(()));
+    }
+    volume.begin_write_turn(0);
+    volume.flush_writes();
+    let states: Vec<_> = (volume.open_runs.iter())
+        .map(|index| volume.runs[*index as usize].state)
+        .collect();
+    assert_eq!(
+        (states, accepted_writes(&control).len()),
+        (vec![RunState::Sealed, RunState::Open], HOLD),
+        "the spent allowance stops the flush at the older run and leaves the newest open"
+    );
+    assert_eq!(segment(&mut volume, &arena, sets[CASE + 3].1, 2, 1), Ok(()));
+    assert_eq!(newest(&volume), (RunState::Open, 2, 2 * UNIT));
+    volume.begin_write_turn(2);
+    volume.flush_writes();
+    assert_eq!(
+        accepted_writes(&control)[HOLD..],
+        [(start(&storage, &sets, CASE), UNIT)],
+        "the older run goes out and the count holds the newest"
+    );
+    assert_eq!(newest(&volume).0, RunState::Open);
+    drain(&mut volume, &control);
+}
+#[test]
 fn a_read_takes_the_kept_slot_beside_a_held_run_and_a_second_read_waits_for_one_write_terminal() {
     use super::super::volume_tests::last_submitted;
     const READS: u32 = 3;
@@ -816,4 +887,372 @@ fn an_empty_record_goes_out_at_once_beside_a_held_run_and_seals_it() {
         let progress = volume.write_progress(sets[index].1).expect("live");
         assert!(progress.is_ready(), "set {index}: {progress:?}");
     }
+}
+
+fn full_storage(join: u32) -> Storage<TestPlatform> {
+    storage_changed(1, |volume| {
+        volume.write_join = join;
+        volume.hold_full = true;
+        volume.slot_count = CASE + 16;
+    })
+    .expect("valid")
+}
+
+fn wide<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a crate::storage::BufferArena<TestPlatform>,
+) -> (TestVolume<'s, 'a>, SimControl) {
+    let shape = AttachShape {
+        table_depth: 20,
+        ..AttachShape::EBS
+    };
+    let (volume, control) =
+        attach_shaped(storage, arena, &shape, device_granting(&shape, BUFFER)).expect("attach");
+    assert!(
+        volume.write_room() >= 10,
+        "premise: the table leaves the writes ten commands"
+    );
+    (volume, control)
+}
+
+#[test]
+fn a_volume_that_holds_at_no_room_sends_a_lone_run_at_its_flush_with_none_to_seven_commands_at_the_device()
+ {
+    for full in [true, false] {
+        let storage = if full {
+            full_storage(JOIN)
+        } else {
+            deep_storage(JOIN)
+        };
+        let arena = deep_arena();
+        let (mut volume, control) = wide(&storage, &arena);
+        let sets = adjacent(&storage, &mut volume, &[1; 16]);
+        control.clear_capture();
+        let mut kept = None;
+        for at in 0..8 {
+            assert_eq!(segment(&mut volume, &arena, sets[2 * at].1, at, 1), Ok(()));
+            volume.flush_writes();
+            if volume.waiting_runs() > 0 {
+                kept = Some((at, accepted_writes(&control).len()));
+                break;
+            }
+            assert_eq!(
+                accepted_writes(&control).len(),
+                at + 1,
+                "hold at no room {full}: with {at} write commands at the device the run goes out at its flush"
+            );
+        }
+        let held = if full { None } else { Some((HOLD, HOLD)) };
+        assert_eq!(
+            kept, held,
+            "hold at no room {full}: the fill and the commands at the device at which a flush first keeps a run"
+        );
+        held_matches_census(&volume, "the commands at the device");
+    }
+}
+
+#[test]
+fn at_no_room_the_newest_run_takes_later_segments_and_goes_out_behind_the_terminal_that_leaves_room()
+ {
+    let storage = full_storage(JOIN);
+    let arena = deep_arena();
+    let (mut volume, control) = wide(&storage, &arena);
+    volume.bound_open_writes(3);
+    let sets = adjacent(&storage, &mut volume, &[1; 8]);
+    occupy(&mut volume, &arena, &control, &sets, 2);
+    assert_eq!(volume.write_room(), 1, "premise: two of three writes stand");
+
+    assert_eq!(segment(&mut volume, &arena, sets[3].1, 3, 1), Ok(()));
+    volume.flush_writes();
+    assert_eq!(
+        (
+            accepted_writes(&control).len(),
+            volume.write_room(),
+            newest(&volume)
+        ),
+        (2, 0, (RunState::Open, 1, UNIT)),
+        "with no room left the flush keeps the run open"
+    );
+    assert_eq!(
+        segment(&mut volume, &arena, sets[4].1, 4, 1),
+        Ok(()),
+        "a segment that adjoins the kept run joins it at no room"
+    );
+    assert!(
+        matches!(
+            segment(&mut volume, &arena, sets[7].1, 7, 1),
+            Err(Refusal::TableFull { .. })
+        ),
+        "a segment that adjoins no run is refused at no room"
+    );
+    let mut out = Vec::with_capacity(8);
+    for _ in 0..3 {
+        poll(&mut volume, &mut out);
+        volume.flush_writes();
+    }
+    assert_eq!(
+        (accepted_writes(&control).len(), newest(&volume)),
+        (2, (RunState::Open, 2, 2 * UNIT)),
+        "three turns with no terminal keep the run open"
+    );
+    held_matches_census(&volume, "the kept run");
+
+    control.tick(1);
+    poll(&mut volume, &mut out);
+    volume.flush_writes();
+    assert_eq!(
+        accepted_writes(&control)[2..],
+        [(start(&storage, &sets, 3), 2 * UNIT)],
+        "the flush behind the terminal that leaves room sends the run whole"
+    );
+    assert!(volume.open_runs.is_empty());
+    drain(&mut volume, &control);
+    for index in [3, 4] {
+        let progress = volume.write_progress(sets[index].1).expect("live");
+        assert!(progress.is_ready(), "set {index}: {progress:?}");
+    }
+    assert_eq!(volume.write_held, 0);
+}
+
+#[test]
+fn a_run_at_no_room_goes_out_at_its_flush_while_no_command_stands_at_the_device() {
+    let storage = full_storage(JOIN);
+    let arena = deep_arena();
+    let (mut volume, control) = wide(&storage, &arena);
+    volume.bound_open_writes(1);
+    let sets = adjacent(&storage, &mut volume, &[1; 2]);
+    control.clear_capture();
+    assert_eq!(segment(&mut volume, &arena, sets[0].1, 0, 1), Ok(()));
+    assert_eq!(
+        volume.write_room(),
+        0,
+        "premise: the run takes the one write"
+    );
+    volume.flush_writes();
+    assert_eq!(
+        (accepted_writes(&control).len(), volume.waiting_runs()),
+        (1, 0),
+        "no terminal would release the run, so the flush sends it"
+    );
+    drain(&mut volume, &control);
+    assert_eq!(volume.write_held, 0);
+}
+
+#[test]
+fn at_no_room_a_run_whose_segment_adjoins_no_earlier_one_goes_out_at_its_flush() {
+    let storage = full_storage(JOIN);
+    let arena = deep_arena();
+    let (mut volume, control) = wide(&storage, &arena);
+    volume.bound_open_writes(3);
+    let sets = adjacent(&storage, &mut volume, &[1; 8]);
+    occupy(&mut volume, &arena, &control, &sets, 2);
+    assert_eq!(segment(&mut volume, &arena, sets[5].1, 5, 1), Ok(()));
+    assert_eq!(
+        volume.write_room(),
+        0,
+        "premise: the run takes the last write"
+    );
+    volume.flush_writes();
+    assert_eq!(
+        (accepted_writes(&control).len(), volume.waiting_runs()),
+        (3, 0),
+        "a run that follows no earlier segment's place waits for no later one"
+    );
+    drain(&mut volume, &control);
+    assert_eq!(volume.write_held, 0);
+}
+
+const WIDE: u32 = 262_144;
+
+const SMALL: u32 = 65_536;
+
+fn classed_storage(hold_full: bool) -> Storage<TestPlatform> {
+    let record = RecordConfig { chunk_len: CHUNK };
+    let body_cap = 8 * IO_UNIT;
+    let payload = sized_units(record, body_cap) * IO_UNIT;
+    storage_edited(payload, (1, 1, 0), record, body_cap, |volume| {
+        volume.write_join = WIDE;
+        volume.hold_full = hold_full;
+        volume.slot_count = 24;
+    })
+    .expect("valid")
+}
+
+fn classed_arena() -> crate::storage::BufferArena<TestPlatform> {
+    pools_on(TestPlatform::heap(4096), (4, WIDE), (8, WIDE), 4096)
+}
+
+fn classed<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a crate::storage::BufferArena<TestPlatform>,
+) -> (TestVolume<'s, 'a>, SimControl) {
+    let shape = AttachShape {
+        table_depth: 20,
+        ..AttachShape::EBS
+    };
+    attach_shaped(storage, arena, &shape, device_granting(&shape, WIDE)).expect("attach")
+}
+
+#[test]
+fn a_run_of_small_records_ends_at_the_small_join_and_a_run_that_holds_a_large_record_at_the_join() {
+    let rows = [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd].map(|kind| {
+        let row = AttachShape::facts(kind);
+        (row.small_join, row.write_join)
+    });
+    assert_eq!(
+        rows,
+        [(Some(SMALL), WIDE), (None, 0), (None, WIDE)],
+        "the two bounds of the ebs, the nvme and the hdd row"
+    );
+    let ones = |count: usize| vec![1; count];
+    let cases: [(bool, Vec<u32>, &[u32], &str); 6] = [
+        (
+            false,
+            ones(17),
+            &[SMALL, UNIT],
+            "the seventeenth small record opens a second run",
+        ),
+        (
+            true,
+            ones(17),
+            &[17 * UNIT],
+            "on the hdd kind seventeen small records leave in one command",
+        ),
+        (
+            false,
+            [ones(15), vec![2]].concat(),
+            &[SMALL, UNIT],
+            "a small record that passes the small join is cut there",
+        ),
+        (
+            false,
+            [ones(3), vec![5], ones(12)].concat(),
+            &[20 * UNIT],
+            "a run that began small takes small records up to the join behind a large one",
+        ),
+        (
+            false,
+            [ones(16), vec![5, 1]].concat(),
+            &[22 * UNIT],
+            "a large record joins a run of small records that stands at the small join",
+        ),
+        (
+            false,
+            [vec![5], ones(16)].concat(),
+            &[21 * UNIT],
+            "a run that began large takes small records up to the join",
+        ),
+    ];
+    for (hdd, units, commands, what) in cases {
+        let storage = classed_storage(false);
+        let arena = classed_arena();
+        let _kind = hdd.then(|| OfKind::hold(|facts| facts.kind = DeviceKind::Hdd));
+        let (mut volume, control) = classed(&storage, &arena);
+        let sets = adjacent(&storage, &mut volume, &units);
+        control.clear_capture();
+        for (at, (&units, (_, set))) in units.iter().zip(&sets).enumerate() {
+            assert_eq!(
+                segment(&mut volume, &arena, *set, at % 15, units),
+                Ok(()),
+                "{what}: segment {at}"
+            );
+            held_matches_census(&volume, what);
+        }
+        volume.flush_writes();
+        let first = start(&storage, &sets, 0);
+        let mut at = first;
+        let expected: Vec<(u64, u32)> = (commands.iter())
+            .map(|&len| {
+                at += u64::from(len);
+                (at - u64::from(len), len)
+            })
+            .collect();
+        assert_eq!(accepted_writes(&control), expected, "{what}");
+        drain(&mut volume, &control);
+        let mut byte = first as usize;
+        for (at, (&units, (_, set))) in units.iter().zip(&sets).enumerate() {
+            let len = units as usize * IO_UNIT;
+            assert!(
+                (control.device(byte, len).iter()).all(|&written| written == paint(at % 15)),
+                "{what}: set {at}'s units hold its own bytes"
+            );
+            byte += len;
+            let progress = volume.write_progress(*set).expect("live");
+            assert!(progress.is_ready(), "{what}: set {at}: {progress:?}");
+        }
+        assert_eq!(volume.write_held, 0, "{what}");
+    }
+}
+
+#[test]
+fn at_no_room_a_run_of_small_records_is_kept_below_the_small_join_and_goes_out_at_it() {
+    let storage = classed_storage(true);
+    let arena = classed_arena();
+    let (mut volume, control) = classed(&storage, &arena);
+    volume.bound_open_writes(3);
+    let sets = adjacent(&storage, &mut volume, &[1; 19]);
+    occupy(&mut volume, &arena, &control, &sets, 2);
+    for (at, (_, set)) in sets.iter().enumerate().skip(3).take(15) {
+        assert_eq!(segment(&mut volume, &arena, *set, at % 15, 1), Ok(()));
+    }
+    volume.flush_writes();
+    assert_eq!(
+        (accepted_writes(&control).len(), newest(&volume)),
+        (2, (RunState::Open, 15, 15 * UNIT)),
+        "one unit below the small join the flush keeps the run at no room"
+    );
+    assert_eq!(segment(&mut volume, &arena, sets[18].1, 3, 1), Ok(()));
+    volume.flush_writes();
+    assert_eq!(
+        accepted_writes(&control)[2..],
+        [(start(&storage, &sets, 3), SMALL)],
+        "at the small join the run goes out at its flush, with no room and no terminal"
+    );
+    assert!(volume.open_runs.is_empty());
+    drain(&mut volume, &control);
+    for (at, (_, set)) in sets.iter().enumerate().skip(3) {
+        let progress = volume.write_progress(*set).expect("live");
+        assert!(progress.is_ready(), "set {at}: {progress:?}");
+    }
+    assert_eq!(volume.write_held, 0);
+}
+
+#[test]
+fn a_large_record_placed_in_one_unit_extents_joins_at_the_join_and_not_at_the_small_join() {
+    let storage = classed_storage(false);
+    let arena = classed_arena();
+    let (mut volume, control) = classed(&storage, &arena);
+    let places = adjacent(&storage, &mut volume, &[1; 17]);
+    let first = &places[0].0;
+    let record = volume
+        .begin_fill(first.id(), first.locator(), 17, &ATTEMPT, ATTEMPT_SERIAL)
+        .expect("a set");
+    control.clear_capture();
+    for (at, (place, _)) in places.iter().enumerate() {
+        volume.next_extent(record, place.locator());
+        assert_eq!(
+            segment(&mut volume, &arena, record, at % 15, 1),
+            Ok(()),
+            "extent {at} of the record"
+        );
+        held_matches_census(&volume, "an extent taken");
+    }
+    volume.flush_writes();
+    assert_eq!(
+        accepted_writes(&control),
+        [(start(&storage, &places, 0), 17 * UNIT)],
+        "the 17 one-unit extents of one large record leave in one command past the small join"
+    );
+    drain(&mut volume, &control);
+    let mut byte = start(&storage, &places, 0) as usize;
+    for at in 0..places.len() {
+        assert!(
+            (control.device(byte, IO_UNIT).iter()).all(|&written| written == paint(at % 15)),
+            "extent {at} holds its own bytes"
+        );
+        byte += IO_UNIT;
+    }
+    let progress = volume.write_progress(record).expect("live");
+    assert!(progress.is_ready(), "{progress:?}");
+    assert_eq!(volume.write_held, 0);
 }

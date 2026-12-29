@@ -77,6 +77,12 @@ pub struct PlacementReport {
     pub pages_verified: usize,
 }
 
+#[derive(Debug, Default)]
+pub(super) struct LeftOut {
+    pub(super) runs: Vec<(u64, u64)>,
+    pub(super) units: u64,
+}
+
 /// What the live volume reports about itself, read from its control mapping.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PoolReport {
@@ -96,6 +102,10 @@ pub struct PoolReport {
     /// of the suffix backlog for the host report's entry raises nothing, and the store lane's lost tries stand in
     /// its completions and are no part of this count.
     pub capture_lost: usize,
+    /// The pool counts refused holds on failed-write extents.
+    pub holds_refused: u64,
+    /// Each refused hold of a failed write's extent adds its units, one at least. A nonzero count stops pool fills.
+    pub kept_units: u64,
     /// Dropped owners whose ledger transition still awaits the gate.
     pub pending_marks: usize,
     /// The escrow `U`: units promised to builders and not yet placed, a
@@ -131,8 +141,9 @@ pub(super) struct Pool {
     /// admission is open, the slot waits until that block is durable (HOLD-UNTIL-DURABLE); once a service call
     /// observed admission closed, the slot returns at zero rights whatever its position.
     pub(super) suffix_tail: std::sync::atomic::AtomicU64,
-    /// `suffix_due` encodes when the delta writer must next check the suffix, in nanoseconds: `0` while a sealed
-    /// block waits, the open block's flush time, and `u64::MAX` while nothing waits.
+    /// `suffix_due` encodes when the delta writer must next check the suffix, in nanoseconds: `0` while a write
+    /// command for sealed blocks is due, the write deadline for a shorter run of sealed blocks, the open block's
+    /// flush time, and `u64::MAX` while nothing waits.
     pub(super) suffix_due: std::sync::atomic::AtomicU64,
     pub(super) suffix_stamp: std::sync::atomic::AtomicU64,
     /// The [`CaptureEpoch`](super::recovery::CaptureEpoch): the count of wholesale membership replacements.
@@ -150,6 +161,7 @@ pub(super) struct Pool {
     /// in the pool state stays the one the sweep decides by.
     pub(super) deadline_bound: AtomicU32,
     pub(super) sweep_owed: AtomicUsize,
+    pub(super) holds: std::sync::atomic::AtomicU16,
     /// Whether a warm attempt holds the restored slots it installed. The
     /// attempt sets it under the pool gate, in the hold that precedes its
     /// first install, and clears it under the pool gate at its readiness
@@ -157,10 +169,25 @@ pub(super) struct Pool {
     /// the storage's life. The close service reads it without the gate.
     pub(super) warm_hold: AtomicBool,
     pub(super) failed_writes: super::failed_writes::FailedWrites,
+    pub(super) holds_refused: AtomicU64,
+    /// A nonzero count stops fills in the pool.
+    pub(super) kept_units: AtomicU64,
     pub(super) place: super::place::PlaceLists,
 }
 
 impl Pool {
+    /// The first refused hold of a failed write's extent stops fills in the pool.
+    pub(super) fn stop_fills(&self, units: u32) {
+        let kept = self.kept_units.load(Ordering::Relaxed);
+        let kept = kept.saturating_add(u64::from(units.max(1)));
+        self.kept_units.store(kept, Ordering::Relaxed);
+    }
+
+    #[inline(always)]
+    pub(super) fn fills_stopped(&self) -> bool {
+        self.kept_units.load(Ordering::Relaxed) != 0
+    }
+
     /// Publishes the gate-held deadline bound for the expiry step's check
     /// outside the gate. Called by the holder that changed it.
     #[inline(always)]
@@ -264,6 +291,7 @@ pub struct Storage<P: Platform> {
     pub(super) metadata_commands: u32,
     /// `write_join` limits bytes per joined write command; 0 disables joining.
     pub(super) write_join: u32,
+    pub(super) hold_full: bool,
     /// Resubmits of a failed metadata write before the volume records `MetadataFailed`.
     pub(super) metadata_retries: u32,
     /// The recovery helpers' bounds for that volume's load attempts.
@@ -285,6 +313,11 @@ pub struct Storage<P: Platform> {
     pub(super) close: CloseCursor,
     /// Budgeted maintenance's root gate and cursors, outside every mapping.
     pub(super) maintain: super::maintain::MaintainCursor,
+    /// The units and the slots of the storage's rest, stored and loaded under the pool gate, outside every mapping.
+    pub(super) rest: [AtomicU64; 2],
+    /// The words of the return rule, read without the gate, outside every mapping.
+    pub(super) returns: super::recovery::ReturnWords,
+    pub(super) left: std::sync::Mutex<LeftOut>,
     /// The finalization cursor, outside every mapping.
     pub(super) finalize: FinalizeCursor,
 }
@@ -333,6 +366,7 @@ impl<P: Platform> Storage<P> {
     }
 
     /// The terms of [`ValidatedConfig::structural_floor`] as this storage recorded them from its configuration, or `None` unless the storage is live.
+    /// `ceiling` is the placeable units of an empty payload of one part. Validation held `low_units` to [`ValidatedConfig::placeable_ceiling`], which is at most that value.
     pub(crate) fn floor_terms(&self) -> Option<super::config::FloorTerms> {
         let pool = self.live_pool()?;
         Some(super::config::FloorTerms {
@@ -340,9 +374,32 @@ impl<P: Platform> Storage<P> {
             record_units: pool.image.largest_units,
             ceiling: super::extent::empty_placeable(
                 pool.descriptor().geometry.payload_units(),
+                0,
                 pool.image.largest.units(0),
+                1,
             ),
             marks: pool.watermarks(),
+        })
+    }
+
+    /// Returns the storage limits for `encoding` with `admitted` set to `false`. `None` unless the storage is live,
+    /// each count is nonzero and the largest record's units fit 32 bits.
+    pub fn stated_limits(
+        &self,
+        encoding: super::device::BlockWrite,
+    ) -> Option<crate::failover::records::StatedLimits> {
+        use core::num::{NonZeroU32, NonZeroU64};
+        let pool = self.live_pool()?;
+        let descriptor = pool.descriptor();
+        let largest = u32::try_from(pool.image.largest.units(0)).ok()?;
+        Some(crate::failover::records::StatedLimits {
+            slots: NonZeroU64::new(descriptor.slot_count as u64)?,
+            payload_units: NonZeroU64::new(descriptor.geometry.payload_units())?,
+            reserve_units: NonZeroU64::new(pool.image.reserve_units)?,
+            chunk_len: NonZeroU32::new(self.record.chunk_len())?,
+            encoding,
+            largest_units: NonZeroU32::new(largest)?,
+            admitted: false,
         })
     }
 
@@ -547,6 +604,8 @@ impl<P: Platform> Storage<P> {
             ledger: pool.ledger(),
             failed_tries: pool.failed_tries(),
             capture_lost: pool.capture_lost.load(Ordering::Relaxed),
+            holds_refused: pool.holds_refused.load(Ordering::Relaxed),
+            kept_units: pool.kept_units.load(Ordering::Relaxed),
             pending_marks: pool
                 .telemetry()
                 .pending_marks
@@ -675,7 +734,7 @@ impl<P: Platform> Storage<P> {
     pub(crate) fn capture_key_pair(&self) -> Option<KeyPair> {
         let index = self.index()?;
         let keyed = super::CHECKPOINT_KEYED_VERSION;
-        let drawn = super::CHECKPOINT_WRITTEN_VERSION == keyed;
+        let drawn = super::CHECKPOINT_WRITTEN_VERSION >= keyed;
         #[cfg(test)]
         let drawn = drawn && !READER_CAPTURE.get();
         match drawn {
@@ -792,10 +851,15 @@ impl Pool {
     /// One nonblocking attempt at the gate; a failed try is counted.
     #[inline(always)]
     pub(super) fn try_lock(&self) -> Result<PoolAccess<'_>, GateError> {
+        #[cfg(test)]
+        if let Ok(Some(interpose)) = INTERPOSE_BEFORE_GATE_TRY.try_with(|hook| hook.take()) {
+            interpose();
+        }
         // SAFETY: as for `descriptor`; the tables were initialized with it.
         let result = unsafe { self.image.tables.try_lock(&self.control) };
-        if result.is_err() {
-            self.telemetry_failed_try();
+        match result {
+            Ok(_) => self.count_hold(),
+            Err(_) => self.telemetry_failed_try(),
         }
         result
     }
@@ -806,13 +870,25 @@ impl Pool {
     #[inline(always)]
     pub(super) fn try_lock_quiet(&self) -> Result<PoolAccess<'_>, GateError> {
         // SAFETY: as for `try_lock`.
-        unsafe { self.image.tables.try_lock(&self.control) }
+        let result = unsafe { self.image.tables.try_lock(&self.control) };
+        if result.is_ok() {
+            self.count_hold();
+        }
+        result
     }
 
     /// Waiting gate access for reports (polls with backoff); `None` if poisoned.
     pub(super) fn lock(&self) -> Option<PoolAccess<'_>> {
         // SAFETY: as for `try_lock`.
         unsafe { self.image.tables.lock(&self.control) }
+    }
+
+    /// The caller holds the pool gate across the load and store, so increments to [`holds`](Self::holds) cannot
+    /// interleave.
+    #[inline(always)]
+    fn count_hold(&self) {
+        let holds = self.holds.load(Ordering::Relaxed);
+        self.holds.store(holds.wrapping_add(1), Ordering::Relaxed);
     }
 
     /// Both ledgers and the run index's drops under one waiting hold; `None` if poisoned.
@@ -909,6 +985,12 @@ impl Pool {
         unsafe { self.image.tables.versions(&self.control) }
     }
 
+    #[inline(always)]
+    pub(super) fn kept(&self) -> super::kept::Kept<'_> {
+        // SAFETY: as for `try_lock`; the table holds only atomics.
+        unsafe { self.image.tables.kept(&self.control) }
+    }
+
     /// Every slot's membership step word, in slot order.
     #[inline(always)]
     pub(super) fn steps(&self) -> &[AtomicU64] {
@@ -937,6 +1019,12 @@ impl Pool {
         unsafe { self.image.tables.journal_words(&self.control) }
     }
 
+    /// Call `note_room` after returning room to the pool.
+    #[inline(always)]
+    pub(crate) fn note_room(&self) {
+        (self.journal_words().returned).store(true, Ordering::Release);
+    }
+
     /// Every slot's record, in slot order.
     #[inline(always)]
     pub(super) fn records(&self) -> &[Record] {
@@ -962,7 +1050,7 @@ impl Pool {
     /// incarnation.
     #[inline(always)]
     pub(super) fn held_charge(&self, tables: &mut Tables<'_>, slot: usize) -> (usize, u32) {
-        let tail = tables.tails[slot];
+        let tail = tables.tail(slot);
         match tables.held(slot) {
             Held::Direct(locator) => (
                 self.extent_payload(locator, Some(tail)),
@@ -1083,6 +1171,30 @@ impl Pool {
             .expect("a sequence holds every extent its lookup names");
         access.release();
         Some(ExtentLocator::from_bits(bits))
+    }
+
+    /// `payload_hint` returns the last record's payload length in bytes. It reads the last extent and the slot's tail under one [`try_lock_quiet`](Self::try_lock_quiet) guard.
+    /// `payload_hint` returns `None` on lock or locator decode failure, on a sequence prefix error, on an empty prefix or one whose length differs from `count`, on a zero-unit last extent, or when `payload_of` returns `None` for the record length.
+    pub(super) fn payload_hint(&self, id: AllocationId) -> Option<u64> {
+        let mut access = self.try_lock_quiet().ok()?;
+        let mut tables = access.tables();
+        let slot = id.slot().0;
+        let tail = tables.tail(slot);
+        let last = match Held::decode(tables.held_locator(slot)) {
+            Some(Held::Direct(extent)) => Some(extent),
+            Some(Held::Sequence { block, count }) => {
+                (tables.blocks().prefix(block, id, count).ok())
+                    .filter(|prefix| prefix.len() == count as usize)
+                    .and_then(|prefix| prefix.last().copied())
+                    .map(ExtentLocator::from_bits)
+            }
+            None => None,
+        };
+        access.release();
+        let units = last
+            .map(ExtentLocator::len_units)
+            .filter(|&units| units != 0)?;
+        (self.image.record).payload_of(super::layout::record_len(units, tail))
     }
 
     /// The headroom watermarks, or `None` for a storage configured without
@@ -1229,6 +1341,12 @@ impl Pool {
             .failed_tries
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static INTERPOSE_BEFORE_GATE_TRY: std::cell::Cell<Option<fn()>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// Test views of the lifetime words, and the tampering some tests apply to

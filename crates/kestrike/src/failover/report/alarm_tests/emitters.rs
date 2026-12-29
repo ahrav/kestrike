@@ -513,6 +513,7 @@ fn the_load_guard_gives_the_load_refusal() {
         slot_count: 8,
         n_max: 8,
         record_chunk_len: 8192,
+        extents: 1,
     };
     let empty = LoadLimits {
         payload_end: 0,
@@ -1879,5 +1880,74 @@ fn the_owner_s_drops_under_version_give_the_frames_row() {
             [counted(2, 1), counted(2, 1)]
         ),
         controls::frames_other_version()
+    );
+}
+
+#[test]
+fn the_volume_s_command_errors_give_the_two_failed_rows_and_stand_at_254() {
+    use crate::failover::report::command_errors;
+    let counted = |errors: [u64; 2]| errors.map(command_errors);
+    let rows = twin(counted([0, 1]), counted([0, 0]));
+    assert_eq!(rows, controls::read_failed_byte());
+    assert_eq!(rows, controls::write_failed_byte());
+    let most = [253, 254, 255, 256, u64::MAX].map(command_errors);
+    assert_eq!(most, [253, 254, 254, 254, 254]);
+}
+
+#[test]
+fn the_wide_count_of_a_volume_s_counter_gives_the_three_wide_rows_and_stands_at_4_294_967_294() {
+    use crate::failover::report::wide_count;
+    let counted = |counts: [u64; 2]| counts.map(wide_count);
+    let rows = twin(counted([0, 1]), counted([0, 0]));
+    assert_eq!(rows, controls::read_failed());
+    assert_eq!(rows, controls::write_failed());
+    assert_eq!(rows, controls::holds_refused());
+    let most = [255, 4_294_967_293, 4_294_967_294, 4_294_967_295, u64::MAX].map(wide_count);
+    assert_eq!(
+        most,
+        [
+            255,
+            4_294_967_293,
+            4_294_967_294,
+            4_294_967_294,
+            4_294_967_294
+        ]
+    );
+}
+
+#[test]
+fn a_domain_whose_free_slots_stand_at_their_floor_gives_the_slot_bound_row() {
+    use crate::failover::report::Holdings;
+    use crate::storage::DomainReport;
+    let read = crate::storage::owner_fixture::storage(8).domain_report();
+    let held = |free_slots: usize, free_units: u64| {
+        Holdings::of(&DomainReport {
+            members: 131_008,
+            free_slots,
+            min_free_slots: 64,
+            free_units,
+            used_units: 1_000_000 - free_units,
+            ..read.expect("a storage with watermarks")
+        })
+    };
+    assert_eq!(
+        twin(held(64, 100_000), held(64, 99_999)),
+        controls::volume_slot_bound()
+    );
+    let floors = [0, 63, 64, 65].map(|free_slots| held(free_slots, 100_000).slots_floor);
+    assert_eq!(floors, [Some(true), Some(true), Some(true), Some(false)]);
+}
+
+#[test]
+fn the_cell_s_count_of_frames_of_another_link_version_gives_the_statuses_row() {
+    let cell = crate::host::link::StatusCell::default();
+    let counted = |frames: u64| {
+        (0..frames).for_each(|_| cell.count_other_version());
+        cell.take_other_version()
+    };
+    let first = counted(3);
+    assert_eq!(
+        twin([first, first + counted(1)], [first, first + counted(0)]),
+        controls::statuses_other_version()
     );
 }

@@ -36,6 +36,9 @@ use crate::storage::{
 
 const VIEW_US: u64 = TEST_VIEW_US;
 
+#[path = "duties_open_retry_tests.rs"]
+mod open_retry_tests;
+
 pub(crate) const TEST_VIEW_US: u64 = 2_500;
 
 pub(crate) fn periods() -> Periods {
@@ -254,14 +257,18 @@ pub(super) fn fill_bytes_until<'w, D: Disk>(
     expires_at_ticks: u64,
 ) -> Option<Result<(), FillPublishError>> {
     if filling.is_none() {
-        let fill = reserve_at(
+        let reserved = reserve_at(
             storage,
             &object_key(n),
             CacheVersion(0),
             4,
             payload.len() - 4,
-        )
-        .expect("a FILL reserves while the log is closed");
+        );
+        let fill = match reserved {
+            Ok(fill) => fill,
+            Err(crate::storage::FillReserveError::Bootstrapping) => return None,
+            Err(refusal) => panic!("a FILL reserves at Live: {refusal:?}"),
+        };
         *filling = Some((fill, 0));
     }
     let (fill, taken) = filling.as_mut()?;
@@ -320,7 +327,8 @@ fn the_tenure_open_confirms_certifies_and_reserves_before_a_fill_publishes() {
                 match duties.open {
                     Open::Confirming if inline.held() == 1 && closed.is_none() => {
                         assert!(!log_open(storage));
-                        closed = fill_step(owner, storage, &mut filling, 9);
+                        let held = reserve_at(storage, &object_key(9), CacheVersion(0), 4, 40);
+                        closed = Some(held.map(drop).err());
                     }
                     Open::Opened if opened.get().is_none() => {
                         assert!(log_open(storage));
@@ -351,8 +359,8 @@ fn the_tenure_open_confirms_certifies_and_reserves_before_a_fill_publishes() {
         );
         assert_eq!(
             closed,
-            Some(Err(FillPublishError::History)),
-            "a fill before the log opens"
+            Some(Some(crate::storage::FillReserveError::Bootstrapping)),
+            "a fill before the log opens is refused its reservation"
         );
         assert_eq!(opened.get(), Some(Ok(())), "a fill after the log opens");
         assert_eq!(
@@ -377,20 +385,11 @@ fn the_tenure_open_confirms_certifies_and_reserves_before_a_fill_publishes() {
     });
 }
 
-/// A warm tenure sends no INVALIDATED for an INVALIDATE of a resident key and refuses a PUT on the wire until its open ends.
-/// The stage is a warm tenure restarted over its volume, with a client on one link. The lane holds
-/// the completion of the open's View for `HELD` rounds behind the client's READY, as a store that answers late
-/// does, so the tenure serves its session with its log required and closed. In those rounds the client's GET of a
-/// restored object completes, its INVALIDATE of that object's key, sent twice, draws no INVALIDATED, and its PUT of
-/// another key ends `Failed` under `ObjectPressure`. Then the lane runs and the open ends: a second PUT publishes,
-/// and the same INVALIDATE, sent a third time behind that PUT's end, is acknowledged. Nothing but the open stands
-/// between the two PUTs: the removal follows the second.
 #[test]
-fn a_warm_tenures_wire_purge_draws_no_invalidated_and_its_wire_put_is_refused_until_its_open_ends()
-{
+fn a_warm_tenures_wire_purge_draws_no_invalidated_and_its_wire_put_is_granted_once_its_open_ends() {
     use super::capture::nanos;
     use crate::host::serve::loop_tests::OWNER_END;
-    use crate::net::{Invalidated, SessionState, Status, UploadOutcome};
+    use crate::net::{Invalidated, SessionState, UploadOutcome};
     use crate::storage::owner_fixture::set_clock;
     const HELD: u64 = 200;
     const PURGED: u8 = 1;
@@ -399,6 +398,7 @@ fn a_warm_tenures_wire_purge_draws_no_invalidated_and_its_wire_put_is_refused_un
         let (mut duties, _) = inline_duties(&stage);
         let storage = stage.storage;
         let (running, opened) = (Cell::new(false), Cell::new(false));
+        let held_puts = Cell::new(None);
         // The client's side, in rounds since its session read active: its GET, its INVALIDATEs and its PUTs.
         let mut active_at = None;
         let mut get: Option<(RequestId, Vec<u8>)> = None;
@@ -490,6 +490,7 @@ fn a_warm_tenures_wire_purge_draws_no_invalidated_and_its_wire_put_is_refused_un
                     duties.lane.inline_mut().release();
                 } else {
                     let log = storage.with_suffix(|log| (log.required(), log.is_open()));
+                    held_puts.set(Some(owner.put_report()));
                     let waiting = (duties.open, duties.lane.inline_mut().held());
                     assert_eq!(
                         (waiting, log, owner.held_invalidations()),
@@ -535,10 +536,16 @@ fn a_warm_tenures_wire_purge_draws_no_invalidated_and_its_wire_put_is_refused_un
             [third],
             "only the INVALIDATE behind the open drew an INVALIDATED, of its key and interval, of {purges:?}"
         );
-        let [refused, published] = outcomes;
+        let [waited, published] = outcomes;
+        let held = held_puts.take().expect("a turn of the held open");
+        assert_eq!(
+            (held.journal_waits, held.published, held.failed_publish),
+            (1, 0, 0),
+            "at the last turn of the held open the PUT waits for journal room with no grant: {held:?}"
+        );
         assert!(
-            matches!(refused, Some((since, UploadOutcome::Failed(Status::ObjectPressure))) if since < HELD),
-            "the PUT of the held open is refused as a full index: {refused:?}"
+            matches!(waited, Some((since, UploadOutcome::Published)) if since >= HELD),
+            "the PUT of the held open publishes behind the open: {waited:?}"
         );
         assert!(
             matches!(published, Some((_, UploadOutcome::Published))),
@@ -934,13 +941,16 @@ fn a_stored_layout_of_five_delta_blocks_stops_the_open_before_any_write_and_one_
     }
 }
 
+/// The recorded suffix ends three blocks under the capacity, fewer than the least region, so the open asks a
+/// whole step from there and the store's chain rule refuses the reservation.
 #[test]
 fn a_reservation_the_chain_refuses_stops_the_open() {
-    staged_over(warm_volume_certified(0), |mut stage| {
-        let mut past = bounds();
-        past.step = delta_blocks(&stage.store);
+    use crate::host::serve::tests::warm_volume_holding;
+    let region = delta_blocks(&warm_volume_certified(0).0);
+    let (store, media, _) = warm_volume_holding((0, region - 3), false, |replace, _| vec![replace]);
+    staged_over((store, media), |mut stage| {
         let before = shard_commits(&stage.store);
-        let (mut duties, calls) = duties_with(&stage, MemLog::default(), volume_id(), past);
+        let (mut duties, calls) = duties_with(&stage, MemLog::default(), volume_id(), bounds());
         assert_eq!(
             serve_turns(&mut stage, 300, |owner, now| duties.turn(owner, now)),
             Exit::Stopped
@@ -991,7 +1001,7 @@ fn an_open_over_a_busy_capture_mutex_reserves_nothing_and_its_repeat_reserves_an
         );
         assert_eq!(served.exit, Exit::Stopped);
         assert_eq!(opens.len(), 2, "{opens:?}");
-        assert!(opens[1].0 >= opens[0].0 + VIEW_US, "{opens:?}");
+        assert_eq!(opens[1].0, opens[0].0 + 2 * ROUND_US, "{opens:?}");
         assert_eq!(
             (opens[0].1, opens[1].1),
             (1, 1),
