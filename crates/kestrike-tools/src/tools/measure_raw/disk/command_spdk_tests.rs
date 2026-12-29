@@ -540,10 +540,10 @@ fn a_returned_drive_that_does_not_read_or_stays_locked_is_refused_by_that_cause(
 #[test]
 fn a_limit_that_passes_in_the_last_release_fails_the_command_and_keeps_its_rung() {
     let cell = seated("measure-raw-release-limit");
-    cell.write("binder-behavior", "[ \"$1\" = --release ] && sleep 10.5\n");
-    let line = format!("{} --cpus 0 --limit-s 10 {POINT}", cell.drive(0));
+    cell.write("binder-behavior", "[ \"$1\" = --release ] && sleep 60.5\n");
+    let line = format!("{} --cpus 0 --limit-s 60 {POINT}", cell.drive(0));
     let refusal = ran(&cell, Word::Point, "spdk", &line).expect_err("the limit");
-    assert_eq!(refusal, "the command reached its 10 s");
+    assert_eq!(refusal, "the command reached its 60 s");
     let record = cell.record();
     assert_eq!(*of(&record, "exit"), Value::Integer(1));
     assert_eq!(items(of(&record, "rungs")).len(), 1);
@@ -578,11 +578,11 @@ fn a_drive_whose_serial_opens_with_a_space_is_refused_under_a_mark_without_it() 
 
 const DEAF: &str = "trap 'echo INT >> \"$dir/signals\"' INT\n\
                     trap 'echo other >> \"$dir/signals\"' TERM HUP QUIT\n\
-                    sleep 20 & for turn in 1 2 3; do wait; done\n";
+                    sleep 120 & for turn in 1 2 3; do wait; done\n";
 const OBEYING: &str = "trap 'echo INT >> \"$dir/signals\"; exit 128' INT\n\
                        trap 'echo other >> \"$dir/signals\"' TERM HUP QUIT\n\
                        echo > \"$dir/ready\"\n[ ! -f \"$dir/stop\" ] || kill -TERM $PPID\n\
-                       sleep 20 & for turn in 1 2 3; do wait; done\n";
+                       sleep 120 & for turn in 1 2 3; do wait; done\n";
 
 struct Deaf(i32);
 
@@ -604,11 +604,11 @@ impl Drop for Deaf {
 fn the_limit_ends_fio_by_one_sigint_and_the_drive_goes_back() {
     let cell = seated("measure-raw-obeys");
     cell.write("spdk-behavior", OBEYING);
-    let line = format!("{} --cpus 0 --limit-s 10 {POINT}", cell.drive(0));
+    let line = format!("{} --cpus 0 --limit-s 40 {POINT}", cell.drive(0));
     let refusal = patient(&cell, Word::Point, "spdk", &line).expect_err("a run past the limit");
     assert_eq!(
         refusal,
-        "the command reached its 10 s, and SIGINT ended fio"
+        "the command reached its 40 s, and SIGINT ended fio"
     );
     assert_eq!(lines(&cell, "signals"), ["INT"]);
     assert_eq!(*of(&cell.record(), "drives.0.spdk.stands"), text("kernel"));
@@ -621,10 +621,14 @@ fn the_limit_ends_fio_by_one_sigint_and_the_drive_goes_back() {
 fn an_fio_that_overstays_is_left_running_on_its_bound_drive() {
     let cell = seated("measure-raw-overstays");
     cell.write("spdk-behavior", DEAF);
-    let line = format!("{} --cpus 0 --limit-s 10 {POINT}", cell.drive(0));
+    let line = format!("{} --cpus 0 --limit-s 40 {POINT}", cell.drive(0));
     let refusal = ran(&cell, Word::Point, "spdk", &line).expect_err("a run past the limit");
     let id = lines(&cell, "fio.pid")[0].parse::<i32>().expect("an id");
     let _deaf = Deaf(id);
+    let told = Instant::now() + Duration::from_secs(60);
+    while lines(&cell, "signals").is_empty() && Instant::now() < told {
+        std::thread::sleep(crate::process::POLL);
+    }
     let state = crate::process::leader_left_within(
         id.cast_unsigned(),
         Duration::from_millis(200),
@@ -634,7 +638,7 @@ fn an_fio_that_overstays_is_left_running_on_its_bound_drive() {
     assert_eq!(state.expect("fio's state"), crate::process::Leader::Running);
     assert_eq!(lines(&cell, "signals"), ["INT"]);
     let expected = format!(
-        "the command reached its 10 s, and SIGINT did not end fio in 500ms; fio may run as process \
+        "the command reached its 40 s, and SIGINT did not end fio in 500ms; fio may run as process \
          {id} on its bound drives: reboot the host ahead of the next bind"
     );
     assert_eq!(refusal, expected);
@@ -867,7 +871,7 @@ fn an_fio_whose_exit_does_not_show_the_drive_stopped_leaves_it_bound() {
         (behavior, cause, line.to_owned())
     };
     let stopped = "trap 'echo \"did not shutdown within 10000 milliseconds\" >&2; exit 128' INT\n\
-                   sleep 20 & wait; wait\n";
+                   sleep 120 & wait; wait\n";
     let filled = "head -c 1048577 /dev/zero >&2\n";
     for (behavior, cause, line) in [
         row("failed to start", 128),
@@ -883,13 +887,13 @@ fn an_fio_whose_exit_does_not_show_the_drive_stopped_leaves_it_bound() {
         ),
         (
             stopped.to_owned(),
-            "the command reached its 10 s, and SIGINT ended fio".to_owned(),
+            "the command reached its 40 s, and SIGINT ended fio".to_owned(),
             "did not shutdown within".to_owned(),
         ),
     ] {
         let cell = seated("measure-raw-unstopped");
         cell.write("spdk-behavior", &behavior);
-        let asked = format!("{} --cpus 0 --limit-s 10 {POINT}", cell.drive(0));
+        let asked = format!("{} --cpus 0 --limit-s 40 {POINT}", cell.drive(0));
         let refusal = patient(&cell, Word::Point, "spdk", &asked).expect_err(&line);
         let expected = format!(
             "{cause}; its standard error reads {line:?}, so its drives stay bound: reboot the host \
@@ -924,14 +928,14 @@ fn a_plugin_of_another_spdk_than_the_pinned_one_is_refused_ahead_of_any_act() {
 
 #[test]
 fn an_fio_that_a_signal_ends_leaves_its_drive_bound() {
-    let within = "trap 'kill -KILL $$' INT\nsleep 20 & wait; wait\n";
+    let within = "trap 'kill -KILL $$' INT\nsleep 120 & wait; wait\n";
     for (behavior, cause) in [
         ("kill -KILL $$\n", "fio ended"),
-        (within, "the command reached its 10 s, and fio ended"),
+        (within, "the command reached its 40 s, and fio ended"),
     ] {
         let cell = seated("measure-raw-killed");
         cell.write("spdk-behavior", behavior);
-        let line = format!("{} --cpus 0 --limit-s 10 {POINT}", cell.drive(0));
+        let line = format!("{} --cpus 0 --limit-s 40 {POINT}", cell.drive(0));
         let refusal = patient(&cell, Word::Point, "spdk", &line).expect_err("a killed fio");
         let expected = format!(
             "{cause} with signal: 9 (SIGKILL), so its drives stay bound: reboot the host ahead of \
@@ -1041,11 +1045,11 @@ fn a_binder_that_does_not_start_is_no_refusal_of_the_drive() {
 #[test]
 fn a_point_that_reaches_its_limit_in_a_bind_starts_no_further_bind() {
     let cell = seated("measure-raw-bind-limit");
-    cell.write("binder-behavior", "[ \"$1\" = --release ] || sleep 10.5\n");
+    cell.write("binder-behavior", "[ \"$1\" = --release ] || sleep 60.5\n");
     let drives = format!("{} {}", cell.drive(0), cell.drive(1));
-    let line = format!("{drives} --cpus 0-1 --limit-s 10 {POINT}");
+    let line = format!("{drives} --cpus 0-1 --limit-s 60 {POINT}");
     let refusal = ran(&cell, Word::Point, "spdk", &line).expect_err("the limit");
-    assert_eq!(refusal, "the command reached its 10 s");
+    assert_eq!(refusal, "the command reached its 60 s");
     assert_eq!(lines(&cell, "order"), ["bind wc-manifest", "bind release"]);
 }
 

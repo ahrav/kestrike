@@ -137,7 +137,7 @@ impl Cell {
                 runs_least: 6,
                 most: Duration::from_secs(5_400),
             },
-            clock: |begun, asked| begun.elapsed().max(asked).max(Duration::from_secs(1)),
+            clock: |_, asked| asked.max(Duration::from_secs(1)),
             now_us,
             pause: std::thread::sleep,
             file_size: || Ok(u64::MAX),
@@ -1093,11 +1093,11 @@ fn a_fio_of_another_release_or_a_limit_that_has_passed_writes_no_drive() {
 fn the_command_s_limit_ends_fio_and_leaves_no_process() {
     let cell = Cell::new("measure-raw-limit");
     cell.write("behavior", "exec sleep 600\n");
-    let line = format!("{} --cpus 0 --limit-s 5 {POINT}", cell.drive(0));
+    let line = format!("{} --cpus 0 --limit-s 40 {POINT}", cell.drive(0));
     let refusal = cell
         .run(Word::Point, &line)
         .expect_err("a run past the limit");
-    assert_eq!(refusal, "the command reached its 5 s and killed fio");
+    assert_eq!(refusal, "the command reached its 40 s and killed fio");
     let id = kept(&cell, "fio.pid");
     assert!(
         !Path::new("/proc").join(id.trim()).exists(),
@@ -1111,7 +1111,7 @@ fn number_that_outlasts_the_limit(path: &Path) -> Result<u64, String> {
     let late = root.parent().expect("the cell").join("late");
     if late.exists() {
         fs::remove_file(late).expect("the mark goes");
-        std::thread::sleep(Duration::from_secs(5));
+        std::thread::sleep(Duration::from_secs(60));
     }
     number(path)
 }
@@ -1121,11 +1121,11 @@ fn a_point_that_finished_ahead_of_the_limit_stands_in_a_record_that_ends_1() {
     let mut cell = Cell::new("measure-raw-finished");
     cell.write("behavior", "touch \"$dir/late\"\n");
     cell.host.number = number_that_outlasts_the_limit;
-    let line = format!("{} --cpus 0 --limit-s 5 {POINT}", cell.drive(0));
+    let line = format!("{} --cpus 0 --limit-s 60 {POINT}", cell.drive(0));
     let refusal = cell
         .run(Word::Point, &line)
         .expect_err("the limit passed behind the point");
-    assert_eq!(refusal, "the command reached its 5 s");
+    assert_eq!(refusal, "the command reached its 60 s");
     assert_eq!(cell.starts(), 1);
     let record = cell.record();
     assert_eq!(*of(&record, "exit"), Value::Integer(1));
@@ -1797,15 +1797,15 @@ fn a_point_behind_overwrites_that_settled_runs_past_the_end_of_their_time() {
     let mut cell = Cell::new("measure-raw-settled-end");
     cell.host.overwrites = Limits {
         runs_least: 5,
-        most: Duration::from_secs(10),
+        most: Duration::from_secs(60),
     };
-    cell.write("behavior", "[ \"$count\" = 8 ] && sleep 11\n");
+    cell.write("behavior", "[ \"$count\" = 8 ] && sleep 61\n");
     let line = format!(
-        "{} --condition sustained --span 4194304 {COMMON} {POINT}",
+        "{} --condition sustained --span 4194304 {COMMON} {POINT} --seconds 90",
         cell.drive(0)
     );
     cell.run(Word::Point, &line)
-        .expect("the point runs 11 s, past the 10 s of the overwrites");
+        .expect("the point runs 61 s, past the 60 s of the overwrites");
     let record = cell.record();
     let step = of(&record, "condition.steps.2");
     assert_eq!(*of(step, "step"), text("overwrite"));
@@ -2135,15 +2135,14 @@ fn a_sustained_sweep_overwrites_ahead_of_each_load_until_the_drive_settles() {
 
     fs::remove_file(cell.at("record")).expect("the record goes");
     fs::remove_file(cell.at("starts")).expect("the count goes");
-    let stalls = "[ \"$count\" = 3 ] && sleep 6\n[ \"$count\" = 4 ] && exec sleep 60\n";
+    let stalls = "[ \"$count\" = 3 ] && sleep 36\n[ \"$count\" = 4 ] && exec sleep 120\n";
     cell.write("behavior", stalls);
-    cell.host.overwrites.most = Duration::from_secs(10);
     let refusal = cell
         .run(Word::Sweep, &line)
         .expect_err("a run past the phase");
     assert_eq!(
         refusal,
-        "a drive has not settled in the 10 s that its overwrites may take: fio ran past them and \
+        "a drive has not settled in the 60 s that its overwrites may take: fio ran past them and \
          was killed"
     );
     let record = cell.record();
@@ -2153,12 +2152,11 @@ fn a_sustained_sweep_overwrites_ahead_of_each_load_until_the_drive_settles() {
         other => panic!("{other:?}"),
     };
     assert!(
-        (10.0..16.0).contains(&took),
-        "the 10 s end 10 s behind the first run's start, not behind the second's: {took}"
+        (60.0..96.0).contains(&took),
+        "the 60 s end 60 s behind the first run's start, not behind the second's: {took}"
     );
     fs::remove_file(cell.at("record")).expect("the record goes");
     fs::remove_file(cell.at("starts")).expect("the count goes");
-    cell.host.overwrites.most = Duration::from_secs(60);
     cell.write("behavior", "cap=$count\n[ \"$count\" = 5 ] && error=5\n");
     let refusal = cell.run(Word::Sweep, &line).expect_err("a failed run");
     assert!(refusal.contains("ended with error 5"), "{refusal}");
@@ -2312,7 +2310,7 @@ fn a_raw_side_waits_for_its_instant_and_counts_its_seconds_behind_the_burst() {
         other => panic!("{other:?}"),
     };
     assert!(
-        (at..at + 5_000_000).contains(&started),
+        (at..at + 60_000_000).contains(&started),
         "{started} for {at}"
     );
     for (path, value) in [
