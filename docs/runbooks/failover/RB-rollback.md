@@ -563,6 +563,7 @@ kind `nvme` ([RB-bind-volume](RB-bind-volume.md)).
   A build of this revision declares writes of shard record formats 5, 6 and 7, so an earlier artifact built at this revision meets that condition where a reconciler build of the zone, or a reconciler executable its deployment can start, declares shard record writes that end below 7.
 - **Deviation:** The gate of a phase reopened over a latched halt answers both the same way, as the gate it replaces would (`Gate::start_head`): the halt and the installed release stay.
   A wave that was installed before the command admits nothing while the bound stands.
+  A restart of the rollback whose owner ended by itself ahead of the copy holds nothing: the gate ends it and proposes the shard again at its new tenure (`outrun`; [RB-wave](RB-wave.md#what-the-code-does)).
 
 ### The code at step 3
 
