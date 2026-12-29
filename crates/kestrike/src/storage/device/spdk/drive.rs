@@ -49,6 +49,8 @@ use crate::storage::{FormatId, HeadSlots};
 /// The bound of a range's stop, in microseconds of the clock that [`Drive::turn`] receives.
 pub const DRAIN_BOUND_US: u64 = 30_000_000;
 
+pub const PROOF_BOUND_US: u64 = 4 * DRAIN_BOUND_US;
+
 /// The token of the holder's reads of the drive's first two root slots.
 const HEAD: CommandToken = CommandToken::from_raw(u64::MAX);
 

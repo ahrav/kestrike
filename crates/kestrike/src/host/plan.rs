@@ -174,7 +174,7 @@ use super::incarnation::Serving;
 use super::inputs::Inputs;
 use super::lane::Plane;
 use super::supervise::{SPACED_NAME, spaced_of};
-use crate::bind::{NvmeBinding, identity_reach};
+use crate::bind::{NvmeBinding, identity_reach, share};
 use crate::failover::bounds::Bounds;
 use crate::failover::identity::Split;
 use crate::failover::planned::Deadline;
@@ -1227,6 +1227,7 @@ impl Plan {
             extents: 1,
             open_writes: OPEN_WRITES,
             free_slots,
+            owners: u16::from(config.owners),
             ..HostGrant::planned(kind)
         };
         let driver = DriverGrant::expected(kind, report);
@@ -1512,6 +1513,13 @@ impl Plan {
 
     pub fn range(&self) -> Option<Split> {
         self.range.map(|(split, _)| split)
+    }
+
+    pub fn permitted(&self, process: &[u32]) -> Vec<u32> {
+        self.range().map_or_else(
+            || process.to_vec(),
+            |range| share(process, range.count(), range.index()),
+        )
     }
 
     pub fn local(&self) -> bool {

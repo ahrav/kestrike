@@ -39,6 +39,7 @@
 //! host's base port, addressed to the peer's base port through the next-hop
 //! MAC the inventory recorded.
 
+use std::ffi::{CStr, CString};
 use std::fmt;
 use std::io;
 use std::net::Ipv4Addr;
@@ -194,6 +195,16 @@ fn allowed(mappings: &Mappings) -> impl Iterator<Item = (&str, PciAddress)> {
 /// The PCI devices the inventory recorded: the volume's controller, when present, then the ENI.
 pub fn allowed_devices(mappings: &Mappings) -> Vec<PciAddress> {
     allowed(mappings).map(|(_, address)| address).collect()
+}
+
+pub(super) const POOLS: [&CStr; 3] = [c"kestrike-hdr", c"kestrike-pay", c"kestrike-rx"];
+
+pub fn owner_pools(owner: u8) -> [CString; 3] {
+    POOLS.map(|pool| {
+        let mut name = pool.to_bytes().to_vec();
+        name.extend_from_slice(format!(".{owner}").as_bytes());
+        CString::new(name).expect("a pool's name and digits hold no NUL")
+    })
 }
 
 /// `owners_devices` returns the controller address from `drive`, then one network function address from each

@@ -42,6 +42,7 @@ enum Act {
     StrikeInRegister,
     LoseLease,
     LosePort,
+    LosePortAlone,
     LoseWatchdog,
 }
 
@@ -533,7 +534,7 @@ fn tenure<'s>(
     if act == Act::LeakReader {
         std::mem::forget(storage.register().expect("a reader registration"));
     }
-    if act == Act::LosePort {
+    if matches!(act, Act::LosePort | Act::LosePortAlone) {
         std::mem::forget(registration.device_attached());
     }
     if act == Act::LoseWatchdog {
@@ -594,6 +595,16 @@ fn tenure<'s>(
         Act::LoseLease => {
             sim.unproven.store(true, Ordering::Release);
             std::mem::forget(lease);
+            None
+        }
+        Act::LosePortAlone => {
+            let proof = lease.map(|lease| lease.drained(at));
+            let retired = proof.map(|proof| registration.device_stopped(proof));
+            assert_eq!(
+                retired,
+                Some(Ok(())),
+                "the range's lease comes back in the tenure"
+            );
             None
         }
         _ => lease,
@@ -1020,20 +1031,21 @@ fn an_end_whose_registration_still_counts_a_device_keeps_its_arena_and_its_owner
         "{MODULE}::an_end_whose_registration_still_counts_a_device_keeps_its_arena_and_its_owner_starts_no_more"
     );
     crate::exact_child::run(&id, DEADLINE, || {
-        for act in [Act::LoseLease, Act::LosePort] {
+        for act in [Act::LoseLease, Act::LosePort, Act::LosePortAlone] {
             let sim = Sim::new(1 << 40);
             sim.act(0, &[act]);
-            let (mut told, mut ended) = (false, None);
+            let (mut told, mut ended) = (None, None);
             let mut script = || {
                 let now = sim.clock.load(Ordering::Acquire);
-                if !told && sim.turns(0) >= 3 && sim.turns(1) >= 3 {
-                    told = true;
+                if told.is_none() && sim.turns(0) >= 3 && sim.turns(1) >= 3 {
+                    told = Some(Instant::now());
                     sim.ranges[0].word.store(true, Ordering::Release);
                 }
                 if ended.is_none() && sim.ranges[0].ends.load(Ordering::Acquire) > 0 {
-                    ended = Some((now, sim.turns(1)));
+                    let took = told.map(|told| told.elapsed());
+                    ended = Some((now, sim.turns(1), took));
                 }
-                if ended.is_some_and(|(at, _)| now >= at + 10 * BACKOFF_US) {
+                if ended.is_some_and(|(at, ..)| now >= at + 10 * BACKOFF_US) {
                     sim.stop.store(true, Ordering::Release);
                 }
             };
@@ -1059,7 +1071,12 @@ fn an_end_whose_registration_still_counts_a_device_keeps_its_arena_and_its_owner
                 (1, 1),
                 "{act:?}: ten backoffs behind the end the owner has not started again: {lines:?}"
             );
-            let beside = ended.map(|(_, turns)| turns);
+            let took = ended.and_then(|(.., took)| took);
+            assert!(
+                took.is_some_and(|took| took < Duration::from_secs(10)),
+                "{act:?}: the end waits its twenty seconds for no proof that the holder has none of: {took:?}"
+            );
+            let beside = ended.map(|(_, turns, _)| turns);
             assert!(
                 beside.is_some_and(|turns| sim.turns(1) > turns + 10),
                 "{act:?}: the sibling serves on: {beside:?} to {}",
