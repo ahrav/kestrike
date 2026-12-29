@@ -8,6 +8,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -34,6 +35,7 @@ use super::disk_tests::{
 use super::form::Form;
 use super::form::{EXTENTS, UNIT};
 use super::records::{ASK, Act, Ask, Of, Overwrite, Pending, Raw, Readback, Reread, Written};
+use super::worker::{AHEAD, Piece};
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::storage::device::sim::sim;
 use crate::storage::device::table::Operation;
@@ -279,7 +281,9 @@ fn a_readback_holds_each_extent_to_the_overwrite_s_block() {
 }
 
 /// A stream begun behind an overwrite writes over its blocks, so an ask for a readback beside it begins nothing: the
-/// stream goes on, and no read follows its writes. A disk that kept the blocks would read once those writes ended.
+/// stream goes on, and no read follows its writes. A disk that kept the blocks would read once those writes ended. The
+/// overwrite took the numbers 1 to 4, so the stream's blocks are numbered from 5, and its record states that first
+/// number: a record that stated 1 would name the overwrite's blocks as the stream's.
 #[test]
 fn an_ask_for_a_readback_beside_a_stream_leaves_the_stream_running_and_reads_nothing() {
     let setup = owner_setup();
@@ -290,9 +294,19 @@ fn an_ask_for_a_readback_beside_a_stream_leaves_the_stream_running_and_reads_not
     let mut from = taken(&inner);
     asks(dir, 2, Act::Pending);
     turned(&mut disk, 8);
+    let first = EXTENTS as u64 + 1;
+    let stands = |at: usize| inner.0.borrow().medium[&STARTS[at]].clone();
+    assert_eq!(
+        [0, 1, 2, 3].map(stands),
+        blocks(Tag::Pending, SESSION, first)
+    );
     asks(dir, 3, Act::Readback);
     turned(&mut disk, 8);
-    assert_eq!(stated(&setup, "pending").unwrap()["ended"], Value::Null);
+    let stream = stated(&setup, "pending").unwrap();
+    assert_eq!(
+        (&stream["first"], &stream["ended"]),
+        (&json!(first), &Value::Null)
+    );
     for _ in 0..3 {
         assert_eq!(kinds(&inner, from), STARTS.map(|start| ("write", start)));
         from = lands(&mut disk, &inner, from);
@@ -1110,6 +1124,49 @@ fn an_exact_readback_behind_another_overwrite_than_the_one_it_waited_on_is_no_re
         assert_eq!(given, expected, "{later} {unequal:?}: {out}");
         played.gone("readback");
     }
+}
+
+/// Records that wait for the worker together are handed over in the order in which the disk left them, whatever their
+/// kinds. So the record of a later overwrite stands ahead of the record of a readback of its blocks, which `readback`
+/// relies on where it holds an answer to the overwrite that it waited on. A desk that handed over the newest record
+/// first would publish the readback's ahead of the overwrite's.
+#[test]
+fn records_that_wait_together_are_published_in_the_order_in_which_the_disk_left_them() {
+    let handed = Arc::new(Mutex::new(Vec::new()));
+    let notes = Arc::clone(&handed);
+    AHEAD.set(Some(Box::new(move |piece| {
+        if let Piece::Record { act, .. } = piece {
+            notes.lock().unwrap().push(*act);
+        }
+    })));
+    let setup = owner_setup();
+    let desk = armed(&setup, 0);
+    let of = |ask: u64| Of {
+        form: FORM,
+        run: RUN.to_owned(),
+        cycle: CYCLE,
+        ordinal: 1,
+        session: SESSION,
+        ask,
+    };
+    let overwrite = |ask: u64| Overwrite {
+        of: of(ask),
+        at_us: AT_US,
+        extents: rows(None).map(written),
+    };
+    let readback = |ask: u64| Readback {
+        of: of(ask),
+        waited_us: 0,
+        extents: rows(None),
+    };
+    desk.borrow_mut().put(&overwrite(1));
+    desk.borrow_mut().put(&readback(2));
+    turn(&desk);
+    desk.borrow_mut().put(&readback(3));
+    desk.borrow_mut().put(&overwrite(4));
+    turn(&desk);
+    let order = [Act::Overwrite, Act::Readback, Act::Readback, Act::Overwrite];
+    assert_eq!(*handed.lock().unwrap(), order);
 }
 
 /// A record at this start's name of another session than its accepted open contradicts that open. Neither command reads
