@@ -401,8 +401,10 @@ pub struct Ended<'a, D: Disk> {
     /// The typed cause of the refusal: the check of the sequence's own refusal, or the attach error the fencer kept
     /// where the connect returned one and the sequence's check does not name it: a restart or a takeover whose
     /// ready step refused behind an attach error that names no driver condition, and a fresh path whose host-ID
-    /// step refused behind any attach error. `None` for the ends `refusal` reads `None` for, except an end whose
-    /// unused clock, lent closure or authority unwound as it dropped: it keeps the exit it had ahead of that drop
+    /// step refused behind any attach error. `None` for the ends `refusal` reads `None` for, with two exceptions.
+    /// An end that the time namespace's check refused, ahead of every step, carries that refusal here as
+    /// [`Cause::TimeNamespace`] under [`Rerun::TimeNamespace`]: a cause with no refusal. And an end whose
+    /// unused clock, lent closure or authority unwound as it dropped keeps the exit it had ahead of that drop
     /// here, as [`Cause::Exit`], where it carried no cause, and a success that such a closure ended carries its
     /// exit, [`Rerun::Unwound`], here.
     pub cause: Option<Cause>,
@@ -423,8 +425,9 @@ pub struct Ended<'a, D: Disk> {
 pub enum Recovery<'a, P: Platform, D: Disk> {
     Tenure(Box<Tenure<'a, P, D>>),
     Ended(Box<Ended<'a, D>>),
-    /// [`Role::Standby`] and [`Role::Unnamed`] hold no tenure: `recover` read nothing, and the fencer it took,
-    /// whose connect had not run, released [`Release::Unconnected`].
+    /// [`Role::Standby`] and [`Role::Unnamed`] hold no tenure: `recover` read nothing, and the fencer it took held
+    /// no device. That fencer released [`Release::Unconnected`] where its connect had not run, and
+    /// [`Release::Refused`], which the call dropped, where its connect had already returned an attach error.
     Waits,
 }
 
