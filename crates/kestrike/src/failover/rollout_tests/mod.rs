@@ -46,6 +46,7 @@ mod operator_hold;
 mod order;
 mod outrun;
 mod own_build;
+mod own_rolls;
 mod owner_ends;
 mod pairs;
 mod parked;
@@ -206,6 +207,7 @@ pub(crate) fn with_plant<T>(plant: Plant, f: impl FnOnce() -> T) -> T {
 }
 
 pub(crate) const ZONE: Zone = Zone(1);
+pub(crate) const LONGEST_ROLL_US: u64 = 20_000_000;
 pub(crate) const OLD: [u8; 32] = [0x0D; 32];
 pub(crate) const NEW: [u8; 32] = [0x1E; 32];
 pub(crate) const A: Color = Color(1);
@@ -511,6 +513,7 @@ impl World {
             .collect();
         Observation {
             now_us: self.now_us,
+            roll_us: LONGEST_ROLL_US,
             zone: ZONE,
             directory: self.directory,
             hosts,

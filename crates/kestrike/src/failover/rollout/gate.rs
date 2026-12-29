@@ -1,10 +1,5 @@
 //! [`Gate`] admits planned restarts and transfers per `(host, shard)` and moves its zone between [`State`]s.
 //!
-//! - CAPS: every admission leaves the flight, its hosts and its transfers, within both caps of [`Bounds`], and
-//!   [`room`] refuses while the flight already stands above a cap.
-//!   For each exit that [`in_progress`] returns and no row of the gate admitted, the gate counts the host in flight.
-//!   The gate charges each such exit as one transfer, whatever kind of exit the host runs.
-//!   For a moved exit, [`in_progress`] returns `None`, so the exit contributes zero hosts and zero transfers to the flight.
 //! - APART: for each shard in the view, admission keeps at most one of the record's owner and standby hosts in
 //!   flight, and keeps the target of an unreleased transfer from standing by for another owner in flight. For a
 //!   shard the view omits, the gate refuses a restart or transfer whose host or transfer target holds a volume of
@@ -187,7 +182,7 @@ use crate::failover::standbys::{MAX_SLOTS, Zone};
 use crate::failover::zone_loop::directory::{Color, MAX_HOSTS, Placement};
 use crate::failover::zone_loop::sources::ListedVolume;
 use crate::failover::zone_loop::status::{Blocker, ShardState};
-use crate::net::ownership::{Shard, ShardGeneration};
+use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 
 mod reading;
 
@@ -991,6 +986,7 @@ pub struct Inputs {
 #[derive(Debug, Clone)]
 pub struct Observation<'a> {
     pub now_us: u64,
+    pub roll_us: u64,
     pub zone: Zone,
     /// The revision of the fleet directory that lists the view's hosts and shards.
     pub directory: u64,
@@ -1055,6 +1051,7 @@ impl<'a> Observation<'a> {
 pub struct Flight {
     pub hosts: Vec<Host>,
     pub transfers: usize,
+    pub rolls: u32,
 }
 
 /// Whether admitting `host` leaves the flight, its hosts and its transfer count, within both caps and every pair's
@@ -1649,6 +1646,7 @@ pub struct Gate {
     /// [`Reason::Takeover`] for it and clears the flag.
     ended_taken: bool,
     last_read: BTreeMap<Shard, Host>,
+    rolls: BTreeMap<(Shard, Option<(ShardGeneration, ActivatedEpoch)>), u64>,
     /// `changed` marks a takeover detected by [`Gate::note`] during a halt for another reason. After `Resume`,
     /// [`Gate::latch`] raises `Takeover` and clears `changed`. A `Rollback` that installs clears `changed`.
     /// A `Start` that installs preserves `changed` when `renewed` is true and clears it otherwise.
@@ -1872,6 +1870,7 @@ impl Gate {
             omitted: BTreeSet::new(),
             ended_taken: false,
             last_read: BTreeMap::new(),
+            rolls: BTreeMap::new(),
             changed: false,
         }
     }
@@ -2044,6 +2043,7 @@ impl Gate {
             still_us: self.still_us,
             began: self.began.clone(),
             named: self.named.clone(),
+            rolls: self.rolls.clone(),
             superseded: self.superseded.clone(),
             unkept: self.unkept,
             moves: self.moves.clone(),
@@ -2567,6 +2567,7 @@ impl Gate {
         self.ticked_us = observation.now_us;
         self.refused = self.overfull(observation);
         self.name(observation);
+        self.time_rolls(observation);
         self.read_moves(observation);
         self.begin(observation);
         if self.refused {
@@ -2704,6 +2705,18 @@ impl Gate {
                 },
                 Evidence::Earlier(us) | Evidence::Current { us, .. } => Evidence::Earlier(us),
             };
+        }
+    }
+
+    fn time_rolls(&mut self, observation: &Observation<'_>) {
+        let until_us = observation.now_us.saturating_add(observation.roll_us);
+        let earlier = std::mem::take(&mut self.rolls);
+        let reports = observation.hosts.iter().filter_map(|fact| fact.report);
+        let entries = reports.flat_map(|report| &report.entries);
+        for entry in entries.filter(|entry| entry.roll_active == Some(true)) {
+            let roll = (entry.shard, entry.tenure);
+            let until_us = earlier.get(&roll).copied().unwrap_or(until_us);
+            self.rolls.insert(roll, until_us);
         }
     }
 
@@ -5125,6 +5138,7 @@ impl Gate {
         let others = || (self.in_flight()).filter(move |action| Some(action.id) != except);
         let mut hosts: Vec<Host> = others().map(|action| action.host).collect();
         hosts.extend(self.moves.keys());
+        let mut own: Vec<Host> = Vec::new();
         // An operation id is unique within one tenure, so a reported exit is keyed by its host and shard as well, and
         // an action of the gate accounts only for the exit its own host reports for its own shard.
         let mut foreign: BTreeSet<(u64, u32, [u8; 16])> = BTreeSet::new();
@@ -5135,8 +5149,17 @@ impl Gate {
                 (!self.stilled(fact, entry, exit)).then_some(exit)
             };
             let rolling = |entry: &VolumeEntry| entry.roll_active == Some(true);
-            if (report.entries.iter()).any(|entry| running(entry).is_some() || rolling(entry)) {
+            let asked = |entry: &VolumeEntry| {
+                let status = entry.exit.map(|exit| exit.status);
+                let own = fact.fresh && matches!(status, None | Some(ExitStatus::Resumed(_)));
+                let until_us = self.rolls.get(&(entry.shard, entry.tenure));
+                let past = until_us.is_some_and(|until_us| observation.now_us > *until_us);
+                running(entry).is_some() || rolling(entry) && (past || !own)
+            };
+            if report.entries.iter().any(asked) {
                 hosts.push(fact.host);
+            } else if report.entries.iter().any(rolling) {
+                own.push(fact.host);
             }
             for entry in &report.entries {
                 let Some(exit) = running(entry) else {
@@ -5167,12 +5190,17 @@ impl Gate {
                 hosts.push(fact.host);
             }
         }
+        let taking = |host| self.in_flight().any(|action| target(action) == Some(host));
+        let alone = |&&host: &&Host| !hosts.contains(&host) && !taking(host);
+        let rolls = u32::try_from(own.iter().filter(alone).count()).unwrap_or(u32::MAX);
+        hosts.extend(own);
         hosts.sort_unstable();
         hosts.dedup();
         let own = others().filter(|action| target(action).is_some()).count();
         Flight {
             hosts,
             transfers: own + foreign.len(),
+            rolls,
         }
     }
 
@@ -5327,7 +5355,7 @@ impl Gate {
             (&flight.hosts, flight.transfers),
             host,
             transfer,
-            caps,
+            (caps.0.saturating_add(flight.rolls), caps.1),
         )?;
         // The target of an unreleased transfer runs that shard's warm takeover, and its recovery gauge shows the load
         // only once it begins. It protects no other owner in flight meanwhile, in either order of admission.
