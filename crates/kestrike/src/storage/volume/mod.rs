@@ -236,6 +236,8 @@ mod report;
 mod report_tests;
 #[cfg(test)]
 mod reuse_tests;
+#[cfg(test)]
+mod reused_place_tests;
 mod rewrite;
 #[cfg(test)]
 mod rewrite_cases_tests;
