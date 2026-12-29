@@ -2279,7 +2279,7 @@ that ended with 0. Where the cell's result passed, the step judges the start the
   check with exit 1.
 
 The owner states the status of a fill it refused in the reply's member `refused_as`, whatever stage the fill
-had reached: the status alone, as `Contended`, beside a fill it refused at the BEGIN, ahead of the put's
+had reached: the status alone, as `Covered`, beside a fill it refused at the BEGIN, ahead of the put's
 PREPARE, and the status with the mark `behind the BEGIN`, as `ObjectPressure behind the BEGIN`, beside a fill
 it refused behind the BEGIN, at its reservation or later. The cell's `fill` names the stated word in its
 error for a fill the owner refused, and so does the step. The step appends no row to
