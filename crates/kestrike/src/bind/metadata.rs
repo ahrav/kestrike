@@ -339,11 +339,16 @@ fn status_code(line: &str) -> Option<u16> {
 }
 
 pub(super) fn fault(error: &io::Error) -> MetadataFault {
-    use io::ErrorKind::{FileTooLarge, InvalidData, NotFound};
-    match (Answered::of(error), error.kind()) {
-        (Some(status), _) => MetadataFault::Status(status),
-        (None, NotFound | InvalidData | FileTooLarge) => MetadataFault::NotUnderstood(error.into()),
-        (None, _) => MetadataFault::NoAnswer(error.into()),
+    use io::ErrorKind::{FileTooLarge, InvalidData, NotFound, TimedOut, WriteZero};
+    match (Answered::of(error), error.kind(), error.raw_os_error()) {
+        (Some(status), _, _) => MetadataFault::Status(status),
+        (None, NotFound | InvalidData | FileTooLarge, _) => {
+            MetadataFault::NotUnderstood(error.into())
+        }
+        (None, TimedOut | WriteZero, _) | (None, _, Some(_)) => {
+            MetadataFault::NoAnswer(error.into())
+        }
+        (None, _, None) => MetadataFault::NotUnderstood(error.into()),
     }
 }
 
