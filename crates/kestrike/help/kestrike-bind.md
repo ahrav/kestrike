@@ -1745,10 +1745,10 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   The command reads the mark under the state directory's lock, ahead of
   the record and of every device: it took no device lock and wrote no
   driver file, no network state and no record, and the entry stands as
-  it stood. An entry that holds this boot's ID says that the owner of
-  this directory ended in this boot with no stop of its devices proven,
-  as a killed owner does, and its devices can still write its memory:
-  reboot the host, then bind with `--earlier-boot`. Inside that boot
+  it stood. An entry that holds this boot's ID says that the owner or the
+  soak of this directory ended in this boot with no stop of its devices
+  proven, as a killed one does, and its devices can still write its
+  memory: reboot the host, then bind with `--earlier-boot`. Inside that boot
   release no device of the directory, bind none and remove no such
   entry. The mark of another boot bars neither command, and neither
   removes it. `--move-kept` reads no mark: it moves no device.

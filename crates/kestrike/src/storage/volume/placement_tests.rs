@@ -683,13 +683,13 @@ fn a_failed_unit_command_ends_once_and_leaves_the_metadata_open() {
         .stage_unit_write(&possible, &mut stage, 2)
         .unwrap();
     for _ in 0..1000 {
-        if dev.volume.metadata.unit.is_some() {
+        if dev.volume.metadata.unit.iter().any(Option::is_some) {
             break;
         }
         step(&mut dev.volume, &dev.control, &mut Vec::with_capacity(16));
     }
     assert!(
-        dev.volume.metadata.unit.is_some(),
+        dev.volume.metadata.unit.iter().any(Option::is_some),
         "the third unit write ends"
     );
     assert_eq!(

@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-payload-joins-stay-within-the-join-and-fail-every-member-runs-by-place",
+  "kind": "contract-change",
+  "changed": "The invariant of payload-joins-stay-within-the-join-and-fail-every-member states JOIN-HOLD apart for the two forms of a volume that joins its writes, as flush_open_runs of crates/kestrike/src/storage/volume/write.rs holds them. With hold_full the newest run alone stays open, as before. Without it, the row of hdd, a scheduled flush takes its runs in the order of their places, fills the first from the runs that continue it, sends it at write_join bytes or below HOLD_WRITES commands at the device, and leaves it and every run behind it open otherwise; before, it sealed and sent every run but the newest, in the order they opened. Four clauses follow: a flush by count seals only the run that it tried and could not send, so a run that the count holds stays open at a spent allowance and under READ-ORDER; the command of an empty record seals the first waiting run and no longer every one; a held run takes no command of the turn's allowance; and write_ends rises once where a flush parts a member over two commands, since its set then counts one command more. No clause on the end of a run is weakened: each flush gives every held run the checks ahead of a submit, and close fails each. The cases of write_place_tests.rs hold the new clauses with several runs open, holds::a_run_that_the_count_holds_stays_open_at_a_spent_allowance_and_takes_a_later_segment the seal's new bound.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "payload-joins-stay-within-the-join-and-fail-every-member"
+  }
+}

@@ -32,6 +32,13 @@
 //! - KEPT-LINES-OF-THE-NEWEST-START: the kept lines a reading returns are `line` lines that stand behind the
 //!   newest start and name its volume and its incarnation, the newest [`KEPT_LINES`] of them. A line of an
 //!   earlier start, and one that names another volume, is never returned.
+//! - IMAGE-BY-PLACE: a start's digest is the one its own line states in the field's one place, the word
+//!   behind `started=`, as 64 lowercase hexadecimal digits. A line with `unread` there, with another text
+//!   there, or with no such field, as an earlier build wrote it, is a start with no digest. The command
+//!   line's text neither supplies nor invalidates the digest: a line with no field whose command line
+//!   holds the field's text is a start with no digest, and a line whose field states a digest reads as
+//!   that digest whatever its command line holds. The reader carries no digest from one `start` line to
+//!   another.
 //! - RUNS-BY-ORDER: [`runs`] reads each `start` line as one child and gives it the `status` lines and the
 //!   `end` line that stand behind it, ahead of the next whole `start` line, whether or not that line reads
 //!   as a child, and name its volume and its incarnation. A child takes no line behind its `end` line.
@@ -46,8 +53,10 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
+use super::super::binder::{Trusted, Unruled, owned};
 use super::super::held_directory::HeldDirectory;
 use super::record::{LABELS, RECORD_NAME, Waited, label_form, word};
 use crate::failover::records::VolumeId;
@@ -59,6 +68,8 @@ use crate::version::{DIGEST, digest};
 const TAIL_BYTES: u64 = 1 << 24;
 /// The most kept lines of the newest start that a reading returns.
 pub const KEPT_LINES: usize = 16;
+/// A line with this prefix makes the reading report `KeepsCustody` for the rest of the start.
+pub const CUSTODY: &str = "custody ";
 
 /// A `start` line: the child the shell started as `incarnation`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +79,9 @@ pub struct Started {
     /// The boot clock's reading at which the shell wrote the line, in microseconds.
     pub at_us: u64,
     pub pid: u32,
+    /// The SHA-256 of the image the child ran when its supervisor read it, as its line states it
+    /// (IMAGE-BY-PLACE); `None` for a line that states `unread` or holds no such field.
+    pub image: Option<[u8; 32]>,
 }
 
 /// An `end` line: the end of the child of `incarnation`, as the wait through its descriptor returned it.
@@ -127,6 +141,8 @@ pub struct Reading {
     pub start: Option<Started>,
     /// The phase of the newest start's last `status` line, and `None` for a start with none.
     pub phase: Option<Phase>,
+    /// Whether the newest start printed a line under [`CUSTODY`] and no `end` line names that start.
+    pub custody: bool,
     /// The kept lines of the newest start, oldest first (KEPT-LINES-OF-THE-NEWEST-START).
     pub lines: Vec<Kept>,
     /// The newest end with its exit label, and `None` for a record with no `end` line.
@@ -140,8 +156,9 @@ pub struct Reading {
     pub served: bool,
 }
 
-/// One child of a record (RUNS-BY-ORDER): its `start` line whole, and what the lines of that child behind
-/// it hold.
+/// One child of a record (RUNS-BY-ORDER): what it keeps of its `start` line, which is the line's volume,
+/// incarnation, time, process ID and digest (`start`), its tick and its command line, and what the lines
+/// of that child behind it hold.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Run {
     pub start: Started,
@@ -232,6 +249,7 @@ pub fn read(record: &[u8]) -> Reading {
     let mut reading = Reading {
         start: None,
         phase: None,
+        custody: false,
         lines: Vec::new(),
         end: None,
         withdrawal: None,
@@ -251,7 +269,7 @@ pub fn read(record: &[u8]) -> Reading {
             b"start" => {
                 if let Some(start) = started(&head, own) {
                     reading.start = Some(start);
-                    reading.phase = None;
+                    (reading.phase, reading.custody) = (None, false);
                     kept.clear();
                     restarted = true;
                 }
@@ -267,6 +285,7 @@ pub fn read(record: &[u8]) -> Reading {
             }
             b"line" if names_start => {
                 if let Some(text) = own.strip_prefix(b"text=") {
+                    reading.custody |= text.starts_with(CUSTODY.as_bytes());
                     if kept.len() == KEPT_LINES {
                         kept.pop_front();
                     }
@@ -278,6 +297,7 @@ pub fn read(record: &[u8]) -> Reading {
             }
             b"end" => {
                 if let Some(end) = finished(&head, own) {
+                    reading.custody &= !names_start;
                     reading.end = Some(end);
                     reading.withdrawal = withdrew;
                     (reading.served, restarted) = (false, false);
@@ -295,8 +315,8 @@ pub fn read(record: &[u8]) -> Reading {
 /// (BYTES-IN, RUNS-BY-ORDER, WHOLE-LINES-ONLY). Each whole line of the kind `start` ends the child ahead of
 /// it, whether or not it reads: a `start` line whose three fields, process ID, start tick or command line
 /// do not read as the writer writes them is no child, and the lines behind it are read for none. Between
-/// the tick and the command a line holds nothing, or the one field of its child's image digest, which a
-/// later writer puts there: a line with another word in that place is no child. A start
+/// the tick and the command a line holds the one field of its child's image digest, as the writer writes
+/// it, or nothing, as an earlier build wrote it: a line with another word in that place is no child. A start
 /// whose write left no whole line is no boundary: the lines behind that part are read for the child ahead
 /// of it. A child takes no line behind its `end` line.
 pub fn runs(record: &[u8]) -> Vec<Run> {
@@ -348,12 +368,15 @@ fn children(record: &[u8]) -> (Vec<Run>, bool) {
 
 /// A `start` line as one child, from its head and its own fields: the process ID, the tick the process
 /// started in or `none`, the digest's field where the line holds it, and the command line to the line's
-/// end. The digest's field is the word [`DIGEST`] with 64 lowercase hexadecimal digits or the word
-/// `unread`; its value is read for its form and not kept. A line with any other word between the tick and
-/// the command, or with a digest of another form, is no child: no word is skipped. A line whose command
-/// holds no byte is no child: the process table shows a command line of no bytes for a process that has
-/// ended and for a thread of the kernel, so the kill's comparison of the command line would hold for
-/// either.
+/// end. The child's start holds the digest as [`started`] reads it (IMAGE-BY-PLACE). This read asks more
+/// of a line than [`started`] does, so a line can be a start for [`read`] and no child for [`runs`]: the
+/// tick is `none` or a number; the field's value is one of the two forms the writer writes, 64 lowercase
+/// hexadecimal digits or the word `unread`, where [`started`] reads any other text there as no digest;
+/// no other word stands between the tick and the command, and none is skipped; and the command holds
+/// one byte or more. A line that fails one of them is no child, since the kill sends nothing over a line
+/// that the record's writer does not write. A command of no bytes is refused for what the process table
+/// shows: a command line of no bytes for a process that has ended and for a thread of the kernel, so the
+/// kill's comparison of the command line would hold for either.
 fn begun(head: &Head, own: &[u8]) -> Option<Run> {
     let start = started(head, own)?;
     let mut fields = own.splitn(3, |byte| *byte == b' ').skip(1);
@@ -386,16 +409,19 @@ fn begun(head: &Head, own: &[u8]) -> Option<Run> {
     })
 }
 
-/// A `start` line from its head and its own fields. The fields behind the process ID, the tick the process
-/// started in and its command line, are not read.
+/// A `start` line from its head and its own fields: the process ID, and the digest where the line states
+/// one in its place (IMAGE-BY-PLACE). The tick the process started in and the command line are not read.
 fn started(head: &Head, own: &[u8]) -> Option<Started> {
     let mut words = own.split(|byte| *byte == b' ');
     let pid = value(&mut words, "pid=")?.parse().ok()?;
+    let ticked = value(&mut words, "started=");
+    let stated = ticked.and_then(|_| value(&mut words, DIGEST));
     Some(Started {
         volume: head.volume,
         incarnation: head.incarnation,
         at_us: head.at_us,
         pid,
+        image: stated.and_then(digest),
     })
 }
 
@@ -450,7 +476,10 @@ impl fmt::Display for Reading {
             Some(start) => {
                 let (volume, incarnation) = (start.volume.as_str(), start.incarnation.get());
                 let (at_us, pid) = (start.at_us, start.pid);
-                let phase = spelled(self.phase.as_ref().map(|phase| phase as &dyn fmt::Debug));
+                let phase = match self.custody {
+                    true => "KeepsCustody".to_owned(),
+                    false => spelled(self.phase.as_ref().map(|phase| phase as &dyn fmt::Debug)),
+                };
                 writeln!(
                     f,
                     "start volume={volume} incarnation={incarnation} at_us={at_us} pid={pid} phase={phase}"
@@ -492,10 +521,9 @@ impl fmt::Display for Reading {
 
 /// Reads the supervisor's record of the state directory `state` ([`read`]). It
 /// takes no lock, so it reads beside a running supervisor, and follows no link at the record's name. It
-/// takes the record's last [`TAIL_BYTES`] at the most, from the first line that begins inside them, one
-/// that begins at their first byte among them: a tail that begins inside a line passes that line over.
-/// Its read of a longer record is of those bytes and of the one byte ahead of them, which shows whether
-/// a line begins at their first byte.
+/// reads the record's last [`TAIL_BYTES`] at the most. A tail that begins behind the record's first byte
+/// is examined from behind its first line feed: its first line is passed over, a whole line among them
+/// where the tail begins at a line's first byte, and a tail that holds no line feed gives no line.
 ///
 /// # Errors
 ///
@@ -507,7 +535,9 @@ pub fn newest(state: &Path) -> io::Result<Reading> {
 
 /// Reads the supervisor's record of the state directory `state` for its children ([`runs`]), as [`newest`]
 /// reads it: with no lock, no link followed, and the record's last [`TAIL_BYTES`] at the most. It speaks
-/// for those bytes alone: a child whose `start` line stands ahead of them is not given. Its caller runs
+/// for those bytes alone: a child whose `start` line stands ahead of them is not given, and neither is one
+/// whose `start` line is the first line of a tail that begins behind the record's first byte, which is
+/// passed over whole or cut. Its caller runs
 /// no reset of the state directory beside it.
 ///
 /// # Errors
@@ -522,25 +552,40 @@ pub(super) fn within(state: &Path, bound: u64) -> io::Result<Reading> {
     tail(state, bound).map(|tail| read(&tail))
 }
 
-/// The newest child of the record in `state`, a hold of the state directory. `None` for a record with no
+/// The newest child of the record in `state`, a hold of the state directory that `named` names. `None` for
+/// a record with no
 /// child ([`runs`]), and for one whose last whole `start` line reads as no child: the children ahead of
 /// such a line are older than the process it started, and none of them is the newest. The record is the
 /// directory's entry of the record's name, whatever the directory's path names by then, opened and read
 /// as [`recorded`] opens and reads it: with no lock, no link followed at the name, and the record's last
-/// [`TAIL_BYTES`] at the most.
+/// [`TAIL_BYTES`] at the most, from behind the first line of a tail that begins behind the record's first
+/// byte.
+///
+/// Behind the open and ahead of any byte read from it, the opened file is held to the rule of a state
+/// directory's record ([`owned`], under the [`Trusted`] of the held directory): root or the directory's
+/// owner owns it, and neither its group nor others can write it. The caller signals the process this
+/// record names, so it reads no record that another user could have written. [`recorded`] and [`newest`]
+/// hold no such rule: they read by the path and act on nothing.
 ///
 /// # Errors
 ///
-/// As [`newest`].
-pub(super) fn newest_run(state: &HeldDirectory) -> io::Result<Option<Run>> {
+/// As [`newest`]; and `InvalidData` that carries [`Unruled`], with the record's path under `named`, its
+/// owner and its mode, for a record that fails the rule.
+pub(super) fn newest_run(state: &HeldDirectory, named: &Path) -> io::Result<Option<Run>> {
     let record = state.regular(OsStr::new(RECORD_NAME), false)?;
+    let entry = record.metadata()?;
+    if !owned(&entry, Trusted::of_held(state)?) {
+        let (owner, mode) = (entry.uid(), entry.mode() & 0o7777);
+        let path = named.join(RECORD_NAME);
+        return Err(Unruled { path, owner, mode }.into());
+    }
     let (mut runs, newest) = children(&last(record, TAIL_BYTES)?);
     Ok(runs.pop().filter(|_| newest))
 }
 
-/// The record's last `bound` bytes at the most, from the first line that begins inside them, one that
-/// begins at their first byte among them: a tail that begins inside a line leaves that line out. The
-/// read of a longer record takes those bytes and the one byte ahead of them.
+/// The record's last `bound` bytes at the most. A tail that begins behind the record's first byte is given
+/// from behind its first line feed: its first line is left out, a whole line among them where the tail
+/// begins at a line's first byte, and a tail that holds no line feed gives nothing.
 fn tail(state: &Path, bound: u64) -> io::Result<Vec<u8>> {
     last(
         HeldDirectory::regular_at(&state.join(RECORD_NAME), false)?,
@@ -548,16 +593,13 @@ fn tail(state: &Path, bound: u64) -> io::Result<Vec<u8>> {
     )
 }
 
-/// [`tail`] over the opened `record`: one read of its last `bound` bytes and, where the record is longer,
-/// of the one byte ahead of them.
+/// [`tail`] over the opened `record`: one read of its last `bound` bytes and of no byte ahead of them, so
+/// the read does not tell a first line that is whole from one that is cut.
 fn last(mut record: File, bound: u64) -> io::Result<Vec<u8>> {
     let from = record.metadata()?.len().saturating_sub(bound);
-    // The byte ahead of the window is read with it: a line feed there shows a line that begins on the
-    // window's first byte, and the drain then takes that byte alone.
-    let ahead = u64::from(from > 0);
-    record.seek(SeekFrom::Start(from - ahead))?;
+    record.seek(SeekFrom::Start(from))?;
     let mut tail = Vec::new();
-    record.take(bound + ahead).read_to_end(&mut tail)?;
+    record.take(bound).read_to_end(&mut tail)?;
     if from > 0 {
         let first = tail.iter().position(|byte| *byte == b'\n');
         tail.drain(..first.map_or(tail.len(), |feed| feed + 1));

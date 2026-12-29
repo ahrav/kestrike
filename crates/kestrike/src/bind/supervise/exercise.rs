@@ -14,7 +14,7 @@
 //!   process ran through both reads, so they are the held process's where no mount covers that process's
 //!   entry of the table, and no further. The caller stands in the PID namespace of the supervisor that
 //!   wrote the record, as in its time namespace (CLOCK-OF-THE-RECORD): in another one the recorded ID
-//!   names another process, or none. Ahead of the open the identity is the agreement of the three, the
+//!   need not name the child. Ahead of the open the identity is the agreement of the three, the
 //!   process ID, the start tick and the command line: a process that took the ID behind the recorded
 //!   child's end, in the same tick and under the same command line, would pass it, and so would one of
 //!   another boot, since the record holds no mark of its boot. The comparison holds for a program that
@@ -91,8 +91,12 @@ impl Killed {
             && (start.pid, start.at_us) == (self.pid, self.start_us)
     }
 
-    /// The note of a kill file's bytes: the file's one line, as [`Display`](fmt::Display) writes it, and
-    /// nothing behind its line feed.
+    /// The note of a kill file's bytes: one line, which the file's last byte, a line feed, ends, of the
+    /// words `kill`, `volume=`, `incarnation=`, `pid=`, `start_us=`, `before_us=` and `after_us=` in that
+    /// order, one space between two and no word behind them. The volume is a volume's ID and the
+    /// incarnation a number above 0. Each number is held to the form its type parses, which takes a `+`
+    /// or zeros ahead of its digits, and no further: the reader compares no value with a record or a
+    /// clock, and takes a note that [`Display`](fmt::Display) would write otherwise.
     fn read(note: &[u8]) -> Option<Self> {
         let line = std::str::from_utf8(note.strip_suffix(b"\n")?).ok()?;
         let mut words = line.split(' ');
@@ -133,20 +137,22 @@ impl fmt::Display for Killed {
 /// Why a kill sent no signal.
 #[derive(Debug)]
 pub enum Unkilled {
-    /// The state directory does not open, or the supervisor's record in it does not read.
+    /// The state directory does not open, or the supervisor's record in it does not read, or is a record
+    /// that another user than root and the directory's owner owns or that its group or others can write.
     Record(io::Error),
     /// The record holds no child, its newest child has ended, or its last `start` line reads as no child.
     /// It speaks for the record's last 16 MiB, which the reader takes: a child whose `start` line stands
-    /// ahead of them is not given.
+    /// ahead of them is not given, and neither is one whose `start` line is the first line of those
+    /// bytes in a longer record, which the reader passes over.
     NoChild,
     /// The newest child's `start` line holds no start tick, so the record names no process to hold.
     Unnamed,
     /// No descriptor of the recorded process ID, or no reading of it.
     Descriptor(io::Error),
-    /// No descriptor is held to the record: the process under the recorded ID is not the recorded child,
-    /// or has ended (HELD-TO-THE-RECORD). It also stands for a process whose start tick or command line
-    /// could not be read, and for a recorded child that runs and whose command line no longer reads as
-    /// its `start` line holds it.
+    /// No descriptor is held to the record (HELD-TO-THE-RECORD): the process under the recorded ID is not
+    /// the recorded child, or has ended, or its start tick or its command line could not be read, or it
+    /// is the recorded child, which runs, with a command line that no longer reads as its `start` line
+    /// holds it.
     Unheld,
     /// The signal was refused.
     Signal(io::Error),
@@ -164,8 +170,7 @@ impl fmt::Display for Unkilled {
             ),
             Self::Descriptor(error) => write!(f, "the recorded child's descriptor: {error}"),
             Self::Unheld => f.write_str(
-                "the process under the recorded ID is not the recorded child or has ended, so no signal \
-                 is sent",
+                "the process under the recorded ID could not be held to the record, so no signal is sent",
             ),
             Self::Signal(error) => write!(f, "the signal: {error}"),
             Self::Earlier(error) => write!(f, "the kill file of an earlier kill: {error}"),
@@ -182,16 +187,23 @@ impl std::error::Error for Unkilled {}
 /// holds the state directory once: the record is read and the kill file replaced through that one hold,
 /// so the note lands beside the record that was read, whatever the directory's path names by then. The
 /// hold freezes no record: the supervisor appends to the record beside the read. The target is the
-/// newest child of the record as read once, at the call's start. Behind its refusals and ahead of the
-/// signal the call removes the kill file through the same hold, so a kill that is refused keeps an
-/// earlier kill's note, and a kill under way leaves none: where its own note's write fails, no kill file
-/// stands, and a reader takes no other kill's note for this one's.
+/// newest child of the record as read once, at the call's start, and the record is one that root or the
+/// state directory's owner owns and no other user can write: another is refused unread. Behind its
+/// refusals of the record and of the process and ahead of the signal, the call removes the kill file
+/// through the same hold. A kill that is refused ahead of that removal keeps an earlier kill's note, and
+/// so does one refused at the removal ([`Unkilled::Earlier`]); one whose signal the kernel refused
+/// ([`Unkilled::Signal`]) has removed it and writes none. Behind a signal that was sent no earlier
+/// kill's note stands, so a reader takes no other kill's note for this one's: this kill's note stands
+/// where its write was confirmed, and can stand where it was not, since the write installs the file and
+/// then syncs the directory.
 ///
 /// Behind a signal that was sent it returns the note with the result of the kill file's write. `Ok` says
 /// that the kernel took the `SIGKILL` for the recorded child, whatever the second value holds, and no
 /// more: how the child ended is what its `end` line states. It says so for a caller in the PID namespace
-/// of the supervisor that wrote the record (HELD-TO-THE-RECORD). A second kill reaches the supervisor's
-/// next child once that child's `start` line stands in the record, and is refused until then.
+/// of the supervisor that wrote the record (HELD-TO-THE-RECORD). Each call takes the record's newest
+/// child anew: a second call between the first signal and that child's end can signal the same child
+/// again, and then replaces the first note's readings. A caller that wants the supervisor's next child
+/// waits for that child's `start` line in the record.
 ///
 /// The caller is another process than the record's newest child: behind a signal to itself no note is
 /// written and nothing returns. And the caller has the signals that answer a write ignored or handled
@@ -203,8 +215,9 @@ impl std::error::Error for Unkilled {}
 ///
 /// Each [`Unkilled`], with no signal sent.
 pub fn kill(state: &Path) -> Result<(Killed, io::Result<()>), Unkilled> {
-    let state = HeldDirectory::open(state).map_err(Unkilled::Record)?;
-    let newest = newest_run(&state).map_err(Unkilled::Record)?;
+    let named = state;
+    let state = HeldDirectory::open(named).map_err(Unkilled::Record)?;
+    let newest = newest_run(&state, named).map_err(Unkilled::Record)?;
     let Some(run) = newest.filter(|run| run.end.is_none()) else {
         return Err(Unkilled::NoChild);
     };
@@ -286,7 +299,9 @@ fn command_line(proc: &Path, pid: u32) -> Option<Vec<u8>> {
 ///
 /// The error of the hold of the state directory, `NotFound` for a directory that does not stand among
 /// them; the error of the file's open, other than for a state directory with no kill file, and of the
-/// read; `InvalidData` for a file that holds no note as [`kill`] writes it.
+/// read; `InvalidData` for a file longer than [`READ_BYTES`] and for one whose bytes are no note as the
+/// reader of a note takes one (`Killed::read`), which holds each field to its form and not to the bytes
+/// that [`kill`] writes.
 pub fn killed(state: &Path) -> io::Result<Option<Killed>> {
     let state = HeldDirectory::open(state)?;
     let file = match state.regular(OsStr::new(KILL_NAME), false) {

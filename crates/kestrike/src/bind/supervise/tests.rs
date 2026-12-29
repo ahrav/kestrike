@@ -36,18 +36,19 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use super::super::binder::Unruled;
 use super::super::descriptor;
 use super::super::fixture::{make_fifo, temp_base};
 use super::super::held_directory::PINNED;
 use super::super::mappings::STAGING_SUFFIX;
 use super::super::tool_tests::refuse;
 use super::super::walk::leader_start_tick;
-use super::child::{Child, Launch, launch};
+use super::child::{Child, HELD, Launch, file_sha256, launch};
 use super::record::{Record, label_form};
-use super::shell::{DRAIN, LEFT, PLANT, Plant, reading};
+use super::shell::{DRAIN, LEFT, OFFERS, PLANT, Plant, reading, taken};
 use super::{
-    EndLabel, Exited, Failed, KILL_NAME, LABELS, OPEN_NAME, POLICY, Program, RECORD_NAME, Stopped,
-    Supervision, Unkilled, Waited, newest, recorded, supervise, word,
+    EndLabel, Exited, Failed, IMAGE_WAIT, KILL_NAME, LABELS, OPEN_NAME, POLICY, Program,
+    RECORD_NAME, Stopped, Supervision, Unkilled, Waited, newest, recorded, supervise, word,
 };
 use crate::exact_child;
 use crate::failover::records::VolumeId;
@@ -109,6 +110,7 @@ case $act in
         x=*) exit "${step#x=}" ;;
         i) idle ;;
         k) sh -c 'echo $$ > "$1"; exec sleep 90' keeper "$dir/keeper" > /dev/null 2>&1 & ;;
+        s) kill -KILL $$ ;;
       esac
     done ;;
 esac
@@ -584,7 +586,7 @@ fn the_shell_s_policy_states_the_two_bounds_and_sums_to_the_restart_grace() {
 }
 
 /// A child killed with `SIGKILL` is read through its descriptor as a death by signal 9 with no label, and
-/// behind the backoff one child starts with a greater incarnation and no label of a last end, while the
+/// behind the backoff one child starts with a greater incarnation, while the
 /// holder mark shows one child at a time and the first child reads as reaped when the shell asks for the
 /// second start's words. The stop then ends the second child, whose exit names its label, and the record's
 /// reader returns that start and that end as the newest. The first start's
@@ -610,7 +612,7 @@ fn a_killed_child_s_end_is_read_as_signal_9_and_one_child_starts_with_the_next_i
             assert!(first.incarnation < second.incarnation, "{starts:?}");
             assert_eq!(
                 (first.label.as_str(), second.label.as_str()),
-                ("none", "none")
+                ("none", "fault")
             );
             let record = stage.record();
             let [start, end, restart, stopped] = &record[..] else {
@@ -1102,15 +1104,95 @@ fn starts_that_make_no_child_behind_a_planned_end_double_their_backoff() {
 }
 
 #[test]
+fn the_start_behind_a_signal_takes_fault_and_one_behind_an_exit_with_no_label_takes_none() {
+    exact_child::run(
+        "bind::supervise::tests::the_start_behind_a_signal_takes_fault_and_one_behind_an_exit_with_no_label_takes_none",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-signal-label");
+            let (ended, said) = supervised(&stage, &["serve", "exit-7", "serve"], |stage| {
+                let began = until("the first start", || stage.starts().first().cloned());
+                kill(began.pid);
+                until("the third start", || stage.starts().get(2).cloned());
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
+            let starts = stage.starts();
+            let labels: Vec<&str> = starts.iter().map(|began| began.label.as_str()).collect();
+            assert_eq!(labels, ["none", "fault", "none"]);
+        },
+    );
+}
+
+fn asked_over(
+    name: &str,
+    acts: &[&str],
+    gone: usize,
+    exited: &dyn Fn(i32, Option<Ended>) -> Exited,
+) -> Vec<(Option<Ended>, bool)> {
+    let stage = Stage::new(name);
+    let program = stage.dir.join("sh");
+    std::os::unix::fs::symlink("/bin/sh", &program).unwrap();
+    let stop = AtomicBool::new(false);
+    let asked = RefCell::new(Vec::new());
+    let words = |incarnation: Incarnation, ended: Option<Ended>, unsettled: bool, status: RawFd| {
+        let mut asked = asked.borrow_mut();
+        let act = acts[asked.len()];
+        if asked.len() == gone {
+            fs::remove_file(&program).unwrap();
+        }
+        asked.push((ended, unsettled));
+        if asked.len() == acts.len() {
+            stop.store(true, Ordering::Release);
+        }
+        let mut frame = [0; STATUS_LEN];
+        let named = (
+            ShardGeneration::new(1).unwrap(),
+            ActivatedEpoch::new(2).unwrap(),
+        );
+        let serving = Status {
+            tenure: Some(named),
+            ..self::status(incarnation, Phase::Serving, ended)
+        };
+        assert_eq!(encode_status(&serving, &mut frame), Ok(STATUS_LEN));
+        let incarnation = incarnation.get().to_string();
+        fs::write(
+            stage.dir.join(format!("frame-{incarnation}-serving")),
+            frame,
+        )
+        .unwrap();
+        let dir = stage.dir.as_os_str().to_owned();
+        let words = ["-c", STUB, "stub"].map(OsString::from).into_iter();
+        let status = status.to_string();
+        let own = [incarnation.as_str(), word(ended), act, status.as_str()];
+        words.chain([dir]).chain(own.map(OsString::from)).collect()
+    };
+    let mut err = Vec::new();
+    let ended = supervise(Supervision {
+        state: &stage.state,
+        volume: VolumeId::new("vol-0a").unwrap(),
+        program: Program {
+            path: &program,
+            words: &words,
+            exited,
+        },
+        policy: policy(),
+        time: &Source::INITIAL,
+        cell: &StatusCell::default(),
+        stop: &stop,
+        err: &mut err,
+    });
+    assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+    assert_eq!(no_child_stands(&stage), Ok(()));
+    asked.into_inner()
+}
+
+#[test]
 fn each_start_s_words_take_the_core_s_label_and_its_unsettled_state() {
     exact_child::run(
         "bind::supervise::tests::each_start_s_words_take_the_core_s_label_and_its_unsettled_state",
         CHILD_DEADLINE,
         || {
-            let stage = Stage::new("supervise-unsettled");
-            let stop = AtomicBool::new(false);
-            let asked = RefCell::new(Vec::new());
-            let acts = ["exit-11", "exit-12", "exit-4", "exit-4"];
             let labelled = |code: i32, carried: Option<Ended>| {
                 let label = match code {
                     11 => Some(Ended::RoleChanged),
@@ -1123,44 +1205,36 @@ fn each_start_s_words_take_the_core_s_label_and_its_unsettled_state() {
                     planned: false,
                 }
             };
-            let words =
-                |incarnation: Incarnation, ended: Option<Ended>, unsettled: bool, status: RawFd| {
-                    let mut asked = asked.borrow_mut();
-                    asked.push((ended, unsettled));
-                    if asked.len() == acts.len() {
-                        stop.store(true, Ordering::Release);
-                    }
-                    let act = acts[asked.len().min(acts.len()) - 1];
-                    let dir = stage.dir.as_os_str().to_owned();
-                    let words = ["-c", STUB, "stub"].map(OsString::from).into_iter();
-                    let (incarnation, status) = (incarnation.get().to_string(), status.to_string());
-                    let own = [incarnation.as_str(), word(ended), act, status.as_str()];
-                    words.chain([dir]).chain(own.map(OsString::from)).collect()
-                };
-            let mut err = Vec::new();
-            let ended = supervise(Supervision {
-                state: &stage.state,
-                volume: VolumeId::new("vol-0a").unwrap(),
-                program: Program {
-                    path: Path::new("/bin/sh"),
-                    words: &words,
-                    exited: &labelled,
-                },
-                policy: policy(),
-                time: &Source::INITIAL,
-                cell: &StatusCell::default(),
-                stop: &stop,
-                err: &mut err,
-            });
-            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            let acts = ["exit-11", "exit-12", "exit-4", "exit-4"];
+            let asked = asked_over("supervise-unsettled", &acts, acts.len(), &labelled);
             let expected = [
                 (None, true),
                 (Some(Ended::RoleChanged), false),
                 (Some(Ended::Takeover), true),
                 (Some(Ended::Held), true),
             ];
-            assert_eq!(asked.into_inner(), expected);
-            assert_eq!(no_child_stands(&stage), Ok(()));
+            assert_eq!(asked, expected);
+        },
+    );
+}
+
+#[test]
+fn a_signal_s_label_stands_in_the_words_and_the_core_reads_no_label() {
+    exact_child::run(
+        "bind::supervise::tests::a_signal_s_label_stands_in_the_words_and_the_core_reads_no_label",
+        CHILD_DEADLINE,
+        || {
+            let fault = Some(Ended::Fault);
+            let kept = [(None, true), (fault, false), (fault, true), (fault, true)];
+            let acts = ["f=serving,s", "exit-1", "exit-1", "serve"];
+            let asked = asked_over("supervise-signal-kept", &acts, acts.len(), &exited);
+            assert_eq!(asked, kept, "a code that keeps the label of its start");
+            let asked = asked_over("supervise-signal-gone", &acts, 1, &exited);
+            assert_eq!(asked, kept, "a start that makes no child");
+            let acts = ["f=serving,s", "exit-7", "serve"];
+            let asked = asked_over("supervise-signal-over", &acts, acts.len(), &exited);
+            let over = [(None, true), (fault, false), (None, true)];
+            assert_eq!(asked, over, "a code with no label");
         },
     );
 }
@@ -2249,7 +2323,7 @@ fn a_child_a_signal_ends_behind_its_last_frame_opens_no_hand_over_and_the_cell_k
                 "end 2 exit=0 label=stopped",
             ];
             assert_eq!(stage.told(), told);
-            assert_eq!(stage.starts()[1].label, "none");
+            assert_eq!(stage.starts()[1].label, "fault");
         },
     );
 }
@@ -3067,6 +3141,312 @@ fn a_launch_gives_its_child_the_start_s_bit_in_the_environment_and_the_same_word
     );
 }
 
+/// The SHA-256 of the bytes of the file at `path` as 64 lowercase hexadecimal digits: the case reads the
+/// file itself and hashes what it read, with no code of the shell, so a digest the shell wrote is held to
+/// bytes the case knows apart from it.
+fn hashed(path: &Path) -> String {
+    use sha2::{Digest, Sha256};
+
+    let bytes = fs::read(path).unwrap_or_else(|error| panic!("premise: {path:?} reads: {error}"));
+    let digest = Sha256::digest(bytes);
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// One supervision of `stage` over `program`, whose one child is started with `words` and the path of the
+/// stage's file `go` behind them. The child each case gives waits for that file and then exits with status
+/// 9, the volume's last end in the cases' table, behind which the shell starts no child. A second thread
+/// makes the file once the record holds a `start` line, so the child stands while the shell writes that
+/// line, and asks for a stop where no such line came. Returns how the supervision ended and the record's
+/// lines.
+fn started_once(
+    stage: &Stage,
+    program: &Path,
+    words: &[&str],
+) -> (Result<Stopped, Failed>, Vec<String>) {
+    let stop = AtomicBool::new(false);
+    let go = stage.dir.join("go").into_os_string();
+    let words: Vec<OsString> = (words.iter().map(OsString::from).chain([go])).collect();
+    let ended = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let bound = Instant::now() + REACHED;
+            let started = || stage.record().iter().any(|line| line.starts_with("start "));
+            while !started() && Instant::now() < bound {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            stop.store(!started(), Ordering::Release);
+            stage.make("go");
+        });
+        supervise(Supervision {
+            state: &stage.state,
+            volume: VolumeId::new("vol-0a").unwrap(),
+            program: Program {
+                path: program,
+                words: &|_, _, _, _| words.clone(),
+                exited: &exited,
+            },
+            policy: policy(),
+            time: &Source::INITIAL,
+            cell: &StatusCell::default(),
+            stop: &stop,
+            err: &mut io::sink(),
+        })
+    });
+    (ended, stage.record())
+}
+
+/// A `start` line states the SHA-256 of the image its child runs, in one field between the tick the process
+/// started in and the command line. The child is a script the kernel starts through its interpreter, so the
+/// image is the shell's file and not the file at the program's path: the field holds the digest of the bytes
+/// the case reads of `/bin/sh`, which differs from the script's. A shell that hashed the file at the path it
+/// spawns would state the script's digest, one that hashed its own executable would state this test
+/// executable's, and the `end` line stands as it stood.
+#[test]
+fn a_start_line_states_the_sha_256_of_the_image_its_child_runs_ahead_of_the_command_line() {
+    exact_child::run(
+        "bind::supervise::tests::a_start_line_states_the_sha_256_of_the_image_its_child_runs_ahead_of_the_command_line",
+        CHILD_DEADLINE,
+        || {
+            use std::os::unix::fs::PermissionsExt;
+
+            let stage = Stage::new("supervise-image");
+            let script = stage.dir.join("child");
+            let waits = "#!/bin/sh\nwhile [ ! -e \"$1\" ]; do sleep 0.01; done\nexit 9\n";
+            fs::write(&script, waits).unwrap();
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+            let image = hashed(Path::new("/bin/sh"));
+            assert_ne!(
+                image,
+                hashed(&script),
+                "premise: the script's bytes are not its interpreter's"
+            );
+            let (ended, record) = started_once(&stage, &script, &[]);
+            assert!(matches!(ended, Ok(Stopped::Last(9))), "{ended:?}");
+            let [start, end] = &record[..] else {
+                panic!("a start and an end: {record:#?}");
+            };
+            let (pid, tick) = (field(start, "pid="), field(start, "started="));
+            assert!(tick.parse::<u64>().is_ok(), "{start}");
+            let own = format!(
+                " pid={pid} started={tick} executable-sha256={image} command={} {}",
+                script.display(),
+                stage.dir.join("go").display()
+            );
+            assert!(start.ends_with(&own), "{start}");
+            assert!(end.ends_with(" exit=9 label=fault"), "{end}");
+        },
+    );
+}
+
+/// A child whose image the supervisor cannot read is started all the same, and its `start` line states
+/// `unread` in the digest's place. The child runs a copy of the shell that its user may execute and not
+/// read, so the kernel's link of the started process refuses the supervisor's open. The shell writes the
+/// line, reads the child's end and ends the supervision behind it: a shell that refused such a start, or
+/// held it back, would write no `start` line or no `end` line, and one that hashed the file at the
+/// program's path would fail the same open and must not state a digest. Where the case's user opens such a
+/// file all the same, as the superuser does, the case judges nothing.
+#[test]
+fn a_child_whose_image_cannot_be_read_is_started_and_its_start_line_states_unread() {
+    exact_child::run(
+        "bind::supervise::tests::a_child_whose_image_cannot_be_read_is_started_and_its_start_line_states_unread",
+        CHILD_DEADLINE,
+        || {
+            use std::os::unix::fs::PermissionsExt;
+
+            let stage = Stage::new("supervise-unread");
+            let copy = stage.dir.join("unread");
+            fs::copy("/bin/sh", &copy).unwrap();
+            fs::set_permissions(&copy, fs::Permissions::from_mode(0o111)).unwrap();
+            if fs::File::open(&copy).is_ok() {
+                return super::super::fixture::not_run(
+                    "the case's user opens a file it may only execute",
+                );
+            }
+            let waits = "while [ ! -e \"$0\" ]; do sleep 0.01; done; exit 9";
+            let (ended, record) = started_once(&stage, &copy, &["-c", waits]);
+            assert!(matches!(ended, Ok(Stopped::Last(9))), "{ended:?}");
+            let [start, end] = &record[..] else {
+                panic!("a start and an end: {record:#?}");
+            };
+            let (pid, tick) = (field(start, "pid="), field(start, "started="));
+            let own = format!(
+                " pid={pid} started={tick} executable-sha256=unread command={} -c ",
+                copy.display()
+            );
+            assert!(start.contains(&own), "{start}");
+            assert!(end.ends_with(" exit=9 label=fault"), "{end}");
+        },
+    );
+}
+
+/// How long the case of the pending read watches the record for a `start` line, by its own clock. The
+/// watch stands against a shell that the held read holds: it measures no bound of the shell and is not
+/// counted from a launch.
+const PENDING: Duration = Duration::from_secs(10);
+
+/// A read of a child's image that stays pending holds neither the child's `start` line nor its supervision,
+/// and a start that is made while that read is out hands the reader no second read. The case holds the
+/// first read pending by its own pipe ([`HELD`]) until the supervision has ended. The first child stands,
+/// at the stub's `w=` step, until its read has taken the hold and its `start` line is written, so the held
+/// read is that child's: the hold records the process ID the read was given, which is the one the first
+/// `start` line states. That line states `unread`, and the child's end is read and written. The second
+/// child is started while the read is still out. The shell's reader took the first start's read and
+/// refused the second's as busy ([`OFFERS`]), where a reader that queued the second read behind the first
+/// would take it. The second line states `unread` as well, where a shell that gave each start a reader of
+/// its own would state that child's digest, since the case holds one read alone.
+/// The second child's status reaches the cell and the record, the stop reaches it, since it ends with the
+/// status of its trap, and it is reaped, all ahead of the read's release. A shell that reads the image on
+/// the thread that attends the child writes no `start` line while the read is held: the case watches the
+/// record for [`PENDING`] and then releases the read, so that shell ends, and fails at the line that says
+/// so.
+#[test]
+fn a_read_of_a_child_s_image_that_stays_pending_holds_neither_the_start_line_nor_the_child_s_supervision()
+ {
+    exact_child::run(
+        "bind::supervise::tests::a_read_of_a_child_s_image_that_stays_pending_holds_neither_the_start_line_nor_the_child_s_supervision",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-image-pending");
+            let (held, release) = io::pipe().unwrap();
+            HELD.lock().unwrap().end = Some(held);
+            let release = Mutex::new(Some(release));
+            let cell = StatusCell::default();
+            let laid = |incarnation: Incarnation, ended: Option<Ended>| {
+                vec![("serving", status(incarnation, Phase::Serving, ended))]
+            };
+            let acts = ["b,w=go,x=3", "t,f=serving,b,i"];
+            let (ended, said) = staged(&stage, &acts, &cell, &laid, |stage| {
+                let bound = Instant::now() + PENDING;
+                let started = || stage.record().iter().any(|line| line.starts_with("start "));
+                while !started() {
+                    if Instant::now() >= bound {
+                        drop(release.lock().unwrap().take());
+                        panic!(
+                            "no start line stood in the record inside the case's watch of {PENDING:?} \
+                             while the read of the child's image was held"
+                        );
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                until("the first read's take of the hold", || {
+                    HELD.lock().unwrap().taker
+                });
+                stage.make("go");
+                stage.recorded("status ", " phase=Serving");
+                let second = until("the second start", || stage.starts().get(1).cloned());
+                let serving = status(run_of(&second), Phase::Serving, Some(Ended::Rerun));
+                until("the second child's status in the cell", || {
+                    cell.take().filter(|status| *status == serving)
+                });
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
+            let told = [
+                "start 1",
+                "end 1 exit=3 label=rerun",
+                "start 2",
+                "status 2 phase=Serving",
+                "end 2 exit=0 label=stopped",
+            ];
+            assert_eq!(stage.told(), told);
+            assert_eq!(
+                OFFERS.take(),
+                [Ok(()), Err(io::ErrorKind::WouldBlock)],
+                "the reader took the first start's read and refused the second's as busy"
+            );
+            let starts: Vec<String> = (stage.record().into_iter())
+                .filter(|line| line.starts_with("start "))
+                .collect();
+            for start in &starts {
+                assert!(
+                    start.contains(" executable-sha256=unread command=/bin/sh "),
+                    "{start}"
+                );
+            }
+            assert_eq!(no_child_stands(&stage), Ok(()));
+            let hold = HELD.lock().unwrap();
+            assert!(
+                hold.end.is_none(),
+                "a read of a child's image began and took the case's hold"
+            );
+            assert_eq!(
+                hold.taker.map(|pid| pid.to_string()).as_deref(),
+                Some(field(&starts[0], "pid=")),
+                "the read that took the hold was given the first child's process ID"
+            );
+            assert!(
+                release.lock().unwrap().is_some(),
+                "the case held that read pending to the supervision's end"
+            );
+        },
+    );
+}
+
+/// The bound on a start's wait for its digest is an absolute cutoff ([`taken`]). A digest that already
+/// stands in the channel is dropped for a child whose spawn returned more than [`IMAGE_WAIT`] ago, and is
+/// taken for a child whose spawn returns now. The case sets both instants and waits for no read. A wait
+/// that gave the channel what was left of the bound, and no time behind it, takes a queued digest however
+/// late the shell comes for it.
+#[test]
+fn a_digest_that_is_ready_behind_the_bound_is_dropped_and_one_inside_the_bound_is_taken() {
+    let digest = [0x5a; 32];
+    let ready = || {
+        let (answer, answered) = std::sync::mpsc::sync_channel(1);
+        answer.send(Some(digest)).unwrap();
+        (answer, answered)
+    };
+    let late = Instant::now()
+        .checked_sub(IMAGE_WAIT + Duration::from_millis(1))
+        .expect("premise: the monotonic clock reads more than the bound");
+    let (_answer, answered) = ready();
+    assert_eq!(
+        taken(&answered, late + IMAGE_WAIT),
+        None,
+        "a spawn that returned more than the bound ago"
+    );
+    let (_answer, answered) = ready();
+    assert_eq!(
+        taken(&answered, Instant::now() + IMAGE_WAIT),
+        Some(digest),
+        "a spawn that returns now"
+    );
+}
+
+/// The digest of a candidate file is read behind a pin of its entry. [`file_sha256`] of a FIFO gives no
+/// digest and opens the FIFO for no data: an inotify watch of the FIFO stands across the call and reads no
+/// open (`data_opened` of the fixture), on a kernel whose watch does not report a pin. The control is the
+/// case's own open of the FIFO for reading, which a second watch reads: each call of `data_opened` makes a
+/// watch of its own on the same entry. A regular file beside the FIFO
+/// gives the SHA-256 of the bytes the case wrote. A read that opened the path for data ahead of the check
+/// of its type, as the open of a device runs its driver's open, is read by the watch.
+#[test]
+fn a_candidate_that_is_no_regular_file_gives_no_digest_and_is_opened_for_no_data() {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    use super::super::fixture::{NO_WATCH, data_opened, watch_tells_a_pin};
+
+    let dir = crate::scratch::own_dir(&temp_base(), "supervise-candidate", 0o700);
+    let (fifo, file) = (dir.join("fifo"), dir.join("file"));
+    make_fifo(&fifo);
+    fs::write(&file, b"the bytes of a candidate\n").unwrap();
+    let mut read = None;
+    let opened = data_opened(&fifo, || read = Some(file_sha256(&fifo)));
+    let mut options = fs::File::options();
+    let own = options.read(true).custom_flags(libc::O_NONBLOCK);
+    let control = data_opened(&fifo, || drop(own.open(&fifo).unwrap()));
+    let tells = watch_tells_a_pin(&fifo);
+    let hex =
+        |digest: [u8; 32]| -> String { digest.iter().map(|byte| format!("{byte:02x}")).collect() };
+    let regular = (file_sha256(&file).map(hex), hashed(&file));
+    fs::remove_dir_all(&dir).unwrap();
+    assert!(tells, "{NO_WATCH}");
+    assert_eq!(
+        (read, opened, control),
+        (Some(None), false, true),
+        "(the FIFO's digest, a data open of the FIFO by the read, the watch's reading of the case's own open)"
+    );
+    assert_eq!(regular.0, Some(regular.1));
+}
+
 /// The exercise's kill signals the process that a descriptor names, opened for the process ID of the
 /// record's newest child, and sends nothing unless that process's start tick and command line are the
 /// record's; its note names that child. While the first child serves, the script lays eight records in a
@@ -3081,16 +3461,23 @@ fn a_launch_gives_its_child_the_start_s_bit_in_the_environment_and_the_same_word
 /// that fell back to the child ahead of a start it cannot read would end it under the sixth, where the
 /// record's newest child is another process, and a kill that took the newest child with no end, in the
 /// place of the newest child, would end it under the seventh; under the last, a reader that took a
-/// command of no bytes for a child's would answer that the process is not the recorded child, and not
-/// that the record shows none. The first child has started a process that
+/// command of no bytes for a child's would answer that the process could not be held to the record, and
+/// not that the record shows none. Two further kills are refused over the first child's own `start`
+/// line, which names a process that runs with its tick and its command line. Where the record is one
+/// that its group can write, the kill refuses the record by the state directory's rule, with the
+/// record's path, owner and mode, and an earlier kill's note stands as it stood: a kill that read such
+/// a record would send its signal. Where the record passes that rule and a directory stands at the kill
+/// file's name, the kill is refused at its removal of the earlier kill file and the directory stands: a
+/// kill that sent its signal ahead of that removal would end the child. The child runs behind both.
+/// The first child has started a process that
 /// sleeps, a child of its shell and no child of the case's process: behind the open of a descriptor of
 /// it the case reads by hand that its parent is the first child, then its start tick, then that the
 /// descriptor shows it as not ended. A kill over a record that names that
 /// process by its ID, its start tick and its command line, behind the first child's own `start` line
-/// under a greater incarnation and with no end, ends it, which a descriptor opened ahead of the
+/// under a greater incarnation and a later time and with no end, ends it, which a descriptor opened ahead of the
 /// kill shows: a kill that could hold a child of its caller alone would refuse it, as it would refuse
 /// every kill on a host, where the supervisor's child is no child of the command that kills, and a kill
-/// that took the child of the greatest incarnation would signal the first child. That kill holds its
+/// that took the child of the greatest incarnation, or of the latest time, would signal the first child. That kill holds its
 /// state directory once: behind its pin of the record the case renames the directory and lays a new one
 /// at its path, and the note stands in the renamed directory, beside the record that was read, and none
 /// at the path, where a kill that opened the path again for its note would write it. The kill
@@ -3116,6 +3503,8 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
         "bind::supervise::tests::the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_child",
         CHILD_DEADLINE,
         || {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
             let stage = Stage::new("supervise-exercise-kill");
             let other = stage.dir.join("other");
             DirBuilder::new().mode(0o700).create(&other).unwrap();
@@ -3186,6 +3575,44 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
                 let ready = [(Some(process.as_raw_fd()), libc::POLLIN)];
                 let [gone] = descriptor::poll(ready, Duration::ZERO).unwrap();
                 assert!(!gone, "the refused kills left the first child running");
+                // Behind each of the two refusals below the child is read for a tenth of a second: a signal
+                // that was sent ends it inside that span.
+                let still_runs = |refusal: &str| {
+                    let ready = [(Some(process.as_raw_fd()), libc::POLLIN)];
+                    let [gone] = descriptor::poll(ready, Duration::from_millis(100)).unwrap();
+                    assert!(!gone, "{refusal}: the first child has ended");
+                };
+                // The first child's own line in a record that its group can write is refused unread, and an
+                // earlier kill's note stands as it stood.
+                let earlier = "an earlier kill's note\n";
+                fs::write(other.join(RECORD_NAME), format!("{line}\n")).unwrap();
+                fs::write(other.join(KILL_NAME), earlier).unwrap();
+                let shared = fs::Permissions::from_mode(0o660);
+                fs::set_permissions(other.join(RECORD_NAME), shared).unwrap();
+                let refused = super::kill(&other).expect_err("a record that its group can write");
+                let Unkilled::Record(unruled) = &refused else {
+                    panic!("{refused}");
+                };
+                let unruled = Unruled::of(unruled).expect("the rule's refusal");
+                let record = other.join(RECORD_NAME);
+                let owner = fs::metadata(&other).unwrap().uid();
+                assert_eq!(
+                    (unruled.path.as_path(), unruled.owner, unruled.mode),
+                    (record.as_path(), owner, 0o660)
+                );
+                assert_eq!(fs::read_to_string(other.join(KILL_NAME)).unwrap(), earlier);
+                still_runs("a record that its group can write");
+                fs::remove_file(other.join(RECORD_NAME)).unwrap();
+                fs::remove_file(other.join(KILL_NAME)).unwrap();
+                // The same line in a record of the directory's rule, with a directory at the kill file's
+                // name: the kill is refused at its removal of the earlier kill file, ahead of its signal.
+                fs::write(other.join(RECORD_NAME), format!("{line}\n")).unwrap();
+                DirBuilder::new().create(other.join(KILL_NAME)).unwrap();
+                let refused = super::kill(&other).expect_err("a kill file that does not unlink");
+                assert!(matches!(refused, Unkilled::Earlier(_)), "{refused}");
+                assert!(other.join(KILL_NAME).is_dir(), "the entry stands");
+                still_runs("a kill file that does not unlink");
+                fs::remove_dir(other.join(KILL_NAME)).unwrap();
                 let runs = recorded(&stage.state).unwrap();
                 assert_eq!(runs.last().map(super::running), Some(true));
                 // The keeper is a child of the first child's shell and no child of this process.
@@ -3207,13 +3634,23 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
                 let [gone] = descriptor::poll(ready, Duration::ZERO).unwrap();
                 assert!(!gone, "the keeper runs ahead of its kill");
                 let (head, _) = line.split_once(" pid=").expect("the line's process ID");
-                // Ahead of the keeper's line stands an older child with no end and a greater incarnation: the
-                // first child's own line, which names a process that runs, under the incarnation behind `next`.
-                let older = line.replace(
-                    &format!(" incarnation={named} "),
-                    &format!(" incarnation={} ", next + 1),
-                );
-                assert_ne!(older, line);
+                // Ahead of the keeper's line stands an older child with no end, a greater incarnation and a
+                // later time: the first child's own line, which names a process that runs, under the
+                // incarnation behind `next` and one microsecond behind its own time. The keeper's line
+                // keeps the first child's incarnation and time, so a kill that took the child of the
+                // greatest incarnation, or of the latest time, would take the older line.
+                let at_us: u64 = field(&line, "at_us=").parse().unwrap();
+                let older = line
+                    .replace(
+                        &format!(" incarnation={named} "),
+                        &format!(" incarnation={} ", next + 1),
+                    )
+                    .replace(
+                        &format!(" at_us={at_us} "),
+                        &format!(" at_us={} ", at_us + 1),
+                    );
+                assert_ne!(field(&older, "incarnation="), field(&line, "incarnation="));
+                assert_ne!(field(&older, "at_us="), field(&line, "at_us="));
                 let record =
                     format!("{older}\n{head} pid={keeper} started={started} command=sleep 90\n");
                 fs::write(other.join(RECORD_NAME), record).unwrap();
@@ -3277,9 +3714,11 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
             let note = fs::read_to_string(stage.state.join(KILL_NAME)).unwrap();
             assert_eq!(note, format!("{sent}\n"));
             // A state directory with no kill file holds no note, one that does not stand is an error, and a
-            // kill file of other bytes is refused. So is one that reads as a note but for its length: the
-            // note's last number padded with zeros to the reader's bound reads as the note, and padded to one
-            // byte above the bound, the line feed last, it is refused.
+            // kill file of other bytes is refused. So is one longer than the reader's bound, in two forms. The
+            // note's last number padded with zeros to the bound reads as the note. Padded to one byte above the
+            // bound, the line feed last, it reads as a note but for its length, and a reader with no bound
+            // would answer it. Padded to the bound with one byte behind it, its first bytes are the note, and a
+            // reader that cut at the bound would answer it.
             assert_eq!(super::killed(&other).unwrap(), None);
             let absent = super::killed(&other.join("absent"));
             let absent = absent.expect_err("a state directory that does not stand");
@@ -3298,9 +3737,13 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
                 (longer.len(), longer.ends_with('\n')),
                 ((1 << 16) + 1, true)
             );
-            fs::write(other.join(KILL_NAME), longer).unwrap();
-            let cut = super::killed(&other).expect_err("a kill file longer than the bound");
-            assert_eq!(cut.kind(), io::ErrorKind::InvalidData);
+            for oversized in [longer, format!("{}x", padded(1 << 16))] {
+                let feed_last = oversized.ends_with('\n');
+                fs::write(other.join(KILL_NAME), oversized).unwrap();
+                let cut = super::killed(&other).map_err(|cut| cut.kind());
+                let refused = Err(io::ErrorKind::InvalidData);
+                assert_eq!(cut, refused, "the line feed last: {feed_last}");
+            }
         },
     );
 }
