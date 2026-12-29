@@ -68,10 +68,10 @@ use super::datagram::{
 use super::frame::{
     AUTHENTICATED_LEN, DATA_DIGEST_LEN, Direction, FLAGS_AT, Foreign, Frame, Header, KIND_AT, Kind,
     MAX_SLOT_CAP, MAX_WINDOW, MacInput, PUT_AHEAD, Status, encode, encode_with_body_crc, parse,
-    principal_and_key_epoch, put_body_at, raw_sequence, seal,
+    principal_and_key_epoch, put_body_at, raw_count_and_flags, raw_sequence, seal,
 };
 use super::geometry::{
-    BUFFERS_PER_READ, FragmentGeometry, GeometryError, GeometryInputs, gets_backed,
+    BUFFERS_PER_READ, FRAGMENT_LEN, FragmentGeometry, GeometryError, GeometryInputs, gets_backed,
 };
 use super::hit_walk::Hits;
 use super::namespace::{Operation, Route};
@@ -665,6 +665,9 @@ struct Cost {
 
 /// GETs of records up to `SMALL_BYTES` wait in their own list.
 const SMALL_BYTES: u64 = 16_384;
+
+/// An upload of `SMALL_BYTES` has at most `SHORT_BODY` fragments, because a first fragment shorter than [`FRAGMENT_LEN`] adds one.
+const SHORT_BODY: u32 = (SMALL_BYTES / FRAGMENT_LEN as u64) as u32 + 1;
 
 /// `most` and `out` count reads, record bytes and response buffers, in that order.
 struct Seats {
@@ -3625,6 +3628,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         if end == 0 {
             return;
         }
+        self.short_bodies_first(end);
         // The ordinals of the frames of the window being handled; its keys lead `window`.
         let mut run = 0..0;
         // The ordinal of the next frame: one per lone datagram and one per frame of a packed datagram.
@@ -4067,6 +4071,26 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             self.take_group(&mut group, now_us);
         }
         self.hand_over(now_us);
+    }
+
+    /// The first PUT DATA with [`PUT_AHEAD`] clear and more than [`SHORT_BODY`] fragments starts the reorderable suffix of `scratch[..end]`. For claims and offers, PUT DATA with the flag clear and at most [`SHORT_BODY`] fragments leads that suffix. Each group retains its relative order.
+    fn short_bodies_first(&mut self, end: usize) {
+        let mut front = None;
+        for at in 0..end {
+            let lease = self.scratch[at].as_ref();
+            match (
+                lease.and_then(|lease| granted_count(lease.bytes())),
+                &mut front,
+            ) {
+                (Some(count), None) if count > SHORT_BODY => front = Some(at),
+                (Some(count), Some(front)) if count <= SHORT_BODY => {
+                    self.scratch[*front..=at].rotate_right(1);
+                    self.meta[*front..=at].rotate_right(1);
+                    *front += 1;
+                }
+                _ => {}
+            }
+        }
     }
 
     fn ages_deferred(&self, at: usize, bytes: &[u8], meta: Received) -> bool {
@@ -7569,6 +7593,13 @@ fn in_groups<'f, 'b: 'f, V: DataPass<'f, 'b>>(
 #[inline]
 fn is_put_data(bytes: &[u8]) -> bool {
     bytes.get(KIND_AT) == Some(&(Kind::PutData as u8))
+}
+
+/// `granted_count` returns the fragment count of PUT DATA whose [`PUT_AHEAD`] flag is clear. A PUT DATA frame with the flag set retains its order relative to the PUT BEGIN and PUT PREPARE frames its claim requires when they share a batch.
+#[inline]
+fn granted_count(bytes: &[u8]) -> Option<u32> {
+    let (count, flags) = raw_count_and_flags(bytes).filter(|_| is_put_data(bytes))?;
+    (flags & PUT_AHEAD == 0).then_some(count)
 }
 
 #[inline]
