@@ -1331,12 +1331,13 @@ fn a_batch_of_pages_refuses_the_one_that_unblocks_a_version_and_commits_the_page
 /// `merge_each` gives the page and the changes of one merge per entry that reads the whole page, in order, whether
 /// or not a key that nothing holds is stated fresh. The batches mix keys the page holds, keys an earlier entry of
 /// the batch holds, keys nothing holds, and keys that share their first eight bytes with another key, on pages near
-/// their interval and byte bounds.
+/// their interval and byte bounds, with the floor rule on and off and over pages that state a floor.
 #[test]
 fn a_batch_merges_as_its_entries_one_by_one() {
     let mut rng = SplitMix64::new(0x1821_0001);
-    let (mut unread, mut read, mut saturations) = (0, 0, 0);
+    let (mut unread, mut read, mut saturations, mut raises) = (0, 0, 0, 0);
     for case in 0..4000 {
+        let floors = rng.below(2) == 0;
         let limits = Limits {
             intervals: rng.below(4) as usize,
             page_bytes: page_len(rng.below(24) as usize) + rng.below(48) as usize,
@@ -1359,15 +1360,26 @@ fn a_batch_merges_as_its_entries_one_by_one() {
                 .collect()
         };
         let stored = rng.below(12);
+        let mut entries = encode_entries(&drawn(&mut rng, stored));
+        if rng.below(4) == 0 {
+            entries.splice(..0, super::floor_chunk(rng.below(8)));
+        }
         let page = CoveragePage {
             fence: rng.below(4),
             saturated: rng.below(10) == 0,
-            entries: encode_entries(&drawn(&mut rng, stored)),
+            entries,
         };
         let held = |page: &CoveragePage, key: &[u8; 32]| {
-            let entries = decode_entries(&page.entries).unwrap();
+            let from = super::floor_of(&page.entries).map_or(0, |_| ENTRY_LEN);
+            let entries = decode_entries(&page.entries[from..]).unwrap();
             entries.iter().any(|(other, _)| other == key)
         };
+        fn draft(page: &CoveragePage, floors: bool) -> Draft<'_> {
+            Draft {
+                floors,
+                ..Draft::of(page)
+            }
+        }
         let count = rng.below(12);
         let batch = drawn(&mut rng, count);
         let mut expected = Vec::new();
@@ -1377,10 +1389,11 @@ fn a_batch_merges_as_its_entries_one_by_one() {
                 true => read += 1,
                 false => unread += 1,
             }
-            let mut draft = Draft::of(&folded);
-            let change = merge(&mut draft, entry, limits, Held::Unread);
-            folded = draft.next().over(&folded);
+            let mut one = draft(&folded, floors);
+            let change = merge(&mut one, entry, limits, Held::Unread);
+            folded = one.next().over(&folded);
             saturations += usize::from(change == super::Change::Saturated);
+            raises += usize::from(matches!(change, super::Change::Floor(..)));
             expected.push((entry, change));
         }
         // A key neither the page nor an earlier entry holds is stated fresh, except one in four of them.
@@ -1391,15 +1404,22 @@ fn a_batch_merges_as_its_entries_one_by_one() {
             })
             .collect();
         let mut changes = Vec::new();
-        let merged = merge_each(&page, &batch, &fresh, limits, None, |entry, change| {
-            changes.push((entry, change));
-        });
+        let merged = merge_each(
+            draft(&page, floors),
+            &batch,
+            &fresh,
+            limits,
+            None,
+            |entry, change| {
+                changes.push((entry, change));
+            },
+        );
         assert_eq!(merged.over(&page), folded, "case {case}");
         assert_eq!(changes, expected, "case {case}");
     }
     assert!(
-        unread > 2000 && read > 2000 && saturations > 200,
-        "{unread} merges onto a page without the key, {read} with it, {saturations} saturations"
+        unread > 2000 && read > 2000 && saturations > 200 && raises > 200,
+        "{unread} merges onto a page without the key, {read} with it, {saturations} saturations, {raises} floors"
     );
 }
 
@@ -1425,7 +1445,14 @@ fn a_write_that_carries_one_key_twice_passes_over_its_page_once() {
         folded = merged(&folded, entry, limits).expect("the page's entries decode");
     }
     let before = ENTRIES_READ.get();
-    let next = merge_each(&page, &batch, &[false; 64], limits, None, |_, _| {});
+    let next = merge_each(
+        Draft::of(&page),
+        &batch,
+        &[false; 64],
+        limits,
+        None,
+        |_, _| {},
+    );
     let visited = ENTRIES_READ.get() - before;
     assert!(
         visited <= 8000 + 64 * 64,

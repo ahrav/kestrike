@@ -26,7 +26,14 @@
 //!   with the length compare ahead of the pass over the page's keys, and reads no later page behind a refusal; a
 //!   re-read builds no [`KeyIndex`] of such a page and refuses it when the reply is applied, as a regression where
 //!   its fence is below the tenure's session and by the same check otherwise. The in-memory coverage applies the same
-//!   hull and page bounds, so the entries it holds for a page encode within `C_page` whatever the store's outcomes.
+//!   hull and page bounds, so the entries it holds for a page encode within `C_page` whatever the store's outcomes;
+//!   under the floor rule it holds a page's known entries and those that wait for a write.
+//! - PAGE-FLOOR: a page states at most one floor, in its first chunk, and the floor blocks the versions `0..=floor`
+//!   of every key on the page. A successor's floor is never lower, and an entry that a successor drops ends at or
+//!   below the successor's floor, so a page under a floor blocks every pair it blocked before and admits the
+//!   versions above the floor, which a saturation would refuse. Every reader of a page honors the floor it finds. A
+//!   coverage write takes a floor in place of PAGE-CAP's saturation only under the floor rule
+//!   ([`Draft::floors`]), which test code alone sets.
 //! - A page read showing a fence above the tenure's session withdraws the tenure ([`Withdraw::NewerFence`]). After
 //!   withdrawal, [`Fencing::fence`], [`Fencing::fence_all`], [`Fencing::cover_page`] and [`Fencing::cover_begin`]
 //!   return the withdrawal error before issuing a request, [`Fencing::cover_end`] returns it for the reply it awaits
@@ -70,6 +77,8 @@ use crate::storage::{CacheVersion, Session};
 mod ack_tests;
 #[cfg(test)]
 mod crash_tests;
+#[cfg(test)]
+mod floor_tests;
 #[cfg(test)]
 mod index_tests;
 #[cfg(test)]
@@ -274,9 +283,66 @@ fn entry_of(chunk: &[u8; ENTRY_LEN]) -> Option<Entry> {
     Some((*entry_key(chunk), Interval::new(low, high)?))
 }
 
-/// Whether `bytes` encodes entries, each with `low <= high` and a key on page `page` of `pages`.
+/// The low bound of a floor chunk. It lies above every high bound a floor takes, so a floor chunk reads as an
+/// inverted interval, which no entry is, and a reader that knows no floor refuses the page that holds one.
+const FLOOR_LOW: u64 = u64::MAX;
+
+/// A raise of a page's floor leaves one chunk in `FLOOR_SLACK` of the page's entry room free, so a full page raises
+/// its floor once for that many further keys.
+const FLOOR_SLACK: usize = 8;
+
+/// The chunk that states the floor `floor`, below [`FLOOR_LOW`]: the key of no byte set, [`FLOOR_LOW`] as its low
+/// bound and `floor` as its high bound.
+fn floor_chunk(floor: u64) -> [u8; ENTRY_LEN] {
+    let mut chunk = [0; ENTRY_LEN];
+    chunk[32..40].copy_from_slice(&FLOOR_LOW.to_le_bytes());
+    chunk[40..].copy_from_slice(&floor.to_le_bytes());
+    chunk
+}
+
+/// The floor `chunk` states, when it is a [`floor_chunk`].
+fn floor_in(chunk: &[u8; ENTRY_LEN]) -> Option<u64> {
+    let (low, high) = bounds(chunk);
+    (low.0 == FLOOR_LOW && high.0 < FLOOR_LOW && entry_key(chunk) == &[0; 32]).then_some(high.0)
+}
+
+/// The floor of a page's chunks and the entries behind it. A page states its floor in its first chunk alone; a
+/// floor `f` blocks the versions `0..=f` of every key on the page, and each entry behind it has a high bound above
+/// `f` when a coverage write made the page.
+fn floored(chunks: &[[u8; ENTRY_LEN]]) -> (Option<u64>, &[[u8; ENTRY_LEN]]) {
+    match chunks.split_first() {
+        Some((first, entries)) if floor_in(first).is_some() => (floor_in(first), entries),
+        _ => (None, chunks),
+    }
+}
+
+/// The floor that the entry bytes `bytes` state, as [`floored`] reads it.
+pub(crate) fn floor_of(bytes: &[u8]) -> Option<u64> {
+    floored(bytes.as_chunks::<ENTRY_LEN>().0).0
+}
+
+/// The floor for a page whose entries have the high bounds `highs` and that holds `room` chunks: the lowest one
+/// that leaves, beside the floor chunk, at most the entries of the room less its [`FLOOR_SLACK`] share. `None` when
+/// the room holds no floor chunk, when the entries fit as they are, or when the floor would have to block every
+/// version, which is a saturation.
+fn floor_for(highs: &mut [u64], room: usize) -> Option<u64> {
+    let beside = room.checked_sub(1)?;
+    let keep = beside - beside / FLOOR_SLACK;
+    let gone = highs.len().checked_sub(keep).filter(|&gone| gone != 0)?;
+    let (_, &mut floor, _) = highs.select_nth_unstable(gone - 1);
+    (floor < FLOOR_LOW).then_some(floor)
+}
+
+/// The chunks a page of at most `page_bytes` encoded bytes holds.
+fn chunk_room(page_bytes: usize) -> usize {
+    page_bytes.saturating_sub(page_len(0)) / ENTRY_LEN
+}
+
+/// Whether `bytes` encodes entries, each with `low <= high` and a key on page `page` of `pages`, behind at most one
+/// floor chunk.
 fn entries_on(bytes: &[u8], page: u16, pages: NonZeroU16) -> bool {
     let (chunks, rest) = bytes.as_chunks::<ENTRY_LEN>();
+    let (_, chunks) = floored(chunks);
     rest.is_empty()
         && chunks
             .iter()
@@ -285,9 +351,10 @@ fn entries_on(bytes: &[u8], page: u16, pages: NonZeroU16) -> bool {
 
 /// Whether the entry bytes `next` block every version of every key that the entry bytes `prior` block.
 ///
-/// `blocks_all` matches retained chunks in order and judges each other interval of `prior` against the union of its
-/// key's intervals in `next`. When `prior` ends in a partial entry, `next` must equal `prior`. `next` must retain each
-/// inverted interval of `prior`.
+/// `blocks_all` matches retained chunks in order and judges each other interval of `prior` against the floor of
+/// `next` and the union of its key's intervals in `next`. When `prior` ends in a partial entry, `next` must equal
+/// `prior`. `next` must retain each inverted interval of `prior` but its floor chunk, and a floor at or above
+/// `prior`'s.
 pub(crate) fn blocks_all(next: &[u8], prior: &[u8]) -> bool {
     #[cfg(test)]
     if SHRINKS.with(std::cell::Cell::get) {
@@ -298,11 +365,16 @@ pub(crate) fn blocks_all(next: &[u8], prior: &[u8]) -> bool {
         return next == prior;
     }
     let (chunks, _) = next.as_chunks::<ENTRY_LEN>();
+    let ((floor, chunks), (lower, held)) = (floored(chunks), floored(held));
+    if lower > floor {
+        return false;
+    }
     let (mut added, mut replaced) = (chunks, Vec::new());
     for chunk in held {
         match added.split_first() {
             Some((kept, behind)) if kept == chunk => added = behind,
             _ => match entry_of(chunk) {
+                Some((_, interval)) if floor.is_some_and(|floor| interval.high.0 <= floor) => {}
                 Some(entry) => replaced.push(entry),
                 None => return false,
             },
@@ -364,9 +436,8 @@ pub(crate) fn well_formed(
     }
     // A page holding more intervals of one key than this tenure's bound would adopt as their hull, covering gaps.
     // A writer with an interval bound of 0 retains one hull interval per key, so fencing uses a minimum bound of 1.
-    let mut keys: Vec<_> = (value.entries.as_chunks().0.iter())
-        .map(entry_key)
-        .collect();
+    let (_, entries) = floored(value.entries.as_chunks().0);
+    let mut keys: Vec<_> = entries.iter().map(entry_key).collect();
     keys.sort_unstable();
     let bound = limits.intervals.max(1);
     // A saturated page excludes every version of every key on it and holds no entry. A page that reads saturated
@@ -384,7 +455,7 @@ pub(crate) fn well_formed(
 pub fn merged(page: &CoveragePage, entry: Entry, limits: Limits) -> Option<CoveragePage> {
     let (chunks, rest) = page.entries.as_chunks::<ENTRY_LEN>();
     let decodes = rest.is_empty()
-        && chunks.iter().all(|chunk| {
+        && floored(chunks).1.iter().all(|chunk| {
             let (low, high) = bounds(chunk);
             low <= high
         });
@@ -416,12 +487,20 @@ enum Change {
     Entry,
     /// The merged value holds this hull in place of the key's intervals.
     Hull(Interval),
+    /// The merged value holds this floor, and no entry whose high bound the floor reaches. Where the merge put a
+    /// hull in place of the key's intervals as well, the hull follows the floor.
+    Floor(u64, Option<Interval>),
     Saturated,
 }
 
 struct Draft<'a> {
     fence: u64,
     saturated: bool,
+    /// Whether a merge whose page would exceed its bound raises the page's floor: the page then keeps the entries
+    /// with the highest high bounds that [`floor_for`] leaves room for, behind a floor chunk that blocks the
+    /// versions up to the highest bound it drops for every key on the page. Without it, and where no such floor
+    /// stands below the last version, the merge saturates the page.
+    floors: bool,
     head: &'a [u8],
     /// The indices of the chunks of `head` that merges removed, each once.
     dropped: Vec<u32>,
@@ -434,14 +513,47 @@ impl<'a> Draft<'a> {
         Self {
             fence: page.fence,
             saturated: page.saturated,
+            floors: false,
             head: &page.entries,
             dropped: Vec::new(),
             tail: Vec::new(),
         }
     }
 
+    /// The draft's floor: the one its first chunk states, which lies in `head` until a merge flattens the draft.
+    fn floor(&self) -> Option<u64> {
+        let first = if self.head.is_empty() {
+            &self.tail
+        } else {
+            self.head
+        };
+        floor_of(first)
+    }
+
+    /// Raises the draft's floor so that its entries fit a page of `page_bytes`, and returns the floor, or `None`
+    /// with the draft unchanged where [`floor_for`] gives none.
+    fn raise(&mut self, page_bytes: usize) -> Option<u64> {
+        self.flatten();
+        let (_, entries) = floored(self.tail.as_chunks::<ENTRY_LEN>().0);
+        let mut highs: Vec<u64> = entries.iter().map(|chunk| bounds(chunk).1.0).collect();
+        let floor = floor_for(&mut highs, chunk_room(page_bytes))?;
+        let mut kept = Vec::with_capacity(self.tail.len());
+        kept.extend_from_slice(&floor_chunk(floor));
+        for chunk in entries.iter().filter(|chunk| bounds(chunk).1.0 > floor) {
+            kept.extend_from_slice(chunk);
+        }
+        self.tail = kept;
+        Some(floor)
+    }
+
     fn count(&self) -> usize {
         self.head.len() / ENTRY_LEN - self.dropped.len() + self.tail.len() / ENTRY_LEN
+    }
+
+    /// Makes the draft the saturated page: no entry, and every version of every key on it blocked.
+    fn saturate(&mut self) {
+        (self.saturated, self.head) = (true, &[]);
+        (self.dropped, self.tail) = (Vec::new(), Vec::new());
     }
 
     /// Moves the remaining entries of `head` in front of `tail`'s, so `tail` holds every entry.
@@ -543,8 +655,9 @@ fn merge(draft: &mut Draft<'_>, entry: Entry, limits: Limits, held: Held<'_>) ->
         draft.flatten();
     }
     let head = key_head(&key);
-    let keyed =
-        |chunk: &[u8; ENTRY_LEN]| key_head(entry_key(chunk)) == head && entry_key(chunk) == &key;
+    let keyed = |chunk: &[u8; ENTRY_LEN]| {
+        key_head(entry_key(chunk)) == head && entry_key(chunk) == &key && floor_in(chunk).is_none()
+    };
     let (mut blocked, mut count, mut hull) = (false, 0, interval);
     let (mut union, mut kept) = (interval, 0);
     let mut meet = |other: Interval| {
@@ -574,7 +687,7 @@ fn merge(draft: &mut Draft<'_>, entry: Entry, limits: Limits, held: Held<'_>) ->
             meet(Interval { low, high });
         }
     }
-    if draft.saturated || blocked {
+    if draft.saturated || blocked || (draft.floor()).is_some_and(|floor| interval.high.0 <= floor) {
         return Change::Entry;
     }
     // The pass in which the union grew judged earlier intervals against a smaller union, so `joined` judges them
@@ -586,9 +699,9 @@ fn merge(draft: &mut Draft<'_>, entry: Entry, limits: Limits, held: Held<'_>) ->
     let hulled = kept + 1 > limits.intervals;
     let removed = if hulled { count } else { count - kept };
     let entries = draft.count() - removed + 1;
-    if page_len(entries) > limits.page_bytes {
-        (draft.saturated, draft.head) = (true, &[]);
-        (draft.dropped, draft.tail) = (Vec::new(), Vec::new());
+    let fits = page_len(entries) <= limits.page_bytes;
+    if !fits && !draft.floors {
+        draft.saturate();
         return Change::Saturated;
     }
     let removes = |other: Interval| hulled || other.within(union);
@@ -617,7 +730,16 @@ fn merge(draft: &mut Draft<'_>, entry: Entry, limits: Limits, held: Held<'_>) ->
     draft.tail.extend_from_slice(&key);
     draft.tail.extend(added.low.0.to_le_bytes());
     draft.tail.extend(added.high.0.to_le_bytes());
-    change
+    if fits {
+        return change;
+    }
+    match draft.raise(limits.page_bytes) {
+        Some(floor) => Change::Floor(floor, hulled.then_some(hull)),
+        None => {
+            draft.saturate();
+            Change::Saturated
+        }
+    }
 }
 
 /// A word that equal keys share, so [`merge`] compares it before whole keys.
@@ -673,6 +795,9 @@ fn keyed(
             }
         });
         if found.is_ok() {
+            // The index lists a floor chunk under the key of no byte set; it is no interval of that key.
+            let entry = |&(_, interval): &(u32, Interval)| interval.low <= interval.high;
+            (held.iter_mut().flatten()).for_each(|chunks| chunks.retain(entry));
             return held;
         }
     }
@@ -695,7 +820,9 @@ fn keyed(
             for &(_, entry) in same.filter(|&&(_, entry)| entries[entry].0 == *entry_key(chunk)) {
                 if let Some(chunks) = &mut held[entry] {
                     let (low, high) = bounds(chunk);
-                    chunks.push((position, Interval { low, high }));
+                    if low <= high {
+                        chunks.push((position, Interval { low, high }));
+                    }
                 }
             }
         }
@@ -710,21 +837,20 @@ fn keyed(
 /// chunks in [`keyed`], through the index or in one pass over the page, and each of its merges takes what was found,
 /// except the merge of an entry whose key an earlier entry has, which reads the draft.
 fn merge_each(
-    page: &CoveragePage,
+    mut draft: Draft<'_>,
     entries: &[Entry],
     fresh: &[bool],
     limits: Limits,
     lookup: Option<(&KeyIndex, Version)>,
     mut changed: impl FnMut(Entry, Change),
 ) -> Next {
-    let mut draft = Draft::of(page);
     if fresh.iter().all(|&fresh| fresh) {
         for &entry in entries {
             changed(entry, merge(&mut draft, entry, limits, Held::None));
         }
         return draft.next();
     }
-    let found = keyed(&page.entries, entries, fresh, lookup);
+    let found = keyed(draft.head, entries, fresh, lookup);
     let mut left = Vec::new();
     for (at, (&entry, &fresh)) in entries.iter().zip(fresh).enumerate() {
         let held = match &found[at] {
@@ -754,11 +880,12 @@ fn saturated(fence: u64) -> CoveragePage {
     }
 }
 
-/// A tenure's in-memory coverage, `Cov_T`: intervals per key and the saturated pages. `(k, v)` is covered when `v`
-/// lies in an interval of `k` or `k`'s page is saturated, and a covered pair stays covered. An interval that a held
-/// interval of its key contains, or one on a saturated page, is not held. Past `limits.intervals` intervals a key
+/// A tenure's in-memory coverage, `Cov_T`: intervals per key, the saturated pages and the pages' floors. `(k, v)` is
+/// covered when `v` lies in an interval of `k`, `v` is at or below the floor of `k`'s page, or `k`'s page is
+/// saturated, and a covered pair stays covered. An interval that a held interval of its key contains, that the
+/// page's floor blocks whole, or that lies on a saturated page is not held. Past `limits.intervals` intervals a key
 /// holds their hull, and a page whose held intervals would encode past `limits.page_bytes` saturates, dropping its
-/// keys.
+/// keys, unless the coverage runs under the floor rule.
 ///
 /// [`Coverage::adding`] merges the incoming interval with each held interval of the same key that overlaps or
 /// touches the growing union. The union covers exactly the versions in the incoming interval and the held
@@ -801,6 +928,13 @@ pub struct Coverage {
     on_page: Vec<usize>,
     saturated: Vec<bool>,
     saturated_pages: usize,
+    /// For each page with a floor, the floor plus one: every key on the page has its versions below that blocked.
+    /// Zero for a page with no floor, and empty while no page has one.
+    below: Vec<u64>,
+    /// Whether a page whose held intervals would encode past `limits.page_bytes` stays unsaturated, because the
+    /// coverage write of its entries raises its floor ([`Draft::floors`]). The page then holds at most the entries of
+    /// its known value and those held toward a write.
+    floors: bool,
 }
 
 type Slot = [u64; 6];
@@ -1302,6 +1436,7 @@ impl fmt::Debug for Coverage {
             .field("entries", &self.entries())
             .field("on_page", &self.on_page)
             .field("saturated", &self.saturated)
+            .field("below", &self.below)
             .finish_non_exhaustive()
     }
 }
@@ -1312,6 +1447,7 @@ impl PartialEq for Coverage {
             && self.limits == other.limits
             && self.on_page == other.on_page
             && self.saturated == other.saturated
+            && (0..self.on_page.len()).all(|at| self.below(at) == other.below(at))
             && self.entries() == other.entries()
     }
 }
@@ -1342,6 +1478,8 @@ impl Coverage {
             on_page: vec![0; usize::from(pages.get())],
             saturated: vec![false; usize::from(pages.get())],
             saturated_pages: 0,
+            below: Vec::new(),
+            floors: false,
         }
     }
 
@@ -1360,7 +1498,10 @@ impl Coverage {
     }
 
     pub(crate) fn emptied(&self) -> Self {
-        Self::new(self.pages, self.limits)
+        Self {
+            floors: self.floors,
+            ..Self::new(self.pages, self.limits)
+        }
     }
 
     #[cfg(test)]
@@ -1383,7 +1524,9 @@ impl Coverage {
         let mut entries: Vec<Entry> = (self.full_slots().map(|at| &self.slots[at]))
             .chain(self.old.full_slots().map(|at| &self.old.slots[at]))
             .map(entry_in)
-            .filter(|(key, _)| !self.page_saturated(key))
+            .filter(|(key, interval)| {
+                !self.page_saturated(key) && interval.high.0 >= self.below_of(key)
+            })
             .collect();
         entries.sort_unstable();
         entries
@@ -1403,17 +1546,21 @@ impl Coverage {
     #[inline]
     pub fn covers(&self, key: &[u8; 32], version: CacheVersion) -> bool {
         self.page_saturated(key)
+            || version.0 < self.below_of(key)
             || self
                 .find(key, self.hash(key), |interval| interval.contains(version))
                 .is_some()
     }
 
     /// Whether the coverage excludes `version` of `key` from FILL admission and from warm recovery, the one rule both
-    /// apply: a nonzero version while an interval of `key` contains it, and version 0, judged by its key, while any
-    /// interval of `key` is held. A saturated page of `key` excludes every version.
+    /// apply: a nonzero version while an interval of `key` contains it or the floor of `key`'s page reaches it, and
+    /// version 0, judged by its key, while any interval of `key` is held or its page has a floor. A saturated page
+    /// of `key` excludes every version.
     pub(crate) fn excludes(&self, key: &[u8; 32], version: CacheVersion) -> bool {
         if version == CacheVersion(0) {
-            self.page_saturated(key) || self.find(key, self.hash(key), |_| true).is_some()
+            self.page_saturated(key)
+                || self.below_of(key) != 0
+                || self.find(key, self.hash(key), |_| true).is_some()
         } else {
             self.covers(key, version)
         }
@@ -1423,12 +1570,31 @@ impl Coverage {
         self.saturated_pages != 0 && self.saturated[usize::from(page_of(key, self.pages))]
     }
 
+    /// The floor of page `at` plus one, or zero for a page with no floor.
+    fn below(&self, at: usize) -> u64 {
+        self.below.get(at).copied().unwrap_or(0)
+    }
+
+    /// [`Coverage::below`] of `key`'s page.
+    fn below_of(&self, key: &[u8; 32]) -> u64 {
+        if self.below.is_empty() {
+            return 0;
+        }
+        self.below[usize::from(page_of(key, self.pages))]
+    }
+
+    /// The encoded bytes of page `at` as the coverage holds it: its intervals and its floor chunk.
+    fn held_len(&self, at: usize, on_page: usize) -> usize {
+        page_len(on_page + usize::from(self.below(at) != 0))
+    }
+
     #[cfg(test)]
     pub(crate) fn heap_bytes(&self) -> usize {
         size_of::<u64>() * (self.control.capacity() + self.old.control.capacity())
             + size_of::<Slot>() * (self.slots.capacity() + self.old.slots.capacity())
             + size_of::<usize>() * self.on_page.capacity()
             + size_of::<bool>() * self.saturated.capacity()
+            + size_of::<u64>() * self.below.capacity()
     }
 
     #[cfg(test)]
@@ -1560,7 +1726,7 @@ impl Coverage {
     /// [`Coverage::add`] of `key`, which lies on page `page` and has hash `hash`.
     fn add_on(&mut self, page: u16, key: [u8; 32], interval: Interval, hash: KeyHash) {
         let at = usize::from(page);
-        if self.saturated[at] {
+        if self.saturated[at] || interval.high.0 < self.below(at) {
             return;
         }
         let on_page = match self.adding(at, &key, hash, interval) {
@@ -1589,8 +1755,37 @@ impl Coverage {
             }
         };
         self.on_page[at] = on_page;
-        if page_len(on_page) > self.limits.page_bytes {
+        if !self.floors && self.held_len(at, on_page) > self.limits.page_bytes {
             self.saturate(page);
+        }
+    }
+
+    /// Blocks the versions `0..=floor` of every key on page `page`, with `floor` below [`FLOOR_LOW`]. A floor at or
+    /// below the page's own changes nothing.
+    fn raise_floor(&mut self, page: u16, floor: u64) {
+        let at = usize::from(page);
+        if self.saturated[at] || floor < self.below(at) {
+            return;
+        }
+        if self.below.is_empty() {
+            self.below = vec![0; self.on_page.len()];
+        }
+        self.below[at] = floor + 1;
+    }
+
+    /// Lets go of each interval of `keys`, which lie on page `page`, that the page's floor blocks whole.
+    fn let_go<'k>(&mut self, page: u16, keys: impl Iterator<Item = &'k [u8; 32]>) {
+        let at = usize::from(page);
+        let below = self.below(at);
+        if self.saturated[at] || below == 0 {
+            return;
+        }
+        for key in keys {
+            let hash = self.hash(key);
+            while let Some(slot) = self.find(key, hash, |interval| interval.high.0 < below) {
+                self.remove(slot);
+                self.on_page[at] -= 1;
+            }
         }
     }
 
@@ -1628,7 +1823,7 @@ impl Coverage {
     /// return `false`.
     pub(crate) fn admits_with(&self, (key, interval): Entry, version: CacheVersion) -> bool {
         let at = usize::from(page_of(&key, self.pages));
-        if version == CacheVersion(0) || self.saturated[at] {
+        if version == CacheVersion(0) || self.saturated[at] || version.0 < self.below(at) {
             return false;
         }
         let hash = self.hash(&key);
@@ -1640,7 +1835,7 @@ impl Coverage {
                 (!interval.contains(version) && kept.is_none(), on_page)
             }
         };
-        outside && page_len(on_page) <= self.limits.page_bytes
+        outside && (self.floors || self.held_len(at, on_page) <= self.limits.page_bytes)
     }
 
     fn saturate(&mut self, page: u16) {
@@ -1687,7 +1882,10 @@ impl Coverage {
             self.saturate(page);
             return;
         }
-        let (chunks, _) = value.entries.as_chunks::<ENTRY_LEN>();
+        let (floor, chunks) = floored(value.entries.as_chunks::<ENTRY_LEN>().0);
+        if let Some(floor) = floor {
+            self.raise_floor(page, floor);
+        }
         let mut more = chunks.len();
         if self.full + self.deleted + more > self.limit() {
             more = chunks
@@ -1726,7 +1924,8 @@ impl Coverage {
 }
 
 /// The coverage growth monitor. Over the page values a tenure holds as committed: the saturated pages, the largest
-/// page's encoded bytes, to compare against `C_page`, and the `(key, interval)` entries the pages hold.
+/// page's encoded bytes, to compare against `C_page`, and the `(key, interval)` entries the pages hold, a page's
+/// floor chunk counted as one entry, whose room it takes.
 /// `held_saturated_pages` counts the pages the in-memory coverage holds saturated while their known value is not,
 /// whose keys the tenure refuses to admit.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -2692,19 +2891,48 @@ impl Fencing {
             Arc::make_mut(&mut self.coverage),
             &mut self.marks[usize::from(page)],
         );
+        // The known value's floor blocks an entry that ends at or below it, so the write merges the others alone.
+        let above: Vec<Entry>;
+        let merging = match floor_of(&basis.value().entries) {
+            None => entries,
+            Some(floor) => {
+                let ends_above = |(_, interval): &&Entry| interval.high.0 > floor;
+                above = entries.iter().filter(ends_above).copied().collect();
+                &above
+            }
+        };
         // An entry's mark is new exactly when no key of the known value and no earlier entry has its mark, and the
         // marks then hold every key the write can commit.
-        let fresh: Vec<bool> = (entries.iter())
+        let fresh: Vec<bool> = (merging.iter())
             .map(|(key, _)| marks.insert(coverage.hash(key)))
             .collect();
         let limits = coverage.limits;
+        let below = coverage.below(usize::from(page));
+        let draft = Draft {
+            floors: coverage.floors,
+            ..Draft::of(basis.value())
+        };
         let merged = |entry: Entry, change| match change {
             Change::Entry => {}
             Change::Hull(hull) => coverage.add(entry.0, hull),
+            Change::Floor(floor, hull) => {
+                if let Some(hull) = hull {
+                    coverage.add(entry.0, hull);
+                }
+                coverage.raise_floor(page, floor);
+            }
             Change::Saturated => coverage.saturate(page),
         };
         let lookup = index.map(|index| (index, basis.version()));
-        let next = merge_each(basis.value(), entries, &fresh, limits, lookup, merged);
+        let next = merge_each(draft, merging, &fresh, limits, lookup, merged);
+        let raised = coverage.below(usize::from(page));
+        if raised > below {
+            let (_, held) = floored(basis.value().entries.as_chunks::<ENTRY_LEN>().0);
+            let dropped = held.iter().filter(|chunk| bounds(chunk).1.0 < raised);
+            coverage.let_go(page, dropped.map(entry_key));
+        }
+        // An entry held ahead of the floor that now blocks it leaves the table with its own write.
+        coverage.let_go(page, entries.iter().map(|(key, _)| key));
         let write = Op::Write {
             basis,
             next,
@@ -2866,6 +3094,13 @@ impl Fencing {
         Arc::make_mut(&mut self.coverage).add(key, interval);
     }
 
+    /// Puts the fencing under the floor rule: a page whose entries would pass `C_page` raises its floor with its
+    /// coverage write, where it would otherwise saturate ([`Draft::floors`]).
+    #[cfg(test)]
+    pub(crate) fn set_floors(&mut self) {
+        Arc::make_mut(&mut self.coverage).floors = true;
+    }
+
     /// `spares` returns `true` when `version` exceeds the high end of `entry`'s interval, [`Fencing::coverage`]
     /// returns `Some`, and the coverage with `entry` [held](Fencing::hold) admits `version` of the entry's key
     /// ([`Coverage::admits_with`]). An INVALIDATE of `entry` leaves a resident and a fill of such a version in
@@ -2916,7 +3151,8 @@ impl Fencing {
             return false;
         };
         let value = known.value();
-        if value.saturated {
+        if value.saturated || floor_of(&value.entries).is_some_and(|floor| interval.high.0 <= floor)
+        {
             return true;
         }
         let hash = self.coverage.hash(&key);
@@ -2951,9 +3187,14 @@ impl Fencing {
         match written {
             Ok(written) => {
                 // The committed value holds keys of its basis and of the write's entries, which are marked, and a
-                // saturated value holds none.
+                // saturated value holds none. A value whose floor rose dropped keys, so its marks are taken anew.
+                let known = self
+                    .known(page)
+                    .map(|known| floor_of(&known.value().entries));
                 if written.value().saturated {
                     self.marks[usize::from(page)] = Marks::default();
+                } else if known.is_some_and(|floor| floor < floor_of(&written.value().entries)) {
+                    self.marks[usize::from(page)] = Marks::of(written.value(), &self.coverage);
                 }
                 self.install(page, written, true);
                 Ok(Cover::Done)

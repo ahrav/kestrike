@@ -8,7 +8,7 @@ use super::owner_tests::{OWNER, PRINCIPALS, key};
 use super::put_tests::{Scene, attempts, error, named_begin, request, scene, scene_with, versions};
 use super::upload::UploadOutcome;
 use crate::failover::records::CoveragePage;
-use crate::storage::page_coverage::page_len;
+use crate::storage::page_coverage::{ENTRY_LEN, page_len};
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store::{Client, Key};
 use crate::storage::{CacheVersion, store_tests};
@@ -66,6 +66,35 @@ fn a_saturated_page_refuses_a_begin_of_each_of_its_keys_at_every_version_with_at
             Kind::PutAuthority,
             "a key of the page that is not saturated"
         );
+    });
+}
+
+/// Under the floor rule a full page grants a BEGIN above its floor and refuses each other one as covered. The page
+/// has room for two chunks and its three keys are covered through version 6, so the third write leaves the floor 6
+/// and no entry: key 1 is refused below its own interval, and key 7, which nobody invalidated, up to version 6.
+#[test]
+fn a_full_page_under_the_floor_rule_grants_a_begin_above_its_floor() {
+    scene(&PRINCIPALS, |mut scene| {
+        let (store, record) = seeded(&scene, PAGES, page_len(2) as u32);
+        let mut client = fenced(&mut scene, &store, &record);
+        scene.owner.coverage_mut().unwrap().set_floors();
+        for name in [1, 3, 5] {
+            acknowledged(&mut scene, &mut client, key(name), versions(4, 6));
+        }
+        let page = stored(&mut client, 1);
+        assert_eq!((page.saturated, page.entries.len()), (false, ENTRY_LEN));
+        for (at, (name, version)) in (0..).zip([(1, 3), (1, 6), (7, 0), (7, 6)]) {
+            // A session holds two wire slots, and a refused BEGIN leaves its slot to the next generation.
+            let id = request(at % 2, 1 + u64::from(at / 2));
+            assert_eq!(
+                refusal(&mut scene, id, name, version),
+                Some(Status::Covered),
+                "key {name} at version {version}"
+            );
+        }
+        // A peer of the scene holds one PUT at once, so one BEGIN is granted.
+        let above = named_begin(&mut scene, request(0, 3), 7, 7);
+        assert_eq!(scene.one(1, &above).kind, Kind::PutAuthority);
     });
 }
 

@@ -15,9 +15,10 @@ use super::super::super::store::{Client, ITEM_LIMIT, Key, Read};
 use super::super::super::store_tests::{client, page, record, seeded, shard};
 use super::tests::{interval, key_among};
 use super::{
-    Cover, Coverage, Entry, FenceRefused, Fencing, INDEX_PLANT, IndexPlant, Interval, KeyHash,
-    KeyIndex, LOOKUPS, Limits, Next, Op, PageReply, PageRequest, Progress, SHRINKS, Unindexed,
-    Withdraw, decode_entries, encode_entries, home_slot, merged, page_len, page_of,
+    Cover, Coverage, ENTRY_LEN, Entry, FenceRefused, Fencing, INDEX_PLANT, IndexPlant, Interval,
+    KeyHash, KeyIndex, LOOKUPS, Limits, Next, Op, PageReply, PageRequest, Progress, SHRINKS,
+    Unindexed, Withdraw, decode_entries, encode_entries, floor_of, home_slot, merged, page_len,
+    page_of,
 };
 use crate::failover::records::{CoveragePage, Record, ShardRecord};
 use crate::storage::{CacheVersion, session_at};
@@ -80,8 +81,13 @@ enum Step {
 struct History {
     intervals: usize,
     page_cap: u32,
+    /// Whether the tenure's fencing runs under the floor rule.
+    floors: bool,
     steps: Vec<Step>,
 }
+
+/// The first case whose history runs under the floor rule; the cases below it saturate a full page.
+const FLOORED: u64 = 300;
 
 impl History {
     /// The shard record a tenure of the history fences under: [`record`] with the history's page cap.
@@ -161,6 +167,7 @@ fn history(case: u64) -> History {
     History {
         intervals: rng.below(4) as usize,
         page_cap: [page_len(12) as u32, 65536][rng.below(2) as usize],
+        floors: case >= FLOORED,
         steps,
     }
 }
@@ -253,6 +260,7 @@ struct Replayed {
     trace: Trace,
     lookups: Vec<Result<(), Unindexed>>,
     saturated: usize,
+    floored: usize,
     /// The store as the last step left it.
     store: Shared,
     /// One element for each step that acknowledged entries, in step order.
@@ -269,7 +277,10 @@ fn replay(history: &History, plant: IndexPlant) -> Replayed {
     let planted = Planted::new(plant);
     let store = seeded();
     let mut client = Client::open(store.clone(), MemLog::default()).unwrap();
-    let fencing = fenced(&mut client, &history.record(), history.intervals);
+    let mut fencing = fenced(&mut client, &history.record(), history.intervals);
+    if history.floors {
+        fencing.set_floors();
+    }
     let limits = Limits {
         intervals: history.intervals,
         page_bytes: history.page_cap as usize,
@@ -283,7 +294,7 @@ fn replay(history: &History, plant: IndexPlant) -> Replayed {
         reread_fault: false,
         done: Vec::new(),
     };
-    let mut saturated = 0;
+    let (mut saturated, mut floored) = (0, 0);
     let mut acknowledged = Vec::new();
     for step in &history.steps {
         match step {
@@ -326,6 +337,7 @@ fn replay(history: &History, plant: IndexPlant) -> Replayed {
         for at in 0..record().pages.get() {
             let stored = page(&store, at);
             saturated += usize::from(stored.saturated);
+            floored += usize::from(floor_of(&stored.entries).is_some());
             let known =
                 (replay.fencing.known(at)).map(|read| (read.version(), read.value().clone()));
             replay
@@ -352,6 +364,7 @@ fn replay(history: &History, plant: IndexPlant) -> Replayed {
         trace: replay.trace,
         lookups: planted.lookups(),
         saturated,
+        floored,
         store,
         acknowledged,
     }
@@ -382,6 +395,7 @@ struct Tally {
     mismatch: usize,
     crowded: usize,
     saturated: usize,
+    floored: usize,
 }
 
 fn tally(cases: std::ops::Range<u64>, plant: IndexPlant) -> Tally {
@@ -389,6 +403,7 @@ fn tally(cases: std::ops::Range<u64>, plant: IndexPlant) -> Tally {
     for case in cases {
         let replayed = assert_index_changes_nothing(case, plant);
         tally.saturated += replayed.saturated;
+        tally.floored += replayed.floored;
         for lookup in replayed.lookups {
             match lookup {
                 Ok(()) => tally.used += 1,
@@ -404,9 +419,13 @@ fn tally(cases: std::ops::Range<u64>, plant: IndexPlant) -> Tally {
 
 #[test]
 fn page_writes_and_acknowledgments_with_the_index_equal_those_without_it() {
-    let tally = tally(0..300, IndexPlant::Used);
+    let tally = tally(0..2 * FLOORED, IndexPlant::Used);
     assert!(
-        tally.used > 2000 && tally.miss > 50 && tally.saturated > 50 && tally.mismatch == 0,
+        tally.used > 2000
+            && tally.miss > 50
+            && tally.saturated > 50
+            && tally.floored > 50
+            && tally.mismatch == 0,
         "{tally:?}"
     );
 }
@@ -510,24 +529,30 @@ fn committed(store: &Shared, at: u16) -> Vec<CoveragePage> {
         .collect()
 }
 
+/// The entries that `value`, a committed page value, holds behind its floor.
+fn entries_of(value: &CoveragePage) -> Vec<Entry> {
+    let from = floor_of(&value.entries).map_or(0, |_| ENTRY_LEN);
+    decode_entries(&value.entries[from..]).expect("a committed page's entries decode")
+}
+
 /// The most intervals `value` holds of one key.
 fn most_intervals(value: &CoveragePage) -> usize {
-    let entries = decode_entries(&value.entries).expect("a committed page's entries decode");
+    let entries = entries_of(value);
     let mut keys: Vec<[u8; 32]> = entries.into_iter().map(|(key, _)| key).collect();
     keys.sort_unstable();
     (keys.chunk_by(|a, b| a == b).map(<[_]>::len).max()).unwrap_or(0)
 }
 
 /// Whether `value`, a committed value of page `at`, lies below `was`, the value it replaced: a lower fence, a
-/// dropped saturation, or a version that `was` blocked outside the exact blocked set of `value`.
+/// dropped saturation, a lower floor, or a version that `was` blocked outside the exact blocked set of `value`.
 fn below(at: u16, value: &CoveragePage, was: &CoveragePage) -> bool {
     let pages = record().pages;
     let mut alone = vec![CoveragePage::default(); usize::from(pages.get())];
     alone[usize::from(at)] = value.clone();
-    let blocked = decode_entries(&was.entries).expect("a committed page's entries decode");
     value.fence < was.fence
         || (was.saturated && !value.saturated)
-        || lost(&Coverage::of_pages(pages, &alone), &blocked) > 0
+        || (!value.saturated && floor_of(&value.entries) < floor_of(&was.entries))
+        || lost(&Coverage::of_pages(pages, &alone), &entries_of(was)) > 0
 }
 
 /// The fence of a successor over the pages `store` holds: the next attempt of the tenure's generation, under
@@ -600,7 +625,8 @@ fn judged(cases: std::ops::Range<u64>, plant: IndexPlant) -> Judgment {
     judgment
 }
 
-/// Over the 300 histories, with the key index and without it, each acknowledged entry is blocked by the exact
+/// Over the 600 histories, 300 of them under the floor rule, with the key index and without it, each acknowledged
+/// entry is blocked by the exact
 /// blocked set of the stored pages behind its own step and behind the last step, is covered by the fencing's own
 /// coverage behind its own step and each later one, and is covered by a successor that fenced every page; no
 /// committed page value lies below the value it replaced, none passes the tenure's interval bound, read as at least
@@ -611,7 +637,7 @@ fn judged(cases: std::ops::Range<u64>, plant: IndexPlant) -> Judgment {
 fn an_acknowledged_entry_stays_blocked_in_the_stored_pages_the_fencing_and_a_successor() {
     let [used, unused] = [IndexPlant::Used, IndexPlant::Unused].map(|plant| {
         let mut acknowledged = 0;
-        for case in 0..300 {
+        for case in 0..2 * FLOORED {
             let judgment = judged(case..case + 1, plant);
             let nothing_lost = Judgment {
                 acknowledged: judgment.acknowledged,
