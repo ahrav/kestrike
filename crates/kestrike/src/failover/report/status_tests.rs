@@ -596,15 +596,24 @@ fn a_schema_10_reader_refuses_the_status_by_schema_and_a_schema_11_reader_reads_
     clear[hold] = 0;
     let read = StatusReader::default().accept(&retagged(clear), key_of);
     assert_eq!(read.unwrap().zones[0].gate_hold_alarm, HoldAlarm::Clear);
-    for (state, reason) in [(5, 33), (6, 0), (3, 0), (0, 0)] {
+    for (state, reason, taken) in [
+        (1, 2, false),
+        (5, 33, false),
+        (6, 0, false),
+        (0, 0, false),
+        (2, 0, true),
+        (3, 0, true),
+        (3, 9, true),
+    ] {
         let mut beside = bytes.clone();
         (beside[hold - 2], beside[hold - 1]) = (state, reason);
-        let refused = StatusReader::default().accept(&retagged(beside), key_of);
-        assert_eq!(
-            refused,
-            Err(ReportError::Field),
-            "raised beside state {state}"
-        );
+        let read = StatusReader::default().accept(&retagged(beside), key_of);
+        let raised = read.map(|status| status.zones[0].gate_hold_alarm);
+        let wanted = match taken {
+            true => Ok(HoldAlarm::Raised),
+            false => Err(ReportError::Field),
+        };
+        assert_eq!(raised, wanted, "raised beside state {state}");
     }
     let mut past = bytes.clone();
     past[hold] = 2;

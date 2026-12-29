@@ -4269,34 +4269,34 @@ fn an_abandoned_action_frees_its_slot() {
 }
 
 #[test]
-fn the_bounds_refuse_a_zero_cap_or_time_and_a_progress_bound_within_the_window() {
+fn the_bounds_refuse_a_zero_cap_or_time_and_a_progress_or_hold_alarm_bound_within_the_window() {
     assert_eq!(
-        Bounds::new(0, 1, 1, 2, 1, 1, 0, u64::MAX),
+        Bounds::new(0, 1, 1, 2, 2, 1, 0, u64::MAX),
         Err(BoundsError::Hosts)
     );
     assert_eq!(
-        Bounds::new(1, 0, 1, 2, 1, 1, 0, u64::MAX),
+        Bounds::new(1, 0, 1, 2, 2, 1, 0, u64::MAX),
         Err(BoundsError::Handoffs)
     );
     assert_eq!(
-        Bounds::new(1, 1, 0, 2, 1, 1, 0, u64::MAX),
+        Bounds::new(1, 1, 0, 2, 2, 1, 0, u64::MAX),
         Err(BoundsError::Window)
     );
     assert_eq!(
-        Bounds::new(1, 1, 2, 2, 1, 1, 0, u64::MAX),
+        Bounds::new(1, 1, 2, 2, 2, 1, 0, u64::MAX),
         Err(BoundsError::Progress)
     );
     assert_eq!(
-        Bounds::new(1, 1, 1, 2, 0, 1, 0, u64::MAX),
+        Bounds::new(1, 1, 1, 2, 1, 1, 0, u64::MAX),
         Err(BoundsError::HoldAlarm)
     );
-    assert_eq!(Bounds::new(1, 1, 1, 2, 1, 0, 0, 0), Err(BoundsError::Retry));
+    assert_eq!(Bounds::new(1, 1, 1, 2, 2, 0, 0, 0), Err(BoundsError::Retry));
     assert_eq!(
-        Bounds::new(1, 1, 1, 2, 1, 1, 0, 0),
+        Bounds::new(1, 1, 1, 2, 2, 1, 0, 0),
         Err(BoundsError::Authorization)
     );
-    assert!(Bounds::new(1, 1, 1, 2, 1, 1, 0, 1).is_ok());
-    assert!(Bounds::new(1, 1, 1, 2, 1, 1, 0, u64::MAX).is_ok());
+    assert!(Bounds::new(1, 1, 1, 2, 2, 1, 0, 1).is_ok());
+    assert!(Bounds::new(1, 1, 1, 2, 2, 1, 0, u64::MAX).is_ok());
 }
 
 #[test]
