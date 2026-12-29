@@ -2343,8 +2343,9 @@ const NONE_LISTED: &str = "[]";
 /// entry alone. The read runs `ip` again, no two runs in a row agree and
 /// hold the entry the first run printed, and the bind is refused with
 /// `"neighbors"` behind six runs, before any driver write and with no
-/// record: a proxy entry that one run of a read prints and the runs that
-/// agree lack refuses the bind. A
+/// record: two runs that agree and lack a proxy entry that a run of the
+/// read before them printed do not settle it, and here no later pair
+/// holds that entry inside the six. A
 /// bind that read the proxy listing once would find no proxy entry of the
 /// hop, take the hop's MAC from its reachable entry and succeed.
 ///

@@ -2001,7 +2001,9 @@ impl<K: Kernel> Binder<K> {
     /// that route: a route that every run of the read
     /// leaves out, one that left ahead of every run's listing of it among
     /// them, and a route
-    /// that another program writes, pass the capture. An acquisition that
+    /// that another program writes, pass the capture; on IPv6 the deletion
+    /// of a route that left so can still move the census and keep a run
+    /// from counting. An acquisition that
     /// fails, behind a wait of 180 seconds among others, fails the bind's
     /// `network` step ahead of the capture: the ENI is noted in no `moved`
     /// and gets no driver write.
