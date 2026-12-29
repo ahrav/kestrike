@@ -183,7 +183,14 @@ impl Journal {
         let record = (true, cut);
         let half = moving && self.pace.pass_us == 0;
         let ahead = possible.spare_slot()
-            && publish_ahead_due(&log, record, self.bounds.margin, pass_us, seen, (moving, half));
+            && publish_ahead_due(
+                &log,
+                record,
+                self.bounds.margin,
+                pass_us,
+                seen,
+                (moving, half),
+            );
         let asked = self.pace.due || ahead;
         let ceiling = self.policy.due(now, false, false);
         if ceiling && current && !asked {
