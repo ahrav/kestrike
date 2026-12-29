@@ -1162,7 +1162,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// Behind each refused submission `flush_runs` asks the driver for a loss. A `busy` refusal on a device the driver reads live ends the pass with the run first in line for retry; a `busy` refusal with a loss read, and every other submission refusal, fails the run.
     /// `flush_runs` treats a pre-submission refusal as `Ending::Failed` when `flush_reads_loss` reports loss and as `Ending::Refused` otherwise.
     /// Ahead of each submit `flush_runs` cuts from the run's ends the members whose set holds a saved refusal ([`cut_refused`](Self::cut_refused)); a run of such members alone ends `Ending::Refused` with no submit attempt.
-    /// `flush_runs` applies the usual refusal checks and [`cut_refused`](Self::cut_refused) to the run `held_run` returns. If the run survives, `flush_runs` leaves it open and last in `open_runs`.
     /// `flush_runs` returns the submitted command count and whether a `busy` refusal on a live device ended the pass.
     #[inline(always)]
     pub(super) fn flush_runs(&mut self) -> (u32, bool) {
@@ -1446,12 +1445,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         true
     }
 
-    /// Starts an owner turn that may submit `commands` payload commands. Each payload command the volume submits before the next call counts against that allowance, and a flush submits a run only while the allowance has a command left; the run at which the flush stops stays sealed, first in line for the next turn's flush, and a newest run that JOIN-HOLD kept stays open behind it.
+    /// Starts an owner turn that may submit `commands` payload commands. Each payload command the volume submits before the next call counts against that allowance, and a flush submits a run only while the allowance has a command left; a run that the flush tries behind the last command stays sealed, first in line for the next turn's flush.
     pub(crate) fn begin_write_turn(&mut self, commands: u32) {
         self.turn_writes = Some(commands);
     }
 
-    /// Each waiting run holds one command of the turn's remaining payload allowance, down to zero. A segment sent as its own command or a new run needs one command; joining a waiting run needs none. On a volume that no owner turn drives, `turn_write_room` returns `u32::MAX`.
+    /// On a volume that no owner turn drives, `turn_write_room` returns `u32::MAX`.
     pub(crate) fn turn_write_room(&self) -> u32 {
         self.turn_writes
             .map_or(u32::MAX, |left| left.saturating_sub(self.owed_runs()))

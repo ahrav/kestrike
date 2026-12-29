@@ -605,3 +605,143 @@ fn runs_ahead_of_the_payload_s_end_go_out_before_the_runs_placed_behind_the_wrap
         "the order runs over the payload's end and on at its start"
     );
 }
+
+fn mixed(state: &mut u64) -> usize {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut word = (*state ^ (*state >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    word = (word ^ (word >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    (word ^ (word >> 31)) as usize
+}
+
+fn arrivals(seed: u64) {
+    const UPLOADS: usize = 32;
+    let mut state = seed;
+    let storage = broad_storage(96);
+    let arena = arena_with(4, 48);
+    let (mut volume, control) = broad(&storage, &arena);
+    volume.bound_open_writes(39);
+    let mut sets: Sets<'_> = Vec::new();
+    let mut waiting: Vec<(usize, u32)> = Vec::new();
+    let mut out = Vec::with_capacity(16);
+    let mut written = Vec::new();
+    control.clear_capture();
+    for step in 0..600 {
+        match mixed(&mut state) % 8 {
+            0 | 1 if waiting.len() < UPLOADS && sets.len() < 48 => {
+                let units = [1, 1, 2, 3, 4, 7][mixed(&mut state) % 6];
+                sets.push(write_set(&storage, &mut volume, units));
+                waiting.push((sets.len() - 1, 0));
+            }
+            0..=4 if !waiting.is_empty() => {
+                let at = mixed(&mut state) % waiting.len();
+                let (index, offset) = waiting[at];
+                let units = sets[index].0.locator().len_units();
+                let mut buffer = arena
+                    .acquire(PoolKind::ReceiveWrite)
+                    .expect("a free buffer");
+                let len = ((units - offset) * UNIT).min(BUFFER);
+                buffer.bytes_mut()[..len as usize].fill(striped_set(index));
+                match volume.write_at(sets[index].1, buffer, offset) {
+                    Ok(()) if offset + len / UNIT == units => {
+                        waiting.swap_remove(at);
+                    }
+                    Ok(()) => waiting[at].1 = offset + len / UNIT,
+                    Err((_, refusal)) => assert!(
+                        matches!(refusal, Refusal::TableFull { .. }) && volume.write_room() == 0,
+                        "seed {seed}, step {step}: {refusal:?}"
+                    ),
+                }
+            }
+            5 => control.tick(1),
+            _ => {
+                let allowance = mixed(&mut state) % 9;
+                volume.begin_write_turn(allowance as u32);
+                let before = states(&volume);
+                poll(&mut volume, &mut out);
+                volume.flush_writes();
+                let sent = accepted_writes(&control);
+                control.clear_capture();
+                let sealed = |start: u64| {
+                    (before.iter()).any(|&(state, at, _)| state == RunState::Sealed && at == start)
+                };
+                let left = states(&volume);
+                for &(at, _) in sent.iter().filter(|&&(at, _)| !sealed(at)) {
+                    assert!(
+                        (left.iter()).all(|&(state, open, _)| state != RunState::Open || at < open),
+                        "seed {seed}, step {step}: the command at {at} passed a lower open run: {left:?}"
+                    );
+                }
+                assert!(
+                    sent.len() <= allowance,
+                    "seed {seed}, step {step}: the turn's allowance"
+                );
+                let at_device = volume.write_held - volume.waiting_runs();
+                assert!(
+                    left.is_empty() || at_device >= HOLD_WRITES || sent.len() == allowance,
+                    "seed {seed}, step {step}: {left:?} wait behind {at_device} writes"
+                );
+                written.extend(sent);
+            }
+        }
+        held_matches_census(&volume, "a random step");
+    }
+    for (index, mut offset) in waiting {
+        let units = sets[index].0.locator().len_units();
+        while offset < units {
+            let mut buffer = arena
+                .acquire(PoolKind::ReceiveWrite)
+                .expect("a free buffer");
+            let len = ((units - offset) * UNIT).min(BUFFER);
+            buffer.bytes_mut()[..len as usize].fill(striped_set(index));
+            if volume.write_at(sets[index].1, buffer, offset).is_ok() {
+                offset += len / UNIT;
+            }
+            volume.begin_write_turn(8);
+            control.tick(1);
+            poll(&mut volume, &mut out);
+        }
+    }
+    for _ in 0..256 {
+        volume.begin_write_turn(8);
+        control.tick(1);
+        poll(&mut volume, &mut out);
+        volume.flush_writes();
+    }
+    written.extend(accepted_writes(&control));
+    assert_eq!(
+        (
+            volume.open_runs.len(),
+            volume.write_held,
+            control.outstanding()
+        ),
+        (0, 0, 0),
+        "seed {seed}: every upload ends"
+    );
+    assert!(
+        written.iter().all(|&(_, len)| len <= JOIN),
+        "seed {seed}: no command above the join"
+    );
+    written.sort_unstable();
+    let mut end = start(&storage, &sets, 0);
+    for (at, len) in written {
+        assert_eq!(at, end, "seed {seed}: each byte is written once");
+        end = at + u64::from(len);
+    }
+    let last = sets.len() - 1;
+    let units = u64::from(sets[last].0.locator().len_units());
+    assert_eq!(
+        end,
+        start(&storage, &sets, last) + units * u64::from(UNIT),
+        "seed {seed}"
+    );
+    for index in 0..sets.len() {
+        holds_its_bytes(&storage, &volume, &control, &sets, index);
+    }
+}
+
+#[test]
+fn over_random_arrivals_each_byte_is_written_once_in_the_order_of_places_and_every_upload_ends() {
+    for seed in 0..64 {
+        arrivals(seed);
+    }
+}
