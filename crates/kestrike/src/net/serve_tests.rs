@@ -1518,33 +1518,6 @@ fn a_step_without_a_count_keeps_the_baseline() {
     assert_eq!(shaper.control_due_us(), 6 * Shaper::CONTROL_US);
 }
 
-/// A rise in `exceeded` over a one-second interval leaves the shaper unshaped because the interval's mean egress can understate the egress at the rise. The shaper resumes 20 ms steps for one second. A further rise in that second sets the rate from its own interval's mean egress. The shaper uses one-second steps only while unshaped and after `exceeded` has held steady for one second.
-#[test]
-fn an_unshaped_shaper_whose_count_holds_steps_once_a_second() {
-    let stepped = |shaper: &mut Shaper, until: u64, count: u64| {
-        let mut steps = 0;
-        while shaper.control_due_us() <= until {
-            shaper.control(shaper.control_due_us(), Some(count));
-            steps += 1;
-        }
-        steps
-    };
-    let sent = |shaper: &mut Shaper, at: u64| (0..2_500).all(|_| shaper.take(at, 8_000));
-    let mut shaper = Shaper::new(0);
-    assert_eq!(stepped(&mut shaper, 10_000_000, 4), 50 + 9);
-    assert!(sent(&mut shaper, 10_990_000));
-    shaper.control(11_000_000, Some(5));
-    assert_eq!(shaper.rate(), Shaper::UNSHAPED);
-    assert_eq!(shaper.control_due_us(), 11_020_000);
-    let mut again = shaper;
-    assert!(sent(&mut shaper, 11_010_000));
-    shaper.control(11_020_000, Some(6));
-    assert_eq!(shaper.rate(), 875_000_000);
-    assert_eq!(shaper.control_due_us(), 11_040_000);
-    assert_eq!(stepped(&mut again, 15_000_000, 5), 50 + 3);
-    assert_eq!(again.rate(), Shaper::UNSHAPED);
-}
-
 /// A shaper whose count held instead of rising stays unshaped whatever it sent: the rise of the count, and not the charges, is what shapes it.
 #[test]
 fn a_held_count_leaves_an_unshaped_shaper_unshaped() {

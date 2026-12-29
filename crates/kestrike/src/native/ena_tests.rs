@@ -697,7 +697,7 @@ fn a_read_by_id_gives_its_values_only_where_the_driver_counts_every_one() {
     assert_eq!(counted(wrote(5)), Some([11, 12, 13, 14, 15]));
 }
 
-/// Over a linked ENA driver without the statistics mark a start's line names the mark, what the driver predates and the install script's build. The line is a notice and speaks of no counter: the port reads its allowance counters over every driver the build links. Over a driver with the mark there is no line. A line that said the port reads no allowance counter, or stood over a driver that defines the mark, fails here. That the port's three reads of a metric, `EnaPort::allowances`, the read of the five behind `Port::counts` and `Port::egress_exceeded`, ask no mark is held by reading them: a port with no device reads none whatever they ask.
+/// Over a linked ENA driver without the statistics mark a start's line names the mark, what the driver predates and the install script's build. The line is a notice and speaks of no counter: the port reads its allowance counters over every driver the build links. Over a driver with the mark there is no line. A line that said the port reads no allowance counter, or stood over a driver that defines the mark, fails here. That the port's three reads of a metric, `EnaPort::allowances`, the read of the five behind `Port::counts` and `Port::egress_read`, ask no mark is held by reading them: a port with no device reads none whatever they ask.
 #[test]
 fn a_start_s_line_names_the_statistics_mark_only_over_a_driver_without_it() {
     assert_eq!(

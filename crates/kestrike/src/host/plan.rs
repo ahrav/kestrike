@@ -191,7 +191,9 @@ use crate::failover::records::{
 };
 use crate::index::{IndexConfig, Ratio, ShardLimits, ValidatedIndex, shard_room};
 use crate::native::hosted::{UPLOAD_ATTEMPTS, UPLOAD_RETRY_US};
-use crate::native::{DataplaneConfig, DmaPolicy, SOURCE_PORTS, Station, Wire};
+use crate::native::{
+    Burst, DataplaneConfig, DmaPolicy, EgressReader, Port, SOURCE_PORTS, Station, Wire,
+};
 use crate::net::ownership::Shard;
 use crate::net::{
     Caps, EndpointConfig, FRAGMENT_LEN, FollowConfig, GET_WINDOW, OwnerConfig, PutConfig,
@@ -2224,19 +2226,35 @@ pub fn judged(path: &Path, recovery: CpuSet, mapped: Option<&NvmeBinding>) -> Re
     (Plan::starting(&config, recovery, mapped).map(drop)).map_err(|refused| refused.to_string())
 }
 
-/// The reader's end of a composition's asks: each ask carries its number, and the answer carries it back.
+/// What the owner's thread wakes the reader for.
+enum Asked {
+    /// The judgment of the configuration, by the ask's number.
+    Judgment(u64),
+    /// A read of the transport's egress count, which stands asked with the [`EgressReader`].
+    Count,
+}
+
+/// The reader's end of a composition's asks: each ask of a judgment carries its number, and the answer carries it back. A reader that was lent a transport's egress count ([`Hosted::counts_of`]) reads it as well: its thread serves nothing that a wait for the device would hold.
 pub struct Reader {
-    asks: Receiver<u64>,
+    asks: Receiver<Asked>,
     told: SyncSender<(u64, Result<(), String>)>,
+    counts: Option<EgressReader>,
 }
 
 impl Reader {
     const UNWOUND: &str = "the judgment of the configuration unwound";
 
-    /// Answers each ask with `judge`'s judgment until the composition is dropped. A judgment that unwinds is
-    /// answered as a refusal, and the reader takes the next ask.
+    /// Answers each ask with `judge`'s judgment, and each ask of a count with a read of it, until the composition
+    /// and the transport are dropped. A judgment that unwinds is answered as a refusal, and the reader takes the
+    /// next ask.
     pub fn run(self, mut judge: impl FnMut() -> Result<(), String>) {
-        while let Ok(ask) = self.asks.recv() {
+        while let Ok(asked) = self.asks.recv() {
+            if let Some(counts) = &self.counts {
+                counts.answer();
+            }
+            let Asked::Judgment(ask) = asked else {
+                continue;
+            };
             let judged = crate::storage::contain(&mut judge);
             let judged = judged.unwrap_or_else(|_| Err(Self::UNWOUND.to_owned()));
             if self.told.send((ask, judged)).is_err() {
@@ -2247,12 +2265,15 @@ impl Reader {
 
     #[cfg(test)]
     pub(crate) fn answer(&self, judge: impl FnOnce() -> Result<(), String>) -> bool {
-        (self.asks.try_recv()).is_ok_and(|ask| self.told.try_send((ask, judge())).is_ok())
+        match self.asks.try_recv() {
+            Ok(Asked::Judgment(ask)) => self.told.try_send((ask, judge())).is_ok(),
+            Ok(Asked::Count) | Err(_) => false,
+        }
     }
 }
 
 struct Asking {
-    asks: SyncSender<u64>,
+    asks: SyncSender<Asked>,
     told: Receiver<(u64, Result<(), String>)>,
     /// The number of the ask that stands. [`Asking::dropped`] raises it, and an answer to another number is no
     /// judgment of the ask that stands.
@@ -2277,7 +2298,7 @@ impl Asking {
         }
         if again && !self.taken {
             if !self.outstanding {
-                match self.asks.try_send(self.ask) {
+                match self.asks.try_send(Asked::Judgment(self.ask)) {
                     Ok(()) => self.outstanding = true,
                     // The reader has not taken an earlier ask: a later call sends this one.
                     Err(TrySendError::Full(_)) => {}
@@ -2328,7 +2349,8 @@ impl Hosted {
     }
 
     pub fn rereading(mut self) -> (Self, Reader) {
-        let (asks, asked) = mpsc::sync_channel(1);
+        // One judgment and one count stand asked at most.
+        let (asks, asked) = mpsc::sync_channel(2);
         let (told, tells) = mpsc::sync_channel(1);
         self.file = Some(Asking {
             asks,
@@ -2338,7 +2360,22 @@ impl Hosted {
             taken: false,
             last: None,
         });
-        (self, Reader { asks: asked, told })
+        let reader = Reader {
+            asks: asked,
+            told,
+            counts: None,
+        };
+        (self, reader)
+    }
+
+    /// Lends the thread of `reader`, this composition's, to `transport`'s reads of its egress count. A composition with no reader lends none, and its owner's egress is never shaped.
+    pub fn counts_of<P: Port>(&self, transport: &mut Burst<'_, P>, reader: &mut Reader) {
+        let Some(file) = &self.file else {
+            return;
+        };
+        let asks = file.asks.clone();
+        let wake = move || !matches!(asks.try_send(Asked::Count), Err(TrySendError::Full(_)));
+        reader.counts = transport.read_apart(wake);
     }
 }
 

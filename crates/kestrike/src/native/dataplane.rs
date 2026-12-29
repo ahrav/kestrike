@@ -73,8 +73,6 @@ pub struct StartupReport {
     pub instance: String,
     pub eni: String,
     pub bdf: String,
-    /// The ENI's allowance-exceeded counters at start, where the driver exposes them.
-    pub allowances: Option<[u64; 5]>,
     /// The host's supported-configuration arithmetic from
     /// [`envelope::check`](crate::net::envelope::check), printed on its own line after the measured values.
     /// [`start_port`] leaves it `None` for the caller to set.
@@ -135,8 +133,7 @@ impl fmt::Display for StartupReport {
             )?;
         }
         writeln!(f)?;
-        writeln!(f, "native {}", spdk_sys::PINS)?;
-        write!(f, "allowances {:?}", self.allowances)?;
+        write!(f, "native {}", spdk_sys::PINS)?;
         if let Some(configuration) = &self.configuration {
             write!(f, "\n{configuration}")?;
         }
@@ -486,7 +483,6 @@ pub fn start_port(
         instance: mappings.instance.clone(),
         eni: eni.id.clone(),
         bdf: port.bdf().to_owned(),
-        allowances: port.allowances(),
         configuration: None,
     })
 }

@@ -4,6 +4,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::task::Poll;
 
 use crate::sim::round::{Act, Actor, push_each, round};
 use crate::storage::owner_fixture::{
@@ -103,8 +104,8 @@ impl<'a> Datagrams<'a> for Counted<'a> {
         self.mux.recovered()
     }
 
-    fn egress_exceeded(&mut self) -> Option<u64> {
-        self.wire.exceeded.get()
+    fn egress_exceeded(&mut self) -> Poll<Option<u64>> {
+        Poll::Ready(self.wire.exceeded.get())
     }
 
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
