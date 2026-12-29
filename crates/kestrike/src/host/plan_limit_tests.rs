@@ -40,8 +40,11 @@ struct Set;
 
 impl Drop for Set {
     fn drop(&mut self) {
-        (SLOTS.set(None), SOURCES.set(None), WINDOW.set(None));
-        (LIMITS.set(None), TURNS.set(1));
+        SLOTS.set(None);
+        SOURCES.set(None);
+        WINDOW.set(None);
+        LIMITS.set(None);
+        TURNS.set(1);
     }
 }
 
@@ -63,8 +66,10 @@ fn an_ebs_owner_at_100_000_small_puts_a_second_beside_a_store_of_20_milliseconds
     assert_eq!(small, 2 * EACH, "premise: a place for each PUT in flight");
     assert_eq!(delta_blocks(&plan.layout()), 16_387, "premise");
     let _set = Set;
-    (SLOTS.set(Some(EACH as u32)), SOURCES.set(Some(256)));
-    (WINDOW.set(Some(16)), TURNS.set(8));
+    SLOTS.set(Some(EACH as u32));
+    SOURCES.set(Some(256));
+    WINDOW.set(Some(16));
+    TURNS.set(8);
     LIMITS.set(Some(config.limits));
     let object = [0x5A_u8; 1_000];
     let volume = Volume::fresh(&plan, config.volume_bytes);
