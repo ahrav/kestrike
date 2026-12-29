@@ -93,7 +93,8 @@ pub enum Job {
         ends: LoadedEnds,
         bounds: SuffixBounds,
     },
-    /// Lists the attachments of `volume` through `plane`; `sent_at` is the owner's turn time at the submit.
+    /// Lists the attachments of `volume` through `plane`; `sent_at` is a reading of the turn clock taken at the
+    /// submit (STEP-READING in `duties.rs`).
     Listing {
         plane: Plane,
         volume: VolumeId,

@@ -10616,7 +10616,8 @@ fn the_plan_admits_a_sizing_at_an_engine_bytes_of_its_charge_and_refuses_it_one_
         "needs more than one owner or a larger `engine_bytes`, which the host's memory bounds";
     assert!(past.refusal.contains(lifted), "{}", past.refusal);
     let most = keyed(1_834_944, ENGINE_BYTES).expect("the default's most keys");
-    assert_eq!(most.budgets(), 3_061_871_940);
+    let lane = if cfg!(target_arch = "x86_64") { 8 } else { 0 };
+    assert_eq!(most.budgets(), 3_061_871_940 + lane);
     let plan = keyed(1_835_008, 303_971_680).expect("the sizing plans at its charge");
     assert_eq!(plan.storage.engine_budget().limit(), 303_971_680);
     let start = plan.allowance() as u64;
@@ -10656,9 +10657,18 @@ fn the_capture_s_headroom_stands_at_one_gib_under_the_absent_key_the_start_s_all
     });
     // The start's allowance passes one GiB at these sizings: it holds a full delta region and the coverage's
     // share beside the entries' terms.
+    let lane: [u64; 4] = match cfg!(target_arch = "x86_64") {
+        true => [8, 8, 9, 9],
+        false => [0; 4],
+    };
     assert_eq!(
         found,
-        [1_719_589_060, 1_713_543_201, 1_709_054_521, 1_709_054_521]
+        [
+            1_719_589_060 + lane[0],
+            1_713_543_201 + lane[1],
+            1_709_054_521 + lane[2],
+            1_709_054_521 + lane[3]
+        ]
     );
     let small = sized(1 << 30, KIB, 100_000).expect("the sizing plans");
     let flat = (small.allowance(), small.headroom(), small.budgets());

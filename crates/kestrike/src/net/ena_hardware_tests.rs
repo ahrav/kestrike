@@ -628,10 +628,6 @@ impl<C: CallerStage<TestPlatform>> CallerStage<TestPlatform> for Edges<'_, C> {
         self.0.stop()
     }
 
-    fn holds(&self, bdf: &str) -> bool {
-        self.0.holds(bdf)
-    }
-
     fn detach(&mut self, undone: &Unregistered<'_>) -> Result<(), C::Error> {
         self.0.detach(undone)
     }

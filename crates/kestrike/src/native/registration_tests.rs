@@ -693,11 +693,15 @@ pub(super) fn release(arena: BufferArena<TestPlatform>) -> Result<Released, u32>
 }
 
 /// Counts containment requests and opens a stall gate on the first.
-pub(crate) struct Recorder(Mutex<u32>, Mutex<Option<Sender<()>>>);
+pub(crate) struct Recorder(Mutex<u32>, Mutex<Option<Sender<()>>>, bool);
 
 impl Recorder {
     pub(crate) fn new() -> Self {
-        Self(Mutex::default(), Mutex::default())
+        Self(Mutex::default(), Mutex::default(), false)
+    }
+
+    pub(crate) fn leaving() -> Self {
+        Self(Mutex::default(), Mutex::default(), true)
     }
 
     pub(crate) fn requests(&self) -> u32 {
@@ -711,6 +715,10 @@ impl Supervisor for Recorder {
         if let Some(gate) = self.1.lock().unwrap().take() {
             gate.send(()).unwrap();
         }
+    }
+
+    fn leaves(&self) -> bool {
+        self.2
     }
 }
 

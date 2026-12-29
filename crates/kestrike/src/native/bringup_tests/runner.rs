@@ -397,8 +397,8 @@ const OWNER: &str = concat!(
     "the_runner_claims_the_network_function_alone_over_an_owner_s_inventory",
 );
 
-/// What a start of the runner over an owner's inventory left: how the call ended; its asks for the network function's stop, with that function's command register; the controller's command register; and the caller's hold that the release handed a stop of the allowed functions, `None` where the release called no such stop.
-type Owned = (Result<u8, String>, Remains, Option<u16>, Option<bool>);
+/// What a start of the runner over an owner's inventory left: how the call ended; its asks for the network function's stop, with that function's command register; the controller's command register; and whether the release called the stop of the allowed functions.
+type Owned = (Result<u8, String>, Remains, Option<u16>, bool);
 
 /// One start of the runner on a thread of its own, over a fresh scripted process whose inventory is an owner's: it records the volume's controller beside the port, and the scripted host shows that controller on `vfio-pci` with its bus mastering on. The start hands the scripted caller's stage, and the script then holds the environment's list to the controller ahead of the interface; where `alone`, it hands the unit stage, which brings no device, and the script holds that list to the interface alone. The thread tells what the start left where the runner's call leaves its frame, and the park's notice where the runner parks.
 fn owned(ending: Ending, alone: bool) -> mpsc::Receiver<Result<Owned, String>> {
@@ -421,8 +421,13 @@ fn owned(ending: Ending, alone: bool) -> mpsc::Receiver<Result<Owned, String>> {
         })));
         let supervisor = process.supervisor.clone();
         let ended = started(&mut process, supervisor, ending, alone);
-        let handed = process.script.handed.get();
-        let _ = told.send(Ok((ended, left(&process), command_at(&controller), handed)));
+        let allowed = process.script.allowed.get();
+        let _ = told.send(Ok((
+            ended,
+            left(&process),
+            command_at(&controller),
+            allowed,
+        )));
     });
     // A parked thread stands for the life of its process.
     std::mem::forget(start);
@@ -431,7 +436,7 @@ fn owned(ending: Ending, alone: bool) -> mpsc::Receiver<Result<Owned, String>> {
 
 /// The runner over an owner's inventory, which records the volume's controller beside the port. The runner's claim is the network function's alone: it claims over the inventory with no controller recorded, which the stages' claim takes, and it starts over the inventory whole, so the environment's stage is given both functions. A served start returns its body's value behind its port's stop. A start refused at its registration ends with that refusal, behind the one ask for the network function's stop, which reads back, and which the release makes at its port's stop stage, ahead of the environment's finish and the arena's release: the refused start's release reads the port's stop, the environment's finish and the arena's release. Under the runner's claim that stage speaks of the network function alone and the release makes no stop of the functions the environment was allowed: the script's stop of the allowed functions is called for neither start. The controller's command register reads as it stood, bus mastering on: neither the runner nor the release writes it, and it is left to its caller's stage.
 ///
-/// The case rejects a runner that claims over its start's whole inventory: the stages' claim refuses an inventory that records a storage controller, and each start then ends at the refused claim, ahead of every stage. It rejects a runner that starts over the inventory it claimed with: the environment's stage is then given a list without the controller, which the script refuses. It rejects a release that runs its stop of the allowed functions under a claim: that stop is then handed a hold. And it rejects a release that makes no stop under a claim: the refused start's release then names no port's stop.
+/// The case rejects a runner that claims over its start's whole inventory: the stages' claim refuses an inventory that records a storage controller, and each start then ends at the refused claim, ahead of every stage. It rejects a runner that starts over the inventory it claimed with: the environment's stage is then given a list without the controller, which the script refuses. It rejects a release that runs its stop of the allowed functions under a claim: that stop is then called. And it rejects a release that makes no stop under a claim: the refused start's release then names no port's stop.
 #[cfg_attr(
     miri,
     ignore = "reads the overflow user ID for its scratch base, which Miri's isolation refuses"
@@ -458,7 +463,7 @@ fn the_runner_claims_the_network_function_alone_over_an_owner_s_inventory() {
         ];
         for (row, ending, ended, network) in rows {
             let told = owned(ending, false).recv_timeout(PROMPT);
-            let left: Owned = (ended, network, Some(LIVE), None);
+            let left: Owned = (ended, network, Some(LIVE), false);
             assert_eq!(told, Ok(Ok(left)), "{row}");
         }
     });
@@ -469,9 +474,9 @@ const EDGED: &str = concat!(
     "the_page_edge_wrapper_hands_the_bring_up_its_role_s_refused_claim_ahead_of_every_stage",
 );
 
-/// The runner through the page-edge wrapper, as the hardware cases' roles start it, with a stage that claims its controller, as an owner's stage does, over an owner's inventory. Another device took the recorded address: the PCI pair that the host of the stage's claim shows there is not the recorded one. The stage's claim refuses, and the wrapper hands the bring-up that refusal: the runner's call ends with the start's error of a refused claim and a release of no stage. No stage of the script ran, so the environment's stage was given no address; no stop of the network function is asked, and its command register reads as the fixture made it; nothing was reserved; and the stage holds no claim. With the recorded pair at the address the same start passes its claim and ends where the script refuses it, at the registration, behind the one ask for the network function's stop, which reads back, and the stage holds its claim: the first start's refusal is the pair's and not the scene's. Through the wrapper that second start's stage also hears of the arena's and the environment's stages, each behind its completion and in that order, gets its one call between the finish and the arena's release, which tells it of no view, and answers that it holds the recorded controller. Each start runs on the child's own thread, over a fresh scripted process.
+/// The runner through the page-edge wrapper, as the hardware cases' roles start it, with a stage that claims its controller, as an owner's stage does, over an owner's inventory. Another device took the recorded address: the PCI pair that the host of the stage's claim shows there is not the recorded one. The stage's claim refuses, and the wrapper hands the bring-up that refusal: the runner's call ends with the start's error of a refused claim and a release of no stage. No stage of the script ran, so the environment's stage was given no address; no stop of the network function is asked, and its command register reads as the fixture made it; nothing was reserved; and the stage holds no claim. With the recorded pair at the address the same start passes its claim and ends where the script refuses it, at the registration, behind the one ask for the network function's stop, which reads back, and the stage holds its claim: the first start's refusal is the pair's and not the scene's. Through the wrapper that second start's stage also hears of the arena's and the environment's stages, each behind its completion and in that order, and gets its one call between the finish and the arena's release, which tells it of no view. Each start runs on the child's own thread, over a fresh scripted process.
 ///
-/// The case rejects a wrapper that keeps the trait's default claim, which claims nothing: the first start then runs the arena's and the environment's stages and ends with the registration's refusal in the claim's place, and the second start's stage holds no claim. It rejects a wrapper that asks the stage's claim and drops its refusal, and one that asks the stage's claim at its attach, behind the arena, the environment and the registration: under each the first start ends with the registration's refusal. It rejects a wrapper that keeps one of the trait's three other defaults: the second start's stage then hears of no completed stage, gets no call ahead of the arena's release, or answers through the wrapper that it holds nothing.
+/// The case rejects a wrapper that keeps the trait's default claim, which claims nothing: the first start then runs the arena's and the environment's stages and ends with the registration's refusal in the claim's place, and the second start's stage holds no claim. It rejects a wrapper that asks the stage's claim and drops its refusal, and one that asks the stage's claim at its attach, behind the arena, the environment and the registration: under each the first start ends with the registration's refusal. It rejects a wrapper that keeps the trait's default of `completed` or of `ahead_of_arena_release`: the second start's stage then hears of no completed stage or gets no call ahead of the arena's release.
 #[cfg_attr(
     miri,
     ignore = "reads the overflow user ID for its scratch base, which Miri's isolation refuses"
@@ -530,7 +535,7 @@ fn the_page_edge_wrapper_hands_the_bring_up_its_role_s_refused_claim_ahead_of_ev
         );
         assert!(!process.latched(), "the start reserved nothing");
         assert!(process.caller.claimed.is_none(), "the stage holds no claim");
-        let (ended, mut process, _owner) = edged(nvme.pci);
+        let (ended, process, _owner) = edged(nvme.pci);
         let released = "Ok(ReleaseReport { stages: [PortStop, EnvironmentFinish, ArenaRelease] })";
         let refusal = planted(Stage::Registration);
         let refused = format!("the start failed at {refusal:?}: {released}");
@@ -558,10 +563,6 @@ fn the_page_edge_wrapper_hands_the_bring_up_its_role_s_refused_claim_ahead_of_ev
             [false],
             "the stage's one call ahead of the arena's release, told of no view"
         );
-        assert!(
-            Edges(&mut process.caller).holds(&nvme.bdf),
-            "the stage's hold of the recorded controller, asked through the wrapper"
-        );
     });
 }
 
@@ -581,7 +582,7 @@ const ALONE: &str = concat!(
 fn the_runner_starts_a_stage_that_brings_no_device_over_the_record_with_no_controller() {
     run_in_scratch(ALONE, CHILD, || {
         let told = owned((None, None, false), true).recv_timeout(PROMPT);
-        let left: Owned = (Ok(SERVED), (0, Some(QUIET)), Some(LIVE), None);
+        let left: Owned = (Ok(SERVED), (0, Some(QUIET)), Some(LIVE), false);
         assert_eq!(told, Ok(Ok(left)));
     });
 }

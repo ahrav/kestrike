@@ -929,7 +929,9 @@ Pull requests and pushes to `main` run, in dependency order:
    since a refused build leaves the kernel library to build again. The
    lab step's directory is the run's own: the lane makes it under the
    checkout's `target` and removes it at its end, so no lane of another
-   checkout builds a binary there or holds its build lock.
+   checkout builds a binary there or holds its build lock. A lane that
+   is killed with no handler run leaves its directory under `target`,
+   which a clean of the checkout takes.
 
    The step's limits. Under the cfg clippy lints the targets of that
    one package and the library of each workspace crate it depends on,
@@ -2181,7 +2183,10 @@ when the step's test selection or the nightly pin changes.
   `member_drain_seconds`, the longest the member's two output pipes hold the
   guest case after the member ends. The guest needs a Linux 5.14 or later
   kernel, an `ip` of iproute2 6.2.0 or newer as the first `ip` of
-  `/usr/sbin`, `/usr/bin`, `/sbin` and `/bin`, searched in that order, with
+  `/usr/sbin`, `/usr/bin`, `/sbin` and `/bin`, searched in that order, which
+  prints the kernel's own message for a request the kernel refuses, as
+  `Error: Proxy neighbour entry not found.` for an absent proxy entry, which
+  its version line does not show, with
   the `ip` on `PATH` printing the same version line, `unshare`, `mount`,
   `umount`, the dummy and veth link
   types, IPv6 with policy routing, and user, network and mount
@@ -2197,7 +2202,13 @@ when the step's test selection or the nightly pin changes.
   prints `guest-binder: ip version <line>`, and fails where the `ip` on its
   `PATH` prints another line, so the lane's console shows the version of the
   tool a capture starts. The cases of the workspace lane are scripted and
-  run no `ip`; the read of the tool below 6.10.0 rests on the upstream
+  run no `ip`, but for
+  `bind::proxy_lookup_tests::the_host_s_own_ip_tells_a_not_found_from_a_device_the_host_lacks`,
+  which runs the first `ip` of those four directories where a bind admits its
+  version, it prints the kernel's message for an absent entry, no proxy entry
+  of 198.51.100.1 or 198.51.100.2 stands on `lo` or on no device and no device
+  is named `ks-no-device`, and runs no body on any other host; the read of
+  the tool below 6.10.0 rests on the upstream
   source at the tags `v6.1.0`, `v6.2.0` and `v6.10.0` and on the reader's
   refusals, and no distribution's package was read. A measured run over 360
   seconds needs a separately reviewed
@@ -5870,7 +5881,9 @@ group can write, as one made under a umask of 002, a case of such a row that
 takes the scratch root panics until that write bit is cleared. A target
 directory with further new directories above it needs those cleared once by
 hand. The lanes have one: `scripts/rust-lane.sh` puts each target directory
-in `$HOME/.cache/kestrike-target`, which Cargo makes with the first build,
+in `$HOME/.cache/kestrike-target`, which Cargo makes with the first build
+(the lab step's is a directory that each run makes under the checkout's
+`target` and removes),
 and on a host where `$HOME/.cache` did not exist before that build Cargo
 makes that directory too, with the same mode. So on a host whose lanes run
 under a umask of 002, run
