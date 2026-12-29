@@ -3877,7 +3877,7 @@ fn proc_below_the_mount(
 fn through_a_proc_mount(base: &Path) {
     let state = state_dir(base, 0o700);
     let mount = base.join("else where");
-    std::fs::create_dir_all(mount.join("self/fd")).unwrap();
+    crate::bind::fixture::owner_dir(mount.join("self/fd")).unwrap();
     PROC_MOUNT.set(Some(mount.clone()));
     let through = mount.join("self/fd/7");
     std::os::unix::fs::symlink(&state, &through).unwrap();
