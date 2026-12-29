@@ -1627,7 +1627,11 @@ pub fn short_pool<R, E>(
     held: Option<&HeldStart>,
     free: &NodePages,
 ) -> Option<String> {
-    if matches!(&ended.release, Err(held) if held.cause.unported()) {
+    let unprobed = matches!(
+        &ended.body,
+        Err(StartError::Environment(EnvError::Unprobed { .. }))
+    );
+    if unprobed || matches!(&ended.release, Err(held) if held.cause.unported()) {
         let count = free
             .total()
             .map_or("an unread count of".to_owned(), |free| free.to_string());
