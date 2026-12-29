@@ -48,7 +48,7 @@ use crate::storage::{
 
 const EBS: AttachShape = AttachShape::EBS;
 
-const QUICK_BOUND: BoundConfig = BoundConfig {
+pub(in crate::soak) const QUICK_BOUND: BoundConfig = BoundConfig {
     clock_wait: Duration::ZERO,
     ..SMOKE_BOUND
 };
@@ -5099,7 +5099,7 @@ impl Attaching<'static, TestPlatform, crate::storage::device::Scripted> for Step
         Ok(disk)
     }
 
-    fn stopped(&mut self) {
+    fn stopped(&mut self, _released: crate::bind::ArenaReleased) {
         self.stops.push(self.builds.len());
     }
 
@@ -6389,6 +6389,11 @@ impl<'l> Attaching<'l, TestPlatform, crate::storage::device::Scripted> for Singl
         shape: &AttachShape,
     ) -> Result<(Storage<TestPlatform>, BufferArena<TestPlatform>), String> {
         self.built.build(shape)
+    }
+
+    fn stopped(&mut self, released: crate::bind::ArenaReleased) {
+        self.built.stops.push(self.built.builds.len());
+        Attaching::<crate::storage::LinuxPlatform, _>::stopped(&mut self.shipped, released);
     }
 
     fn first_shape(&self) -> AttachShape {

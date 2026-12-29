@@ -412,7 +412,7 @@ fn inspected(
     })?;
     let concluded = concluded(stepped, |watchdog| env.finish(watchdog), || release(arena));
     if concluded.is_ok() {
-        start.stopped();
+        start.unattached();
     }
     concluded
 }

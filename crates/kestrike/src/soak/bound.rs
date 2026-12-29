@@ -10,8 +10,8 @@ use super::run_lines::{RecordedHost, concluded_line, run_line};
 use super::store::{Hold, Locked, Opened, Prepared, SoakClient, VolumeLabel};
 use super::{Closed, Ended, Receipt, ReceiptError, SMOKE, Soak, SoakConfig, SoakFailure};
 use crate::bind::{
-    CROSSING, HeldStart, Host, MAPPINGS_NAME, Mappings, MappingsError, NvmeBinding, OwnerLock,
-    Trusted, held_authority_directory, shell_word,
+    ArenaReleased, CROSSING, HeldStart, Host, MAPPINGS_NAME, Mappings, MappingsError, NvmeBinding,
+    OwnerLock, Trusted, held_authority_directory, shell_word,
 };
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
 use crate::failover::records::Reach;
@@ -891,7 +891,7 @@ fn bound_run<'l, W: Write>(
     let finished = torn_down(watchdog, |watchdog| env.finish(watchdog), || release(arena));
     let finished = finished.and_then(|()| match steps.held {
         Some(start) => {
-            start.stopped();
+            start.unattached();
             start.ended()
         }
         None => Ok(()),
@@ -981,7 +981,7 @@ pub(super) trait Attaching<'l, P: Platform, N: Native> {
 
     fn build(&mut self, shape: &AttachShape) -> Result<(Storage<P>, BufferArena<P>), String>;
 
-    fn stopped(&mut self) {}
+    fn stopped(&mut self, released: ArenaReleased);
 
     /// The caller must use this shape to build the storage and arena for [`attach_and_drive`].
     fn first_shape(&self) -> AttachShape;
@@ -1051,11 +1051,7 @@ impl<'l, N: Native> Attaching<'l, LinuxPlatform, N> for Shipped<'l, '_, N> {
         let Some(start) = self.held.as_deref_mut() else {
             return attach();
         };
-        let attached = start.opening(nvme, attach);
-        if attached.is_err() {
-            start.stopped();
-        }
-        attached
+        start.attaching(nvme, attach)
     }
 
     fn build(
@@ -1074,9 +1070,9 @@ impl<'l, N: Native> Attaching<'l, LinuxPlatform, N> for Shipped<'l, '_, N> {
         }
     }
 
-    fn stopped(&mut self) {
+    fn stopped(&mut self, released: ArenaReleased) {
         if let Some(start) = self.held.as_deref_mut() {
-            start.stopped();
+            start.stopped(released);
         }
     }
 
@@ -1150,7 +1146,7 @@ pub(super) fn attach_and_drive<'l, 'c, P: Platform, N: Native, W: Write>(
         return Err(cleaned.join("; "));
     }
     drop(storage);
-    steps.stopped();
+    steps.stopped(ArenaReleased::behind_stop());
     let (mut storage, arena) = steps.build(&selected)?;
     let mut registration = steps.register(env, &arena)?;
     unasked()?;

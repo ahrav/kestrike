@@ -7,7 +7,7 @@ use super::super::acceptance::{Judged, Unjudged, concluded, limits, reserved, st
 use super::super::bound::{Recorded, inspection_arena, recorded, release};
 use super::{HeldRefusal, PAGE_BYTES, Start, Unadmitted, admitted};
 use crate::bind::authority_tests::Setup;
-use crate::bind::{BOOT_MARK_NAME, HELD_RECORD_NAME, NvmeBinding};
+use crate::bind::{ArenaReleased, BOOT_MARK_NAME, HELD_RECORD_NAME, NvmeBinding};
 use crate::native::{Environment, registration_tests};
 use crate::storage::device::{Live, Scripted, recorded_attach};
 use crate::storage::test_platform::TestPlatform;
@@ -198,7 +198,7 @@ fn ran_in(rig: &Rig, start: &mut Start<'_>, record_behind: bool) -> Ran {
     let judged = stepped
         .and_then(|stepped| concluded(stepped, |watchdog| env.finish(watchdog), || release(arena)));
     if judged.is_ok() {
-        start.stopped();
+        start.unattached();
     }
     let ended = start.ended();
     let at_connect = seen.borrow_mut().take();
@@ -372,17 +372,12 @@ fn a_bound_run_s_attach_stands_marked_and_recorded_at_each_connect_and_its_secon
         .expect("the first attach");
     drop(stop(disk, registration, SMOKE.patience).expect("the proven stop"));
     let unproven = steps.held.as_deref_mut().unwrap().build();
-    let stays = format!(
-        "held memory: the first arena's file in {} stays: its controller's stop is not proven",
-        made.path().display()
-    );
-    let both = vec![("arena".to_owned(), 8192), (LIBRARY.to_owned(), 4096)];
     assert_eq!(
         (unproven, rig.held()),
-        (Err(stays), vec![("0".to_owned(), both)]),
+        (Err(untold(&made)), two_files()),
         "a second build that hears of no proven stop is refused, and the first arena's file stands"
     );
-    steps.stopped();
+    steps.stopped(ArenaReleased::behind_stop());
     let rebuilt = steps.held.as_deref_mut().unwrap().build();
     assert_eq!(
         (rebuilt, rig.held()),
@@ -394,6 +389,13 @@ fn a_bound_run_s_attach_stands_marked_and_recorded_at_each_connect_and_its_secon
          the library's"
     );
     made.mapped("arena", 4096, |_| Ok(())).unwrap();
+    let again = steps.held.as_deref_mut().unwrap().build();
+    let second_arena = vec![("arena".to_owned(), 4096), (LIBRARY.to_owned(), 4096)];
+    assert_eq!(
+        (again, rig.held()),
+        (Err(untold(&made)), vec![("0".to_owned(), second_arena)]),
+        "one told stop permits one unlink: a further build is refused, and the second arena's file stands"
+    );
     watch();
     let mut registration = registration_tests::ready(&env, &arena);
     let disk = steps
@@ -415,7 +417,7 @@ fn a_bound_run_s_attach_stands_marked_and_recorded_at_each_connect_and_its_secon
         "an attached start ends with nothing done"
     );
     assert_eq!(rig.held().len(), 1, "and its directory stands");
-    start.stopped();
+    start.unattached();
     assert_eq!(start.ended(), Ok(()));
     assert_eq!((rig.stands(), rig.held()), ((None, None), Vec::new()));
 }
@@ -530,4 +532,175 @@ fn the_acceptance_mode_ends_a_start_under_a_mark_with_no_record_at_status_1_with
             "the mark stands as it stood, and the fixture's pool holds no directory"
         );
     }
+}
+
+fn untold(made: &crate::bind::HeldMemory) -> String {
+    format!(
+        "held memory: the first arena's file in {} stays: no proven stop of its controller is told",
+        made.path().display()
+    )
+}
+
+fn two_files() -> Listing {
+    let files = vec![("arena".to_owned(), 8192), (LIBRARY.to_owned(), 4096)];
+    vec![("0".to_owned(), files)]
+}
+
+fn built_once<'l>(rig: &'l Rig) -> (Start<'l>, crate::bind::HeldMemory) {
+    let mut start = start(rig);
+    start.build().unwrap();
+    let made = start.files().unwrap().made().unwrap().clone();
+    made.mapped("arena", 8192, |_| Ok(())).unwrap();
+    made.mapped(LIBRARY, 4096, |_| Ok(())).unwrap();
+    (start, made)
+}
+
+#[test]
+fn a_second_build_ahead_of_any_attach_is_refused_and_the_arena_s_file_stands() {
+    let rig = Rig::new("0000:6a:1a.2");
+    let (mut start, made) = built_once(&rig);
+    assert_eq!(
+        (start.build(), rig.held()),
+        (Err(untold(&made)), two_files()),
+        "a second build of a start that attached nothing and was told of no stop. A build that unlinks \
+         wherever no attach stands open gives the mapped arena's pages back"
+    );
+}
+
+#[test]
+fn a_build_behind_a_refused_attach_is_refused_by_the_shipped_steps_and_the_start_ends_clean() {
+    use super::super::bound::{Attaching, SPDK, Shipped};
+    use super::super::bound_tests::{QUICK_BOUND, shipped};
+    use super::super::{SMOKE, SoakConfig};
+    use crate::storage::device::{recorded_serving_attach, scripted_attached};
+    let bdf = "0000:6a:1a.3";
+    let rig = Rig::over(recorded_serving_attach(bdf));
+    let (mut start, made) = built_once(&rig);
+    let refused = SoakConfig {
+        body_cap: usize::MAX,
+        ..SMOKE
+    };
+    let seen = Rc::new(RefCell::new(None));
+    let (at, state) = (Rc::clone(&seen), rig.setup.state.clone());
+    Scripted::on_connect(Box::new(move || {
+        let entry = |name: &str| fs::read_to_string(state.join(name)).ok();
+        *at.borrow_mut() = Some((entry(BOOT_MARK_NAME), entry(HELD_RECORD_NAME)));
+    }));
+    Scripted::unconnected(false);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut steps = Shipped {
+        held: Some(&mut start),
+        built: (&refused, &QUICK_BOUND, crate::storage::test_recovery()),
+        ..shipped(&rig.setup, &rig.nvme)
+    };
+    let mut registration = registration_tests::ready(&env, &arena);
+    let attached = steps.attach(&mut registration, SPDK).map(drop);
+    let whole = rig.record(&[(0, &[("arena", 8192), (LIBRARY, 4096)])]);
+    assert_eq!(
+        (attached.is_err(), scripted_attached(bdf), seen.take()),
+        (true, false, Some((Some(rig.boot.clone()), Some(whole)))),
+        "premise: the connect was refused behind the mark and the whole record, and left no controller \
+         attached: {attached:?}"
+    );
+    let shape = steps.first_shape();
+    let built = steps.build(&shape).map(drop);
+    drop(steps);
+    drop(registration);
+    assert_eq!(
+        (built, rig.held()),
+        (Err(untold(&made)), two_files()),
+        "a build behind a refused attach, through the steps the run ships, ahead of its storage. A \
+         refused attach that grants the rebuild reaches the storage's own refusal with the arena's file \
+         gone"
+    );
+    assert_eq!(start.ended(), Ok(()));
+    assert_eq!(
+        (rig.stands(), rig.held()),
+        ((None, None), Vec::new()),
+        "an attach that left no controller attached ends clean"
+    );
+}
+
+#[test]
+fn an_attach_asked_while_a_controller_of_the_start_is_attached_is_refused_and_changes_nothing() {
+    let rig = Rig::new("0000:6a:1a.4");
+    let (mut start, made) = built_once(&rig);
+    (start.opening(&rig.nvme, || Ok::<(), String>(()))).unwrap();
+    let at_first = rig.stands();
+    made.mapped("library-1", 4096, |_| Ok(())).unwrap();
+    let opened = std::cell::Cell::new(0);
+    let second = start.opening(&rig.nvme, || {
+        opened.set(opened.get() + 1);
+        Ok::<(), String>(())
+    });
+    assert_eq!(
+        (second.is_err(), opened.get(), rig.stands() == at_first),
+        (true, 0, true),
+        "(whether the second attach is refused; the times its open ran; whether the mark and the record \
+         stand as the first attach left them): {second:?}"
+    );
+    let three = [("arena", 8192), (LIBRARY, 4096), ("library-1", 4096)];
+    let files: Vec<(String, u64)> = three.map(|(name, bytes)| (name.to_owned(), bytes)).to_vec();
+    assert_eq!(
+        (
+            start.build(),
+            start.ended(),
+            rig.stands() == at_first,
+            rig.held()
+        ),
+        (
+            Err(untold(&made)),
+            Ok(()),
+            true,
+            vec![("0".to_owned(), files)]
+        ),
+        "the refused attach grants no rebuild and no clean end: (a second build; the end; the mark and \
+         the record; the directory)"
+    );
+}
+
+#[test]
+fn the_run_s_steps_are_told_of_a_stop_at_one_place_behind_the_stop_the_release_and_the_drain() {
+    use crate::oracle::guard_tests::{sources, tokens};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut found = Vec::new();
+    sources(&root, &root, &mut found);
+    let told = "ArenaReleased::behind_stop(";
+    let mut callers: Vec<&str> = (found.iter())
+        .filter(|(_, text)| text.contains(told))
+        .map(|(name, _)| name.as_str())
+        .collect();
+    callers.sort_unstable();
+    assert_eq!(
+        callers,
+        ["soak/bound.rs", "soak/held_tests.rs"],
+        "the sources that make the word of a proven stop: the run's steps, and these cases"
+    );
+    let (_, source) = (found.iter())
+        .find(|(name, _)| name == "soak/bound.rs")
+        .unwrap();
+    assert_eq!(source.matches(told).count(), 1, "the steps make it once");
+    let text = &source[source.find("\npub(super) fn attach_and_drive<").unwrap()..];
+    let body = tokens(&text[..text.find("\n}\n").unwrap()]).concat();
+    let parts: Vec<&str> = body
+        .split("steps.stopped(ArenaReleased::behind_stop());")
+        .collect();
+    let [ahead, behind] = parts[..] else {
+        panic!("the body tells its steps once: {body}");
+    };
+    let order = [
+        "letwatchdog=stop(disk,registration,config.patience)?;",
+        "[release(arena),drain(&mutstorage)]",
+        "if!cleaned.is_empty(){returnErr(",
+    ];
+    let at: Vec<Option<usize>> = order.iter().map(|step| ahead.find(step)).collect();
+    assert!(
+        at.iter().all(Option::is_some) && at.is_sorted(),
+        "the stop, the release with the drain, and the return behind a failed one stand ahead of the \
+         word, in that order: {at:?}: {ahead}"
+    );
+    assert!(
+        behind.starts_with("let(mutstorage,arena)=steps.build(&selected)?;"),
+        "the second build is the next statement: {behind}"
+    );
 }

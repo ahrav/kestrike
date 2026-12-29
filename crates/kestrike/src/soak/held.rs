@@ -3,10 +3,9 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use crate::bind::{
-    BootMark, BootMarkRefusal, HeldEntry, HeldRecord, HeldStart, Host, NodePages, NvmeBinding,
-    OwnerLock,
+    ArenaReleased, BootMark, BootMarkRefusal, HeldEntry, HeldRecord, HeldStart, Host, NodePages,
+    NvmeBinding, OwnerLock,
 };
-use crate::storage::device::ARENA;
 
 pub(super) const POOL: &str = "/dev/hugepages";
 
@@ -118,6 +117,7 @@ pub(super) struct Start<'l> {
     built: bool,
     recorded: bool,
     attached: bool,
+    rebuild: Option<ArenaReleased>,
     done: bool,
 }
 
@@ -234,6 +234,7 @@ pub(super) fn admitted<'l>(
         built: false,
         recorded: false,
         attached: false,
+        rebuild: None,
         done: false,
     })
 }
@@ -244,18 +245,19 @@ impl Start<'_> {
     }
 
     pub(super) fn build(&mut self) -> Result<(), String> {
+        let built = std::mem::replace(&mut self.built, true);
         let made = self.files.as_ref().and_then(HeldStart::made);
-        let (true, Some(made)) = (std::mem::replace(&mut self.built, true), made) else {
+        let (true, Some(made)) = (built, made) else {
             return Ok(());
         };
         let stays = |why: &dyn fmt::Display| {
             let at = made.path().display();
             format!("held memory: the first arena's file in {at} stays: {why}")
         };
-        if self.attached {
-            return Err(stays(&"its controller's stop is not proven"));
-        }
-        made.unlink_released(ARENA).map_err(|error| stays(&error))
+        let Some(released) = self.rebuild.take() else {
+            return Err(stays(&"no proven stop of its controller is told"));
+        };
+        made.unlink_arena(released).map_err(|error| stays(&error))
     }
 
     pub(super) fn mark(&mut self) -> Result<(), String> {
@@ -311,13 +313,43 @@ impl Start<'_> {
         device: &NvmeBinding,
         open: impl FnOnce() -> Result<T, E>,
     ) -> Result<T, E> {
+        self.idle()?;
         self.mark()?;
         self.record(device)?;
+        self.rebuild = None;
         self.attached = true;
         open()
     }
 
-    pub(super) fn stopped(&mut self) {
+    pub(super) fn attaching<T, E: From<String>>(
+        &mut self,
+        device: &NvmeBinding,
+        open: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.idle()?;
+        let opened = self.opening(device, open);
+        if opened.is_err() {
+            self.attached = false;
+        }
+        opened
+    }
+
+    fn idle(&self) -> Result<(), String> {
+        match self.attached {
+            true => Err(
+                "held memory: an attach is asked while a controller of this start is attached"
+                    .to_owned(),
+            ),
+            false => Ok(()),
+        }
+    }
+
+    pub(super) fn stopped(&mut self, released: ArenaReleased) {
+        self.attached = false;
+        self.rebuild = Some(released);
+    }
+
+    pub(super) fn unattached(&mut self) {
         self.attached = false;
     }
 

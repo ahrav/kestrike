@@ -587,6 +587,7 @@ pub(crate) use held_directory::{
     CALLS, EXCHANGE_ERRNO, INTERRUPTED, PINNED, UNEXAMINED, UNREAD, UNREPORTED,
 };
 pub use held_directory::{HeldDirectory, reaches_held};
+pub(crate) use held_memory::ArenaReleased;
 #[cfg(test)]
 pub(crate) use held_memory::ScratchStart;
 pub use held_memory::{Held, HeldMemory, HeldStart, SWEPT, Standing};

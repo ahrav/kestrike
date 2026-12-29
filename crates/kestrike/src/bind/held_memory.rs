@@ -29,6 +29,7 @@ use std::sync::{Arc, OnceLock};
 use super::held_directory::HeldDirectory;
 use super::local_fs;
 use super::lock::OwnerLock;
+use crate::storage::device::ARENA;
 
 const PREFIX: &str = "kestrike-held-";
 
@@ -38,6 +39,14 @@ const LIBRARY_PATH: usize = 4096 - 34;
 /// The native library's start unlinks each unlocked entry of its hugepage directory whose name contains
 /// this text.
 pub const SWEPT: &str = "map_";
+
+pub(crate) struct ArenaReleased(());
+
+impl ArenaReleased {
+    pub(crate) fn behind_stop() -> Self {
+        Self(())
+    }
+}
 
 fn named(state: &Metadata) -> String {
     format!("{PREFIX}{:x}-{:x}", state.dev(), state.ino())
@@ -486,10 +495,11 @@ impl HeldMemory {
         listed(&self.0.held)
     }
 
-    /// The caller must verify that every device given the file's pages has stopped, then unmap the file before
-    /// calling `unlink_released`.
-    pub fn unlink_released(&self, name: &str) -> io::Result<()> {
-        self.0.held.unlink(OsStr::new(name))
+    /// The caller must verify that every device given the arena's pages has stopped, then unmap the arena before
+    /// calling `unlink_arena`.
+    pub(crate) fn unlink_arena(&self, released: ArenaReleased) -> io::Result<()> {
+        let ArenaReleased(()) = released;
+        self.0.held.unlink(OsStr::new(ARENA))
     }
 
     pub fn stands(&self) -> io::Result<Held> {
