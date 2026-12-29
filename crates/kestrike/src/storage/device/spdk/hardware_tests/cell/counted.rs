@@ -573,7 +573,7 @@ impl Turned {
             bdf: String::new(),
             nsid: 1,
             sector_size: 4096,
-            capacity: volume_bytes,
+            capacity: volume_bytes.saturating_mul(first.map_or(1, |(owners, _)| u64::from(owners))),
             original_driver: String::new(),
             original_override: None,
             kind: row.kind,
