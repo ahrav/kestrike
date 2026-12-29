@@ -2860,7 +2860,7 @@ the check-planned-transfers-recovery change adds.
 
 A pass shows these properties over one shard, three hosts and the roots'
 bounds and nothing beyond them. Of the Rust, the replay below shows the
-fencer's three sequences, the transfer's job and the serving authority's
+fencer's three sequences, the reconciler's end and mark of the takeover fence, the transfer's job and the serving authority's
 admission on its committed traces and nothing else: the serving Report's
 judgment, the owner's poll and the reclaim have no tenure trace replayed
 against them, and the handoff has two sets. The three traces of
@@ -3052,13 +3052,13 @@ The code and the model differ in seven places the replay states:
 - The model disables `command` from `planDrain` on, and the code admits until
   the withdrawal: the drain's stages are the owner's, outside the replay's
   world. At a draining state the three admissions agree and are `Ok`; the
-  phase has no other reader in the replay.
+  phase is also read for the attempt's stand, which must be a serving attempt's.
 - The model's `transferStart` reads the tenure, `E`, the standby and the
   volume. The code reads more and refuses more: `flip::transferred` refuses a
   record that names no checkpoint, and `Job::Transfer` refuses a volume record
   that is not active, that holds a modification, that enrolls no pair for the
   target, that holds no preemptable pair of the owner, or whose limits for the
-  target do not cover the owner's. `planDrain` therefore writes a checkpoint of
+  target, where both are stated, do not cover the owner's. `planDrain` therefore writes a checkpoint of
   the attempt's session into the shard record and one value of the limits for
   the two hosts into the volume record. It also takes out the spare the
   fixture's record names, since the model's root names none, so the job's read
