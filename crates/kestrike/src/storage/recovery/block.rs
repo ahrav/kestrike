@@ -592,13 +592,16 @@ pub(crate) fn patterned(slot: &[u8], write: BlockWrite, torn: bool) -> Option<(u
 /// `Ok` contains the format ID, writer generation, and role sequence, in that order.
 pub(crate) type RootRead = Result<(FormatId, u64, u64), Undecodable>;
 
-/// Candidate root block lengths are positive multiples of [`UNIT_BYTES`] up to [`MAX_ROOT_UNIT`].
+/// Slot B's candidate block lengths are the positive multiples of [`UNIT_BYTES`] up to [`MAX_ROOT_UNIT`].
 const ROOT_LENGTHS: usize = (MAX_ROOT_UNIT / UNIT_BYTES) as usize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Roots {
     /// Slot A, the block at byte 0.
     pub(crate) a: RootRead,
+    /// `len` counts the bytes examined for slot A. A head with the [`MAGIC`] prefix supplies the length when its
+    /// recorded unit is a positive multiple of [`UNIT_BYTES`] up to [`ROOT_AREA`]; otherwise `len` is [`UNIT_BYTES`].
+    pub(crate) len: usize,
     pub(crate) b: [Option<RootRead>; ROOT_LENGTHS],
 }
 
@@ -613,10 +616,8 @@ pub(crate) fn roots(crc: Crc32c, area: &[u8; ROOT_AREA]) -> Roots {
     let recorded = |at: usize| {
         let head = &area[at..at + UNITS_AT];
         let len = u32::from_le_bytes(field(head, UNIT_AT)) as usize;
-        let admitted = head[..VERSION_AT] == MAGIC
-            && len != 0
-            && len.is_multiple_of(unit)
-            && len <= MAX_ROOT_UNIT as usize;
+        let admitted =
+            head[..VERSION_AT] == MAGIC && len != 0 && len.is_multiple_of(unit) && len <= ROOT_AREA;
         admitted.then_some(len)
     };
     let judge = |at: usize, len: usize, index: u64| {
@@ -633,12 +634,12 @@ pub(crate) fn roots(crc: Crc32c, area: &[u8; ROOT_AREA]) -> Roots {
     let b = std::array::from_fn(|n| {
         let at = (n + 1) * unit;
         let stands = match a {
-            Ok(_) => at == len,
-            Err(_) => recorded(at) == Some(at),
+            Ok(_) if len <= MAX_ROOT_UNIT as usize => at == len,
+            _ => recorded(at) == Some(at),
         };
         stands.then(|| judge(at, at, 1))
     });
-    Roots { a, b }
+    Roots { a, len, b }
 }
 
 impl std::fmt::Display for Roots {
@@ -667,6 +668,12 @@ impl std::fmt::Display for Roots {
             }
         };
         slot(f, "A", 0, &self.a)?;
+        if self.len > MAX_ROOT_UNIT as usize {
+            match self.a {
+                Ok(_) => write!(f, " unit {}", self.len)?,
+                Err(_) => write!(f, " over {} bytes", self.len)?,
+            }
+        }
         let mut found = false;
         for (n, read) in (1..).zip(&self.b) {
             if let Some(read) = read {
