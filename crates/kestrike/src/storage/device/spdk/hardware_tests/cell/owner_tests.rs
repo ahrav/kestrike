@@ -1730,6 +1730,108 @@ fn a_fill_that_fails_behind_a_pending_fill_ends_alone_and_the_later_fills_end_in
     stop(&mut rig, tenure).unwrap();
 }
 
+/// Twelve one-command fills start over a write room of at most ten, and the device holds each write it took.
+/// Each later turn stages the fills that hold a command and the oldest fill that waits for one: the room and
+/// one. The wrong form stages all twelve in each turn.
+#[test]
+fn a_turn_stages_the_fills_that_hold_a_command_and_the_oldest_fill_that_waits_for_one() {
+    use crate::storage::device::sim::Stage;
+    let (fills, turns) = (12, 3);
+    let wide = Shape {
+        concurrency: fills as u32,
+        ..shape()
+    };
+    let scratch = Scratch::new();
+    let arena = wide.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, wide.bytes);
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &wide, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let room = u64::from(idle_room(tenure.volume(), wide.values()));
+    assert!(
+        room + 1 < fills,
+        "a write room of {room} under {fills} fills"
+    );
+    let control = rig.control().expect("the simulated device").clone();
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &wide.classes).expect("a reader");
+    for id in 0..fills {
+        assert_eq!(ops.start(id, request(Op::Fill, 2 * id)), None);
+    }
+    let mut ended = Vec::new();
+    ops.step(&mut ended);
+    let writes = control.ready(Stage::Execute);
+    assert_eq!((writes.len() as u64, ended.len()), (room, 0), "{ended:?}");
+    for &write in &writes {
+        control.hold(write);
+    }
+    for turn in 0..turns {
+        let before = super::ops::STAGINGS.get();
+        ops.step(&mut ended);
+        let staged = super::ops::STAGINGS.get() - before;
+        assert_eq!((staged, ended.len()), (room + 1, 0), "turn {turn}");
+    }
+    for &write in &writes {
+        control.release(write);
+    }
+    let acked: Vec<(u64, Outcome)> = (0..fills).map(|id| (id, Outcome::Acked)).collect();
+    assert_eq!(drained(&mut ops, || {}), acked);
+    drop(ops);
+    stop(&mut rig, tenure).unwrap();
+}
+
+/// Twelve one-command fills start over a write room of at most ten, the device holds each write it took, and the
+/// device is lost. The fills that wait for a command end `Error` in one turn, all of them. The wrong form
+/// stages one waiting fill a turn, also behind one that ended, so they end a turn apart.
+#[test]
+fn a_lost_volume_ends_every_fill_that_waits_for_a_command_in_one_turn() {
+    use crate::storage::device::sim::Stage;
+    let fills = 12;
+    let wide = Shape {
+        concurrency: fills as u32,
+        ..shape()
+    };
+    let scratch = Scratch::new();
+    let arena = wide.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, wide.bytes);
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &wide, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let room = u64::from(idle_room(tenure.volume(), wide.values()));
+    assert!(
+        room + 1 < fills,
+        "a write room of {room} under {fills} fills"
+    );
+    let control = rig.control().expect("the simulated device").clone();
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &wide.classes).expect("a reader");
+    for id in 0..fills {
+        assert_eq!(ops.start(id, request(Op::Fill, 2 * id)), None);
+    }
+    let mut ended = Vec::new();
+    ops.step(&mut ended);
+    let writes = control.ready(Stage::Execute);
+    assert_eq!((writes.len() as u64, ended.len()), (room, 0), "{ended:?}");
+    for &write in &writes {
+        control.hold(write);
+    }
+    control.set_gone();
+    let mut waited = Vec::new();
+    for _ in 0..64 {
+        ops.step(&mut ended);
+        let turn: Vec<(u64, Outcome)> = ended.drain(..).filter(|&(id, _)| id >= room).collect();
+        if !turn.is_empty() {
+            waited.push(turn);
+        }
+        if ops.in_flight() == 0 {
+            break;
+        }
+    }
+    let lost: Vec<(u64, Outcome)> = (room..fills).map(|id| (id, Outcome::Error)).collect();
+    assert_eq!(waited, [lost], "the turns in which a waiting fill ended");
+    drop(ops);
+    assert!(tenure.volume().is_lost());
+    let _ = stop(&mut rig, tenure);
+}
+
 /// The request passed to `start` determines the stored key and pattern. After `prepare` for key 1 and `start` for key 2, key 2 yields `Outcome::Hit` and key 1 yields `Outcome::Miss`. Reading key 0 with class 1 yields `Outcome::Mismatched`.
 #[test]
 fn a_prepared_fill_writes_the_pattern_of_the_request_that_starts() {

@@ -517,8 +517,8 @@ fn a_plan_of_2_048_slots_holds_them_in_one_shard_with_the_bytes_and_the_layout_o
         charges.index,
         charges.startup,
     );
-    assert_eq!(charged, (4096, 325_536, 94_632, 1024));
-    assert_eq!(charges.total(), Some(425_288));
+    assert_eq!(charged, (4096, 325_544, 94_632, 1024));
+    assert_eq!(charges.total(), Some(425_296));
 }
 
 /// The serving gate admits the lab configuration's plan: its storage, its arena and its command table's depth
@@ -3980,9 +3980,10 @@ struct Popular {
     gap: u64,
     rolls: bool,
     through: bool,
+    ttl_ms: u32,
 }
 
-/// Each PUT of [`popular_reads`] requests an object lifetime of one hour.
+/// PUTs in [`popular_reads`] request a one-hour object lifetime when `cell.ttl_ms` equals `POPULAR_TTL_MS`.
 const POPULAR_TTL_MS: u32 = 3_600_000;
 
 /// Across all counted tenures, at most one in `FIRST_READS_A_MISS` of the first `popular` GETs per tenure ends
@@ -4008,7 +4009,7 @@ fn popular_reads(cell: &Popular) -> (u64, u64, (u64, u64)) {
     let (mut clock, mut due, mut next, mut unread) = (0_u64, 0_u64, 0_u32, 1_u32 << 21);
     let mut owed = std::collections::VecDeque::new();
     let (mut reads, mut missing, mut first) = (0_u64, 0_u64, (0_u64, 0_u64));
-    let object = (object.as_slice(), POPULAR_TTL_MS);
+    let object = (object.as_slice(), cell.ttl_ms);
     for turn in 0..TENURES.0 + TENURES.1 {
         let begun = next;
         let (mut rounds, mut open, mut refused) = (0_u64, false, 0_u32);
@@ -4100,6 +4101,45 @@ fn popular_reads(cell: &Popular) -> (u64, u64, (u64, u64)) {
 }
 
 #[test]
+fn an_owner_that_rolls_as_its_plan_does_reads_every_key_of_a_popular_set_at_each_of_eight_tenures()
+{
+    for (popular, every) in [(1024, 10), (256, 80)] {
+        let cell = Popular {
+            popular,
+            every,
+            gap: 0,
+            rolls: true,
+            through: false,
+            ttl_ms: POPULAR_TTL_MS,
+        };
+        let (reads, missing, _) = popular_reads(&cell);
+        assert!(
+            reads >= 900 && missing == 0,
+            "{popular} keys, a GET each {every} rounds: {missing} of {reads} reads ended Missing"
+        );
+    }
+}
+
+#[test]
+fn an_owner_that_serves_reads_through_its_rolls_keeps_forty_nine_reads_in_fifty_of_a_popular_set() {
+    for (popular, every) in [(256, 80), (1024, 20)] {
+        let cell = Popular {
+            popular,
+            every,
+            gap: 0,
+            rolls: true,
+            through: true,
+            ttl_ms: POPULAR_TTL_MS,
+        };
+        let (reads, missing, _) = popular_reads(&cell);
+        assert!(
+            reads >= 900 && 50 * missing <= reads,
+            "{popular} keys, a GET each {every} rounds: {missing} of {reads} reads ended Missing"
+        );
+    }
+}
+
+#[test]
 fn an_owner_whose_tenures_end_in_a_power_cut_keeps_four_reads_in_five_of_a_popular_set() {
     let cell = Popular {
         popular: 1024,
@@ -4107,6 +4147,7 @@ fn an_owner_whose_tenures_end_in_a_power_cut_keeps_four_reads_in_five_of_a_popul
         gap: 40,
         rolls: false,
         through: false,
+        ttl_ms: POPULAR_TTL_MS,
     };
     let (reads, missing, (first, lost)) = popular_reads(&cell);
     assert!(
@@ -4121,6 +4162,197 @@ fn an_owner_whose_tenures_end_in_a_power_cut_keeps_four_reads_in_five_of_a_popul
     assert!(
         FIRST_READS_A_MISS * lost <= first,
         "{lost} of {first} first reads of a key in its tenure ended Missing"
+    );
+}
+
+/// `OLD_GETS_GONE` bounds cumulative `LookupError::Missing` counts in [`old_quarter_reads`]: 51 after ten
+/// fillings and 918 after thirty.
+const OLD_GETS_GONE: [u64; 2] = [51, 918];
+
+/// After every 20 new-key publications, the reader checks the next of the 1,024 old keys in rotation.
+fn old_quarter_reads(kind: DeviceKind) -> [(u64, u64); 2] {
+    use crate::storage::{LookupError, Maintained, WorkBudget};
+    const KEYS: u64 = 4_096;
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        keys_max: KEYS,
+        volume_bytes: 1 << 30,
+        ..configured()
+    };
+    let plan = planned_on(&config, kind).expect("the sizing plans");
+    let storage = plan.storage(TestPlatform::heap(4096));
+    let storage = storage.expect("the storage initializes");
+    set_clock(&storage, &[Some(1)]);
+    let least = storage.maintain_minimum();
+    let work = || WorkBudget::new(1 << 16);
+    let rest = || {
+        loop {
+            match storage.maintain(&mut WorkBudget::new(least)) {
+                Ok(Maintained::Open(report)) if report.more_work => {}
+                Ok(Maintained::Open(_)) => break,
+                other => panic!("an open report: {other:?}"),
+            }
+        }
+    };
+    let fill = |n: u64| {
+        let reserved = loop {
+            match storage.reserve(Some(4), Some(1_024), &mut work()) {
+                Ok(reserved) => break reserved,
+                Err(_) => rest(),
+            }
+        };
+        let Ok(completed) = reserved.complete(numbered(n), u64::MAX, &mut work()) else {
+            panic!("object {n} binds");
+        };
+        assert!(
+            completed.publish(4, &mut work()).is_ok(),
+            "object {n} publishes"
+        );
+        rest();
+    };
+    let mut reader = storage.register().expect("a reader registers");
+    let mut found = |n: u64| match reader.lookup(&numbered(n), 3, &mut WorkBudget::new(1_024)) {
+        Ok(lease) => {
+            drop(lease);
+            true
+        }
+        Err(LookupError::Missing) => false,
+        Err(other) => panic!("a GET of key {n} ended {other:?}"),
+    };
+    let old = KEYS / 4;
+    (0..old).for_each(&fill);
+    assert!(
+        (0..old).all(&mut found),
+        "premise: each old key is read once"
+    );
+    let (mut gets, mut gone) = (0_u64, 0_u64);
+    let mut ends = [(0, 0); 2];
+    for put in 0..30 * KEYS {
+        fill(old + put);
+        if put % 20 == 19 {
+            let n = gets % old;
+            gets += 1;
+            if !found(n) {
+                gone += 1;
+                fill(n);
+            }
+        }
+        if put + 1 == 10 * KEYS {
+            ends[0] = (gets, gone);
+        }
+    }
+    ends[1] = (gets, gone);
+    ends
+}
+
+#[test]
+fn keys_read_once_in_five_fillings_lose_51_gets_of_2_048_in_ten_fillings_and_918_of_6_144_in_thirty()
+ {
+    for kind in [DeviceKind::Ebs, DeviceKind::Nvme] {
+        let [ten, thirty] = old_quarter_reads(kind);
+        assert_eq!(
+            (ten.0, thirty.0),
+            (2_048, 6_144),
+            "{kind}: premise: each old key is asked twice in ten fillings and six times in thirty"
+        );
+        assert!(
+            ten.1 <= OLD_GETS_GONE[0] && thirty.1 <= OLD_GETS_GONE[1],
+            "{kind}: {} of {} GETs found their key gone in ten fillings and {} of {} in thirty. The hand \
+             returns to the tail behind four victims a member, so a key with no read in four fillings goes \
+             at the next return and is this reader's loss. A hand that returned only past the head lost \
+             none of these GETs and nine in ten GETs of a reader three fills behind each fill",
+            ten.1,
+            ten.0,
+            thirty.1,
+            thirty.0
+        );
+    }
+}
+
+fn popular_reads_keyed(cell: &Popular) -> (u64, u64, (u64, u64)) {
+    use crate::host::duties::capture_tests::KEYED_ALONE;
+    KEYED_ALONE.set(true);
+    let read = popular_reads(cell);
+    KEYED_ALONE.set(false);
+    read
+}
+
+#[test]
+fn an_owner_of_minute_long_objects_cut_at_each_tenure_ends_no_more_reads_missing_than_a_writer_of_version_2()
+ {
+    let cell = Popular {
+        popular: 1024,
+        every: 50,
+        gap: 40,
+        rolls: false,
+        through: false,
+        ttl_ms: 60_000,
+    };
+    let (reads, missing, _) = popular_reads(&cell);
+    let (keyed_reads, keyed_missing, _) = popular_reads_keyed(&cell);
+    assert!(
+        reads >= 5_000 && keyed_reads >= 5_000 && missing <= keyed_missing,
+        "{missing} of {reads} reads ended Missing, and {keyed_missing} of {keyed_reads} under captures of version 2"
+    );
+}
+
+#[test]
+fn an_owner_cut_beside_a_fill_each_ten_rounds_ends_a_twentieth_fewer_reads_missing_than_a_writer_that_sets_no_mark()
+ {
+    let cell = Popular {
+        popular: 1024,
+        every: 50,
+        gap: 10,
+        rolls: false,
+        through: false,
+        ttl_ms: POPULAR_TTL_MS,
+    };
+    let (reads, missing, _) = popular_reads(&cell);
+    let (keyed_reads, keyed_missing, _) = popular_reads_keyed(&cell);
+    assert!(
+        reads >= 5_000 && keyed_reads >= 5_000 && 20 * missing <= 19 * keyed_missing,
+        "{missing} of {reads} reads ended Missing, and {keyed_missing} of {keyed_reads} with no mark set"
+    );
+}
+
+#[test]
+fn an_owner_of_hour_long_objects_cut_at_each_tenure_ends_a_read_in_a_thousand_missing_and_a_writer_of_no_mark_one_in_a_hundred()
+ {
+    let cell = Popular {
+        popular: 1024,
+        every: 50,
+        gap: 40,
+        rolls: false,
+        through: false,
+        ttl_ms: POPULAR_TTL_MS,
+    };
+    let (reads, missing, _) = popular_reads(&cell);
+    let (keyed_reads, keyed_missing, _) = popular_reads_keyed(&cell);
+    assert!(
+        reads >= 5_000 && 1_000 * missing <= reads && 100 * keyed_missing >= keyed_reads,
+        "{missing} of {reads} reads ended Missing, and {keyed_missing} of {keyed_reads} with no mark set"
+    );
+}
+
+#[test]
+fn an_owner_that_rolls_beside_fills_at_half_its_read_rate_gives_up_a_tenth_of_the_hot_keys_a_writer_of_no_mark_does()
+ {
+    let cell = Popular {
+        popular: 410,
+        every: 24,
+        gap: 40,
+        rolls: true,
+        through: false,
+        ttl_ms: POPULAR_TTL_MS,
+    };
+    let (_, _, (reads, missing)) = popular_reads(&cell);
+    let (_, _, (keyed_reads, keyed_missing)) = popular_reads_keyed(&cell);
+    assert!(
+        reads == 8 * 410
+            && keyed_reads == reads
+            && keyed_missing >= 40
+            && 10 * missing <= keyed_missing,
+        "{missing} of {reads} reads ended Missing, and {keyed_missing} of {keyed_reads} with no mark set"
     );
 }
 
@@ -4146,7 +4378,7 @@ fn a_capture_of_this_build_states_in_unit_0_the_parts_of_the_version_its_row_dec
     let written = FormatSet::current().versions(Family::CheckpointUnit).writes;
     assert_eq!(
         (parts, written),
-        (1, (2, 2)),
+        (3, (3, 3)),
         "bit 0 of unit 0's word at payload byte 24 states the pair and bit 1 the hand"
     );
 }
@@ -7079,8 +7311,10 @@ fn two_clients_that_put_back_to_back_on_a_full_cache_find_a_slot_while_evictions
     assert!(long[0] <= filling_and_evicted_slots(&plan), "{long:?}");
 }
 
+/// The slots of the PUTs that fill at once, and of the victims of two rounds of those PUTs: a round's victims leave
+/// in two maintenance calls, so they wait for two journal blocks.
 fn filling_and_evicted_slots(plan: &Plan) -> usize {
-    2 * plan.owner.put.puts as usize
+    3 * plan.owner.put.puts as usize
 }
 
 #[test]
@@ -7198,6 +7432,7 @@ struct WarmOpen {
     installed: u64,
     unread: (u32, Option<u32>),
     micros: u64,
+    line: String,
 }
 
 fn warm_open(
@@ -7373,6 +7608,7 @@ fn warm_open_failing(
             installed: report.warm.installed,
             unread: (report.warm.unread_units, report.warm.first_unread_unit),
             micros: read_end,
+            line: volume.open_reason().to_string(),
         }
     })
 }
@@ -7523,6 +7759,11 @@ fn a_slot_whose_every_command_of_64_units_fails_reads_at_most_four_windows_unit_
     assert!(
         (UNTIL..=UNTIL + 2_000).contains(&slow.micros),
         "the reads under way at the deadline are the last the load waits for: {slow:?}"
+    );
+    assert!(
+        slow.line
+            .contains(" first_unit_read=Late first_lsn_read=- "),
+        "the line tells the deadline from the status of the failed commands: {slow:?}"
     );
     let above = every(131_072, 3_198, u64::MAX);
     assert_eq!(
@@ -8034,7 +8275,7 @@ fn the_plan_admits_a_sizing_at_an_engine_bytes_of_its_charge_and_refuses_it_one_
     let past = keyed(1_835_008, ENGINE_BYTES).expect_err("64 keys past the default's most");
     let named = ["volume_bytes", "keys_max", "object_bytes", "engine_bytes"];
     assert_eq!(past.keys, named);
-    let asked = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 303971656 }; the \
+    let asked = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 303971664 }; the \
         engine budget is `engine_bytes`; ";
     assert!(past.refusal.starts_with(asked), "{}", past.refusal);
     let lifted =
@@ -8042,15 +8283,15 @@ fn the_plan_admits_a_sizing_at_an_engine_bytes_of_its_charge_and_refuses_it_one_
     assert!(past.refusal.contains(lifted), "{}", past.refusal);
     let most = keyed(1_834_944, ENGINE_BYTES).expect("the default's most keys");
     assert_eq!(most.budgets(), 3_055_374_273);
-    let plan = keyed(1_835_008, 303_971_656).expect("the sizing plans at its charge");
-    assert_eq!(plan.storage.engine_budget().limit(), 303_971_656);
+    let plan = keyed(1_835_008, 303_971_664).expect("the sizing plans at its charge");
+    assert_eq!(plan.storage.engine_budget().limit(), 303_971_664);
     let start = plan.allowance() as u64;
     assert!(start > 3 << 29, "{start}");
-    assert_eq!(plan.budgets(), 303_971_656 + (1 << 30) + start);
-    let under = keyed(1_835_008, 303_971_655).expect_err("one byte under the charge");
+    assert_eq!(plan.budgets(), 303_971_664 + (1 << 30) + start);
+    let under = keyed(1_835_008, 303_971_663).expect_err("one byte under the charge");
     assert_eq!(under.keys, named);
     let limit =
-        "storage: EngineBudgetExceeded { limit: 303971655, used: 0, requested: 303971656 }; ";
+        "storage: EngineBudgetExceeded { limit: 303971663, used: 0, requested: 303971664 }; ";
     assert!(under.refusal.starts_with(limit), "{}", under.refusal);
     let widest = keyed(1_024, u64::MAX).expect_err("a sum past 64 bits");
     assert_eq!(
@@ -9499,13 +9740,15 @@ fn a_fill_of_five_units_behind_a_warm_load_takes_five_residents_on_each_of_ten_s
         );
         let gone = found[13..].iter().filter(|found| !**found).count();
         let dearest = each[13..].iter().max().expect("100 fills of five units");
-        costs.push((gone, *dearest));
+        let taken: u64 = each[13..].iter().sum();
+        costs.push((gone, *dearest, taken));
     }
-    assert_eq!(
-        costs,
-        [(0, 5); 10],
-        "for each set of keys, the fills of five units gone of 100 and the residents that the dearest of them \
-         cost. A member that the warm load restored is old to the window, so a fill's run is made from the \
+    assert!(
+        (costs.iter()).all(|(gone, dearest, taken)| *gone == 0 && *dearest <= 6 && *taken <= 500),
+        "for each set of keys, the fills of five units gone of 100, the residents that the dearest of them \
+         cost and the residents that all of them cost: {costs:?}. A call that stops at two victims can leave \
+         one of a fill's to the next fill, so one fill reads six and its neighbour four. A member that the \
+         warm load restored is old to the window, so a fill's run is made from the \
          five one-unit residents beside the free units. With the load's clock left out of the bound, the \
          half of the loaded pool with the higher steps is new to the window, no span is clear of it and the \
          round yields"

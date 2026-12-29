@@ -2440,12 +2440,15 @@ pub(crate) struct OwnerTurn {
     pub(crate) run_waiters: u32,
     pub(crate) run_wait_us: u64,
     pub(crate) requests: u32,
+    /// The plan keeps one object slot free for each `free_slot_share` slots.
+    pub(crate) free_slot_share: usize,
 }
 
 /// The turn of the host's plan for a volume of `kind`, or `None` for a kind the plan holds no row of.
 #[cfg(test)]
 pub(crate) fn owner_turn(kind: &str) -> Option<OwnerTurn> {
-    let plan = unrated(DeviceKind::parse(kind)?);
+    let kind = DeviceKind::parse(kind)?;
+    let plan = unrated(kind);
     let put = plan.owner.put;
     Some(OwnerTurn {
         maintain: plan.shaped().maintain,
@@ -2454,6 +2457,7 @@ pub(crate) fn owner_turn(kind: &str) -> Option<OwnerTurn> {
         run_waiters: put.run_waiters,
         run_wait_us: put.run_wait_us,
         requests: plan.owner.request_slots,
+        free_slot_share: crate::storage::AttachShape::free_slot_share(kind),
     })
 }
 
@@ -2496,8 +2500,9 @@ pub(crate) fn plan_marked(
     config: crate::storage::StorageConfig,
     keys: usize,
     (requests, puts): (u32, u32),
+    share: usize,
 ) -> Result<(crate::storage::ValidatedConfig, serde_json::Value), String> {
-    let (_, config) = crate::host::plan::watermarked(config, keys, (requests, puts))?;
+    let (_, config) = crate::host::plan::watermarked(config, keys, (requests, puts), share)?;
     let stated = config.volume().maintenance.map(|marks| {
         serde_json::json!({
             "low_units": marks.low_units,

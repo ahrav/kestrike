@@ -68,7 +68,8 @@ pub(super) fn planned(
     let keys = usize::try_from(shape.keys).map_err(|_| "keys: past usize")?;
     let keys = (keys.checked_sub(spare_slots)).ok_or("keys: fewer than the spare slots")?;
     let marked = (turn.requests, turn.puts);
-    let (config, stated) = binding::plan_marked(restated(&planned), keys, marked)?;
+    let (config, stated) =
+        binding::plan_marked(restated(&planned), keys, marked, turn.free_slot_share)?;
     let low = config
         .volume()
         .maintenance

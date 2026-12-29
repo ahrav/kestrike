@@ -2325,6 +2325,7 @@ pub(crate) struct OwnerTurn {
     pub(crate) run_waiters: u32,
     pub(crate) run_wait_us: u64,
     pub(crate) requests: u32,
+    pub(crate) free_slot_share: usize,
 }
 
 #[cfg(test)]
@@ -2367,6 +2368,7 @@ pub(crate) fn plan_marked(
     _config: crate::storage::StorageConfig,
     _keys: usize,
     _marked: (u32, u32),
+    _share: usize,
 ) -> Result<(crate::storage::ValidatedConfig, serde_json::Value), String> {
     Err("this build plans no owner".to_owned())
 }

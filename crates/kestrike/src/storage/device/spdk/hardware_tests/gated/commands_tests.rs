@@ -4752,7 +4752,7 @@ fn check_takes_the_named_checkpoint_from_the_gated_start_s_record_of_the_judged_
         line(serde_json::json!({
             "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 2, "owner": owner,
             "why": "w", "checkpoint_named": named, "seeded": [], "played": ["attachment-listing"],
-            "seed": SEED, "keys": KEYS,
+            "seed": SEED, "keys": KEYS, "queue": null,
             "first_publish": {"cause": "time-ceiling", "turn_us": 1},
         }))
     };

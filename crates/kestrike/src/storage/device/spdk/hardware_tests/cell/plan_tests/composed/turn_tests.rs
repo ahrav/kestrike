@@ -36,6 +36,7 @@ const TURN: OwnerTurn = OwnerTurn {
     run_waiters: 2,
     run_wait_us: 5_000,
     requests: 4,
+    free_slot_share: 1_024,
 };
 
 const CLASSES: [Class; 1] = [Class {
@@ -986,6 +987,7 @@ super::cell::binding::head_form! {
             run_waiters: 4,
             run_wait_us: WAIT_US,
             requests: 8,
+            free_slot_share: 1_024,
         };
         let own = Member {
             retired_units: 1,

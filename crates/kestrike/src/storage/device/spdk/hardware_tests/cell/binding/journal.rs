@@ -406,7 +406,10 @@ impl Journal {
                 let kind = facts.kind;
                 (
                     AttachShape::suffix_flush_ns(kind),
-                    (AttachShape::suffix_uncertified(kind), AttachShape::suffix_queue(kind)),
+                    (
+                        AttachShape::suffix_uncertified(kind),
+                        AttachShape::suffix_queue(kind),
+                    ),
                     AttachShape::pass_share(kind),
                 )
             },
