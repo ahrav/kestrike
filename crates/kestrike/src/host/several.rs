@@ -164,6 +164,13 @@ impl Several {
         &self.owners
     }
 
+    /// A line for each owner of a split shared volume, which states the owner's part ([`Plan::part`]).
+    pub fn parts(&self) -> impl Iterator<Item = String> {
+        let parts = self.owners.iter().enumerate();
+        parts
+            .filter_map(|(owner, planned)| Some(format!("owner {owner}: {}", planned.plan.part()?)))
+    }
+
     pub fn cost(&self) -> Result<Cost, Unfit> {
         let cost = Cost::of(self.owners.iter().map(|planned| &planned.plan))?;
         cost.ok_or(Unfit::Arena {

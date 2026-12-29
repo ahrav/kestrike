@@ -19,7 +19,7 @@ fn other_layouts(plan: &Plan, volume: &str) -> Vec<String> {
             .filter_map(|split| split.name(drive))
             .collect()
     };
-    match (plan.range(), Split::of(volume)) {
+    match (plan.range(), plan.named(volume)) {
         (Some(_), Some((drive, split))) => {
             let mut names = vec![drive.to_owned()];
             names.extend(ranges(drive, Some(split.count())));
@@ -52,7 +52,7 @@ fn shown_alone(plan: &Plan, state: &Path, own: &str) -> bool {
     let Some(Ok(volumes)) = root.map(recorded_volumes) else {
         return false;
     };
-    let own_split = Split::of(own).map(|(drive, split)| (drive, split.count()));
+    let own_split = plan.named(own).map(|(drive, split)| (drive, split.count()));
     let same = |name: &String| {
         let split = Split::of(name).map(|(drive, split)| (drive, split.count()));
         name == own || (split.is_some() && split == own_split)
@@ -106,7 +106,7 @@ pub fn head<S: Store, L: WatermarkLog>(
     volume: &str,
     slots: HeadSlots,
 ) -> Result<Option<Head>, String> {
-    let named = Split::of(volume);
+    let named = plan.named(volume);
     let (Some(range), Some((drive, _))) = (plan.range().filter(|range| range.index() > 0), named)
     else {
         return Ok(None);
