@@ -228,7 +228,7 @@ fn the_record_states_each_owner_s_own_end_and_a_failed_write_leaves_it_to_the_ca
 
 #[test]
 fn a_call_that_is_refused_ahead_of_its_owners_exits_2_and_leaves_an_entry_at_dir() {
-    let scratch = Scratch::new("measure-host-start-refused");
+    let scratch = Scratch::secluded("measure-host-start-refused");
     let call = |dir: &str| {
         let line = format!("--owner /dev/nvme0n1=A@0-1 --dir {dir} -- m");
         let args: Vec<OsString> = line.split(' ').map(OsString::from).collect();

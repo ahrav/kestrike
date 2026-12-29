@@ -72,7 +72,7 @@ fn a_ceiling_that_the_run_cannot_measure_against_is_refused_ahead_of_a_write() {
 
 #[test]
 fn a_call_that_no_side_could_follow_is_refused_with_no_directory_made() {
-    let scratch = Scratch::new("measure-host-admitted");
+    let scratch = Scratch::secluded("measure-host-admitted");
     let at = |name: &str| scratch.0.join(name);
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let targets = at("top/verification/measurement/targets");
