@@ -2510,7 +2510,7 @@ impl<'m> PutCore<'m> {
                                 put.ahead = Ahead::Held { answer_us };
                                 self.ahead_floor_us = self.ahead_floor_us.min(answer_us);
                             }
-                            let held = lane.ring.iter().flatten();
+                            let held = lane.ring.iter().flatten().take(put.held as usize);
                             self.ahead_ready.extend(held.map(|held| Place {
                                 table,
                                 index: raw_index(held.bytes()),
