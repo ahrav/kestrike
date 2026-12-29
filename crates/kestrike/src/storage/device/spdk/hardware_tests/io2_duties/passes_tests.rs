@@ -191,7 +191,7 @@ fn over(readings: &[Reading], close_ms: u64) -> (Passes, Vec<bool>) {
 /// - Passes that stop leave a span with no naming behind its close, however long the watch reads on, since no read tells
 ///   an idle stretch from a long pass.
 /// - A refused and an abandoned capture inside the span, and one behind its close that the next naming follows.
-/// - A capture that the report skips, whose own gap no naming shows.
+/// - A capture that the report skips, whose own gap no naming shows, and all three in one span, each with its count.
 /// - A tenure with no capture policy, and one whose report names a single capture.
 ///
 /// The watch owes a pass at each naming and at each move of a count, and at no other reading.
@@ -231,7 +231,7 @@ fn reads_that_show_no_line_of_named_passes_bound_no_share() {
                 (16, Some(3), Some((4, 1))),
                 (20, Some(4), Some((4, 1))),
             ],
-            "counts moved to Some((4, 1))",
+            "1 refused, 0 abandoned, 0 skipped by the report",
             [true, true, true],
         ),
         (
@@ -240,7 +240,7 @@ fn reads_that_show_no_line_of_named_passes_bound_no_share() {
                 (16, Some(3), none),
                 (20, Some(4), Some((3, 2))),
             ],
-            "counts moved to Some((3, 2))",
+            "0 refused, 1 abandoned, 0 skipped by the report",
             [true, false, true],
         ),
         (
@@ -249,8 +249,17 @@ fn reads_that_show_no_line_of_named_passes_bound_no_share() {
                 (16, Some(4), none),
                 (20, Some(5), none),
             ],
-            "named capture Some(4) behind Some(2)",
+            "0 refused, 0 abandoned, 1 skipped by the report",
             [true, false, true],
+        ),
+        (
+            [
+                (12, Some(2), Some((4, 1))),
+                (16, Some(5), Some((5, 3))),
+                (20, Some(6), Some((5, 3))),
+            ],
+            "2 refused, 2 abandoned, 2 skipped by the report",
+            [true, true, true],
         ),
     ] {
         let (flight, read) = after(&rest);

@@ -150,8 +150,24 @@ struct Open {
     shown: Option<Shown>,
     /// Whether a naming stands behind the close.
     named: bool,
-    /// The first reading that no bound holds over.
+    /// The captures that the duties refused and abandoned, and the ones that the report skipped, from the opening to the
+    /// naming behind the close. No bound holds over any of them.
+    missed: [u64; 3],
+    /// Why the storage answers no more.
     broken: Option<String>,
+}
+
+impl Open {
+    /// Why no bound holds over the span.
+    fn unbound(&self) -> Option<String> {
+        let [refused, abandoned, skipped] = self.missed;
+        let missed = (self.missed != [0; 3]).then(|| {
+            format!(
+                "captures of the span: {refused} refused, {abandoned} abandoned, {skipped} skipped by the report"
+            )
+        });
+        self.broken.clone().or(missed)
+    }
 }
 
 /// The reads of one watch, a turn at a time, over one span at a time.
@@ -198,7 +214,7 @@ impl Passes {
     ) -> bool {
         let turn_us = at_us.saturating_sub(self.at_us);
         let moved = self.counts.is_some() && counts != self.counts;
-        let last = self.named;
+        let (last, before) = (self.named, self.counts);
         self.naming = named.is_some() && named != last;
         let follows = last.and_then(|last| last.checked_add(1)) == named;
         (self.at_us, self.counts) = (at_us, counts);
@@ -218,13 +234,13 @@ impl Passes {
                 span.late_us += turn_us.saturating_sub(TURN_US);
                 span.longest_us = span.longest_us.max(turn_us);
             }
-            if moved {
-                let why = format!("the duties' counts moved to {counts:?}");
-                span.broken.get_or_insert(why);
+            if let Some((before, now)) = before.zip(counts) {
+                span.missed[0] += now.0.saturating_sub(before.0);
+                span.missed[1] += now.1.saturating_sub(before.1);
             }
             if self.naming && !follows {
-                let why = format!("the report named capture {named:?} behind {last:?}");
-                span.broken.get_or_insert(why);
+                let skipped = (named.zip(last)).map(|(named, last)| named.saturating_sub(last));
+                span.missed[2] += u64::from(skipped.unwrap_or(0).saturating_sub(1)).max(1);
             }
             if self.naming {
                 match span.end_us {
@@ -274,6 +290,7 @@ impl Passes {
             witness: (requests == Requests::Hits).then(|| Witness::begun(self.at_us)),
             shown: None,
             named: false,
+            missed: [0; 3],
             broken: None,
         });
         Ok(self.at_us)
@@ -291,7 +308,7 @@ impl Passes {
 
     /// Whether the span needs no further reading: a naming stands behind its close, or no bound holds over it.
     pub(super) fn whole(&self) -> bool {
-        (self.span.as_ref()).is_some_and(|span| span.named || span.broken.is_some())
+        (self.span.as_ref()).is_some_and(|span| span.named || span.unbound().is_some())
     }
 
     /// The span's share.
@@ -299,13 +316,13 @@ impl Passes {
     /// # Errors
     ///
     /// The text says why the reads bound no share: the duties hold no capture policy or the watch took no reading, no span
-    /// opened or closed, a count moved, a capture was not named, none was named
-    /// behind the close, or the storage's captures ended.
+    /// opened or closed, a capture of it was refused, abandoned or skipped by the report, with the count of each, none was
+    /// named behind the close, or the storage's captures ended.
     pub(super) fn flight(&self) -> Result<Flight, String> {
         self.opens()?;
         let span = (self.span.as_ref()).ok_or("no span opened behind a named pass")?;
-        if let Some(why) = &span.broken {
-            return Err(why.clone());
+        if let Some(why) = span.unbound() {
+            return Err(why);
         }
         let end_us = span.end_us.ok_or("the span did not close")?;
         let (refused, abandoned) = self.counts.unwrap_or_default();
