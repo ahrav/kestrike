@@ -686,18 +686,28 @@ fn an_nvme_plan_takes_its_body_check_cpus_out_of_the_recovery_set_and_says_what_
     };
     let nvme = Some(DeviceKind::Nvme);
     assert_eq!(
-        planned(&[3, 5, 9, 11], nvme),
-        (vec![9, 11], vec![3, 5], None)
+        planned(&[3, 5, 9, 11, 13], nvme),
+        (vec![9, 11, 13], vec![3, 5], None)
     );
-    assert_eq!(planned(&[3, 5, 9], nvme), (vec![5, 9], vec![3], None));
+    assert_eq!(
+        planned(&[3, 5, 9, 11], nvme),
+        (vec![5, 9, 11], vec![3], None)
+    );
+    let (checks, left, lacks) = planned(&[3, 5, 9], nvme);
+    assert_eq!((checks, left), (vec![5, 9], vec![3]));
+    assert_eq!(
+        lacks.expect("two threads of three"),
+        "body checks: 2 of 3 threads: the CPUs the owner is permitted beside its own and one for its recovery helpers \
+         number 2, so a fill's last verdict comes later"
+    );
     let (checks, left, lacks) = planned(&[3, 5], nvme);
     assert_eq!((checks, left), (vec![5], vec![3]));
-    let lacks = lacks.expect("one thread of two");
-    assert!(lacks.starts_with("body checks: 1 of 2 threads"), "{lacks}");
+    let lacks = lacks.expect("one thread of three");
+    assert!(lacks.starts_with("body checks: 1 of 3 threads"), "{lacks}");
     let (checks, left, lacks) = planned(&[3], nvme);
     assert_eq!((checks, left), (vec![], vec![3]));
-    let lacks = lacks.expect("no thread of two");
-    assert!(lacks.starts_with("body checks: 0 of 2 threads"), "{lacks}");
+    let lacks = lacks.expect("no thread of three");
+    assert!(lacks.starts_with("body checks: 0 of 3 threads"), "{lacks}");
     for other in [None, Some(DeviceKind::Ebs), Some(DeviceKind::Hdd)] {
         assert_eq!(
             planned(&[3, 5, 9], other),
