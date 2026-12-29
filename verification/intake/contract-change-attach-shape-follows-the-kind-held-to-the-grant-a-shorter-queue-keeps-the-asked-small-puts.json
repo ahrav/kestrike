@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-attach-shape-follows-the-kind-held-to-the-grant-a-shorter-queue-keeps-the-asked-small-puts",
+  "kind": "contract-change",
+  "changed": "The invariant of attach-shape-follows-the-kind-held-to-the-grant gains one clause and keeps the others. Before, a driver that kept fewer commands than the table asked gave the start the rule's result under its own queue, member for member. That result holds fewer large PUTs, and the small PUTs took the places they left, so an hdd owner of 524,224 keys on a driver that keeps 24 of 48 commands held 241 small PUTs over an arena of 224 small buffers, and a small PUT past them waited for a buffer. Now the start holds at most the small PUTs that the asked shape holds, 224 there, and refuses the ones past them with RequestPressure. No other count of the result moves, and no start on a driver that keeps the table changes. The record gains two cases, and the rule without the clause ran red in both.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "attach-shape-follows-the-kind-held-to-the-grant"
+  }
+}

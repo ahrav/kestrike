@@ -56,7 +56,8 @@ use crate::storage::checkpoint::{
 };
 use crate::storage::page_coverage::{PageReply, PageRequest};
 use crate::storage::store::{
-    Alarm, Client, Key, Outgoing, Read, Store, StoreError, Tally, Transferred, WatermarkLog,
+    Alarm, CallTimes, Client, Key, Outgoing, Read, Store, StoreError, Tally, Transferred,
+    WatermarkLog,
 };
 use crate::storage::{CpuSet, LoadedEnds, Platform, Storage, contain};
 
@@ -534,11 +535,14 @@ impl std::fmt::Debug for Plane {
     }
 }
 
-/// The store client's tally since `Client::open` and its alarm, copied on the lane thread after a job.
+/// After a job, the lane thread snapshots the store client's monitors. `outcomes` covers the period since
+/// `Client::open`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Monitors {
     pub outcomes: Tally,
     pub alarm: Alarm,
+    pub silent: u64,
+    pub calls: Option<CallTimes>,
 }
 
 impl Monitors {
@@ -546,6 +550,8 @@ impl Monitors {
         Self {
             outcomes: client.outcomes(),
             alarm: client.alarm(),
+            silent: client.silent(),
+            calls: client.call_times(),
         }
     }
 }
