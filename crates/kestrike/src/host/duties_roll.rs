@@ -300,8 +300,6 @@ pub(super) struct Roll {
     /// `dropping` records the counter of the pass the bound roll asked to drop. While set, it limits further drop
     /// requests to that pass.
     dropping: Option<u32>,
-    /// The cut of the checkpoint for which the exit dropped a pass. It stands for the exit while the record names it
-    /// and the log keeps the room that `stands_apart` asks.
     kept: Option<u64>,
     /// REQUEST-AGAIN applies to a restart request received before this turn clock reading.
     pub(super) again_until: Option<u64>,

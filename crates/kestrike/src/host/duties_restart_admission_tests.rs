@@ -47,7 +47,6 @@ fn hosted() -> Composition {
         .changed(|composition| composition.limits = Some(crate::storage::gate_fixture::limits()))
 }
 
-/// A composition whose start waits for its clock until the returned closure runs.
 pub(super) fn awaited_until() -> (Box<dyn crate::host::duties::Composes>, Box<dyn Fn()>) {
     let at = Rc::new(Cell::new(0));
     let switch = Rc::clone(&at);
