@@ -1380,7 +1380,8 @@ fn verify<'a>(
                     if let Some(note) = back.note {
                         let span = verified.chunks(*cursor, command.end);
                         let at = expected.position.offset;
-                        folds.handed(op, at + span.start..at + span.end, note, &back.result());
+                        let range = at + span.start..at + span.end;
+                        folds.handed(op, range, note, &back.result(), back.rest().as_ref());
                     }
                     for sum in back.sums {
                         let index = *cursor;

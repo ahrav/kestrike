@@ -431,7 +431,16 @@ impl<S: Fn(ReadOp) -> Option<Session>> ChunkFold for Lent<'_, S> {
         Some(named.note())
     }
 
-    fn handed(&mut self, op: ReadOp, range: Range<u64>, note: &HitNote, result: &HitResult) {
+    fn handed(
+        &mut self,
+        op: ReadOp,
+        range: Range<u64>,
+        note: &HitNote,
+        result: &HitResult,
+        rest: Option<&HitResult>,
+    ) {
+        let joined = rest.map(|rest| Made(result).joined(Made(rest)));
+        let result = joined.as_ref().unwrap_or(result);
         let (named, made) = (Named::of(note), Made(result));
         let current = named.epoch == self.ring.epoch() && made.epoch() == named.epoch;
         let whole = if current { made.whole() } else { 0 };
