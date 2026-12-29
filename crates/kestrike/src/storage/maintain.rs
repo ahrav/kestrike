@@ -239,9 +239,7 @@ pub(super) struct MaintainCursor {
     pub(super) allowance: AllowanceRound,
     pub(super) sweep: SweepWords,
     pub(super) restart_at_tail: std::sync::atomic::AtomicBool,
-    /// `leave_stage` sets `stages_first` when `leave_step` returns `Commit::Contended`, `Commit::History` or an
-    /// error. The next `leave_stage` call with a live pool clears `stages_first` and defers pending `leave_step`
-    /// retries.
+    /// After a failed read, a stage runs between attempts to complete the pending eviction.
     stages_first: std::sync::atomic::AtomicBool,
     /// `kept_limit` holds `1` until the Headroom stage's first reading, then
     /// stores each reading's `min_free_slots` capped at [`KEPT_MOST`].
@@ -1238,7 +1236,7 @@ impl<P: Platform> Storage<P> {
                 stale_marks: 0,
             };
             match self.leave_step((slot, low), budget) {
-                Ok(commit @ Some(Commit::Contended | Commit::History)) => {
+                Ok(commit @ Some(Commit::Contended | Commit::History | Commit::Replacing)) => {
                     report.tally(kept, commit, true, removed);
                     report.more_work = true;
                     stages_first.store(true, Ordering::Relaxed);
