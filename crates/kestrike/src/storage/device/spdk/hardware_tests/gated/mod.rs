@@ -31,7 +31,7 @@ pub(super) mod instants;
 mod instants_tests;
 pub(super) mod late;
 mod late_tests;
-mod ops;
+pub(super) mod ops;
 mod ops_tests;
 pub(super) mod owner;
 mod owner_reach_tests;
