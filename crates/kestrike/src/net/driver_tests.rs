@@ -171,6 +171,7 @@ pub(super) enum Plant {
     PurgeSentAgain,
     QuestionEachPurge,
     HolderInTheRing,
+    RestedUndrained,
 }
 
 thread_local! {
@@ -306,6 +307,8 @@ struct Sizes {
     retries: Option<(u64, u64)>,
     /// The client's fetch boxes, each a data buffer of the driver's receive pool.
     boxes: u32,
+    /// The client uses `4.max(asked.put.peer_puts)` source slots when `sources` is `None`.
+    sources: Option<u32>,
 }
 
 /// The sizes of every scene that names none: a batch of eight, no request slots of the scene's own, so the client takes the owner's session slot cap, four under [`FOUR_SLOTS`], [`ENTRIES`] entries, the four bootstrap resends [`OPEN_US`] counts on, no uploader, [`LIMITS`] for the driver and for the store's body, [`POLICY`] for the driver's session policy, an owner under [`FOUR_SLOTS`], the fixtures' one PUT a peer, and the fixtures' retry intervals, 3,000 microseconds for the fetch and for the upload.
@@ -323,6 +326,7 @@ const SIZES: Sizes = Sizes {
     retired: (2, 1),
     retries: None,
     boxes: 16,
+    sources: None,
 };
 
 /// [`scene_with`] for a scene of `sizes`: the driver's receive pool reserves one batch beside the 24 buffers every scene keeps for data, or the fetch boxes of `sizes` where they are more, each direction of the link carries 64 datagrams or two batches, whichever is more, and the owner runs under `sizes.owner` as it stands. Its widths size both ends: the storage keeps a fill record and an object slot for each PUT of the owner's cap, a read operation record for each request slot past that cap and two read-response buffers for each of those records, the owner's receive pool holds each PUT's window, and the driver's client takes the owner's session caps, its slot cap as its request slots where `sizes` names none, and a source slot for each PUT its principal runs at once. Under [`FOUR_SLOTS`] the storage keeps six read operation records, one for each request slot past the owner's PUT cap of two, and each other width is the fixtures' own value.
@@ -401,7 +405,7 @@ fn scene_of(
         batch: sizes.batch,
         ..SHAPE
     };
-    let sourced = 4.max(asked.put.peer_puts);
+    let sourced = (sizes.sources).unwrap_or(4.max(asked.put.peer_puts));
     let (packets, sourcing) = (
         test_arena(sizes.batch + sizes.boxes.max(24), 16384),
         arena(sourced),
