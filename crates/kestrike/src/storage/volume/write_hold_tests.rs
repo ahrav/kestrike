@@ -4,7 +4,7 @@ use super::super::super::fill;
 use super::super::super::record::RecordConfig;
 use super::super::super::volume_fixture::OfKind;
 use super::super::volume_tests::{
-    ATTEMPT_SERIAL, BUFFER, attach_shaped, device_granting, sized_units, storage_edited,
+    ATTEMPT, ATTEMPT_SERIAL, BUFFER, attach_shaped, device_granting, sized_units, storage_edited,
 };
 use super::super::write::{HOLD_WRITES, RunState};
 use super::*;
@@ -1214,5 +1214,45 @@ fn at_no_room_a_run_of_small_records_is_kept_below_the_small_join_and_goes_out_a
         let progress = volume.write_progress(*set).expect("live");
         assert!(progress.is_ready(), "set {at}: {progress:?}");
     }
+    assert_eq!(volume.write_held, 0);
+}
+
+#[test]
+fn a_large_record_placed_in_one_unit_extents_joins_at_the_join_and_not_at_the_small_join() {
+    let storage = classed_storage(false);
+    let arena = classed_arena();
+    let (mut volume, control) = classed(&storage, &arena);
+    let places = adjacent(&storage, &mut volume, &[1; 17]);
+    let first = &places[0].0;
+    let record = volume
+        .begin_fill(first.id(), first.locator(), 17, &ATTEMPT, ATTEMPT_SERIAL)
+        .expect("a set");
+    control.clear_capture();
+    for (at, (place, _)) in places.iter().enumerate() {
+        volume.next_extent(record, place.locator());
+        assert_eq!(
+            segment(&mut volume, &arena, record, at % 15, 1),
+            Ok(()),
+            "extent {at} of the record"
+        );
+        held_matches_census(&volume, "an extent taken");
+    }
+    volume.flush_writes();
+    assert_eq!(
+        accepted_writes(&control),
+        [(start(&storage, &places, 0), 17 * UNIT)],
+        "the 17 one-unit extents of one large record leave in one command past the small join"
+    );
+    drain(&mut volume, &control);
+    let mut byte = start(&storage, &places, 0) as usize;
+    for at in 0..places.len() {
+        assert!(
+            (control.device(byte, IO_UNIT).iter()).all(|&written| written == paint(at % 15)),
+            "extent {at} holds its own bytes"
+        );
+        byte += IO_UNIT;
+    }
+    let progress = volume.write_progress(record).expect("live");
+    assert!(progress.is_ready(), "{progress:?}");
     assert_eq!(volume.write_held, 0);
 }
