@@ -19,6 +19,14 @@ const RECORD: &str = "cell-record";
 const IDENTITY: &str = "cell-identity";
 const FORM: u64 = 1;
 const ALIKE: &str = "phases class seed tools_sha256 volume_rates shape clock compare pool_bytes concurrency fills_in_flight journal";
+const QUEUED: [&str; 6] = [
+    "compare",
+    "clock",
+    "journal",
+    "phases",
+    "shape_selected",
+    "pool_bytes",
+];
 const CLASSES: [&str; 4] = ["baseline", "noise", "characterization", "candidate"];
 const PATTERN_BYTES: u128 = 1 << 26;
 pub(super) const TEXT_MAX_BYTES: u64 = 1 << 20;
@@ -442,16 +450,16 @@ impl Unit {
         let cpus = record.object("cpus")?;
         let cpu = cpus.number("owner")?;
         record.known("cpus", "owner of 32 bits", cpu >> 32 == 0)?;
-        let queued = record.part("io")?;
-        let queued = queued.is_some_and(|io| io.member("queue").is_ok());
-        let placed = cpus.member("node").is_ok();
-        let written = [
-            ("pool_bytes", queued),
-            ("concurrency", queued),
-            ("fills_in_flight", placed),
-        ];
-        for (key, _) in written.iter().filter(|(_, written)| *written) {
-            record.member(key)?;
+        let io = record.member("io").is_ok();
+        let io = io.then(|| record.object("io")).transpose()?;
+        if io.is_some_and(|io| io.member("queue").is_ok()) {
+            for key in QUEUED {
+                record.member(key)?;
+            }
+            record.number("concurrency")?;
+        }
+        if cpus.member("node").is_ok() {
+            record.member("fills_in_flight")?;
         }
         Ok(Unit {
             dir,

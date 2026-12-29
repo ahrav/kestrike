@@ -166,6 +166,7 @@ impl Unit {
             ("fills_in_flight", "2".to_owned()),
             ("journal", quoted("closed")),
             ("phases", FIVE.to_owned()),
+            ("shape_selected", "null".to_owned()),
         ];
         let serving = (kind == "ebs").then(|| ("serving", SERVING.to_owned()));
         let identity = [
@@ -323,12 +324,11 @@ fn numbers(record: &Value, rows: &[(&str, u64)]) {
 #[test]
 fn two_owners_that_overlap_in_part_give_the_sums_and_quantiles_worked_by_hand() {
     let mut case = Case::new();
-    let stated = ("shape_selected", "true".to_owned());
     let reordered = changed(SHAPE, "\"read_ops\":8,", "");
     let reordered = changed(&reordered, "\"sha256\":\"4", "\"sha256\":\"5");
     let reordered = changed(&reordered, "\"}", "\",\"read_ops\":8}");
     set(&mut case.units[1].record, "shape", &reordered);
-    case.units[1].record.push(stated);
+    set(&mut case.units[1].record, "shape_selected", "true");
     case.units[0].named = "vol-0a1".to_owned();
     case.write();
     let (code, out, err, record) = case.run();
@@ -796,9 +796,8 @@ fn each_word_of_the_preflight_refuses_a_made_unit_by_its_serial_and_gives_no_lin
     refused("missing", SECOND, "lacks the member seed", |case| {
         case.units[1].record.retain(|(key, _)| *key != "seed");
     });
-    let text = ("shape_selected", "\"true\"".to_owned());
     refused("missing", SECOND, "as the member shape_selected", |case| {
-        case.units[1].record.push(text);
+        set(&mut case.units[1].record, "shape_selected", "\"true\"");
     });
     for stated in ["\"made\"", "null"] {
         let reason = format!("reads exit 0 with the unsynced {stated}");
@@ -1233,10 +1232,16 @@ fn a_record_that_the_workload_file_puts_past_1_gib_is_credited_1_gib() {
         records, 3_227_518_464,
         "three records at the bound and six of 1048832"
     );
-    read_at_most(records, "6303744", |case| {
-        let stated = "\"metadata_bytes\": [64, 256]";
-        reworked(case, stated, "\"metadata_bytes\": [1073741824, 256]");
-    });
+    for metadata in ["1073741824", "9223372036854775809"] {
+        read_at_most(records, "6303744", |case| {
+            let stated = "\"metadata_bytes\": [64, 256]";
+            reworked(
+                case,
+                stated,
+                &format!("\"metadata_bytes\": [{metadata}, 256]"),
+            );
+        });
+    }
 }
 
 #[test]
@@ -1321,6 +1326,7 @@ fn a_unit_that_lacks_a_member_that_every_record_states_is_refused_as_missing_by_
         "fills_in_flight",
         "journal",
         "phases",
+        "shape_selected",
         "serving",
         "samples_sha256",
     ];
@@ -1640,16 +1646,19 @@ fn a_record_of_three_phases_that_no_short_run_writes_is_refused_as_missing() {
             );
         });
     }
-    let later = changed(DRAINED, "\"restart\":{\"hit\":0", "\"restart\":{\"hit\":1");
+    let hit = changed(DRAINED, "\"restart\":{\"hit\":0", "\"restart\":{\"hit\":1");
+    let one = changed(DRAINED, ",\"refill\":{\"hit\":0,\"other\":0}", "");
     let reason = "no count of the phases that ran alone as the member gets_reported_from_draining";
-    refused("missing", SECOND, reason, |case| {
-        case.units.iter_mut().for_each(short);
-        set(
-            &mut case.units[1].record,
-            "gets_reported_from_draining",
-            &later,
-        );
-    });
+    for later in [hit, one] {
+        refused("missing", SECOND, reason, |case| {
+            case.units.iter_mut().for_each(short);
+            set(
+                &mut case.units[1].record,
+                "gets_reported_from_draining",
+                &later,
+            );
+        });
+    }
     refused(
         "missing",
         FIRST,
@@ -2345,6 +2354,11 @@ fn the_delivered_share_falls_where_both_owners_answer_behind_the_offered_rate() 
         assert!(out.ends_with(&line(ppm)), "{why}: {out}");
         assert_eq!(delivered * 1_000_000 / due, ppm, "{premise}; {why}");
     }
+    let none = |_, _| 2_100_000;
+    let (out, record) = read(&mut offered(begins, none));
+    let premise = "each get ended 2100000 microseconds behind its send, and so behind 7980000";
+    numbers(&record, &[("delivered.requests", 0), ("delivered.ppm", 0)]);
+    assert!(out.ends_with(&line(0)), "{premise}: {out}");
     let apart = "the first owner's later gets end while the second, which begins behind the first's \
                  last intended send at 7980000, is offered its own: the windows of steady overlap \
                  and no get was due while both were offered load";
@@ -2521,68 +2535,82 @@ fn io(asked: u32, held: u32) -> String {
 #[test]
 fn a_record_with_a_member_of_a_later_build_is_refused_as_missing_where_it_lacks_one_of_that_build()
 {
-    for written in [
-        "record[\"pool_bytes\"] = ",
-        "record[\"concurrency\"] = ",
-        "record[\"fills_in_flight\"] = ",
-        "\"node\": provenance.cpus.node(),",
-    ] {
-        assert!(RECORD.contains(written), "{written}");
+    let (io, cpus) = (("io", "queue"), ("cpus", "node"));
+    let rows = [
+        ("compare", io),
+        ("clock", io),
+        ("journal", io),
+        ("phases", io),
+        ("shape_selected", io),
+        ("pool_bytes", io),
+        ("concurrency", io),
+        ("fills_in_flight", cpus),
+    ];
+    for (key, _) in rows {
+        assert!(RECORD.contains(&format!("record[\"{key}\"] = ")), "{key}");
     }
+    assert!(RECORD.contains("\"node\": provenance.cpus.node(),"));
     assert!(DEVICE.contains("io[\"queue\"] = serde_json::Value::Null;"));
-    let placed = "{\"owner\":5,\"recovery\":3,\"node\":0}";
-    let later = |case: &mut Case, member: &str| {
+    let later = |case: &mut Case, marks: &[&str], node: &str| {
         let record = &mut case.units[1].record;
-        if member != "cpus" {
+        if marks.contains(&"io") {
             record.push(("io", "{\"table_depth\":24,\"queue\":null}".to_owned()));
         }
-        if member != "io" {
-            set(record, "cpus", placed);
+        if marks.contains(&"cpus") {
+            let placed = format!("{{\"owner\":5,\"recovery\":3,\"node\":{node}}}");
+            set(record, "cpus", &placed);
         }
     };
-    let mut case = Case::new();
-    later(&mut case, "both");
-    case.write();
-    let (code, _, err, _) = case.run();
-    let whole = "premise: a record of the later build that holds the three members";
-    assert_eq!((code, err.as_str()), (Some(0), ""), "{whole}");
-    for (key, member) in [
-        ("pool_bytes", "io"),
-        ("concurrency", "io"),
-        ("fills_in_flight", "cpus"),
-    ] {
+    let taken = |premise: &str, change: &dyn Fn(&mut Case)| {
+        let mut case = Case::new();
+        change(&mut case);
+        case.write();
+        let (code, _, err, _) = case.run();
+        assert_eq!((code, err.as_str()), (Some(0), ""), "{premise}");
+    };
+    let whole = "a record of the later build that holds each member";
+    taken(whole, &|case| later(case, &["io", "cpus"], "0"));
+    for (key, (mark, _)) in rows {
         let reason = format!("cell-record lacks the member {key}\n");
-        refused("missing", SECOND, &reason, |case| {
-            later(case, member);
-            case.units[1].record.retain(|(name, _)| *name != key);
-        });
+        for (marks, node) in [
+            (&[mark][..], "0"),
+            (&["io", "cpus"], "0"),
+            (&[mark], "null"),
+        ] {
+            refused("missing", SECOND, &reason, |case| {
+                later(case, marks, node);
+                case.units[1].record.retain(|(name, _)| *name != key);
+            });
+        }
     }
-    let mut case = Case::new();
-    let record = &mut case.units[1].record;
-    record.push(("io", "{\"table_depth\":24}".to_owned()));
-    record.retain(|(name, _)| *name != "pool_bytes");
-    case.write();
-    let (code, _, err, _) = case.run();
+    refused("missing", SECOND, "no object as the member io\n", |case| {
+        case.units[1].record.push(("io", "null".to_owned()));
+    });
+    let reason = "no whole number as the member concurrency\n";
+    refused("missing", SECOND, reason, |case| {
+        later(case, &["io"], "0");
+        set(&mut case.units[1].record, "concurrency", "null");
+    });
     let earlier = "a record whose io holds no queue and whose cpus hold no node lacks pool_bytes";
-    assert_eq!((code, err.as_str()), (Some(0), ""), "{earlier}");
+    taken(earlier, &|case| {
+        let record = &mut case.units[1].record;
+        record.push(("io", "{\"table_depth\":24}".to_owned()));
+        record.retain(|(name, _)| *name != "pool_bytes");
+    });
     let granted = |case: &mut Case| {
         for unit in &mut case.units {
-            unit.record.push(("io", io(2, 2)));
+            unit.record.push(("io", self::io(2, 2)));
             unit.record.retain(|(name, _)| *name != "fills_in_flight");
         }
     };
-    let mut case = Case::new();
-    granted(&mut case);
-    case.write();
-    let (code, _, err, _) = case.run();
-    let between = "premise: two units of a build that wrote a granted queue, pool_bytes and \
-                   concurrency, and neither node nor fills_in_flight";
-    assert_eq!((code, err.as_str()), (Some(0), ""), "{between}");
-    for key in ["pool_bytes", "concurrency"] {
+    let between = "two units of a build that wrote a granted queue, pool_bytes and concurrency, \
+                   and neither node nor fills_in_flight";
+    taken(between, &granted);
+    for (key, _) in rows.iter().filter(|(_, mark)| *mark == io) {
         let reason = format!("cell-record lacks the member {key}\n");
         refused("missing", SECOND, &reason, |case| {
             granted(case);
-            case.units[1].record.retain(|(name, _)| *name != key);
+            case.units[1].record.retain(|(name, _)| name != key);
         });
     }
 }
@@ -2634,7 +2662,7 @@ fn an_owner_s_queue_pairs_are_carried_and_another_count_than_was_asked_is_refuse
 
 #[test]
 fn an_owner_whose_io_states_no_queue_has_none_though_one_stands_at_the_record_s_top() {
-    for own in [None, Some("null"), Some("{}"), Some("{\"queue\":null}")] {
+    for own in [None, Some("{}"), Some("{\"queue\":null}")] {
         let mut case = Case::new();
         let top = "{\"pairs_requested\":2,\"pairs\":1}".to_owned();
         case.units[1].record.push(("queue", top));
