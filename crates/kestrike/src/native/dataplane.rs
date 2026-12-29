@@ -48,7 +48,7 @@ use std::sync::Arc;
 use super::burst::Unproven;
 use super::dma::DmaReport;
 use super::ena::{EnaConfig, EnaPort, PortError, PortReading, PortReport, identified};
-use super::env::{Environment, PciAddress};
+use super::env::{Environment, PciAddress, Registrations};
 use super::mempool::PacketMempool;
 use super::pci::{BUS_MASTER, Command};
 use super::registration::{ArenaRegistration, DeviceStopped};
@@ -381,13 +381,54 @@ pub fn attach_port<'e>(
     supervisor: Arc<dyn Supervisor>,
     read: &mut PortReading,
 ) -> Result<EnaPort<'e>, DataplaneError> {
+    let (shared, probe) = (env.registrations(), env.probe_log());
+    attach_port_in(
+        shared,
+        probe,
+        registration,
+        host,
+        mappings,
+        rx_buffers,
+        supervisor,
+        read,
+    )
+}
+
+/// Callers can use the environment's [`Registrations`] and probe log to attach the port from another thread.
+///
+/// # Errors
+///
+/// As for [`attach_port`].
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the attach's arguments and the two parts of the environment that a second thread borrows"
+)]
+pub fn attach_port_in<'e>(
+    shared: &'e Registrations,
+    probe: &str,
+    registration: &mut ArenaRegistration<'_>,
+    host: &Host,
+    mappings: &Mappings,
+    rx_buffers: u32,
+    supervisor: Arc<dyn Supervisor>,
+    read: &mut PortReading,
+) -> Result<EnaPort<'e>, DataplaneError> {
     let eni = &current_eni(host, mappings)?.eni;
     let config = EnaConfig {
         mac: eni.mac,
         rx_buffers,
     };
-    EnaPort::attach(env, registration, host, &eni.bdf, config, supervisor, read)
-        .map_err(DataplaneError::Port)
+    EnaPort::attach_in(
+        shared,
+        probe,
+        registration,
+        host,
+        &eni.bdf,
+        config,
+        supervisor,
+        read,
+    )
+    .map_err(DataplaneError::Port)
 }
 
 /// Proves the attached ENA's write-combining mapping, starts the port over `receive`, and reports.
