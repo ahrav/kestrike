@@ -12,6 +12,7 @@
 //!   a malformed held-directory record.
 //! - HELD-BESIDE: an entry is one line. [`names_held`] writes the start's held directory into a file of its
 //!   own, named by the entry's name and [`HELD_SUFFIX`], and links that file into the table whole and locked.
+//!   An entry names one start's directory, and `names_held` returns `InvalidInput` for a second.
 //!   The owner holds the file's lock as long as its entry's. `enter` reads a locked file beside a locked
 //!   entry as one line and removes a file whose lock it takes beside a locked entry, since that file's
 //!   writer ended and the entry is a later owner's.
@@ -134,19 +135,18 @@ pub(super) fn named_under(owner: &Path) -> io::Result<Option<u64>> {
 
 pub(super) fn names_held(dir: &Path) -> io::Result<()> {
     ENTERED.with_borrow_mut(|entered| {
-        let Some(entered) = entered
-            .as_mut()
-            .filter(|entered| entered.held.get().is_none())
-        else {
+        let Some(entered) = entered.as_mut() else {
             return Ok(());
         };
         let line = format!("{}\n", dir.as_os_str().as_bytes().escape_ascii());
         let fits = u64::try_from(line.len()).is_ok_and(|line| line <= HELD_BYTES);
         let found = entered.table.link_metadata(OsStr::new(&entered.name))?;
-        if found.ino() != entered.inode || !fits || !dir.is_absolute() {
+        let named = entered.held.get().is_some();
+        if found.ino() != entered.inode || named || !fits || !dir.is_absolute() {
             let refused = format!(
-                "the entry {} takes no held directory: it is another file than this owner's, the \
-                 directory's line exceeds {HELD_BYTES} bytes, or the directory's path is relative",
+                "the entry {} takes no held directory: it is another file than this owner's, it names a \
+                 start's directory already, the directory's line exceeds {HELD_BYTES} bytes, or the \
+                 directory's path is relative",
                 entered.name
             );
             return Err(io::Error::new(io::ErrorKind::InvalidInput, refused));
