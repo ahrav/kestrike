@@ -504,11 +504,12 @@ fn a_refused_manifest_is_refused_ahead_of_the_campaign() {
         (packages.exit, packages.out.as_str(), packages.err),
         (2, "", refused(PACKAGES_REFUSED))
     );
-    // The six rows that give the command a manifest of their own hold it as the row's input,
-    // recorded with the row. Each such copy holds the two gated cases of the arena's fork advice
-    // in the role `host` of `prerequisites`, as the committed manifest does, and none of the
-    // inputs a case of the committed manifest gained since the recording. So this row and the row
-    // over the default path are compared by the packages' output, and not as one document.
+    // The six rows that give the command a manifest of their own hold it as the row's input. Each such copy
+    // is the manifest its row was recorded over with two things added that the committed manifest holds:
+    // the two gated cases of the arena's fork advice in the role `host` of `prerequisites`, and the profile
+    // `page-pin`. It holds none of the inputs, envelope values and dispositions that the committed manifest
+    // gained beside them. So this row and the row over the default path are compared by the packages'
+    // output, and not as one document.
     let control = held("check_manifest_given");
     assert_eq!(
         (control.exit, control.out),
