@@ -93,7 +93,7 @@ pub(super) fn verify_in(main: &str, case: &str, invariant: &str, step: &[&str]) 
 }
 
 /// The step of a case that follows a recipe.
-const RECIPE: [&str; 2] = ["--step", "recipe"];
+pub(super) const RECIPE: [&str; 2] = ["--step", "recipe"];
 
 fn model() -> String {
     fs::read_to_string(tree().join("quint/starting.qnt")).expect("the model reads")
@@ -377,7 +377,13 @@ pub(super) fn declared(case: &Object) -> String {
 /// select the same 34 cases.
 #[test]
 fn the_tool_lists_each_case_of_the_family_with_the_outcome_its_design_and_the_registry_give() {
-    let pairs: Vec<&str> = (CASES.iter())
+    listed_as("starting", &CASES);
+}
+
+/// `listed_as` compares the built tool's listing of `family` and the registry with `cases`, each a case's
+/// name and outcome in slice order.
+pub(super) fn listed_as(family: &str, cases: &[(&str, &str)]) {
+    let pairs: Vec<&str> = (cases.iter())
         .flat_map(|(name, _)| ["--case", *name])
         .collect();
     let (code, out, err) = listing(&pairs);
@@ -393,17 +399,14 @@ fn the_tool_lists_each_case_of_the_family_with_the_outcome_its_design_and_the_re
     let Value::Object(pins) = member(&registry, "cases") else {
         panic!("the registry holds its cases");
     };
-    assert_eq!(listed.len(), CASES.len());
-    for (case, (name, outcome)) in listed.iter().zip(CASES) {
+    assert_eq!(listed.len(), cases.len());
+    let quoted_family = format!("\"{family}\"");
+    for (case, &(name, outcome)) in listed.iter().zip(cases) {
         let Value::Object(case) = case else {
             panic!("a listed case is an object");
         };
         assert_eq!(json::text(member(case, "name")), format!("\"{name}\""));
-        assert_eq!(
-            json::text(member(case, "family")),
-            r#""starting""#,
-            "{name}"
-        );
+        assert_eq!(json::text(member(case, "family")), quoted_family, "{name}");
         assert_eq!(declared(case), outcome, "{name}");
         let Value::Object(pin) = member(pins, name) else {
             panic!("the registry pins {name}");
@@ -414,8 +417,9 @@ fn the_tool_lists_each_case_of_the_family_with_the_outcome_its_design_and_the_re
         assert_eq!(pin.get("distinct").is_some(), counted, "{name}");
         assert_eq!(pin.len(), 1 + usize::from(counted), "{name}");
     }
-    let prefixed = |name: &&str| name.starts_with("starting-");
-    let named: Vec<&str> = CASES.iter().map(|(name, _)| *name).collect();
+    let prefix = format!("{family}-");
+    let prefixed = |name: &&str| name.starts_with(&prefix);
+    let named: Vec<&str> = cases.iter().map(|(name, _)| *name).collect();
     let pinned: Vec<&str> = pins.iter().filter_map(|(name, _)| name.to_str()).collect();
     let mut sorted = named.clone();
     sorted.sort_unstable();
@@ -444,19 +448,20 @@ fn the_tool_lists_each_case_of_the_family_with_the_outcome_its_design_and_the_re
         })
         .filter(|case| {
             let name = json::text(member(case, "name"));
-            let family = json::text(member(case, "family"));
-            name.starts_with("\"starting-") || family == r#""starting""#
+            name.starts_with(&format!("\"{prefix}"))
+                || json::text(member(case, "family")) == quoted_family
         })
         .map(|case| json::text(member(case, "name")))
         .collect();
     let quoted: Vec<String> = named.iter().map(|name| format!("\"{name}\"")).collect();
     assert_eq!(own, quoted);
 
-    let (code, out, err) = listing(&["--case", "starting-typecheck", "--case", "starting-absent"]);
+    let absent = format!("{family}-absent");
+    let (code, out, err) = listing(&["--case", named[0], "--case", &absent]);
     assert_eq!((code, out.as_str()), (Some(2), ""));
     assert_eq!(
         err,
-        "quint-check: error: unknown cases: ['starting-absent']\n"
+        format!("quint-check: error: unknown cases: ['{absent}']\n")
     );
 }
 
