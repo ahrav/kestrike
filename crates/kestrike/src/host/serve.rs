@@ -19,6 +19,16 @@
 //!   whose bursts are held to that shape's, and starts the owner under the plan's configuration lowered to that
 //!   shape's GETs and PUTs. The storage, the arena and the
 //!   index stand as the start built them: each of their counts is at or above the lower one.
+//! - STOP-TAKES-TERMINALS: [`bring_up`] arms each volume it attaches to take the terminals of its open commands
+//!   at its close ([`STOP_WAIT_US`], `Volume::take_terminals_at_close`). An owner's stop, a withdrawal and a
+//!   serving window that ended all end through the owner's close and its turns, and a bring-up that ends with
+//!   its volume and no owner through that volume's close, so each leaves the driver running for the open
+//!   commands' terminals for that bound at the most and disables a controller that holds none where they
+//!   came. The owner closes its admission and ends every request ahead of the volume's close, and its
+//!   publication refuses behind a close, so a terminal taken in the wait answers no request and publishes
+//!   nothing. A tenure whose withdrawal named a successor does not wait.
+//!   Before the owner closes the volume, [`teardown`] seals the suffix log and waits until its sealed blocks
+//!   are durable, for half of its patience at the most, so a stop can take that wait ahead of the bound.
 //! - CUSTODY-RETURNS: a bring-up that ends short of `Live` returns the transport and the value that holds the
 //!   driver, in [`Custody`], so the caller can stop the driver.
 //! - HOST-LOSS-KEEPS-VOLUME: a bring-up that ends short of `Live` requests a flip only where the tenure's authority
@@ -103,9 +113,10 @@ use crate::net::{
 use crate::storage::portable::ClockReason;
 use crate::storage::store::{Client, Read, Store, StoreError, WatermarkLog};
 use crate::storage::{
-    AuthorityReport, Basis, CaptureError, Counts, Disk, EngineBudget, FormatId, HostGrant, Labeled,
-    LoadCause, LoadRefusal, MetadataOutcome, OpenReason, PhysicalClock, Platform, RECOVERY_PHASES,
-    Readiness, RecoveryPhase, Storage, TickConfig, Volume, contain,
+    AuthorityReport, Basis, CaptureError, Counts, Disk, EngineBudget, FillHold, FormatId,
+    HeldCause, HostGrant, Labeled, LoadCause, LoadRefusal, MetadataOutcome, OpenReason,
+    PhysicalClock, Platform, RECOVERY_PHASES, Readiness, RecoveryPhase, Storage, TickConfig,
+    Volume, contain,
 };
 
 /// The storage side of one attach, as [`Volume::attach`] takes it; the arena comes with the [`Tenure`].
@@ -882,6 +893,26 @@ fn short_of_live(authority: &AuthorityReport, metadata: MetadataOutcome, target:
     }
 }
 
+/// The microseconds a stop leaves the driver running for the terminals of the commands its volume still holds
+/// (STOP-TAKES-TERMINALS).
+///
+/// A controller that is disabled with writes open has answered its next attach late on an `io2` volume, and one
+/// disabled with none open has not, so a stop first lets its open commands end. The 48 writes an owner holds
+/// open at the most end in 1.5 milliseconds at 32,000 operations a second, and the longest stall read on a volume
+/// at its host's limit is 289 milliseconds; the bound stands above both. A volume that answers nothing for the
+/// whole bound is stopped with its commands open.
+///
+/// The bound is on the ask of the driver's stop: a close asks it at most this long behind the volume's first
+/// close that waited, on the platform's monotonic clock (`Volume::close_for_terminals`). The teardown behind
+/// that ask, the driver's quiesce and the delivery of the terminals it leaves, takes its own time inside the
+/// drain's bound, which holds as it did. The settings of the waits behind a stop, the unit's stop timeout and
+/// the supervisor's wait behind an incarnation's last status, are unchanged.
+///
+/// Before the owner closes the volume, [`teardown`] seals the suffix log and waits until its sealed blocks are
+/// durable, for half of its patience at the most, since those blocks hold acknowledged records. Over a volume
+/// that ends no write a stop takes that wait, then this bound, then the driver's stop.
+pub const STOP_WAIT_US: u64 = 500_000;
+
 pub const SINGLE_REACH_FOREIGN: &str =
     "serve: a single-reach tenure found a foreign format and requests no flip";
 
@@ -1093,6 +1124,7 @@ where
         volume.bound_open_writes(shaped.open_writes);
         volume.bound_gets(shaped.get_bytes);
     }
+    volume.take_terminals_at_close(STOP_WAIT_US);
     let issued = storage
         .issue_cache()
         .map_err(|error| format!("{error:?}"))
@@ -1461,7 +1493,9 @@ fn withdrawn<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
 /// or a clock read passed the close by more than `patience_us`, the caller's drain bound on the timeline of
 /// [`serve`]. Each clock read gates only the poll that follows it, so the bound ends a drain only while `now()`
 /// advances and each close and poll returns; `u64::MAX` drains without a bound. Elapsed time releases nothing:
-/// an owner with a blocker left comes back with it in [`Teardown`]. [`Owner::shutdown`] makes the one driver
+/// an owner with a blocker left comes back with it in [`Teardown`]. A drain that an unwind ends inside the
+/// volume's wait for its terminals (STOP-TAKES-TERMINALS) leaves the controller enabled, with no stop asked of
+/// its driver and every buffer held. [`Owner::shutdown`] makes the one driver
 /// call this function leaves unguarded, the volume's release, and an unwind there propagates.
 pub fn teardown<'s, 'a, 'm, P, D, T>(
     _gate: &HostGate,
@@ -1560,7 +1594,7 @@ const PHASES: [(&str, RecoveryPhase); RECOVERY_PHASES] = [
 /// first-safe-hit, retained-readiness, fill-readiness, each with its span and its own counts. A span's ticks are
 /// the `now()` values the owner's polls took, on the caller's timeline, and `-` stands for a tick the report does
 /// not hold at this call: a phase still open then, such as a fill readiness that follows the first hit, prints
-/// `-`. The warm load's counts by cause end the line.
+/// `-`.
 ///
 /// `recovery_line` inlines into its caller as the read of the span's end; the line is formatted out of line.
 #[inline(always)]
@@ -1619,7 +1653,91 @@ fn line_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         warm.failed_reads.count(),
         warm.failed_reads
     );
+    let held = owner.fills_held();
+    let (units, cause) = held.map_or((0, "none"), |held| (held.units, cause_token(held.cause)));
+    let waiting = owner.fills_waiting().map_or(0, |(waiting, _)| waiting);
+    let _ = write!(line, " fills-held {units} {cause} fills-waiting {waiting}");
+    let count =
+        |count: Option<u64>| count.map_or_else(|| "-".to_owned(), |count| count.to_string());
+    let (silent, calls) = owner.store_calls().unzip();
+    let calls = calls.flatten();
+    let _ = write!(
+        line,
+        " silent-asks {} slow-store-calls {} longest-store-call-us {}",
+        count(silent),
+        count(calls.map(|calls| calls.slow)),
+        count(calls.map(|calls| calls.longest_us))
+    );
     line
+}
+
+fn cause_token(cause: HeldCause) -> &'static str {
+    match cause {
+        HeldCause::Tail => "until-log-opens",
+        HeldCause::Unit => "until-first-publish-failed-unit",
+        HeldCause::LeftOut => "until-first-publish-left-out",
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FillsWait {
+    pub held: Option<FillHold>,
+    pub held_since: Option<u64>,
+    pub waiting: Option<(u32, u64)>,
+    pub awaits_certified: bool,
+}
+
+impl std::fmt::Display for FillsWait {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("fills:")?;
+        if let Some(held) = self.held {
+            let until = match held.cause {
+                HeldCause::Tail => "the log opens",
+                HeldCause::Unit => {
+                    "the first Publish, behind a checkpoint unit that failed its check"
+                }
+                HeldCause::LeftOut => "the first Publish, as units the load left out",
+            };
+            write!(f, " {} units held until {until}", held.units)?;
+            match self.held_since {
+                Some(tick) => write!(f, ", since the load ended at tick {tick}")?,
+                None => f.write_str(", since the load")?,
+            }
+        }
+        if let Some((waiting, began_us)) = self.waiting {
+            let separator = if self.held.is_some() { ";" } else { "" };
+            let behind = match self.awaits_certified {
+                true => " behind a removal that waits for the certified end",
+                false => "",
+            };
+            write!(
+                f,
+                "{separator} {waiting} uploads wait for room{behind}, the first since {began_us} us"
+            )?;
+        }
+        Ok(())
+    }
+}
+
+pub fn fills_wait<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &Owner<'_, 'a, '_, P, D, T>,
+) -> Option<FillsWait> {
+    let (held, waiting) = (owner.fills_held(), owner.fills_waiting());
+    if held.is_none() && waiting.is_none() {
+        return None;
+    }
+    let ended = || {
+        owner
+            .recovery_report()
+            .phase(RecoveryPhase::Initialization)
+            .end
+    };
+    Some(FillsWait {
+        held,
+        held_since: held.and_then(|_| ended()),
+        waiting,
+        awaits_certified: owner.storage().awaits_certified(),
+    })
 }
 
 /// `refusal_line` formats the tenure's GET refusal counts by cause, or returns `None` while every count is

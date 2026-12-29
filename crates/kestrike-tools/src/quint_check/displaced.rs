@@ -2,15 +2,19 @@
 //! tenure's write still open.
 
 use super::dispatch::Module;
-use super::{Case, CaseFields, Expected, Family, Refusal, Settings, Traces, forms};
-use crate::fixtures::case::grouped;
-use crate::json::Integer;
+use super::traces::{Declaration, Trace};
+use super::{Case, CaseFields, Command, Expected, Family, Refusal, Settings, Traces, forms};
+use crate::fixtures;
+use crate::fixtures::case::{grouped, module};
+use crate::json::{Integer, Object, Value};
 
 #[cfg(test)]
 #[path = "displaced_tests.rs"]
 mod tests;
 
 const FAMILY_NAME: &str = "displaced";
+const FIXTURES: &str = "crates/kestrike/src/storage/displaced_replay_fixtures";
+const REPLAY_TEST: &str = "storage::displaced_replay_tests::generated_displaced_traces_replay";
 type Pairs = &'static [(&'static str, &'static str)];
 type Recipe = &'static [&'static [&'static str]];
 
@@ -164,6 +168,7 @@ const SPLIT_FILL_1: &[&str] = &[
 ];
 const INVALIDATED: &[&str] = &["nondet e = book.puts.oneOf() invalidate(e)"];
 const BLOCK_ERROR: &[&str] = &[r#"fails("block", 1, "error", true)"#];
+const BLOCK_MADE_UP: &[&str] = &[r#"fails("block", 1, "made up", true)"#];
 const RESENT: &[&str] = &["resends"];
 const BOUND: &[&str] = &[
     "all { not(roomFor(log.top)), disk.out == Set(), ends }",
@@ -175,6 +180,14 @@ const RUNS: &[(&str, &[Pairs], Recipe, &str)] = &[
     ("turned", &[BAD_END],
      &[FILL_1, DURABLE, PASS_2, REMOVED_1, DURABLE, FILL_1_KEY_2, DURABLE, TAKEN_OVER],
      "owner.session == 2 and log.top == J + 1 and book.load.kept and work.live != Set()"),
+    ("room-at-the-late-success", &[BAD_END],
+     &[FILL_1, PASS_2, DURABLE, REMOVED_1, DURABLE, FILL_1_KEY_2, DURABLE, TAKEN_OVER],
+     "owner.session == 2 and log.top == J + 1 and book.load.kept and work.live != Set()"),
+    ("resend-beside-its-first-attempt", &[BAD_END],
+     &[FILL_1, FILL_2, BLOCK_ERROR, RESENT, BLOCK_LANDS, DURABLE, &["sendNext"], DURABLE, RESTARTED],
+     "owner.session == 2 and log.top == J and book.load.kept and work.live.size() == 2"),
+    ("no-resend-behind-a-made-up-end", &[BAD_END], &[FILL_1, FILL_2, BLOCK_MADE_UP, BLOCK_LANDS, RESTARTED],
+     r#"disk.medium.get(blockAt(0)).kind == "torn" and book.load.whole and work.live == Set()"#),
     ("slot-across", &[SLOT_ACROSS], &[FILL_1, DURABLE, PASS_OUT, TAKEN_OVER, PASS_2, RESTARTED],
      "store.named.n == 3 and book.load.kept and work.live != Set()"),
     ("slot-across-late-unit", &[SLOT_ACROSS, NOTHING_ENDS],
@@ -185,6 +198,10 @@ const RUNS: &[(&str, &[Pairs], Recipe, &str)] = &[
     ("slot-behind-a-bad-end", &[BAD_END],
      &[FILL_1, PASS_2, PASS_1_OUT, UNITS, BLOCK_ERROR, &["all { not(reuses(work.pass.slot)), abandonPass }"]],
      "store.named.slot == 2 and SLOTS.forall(s => not(freeSlot(s)))"),
+    ("slot-behind-an-unanswered-publication", &[SLOT_WITHIN],
+     &[FILL_1, DURABLE, UNANSWERED, &["all { SLOTS.forall(s => not(freeSlot(s))), ends }", TAKEOVER], OPENED, PASS_1,
+       PASS_2],
+     "store.named.n == 4 and book.load.whole and book.load.kept and work.live != Set()"),
     ("block-again-beside-an-unseen-attempt", &[ATTEMPTS, NOTHING_ENDS],
      &[FILL_1, UNSEEN, DURABLE, PASS_2, REMOVED_1, DURABLE, FILL_1_KEY_2],
      "disk.out.exists(w => w.place == blockAt(0) and w.data.n == J)
@@ -235,6 +252,26 @@ const RUNS: &[(&str, &[Pairs], Recipe, &str)] = &[
     ("hole-at-the-tail", &[FOUR_BLOCKS, NOTHING_ENDS],
      &[FILL_1, UNSEEN, DURABLE, FILL_2, DURABLE, PASS_2, REMOVED_1, DURABLE, BLOCK_LANDS, RESTARTED],
      "book.load.whole and not(book.load.kept)"),
+];
+
+const REPLAY_SEED: u64 = 2;
+const ENDS_NOTHING: &str = "  action start = init\n  val holds = checksHold\n";
+const ENDS_NOTHING_CASE: &str = concat!(
+    "module displacedCase {\n  import displacedRun.*\n",
+    "  action init = start\n  val safety = holds\n}\n",
+);
+const REPLAYED: &[&str] = &[
+    "room-at-the-late-success",
+    "resend-beside-its-first-attempt",
+    "no-resend-behind-a-made-up-end",
+    "slot-behind-a-bad-end",
+    "slot-behind-an-unanswered-publication",
+    "granted-room-behind-the-bad-end-of-an-earlier-block",
+    "granted-room-behind-the-bad-end-of-a-slot",
+    "granted-room-over-an-earlier-tenure-s-place",
+    "bound-and-roll",
+    "hole-ahead-of-a-whole-block",
+    "hole-at-the-tail",
 ];
 
 const PLACE: &str = "PlaceHasNoEarlierWrite";
@@ -474,7 +511,65 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
             ..mutant
         })?);
     }
+    cases.push(Case::try_from(CaseFields {
+        command: Command::Replay,
+        ..forms::declaration(FAMILY_NAME, format!("{FAMILY_NAME}-replay"))
+    })?);
     Ok(cases)
+}
+
+struct Replayed {
+    name: &'static str,
+    recipe: Vec<&'static str>,
+    constants: String,
+    ends: bool,
+}
+
+fn replayed() -> impl Iterator<Item = Replayed> {
+    REPLAYED.iter().map(|&name| {
+        let run = RUNS.iter().find(|run| run.0 == name);
+        let &(_, laid, recipe, _) = run.unwrap_or_else(|| panic!("no run is named {name}"));
+        let mut bound = settings(laid);
+        bound.insert("COUNTED".into(), "true".into());
+        Replayed {
+            name,
+            recipe: recipe.concat(),
+            constants: forms::binding_text(&Settings::overlaid(CONSTANTS, &bound)),
+            ends: !laid.contains(&NOTHING_ENDS),
+        }
+    })
+}
+
+pub(crate) fn writer_traces() -> Vec<fixtures::Trace> {
+    let trace = |run: Replayed| {
+        let frame = grouped(Some(&run.recipe));
+        let case = match run.ends {
+            true => module("displacedCase", FAMILY_NAME, &run.constants, &frame),
+            false => {
+                let named = format!("{frame}{ENDS_NOTHING}");
+                module("displacedRun", FAMILY_NAME, &run.constants, &named) + ENDS_NOTHING_CASE
+            }
+        };
+        let meta = vec![("constants", Value::String(run.constants.as_str().into()))];
+        let recipe = run.recipe.into_iter().map(String::from).collect();
+        fixtures::Trace::directed(run.name.into(), REPLAY_SEED, recipe, case, meta)
+    };
+    replayed().map(trace).collect()
+}
+
+fn declaration() -> Result<Declaration, Refusal> {
+    let traces = replayed().map(|run| {
+        let mut metadata = Object::new();
+        let actions = run.recipe.iter();
+        let actions = actions.map(|&action| Value::String(action.into()));
+        metadata.insert("recipe", Value::Array(actions.collect()));
+        let seed = format!("{REPLAY_SEED:#x}");
+        metadata.insert("seed", Value::String(seed.as_str().into()));
+        metadata.insert("steps", Value::Integer(run.recipe.len().into()));
+        metadata.insert("constants", Value::String(run.constants.as_str().into()));
+        Trace::new(run.name, "displaced.qnt", metadata)
+    });
+    Declaration::new(FIXTURES, FAMILY_NAME, traces.collect::<Result<_, _>>()?)
 }
 
 pub(super) const FAMILY: Family = Family {
@@ -487,8 +582,9 @@ pub(super) const FAMILY: Family = Family {
         let bindings = forms::bindings(CONSTANTS, case);
         forms::framed(case, source, FAMILY_NAME, &bindings, grouped)
     },
-    argv: |case, quint, directory, port, _| {
-        forms::instance_argv(case, quint, directory, port, FAMILY_NAME)
+    argv: |case, quint, directory, port, _| match case.fields().command {
+        Command::Replay => Ok(forms::replay_argv(REPLAY_TEST)),
+        _ => forms::instance_argv(case, quint, directory, port, FAMILY_NAME),
     },
-    binds_traces: Traces::None,
+    binds_traces: Traces::Bound(|_| declaration()),
 };

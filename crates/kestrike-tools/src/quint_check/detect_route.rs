@@ -755,20 +755,19 @@ fn command(
         )));
     };
     let step = passed(f);
-    let mut argv = forms::verify_argv(
+    let verify = if temporal.is_some() {
+        forms::temporal_argv
+    } else {
+        forms::verify_argv
+    };
+    Ok(verify(
         quint,
         directory,
         port,
         "coreCase",
         &property,
         step.as_deref(),
-    );
-    if temporal.is_some()
-        && let Some(flag) = argv.iter_mut().skip(1).find(|arg| *arg == "--invariant")
-    {
-        *flag = "--temporal".into();
-    }
-    Ok(argv)
+    ))
 }
 
 fn declaration(case: &Case) -> Result<Declaration, Refusal> {

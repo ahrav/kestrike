@@ -119,6 +119,8 @@ mod held_sequence;
 
 #[path = "incarnation_close_tests.rs"]
 mod close;
+#[path = "incarnation_refused_starts_tests.rs"]
+mod refused_starts;
 
 #[path = "incarnation_owners_tests.rs"]
 mod owners;
@@ -451,6 +453,12 @@ struct Drive<'d> {
     attached: Box<dyn FnMut() -> bool>,
     /// The code with which the arena's platform refuses `lock_program`.
     unlocked: Option<OsCode>,
+    /// The attach error of an install that refused on the attached driver: the connect hands the driver back
+    /// unready with it, in place of a connected pair.
+    unready: Option<SpdkAttachError>,
+    /// Makes the caller's stop prove the stop of a fencer's table that still owns a command, where it refuses
+    /// such a table otherwise.
+    stops_table: bool,
     /// The host-local records the incarnation reads and writes, in the place of the world's own: a case of a
     /// volume's next incarnation gives the record its first start persisted. `None` in a plain drive.
     records: Option<fresh_tests::Records>,
@@ -541,6 +549,8 @@ impl Drive<'_> {
             keyed: None,
             attached: Box::new(|| true),
             unlocked: None,
+            unready: None,
+            stops_table: false,
             records: None,
             faults: Vec::new(),
             word: None,
@@ -837,6 +847,8 @@ fn incarnation_over(
         keyed,
         mut attached,
         unlocked,
+        unready,
+        stops_table,
         records,
         faults,
         word,
@@ -941,9 +953,13 @@ fn incarnation_over(
     let connect = move || {
         connecting();
         halting.store(stop_at_connect, Ordering::Release);
-        match refused {
-            Some(error) => Err(ConnectError::Attach(error)),
-            None => Ok((disk, pair)),
+        match (refused, unready) {
+            (Some(error), _) => Err(ConnectError::Attach(error)),
+            (None, Some(error)) => {
+                let install = crate::storage::device::connect::Unready::Install(error);
+                Err(ConnectError::Unready(Box::new(disk), install))
+            }
+            (None, None) => Ok((disk, pair)),
         }
     };
     let incarnation = Composition {
@@ -1107,6 +1123,10 @@ fn incarnation_over(
             Held::Unwound(transport) => Handed::Unwound(transport.is_some(), device.driver_calls()),
         }));
         match held {
+            Held::Table { table, .. } if stops_table => {
+                drop(crate::host::fencer_tests::stop(table, &device));
+                Ok(())
+            }
             Held::Driver { .. } | Held::Transport(_) if !unproven => Ok(()),
             Held::Driver { .. }
             | Held::Table { .. }
@@ -2523,9 +2543,9 @@ fn a_fencer_that_keeps_a_command_hands_its_table_to_the_caller_s_stop() {
         open_lines(&ran),
         [
             "open volume=vol-0123456789abcdef0 incarnation=3 refused restart::Check::FirstReport \
-          failed=Failed(None)"
+          failed=Failed(None) deadline=passed"
         ],
-        "the open line keeps the check's field behind its code"
+        "the open line keeps the check's field behind its code, and the passed deadline behind both"
     );
     let ending = ran.ending.expect("a restart role runs its sequence");
     assert!(
@@ -2534,7 +2554,8 @@ fn a_fencer_that_keeps_a_command_hands_its_table_to_the_caller_s_stop() {
         ending.exit
     );
     let check = restart::Check::FirstReport(restart::Failed(None));
-    assert_eq!(ending.open, Opening::Refused(Cause::Restart(check)));
+    let late = Cause::Late(Box::new(Cause::Restart(check)));
+    assert_eq!(ending.open, Opening::Refused(late));
     assert_eq!(commands(&world.registry), ["report"]);
     assert_eq!(shard_now(&world.store).attempts, 4, "no bump");
     assert_eq!(ran.custody, Some(Handed::Table));

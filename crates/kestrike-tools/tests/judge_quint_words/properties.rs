@@ -12,7 +12,7 @@ use super::observed::{made, quoted, snapshot, started};
 /// Each model under `quint/` with the names `properties` prints for it: the property of each
 /// passing, unmutated check or simulation of the model's family, and each name of the model that
 /// such a property reaches through its conjuncts.
-const MODELS: [(&str, &[&str]); 55] = [
+const MODELS: [(&str, &[&str]); 56] = [
     (
         "allowance.qnt",
         &[
@@ -375,13 +375,13 @@ const MODELS: [(&str, &[&str]); 55] = [
             "EntryIsNamed",
             "FailedCheckEndsUpload",
             "FirstPageInOrder",
+            "HandedOutIsUnnamed",
             "HitReturnsItsOwnBytes",
             "ListedIsProven",
             "MovedSessionEndsUpload",
             "OneCommandAClaim",
             "PacketWaitsForBothHands",
             "PlaceWaitsForTerminals",
-            "UncheckedOverNoNamed",
             "safety",
         ],
     ),
@@ -474,6 +474,34 @@ const MODELS: [(&str, &[&str]); 55] = [
             "SnapshotOnlyAfterHealthySuccess",
             "TickAdvances",
             "TimedOutEstablishesNothing",
+            "safety",
+        ],
+    ),
+    (
+        "rewrite.qnt",
+        &[
+            "AuthorityIsReadAgain",
+            "DeadlineIsNoEnd",
+            "FailedPlaceStaysHeld",
+            "FailedRecordIsNoSource",
+            "FailedRecordLeaves",
+            "HitReturnsItsOwnBytes",
+            "HitWaitsForOneRewrite",
+            "ListedObjectLiesWhole",
+            "NoHitWaitsForASlot",
+            "NoReadStartsBehindTheDecision",
+            "OpenPlaceGoesToNobody",
+            "RestartServesWholeOrMisses",
+            "RewriteChangesNoByte",
+            "RewriteIsAlone",
+            "RewriteNamesNothingAnew",
+            "RewriteYieldsToFills",
+            "RewritesAreFew",
+            "SlotGoesBack",
+            "SuccessorIsUntouched",
+            "anyDrive",
+            "holdEnds",
+            "progress",
             "safety",
         ],
     ),

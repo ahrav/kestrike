@@ -59,7 +59,8 @@
 //! a pass from the members after it. While admission is open, a retired
 //! slot that no right or anchor holds and whose position `reusable` refuses
 //! against `Walk::under` joins the waiting set on that visit. The retired
-//! pass's walk skips waiting slots. Every retired slot whose position
+//! pass's walk probes the bitmap words that hold a retired slot outside the
+//! waiting set and visits those slots. Every retired slot whose position
 //! names a suffix block stands in the order, a list through the slots' own
 //! `prev` words in the order of their retirements, whose positions never
 //! fall from its head to its tail. A call whose `Walk::under` passed the
@@ -782,7 +783,8 @@ impl<P: Platform> Storage<P> {
             || (rest.slots != 0 && slots >= rest.slots.div_ceil(2));
         let retired = tables.state.ledger.retired != 0;
         let fills = self.returns.fills.load(Ordering::Relaxed);
-        let asks = half || (slots != 0 && (fills || Self::pressed(live, tables)));
+        let runs = self.maintain.runs.pressed.load(Ordering::Relaxed);
+        let asks = half || (slots != 0 && (fills || runs || Self::pressed(live, tables)));
         self.set_asks(asks, retired);
     }
 
@@ -1498,6 +1500,11 @@ impl Walk<'_, '_> {
                     }
                 }
                 self.tables.mark_waiting(slot);
+                // The queue counts the retired slot's held units in flight while the slot awaits its suffix block.
+                if sighted & EVICTED == 0 {
+                    let units = self.tables.held_units(slot);
+                    self.tables.queue().mark_evicted(slot, units);
+                }
             }
             return;
         }
@@ -1550,8 +1557,8 @@ impl Levels for PassCohort<'_, '_, '_, '_> {
     fn word(&mut self, word: usize) -> u64 {
         let tables = &*self.walk.tables;
         match self.pass {
-            // The waiting set's slots stay unvisited; a word they fill reads
-            // as empty beside its summary bit.
+            // In a word that holds waiting slots beside other retired
+            // slots, the mask selects the others for visits.
             Pass::Retired => tables.retired[word] & !tables.waiting[word],
             Pass::Parked => {
                 let mut levels =
@@ -2387,6 +2394,75 @@ mod tests {
             (closed.serviced, partition(&storage)),
             (WAITING - FREED, before),
             "the close gives back every slot of the order: {closed:?}"
+        );
+    }
+
+    /// 256 waiting slots fill bitmap words 0 to 3. Each later retirement lands in word 4, and the next call
+    /// visits it on two probes: the summary word and word 4.
+    #[test]
+    fn a_retirement_beside_waiting_slots_has_its_first_visit_at_the_next_call_on_two_probes() {
+        const WAITING: usize = 4 * 64;
+        let storage = storage_with(WAITING + 72, WAITING + 64);
+        let before = partition(&storage);
+        let whole = || WorkBudget::new(1 << 20);
+        let slots = waiting_for_blocks(&storage, 0, WAITING);
+        assert_eq!(slots, (0..WAITING).collect::<Vec<_>>(), "premise");
+        let marked = storage.service(&mut whole()).unwrap();
+        assert_eq!(
+            (marked.visited, marked.probes, marked.awaiting_journal),
+            (WAITING, 5, WAITING),
+            "{marked:?}"
+        );
+        for more in 0..2 {
+            let fresh = waiting_for_blocks(&storage, (WAITING + more) as u64, 1);
+            assert_eq!(fresh, [WAITING + more], "premise: a slot of word 4");
+            let found = storage.service(&mut whole()).unwrap();
+            assert_eq!(
+                (found.visited, found.probes, found.awaiting_journal),
+                (1, 2, WAITING + more + 1),
+                "{found:?}"
+            );
+        }
+        // Word 4 gains an anchored retirement that a lease holds and a retirement that waits for block 258.
+        let completed = (medium(&storage).complete([0x5A; 32], 7, &mut budget()))
+            .ok()
+            .unwrap();
+        let (resident, lease) = completed.handoff(&mut budget()).ok().unwrap();
+        assert_eq!(resident.retire(), RetireOutcome::Recorded);
+        let _ = storage.certify(&mut WorkBudget::new(64)).unwrap();
+        waiting_for_blocks(&storage, (WAITING + 2) as u64, 1);
+        let held = storage.service(&mut whole()).unwrap();
+        assert_eq!(
+            (held.visited, held.released, held.serviced, held.probes),
+            (2, 1, 0, 2),
+            "{held:?}"
+        );
+        assert_eq!(held.awaiting_journal, WAITING + 3, "{held:?}");
+        drop(lease);
+        let returned = storage.service(&mut whole()).unwrap();
+        assert_eq!(
+            (returned.visited, returned.serviced, returned.probes),
+            (1, 1, 2),
+            "{returned:?}"
+        );
+        let idle = storage.service(&mut whole()).unwrap();
+        assert_eq!((idle.visited, idle.probes), (0, 0), "{idle:?}");
+        // Advancing `prefix` and `certain` to 64 makes the 64 slots in word 0 eligible for return.
+        let words = storage.pool().journal_words();
+        words.prefix.store(64, Ordering::Release);
+        storage.returns.certain.store(64, Ordering::Release);
+        let given = storage.service(&mut whole()).unwrap();
+        assert_eq!(
+            (given.visited, given.serviced, given.probes),
+            (64, 64, 65),
+            "{given:?}"
+        );
+        storage.close();
+        let closed = storage.service(&mut whole()).unwrap();
+        assert_eq!(
+            (closed.serviced, partition(&storage)),
+            (WAITING + 3 - 64, before),
+            "{closed:?}"
         );
     }
 

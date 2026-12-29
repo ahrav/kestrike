@@ -3090,7 +3090,9 @@ fn a_refused_restart_keeps_its_class_and_cause_where_the_unused_clock_s_drop_unw
         (ended, status.recovery(STARTED_US + AGE_US))
     });
     let ((exit, cause, class), part) = quiet;
-    let withheld = super::cause::Cause::Restart(Check::FirstReport(Failed(None)));
+    // The Report passed its deadline, which the cause says behind the check.
+    let check = super::cause::Cause::Restart(Check::FirstReport(Failed(None)));
+    let withheld = super::cause::Cause::Late(Box::new(check));
     assert_eq!(cause, Some(withheld), "the quiet refusal's cause");
     assert!(class.is_some(), "the quiet refusal's class");
     assert_ne!(

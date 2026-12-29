@@ -2012,7 +2012,7 @@ impl<K: Kernel> Binder<K> {
         // Each device's lock, taken once, spans its ownership check, the
         // record's publication and its driver move, so no other owner that
         // takes the device lock records or moves the device meanwhile.
-        let _devices = bdfs
+        let devices = bdfs
             .iter()
             .map(|bdf| checkpoint::step("deviceLock", bdf, || self.lock_device(bdf)))
             .collect::<Result<Vec<_>, _>>()?;
@@ -2146,13 +2146,23 @@ impl<K: Kernel> Binder<K> {
                 (Ok(()), None) => match checkpoint::step("unlink", "", || {
                     Mappings::discard_in(lock.directory(), record)
                 }) {
-                    Err(discard) if moved.is_empty() => unkept(discard),
                     Err(discard) => {
-                        let text = format!(
-                            "{discard}, in the removal of the bind's record behind: {}",
-                            error.refusal()
-                        );
-                        unkept(io::Error::new(discard.kind(), text))
+                        // If removal and the record's metadata lookup both fail, the thread retains the device
+                        // locks because an unlink may still await a directory sync.
+                        if lock.directory().link_metadata(record).is_err() {
+                            let kept = (self.state_dir.clone(), devices);
+                            UNSYNCED.with_borrow_mut(|unsynced| unsynced.push(kept));
+                        }
+                        match moved.is_empty() {
+                            true => unkept(discard),
+                            false => {
+                                let text = format!(
+                                    "{discard}, in the removal of the bind's record behind: {}",
+                                    error.refusal()
+                                );
+                                unkept(io::Error::new(discard.kind(), text))
+                            }
+                        }
                     }
                     Ok(()) => error,
                 },
@@ -2411,7 +2421,17 @@ impl<K: Kernel> Binder<K> {
                     #[cfg(test)]
                     super::replay_control::act_ahead_of("confirmAbsent");
                     match held.link_metadata(name) {
-                        lookup if absent(&lookup) => None,
+                        lookup if absent(&lookup) => {
+                            // The sync makes an earlier unlink in that directory durable.
+                            Mappings::sync_in(&held).map_err(|error| {
+                                let text = format!(
+                                    "no record stands in {} and that directory's sync failed: {error}",
+                                    state_dir.display()
+                                );
+                                io(io::Error::other(text))
+                            })?;
+                            None
+                        }
                         Err(lookup) => return Err(io(lookup)),
                         Ok(_) => return Err(changed(state_dir)),
                     }

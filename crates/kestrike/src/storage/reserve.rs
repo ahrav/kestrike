@@ -81,8 +81,7 @@ use super::pending::unmark_parked_slot;
 use super::portable::PortableExpiry;
 use super::probe::{self, Primitive};
 use super::tables::{
-    EXTENT_REFUSED, PoolAccess, SEQUENCE_REFUSED, SlotIndex, SlotState, Tables, hold_extent,
-    release_extent,
+    EXTENT_REFUSED, PoolAccess, SEQUENCE_REFUSED, SlotIndex, SlotState, Tables, release_extent,
 };
 use super::word::{
     self, FLAGS, INCARNATION, MARKER, POLICY, RANGE_DROPPED, STATE, VISITED, WRITE_FAILED,
@@ -121,6 +120,7 @@ pub enum ReserveError {
     /// spent, so the refusal changes nothing; it lasts until service returns
     /// retired extents.
     RetiredPressure,
+    WritesFailed,
     /// The attached volume's gate, load or replay is unfinished.
     Bootstrapping,
 }
@@ -345,6 +345,10 @@ impl<P: Platform> Storage<P> {
         // a thread that was already unwinding.
         let mut access = access.poison_on_unwind();
         let claimed = claim(&mut access, live, &layout, window, budget);
+        if claimed.is_ok() {
+            let kept = live.telemetry().kept_run();
+            self.maintain.take_runs(kept, layout.units() as u64, 1);
+        }
         // A claim refused for room while a slot is retired asks the store for a certified end, and says that a
         // slot awaits its return.
         if matches!(
@@ -423,6 +427,9 @@ fn claim(
     // `AllocationLayout::new` holds a layout to one extent, at most 63 units:
     // `EXTENT_PAYLOAD` bytes behind a header of at most one unit.
     let units = layout.units() as u32;
+    if live.fills_stopped() {
+        return Err(ReserveError::WritesFailed);
+    }
     // The retired allowance, then the clean reserve, before any mutation:
     // the free units read under the gate are the actual ones, so concurrent
     // claims serialize on this check and none spends the reserve or a
@@ -803,12 +810,15 @@ fn return_held(
     phase: HeldPhase,
     failed: u64,
 ) -> Returned {
-    let tail = tables.tails[slot];
+    let tail = tables.tail(slot);
     let returned = match tables.held(slot) {
         Held::Direct(locator) => {
             let payload = pool.extent_payload(locator, Some(tail));
             let extents = &mut tables.extents();
-            let marked = failed & WRITE_FAILED != 0 || pool.failed_writes.take_read(locator);
+            let marked = match failed & WRITE_FAILED != 0 {
+                true => Some(Failed::Write),
+                false => (pool.failed_writes.take_read(locator)).then_some(Failed::Read),
+            };
             let (freed, visits) = give_back(extents, pool, locator, (phase, payload), marked);
             Returned {
                 units: locator.len_units(),
@@ -926,7 +936,7 @@ pub(crate) struct ReturnedExtent {
 /// of the slot is its final one. The extent's charge moves to free:
 /// its payload from `phase`, its padding from waste. On a slot whose word
 /// holds [`WRITE_FAILED`], an extent that shares a unit with a recorded
-/// failed write goes to [`hold_extent`] first. The slot, its word,
+/// failed write reaches the hold set first. The slot, its word,
 /// its incarnation, its pending membership and its block stay as they
 /// are, and a slot in flight has its in-flight units shrink by the
 /// extent's. The caller holds the gate, has validated that no accessor
@@ -958,7 +968,7 @@ pub(crate) fn return_last(
         "an extent returned while a right or the anchor is outstanding, or with a malformed word"
     );
     let owner = AllocationId::new(SlotIndex(slot), word::incarnation(current));
-    let tail = tables.tails[slot];
+    let tail = tables.tail(slot);
     let (mut arena, mut extents) = tables.blocks_and_extents();
     let mut prefix = arena.open(block, owner, count).expect(SEQUENCE_REFUSED);
     // A prefix of one is left for the final return.
@@ -992,13 +1002,19 @@ pub(crate) fn return_last(
     Some(extent)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Failed {
+    Read,
+    Write,
+}
+
 #[inline(always)]
-fn take_failed(pool: &Pool, failed: u64, locator: ExtentLocator) -> bool {
+fn take_failed(pool: &Pool, failed: u64, locator: ExtentLocator) -> Option<Failed> {
     if failed & WRITE_FAILED == 0 {
-        return pool.failed_writes.take_read(locator);
+        return (pool.failed_writes.take_read(locator)).then_some(Failed::Read);
     }
     let recorded = pool.failed_writes.take(locator);
-    recorded || failed & RANGE_DROPPED != 0
+    (recorded || failed & RANGE_DROPPED != 0).then_some(Failed::Write)
 }
 
 /// Returns the units freed and the visits counted.
@@ -1008,7 +1024,7 @@ fn give_back(
     pool: &Pool,
     locator: ExtentLocator,
     (phase, payload): (HeldPhase, usize),
-    offered: bool,
+    offered: Option<Failed>,
 ) -> (u32, usize) {
     match try_hold(extents, pool, locator, (phase, payload), offered) {
         Some(visits) => (0, visits),
@@ -1019,23 +1035,29 @@ fn give_back(
     }
 }
 
+/// FAILED-PLACE-KEPT: the extent of a failed write stays taken. The hold set records it, or the pool counts its units
+/// and stops fills. An extent whose reads failed joins the free set when the hold set refuses it.
 #[inline(always)]
 fn try_hold(
     extents: &mut ExtentAllocator<'_>,
     pool: &Pool,
     locator: ExtentLocator,
     (phase, payload): (HeldPhase, usize),
-    offered: bool,
+    offered: Option<Failed>,
 ) -> Option<usize> {
-    if !offered {
-        return None;
-    }
-    let held = hold_extent(extents, locator, phase, payload, pool.hold_floor());
-    if held.is_none() {
+    let failed = offered?;
+    let held = extents.hold(locator, phase, payload, pool.hold_floor());
+    if held != Ok(true) {
+        if failed == Failed::Read {
+            assert!(held.is_ok(), "{EXTENT_REFUSED}");
+            return None;
+        }
         let refused = pool.holds_refused.load(Ordering::Relaxed);
         (pool.holds_refused).store(refused.saturating_add(1), Ordering::Relaxed);
+        extents.keep(locator, phase, payload);
+        pool.stop_fills(locator.len_units());
     }
-    held
+    Some(extents.visits())
 }
 
 /// Returns the run `(low, high, payload)` of adjoining extents from phase
