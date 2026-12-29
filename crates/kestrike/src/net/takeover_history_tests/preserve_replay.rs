@@ -15,7 +15,7 @@
 //! | `applyId(p)` | the store double's release of its one parked write, which must be that Publish |
 //! | `ackId(p)` | a read of the shard record and the retry of that Publish, whose acknowledged write settles the set |
 //! | `drop(k, "evict")` | `Storage::evict_step`, which must take the key's entry, then slot service |
-//! | `tombDone(t)` | volume ticks until the log's durable prefix passes the removal record's block, then slot service |
+//! | `tombDone(t)` | volume ticks until the log's durable prefix passes the removal record's block, then slot service, under which the slot waits on |
 //! | `corrupt(u)` | the world's flip of every byte of the device unit that the last fill of payload unit `u` took |
 //! | `landId(w)` | of a fill, the world's repeated landing of the tenure's own write of that unit; of a removal record, the device's execution of the block's waiting write, whose completion is never posted |
 //! | `lose` | the first tenure dropped with its volume and its device, or the session of a successor that attached no volume |
@@ -46,14 +46,17 @@
 //! - The possible slots, and the Publishes the set holds pending, by their count, also between the retry and the log's
 //!   opening. Behind a `recover` the driver builds the set, and takes the version below, from the record the takeover
 //!   returned.
-//! - The free and the quarantined row slots with the lowest free one, and the free and the quarantined payload units as
-//!   one set, by the units their fills took. The volume's units that no slot holds are the allocator's free set.
+//! - The free and the quarantined row slots with the lowest free one, and the free and the quarantined payload units,
+//!   by the units their fills took. A payload unit that no slot holds is free. One is quarantined while a retired slot
+//!   holds it whose removal record's block is durable and not below the volume's certified end: the slot waits for a
+//!   certified end past that block, which no driven step writes. Behind a `recover` no slot waits. The volume's units
+//!   that no slot holds are the allocator's free set.
 //! - The version of the record the tenure holds as its read, which stands to the stored one as the model's known version
 //!   does.
 //! - In the first tenure, each removal record as durable or pending, by its block's LSN against the log's durable prefix
 //!   and by the count of queued blocks, with the entry the eviction returned. The journal's next position is the log's
-//!   head, plus one while its open block holds a record. A pending record's slot waits for its block under slot service,
-//!   and none waits behind `tombDone`. Behind a `recover`, the durable removal records are those whose block the media
+//!   head, plus one while its open block holds a record. The removal's slot waits under slot service behind `drop` and
+//!   behind `tombDone`. Behind a `recover`, the durable removal records are those whose block the media
 //!   hold, which reads nothing of the load.
 //! - A refused capture, by the start's refusal for want of a free slot.
 //!
@@ -128,7 +131,8 @@ use crate::storage::warm_sim::{
 };
 use crate::storage::{
     AllocationId, CacheVersion, CaptureEntry, CaptureError, DELTA_REPLAY_PLANT, DeltaReplayPlant,
-    EngineBudget, IO_UNIT, LoadedEnds, Storage, UnitDone, finish_test_capture,
+    EngineBudget, IO_UNIT, LoadedEnds, SlotIndex, SlotState, Storage, UnitDone,
+    finish_test_capture,
 };
 
 use succession_tests::Scene;
@@ -210,6 +214,8 @@ enum Driver {
     },
     /// A `capture` step does not read this written unit back.
     ReadBackDropped(u32),
+    /// A `tombDone` step raises the volume's certified end to the durable prefix, with no write of the store.
+    DurableCertified,
     /// The storage's part of each step of this action does not run: the ticks of a `tombDone`, the flip of a `corrupt`
     /// or the preempt of a `fence`. An `unseen` drop compares no state from its step up to the `recover`, and of a
     /// `fence` from the `takeover` ahead of it, whose call would issue the preempt.
@@ -482,7 +488,14 @@ impl<'s> Replay<'s> {
                     (durable > lsn).then_some(())
                 };
                 (tenure.ticked(durable)).ok_or("the removal record's block stays pending")?;
-                holds("a retired slot waits behind tombDone", tenure.serve() == 0)
+                if self.driver == Driver::DurableCertified {
+                    tenure.dev.volume.certify_to(lsn + 1);
+                }
+                let waits = tenure.serve() == 1;
+                holds(
+                    "tombDone: the retired slot does not wait for a certified end",
+                    waits,
+                )
             }
             Step::Corrupt(unit) => self.corrupt(scene, unit),
             Step::Land(w) => self.land(scene, w),
@@ -731,7 +744,8 @@ impl<'s> Replay<'s> {
         holds("lost entries", st.lost.is_empty())?;
         let tenure = scene.tenure.as_ref();
         if let Some(tenure) = tenure {
-            self.tenure_agrees(tenure.storage, &tenure.possible, st)?;
+            let certified = tenure.dev.volume.certified_to();
+            self.tenure_agrees((tenure.storage, certified), &tenure.possible, st)?;
         }
         self.kept_agrees(tenure.map(|tenure| tenure.read.version()), st)?;
         if let Some(tenure) = tenure {
@@ -740,12 +754,13 @@ impl<'s> Replay<'s> {
         self.world_agrees(scene.world.as_ref(), scene.stands(), st)
     }
 
-    /// A serving tenure's `storage` and the possibly named set of its Publishes against the model's. The storage holds
+    /// A serving tenure's `storage`, whose volume's certified end is `certified`, and the possibly named set of its
+    /// Publishes against the model's. The storage holds
     /// the model's live entries, and the entries whose damaged payload unit a load does not read, which the model counts
     /// lost at its `recover`.
     fn tenure_agrees(
         &self,
-        storage: &Storage<TestPlatform>,
+        (storage, certified): (&Storage<TestPlatform>, u64),
         possible: &PossiblyNamed,
         st: &State,
     ) -> Result<(), String> {
@@ -761,7 +776,7 @@ impl<'s> Replay<'s> {
         holds("resident slots", live == resident)?;
         self.set_agrees(possible, st)?;
         row_slots_agree(possible, st)?;
-        self.extents_agree(storage, st)
+        self.extents_agree((storage, certified), st)
     }
 
     /// The store's records and the media's bytes against the model's. `known` is the version of the record that a
@@ -827,21 +842,38 @@ impl<'s> Replay<'s> {
         )
     }
 
-    /// The payload units that no slot of `storage` holds against the model's free and quarantined ones, less the unit of
-    /// each entry the model counts lost: the model frees that unit, and a slot of the load holds it.
-    fn extents_agree(&self, storage: &Storage<TestPlatform>, st: &State) -> Result<(), String> {
+    /// The payload units that no slot of `storage` holds against the model's free ones, less the unit of each entry the
+    /// model counts lost: the model frees that unit, and a slot of the load holds it. Those a retired slot holds behind
+    /// its durable removal record, whose block is not below the volume's certified end `certified`, against the model's
+    /// quarantined ones.
+    fn extents_agree(
+        &self,
+        (storage, certified): (&Storage<TestPlatform>, u64),
+        st: &State,
+    ) -> Result<(), String> {
         let mut extents = Vec::new();
         let unlisted = storage.held_extents_into(&mut extents);
         let held = extents.iter().map(|held| held.bytes.start / IO_UNIT as u64);
         let held: BTreeSet<u64> = held.collect();
         let owned = (self.fills.values()).filter(|filled| held.contains(&filled.fact.device_unit));
         let owned: BTreeSet<i64> = owned.map(|filled| filled.unit).collect();
-        let returned = st.free.union(&st.quar).copied();
-        let returned: BTreeSet<i64> = returned.filter(|unit| *unit < PAYLOADS).collect();
         let lost = st.lost.iter().filter_map(|w| self.fills.get(w));
         let lost: BTreeSet<i64> = lost.map(|filled| filled.unit).collect();
         let unowned = (0..PAYLOADS).filter(|unit| !owned.contains(unit));
         let unowned: BTreeSet<i64> = unowned.collect();
+        let durable = storage.with_suffix(|log| log.durable());
+        let durable = durable.map_err(|error| format!("suffix {error:?}"))?;
+        let waiting = self.removals.values().filter(|(victim, lsn)| {
+            let state = storage.slot_state(SlotIndex(victim.slot_index()));
+            let retired = state.is_some_and(|(state, _)| state == SlotState::Retired);
+            retired && (certified..durable).contains(lsn)
+        });
+        let waiting: BTreeSet<i64> = (waiting)
+            .filter_map(|(victim, _)| self.fills.values().find(|filled| filled.id == *victim))
+            .map(|filled| filled.unit)
+            .collect();
+        let payloads =
+            |units: &BTreeSet<i64>| -> BTreeSet<i64> { units.range(..PAYLOADS).copied().collect() };
         let [units, free] = payload_units(storage);
         let mut payload = prefix()..prefix() + units as u64;
         let fills = |held: &HeldExtent| {
@@ -856,7 +888,14 @@ impl<'s> Replay<'s> {
         let apart = payload.all(|unit| freed(unit) != held.contains(&unit));
         holds("allocator's free units", apart)?;
         let apart = st.free.is_disjoint(&st.quar);
-        holds("free payload units", apart && returned == &unowned | &lost)
+        holds(
+            "free payload units",
+            apart && payloads(&st.free) == &unowned | &lost,
+        )?;
+        holds(
+            "quarantined payload units",
+            waiting.is_subset(&owned) && payloads(&st.quar) == waiting,
+        )
     }
 
     /// Each unit's bytes against the write the model says it holds.
@@ -1140,6 +1179,17 @@ fn set(members: &[i64]) -> Value {
     serde_json::json!({ "#set": members })
 }
 
+/// A slot that returned at its removal's durable block would leave no slot that waits, where the model holds the unit
+/// in quarantine.
+#[test]
+fn a_driver_that_certifies_each_durable_block_fails_at_the_tombstone_s_completion() {
+    let run = run("tombCompleted");
+    assert_eq!(
+        replay(run, run.json, Driver::DurableCertified).unwrap_err(),
+        "state 7: tombDone: the retired slot does not wait for a certified end"
+    );
+}
+
 /// A driver that never retries a Publish whose reply was lost leaves it pending behind the store's commit, and one that
 /// leaves either of a stage's two units unread has its Publish refused.
 #[test]
@@ -1171,7 +1221,7 @@ fn a_driver_that_drops_a_tomb_done_a_corrupt_or_a_preempt_fails_there_and_at_the
         (
             "tombCompleted",
             "tombDone",
-            "state 7: free payload units",
+            "state 7: quarantined payload units",
             "state 11: recovered entries, {0, 1} read",
         ),
         (
@@ -1322,12 +1372,16 @@ fn an_altered_preserve_trace_fails_at_the_state_it_changes() {
         ("warmTakeover", "state 1: free payload units", |trace| {
             *st(trace, 1, "free") = set(&[1, 3, 4, 5, 6, 7, 8, 9, 10]);
         }),
-        ("tombLost", "state 6: free payload units", |trace| {
+        ("tombLost", "state 6: quarantined payload units", |trace| {
             *st(trace, 6, "quar") = set(&[0]);
         }),
-        ("tombCompleted", "state 7: free payload units", |trace| {
-            *st(trace, 7, "quar") = set(&[]);
-        }),
+        (
+            "tombCompleted",
+            "state 7: quarantined payload units",
+            |trace| {
+                *st(trace, 7, "quar") = set(&[]);
+            },
+        ),
         ("warmTakeover", "state 1: unit 0", |trace| {
             *at(trace, 1, ("img", 0)) = int(0);
         }),

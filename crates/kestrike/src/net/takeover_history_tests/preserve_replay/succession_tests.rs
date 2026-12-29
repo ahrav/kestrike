@@ -226,7 +226,8 @@ impl Replay<'_> {
             if outcome != MetadataOutcome::Open {
                 return Err(format!("recover {outcome:?}"));
             }
-            let installed = self.tenure_agrees(serving.storage, &possible, after);
+            let loaded = (serving.storage, serving.owner.certified_to());
+            let installed = self.tenure_agrees(loaded, &possible, after);
             let installed = installed.and_then(|()| self.load_agrees(serving, after));
             self.reads_agree(world, serving, after)?;
             installed?;

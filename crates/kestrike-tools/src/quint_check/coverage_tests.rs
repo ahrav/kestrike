@@ -178,6 +178,13 @@ pub(in crate::quint_check) fn holds_recording(
     for notice in notices(recorded) {
         println!("{notice}");
     }
+    let owner = &direct[0].fields().family;
+    for model in &recorded.held {
+        recorded_tests::stands(owner, model, true).unwrap();
+    }
+    for model in &recorded.passed {
+        recorded_tests::stands(owner, model, false).unwrap();
+    }
     let source = source();
     let evidence = Path::new("/evidence");
     let quint = OsStr::new("quint");

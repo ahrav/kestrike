@@ -33,15 +33,17 @@ use kestrike::bind::{
     EniRequest, Host, IdentityError, Imds, KEPT_ACT, KeptStaging, KernelFault, LOCK_NAME, Left,
     MANIFEST_BYTES, ManifestStep, Mappings, MappingsError, ModuleLine, NOT_THE_WRITER, OtherRecord,
     PathFault, Rebound, Released, SESSION_SPAN, StateDirFault, StateDirRefusal, SysfsKernel,
-    Unmoved, VFIO_MODULES, VfioPosture, WcError, WcManifest, admit_state_dir, escaped_path,
-    identities, is_cache_volume, is_eni_id, is_serial, is_volume_id, make_state_dir, mappings_path,
-    move_kept, one_station, serial_of, shell_word,
+    Unmoved, Unruled, VFIO_MODULES, VfioPosture, WcError, WcManifest, admit_state_dir,
+    escaped_path, identities, is_cache_volume, is_eni_id, is_serial, is_volume_id, make_state_dir,
+    mappings_path, move_kept, one_station, serial_of, shell_word,
 };
 use kestrike::failover::rollout::Family;
 use kestrike::net::MAX_PEERS;
 use kestrike::version::{self, Access, Format};
 
-/// `TOKEN_TTL` specifies the metadata token lifetime in seconds.
+/// `TOKEN_TTL` specifies the metadata token lifetime in seconds. A session of that lifetime lasts at least
+/// `SESSION_SPAN` of the binder, the span past the kernel's clock that a bind with an ENI has its session
+/// cover ahead of its first driver write: the assertion below holds the lifetime to that span.
 const TOKEN_TTL: u32 = 3600;
 
 const _: () = assert!(TOKEN_TTL as u64 >= SESSION_SPAN.as_secs());
@@ -420,18 +422,80 @@ fn refused_type(at: &str, kind: i64) -> String {
 
 fn other_state_dir_slip(refusal: &StateDirRefusal) -> Option<Slip> {
     let at = format!("the --other-state-dir {}", escaped_path(refusal.path()));
-    let cause = match refusal.fault() {
-        StateDirFault::Untrusted(PathFault::FileSystem(kind)) => refused_type(&at, *kind),
-        StateDirFault::Unexamined(PathFault::Unread, error) => {
-            format!("the file system type of {at} was not read: {error}")
+    let given =
+        "give each --other-state-dir another owner's state directory; where this directory is one,";
+    let unread = format!(
+        "{given} escalate with this output to the owner of the host's bindings, and change no \
+         entry at it: its record was not read"
+    );
+    let unowned = format!(
+        "{given} change neither its owner nor its mode and no entry at it, since a changed mode \
+         shows nothing of who wrote there, make no bind and no release beside it, and escalate \
+         with this output and that of ls -lan of the directory to the owner of the host's \
+         bindings: its record was not read"
+    );
+    let user = "the tool takes another owner's record as that owner's word on its devices, and \
+                its user is the directory's owner";
+    match refusal.fault() {
+        StateDirFault::Untrusted(PathFault::FileSystem(kind)) => {
+            Slip::of(refused_type(&at, *kind), unread)
         }
-        _ => return None,
-    };
+        StateDirFault::Unexamined(PathFault::Unread, error) => Slip::of(
+            format!("the file system type of {at} was not read: {error}"),
+            unread,
+        ),
+        StateDirFault::Untrusted(PathFault::Writable(mode)) => Slip::of(
+            format!(
+                "{at} reads mode {mode:04o}, so its group or other users can write it: {user}, \
+                 so a record in a directory that another user can write is no such word"
+            ),
+            unowned,
+        ),
+        StateDirFault::Untrusted(PathFault::Overflow(owner)) => Slip::of(
+            format!(
+                "the owner of {at} reads user {owner}, the kernel's overflow user ID, which each \
+                 user outside this user namespace's mapping shows: {user}"
+            ),
+            unowned,
+        ),
+        _ => None,
+    }
+}
+
+fn unruled_slip(unruled: &Unruled, arguments: &Arguments) -> Option<Slip> {
+    let Unruled { path, owner, mode } = unruled;
+    let file = escaped_path(path);
+    let held = format!("is user {owner}'s, with mode {mode:04o}");
+    let reads = "change neither its owner nor its mode and edit no line of it, since a changed \
+                 mode shows nothing of who wrote it; read its owner, its mode and its times with \
+                 stat, and";
+    if *path == mappings_path(&arguments.state_dir) {
+        return Slip::of(
+            format!(
+                "the record {file} {held}: a release restores each driver, address and route \
+                 from its record, and a bind with --earlier-boot binds over it, only where root \
+                 or the state directory's owner owns the file and neither its group nor other \
+                 users can write it; the tool wrote no driver file, changed no address and no \
+                 route, and left the record as it stands"
+            ),
+            format!(
+                "leave the record in place, {reads} {ESCALATE} with that read; make no release \
+                 from this record with this build or with another"
+            ),
+        );
+    }
     Slip::of(
-        cause,
-        "give each --other-state-dir another owner's state directory; where this directory is \
-         one, escalate with this output to the owner of the host's bindings, and change no entry \
-         at it: its record was not read",
+        format!(
+            "the mappings record {file} of an --other-state-dir {held}: the tool takes another \
+             owner's record as that owner's word on its devices only where root or that \
+             directory's owner owns the file and neither its group nor other users can write \
+             it; the tool read no device as free or as held from it, wrote no driver file, \
+             changed no address and no route, and changed no record"
+        ),
+        format!(
+            "leave that record in place, {reads} {ESCALATE} with that read; make no bind and \
+             no release beside that record, and keep every --other-state-dir of this command"
+        ),
     )
 }
 
@@ -1216,6 +1280,9 @@ fn bind_slip(
         BindError::Request => stationless_slip(&arguments.peers),
         BindError::Mappings(MappingsError::Io(read)) if StateDirRefusal::of(read).is_some() => {
             other_state_dir_slip(StateDirRefusal::of(read)?)
+        }
+        BindError::Mappings(MappingsError::Io(read)) if Unruled::of(read).is_some() => {
+            unruled_slip(Unruled::of(read)?, arguments)
         }
         BindError::Mappings(MappingsError::Io(read)) if read.kind() == io::ErrorKind::NotFound => {
             let unlicensed = match arguments.earlier_boot {
@@ -5382,6 +5449,75 @@ mod tests {
                 &first,
                 &[&cause],
                 &remedy,
+            );
+        }
+    }
+
+    #[test]
+    fn a_record_or_another_owner_s_directory_that_fails_the_rule_of_owner_names_its_file_and_act() {
+        let other = ["--other-state-dir", "/run/b"];
+        let unruled = |path: &str, mode| {
+            let (path, owner) = (PathBuf::from(path), 1000);
+            BindError::Mappings(MappingsError::Io(Unruled { path, owner, mode }.into()))
+        };
+        let reads = [
+            "change neither its owner nor its mode and edit no line of it",
+            "read its owner, its mode and its times with stat",
+            "escalate with this output to the owner of the host's bindings with that read",
+        ];
+        let own = format!("{STATE}/mappings");
+        let first = format!(
+            "kestrike-bind: Mappings(Io(Custom {{ kind: InvalidData, error: Unruled {{ path: \"{own}\", owner: 1000, mode: 0666 }} }})): the mappings record \"{own}\" is user 1000's, with mode 0666: the tool acts on a record that root or its state directory's owner owns and no other user can write"
+        );
+        assert_slip(
+            &bind_lines(&unruled(&own, 0o666), &release_request(&other), None),
+            &first,
+            &[
+                &format!("the record {own} is user 1000's, with mode 0666"),
+                "the tool wrote no driver file, changed no address and no route, and left the record as it stands",
+            ],
+            &[&reads[..], &["make no release from this record"]].concat(),
+        );
+        for arguments in [bind_request(&other), release_request(&other)] {
+            let lines = bind_lines(&unruled("/run/b/mappings", 0o620), &arguments, None);
+            assert_slip(
+                &lines,
+                &lines[0],
+                &[
+                    "the mappings record /run/b/mappings of an --other-state-dir is user 1000's, with mode 0620",
+                    "the tool read no device as free or as held from it",
+                ],
+                &[
+                    &reads[..],
+                    &["make no bind and no release beside that record"],
+                ]
+                .concat(),
+            );
+            assert!(lines[0].contains("mode: 0620"), "{lines:#?}");
+        }
+        let rows = [
+            (
+                PathFault::Writable(0o775),
+                "the --other-state-dir /run/b reads mode 0775, so its group or other users can write it",
+            ),
+            (
+                PathFault::Overflow(65534),
+                "the owner of the --other-state-dir /run/b reads user 65534, the kernel's overflow user ID",
+            ),
+        ];
+        for (fault, cause) in rows {
+            let refused = refused_at("/run/b", StateDirFault::Untrusted(fault));
+            let refused = BindError::Mappings(MappingsError::Io(refused));
+            assert_slip(
+                &bind_lines(&refused, &release_request(&other), None),
+                "kestrike-bind: /run/b must be root's or the owner's, writable by them alone, on a local file system type",
+                &[cause, "its user is the directory's owner"],
+                &[
+                    "change neither its owner nor its mode and no entry at it",
+                    "make no bind and no release beside it",
+                    "ls -lan of the directory",
+                    "its record was not read",
+                ],
             );
         }
     }

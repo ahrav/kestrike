@@ -53,8 +53,10 @@ hits of BUSY, and busy_ns_per_fill is busy_ns less made_ns over fills of FILL-BU
 CAMPAIGN_SLOW=<f>, a decimal above 0 and at most 1, it spends f times each of those two times of
 processor time behind the run and adds each spend to its time. It exits with the check's status where
 that is not 0, and 128 where it read no whole run, where the run's cell-record is of another form, exit,
-run, workload, shape, compare or samples file, and where that record states a generator.share_ppm of 250000 or more,
-or none.";
+run, workload, shape, compare, measure executable or samples file, and where that record states a generator.share_ppm of 250000 or more,
+or none, a generator.pattern_us of 0, fewer generator.compared_bytes than the saturation's hits hold
+under the compare whole or than 128 for each hit under edges, another generator.pattern_bytes than
+67108864, or another generator.hit_bytes than the saturation's hits hold.";
 
 pub(crate) const UNKNOWN: u8 = 128;
 
@@ -62,8 +64,15 @@ pub(crate) const STATE_ROOT: &str = "CAMPAIGN_PERF_STATE_ROOT";
 
 pub(crate) const SAMPLES: &str = "cell-samples";
 
+pub(crate) const MEASURE: &str = "target/campaign-perf/measure";
+
 /// The generator's share of a saturation at which a run gives no figure. It equals `BOUND_PPM` of the measurement cell's `merge.rs`.
 pub(crate) const GENERATOR_PPM: u64 = 250_000;
+
+/// Each saturation hit contributes [`HIT_BYTES`] to the minimum `generator.compared_bytes`.
+pub(crate) const HIT_BYTES: u64 = 128;
+
+pub(crate) const PATTERN_BYTES: u64 = 1 << 26;
 
 const FILE_LIMIT: u64 = 1 << 20;
 
@@ -266,8 +275,12 @@ fn agree(
     Ok(())
 }
 
-/// `unbounded` refuses a run at [`GENERATOR_PPM`] or above, by the share of the harness's own compare in the saturation. It computes that share from the generator's members, whose span has to be `span_us`.
-fn unbounded(generator: Option<&json::Value>, span_us: u64) -> Result<(), String> {
+/// `unbounded` requires the generator's reported `share_ppm` to be below [`GENERATOR_PPM`], its span to equal the saturation's `span_us`, and its `pattern_us` to be positive. When `compare` is `edges`, `generator.compared_bytes` must be at least `hits * HIT_BYTES`, a product that must fit in `u64`; otherwise, it must be at least `hit_bytes`.
+fn unbounded(
+    generator: Option<&json::Value>,
+    compare: &str,
+    (span_us, hits, hit_bytes): (u64, u64, u64),
+) -> Result<(), String> {
     let absent = || "the harness's share is unknown: generator".to_owned();
     let names = [
         "compared_bytes",
@@ -284,10 +297,29 @@ fn unbounded(generator: Option<&json::Value>, span_us: u64) -> Result<(), String
         let whole = member.whole();
         *count = whole.ok_or_else(|| format!("{}.{name} is no whole number", absent()))?;
     }
-    let [compared, pattern_us, pattern_bytes, span, stated, _] = counts;
+    let [compared, pattern_us, pattern_bytes, span, stated, hit] = counts;
     if span != span_us {
         return Err(format!(
             "the generator's span is {span} microseconds, and the saturation holds {span_us}"
+        ));
+    }
+    if pattern_us == 0 {
+        return Err(format!("{}.pattern_us is 0", absent()));
+    }
+    let (floor, reads) = match compare {
+        "edges" => (
+            hits.checked_mul(HIT_BYTES),
+            format!("{hits} hits take {HIT_BYTES} each or more"),
+        ),
+        _ => (
+            Some(hit_bytes),
+            format!("a whole compare reads the {hit_bytes} bytes of the saturation's hits or more"),
+        ),
+    };
+    if floor.is_none_or(|floor| compared < floor) {
+        return Err(format!(
+            "{}.compared_bytes is {compared}, and {reads}",
+            absent()
         ));
     }
     let wide = |one: u64, other: u64| u128::from(one) * u128::from(other);
@@ -296,6 +328,18 @@ fn unbounded(generator: Option<&json::Value>, span_us: u64) -> Result<(), String
     if share != Some(u128::from(stated)) {
         return Err(format!(
             "generator.share_ppm is {stated}, which its own members do not give"
+        ));
+    }
+    if pattern_bytes != PATTERN_BYTES {
+        return Err(format!(
+            "{}.pattern_bytes is {pattern_bytes}, and the probe's pattern holds {PATTERN_BYTES}",
+            absent()
+        ));
+    }
+    if hit != hit_bytes {
+        return Err(format!(
+            "{}.hit_bytes is {hit}, and the saturation's hits hold {hit_bytes}",
+            absent()
         ));
     }
     match stated < GENERATOR_PPM {
@@ -366,7 +410,7 @@ pub(crate) fn driven(
     }
     let lines = lines.map_err(unknown)?;
     let said = verify::said(&lines, kind).map_err(unknown)?;
-    let state = root.join(&said.run);
+    let (state, published) = (root.join(&said.run), call.top.join(MEASURE));
     let launched = Launched {
         run: said.run.clone(),
         kind,
@@ -374,13 +418,26 @@ pub(crate) fn driven(
         workload_sha256,
         shape_sha256,
         compare: kind.compare(false),
+        executable_sha256: sha256::Digested::new(opened(&published)?)
+            .drained()
+            .map_err(|error| unknown(format!("{} cannot be read: {error}", published.display())))?,
     };
     let path = state.join(RECORD);
     let stated = |fault: String| unknown(format!("{}: {fault}", path.display()));
     let record = Record::of(&text(&path)?, &launched).map_err(stated)?;
     let judged = record.samples_sha256().map_err(stated)?;
     let samples = read(&state.join(SAMPLES), judged)?;
-    unbounded(record.generator(), samples.span_us[samples::SATURATION]).map_err(stated)?;
+    let hits = u64::try_from(samples.hit_us.len()).unwrap_or(u64::MAX);
+    unbounded(
+        record.generator(),
+        launched.compare,
+        (
+            samples.span_us[samples::SATURATION],
+            hits,
+            samples.hit_bytes,
+        ),
+    )
+    .map_err(stated)?;
     agree(&said, &samples, &launched).map_err(unknown)?;
     let work = work::digest(judge_seed, &samples);
     let mut hit_us = samples.hit_us;

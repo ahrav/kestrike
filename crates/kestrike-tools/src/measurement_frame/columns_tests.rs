@@ -719,6 +719,27 @@ fn a_stage_replaces_the_evidence_of_the_field_of_its_name() {
     );
 }
 
+/// A column lists the row of a warm-only field under every class, the cold one included, where
+/// the frame's cells name the field and its row classes do not: the list alone decides the class
+/// restriction of a row. The cold class's exclusion of a warm-only field belongs to a target's
+/// citation, so a column that asked [`admits_class`] as a target does would drop the cold row.
+#[test]
+fn a_warm_only_field_keeps_its_row_under_the_cold_class() {
+    let edits = json::parse(
+        r#"[["set", ["frame", "fields", "held_capacity"], {"evidence": ["hardware"]}],
+            ["set", ["frame", "comparison", "cells", "held_capacity"], ["recovery"]]]"#,
+    )
+    .expect("the edits are JSON");
+    let columns = filled(&edits).expect("the columns fill");
+    for class in ["warm-takeover", "same-host-restart", "volume-loss-control"] {
+        assert_eq!(
+            rows_of_column(&columns, "hardware", class).get("held_capacity/recovery"),
+            Some(&string("unrun")),
+            "{class}"
+        );
+    }
+}
+
 /// 2 MiB, the stack the case's thread runs `columns` and drops its results on.
 const STACK: usize = 2 << 20;
 
