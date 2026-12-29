@@ -569,8 +569,7 @@ fn the_plan_of_a_rotating_disk_holds_a_window_of_data_buffers_for_each_put_and_l
     };
     assert!(joining.shape.write_join > 0, "the volume joins its writes");
     let pool = |kind, plan: &Plan, shaped: &Shaped| {
-        let row = AttachShape::facts(kind);
-        receive(shaped, &plan.grant(), row.puts, row.lends_large)
+        receive(shaped, &plan.grant(), &AttachShape::facts(kind))
     };
     let joined = pool(DeviceKind::Hdd, &rotating, &joining);
     assert_eq!(
@@ -597,7 +596,7 @@ fn the_plan_of_a_rotating_disk_holds_a_window_of_data_buffers_for_each_put_and_l
             lending.shape.write_join,
             pool(DeviceKind::Nvme, &local, &lending)
         ),
-        (0, 1_624),
+        (131_072, 1_624),
         "the lending share of data buffers for 32 PUTs beside the reserve"
     );
 }
@@ -621,7 +620,6 @@ fn the_plan_of_an_ebs_volume_holds_the_data_buffers_its_large_puts_lend_from() {
         "{data} data buffers for {large} large PUTs and {} small ones",
         put.small_puts
     );
-    let row = AttachShape::facts(DeviceKind::Ebs);
     let counts = [4, 23, 32, 48].map(|puts| {
         let shaped = Shaped {
             write_buffers: 2 * puts,
@@ -632,7 +630,7 @@ fn the_plan_of_an_ebs_volume_holds_the_data_buffers_its_large_puts_lend_from() {
             free_slots: Some(2 * puts),
             ..plan.grant()
         };
-        receive(&shaped, &grant, row.puts, row.lends_large)
+        receive(&shaped, &grant, &AttachShape::facts(DeviceKind::Ebs))
     });
     assert_eq!(
         counts,
@@ -963,7 +961,7 @@ fn the_plan_and_the_serving_gate_agree_on_the_shape_of_each_kind() {
         buffer_bytes: 131_072,
         table_depth: 192,
         metadata_commands: 1,
-        write_join: 0,
+        write_join: 131_072,
     };
     let hdd = AttachShape {
         table_depth: 48,
@@ -988,7 +986,7 @@ fn an_ebs_plan_joins_under_best_fit_and_the_hold_at_no_room_and_an_hdd_plan_in_t
     for (kind, members) in [
         (DeviceKind::Ebs, (262_144, true, true, false)),
         (DeviceKind::Hdd, (262_144, false, false, true)),
-        (DeviceKind::Nvme, (0, false, false, false)),
+        (DeviceKind::Nvme, (131_072, true, false, false)),
     ] {
         let composed = Composed::of(kind);
         let volume = composed.plan.storage.volume();
@@ -4649,6 +4647,9 @@ mod ring;
 
 #[path = "plan_small_first_tests.rs"]
 mod small_first;
+
+#[path = "plan_joined_pages_tests.rs"]
+mod joined_pages;
 
 #[path = "plan_life_tests.rs"]
 mod life;

@@ -365,6 +365,10 @@ impl Ending {
     }
 }
 
+const fn joins(write_join: u32, pages_out: Option<u32>, units: u32) -> bool {
+    write_join > 0 && (pages_out.is_none() || units == 1)
+}
+
 /// A write command lies inside one held extent, whose locator the same limits admitted.
 fn span_of(first_unit: u64, units: u32) -> ExtentLocator {
     ExtentLocator::new(first_unit, units).expect("a command inside a held extent fits a locator")
@@ -559,10 +563,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// Two records of more than `write_join / 2` bytes each exceed one joined command, so on a volume with `lends_large` set a record of that length leaves as a list of device references.
     pub(crate) fn lists(&self, units: u32) -> bool {
-        match self.write_join {
-            0 => true,
-            join => self.lends_large && u64::from(units) * IO_UNIT as u64 > u64::from(join / 2),
-        }
+        !joins(self.write_join, self.pages_out, units)
+            || self.lends_large
+                && u64::from(units) * IO_UNIT as u64 > u64::from(self.write_join / 2)
     }
 
     pub(crate) fn takes_pieces(&self, units: u32) -> bool {
@@ -826,7 +829,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         listed: Option<(usize, usize, u32, std::ops::Range<u32>)>,
     ) -> Result<(), (Buffer<'a>, Refusal)> {
         // At `write_join` 0 the room is read here, ahead of the set's borrow: `write_room` reads no write set. At a nonzero `write_join` a segment sent as its own command reads the room behind the flush and its checks, and a joined segment leaves the room to `join_at`.
-        let mut room = if self.write_join == 0 {
+        let (write_join, pages_out) = (self.write_join, self.pages_out);
+        let mut room = if write_join == 0 || pages_out.is_some() {
             self.write_room()
         } else {
             0
@@ -857,7 +861,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if let Some(refusal) = record.flush_refusal.refusal() {
             return Err((buffer, refusal));
         }
-        if self.write_join > 0 {
+        if joins(write_join, pages_out, record.progress.len_units) {
             let remaining = (record.extent_units - offset_units) as usize * IO_UNIT;
             // Between ticks, `observe_unwound` counts a volume loss if a tick, `close`, `flush_writes` or `write_at` unwound while armed.
             self.observe_unwound();
@@ -1210,15 +1214,17 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.flush_open_runs(true)
     }
 
-    /// A flush keeps the newest run open if its state is `RunState::Open`, it holds fewer bytes than its JOIN-CLASS bound, and the device meets the hold threshold. With `hold_full` false, the device must have at least [`HOLD_WRITES`] outstanding writes. With `hold_full` true, the device must have at least one outstanding write, `adjoining` must be true, and [`write_room`](Self::write_room) must return zero. `write_held.saturating_sub(open_runs.len() as u32)` counts outstanding device writes.
+    /// A flush keeps the newest run open if its state is `RunState::Open`, it holds fewer bytes than its JOIN-CLASS bound, and the device meets the hold threshold. With `hold_full` false, the device must have at least [`HOLD_WRITES`] outstanding writes. With `hold_full` true, the device must have at least one outstanding write, `adjoining` must be true, and [`write_room`](Self::write_room) must return zero. `write_held.saturating_sub(open_runs.len() as u32)` counts outstanding device writes. With `pages_out` set, the count is of run records in use: the newest run stays open while more than `pages_out` of them are.
     fn held_run(&self) -> Option<u32> {
         let &index = self.open_runs.back()?;
         let run = &self.runs[index as usize];
         let at_device = (self.write_held).saturating_sub(self.open_runs.len() as u32);
-        let stands = if self.storage.hold_full {
-            self.adjoining && at_device >= 1 && self.write_room() == 0
-        } else {
-            at_device >= HOLD_WRITES
+        let stands = match self.pages_out {
+            Some(out) => self.runs.len() - self.idle_runs.len() > out as usize,
+            None if self.storage.hold_full => {
+                self.adjoining && at_device >= 1 && self.write_room() == 0
+            }
+            None => at_device >= HOLD_WRITES,
         };
         let join = self.class_join(run.small);
         (run.state == RunState::Open && run.len < join && stands).then_some(index)

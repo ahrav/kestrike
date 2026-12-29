@@ -3442,6 +3442,7 @@ impl<'m> PutCore<'m> {
         };
         let written = self.report.write_commands;
         let kept = volume.counters().writes_kept_back;
+        let room = volume.turn_write_room();
         let offered = piece.len();
         let result = self.funded(commands, |call| match piece {
             Piece::Copied(bytes, Some(checksum)) => {
@@ -3477,6 +3478,15 @@ impl<'m> PutCore<'m> {
         let starved = !refused
             && self.report.write_commands == written
             && result.as_ref().is_ok_and(|&taken| taken < offered);
+        if volume.joins_writes() && result.is_ok() && !refused {
+            let segments = (self.report.write_commands - written) as usize;
+            let commands = room.saturating_sub(volume.turn_write_room()) as usize;
+            self.turn = WorkBudget::with_io(
+                0,
+                self.turn.operations_remaining() + segments.saturating_sub(commands),
+                self.turn.bytes_remaining(),
+            );
+        }
         self.report.write_commands = self.report.write_commands.saturating_sub(kept);
         put.staged = submit_refused
             || (put.staged

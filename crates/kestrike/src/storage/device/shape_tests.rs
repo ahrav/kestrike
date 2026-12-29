@@ -20,7 +20,10 @@ const EBS: AttachShape = AttachShape {
     write_join: 0,
 };
 
-const NVME: AttachShape = below(131_072);
+const NVME: AttachShape = AttachShape {
+    write_join: 131_072,
+    ..below(131_072)
+};
 
 const fn below(buffer_bytes: u32) -> AttachShape {
     AttachShape {
@@ -474,7 +477,7 @@ fn the_rows_of_nvme_and_hdd_stand_member_for_member_at_every_count_of_free_slots
             buffer_bytes: 131_072,
             table_depth: 96,
             metadata_commands: 1,
-            write_join: 0,
+            write_join: 131_072,
         },
         write_commands: 23,
         read_buffers: 288,
@@ -1373,6 +1376,7 @@ fn over_all_grants_the_shares_fit_the_table_and_the_buffers_and_no_member_falls_
         let (join, reads) = match (kind, floor.buffer_bytes) {
             (DeviceKind::Hdd, 262_144) => (262_144, 8),
             (DeviceKind::Ebs, 262_144) => (262_144, u32::MAX),
+            (DeviceKind::Nvme, 131_072) => (131_072, u32::MAX),
             _ => (0, u32::MAX),
         };
         assert!(shape.read_commands <= reads, "{context}");

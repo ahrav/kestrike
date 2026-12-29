@@ -2341,6 +2341,8 @@ fn a_run_of_one_member_is_the_command_a_join_size_of_zero_issues() {
 #[test]
 fn a_power_cut_over_a_joined_command_leaves_each_member_s_record_verified_whole_or_refused() {
     cut_over_a_joined_command(false);
+    let _nvme = super::super::failed_read_leaves_tests::held(crate::bind::DeviceKind::Nvme);
+    cut_over_a_joined_command(false);
 }
 
 #[test]
@@ -4641,3 +4643,6 @@ mod holds;
 
 #[path = "write_mark_tests.rs"]
 mod marks;
+
+#[path = "write_pages_tests.rs"]
+mod pages;

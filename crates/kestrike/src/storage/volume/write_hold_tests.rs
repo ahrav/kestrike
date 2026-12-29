@@ -1182,7 +1182,7 @@ fn a_run_of_small_records_ends_at_the_small_join_and_a_run_that_holds_a_large_re
     });
     assert_eq!(
         rows,
-        [(Some(SMALL), WIDE), (None, 0), (None, WIDE)],
+        [(Some(SMALL), WIDE), (None, 131_072), (None, WIDE)],
         "the two bounds of the ebs, the nvme and the hdd row"
     );
     let ones = |count: usize| vec![1; count];
