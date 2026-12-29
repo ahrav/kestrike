@@ -10,6 +10,10 @@ use super::*;
 use crate::process::Interrupt;
 use crate::restart::{Start, case_id, started_again};
 
+#[path = "../../../../../kestrike/src/failover/identity.rs"]
+#[allow(dead_code, unexpected_cfgs)]
+mod binder_names;
+
 const BINDER: &str = r##"#!/bin/bash
 dir=${0%/*}
 echo "$*" >> "$dir/binds"
@@ -206,7 +210,30 @@ fn state_dirs(cell: &Cell) -> usize {
 }
 
 fn volume(serial: &str) -> String {
-    format!("vol-{}", &sha256::hex(serial.as_bytes())[..17])
+    format!("vol-{}", &sha256::hex(serial.as_bytes())[..15])
+}
+
+#[test]
+fn a_drive_is_named_as_no_range_of_a_split_drive_whatever_its_serial_s_digest() {
+    for (serial, digest) in [
+        ("SERIAL2", "6f251da0476a8e642"),
+        ("SERIAL23", "8717f4c9b17736131"),
+    ] {
+        let ranged = format!("vol-{digest}");
+        assert!(binder_names::Split::of(&ranged).is_some(), "{ranged}");
+        let cell = seated("measure-raw-named");
+        cell.fact(0, "device/serial", &format!("{serial}\n"));
+        cell.write("sys/class/nvme/nvme0/serial", &format!("{serial}\n"));
+        let drive = cell.drive(0).replace("SERIAL0", serial);
+        let line = format!("{drive} {COMMON} {POINT}");
+        ran(&cell, Word::Point, "spdk", &line).expect("the point is taken");
+        let binds = lines(&cell, "binds");
+        let mut named = binds[0].split(' ').skip_while(|word| *word != "--volume");
+        let named = named.nth(1).expect("a volume");
+        assert!(binder_names::is_volume(named), "{named}");
+        assert_eq!(binder_names::Split::of(named), None, "{named}");
+        assert!(ranged.starts_with(named), "{named} is of another serial");
+    }
 }
 
 #[test]

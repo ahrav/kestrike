@@ -34,6 +34,7 @@ const ASK_AGAIN: Duration = Duration::from_millis(200);
 pub(super) const MAPPINGS: &str = "mappings";
 pub(super) const EBS_MODEL: &str = "Amazon Elastic Block Store";
 pub(super) const SERIAL_MAX: usize = 20;
+const UNSPLIT_VOLUME_DIGITS: usize = 15;
 const ENV: &str = "/usr/bin/env";
 const PLUGIN_MAX_BYTES: u64 = 1 << 30;
 const RECORD_MAX_BYTES: u64 = 1 << 20;
@@ -265,7 +266,8 @@ impl Seat {
                     ));
                 }
                 let digest = sha256::hex(serial.as_bytes());
-                (format!("vol-{}", &digest[..17]), Some(serial.clone()))
+                let volume = format!("vol-{}", &digest[..UNSPLIT_VOLUME_DIGITS]);
+                (volume, Some(serial.clone()))
             }
         };
         let name = format!("kestrike-measure-raw-{}-{volume}", std::process::id());
