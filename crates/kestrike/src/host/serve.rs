@@ -605,6 +605,10 @@ impl Progress {
 }
 
 /// For a volume label other than `Labeled::Shared`, `turn_up` first returns `Rising::Short` with `Exit::Fault` when `records` is `None`, and with `Exit::Held` at the tenure's target when `records` holds no enrolled read that names the tenure.
+///
+/// A turn's one reading of `now_us` dates its renewal read and its poll. The record window that gates `Live` is
+/// judged behind that poll on the authority's own clock reading ([`Owner::record_window_open`]), to which the
+/// turn's sample is only the time its observation is dated at.
 pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     _gate: &HostGate,
     owner: &mut Owner<'_, 'a, '_, P, D, T>,
@@ -1092,6 +1096,7 @@ where
     if let Some(shaped) = shaped {
         volume.bound_open_writes(shaped.open_writes);
         volume.bound_gets(shaped.get_bytes);
+        volume.bound_journal_run(grant.states_rates());
     }
     volume.take_terminals_at_close(STOP_WAIT_US);
     let issued = storage
@@ -1207,8 +1212,12 @@ pub enum Served<'s, 'a, 'm, P: Platform, D: Disk, T> {
 ///
 /// The caller owes four things `serve` cannot check. `now` returns microseconds, nondecreasing, on the one
 /// timeline that [`bring_up`], `serve` and [`teardown`] share, the timeline of [`Owner::poll`]: the owner's
-/// suspend-inclusive elapsed clock, on which a planned exit's deadline counts time the host spent suspended. A turn passes its one sample to the poll and the duties, so a decision the duties take in that turn
-/// reads the turn's start time. `duties` runs on the owner's thread inside the turn, so it does bounded work that never blocks: a
+/// suspend-inclusive elapsed clock, on which a planned exit's deadline counts time the host spent suspended. A turn passes its one sample to the poll and the duties, and `serve` reads `now` nowhere else inside a turn. A decision
+/// the duties take on that sample reads the turn's start time and can come one turn late. A decision that must be no
+/// older than its own step, a bound or a stamp a deadline counts from, reads the clock again where the caller's
+/// `duties` share the clock with the loop, as an incarnation's do, which pass it to
+/// [`Duties::turn_reading`](super::Duties::turn_reading).
+/// `duties` runs on the owner's thread inside the turn, so it does bounded work that never blocks: a
 /// record view enters as the result a store lane already holds. `duties` leaves the close to the teardown and ends
 /// a tenure by returning an exit or through `stop`, except that a planned transfer's duties close the owner in their withdrawal turn; while
 /// the submitted transfer is outstanding the loop polls the closed owner and reads `stop`, so the tenure ends at the
@@ -1248,7 +1257,7 @@ where
     T: Datagrams<'a>,
 {
     let mut recorded = false;
-    let mut held = false;
+    let mut held = owner.holds_fills();
     // One unwind boundary holds every turn, so a turn that unwinds ends the loop, and a turn that completes
     // crosses no boundary of its own.
     let turns = contain(|| {

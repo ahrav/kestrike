@@ -99,7 +99,6 @@ pub enum Failure {
     Short {
         transferred: u32,
     },
-    /// The device took only a prefix of a long write's parts (POSTED-OR-UNSENT of `parts`).
     Unsent,
 }
 

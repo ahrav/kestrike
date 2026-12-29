@@ -5958,3 +5958,104 @@ fn a_receipt_that_is_a_mount_point_is_refused_at_the_open_and_both_files_keep_th
         },
     );
 }
+
+fn pool_file(tag: &str) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+    let state = state(tag);
+    let pool = crate::scratch::own_dir(state.parent().unwrap(), tag, 0o700);
+    let arena = pool.join("arena");
+    fs::write(&arena, [0xa5; 8192]).unwrap();
+    (state, pool, arena)
+}
+
+fn refused_in_a_pool(
+    path: &Path,
+    state: &Path,
+    arena: &Path,
+) -> (Result<(), String>, bool, Vec<u8>) {
+    use std::os::unix::fs::MetadataExt;
+    let stood = fs::metadata(arena).unwrap().ino();
+    POOLED.set(true);
+    let opened = open(path, state).map(drop);
+    POOLED.set(false);
+    let kept = fs::metadata(arena).unwrap().ino() == stood;
+    (opened, kept, fs::read(arena).unwrap())
+}
+
+fn pool_refusal(path: &Path) -> Result<(), String> {
+    Err(format!(
+        "KESTRIKE_SOAK_RECEIPT names a file of a hugepage pool: {} stands on hugetlbfs, where a run's \
+         device memory is held",
+        path.display()
+    ))
+}
+
+#[test]
+fn a_receipt_at_a_held_file_s_own_name_in_a_hugepage_pool_is_refused_and_the_file_stands_as_it_stood()
+ {
+    let (state, pool, arena) = pool_file("receipt-in-pool");
+    let seen = refused_in_a_pool(&arena, &state, &arena);
+    let names = (listed(&pool), records(&state));
+    fs::remove_dir_all(&pool).unwrap();
+    remove(&state);
+    assert_eq!(
+        (seen, names),
+        (
+            (pool_refusal(&arena), true, vec![0xa5; 8192]),
+            (vec![OsString::from("arena")], 0)
+        ),
+        "((the refusal; whether the held file keeps its inode; its bytes); (the pool directory's names; \
+         the state directory's records)). An open that goes on makes a partial receipt beside the held \
+         file and renames it over that file at the run's end"
+    );
+}
+
+#[test]
+fn a_receipt_that_links_a_held_file_of_a_hugepage_pool_is_refused_and_the_file_stands_as_it_stood()
+{
+    let (state, pool, arena) = pool_file("receipt-links-pool");
+    let outside = crate::scratch::own_dir(state.parent().unwrap(), "receipt-links-outside", 0o700);
+    let link = outside.join("receipt");
+    std::os::unix::fs::symlink(&arena, &link).unwrap();
+    let seen = refused_in_a_pool(&link, &state, &arena);
+    let names = (listed(&pool), listed(&outside), records(&state));
+    fs::remove_dir_all(&pool).unwrap();
+    fs::remove_dir_all(&outside).unwrap();
+    remove(&state);
+    assert_eq!(
+        (seen, names),
+        (
+            (pool_refusal(&link), true, vec![0xa5; 8192]),
+            (
+                vec![OsString::from("arena")],
+                vec![OsString::from("receipt")],
+                0
+            )
+        ),
+        "((the refusal; whether the held file keeps its inode; its bytes); (the pool directory's names; \
+         the link's directory's names; the state directory's records)). An open that goes on takes the \
+         run's lines in the held file, and the first of them empties it"
+    );
+}
+
+#[test]
+fn the_pool_s_test_of_a_receipt_reads_the_file_system_of_the_opened_file() {
+    let state = state("receipt-pool-type");
+    let plain = fs::File::open(&state).unwrap();
+    assert!(
+        !pooled(&plain).unwrap(),
+        "a directory of the cases' file system"
+    );
+    let pool = Path::new("/dev/hugepages");
+    let mounts = fs::read_to_string("/proc/mounts").unwrap_or_default();
+    let mounted = mounts.lines().any(|line| {
+        let mut fields = line.split(' ').skip(1);
+        (fields.next(), fields.next()) == (pool.to_str(), Some("hugetlbfs"))
+    });
+    match (mounted, fs::File::open(pool)) {
+        (true, Ok(held)) => assert!(pooled(&held).unwrap(), "{}", pool.display()),
+        _ => crate::bind::fixture::not_run(
+            "this host mounts no readable hugetlbfs at /dev/hugepages",
+        ),
+    }
+    remove(&state);
+}

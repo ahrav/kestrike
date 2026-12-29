@@ -26,7 +26,8 @@
 //!   checkpoint is current while the duties' read names a checkpoint of this tenure and the open suffix log holds
 //!   at most the policy's `defer_blocks` blocks from that read's cut ([`SuffixLog::blocks_from`]). The deferred
 //!   start restarts the policy's ceiling ([`CapturePolicy::unchanged`]) and the owner's age of that checkpoint
-//!   ([`Owner::checkpoint_current`]), and leaves the pass idle. So between deferrals the age a report carries counts
+//!   ([`Owner::checkpoint_current`]), both at the turn's sample (TURN-SAMPLE in `duties.rs`), and leaves the pass
+//!   idle. So between deferrals the age a report carries counts
 //!   up to one ceiling while the checkpoint remains current. The age keeps counting while the duty awaits a view
 //!   that reads the tenure's record, as in a store outage.
 //! - `StartBehindView`: while the set holds a free slot, a start that the policy's triggers alone make due over a
@@ -190,6 +191,45 @@ pub(super) struct Capture {
     pub(super) encoded_on: Option<String>,
 }
 
+/// A checkpoint that a shard record names, with the checkpoint family version of its slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NamedVersion {
+    pub named: NamedCheckpoint,
+    /// `None` where the version is unread.
+    pub version: Option<u32>,
+    /// Whether the running tenure published the checkpoint.
+    pub published: bool,
+}
+
+impl NamedVersion {
+    pub fn covers(&self, later: &Self) -> bool {
+        (self.named.session, self.version) == (later.named.session, later.version)
+    }
+}
+
+impl std::fmt::Display for NamedVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let NamedCheckpoint {
+            slot,
+            session,
+            capture,
+            units,
+        } = self.named;
+        write!(
+            f,
+            "checkpoint: slot {slot} session {session} capture {capture} units {units} version "
+        )?;
+        match self.version {
+            Some(version) => write!(f, "{version}")?,
+            None => f.write_str("unread")?,
+        }
+        f.write_str(match self.published {
+            true => " published",
+            false => " opened, none published yet",
+        })
+    }
+}
+
 /// One capture pass, from its start to the end [`finish_capture`](crate::storage::Storage::finish_capture) records.
 #[derive(Debug)]
 pub(super) enum Pass {
@@ -283,6 +323,7 @@ thread_local! {
     pub(super) static AHEAD_TURNS: std::cell::Cell<(u64, u64, u64)> =
         const { std::cell::Cell::new((0, 0, 0)) };
     pub(crate) static KEYED_ALONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(super) static TELLS_THE_BUILD_S: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Why [`Duties::capturing`] refuses a capture policy.
@@ -361,7 +402,16 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     ///
     /// The caller passes a policy from [`CapturePolicy::new`] with no pass started and no changed bytes fed, built
     /// at a turn time of the owner's turn clock: the duties give the policy each turn's `now`, in microseconds,
-    /// times 1,000. `budget` is the capture's own headroom, held apart from the policy's side-list charge, which
+    /// times 1,000. A pass's start, its pacing and its retry are each due on that sample, the reading of the turn's
+    /// start, and so can come one turn late (TURN-SAMPLE in `duties.rs`). The windows of the journal's block rate
+    /// and the times measured of a pass, on which a publication ahead and a pass's press are decided, each span
+    /// two such samples, and so does the flag `moving` of `Pace::sample`, whether the log's head rose within the
+    /// last view period, which with the blocks a pass lets in picks how many blocks ahead of a turning log's
+    /// capacity a pass starts: a pause in either turn moves an estimate by that pause and can keep the flag set
+    /// for a head that last rose up to that pause longer ago than the view period, and none of them judges a
+    /// lease, a deadline or a stamp.
+    /// `budget` is the capture's own headroom,
+    /// held apart from the policy's side-list charge, which
     /// [`CapturePolicy::new`] took from the engine budget; the checks charge copies of it, so each pass reuses it.
     /// The tenure keeps the chunks of its last walk's copy and the unit buffers of its last stage between passes,
     /// inside that headroom, so the next walk and the next encode write into memory they already hold.
@@ -843,7 +893,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             unit_ns: capture.policy.paced_unit_ns(),
             graded: capture.policy.graded(),
             stepped: capture.policy.stepped(),
-            timed: capture.timed,
+            timed: capture.timed && !capture.policy.presses_once(),
             pass: match capture.measured {
                 Some((run_us, beside_us)) => PassTime::Measured {
                     passes: [
@@ -913,6 +963,31 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         (self.read.as_ref().map(Read::value))
             .filter(|record| (record.checkpoint).is_some_and(|named| named.session == session))
             .map(|record| record.cut)
+    }
+
+    /// The checkpoint that the duties' last read of the shard record names, with its slot's version.
+    pub fn named_version<'a, D: Disk, T: Datagrams<'a>>(
+        &self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+    ) -> Option<NamedVersion> {
+        let named = self.read.as_ref()?.value().checkpoint?;
+        let published = named.session == owner.tenure().get();
+        let version = match published {
+            true => (self.wrote.iter())
+                .find(|(own, _)| *own == named)
+                .and_then(|(_, version)| *version),
+            false => owner.recovery_report().warm.slot_version,
+        };
+        #[cfg(test)]
+        let version = match TELLS_THE_BUILD_S.get() {
+            true => Some(crate::storage::CHECKPOINT_WRITTEN_VERSION),
+            false => version,
+        };
+        Some(NamedVersion {
+            named,
+            version,
+            published,
+        })
     }
 
     fn press_by_journal(&mut self, storage: &crate::storage::Storage<P>, now_ns: u64) {
@@ -1449,6 +1524,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             cut,
             epoch,
             staged,
+            holds: super::again_holds(self.periods.view_us),
             loss: owner.loss_word(),
         };
         match self.lane.submit(Job::Publish(Box::new(publish))) {
@@ -1484,7 +1560,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         published: Result<Read<ShardRecord>, WriteRefused>,
     ) {
         self.writing = false;
-        let submitted = staged.named();
+        let (submitted, version) = (staged.named(), staged.version());
         let slot = staged.slot();
         staged.abandon(&mut possible);
         self.returned(possible);
@@ -1514,7 +1590,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 self.step_behind_publish();
                 self.read = Some(read);
                 self.unsettled = None;
-                self.wrote = vec![submitted];
+                self.wrote = vec![(submitted, version)];
                 if first || open_again {
                     self.reopen(Open::Opening);
                 }
@@ -1525,7 +1601,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     self.read = None;
                     // The record may name this checkpoint only where the request may have committed.
                     if error.may_commit() {
-                        self.wrote.push(submitted);
+                        self.wrote.push((submitted, version));
                     }
                     if let Some(prior) = prior {
                         let unsettled = self.unsettled.get_or_insert(Unsettled {
