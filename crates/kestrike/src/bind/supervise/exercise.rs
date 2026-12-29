@@ -13,7 +13,7 @@
 //!   process ran through both reads, so they are the held process's where no mount covers that process's
 //!   entry of the table, and no further. The caller stands in the PID namespace of the supervisor that
 //!   wrote the record, as in its time namespace (CLOCK-OF-THE-RECORD): in another one the recorded ID
-//!   names another process, or none. Ahead of the open the identity is the agreement of the three, the
+//!   need not name the child. Ahead of the open the identity is the agreement of the three, the
 //!   process ID, the start tick and the command line: a process that took the ID behind the recorded
 //!   child's end, in the same tick and under the same command line, would pass it, and so would one of
 //!   another boot, since the record holds no mark of its boot. A process that ends between the comparison
