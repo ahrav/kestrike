@@ -11932,6 +11932,8 @@ pub(super) type Covered = (
 );
 
 /// In `scene`, installs a fenced coverage and has peer 1 send `count` INVALIDATEs of `[3, 5]`, each of its own key of page 0, under the requests of slots 1 to `count`. One page write then acknowledges them with no poll behind it, so each INVALIDATED stands in peer 1's reply ring or, behind a full ring, with the owner. Returns the coverage's store and client, and each INVALIDATE's key name and frame in send order.
+///
+/// `count` must fit one unsaturated page write. A write carries at most `CARRIED` (of `net::owner`) held entries of its page, and the store-test shard's page holds that many below its cap. With a larger `count` the write commits unsaturated with the first `CARRIED` entries, the others stay held for a later write, and the call panics at its own check that one page write covers each.
 pub(super) fn acknowledged_answers(
     scene: &mut Scene<'_, '_>,
     count: u16,
