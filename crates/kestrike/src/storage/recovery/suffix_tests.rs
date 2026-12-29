@@ -4273,3 +4273,21 @@ fn an_open_block_older_than_its_interval_goes_with_no_command_ahead_of_its_pace(
         }
     }
 }
+
+/// The region ends 48 blocks ahead. One block leaves alone, a burst seals 18 behind it, and as the third command leaves with
+/// what the second left behind, a burst of 29 blocks comes: 16 of them, those up to the region's last unit, and the rest.
+/// The last records wait for the command that is out and for three more.
+#[test]
+fn a_queue_that_leaves_in_four_commands_at_the_region_s_turn_holds_the_claim_at_1_ms_a_write_and_not_at_2_ms()
+ {
+    let ages = [400, 1_000, 2_000].map(|write_us| {
+        let bursts = [(0, 24), (10, 420), (2 * write_us + 10, 680)];
+        oldest_us((1 << 10) - 48, write_us, &bursts)
+    });
+    assert_eq!(
+        ages,
+        [2_000 + 400, 4 * 1_000 - 10, 4 * 2_000 - 10],
+        "the interval and two writes are 2,800, 4,000 and 6,000: four writes stand inside them at 1 ms a write and \
+         pass them at 2 ms. At 400 us the open block goes alone at its 2 ms"
+    );
+}

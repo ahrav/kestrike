@@ -583,7 +583,7 @@ refused (`queue_blocks` of `SuffixLimits` in `crates/kestrike/src/storage/recove
 1,100 on a rotating disk whose region holds 8,192 blocks or more and 256 where it holds 1,024 or more (`suffix_queue_of` in
 `crates/kestrike/src/storage/device/shape.rs`, `suffix_bounds` in `crates/kestrike/src/host/plan.rs`). A block holds about 41 publications of one
 extent, or 22 or 23 fills that each evict an object. So a cut takes at the most about 330 publications or 180
-evicting fills from 8 blocks, 1,300 or 720 from 32, 5,200 or 2,900 from 128, 10,500 or 5,800 from 256 and 45,000 or 25,000 from 1,100. On an NVMe device, and on an EBS volume whose two rates are stated, one command carries up to 16 of the blocks that wait (`suffix_run` in
+evicting fills from 8 blocks, 1,300 or 750 from 32, 5,200 or 2,900 from 128, 10,500 or 5,800 from 256 and 45,000 or 25,000 from 1,100. On an NVMe device, and on an EBS volume whose two rates are stated, one command carries up to 16 of the blocks that wait (`suffix_run` in
 `crates/kestrike/src/storage/device/shape.rs`) and waits for no further block. On an EBS volume a command that takes every sealed block and has room for one more takes the open block along once that block has waited its interval and its pace (OPEN-JOINS in `crates/kestrike/src/storage/recovery/suffix.rs`). On an NVMe device, at 87,700 evicting fills a second some 4,000 blocks a second are sealed, so 16 a command
 carry them while a write ends within about 4 ms, and a record that is not durable is then the flush interval and two writes old at the most: the write that was out when its
 block sealed, and its own command's. Under longer writes the 128 blocks fill in about 32 ms, and the bound is the queue of 128 blocks, as with one block a command. While a write takes below 1 ms
@@ -591,13 +591,14 @@ on an EBS volume whose two rates are stated,
 an acknowledged fill is on the volume within 2 ms and two writes of the journal's device, unless the pace near the
 region's bound rests its block, for 10 ms at the most. A write is the journal
 command's own time as the owner sees it, from its submission to the poll that takes its end. A power cut there loses at
-the most the fills acknowledged in that time. On a volume whose writes take longer this page states no bound. It states none either for an EBS volume with
+the most the fills acknowledged in that time. On a volume whose writes take longer this page states no such time. It states none either for an EBS volume with
 a rate left out: one block goes a command there, and the queue of 8 blocks is eight writes. On one `ebs` volume at
 nine tenths of its rate, 95 of 1,408,403 journal writes took over 1 ms, 3 over 2 ms, and the longest 3.2 ms. On a
 simulated volume with the queue kept full, 40 cuts an arm at 0.4 and at 1.0 ms a write, beside the load alone, beside a
 pass, with one write of 3 ms and with the region's turn in the queue, lost nothing older than that
-(`crates/kestrike/src/host/plan_age_tests.rs`); no device ran for it, and it is no bound: 32 blocks can take three
-commands where the journal wraps, a command can carry fewer than 16 blocks, and a slower write lengthens each. Under one block a command a block that the device
+(`crates/kestrike/src/host/plan_age_tests.rs`); no device ran for it. The time holds while a write takes below 1 ms also where
+the region's end cuts a command short and the queue leaves in four commands. A slower write makes the oldest record older:
+at 2 ms a write a record waited 7.99 ms there on the simulated log, where 2 ms and two writes are 6. Under one block a command a block that the device
 lost at the journal's end took itself alone. With 16 a command it takes up to 15 acknowledged blocks behind it, inside
 the same age. A record on either device is as old as the rest of its block,
 the writes and the read-back ahead of it and what the block waits for its share of the recovery's I/O. A fill that such a tail holds is absent at the recovery. Where it replaced an earlier version of its key that no INVALIDATE
