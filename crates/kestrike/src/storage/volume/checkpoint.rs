@@ -521,6 +521,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             kind.map_or(0, AttachShape::suffix_wait_ns),
         );
         log.joins(kind.is_some_and(AttachShape::suffix_joins));
+        let retry_ns = log
+            .flush_ns()
+            .min(kind.map_or(1, AttachShape::suffix_retry_ns));
         let mut failures = self.metadata.delta_retry.1;
         if let Some((lsn, written)) = self.metadata.delta.take() {
             if written {
@@ -534,7 +537,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 failures = failures.saturating_add(1);
             }
         }
-        // A failed sample falls back to the wake's, so a retry time set below lies one flush interval past a read time.
+        // If the clock sample fails, the retry deadline is `retry_ns` nanoseconds after the wake's clock reading.
         let now = self.storage.platform.now_ticks().or(woken_at);
         let mut retry = match now {
             Some(now) => {
@@ -593,7 +596,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                         }
                     }
                 }
-                None => retry = now.saturating_add(log.flush_ns()),
+                None => retry = now.saturating_add(retry_ns),
             }
         }
         pool.suffix_wake(log);

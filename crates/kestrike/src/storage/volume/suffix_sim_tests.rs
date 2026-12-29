@@ -2041,6 +2041,7 @@ fn open_suffix_opens_the_log_only_over_a_committed_reservation() {
 #[test]
 fn an_open_block_wakes_the_tick_once_its_flush_interval_passes_and_no_earlier_call_tries_the_mutex()
 {
+    let _kind = of_nvme();
     let storage = storage(1);
     let buffers = arena_with(4, 9);
     let mut dev = tenure(&storage, &buffers, 16);
@@ -7875,6 +7876,7 @@ fn an_evicted_slot_a_reader_holds_leaves_flight_once_its_block_is_durable() {
 /// Drives the delta writer to a sealed block it cannot stage for want of a buffer: one try at 40, then a
 /// try at 55 whose second sample is `second`. Returns the writer's capture-mutex tries at a third stage at 56.
 fn tries_after_a_stage_whose_clock_sample_was(second: Option<u64>) -> usize {
+    let _kind = of_nvme();
     let storage = storage(1);
     let buffers = arena_with(4, 9);
     let mut dev = tenure(&storage, &buffers, 16);
@@ -8070,6 +8072,52 @@ fn a_checkpoint_unit_asks_for_a_journal_command_s_room_beside_its_own_on_ebs_alo
             "{kind} {price:?}: room for 16"
         );
     }
+}
+
+#[test]
+fn a_sealed_block_that_found_no_buffer_on_ebs_goes_at_the_next_poll_and_waits_for_no_second_interval()
+ {
+    use crate::bind::DeviceKind::Ebs;
+    use crate::storage::device::{AttachShape, PoolKind};
+    const POLL_NS: u64 = 10_000;
+    let _kind = of_kind(Ebs);
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    let limits = SuffixLimits {
+        flush_ns: AttachShape::suffix_flush_ns(Ebs),
+        rest_ns: AttachShape::suffix_rest_ns(Ebs),
+        ..SUFFIX_LIMITS
+    };
+    let own = Suffix {
+        session: predecessor_session().get(),
+        start: 0,
+        certified: 0,
+        end: 16,
+    };
+    let mut log = super::super::super::recovery::suffix::SuffixLog::default();
+    assert!(log.open((Crc32c::detect(), shard()), (limits, &layout()), own, 0));
+    storage.with_suffix(|current| *current = log).unwrap();
+    storage.platform.ticks(&[Some(1)]);
+    drop(publish(&storage, &mut dev, &key(1), &[1; 40]).unwrap());
+    let taken: Vec<_> =
+        std::iter::from_fn(|| buffers.acquire(PoolKind::Maintenance).ok()).collect();
+    let aged = 1 + u64::from(limits.flush_ns);
+    storage.platform.ticks(&[Some(aged)]);
+    tick(&mut dev.volume, &dev.control);
+    assert_eq!(
+        (log_ends(&storage), delta_units(&dev.control)),
+        ((1, 0), vec![]),
+        "premise: the block is sealed at its interval and finds no buffer"
+    );
+    drop(taken);
+    storage.platform.ticks(&[Some(aged + POLL_NS)]);
+    settle(&storage, &mut dev.volume, &dev.control);
+    assert_eq!(
+        (log_ends(&storage), delta_units(&dev.control)),
+        ((1, 1), vec![DELTA]),
+        "a writer that waits one flush interval between tries sends it 2 ms later"
+    );
 }
 
 fn unit_write_charge(price: Option<(u64, u64)>) -> u64 {
