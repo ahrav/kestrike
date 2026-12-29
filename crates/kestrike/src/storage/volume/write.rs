@@ -302,6 +302,7 @@ impl SavedRefusal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct WriteCut {
     join: u32,
+    pages_out: Option<u32>,
     lends_large: bool,
     part: u32,
     max: u32,
@@ -309,10 +310,8 @@ pub(crate) struct WriteCut {
 
 impl WriteCut {
     fn lists(self, units: u32) -> bool {
-        match self.join {
-            0 => true,
-            join => self.lends_large && u64::from(units) * IO_UNIT as u64 > u64::from(join / 2),
-        }
+        !joins(self.join, self.pages_out, units)
+            || self.lends_large && u64::from(units) * IO_UNIT as u64 > u64::from(self.join / 2)
     }
 
     /// `whole` states whether the extent of `units` units is its object's only one.
@@ -399,6 +398,10 @@ impl Ending {
             _ => Self::Failed,
         }
     }
+}
+
+const fn joins(write_join: u32, pages_out: Option<u32>, units: u32) -> bool {
+    write_join > 0 && (pages_out.is_none() || units == 1)
 }
 
 /// A write command lies inside one held extent, whose locator the same limits admitted.
@@ -643,6 +646,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     pub(crate) fn cut(&self) -> WriteCut {
         WriteCut {
             join: self.write_join,
+            pages_out: self.pages_out,
             lends_large: self.lends_large,
             part: self.write_part,
             max: self.write_max,
@@ -873,7 +877,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         listed: Option<(usize, usize, u32, std::ops::Range<u32>)>,
     ) -> Result<(), (Buffer<'a>, Refusal)> {
         // At `write_join` 0 the room is read here, ahead of the set's borrow: `write_room` reads no write set. At a nonzero `write_join` a segment sent as its own command reads the room behind the flush and its checks, and a joined segment leaves the room to `join_at`.
-        let mut room = if self.write_join == 0 {
+        let (write_join, pages_out) = (self.write_join, self.pages_out);
+        let mut room = if write_join == 0 || pages_out.is_some() {
             self.write_room()
         } else {
             0
@@ -905,7 +910,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if let Some(refusal) = record.flush_refusal.refusal() {
             return Err((buffer, refusal));
         }
-        if self.write_join > 0 {
+        if joins(write_join, pages_out, record.progress.len_units) {
             let len = cut.segment(record, offset_units);
             // Between ticks, `observe_unwound` counts a volume loss if a tick, `close`, `flush_writes` or `write_at` unwound while armed.
             self.observe_unwound();
@@ -1024,9 +1029,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 self.recovery.submitted_write(&self.storage.readiness);
                 self.count_turn_write();
                 if !ordered {
-                    let sealed = match self.storage.hold_full {
-                        true => self.open_runs.len(),
-                        false => 1,
+                    let sealed = match self.by_place() {
+                        true => 1,
+                        false => self.open_runs.len(),
                     };
                     for &index in self.open_runs.iter().take(sealed) {
                         self.runs[index as usize].state = RunState::Sealed;
@@ -1265,7 +1270,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     fn owed_runs(&self) -> u32 {
         let waiting = self.waiting_runs();
-        if self.storage.hold_full {
+        if !self.by_place() {
             return waiting;
         }
         let sealed = (self.open_runs.iter())
@@ -1276,7 +1281,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             .min(waiting)
     }
 
-    /// With `hold_full`, a flush keeps the newest run open if its state is `RunState::Open`, it holds fewer bytes than its JOIN-CLASS bound, the device has at least one outstanding write, `adjoining` is true, and either [`write_room`](Self::write_room) returns zero or the owner turn's time is less than [`HOLD_WAIT_US`] past `run_opened_us`, the owner turn's time when the newest run opened (JOIN-WAIT).
+    /// Whether a flush sends its runs in the order of their places. A volume of any other row sends them as they opened and keeps the newest one open under [`held_run`](Self::held_run)'s rule.
+    fn by_place(&self) -> bool {
+        !self.storage.hold_full && self.pages_out.is_none()
+    }
+
+    /// The newest run stays open if its state is `RunState::Open`, it holds fewer bytes than its JOIN-CLASS bound, and the row's threshold holds. With `hold_full`, the device must have at least one outstanding write, `adjoining` must be true, and either [`write_room`](Self::write_room) returns zero or the owner turn's time is less than [`HOLD_WAIT_US`] past `run_opened_us`, the owner turn's time when the newest run opened (JOIN-WAIT). With `pages_out` set, more than `pages_out` run records must be in use.
     fn held_run(&self) -> Option<u32> {
         let &index = self.open_runs.back()?;
         let run = &self.runs[index as usize];
@@ -1284,7 +1294,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             (self.turn_us, self.run_opened_us),
             (Some(now), Some(opened)) if now.saturating_sub(opened) < HOLD_WAIT_US
         );
-        let stands = self.adjoining && self.at_device() >= 1 && (waits || self.write_room() == 0);
+        let stands = match self.pages_out {
+            Some(out) => self.runs.len() - self.idle_runs.len() > out as usize,
+            None => self.adjoining && self.at_device() >= 1 && (waits || self.write_room() == 0),
+        };
         let join = self.class_join(run.small);
         (run.state == RunState::Open && run.len < join && stands).then_some(index)
     }
@@ -1403,7 +1416,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     #[inline(never)]
     fn flush_open_runs(&mut self, hold: bool) -> (u32, bool) {
         let mut submitted = 0;
-        let by_place = hold && !self.storage.hold_full;
+        let by_place = hold && self.by_place();
         let held = if hold && !by_place {
             self.held_run()
         } else {
