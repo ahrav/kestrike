@@ -513,12 +513,25 @@ Procedures name these reads instead of repeating them.
 
 ### Reading a host you were just given
 
-These reads change nothing on the host. Take them in this order.
+These reads change nothing on the host. Take them in this order. Read 1 is taken on `{reconciler_host}`,
+the host that runs the zone's reconciler service ([Parameters](#parameters)), and reads 2, 4 and 5 on the
+host in hand, which is that host only where the operator file names it so. Reads 2 to 6 take nothing
+from read 1. No page and no planned action stands behind these reads, so the three values of theirs that
+one of those would give are taken here: `{bind_host}` is the host in hand, `{volume_id}` is the
+volume that the host was handed over with, and `{since}` is a time ahead of the handover. Where the
+handover named no volume, `grep -H . /sys/class/nvme/nvme*/serial` prints the serial of each controller
+on the kernel's driver, and the serial of an EBS volume is its ID without the hyphen. The host's system
+volume is among them: take read 2 with each ID, and the `lsblk -f` that follows the block in its step
+prints what each namespace holds. A volume that is bound already stands under no such name: ask whoever
+handed the host over for its ID.
 
 1. **The control plane.** The unit's state and its journal come ahead of any read
    of `status.json`, as
    [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service)
-   reads them. Where the match that
+   reads them on `{reconciler_host}`. On another host `systemctl status kestrike-reconciler` reads
+   nothing of the zone's service, whether it prints
+   `Unit kestrike-reconciler.service could not be found.` or the state of a unit of that name, and no
+   step of that runbook is taken on it. Where the match that
    [reading the reconciler status](#reading-the-reconciler-status) states prints
    no line for the run that is read, or where the journal gives no answer, make no read of `status.json` or of any
    other name in `{state_dir}`, and go by that runbook. Elsewhere take that
@@ -540,8 +553,12 @@ These reads change nothing on the host. Take them in this order.
    of [RB-activation step 12](RB-activation.md#step-12-a-warm-restart-reads-a-trusted-clock)
    states what a reader trusts on each architecture.
 5. **The programs that run.**
-   `ps -ww -C kestrike-bind,kestrike-client,kestrike-soak -o pid,user,lstart,args`
-   prints one line for each, and its heading alone where none runs. Save or send a
+   `ps -ww -C kestrike-bind,kestrike-client,kestrike-soak,kestrike-owner -o pid,user,lstart,args`
+   prints one line for each, and its heading alone where none runs. On a lab host the unit
+   `kestrike-owner@NAME` that [RB-activation](RB-activation.md) states runs the owner's supervisor, whose
+   line holds the word `supervise`; a line with the word `run` is an incarnation of the owner, and the
+   supervisor's child where it holds `--status-fd`. A service that hosts the client through the library
+   runs under a name of its own, and the read prints no line for it. Save or send a
    `kestrike-client` line up to its `--` alone, as RB-bind-volume's entry
    conditions state.
 6. **The soak's receipt and the device's acceptance record.** No runbook names
@@ -1305,7 +1322,9 @@ caller and the declared instances.
 The table lists every parameter the runbooks name. `Kept` says where a value
 comes from. `site`: the site fixes it, and the operator file holds it. `run`:
 one page or one planned action gives it, so the operator file holds no value
-for it and it resolves from that page or action. `record`: it is a reading the
+for it and it resolves from that page or action; for a host that came with neither,
+[reading a host you were just given](#reading-a-host-you-were-just-given) states where `{bind_host}`,
+`{volume_id}` and `{since}` come from. `record`: it is a reading the
 operator takes and keeps current, on record outside the operator file. A
 length of time, a window, an interval and a deadline are written with their
 unit; a name that ends in `_us` counts microseconds. In a command, a name in
