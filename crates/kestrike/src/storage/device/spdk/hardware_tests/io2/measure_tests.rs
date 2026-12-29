@@ -3699,7 +3699,7 @@ fn the_probe_goes_by_the_serial_it_is_handed_and_by_no_other_word_of_the_caller(
     }
 }
 
-/// Both entries read the admitted serial once, by its variable, ahead of the cell's input check and so of the state directory, its locks and the probe. A value of another form is refused there by the variable's name in the words of this tree's cell, an empty value among them, and an unset variable names no serial. A run of a driver needs root, so the place of its read is held by its text.
+/// Both entries read the admitted serial once, by its variable, ahead of the cell's input check and so of the state directory, its locks and the probe. A value of another form is refused there by the variable's name in the words of this tree's cell, an empty value among them, and an unset variable names no serial. Each driver ends its run on that refusal, the measure case by its usage text and the characterization by its admission's error: over the start commit's cell nothing else refuses the value, so a driver that went on with no serial would compare nothing and write the volume at the device's name. A run of a driver needs root, so the place of its read and what it does with a refusal are held by its text.
 #[test]
 fn the_admitted_serial_is_read_once_ahead_of_the_input_check_and_held_to_its_form() {
     use std::ffi::OsString;
@@ -3725,12 +3725,18 @@ fn the_admitted_serial_is_read_once_ahead_of_the_input_check_and_held_to_its_for
     let unread = "KESTRIKE_CELL_ADMITTED_SERIAL: vol\u{fffd}: a value in UTF-8";
     let bytes = OsString::from_vec(b"vol\xff".to_vec());
     assert_eq!(named(Some(bytes)), Err(unread.to_owned()));
-    for (source, opened) in [
-        (include_str!("measure.rs"), "\nfn measured("),
-        (include_str!("characterize.rs"), "\nfn admission("),
+    let ended = "let serial = match serial_named(var) {\n        Ok(serial) => serial,\n        Err(reason) => return usage(&reason),\n    };\n";
+    for (source, opened, stated) in [
+        (include_str!("measure.rs"), "\nfn measured(", ended),
+        (
+            include_str!("characterize.rs"),
+            "\nfn admission(",
+            "let serial = serial_named(var)?;\n",
+        ),
     ] {
         let (_, driver) = source.split_once(opened).expect(opened);
         let (driver, _) = driver.split_once("\n}\n").expect("its end");
+        assert_eq!(driver.matches(stated).count(), 1, "{opened}: {stated}");
         let read = driver.split_once("serial_named(var)").expect(opened);
         assert!(!read.0.contains("checked(var)"), "{opened}");
         assert!(read.1.contains("checked(var)"), "{opened}");
