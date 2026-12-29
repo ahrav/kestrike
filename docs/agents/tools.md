@@ -5530,7 +5530,8 @@ without words prints the rows, the states, the words of a void pair and of a ref
 - `limit` is a reading of the run and no proof of a cause. `owner-thread` rests on the owners' `BUSY` lines, or
   `FILL-BUSY` for fills, over the whole phase with its burst. The measuring cell prints `FILL-BUSY` with `made_ns`,
   the part of `busy_ns` in which the harness makes a fill: for a fill the owner's time is `busy_ns` less `made_ns`,
-  and a line with no `made_ns` reads `unstated`. An empty list reads `unstated` as well. A fill's `in-flight` takes
+  and a line with no `made_ns` reads `unstated`. An empty list reads `unstated` as well. Each further line is read all
+  the same, and one that contradicts itself is refused as `unread`. A fill's `in-flight` takes
   `fills_in_flight` from 1 to 1024, and another count is refused. `unknown` says that none of the three signs held, or
   that no sign was read: the call holds no judged saturation of that build. A mix never reads `owner-thread`.
 

@@ -2385,6 +2385,28 @@ fn a_fill_s_owner_is_busy_for_its_turns_less_the_time_in_which_its_fills_are_mad
     let over: Edit = made_ns!(",\\\"made_ns\\\":36000000001");
     let reasons = ["made fills for longer than it is busy"];
     refused("unread", &reasons, &slow(over));
+    macro_rules! behind_a_silent_line {
+        ($from:literal, $rest:literal) => {
+            |name, text| match name {
+                "series" => {
+                    let text = text.replacen($from, "", 1);
+                    swapped(text, ",\\\"made_ns\\\":0", $rest)
+                }
+                _ => text,
+            }
+        };
+    }
+    let one: Edit = behind_a_silent_line!(",\\\"made_ns\\\":0", ",\\\"made_ns\\\":1");
+    let (_, record) = judged(&slow(one));
+    stated(&record, &[("rows.0.builds.0.limit", "unstated")]);
+    let made: Edit = behind_a_silent_line!(",\\\"made_ns\\\":0", ",\\\"made_ns\\\":36000000001");
+    let busy: Edit = behind_a_silent_line!(
+        "\\\"busy_ns\\\":36000000000,",
+        ",\\\"made_ns\\\":36000000001"
+    );
+    for later in [made, busy] {
+        refused("unread", &reasons, &slow(later));
+    }
 }
 
 #[test]
