@@ -1333,6 +1333,7 @@ where
         "batch": caps.batch,
         "maintain_work": caps.maintain_work,
     });
+    let state = local.lock.state_dir();
     let composition = Composition {
         announce: Announce {
             link: &link,
@@ -1350,6 +1351,7 @@ where
         execution: Execution::new([0; EXECUTION]),
         client,
         local: &mut local,
+        state,
         plane: &mut listing,
         refusals: &mut refusals_of_fresh,
         device: Fenced {
