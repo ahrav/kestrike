@@ -611,7 +611,7 @@ fn a_mappings_file_that_grows_past_the_limit_while_its_case_runs_fails_the_case(
 /// length and within the format's byte limit. The lane's second read is a read of the file as it
 /// then stands: the case records the digest of the first bytes ahead of its run and the digest of
 /// the second bytes behind it, each computed here from the case's own copy, and the role stays
-/// credited, since the lane records the two digests and compares none. Beside a digest the case
+/// credited, since the lane fails nothing where the two digests differ. Beside a digest the case
 /// records no `mappings_unread`.
 #[test]
 fn a_mappings_file_rewritten_within_the_limit_while_its_case_runs_records_both_digests() {

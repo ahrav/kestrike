@@ -285,7 +285,8 @@ const OPTIONS: [Opt; 5] = [
 /// one that holds start events of a recorded case of which none is the start event that case
 /// records, be it null or absent,
 /// one that holds the start event a case records behind the exit event that case records, or
-/// such an `end` event or another start event of the case between the two,
+/// such an `end` event, or a start event of the case that does not equal the recorded one,
+/// between the two,
 /// one that holds a start event of the role between the last exit event and that `end` event,
 /// or one whose first such `end` event holds another `status` than the integer 0, the role's
 /// code when the lane appends the event. Another run of the role that appends to that log at the

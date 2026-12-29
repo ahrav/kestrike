@@ -24,8 +24,8 @@
 //! run's credit, or give credit to a run that ended otherwise. Of the cases of the role's end,
 //! one ends a role on a signal behind its last case and rewrites the receipt's two summary
 //! lines, one cuts or changes the `end` event of a credited run, and the others hold the helper
-//! that sends that signal: to the lane's own process alone, to threads whose masks it has read,
-//! and to reads that wait on no FIFO.
+//! that sends that signal: to a process only where it carries the fixture's state, to threads
+//! whose masks it has read, and to reads that wait on no FIFO.
 
 use std::fs;
 use std::io::{self, Read};
@@ -215,10 +215,15 @@ fn kept(steps: &str) -> (State, PathBuf) {
 /// digests equal, and the judge refuses, by the log, in words
 /// that name the case a release by its declared inputs, since the manifest declares it one
 /// whatever end digest its receipt records. Neither stand-in prints an observation line, though
-/// each prints its passing summary, so a judge that takes the two events from the receipt, or
-/// that holds no release to the log, finds no defect of the log and refuses both receipts by
+/// each prints its passing summary, so a judge that holds no release to the log finds no defect
+/// of the log and refuses both receipts by
 /// the transcripts' line: the case rejects it by the words of the log's line, to which it holds
-/// each judgment whole. A judge that holds a release to neither the log nor its transcripts
+/// each judgment whole. The rows do not tell every judge that takes the two events from the
+/// receipt: the events planted in the first receipt hold ordinals past the run's exit event,
+/// and the second receipt holds none, so such a judge that still orders the events gives the
+/// log's words for both. The case of the two observations' place in the log, which changes the
+/// log alone, tells that judge. A judge that holds a release to neither the log nor its
+/// transcripts
 /// credits the edited receipt, and one that holds a release to the two only where its end digest
 /// is null credits the second run's.
 #[test]
@@ -493,8 +498,12 @@ fn a_release_keeps_its_credit_only_with_its_two_observations_in_their_place_in_t
 /// line. A judge that bounds the two observations by the case's exit alone, or one that takes any
 /// start event of the case, finds no defect of the log in the receipt given the two events: it
 /// refuses that receipt by the transcripts' line in the place of the log's, and the case holds the
-/// log's refusal by the words of its line. A judge that holds a release to the log alone credits
-/// both further receipts.
+/// log's refusal by the words of its line. A judge that keeps every check of the log and holds
+/// a release to no transcript gives the two further receipts two answers: the one given the
+/// first run's start event it refuses, by the first run's `end` event, which stands between
+/// that start event and the second run's exit event, and the one given the first run's exit
+/// event too it credits. The case rejects that judge by either receipt, since it holds both
+/// judgments to the transcripts' line.
 #[test]
 fn a_release_s_two_observations_of_an_earlier_run_earn_a_later_run_of_the_role_no_credit() {
     let once = "if [ ! -e \"$KESTRIKE_RELEASE_STATE_DIR/ran\" ]; then\n    \
@@ -938,7 +947,8 @@ fn a_word_of_the_read_behind_a_case_changed_in_the_receipt_alone_earns_no_credit
 /// another than the digest it read ahead of the case, and the judge refuses a case whose exit
 /// event holds it. The reset role's stand-in rewrites its mappings file within the format's byte
 /// limit while its case runs, and the release role's writes another record at the record's path
-/// behind its release. Each role ends credited by the lane, which compares no digest, and its
+/// behind its release. Each role ends credited by the lane, which fails nothing where its two
+/// digests differ, and its
 /// entry records both digests and no `mappings_unread`; the judge refuses the receipt as the
 /// lane left it by the pass's sentence on the digest at the case's end. The receipt's
 /// `mappings_after` alone is then set back to the digest ahead of the case, the log and the
