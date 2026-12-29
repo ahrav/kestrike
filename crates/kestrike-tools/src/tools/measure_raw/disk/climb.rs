@@ -47,6 +47,10 @@ pub(super) fn rises(from: u64, to: u64) -> bool {
     u128::from(to) * 100 >= u128::from(from) * RISE_PERCENT
 }
 
+pub(super) fn doubled(most: u64) -> u64 {
+    most.checked_ilog2().map_or(0, |power| 1 << power)
+}
+
 /// `adds(from, to)` tells whether `to` queues take more of the drive's queues than `from`, and
 /// `whole(from, to)` whether they also take both parities. Each returns `true` where no rung has
 /// measured the width `to`.
@@ -57,6 +61,7 @@ pub(super) fn climbed<E>(
     mut rung: impl FnMut(u64, u64) -> Result<u64, E>,
 ) -> Result<Bound, E> {
     let limits = limits.into();
+    let reached = doubled(limits.queues);
     let (mut depth, mut queues, mut repeats, mut halved) = (1, 1, 0, 0);
     let mut rate = rung(depth, queues)?;
     'climb: loop {
@@ -71,7 +76,7 @@ pub(super) fn climbed<E>(
         let (mut more, mut last, mut flat) = (queues, rate, 0);
         loop {
             more *= 2;
-            if more > limits.queues {
+            if more > reached {
                 let [alone, with_depth] = limits.ran_out;
                 return Ok(Bound::Unsettled(match depth < limits.depth {
                     true => alone,
@@ -91,8 +96,9 @@ pub(super) fn climbed<E>(
             }
             flat = if rises(last, wider) { 0 } else { flat + 1 };
             (most, last) = (most.max(wider), wider);
-            let tried = adds(queues, more) || !adds(queues, limits.queues);
-            if whole(queues, more) || (flat >= 2 && tried && !whole(queues, limits.queues)) {
+            let tried = adds(queues, more) || !adds(queues, reached);
+            let settled = whole(queues, more) && flat > 0;
+            if settled || (flat >= 2 && tried && !whole(queues, limits.queues)) {
                 break;
             }
         }
