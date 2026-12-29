@@ -216,6 +216,8 @@ mod geometry_tests;
 #[cfg(test)]
 mod get_bound_tests;
 #[cfg(test)]
+mod get_bytes_tests;
+#[cfg(test)]
 mod get_deadline_tests;
 #[cfg(test)]
 mod get_retry_wait_tests;
@@ -572,12 +574,12 @@ pub use frame::{
 pub(crate) use frame::{INDEX_AT, KIND_AT, REQUEST_AT};
 #[cfg(fuzzing)]
 pub use frame_differential::{Verdict, judge};
-#[cfg(test)]
-pub(crate) use geometry::read_backed;
 pub use geometry::{
     BUFFERS_PER_READ, FRAGMENT_LEN, FragmentGeometry, GeometryError, GeometryInputs,
     GeometryRefusal,
 };
+#[cfg(test)]
+pub(crate) use geometry::{gets_backed, read_backed};
 pub use memory::{
     EndpointConfig, EndpointConfigError, EndpointMemory, SourcesError, ValidEndpointConfig,
     sources, sources_charge,

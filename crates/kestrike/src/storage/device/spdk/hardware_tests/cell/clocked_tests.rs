@@ -285,7 +285,7 @@ fn a_measure_with_no_shape_record_holds_the_shape_of_the_plan_for_each_kind() {
     }
     let (_, nvme) = crate::host::plan::planned_shape("nvme");
     let counts = (nvme.table_depth, nvme.read_ops, nvme.read_commands);
-    assert_eq!(counts, (96, 72, 72));
+    assert_eq!(counts, (192, 168, 168));
 }
 
 #[test]
@@ -336,10 +336,10 @@ fn a_run_on_the_product_s_shape_records_the_bounds_it_ran_under_and_the_plan_s_o
     let (ran, product) = compared("nvme", &|rig| rig.tick = TICK);
     assert_ne!(ran, product, "the poll of the harness");
     let stated = serde_json::json!({
-        "queue_pairs": 2, "table_depth": 96, "read_ops": 72, "read_commands": 72, "read_ahead": 1,
+        "queue_pairs": 2, "table_depth": 192, "read_ops": 168, "read_commands": 168, "read_ahead": 1,
         "metadata_commands": 1, "write_commands": 23, "open_writes": 24, "write_join": 0,
-        "buffer_bytes": 131_072, "read_buffers": 256, "write_buffers": 64, "maintenance_buffers": 16,
-        "submit_burst": 96, "terminal_burst": 96, "validate_bytes": 1_048_576, "events": 146,
+        "buffer_bytes": 131_072, "read_buffers": 288, "write_buffers": 64, "maintenance_buffers": 16,
+        "submit_burst": 192, "terminal_burst": 192, "validate_bytes": 1_048_576, "events": 338,
     });
     assert_eq!(product, stated);
 }
@@ -511,7 +511,7 @@ fn an_attach_holds_the_product_s_shape_only_at_its_whole_table_and_the_pairs_its
     };
     for (word, queue_depth, pairs, held) in [
         ("nvme", 192, Some(2), true),
-        ("nvme", 96, Some(2), true),
+        ("nvme", 96, Some(2), false),
         ("nvme", 96, Some(1), false),
         ("nvme", 96, None, false),
         ("nvme", 48, Some(2), false),

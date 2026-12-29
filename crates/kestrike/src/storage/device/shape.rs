@@ -158,6 +158,8 @@ pub(crate) struct KindFacts {
     pub(crate) write_join: u32,
     /// When `whole_unit` is true, a read of a one-unit extent covers the full unit.
     pub(crate) whole_unit: bool,
+    /// `bodies_out` sets the drive-wide limit, in bytes, on GET records read at once across all owners.
+    pub(crate) bodies_out: Option<u64>,
 }
 
 /// Where a kind's shape follows its grants.
@@ -196,7 +198,7 @@ impl DriverGrant {
     pub fn expected(kind: DeviceKind, report: Option<ReportShare>) -> Self {
         let facts = AttachShape::facts(kind);
         Self {
-            queue: facts.queue,
+            queue: AttachShape::asked(kind),
             transfer: facts.transfer,
             report,
         }
@@ -242,6 +244,8 @@ pub struct HostGrant {
     /// The most writes the host lets stand open at once, lent read slots counted. `None` leaves the count to the
     /// rule. A caller sets it below the table's write share where a full table of writes delays a Report.
     pub open_writes: Option<u32>,
+    /// `owners` counts all owners sharing the drive, including the requesting owner.
+    pub owners: u16,
 }
 
 impl HostGrant {
@@ -255,6 +259,7 @@ impl HostGrant {
         clients: 0,
         extents: 1,
         open_writes: None,
+        owners: 1,
     };
 
     pub(crate) const fn planned(kind: DeviceKind) -> Self {
@@ -290,6 +295,8 @@ pub struct Shaped {
     pub write_buffers: u32,
     /// GETs the owner holds at once.
     pub gets: u32,
+    /// `get_bytes` caps the total record bytes across an owner's concurrent GETs.
+    pub get_bytes: Option<u64>,
     /// PUTs the owner holds at once.
     pub puts: u32,
     /// The most writes that stand open at the device at once, lent read slots counted. For the kind's shape of
@@ -324,6 +331,7 @@ impl Shaped {
             read_buffers,
             write_buffers,
             gets: shape.read_ops,
+            get_bytes: None,
             puts,
             open_writes: lent_to(&shape, write_commands, read_share),
             maintain,
@@ -541,6 +549,7 @@ impl AttachShape {
                 reads: None,
                 write_join: 0,
                 whole_unit: false,
+                bodies_out: None,
             },
             DeviceKind::Nvme => KindFacts {
                 transfer: 131_072,
@@ -551,6 +560,7 @@ impl AttachShape {
                 reads: None,
                 write_join: 0,
                 whole_unit: true,
+                bodies_out: Some(7_300_000),
             },
             DeviceKind::Hdd => KindFacts {
                 transfer: 262_144,
@@ -561,7 +571,17 @@ impl AttachShape {
                 reads: Some(8),
                 write_join: 262_144,
                 whole_unit: false,
+                bodies_out: None,
             },
+        }
+    }
+
+    /// When `facts.bodies_out` is `Some`, `asked` requests `facts.queue` slots per driver queue pair.
+    pub(crate) const fn asked(kind: DeviceKind) -> u32 {
+        let facts = Self::facts(kind);
+        match facts.bodies_out {
+            Some(_) => facts.queue * Self::queue_pairs(kind),
+            None => facts.queue,
         }
     }
 
@@ -594,7 +614,7 @@ impl AttachShape {
 
     pub(crate) const fn grant_bytes(kind: DeviceKind) -> (u64, u64) {
         match kind {
-            DeviceKind::Nvme => (32 << 20, 8 << 20),
+            DeviceKind::Nvme => (36 << 20, 8 << 20),
             DeviceKind::Ebs => (64 << 20, 24 << 20),
             DeviceKind::Hdd => (16 << 20, 24 << 20),
         }
@@ -807,9 +827,17 @@ impl AttachShape {
             false => Ok(()),
         };
         below(ShapeMember::TableDepth, driver.queue, floor)?;
-        let table = (driver.queue)
-            .min(bound.unwrap_or(u32::MAX))
-            .min(u32::from(u16::MAX));
+        // When `facts.bodies_out` is `Some`, driver queue slots above `facts.queue` provide extra read-command
+        // capacity.
+        let (queue, beyond) = match facts.bodies_out {
+            Some(_) => (
+                driver.queue.min(facts.queue),
+                driver.queue.saturating_sub(facts.queue),
+            ),
+            None => (driver.queue, 0),
+        };
+        let bounded = bound.unwrap_or(u32::MAX).min(u32::from(u16::MAX));
+        let table = queue.min(bounded);
         let buffer = u64::from(shape.buffer_bytes.max(1));
         let buffers = |bytes: u64| u32::try_from(bytes / buffer).unwrap_or(u32::MAX);
         let (read_buffers, write_buffers) = (buffers(host.read_bytes), buffers(host.write_bytes));
@@ -842,11 +870,17 @@ impl AttachShape {
         below(ShapeMember::WriteCommands, writes, today.write_commands)?;
         below(ShapeMember::Puts, puts, today.puts)?;
         let depth = reads + shape.metadata_commands + reserved + writes;
+        // A GET counted by bytes holds one read command and one read buffer at the least.
+        let count = match facts.bodies_out {
+            Some(_) => (reads + beyond.min(bounded - depth)).min(read_buffers),
+            None => gets,
+        };
+        let beyond = count.saturating_sub(reads);
         let shape = Self {
-            read_ops: gets,
-            read_commands: reads,
+            read_ops: count,
+            read_commands: reads + beyond,
             read_ahead: ahead as u8,
-            table_depth: depth as u16,
+            table_depth: (depth + beyond) as u16,
             ..shape
         };
         // A PUT keeps its record until its writes end and writes the commands of one object, so the PUTs hold
@@ -860,7 +894,8 @@ impl AttachShape {
             write_commands: writes,
             read_buffers,
             write_buffers,
-            gets,
+            gets: count,
+            get_bytes: (facts.bodies_out).map(|out| out / u64::from(host.owners.max(1))),
             puts,
             open_writes,
             maintain: today.maintain,
@@ -948,7 +983,7 @@ impl AttachShape {
             .map_err(|error| ShapeRefusal::Table(TableError::Geometry(error)))?;
         let driver = DriverGrant::of(valid, reservation);
         let row = DriverGrant {
-            queue: kind.map_or(driver.queue, |kind| Self::facts(kind).queue),
+            queue: kind.map_or(driver.queue, Self::asked),
             ..driver
         };
         let asked = Self::derive(kind, &row, held.chunk, host)?;

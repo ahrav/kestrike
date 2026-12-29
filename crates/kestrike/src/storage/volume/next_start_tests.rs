@@ -1519,16 +1519,18 @@ fn a_restart_of_hdd_that_asks_48_commands_is_admitted_on_queues_of_24_and_16_und
 }
 
 #[test]
-fn a_restart_of_nvme_that_asks_96_commands_is_admitted_on_queues_of_48_and_24_under_bursts_of_96() {
-    let (asked, nvme) = ((72, 96), (DeviceKind::Nvme, 1, 131_072, 0));
+fn a_restart_of_nvme_that_asks_192_commands_is_admitted_on_queues_of_96_48_and_24_under_bursts_of_192()
+ {
+    let (asked, nvme) = ((168, 192), (DeviceKind::Nvme, 1, 131_072, 0));
     starts_and_is_admitted_alike(
-        (nvme, granted(32 << 20, 8 << 20)),
+        (nvme, granted(36 << 20, 8 << 20)),
         &[
-            (asked, 96, bursts(96), Ok(())),
-            (asked, 48, bursts(96), Ok(())),
-            (asked, 24, bursts(96), Ok(())),
-            (asked, 23, bursts(96), below_the_table(23, 24)),
-            (asked, 96, bursts(97), above_the_table(97, 96)),
+            (asked, 192, bursts(192), Ok(())),
+            (asked, 96, bursts(192), Ok(())),
+            (asked, 48, bursts(192), Ok(())),
+            (asked, 24, bursts(192), Ok(())),
+            (asked, 23, bursts(192), below_the_table(23, 24)),
+            (asked, 192, bursts(193), above_the_table(193, 192)),
         ],
     );
 }
@@ -1579,6 +1581,7 @@ const RATED: AskedShape = (
         clients: 2,
         extents: 1,
         open_writes: None,
+        owners: 1,
     },
 );
 

@@ -34,6 +34,7 @@ macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
 }
 
+use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
 use crate::index::Key;
@@ -68,7 +69,9 @@ use super::frame::{
     MAX_WINDOW, MacInput, Status, encode, encode_with_body_crc, parse, principal_and_key_epoch,
     raw_sequence, seal,
 };
-use super::geometry::{FragmentGeometry, GeometryError, GeometryInputs, read_backed};
+use super::geometry::{
+    BUFFERS_PER_READ, FragmentGeometry, GeometryError, GeometryInputs, gets_backed,
+};
 use super::namespace::{Operation, Route};
 use super::packet::{PacketLease, PacketPool};
 use super::parked::{Entry, FollowConfig, Parked, ParkedReport, joined_status};
@@ -575,6 +578,116 @@ struct Bound {
     cancelled: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct Cost {
+    bytes: u64,
+    buffers: u32,
+}
+
+/// GETs of records up to `SMALL_BYTES` wait in their own list.
+const SMALL_BYTES: u64 = 16_384;
+
+/// `most` and `out` count reads, record bytes and response buffers, in that order.
+struct Seats {
+    most: (u32, u64, u32),
+    out: (u32, u64, u32),
+    span: u64,
+    held: u32,
+    waits: [VecDeque<(RequestId, u64)>; 2],
+    costs: Box<[Cost]>,
+}
+
+impl Seats {
+    fn new(shape: &ReadShape, backed: u32, slots: u32) -> Self {
+        let waiters = Self::waiters(shape, slots);
+        Self {
+            most: (
+                backed,
+                shape.get_bytes.unwrap_or(u64::MAX),
+                shape.response_buffers,
+            ),
+            out: (0, 0, 0),
+            span: u64::from(shape.read_windows) * u64::from(shape.chunk_len),
+            held: BUFFERS_PER_READ + u32::from(shape.read_ahead),
+            waits: [(); 2].map(|()| VecDeque::with_capacity(waiters)),
+            costs: vec![Cost::default(); waiters].into_boxed_slice(),
+        }
+    }
+
+    fn waiters(shape: &ReadShape, slots: u32) -> usize {
+        match shape.get_bytes {
+            Some(_) => slots as usize,
+            None => 0,
+        }
+    }
+
+    fn charge(shape: &ReadShape, slots: u32) -> Option<usize> {
+        let each = 2 * size_of::<(RequestId, u64)>() + size_of::<Cost>();
+        Self::waiters(shape, slots).checked_mul(each)
+    }
+
+    fn cost(&self, bytes: u64) -> Cost {
+        let commands = bytes.div_ceil(self.span.max(1)).max(1);
+        Cost {
+            bytes,
+            buffers: u32::try_from(commands).map_or(self.held, |commands| commands.min(self.held)),
+        }
+    }
+
+    /// When `out.0 == 0`, `fits` enforces only the read-count and response-buffer limits.
+    fn fits(&self, cost: Cost) -> bool {
+        let (reads, bytes, buffers) = self.out;
+        reads < self.most.0
+            && buffers.saturating_add(cost.buffers) <= self.most.2
+            && (reads == 0 || bytes.saturating_add(cost.bytes) <= self.most.1)
+    }
+
+    fn asks(&self, bytes: u64, waited: bool) -> (Cost, bool) {
+        let cost = self.cost(bytes);
+        let behind = !waited && !self.waits[usize::from(bytes <= SMALL_BYTES)].is_empty();
+        (cost, self.fits(cost) && !behind)
+    }
+
+    fn wait(&mut self, id: RequestId, bytes: u64) -> bool {
+        let waits = &mut self.waits[usize::from(bytes <= SMALL_BYTES)];
+        let room = waits.len() < waits.capacity();
+        if room {
+            waits.push_back((id, bytes));
+        }
+        room
+    }
+
+    fn forget(&mut self, id: RequestId) {
+        for waits in &mut self.waits {
+            if !waits.is_empty() {
+                waits.retain(|(waiter, _)| *waiter != id);
+            }
+        }
+    }
+
+    fn waits(&self, id: RequestId) -> bool {
+        (self.waits.iter()).any(|waits| waits.iter().any(|(waiter, _)| *waiter == id))
+    }
+
+    /// An owner whose GETs are counted by bytes keeps the cost of the read at each request slot.
+    fn take(&mut self, slot: u16, cost: Cost) {
+        if let Some(kept) = self.costs.get_mut(usize::from(slot)) {
+            *kept = cost;
+            self.out.0 += 1;
+            self.out.1 += cost.bytes;
+            self.out.2 += cost.buffers;
+        }
+    }
+
+    fn give(&mut self, slot: u16) {
+        if let Some(cost) = self.costs.get(usize::from(slot)) {
+            self.out.0 -= 1;
+            self.out.1 -= cost.bytes;
+            self.out.2 -= cost.buffers;
+        }
+    }
+}
+
 /// The owner endpoint over transport `T`, serving the storage `'s` through response buffers of arena `'a`, receiving into the pool `'m`.
 pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     config: OwnerConfig,
@@ -629,6 +742,7 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     exhausted: Vec<PeerId>,
     /// Each request slot's bound read.
     bound: Box<[Option<Bound>]>,
+    seats: Seats,
     /// The GETs parked behind fills in progress, by request slot.
     parked: Parked<'s, P>,
     /// Each read operation slot's request slot.
@@ -1626,7 +1740,13 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             return refuse(OwnerError::Geometry(error), bundle, transport);
         }
         // A PUT's record starts no read, so the slots the PUT cap can never fill are the ones that each need a read's backing; `fits` held the cap to the slots. The count is held to `read_backed`, the GET records the volume's read operation records and response buffers back at once.
-        let read_backed = read_backed(shape.read_ops, shape.response_buffers, shape.read_ahead);
+        let by_bytes = shape.get_bytes.is_some();
+        let read_backed = gets_backed(
+            shape.read_ops,
+            shape.response_buffers,
+            shape.read_ahead,
+            by_bytes,
+        );
         if slots - puts > read_backed {
             let error = OwnerError::Capacity {
                 slots,
@@ -1813,6 +1933,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             reply_cursor: 0,
             exhausted: Vec::with_capacity(usize::from(peers)),
             bound: vec![None; slots as usize].into_boxed_slice(),
+            seats: Seats::new(&shape, read_backed, slots),
             parked: Parked::new(config.follow, slots, peers),
             by_op: vec![None; shape.read_ops as usize].into_boxed_slice(),
             walks: Walks::new(
@@ -1908,6 +2029,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 ServeCore::digest_row(shape.read_windows),
             )?)?
             .checked_add(events(shape).checked_mul(size_of::<ReadEvent<'a>>())?)?
+            .checked_add(Seats::charge(shape, slots)?)?
             .checked_add(Parked::<'s, P>::bytes(config.follow, slots, peers))?
             .checked_add(Self::window_bytes(window))?
             .checked_add(
@@ -2377,6 +2499,32 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.serve.lift_get_bound();
     }
 
+    /// Reconfiguring the byte limit preserves `seats.out`.
+    #[cfg(test)]
+    pub(super) fn bound_gets(&mut self, bytes: Option<u64>) {
+        self.volume.bound_gets(bytes);
+        let shape = self.volume.read_shape();
+        let backed = gets_backed(
+            shape.read_ops,
+            shape.response_buffers,
+            shape.read_ahead,
+            bytes.is_some(),
+        );
+        let out = self.seats.out;
+        self.seats = Seats::new(&shape, backed, self.config.request_slots);
+        self.seats.out = out;
+    }
+
+    #[cfg(test)]
+    pub(super) fn get_waits(&self) -> [usize; 2] {
+        [self.seats.waits[0].len(), self.seats.waits[1].len()]
+    }
+
+    #[cfg(test)]
+    pub(crate) fn get_limits(&self) -> (u32, u64, u32) {
+        self.seats.most
+    }
+
     /// One turn at `now_us`, which is also the volume's tick value; it does bounded, nonblocking work outside the warm
     /// bootstrap, whose ticks the `volume` module's Tick bounds state, and outside a recovery of its transport's
     /// device: that recovery holds the turn's reclaim for its pause, and where it restarted the device the turn
@@ -2414,6 +2562,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.put.begin_turn();
         self.volume.poll_terminals(now_us, &self.events);
         self.observe_authority(now_us);
+        self.seat_waiting(now_us);
         if self.admission != Admission::Closed {
             #[cfg(test)]
             {
@@ -3762,12 +3911,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                             .get(&mut self.requests, *session, &header, now_us);
                         if let GetOutcome::Read { id, deadline_us } = outcome {
                             self.start_read(
-                                id,
-                                session.peer,
+                                (id, session.peer),
                                 &header.key,
                                 prepared,
                                 deadline_us,
                                 now_us,
+                                false,
                             );
                         }
                         if self.holds_parked(outcome, session, &header, now_us) {
@@ -3909,7 +4058,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
         let bound = (self.bound.get(usize::from(id.slot())))
             .is_some_and(|read| read.is_some_and(|read| read.request == id));
-        if bound
+        if (bound || self.seats.waits(id))
             && self.read_admission().is_ok()
             && let Some(answer) = self.serve.answer_read(&mut self.requests, id, now_us)
         {
@@ -3986,12 +4135,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// With shaped egress, [`ServeCore::admit_bytes`] admits a read only if the shaper can send `unsent` plus the object's byte bound by the request's deadline.
     fn start_read(
         &mut self,
-        id: RequestId,
-        peer: PeerId,
+        (id, peer): (RequestId, PeerId),
         key: &[u8; 32],
         prepared: Option<&PreparedLookup<'s, P>>,
         deadline_us: u64,
         now_us: u64,
+        waited: bool,
     ) {
         if let Err(status) = self.read_admission() {
             return self
@@ -4011,8 +4160,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let mut work = WorkBudget::new(self.config.lookup_work);
         let (retries, registration) = (self.config.lookup_retries, &mut self.registration);
         let (serve, requests) = (&mut self.serve, &mut self.requests);
+        let (seats, mut asked) = (&self.seats, None);
         let admit = |bound: ByteBound<'_>| {
-            serve.admit_bytes(requests, id, |look| bound.bytes(look), now_us)
+            let (cost, fits) = seats.asks(bound.bytes(false), waited);
+            asked = Some((cost, fits));
+            fits && serve.admit_bytes(requests, id, |look| bound.bytes(look), now_us)
         };
         // With joins off a miss ends at the lookup, as a GET's lookup alone answers it.
         let started = if self.parked.enabled() {
@@ -4039,7 +4191,15 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 .map(KeyRead::Started)
         };
         let status = match started {
-            Ok(KeyRead::Started(op)) => return self.bind(id, op),
+            Ok(KeyRead::Started(op)) => {
+                let cost = asked.map_or(self.seats.cost(0), |(cost, _)| cost);
+                return self.bind(id, op, cost);
+            }
+            Err(KeyReadError::Read(ReadRefusal::Declined))
+                if asked.is_some_and(|(cost, fits)| !fits && self.seats.wait(id, cost.bytes)) =>
+            {
+                return;
+            }
             Ok(KeyRead::Joined(follower)) => {
                 let entry = Entry {
                     request: id,
@@ -4117,12 +4277,13 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     /// Binds the read `op` the volume started to request `id`.
-    fn bind(&mut self, id: RequestId, op: ReadOp) {
+    fn bind(&mut self, id: RequestId, op: ReadOp, cost: Cost) {
         self.serve.read_started(&mut self.requests, id);
         if self.serve.wants_grant(&self.requests, id) {
             set_slot(&mut self.wanting, id.slot());
             self.regrant = true;
         }
+        self.seats.take(id.slot(), cost);
         self.bound[usize::from(id.slot())] = Some(Bound {
             request: id,
             op,
@@ -4237,19 +4398,41 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                         follower,
                     } = self.parked.take(slot);
                     let (serve, requests) = (&mut self.serve, &mut self.requests);
-                    match self.volume.read_joined(
+                    let (seats, mut asked) = (&self.seats, None);
+                    let joined = self.volume.read_joined(
                         follower,
                         Holder::new(peer.0),
                         retries,
                         &mut work,
                         deadline_us,
-                        |bound| serve.admit_bytes(requests, id, |look| bound.bytes(look), now_us),
-                    ) {
+                        |bound| {
+                            let (cost, fits) = seats.asks(bound.bytes(false), false);
+                            asked = Some((cost, fits));
+                            fits && serve.admit_bytes(
+                                requests,
+                                id,
+                                |look| bound.bytes(look),
+                                now_us,
+                            )
+                        },
+                    );
+                    match joined {
                         Ok(op) => {
                             self.parked.woke(id);
                             left = true;
                             self.serve.restart_progress(&mut self.requests, id, now_us);
-                            self.bind(id, op);
+                            let cost = asked.map_or(self.seats.cost(0), |(cost, _)| cost);
+                            self.bind(id, op, cost);
+                            continue;
+                        }
+                        Err(JoinedRefusal::Read(ReadRefusal::Declined))
+                            if asked.is_some_and(|(cost, fits)| {
+                                !fits && self.seats.wait(id, cost.bytes)
+                            }) =>
+                        {
+                            self.parked.woke(id);
+                            left = true;
+                            self.serve.restart_progress(&mut self.requests, id, now_us);
                             continue;
                         }
                         Err(JoinedRefusal::Read(refusal)) => self.read_refusal(refusal),
@@ -4293,6 +4476,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             bound,
             by_op,
             parked,
+            seats,
             ..
         } = self;
         serve.release_drained(requests, |id| {
@@ -4319,12 +4503,46 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     if *slot == Some(id.slot()) {
                         *slot = None;
                     }
+                    seats.give(id.slot());
                     *at = None;
                     true
                 }
-                _ => true,
+                _ => {
+                    seats.forget(id);
+                    true
+                }
             }
         });
+    }
+
+    fn seat_waiting(&mut self, now_us: u64) {
+        for list in 0..2 {
+            let mut starts = self.config.batch;
+            while starts > 0 {
+                let Some(&(id, bytes)) = self.seats.waits[list].front() else {
+                    break;
+                };
+                let live = (self.requests.serve(id))
+                    .filter(|_| !self.requests.get_is_ended(id))
+                    .map(|serve| (serve.peer(), serve.key(), serve.deadline_us()));
+                let Some((peer, key, deadline_us)) = live else {
+                    self.seats.waits[list].pop_front();
+                    continue;
+                };
+                if now_us >= deadline_us {
+                    self.seats.waits[list].pop_front();
+                    self.serve
+                        .read_refused(&mut self.requests, id, Status::TimedOut, now_us);
+                    continue;
+                }
+                if !self.seats.fits(self.seats.cost(bytes)) {
+                    break;
+                }
+                self.seats.waits[list].pop_front();
+                starts -= 1;
+                self.start_read((id, peer), &key, None, deadline_us, now_us, true);
+            }
+        }
     }
 
     /// Cancels the read of every request that ended while its read runs.

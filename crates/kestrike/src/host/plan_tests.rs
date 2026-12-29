@@ -716,11 +716,11 @@ fn the_plan_and_the_serving_gate_agree_on_the_shape_of_each_kind() {
         write_join: 0,
     };
     let nvme = AttachShape {
-        read_ops: 72,
-        read_commands: 72,
+        read_ops: 168,
+        read_commands: 168,
         read_ahead: 1,
         buffer_bytes: 131_072,
-        table_depth: 96,
+        table_depth: 192,
         metadata_commands: 1,
         write_join: 0,
     };
@@ -782,8 +782,8 @@ fn the_plan_of_each_kind_holds_the_rule_s_result_under_the_kind_s_one_grant_memb
     };
     assert_eq!(
         bytes(DeviceKind::Nvme),
-        (32, 8),
-        "256 and 64 buffers of 131,072 bytes, of which a table of 96 uses 216 and 46"
+        (36, 8),
+        "288 and 64 buffers of 131,072 bytes: one for each of the 168 GETs and two more for each of the 55 records of more than one command that 7,300,000 bytes hold, and 46 of the 64 for the writes"
     );
     assert_eq!(bytes(DeviceKind::Ebs), (64, 24));
     assert_eq!(
@@ -814,6 +814,7 @@ fn a_start_with_no_rate_holds_the_ebs_shape_of_16_commands_and_one_that_states_a
         read_buffers: 64,
         write_buffers: 8,
         gets: 8,
+        get_bytes: None,
         puts: 4,
         open_writes: 13,
         maintain: 1,
@@ -897,12 +898,23 @@ fn the_serving_gate_lowers_an_nvme_plan_s_counts_to_a_driver_that_keeps_48_or_24
             ]
         })
     };
-    let asked = [96, 72, 23, 72, 23];
-    assert_eq!(counts(96), Ok(asked), "the driver keeps the table asked");
+    let asked = [192, 168, 23, 168, 23];
     assert_eq!(
         counts(192),
         Ok(asked),
+        "the driver keeps the table asked: the 96 commands of one queue pair and 96 more read commands, \
+         with a GET for each of the 168"
+    );
+    assert_eq!(
+        counts(384),
+        Ok(asked),
         "a driver that keeps more than the table asked"
+    );
+    assert_eq!(
+        counts(96),
+        Ok([96, 72, 23, 72, 23]),
+        "a driver of one queue pair: 95 slots beside the metadata command, 23 for the writes and 72 for \
+         the reads"
     );
     assert_eq!(
         counts(48),
@@ -1013,20 +1025,20 @@ fn the_serving_gate_refuses_a_plan_over_a_device_of_another_shape_by_the_member_
     let (reads, ahead) = (ShapeMember::ReadOps, ShapeMember::ReadAhead);
     let nvme = Composed::of(DeviceKind::Nvme);
     let over = |kind, granted| nvme.admitted(kind, granted);
-    assert_eq!(over(DeviceKind::Ebs, 262_144), departs(reads, 72, 8));
+    assert_eq!(over(DeviceKind::Ebs, 262_144), departs(reads, 168, 8));
     assert_eq!(
         over(DeviceKind::Nvme, 16_384),
         departs(ahead, 1, 7),
-        "commands of 16,384 bytes hold seven of an extent's sixteen ahead, with 72 reads as the plan's"
+        "commands of 16,384 bytes hold seven of an extent's sixteen ahead, with 168 read operations as the plan's"
     );
     let ebs = Composed::of(DeviceKind::Ebs);
     for granted in [131_072, 262_144] {
         let admitted = ebs.admitted(DeviceKind::Nvme, granted);
-        assert_eq!(admitted, departs(reads, 8, 72), "{granted}");
+        assert_eq!(admitted, departs(reads, 8, 168), "{granted}");
     }
     assert_eq!(
         over(DeviceKind::Ebs, 131_072),
-        departs(reads, 72, 8),
+        departs(reads, 168, 8),
         "an ebs device's grant of 131,072 selects the shape of 8 read operations in 24 commands"
     );
 }
@@ -1982,6 +1994,7 @@ struct Round<'r, 'm> {
     /// for a cold start.
     installed: u64,
     write_room: usize,
+    seats: (u32, u64, u32),
     /// The read commands the device answered ahead of the tenure's first poll.
     reads: usize,
     /// `threaded` is true when the tenure's lane runs its jobs on the lane thread.
@@ -2592,6 +2605,7 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
     budget = budget.stating(0);
     assert_eq!(owner.readiness(), Readiness::Live);
     let write_room = owner.volume_write_room();
+    let seats = owner.get_limits();
     let installed = owner.recovery_report().warm.installed;
     let reads = control.delivered(Operation::Read);
     for client in &mut clients {
@@ -2693,6 +2707,7 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
                         stop: &stop,
                         installed,
                         write_room,
+                        seats,
                         reads,
                         threaded: held.is_some(),
                         layout: plan.layout(),
@@ -2981,6 +2996,10 @@ fn the_plan_asks_two_queue_pairs_of_an_nvme_device_and_one_of_every_other() {
 }
 
 fn nvme_owner_room(queue: Option<u32>) -> usize {
+    nvme_owner(queue).0
+}
+
+fn nvme_owner(queue: Option<u32>) -> (usize, (u32, u64, u32)) {
     QUEUE.set(queue);
     let config = Config {
         volume_bytes: 1 << 25,
@@ -3001,9 +3020,9 @@ fn nvme_owner_room(queue: Option<u32>) -> usize {
     let objects = [vec![0x5A_u8; 253_888], vec![0xA5_u8; 253_888]];
     let (mut uploads, mut outcomes) = ([None, None], [None, None]);
     let mut fetches = [None, None];
-    let (mut fetched, mut room) = ([false; 2], 0);
+    let (mut fetched, mut room) = ([false; 2], (0, (0, 0, 0)));
     let script = &mut |round: &mut Round<'_, '_>| {
-        room = round.write_room;
+        room = (round.write_room, round.seats);
         for (peer, client) in round.clients.iter_mut().enumerate() {
             let object = &objects[peer];
             let key = object_key(peer as u8 + 1);
@@ -3033,6 +3052,22 @@ fn an_owner_from_an_nvme_plan_is_live_under_the_serving_gate_and_publishes_a_put
         nvme_owner_room(None),
         23 + 1,
         "23 write slots and the unclaimed metadata slot"
+    );
+}
+
+#[test]
+fn an_owner_from_an_nvme_plan_holds_168_reads_and_7_300_000_bytes_of_their_records_out_over_288_buffers()
+ {
+    assert_eq!(
+        nvme_owner(None).1,
+        (168, 7_300_000, 288),
+        "the serving start hands the volume the byte limit of the shape its gate derived; a start that \
+         handed none would back 96 GETs of three buffers and refuse the 168 of the plan"
+    );
+    assert_eq!(
+        (nvme_owner(Some(48)).1, nvme_owner(Some(24)).1),
+        ((36, 7_300_000, 288), (16, 7_300_000, 288)),
+        "a driver of 48 commands holds 36 read commands and one of 24 holds 16, with a GET for each"
     );
 }
 
@@ -6062,7 +6097,7 @@ fn an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_015_entries_in_it
     let config = SimConfig {
         seed: 7,
         capacity: bytes,
-        queue_depth: 96,
+        queue_depth: 192,
         max_transfer: 131_072,
         form: StatusForm::Kernel,
         mode: Mode::Direct,
@@ -8197,7 +8232,7 @@ fn a_warm_attach_past_the_default_s_keys_fits_the_plan_s_allowance_beside_the_st
         let device = || {
             let (queue_depth, max_transfer, facts) = match kind {
                 None => (16, 262_144, facts_for(bytes, 262_144)),
-                Some(_) => (96, 131_072, nvme_facts(bytes)),
+                Some(_) => (192, 131_072, nvme_facts(bytes)),
             };
             let sim = SimConfig {
                 seed: 7,

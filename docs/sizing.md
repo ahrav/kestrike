@@ -583,14 +583,34 @@ one, and the other way.
 On a device of the kind `nvme` the plan takes the same rule with neither
 rate key: a local drive sends no reservation Report, so the commands its
 driver keeps are the one bound on its table. The plan asks the driver for 2
-queue pairs and a table of 96 commands: 72 for reads, 23 for writes and 1 for
-the metadata command. It holds 72 gets and 23 puts, 95 request slots, and
-gives each of two clients a share of 47 and a session 47 slots, 11 of them
+queue pairs and a table of 192 commands: 168 for reads, 23 for writes and 1 for
+the metadata command. It holds 168 gets and 23 puts, 191 request slots, and
+gives each of two clients a share of 95 and a session 95 slots, 11 of them
 for a client's puts. At most 24 writes stand open at the device at once: the
-23 write slots and the metadata slot. Its arena holds 256 read buffers and 64
+23 write slots and the metadata slot. Its arena holds 288 read buffers and 64
 write buffers of 131,072 bytes, 16 maintenance buffers and 1,112 receive
-buffers: 65,011,712 bytes, 31 pages of 2 MiB. On `nvme` the owner takes 32
+buffers: 69,206,016 bytes, 33 pages of 2 MiB. On `nvme` the owner takes 32
 datagrams in a poll and sends as many.
+
+The gets of this kind are counted by bytes. A get reads once its record's
+bytes fit under the 7,300,000 bytes of records that the owner's reads hold out
+at once, and while fewer than 168 reads are out. The kind's row holds the
+7,300,000 bytes for the drive, and the rule divides them among the owners that
+share the drive: 3,650,000 for each of two, 2,433,333 for each of three and
+1,460,000 for each of five. The plan states one owner a drive. One drive of
+this kind, shared by three owners, read at 993 thousandths of its own rate at
+4,096 bytes under this rule where it read 827 with 72 gets an owner. A get
+that fits no more keeps its request slot and waits with its deadline running,
+a get of at most 16,384 bytes of record in one list and a larger one in
+another, each list in order of arrival. It starts when the reads that end
+leave it room, and a get whose record passes the whole limit starts when no
+read is out. The table's 96 commands beyond the 96 of one queue pair are read
+commands, so the 23 writes and the 23 puts are those of a table of 96. A get
+of one read command keeps one read buffer and a get of more keeps up to 3,
+and the 288 buffers hold the 168 gets with the 55 of more than one command
+that 7,300,000 bytes hold. The 32 read buffers above the 256 of the earlier
+plan add 4,194,304 bytes to an owner's arena, and 12,582,912 to those of three
+owners of one drive.
 
 Each of the 23 puts has a waiting place for a free run of units, as each of
 the 4 puts has on `ebs`.
