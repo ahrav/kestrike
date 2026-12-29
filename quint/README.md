@@ -8148,11 +8148,11 @@ fragment of one manifest; and a request that ends otherwise after a fragment
 was handed out ends `Incomplete`. Of the slot: `close` retires a decided
 request once its CANCEL went out and waits for no ACK; a retired request
 owes the final ACK of its kept record alone, and only until the slot's next
-request begins; with no frame refused, lost or late the owner's record of the
-ended request is gone within two polls behind the outcome; the owner's
+GET is handed to the transport; with no frame refused, lost or late the
+owner's record of the ended request ceases to await the final ACK within two
+of the model's polls behind the outcome; the owner's
 ladder climbs one rung at most for each such frame, and its last rung ends
-the record; and no ACK of the ended request is taken for the request that
-uses the slot next.
+the record; and an ACK reaches the record of the request it names, or none.
 
 The finite instance is one request of three fragments through a window of
 two, under two manifests, `A` and `B`, of three fragments each, and a third,
@@ -8164,7 +8164,9 @@ owner's timers, and its event records what the call shows:
   request's CANCEL, its GET until a fragment binds the manifest or its ACK
   with the receipt base and the grant; behind those the final ACK of the kept
   record once it is due; and behind that the GET of the slot's next request.
-  The transport takes the frame or refuses it, which leaves it due.
+  The transport takes the frame or refuses it, which leaves it due. The poll
+  that hands the next request's GET to the transport drops the kept record; a
+  poll whose GET is refused ahead of that keeps it and ends the gap wait.
   `pollHeld` is a poll whose frame the transport takes and the link holds
   back: a final ACK held back may still reach the owner, and a GET held back
   is due again.
@@ -8183,8 +8185,10 @@ owner's timers, and its event records what the call shows:
   the application's lease of a fragment and `cancel` ends the request.
   `close` retires a decided request once its CANCEL went out; behind
   `Complete` it retires at once, whatever the kept record owes. `open`
-  begins the slot's next request once the request retired: the client drops
-  the kept record, whatever it owes, and the next request's GET is due.
+  admits the slot's next request once the request retired, and its GET is
+  due. The kept record stands across the admission: a final ACK that comes
+  due ahead of the GET's hand-over goes out first, and the owner's record,
+  which the slot still binds, takes it.
 - `arrive` delivers a final ACK that the link held back. The owner's record
   takes it while it awaits it, and a slot that binds the next request drops
   it as an older generation's.
@@ -8233,10 +8237,14 @@ Abstractions:
   sends them unless the link holds the frame back. One held final ACK is
   kept at most, and a GET held back never arrives: the next poll sends it
   again, where the code waits for the next request's retry timer.
-- The slot's next request is its GET alone, where the code drops the kept
-  record at the admission of any request on the wire slot. Its fragments,
-  its ACKs, its outcome and a second kept record are omitted, so every ACK
-  of the model is the ended request's.
+- The slot's next request is its GET alone. The code keeps the record across
+  the admission of any request on the wire slot and drops it where a poll
+  hands over that request's first frame, a GET or a PUT BEGIN. A GET that the
+  transport refuses behind its hand-over is due again with the record gone,
+  which is the state `pollHeld` leaves. A next request that ends ahead of its
+  hand-over leaves the record standing and is omitted, as are the next
+  request's fragments, its ACKs, its outcome and a second kept record, so
+  every ACK of the model is the ended request's.
 - The kept record of a request that ended with a CANCEL, from which the
   client sends the CANCEL again, is omitted.
 - The owner's record of a request whose session ended is outside the model.
@@ -8244,8 +8252,9 @@ Abstractions:
   and its doubling wait, the gap ACK's wait and receipt mask, receive-pool
   pressure, fragment bytes and lengths and the wire identity's fields are
   omitted.
-- `foreign` and `crossed` are history the invariants read; production keeps
-  no such flag.
+- `foreign` and `ack` are history the invariants read; production keeps
+  neither. `ack` holds the request that the last ACK names and the request
+  whose record it reached.
 
 | Property | Guarantee |
 |---|---|
@@ -8255,10 +8264,10 @@ Abstractions:
 | `CompleteNeedsAll` | `Complete` follows a bound manifest and a base at the fragment count. |
 | `ExposedIsIncomplete` | A miss, a pressure refusal or a failure is the outcome only when no fragment was handed out, and `Incomplete` only when one was. |
 | `SlotFreeAtOutcome` | `close` leaves a request live only while it is undecided or its CANCEL is due: no final ACK holds the slot. |
-| `ClosedOwesOneAck` | A retired request owes no CANCEL, no GET and no ACK of its own. The kept record stands behind `Complete` alone, and only until the slot's next request begins. |
+| `ClosedOwesOneAck` | A retired request owes no CANCEL, no GET and no ACK of its own. The kept record stands behind `Complete` alone, and only until the slot's next GET is handed to the transport. |
 | `RecordEndsInBound` | While no frame was refused, lost or held back, the owner awaits the final ACK for fewer than `QUIET = 2` polls behind the outcome. |
 | `RecordEndsInLadder` | The owner's retries number at most the frames refused, lost or held back and at most `RUNGS`, and a record that the ladder ended lost more than `RUNGS` frames. |
-| `AckNamesItsGet` | No ACK of the ended request is taken for the request that uses the slot next. |
+| `AckNamesItsGet` | An ACK that reached a record reached the record of the request it names. |
 
 [The window family](../crates/kestrike-tools/src/quint_check/window.rs) checks `safety`, the conjunction of the
 ten, with the free scheduler at `BOUND = 16` steps. Sixty reachability
@@ -8270,16 +8279,18 @@ fragment below the base, an ACK that carries a raised grant, a fragment
 handed out after `Complete`, a lease released after close, a request that
 retires while its kept record owes the final ACK, the final ACK sent,
 refused and held back, due at once behind a fragment that names the record
-and due again behind one that follows its sending, a next request that
-begins inside the gap wait and drops the final ACK, a held final ACK that
+and due again behind one that follows its sending, a next GET that is handed
+over inside the gap wait and drops the final ACK, a held final ACK that
 the next request's slot drops,
-the owner's second retry and the end of its ladder. Eleven directed runs are
+the owner's second retry and the end of its ladder. Twelve directed runs are
 checked with `BOUND` set to the recipe's length, each with its reachability
 case: `window-run-complete`, `window-run-boundAboveBase`,
 `window-run-incomplete`, `window-run-cancel`, `window-run-otherManifest`,
 `window-run-deadline`, `window-run-finalAckRefused`, in which the transport
 refuses the final ACK and the request retires all the same,
-`window-run-nextGet`, `window-run-ackLost`, in which one lost final ACK
+`window-run-nextGet`, `window-run-ackBetween`, in which the final ACK comes
+due between the next request's admission and its GET's hand-over and goes out
+first, `window-run-ackLost`, in which one lost final ACK
 costs the owner one retry, `window-run-ladder`, in which three lost frames
 run the ladder out, and `window-run-olderAck`. Ten
 mutations each break the property that names the
@@ -8289,12 +8300,12 @@ names the fragment at the base (`InOrder`), `Complete` decided when the last
 fragment arrives with one below it missing (`CompleteNeedsAll`), an ERROR
 after a handoff that keeps its status's outcome (`ExposedIsIncomplete`), a
 `close` that waits while the kept record owes the final ACK
-(`SlotFreeAtOutcome`), a next request that begins and leaves the kept record
+(`SlotFreeAtOutcome`), a hand-over of the next GET that leaves the kept record
 standing
 (`ClosedOwesOneAck`), a final ACK that no gap wait makes due
 (`RecordEndsInBound`), a frame that names the kept record and draws no ACK
-(`RecordEndsInLadder`) and a final ACK that the next request's record takes
-(`AckNamesItsGet`).
+(`RecordEndsInLadder`) and an owner's slot that gives an ACK to the request it
+binds, whichever request the ACK names (`AckNamesItsGet`).
 These are finite checks at the stated bounds; no refinement mapping to the
 implementation is claimed.
 
