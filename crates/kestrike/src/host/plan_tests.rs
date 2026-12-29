@@ -12695,3 +12695,124 @@ fn an_nvme_plan_keeps_a_place_for_each_slot_its_engine_budget_holds_and_starts_a
     assert_eq!(shared.kept_tails(), None);
     assert_eq!(shared.storage.volume().kept_tails, 0);
 }
+
+#[derive(Debug)]
+struct Placed {
+    commands: usize,
+    /// The commands that begin where the one ahead of them ended.
+    follow: usize,
+    mean: u64,
+    longest_us: u64,
+    ended: [u64; 2],
+}
+
+fn placed_writes(supply: u32) -> Placed {
+    use crate::storage::device::sim::Captured;
+    const SIZES: [usize; 4] = [1_000, 4_000, 8_000, 16_000];
+    const COMMANDS: usize = 3_000;
+    let classed = classed_hdd();
+    let put_config = classed.2.owner.put;
+    let large = (put_config.peer_puts - put_config.peer_small_puts) as usize;
+    let places = put_config.peer_puts as usize;
+    let bodies = SIZES.map(|len| vec![0xA5_u8; len]);
+    let largest = vec![0x5A_u8; LARGEST];
+    let mut uploads = vec![vec![None; places]; 2];
+    let mut turns_of = vec![vec![(0_u64, 0_u64); places]; 2];
+    let mut writes = Vec::<(u64, u32)>::new();
+    let mut fifo = std::collections::VecDeque::<(u64, u32)>::new();
+    let (mut turns, mut busy_us, mut head) = (0_u64, 0_i64, 0_u64);
+    let (mut longest_us, mut ended) = (0, [0_u64; 2]);
+    let payload = classed.2.layout().units * IO_UNIT as u64;
+    let script = &mut |round: &mut Round<'_, '_>| {
+        turns += 1;
+        round.control.set_capture_bound(1 << 16);
+        if turns == 300 {
+            round.pace.set(u64::MAX);
+            round.control.tick(64);
+            round.control.clear_capture();
+        }
+        let capture = round.control.capture();
+        assert!(!capture.overflow, "premise: the capture holds every event");
+        for event in capture.events.iter().filter(|_| turns > 300) {
+            if let Captured::Submitted {
+                operation, device, ..
+            } = event
+            {
+                fifo.push_back((device.start(), device.byte_len()));
+                if *operation == Operation::Write && device.start() >= payload {
+                    writes.push((device.start(), device.byte_len()));
+                }
+            }
+        }
+        round.control.clear_capture();
+        if turns > 300 {
+            busy_us = (busy_us + ROUND_US as i64).min(ROUND_US as i64);
+            while busy_us > 0
+                && let Some((start, len)) = fifo.pop_front()
+            {
+                let seek = if start == head { 0 } else { 700 };
+                busy_us -= 100 + 380 * i64::from(len) / 262_144 + seek;
+                head = start + u64::from(len);
+                round.control.tick(1);
+            }
+        }
+        for (peer, client) in round.clients.iter_mut().enumerate() {
+            for (place, upload) in uploads[peer].iter_mut().enumerate() {
+                let (sent, since) = &mut turns_of[peer][place];
+                if upload.is_none() {
+                    *since = turns;
+                }
+                let key =
+                    turning_key((peer as u32) << 20 | (*sent as u32 % 256) << 10 | place as u32);
+                let object = match place < large {
+                    true => &largest,
+                    false => &bodies[(place + *sent as usize) % SIZES.len()],
+                };
+                let outcome = (0..supply)
+                    .find_map(|_| put(client, upload, (key, *sent), object, round.now).0);
+                match outcome {
+                    None => continue,
+                    Some(UploadOutcome::Published) => {}
+                    Some(other) => {
+                        panic!("client {peer}'s upload on place {place} ended {other:?}")
+                    }
+                }
+                *sent += 1;
+                if turns > 300 {
+                    longest_us = longest_us.max((turns - *since) * ROUND_US);
+                    ended[usize::from(place >= large)] += 1;
+                }
+            }
+        }
+        if writes.len() >= COMMANDS {
+            round.pace.set(1);
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    classed_tenure(&classed, script);
+    let bytes: u64 = writes.iter().map(|&(_, len)| u64::from(len)).sum();
+    Placed {
+        commands: writes.len(),
+        follow: (writes.windows(2))
+            .filter(|two| two[0].0 + u64::from(two[0].1) == two[1].0)
+            .count(),
+        mean: bytes / writes.len() as u64,
+        longest_us,
+        ended,
+    }
+}
+
+#[test]
+fn an_hdd_owner_writes_32_large_and_224_small_uploads_at_once_in_the_order_of_their_places() {
+    for supply in [1, 4] {
+        let placed = placed_writes(supply);
+        assert!(
+            placed.follow * 10 >= placed.commands * 6 && placed.mean >= 180 << 10,
+            "supply {supply}: six commands in ten begin where the last one ended, at 180 KiB in the mean: {placed:?}"
+        );
+        assert!(
+            placed.longest_us < 215_000 && placed.ended.iter().all(|&ended| ended > 1_000),
+            "supply {supply}: no upload of either size waits for a place that lies behind: {placed:?}"
+        );
+    }
+}

@@ -979,7 +979,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 self.recovery.submitted_write(&self.storage.readiness);
                 self.count_turn_write();
                 if !ordered {
-                    for &index in &self.open_runs {
+                    let sealed = match self.storage.hold_full {
+                        true => self.open_runs.len(),
+                        false => 1,
+                    };
+                    for &index in self.open_runs.iter().take(sealed) {
                         self.runs[index as usize].state = RunState::Sealed;
                     }
                 }
@@ -1200,7 +1204,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// Behind each refused submission `flush_runs` asks the driver for a loss. A `busy` refusal on a device the driver reads live ends the pass with the run first in line for retry; a `busy` refusal with a loss read, and every other submission refusal, fails the run.
     /// `flush_runs` treats a pre-submission refusal as `Ending::Failed` when `flush_reads_loss` reports loss and as `Ending::Refused` otherwise.
     /// Ahead of each submit `flush_runs` cuts from the run's ends the members whose set holds a saved refusal ([`cut_refused`](Self::cut_refused)); a run of such members alone ends `Ending::Refused` with no submit attempt.
-    /// `flush_runs` applies the usual refusal checks and [`cut_refused`](Self::cut_refused) to the run `held_run` returns. If the run survives, `flush_runs` leaves it open and last in `open_runs`.
     /// `flush_runs` returns the submitted command count and whether a `busy` refusal on a live device ended the pass.
     #[inline(always)]
     pub(super) fn flush_runs(&mut self) -> (u32, bool) {
@@ -1210,18 +1213,138 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.flush_open_runs(true)
     }
 
-    /// A flush keeps the newest run open if its state is `RunState::Open`, it holds fewer bytes than its JOIN-CLASS bound, and the device meets the hold threshold. With `hold_full` false, the device must have at least [`HOLD_WRITES`] outstanding writes. With `hold_full` true, the device must have at least one outstanding write, `adjoining` must be true, and [`write_room`](Self::write_room) must return zero. `write_held.saturating_sub(open_runs.len() as u32)` counts outstanding device writes.
+    fn at_device(&self) -> u32 {
+        self.write_held.saturating_sub(self.waiting_runs())
+    }
+
+    fn owed_runs(&self) -> u32 {
+        let waiting = self.waiting_runs();
+        if self.storage.hold_full {
+            return waiting;
+        }
+        let sealed = (self.open_runs.iter())
+            .filter(|&&index| self.runs[index as usize].state == RunState::Sealed)
+            .count() as u32;
+        sealed
+            .max(HOLD_WRITES.saturating_sub(self.at_device()))
+            .min(waiting)
+    }
+
     fn held_run(&self) -> Option<u32> {
         let &index = self.open_runs.back()?;
         let run = &self.runs[index as usize];
-        let at_device = (self.write_held).saturating_sub(self.open_runs.len() as u32);
-        let stands = if self.storage.hold_full {
-            self.adjoining && at_device >= 1 && self.write_room() == 0
-        } else {
-            at_device >= HOLD_WRITES
-        };
+        let stands = self.adjoining && self.at_device() >= 1 && self.write_room() == 0;
         let join = self.class_join(run.small);
         (run.state == RunState::Open && run.len < join && stands).then_some(index)
+    }
+
+    fn sort_by_place(&mut self) {
+        let payload = self.descriptor.geometry.payload_units() * IO_UNIT as u64;
+        let below = payload + payload / 2;
+        let (runs, sent_end) = (&self.runs, self.sent_end);
+        self.open_runs
+            .make_contiguous()
+            .sort_unstable_by_key(|&index| {
+                let run = &runs[index as usize];
+                let ahead = (run.start + below).saturating_sub(sent_end) % payload;
+                (run.state != RunState::Sealed, ahead)
+            });
+    }
+
+    fn first_stays(&mut self) -> bool {
+        self.fill_first();
+        let Some(&index) = self.open_runs.front() else {
+            return false;
+        };
+        let run = &self.runs[index as usize];
+        run.state == RunState::Open
+            && run.len < self.class_join(run.small)
+            && self.at_device() >= HOLD_WRITES
+    }
+
+    fn fill_first(&mut self) {
+        while let (Some(&first), Some(&next)) = (self.open_runs.front(), self.open_runs.get(1)) {
+            let run = &self.runs[first as usize];
+            let held = run.buffer.as_ref().map_or(0, |held| held.capacity());
+            let whole = (self.write_join as usize).min(held / IO_UNIT * IO_UNIT) as u32;
+            let mixes = !run.small || self.large_from(next) < run.start + u64::from(whole);
+            let room = whole.min(self.class_join(!mixes)).saturating_sub(run.len);
+            let (token, end) = (run.token, run.start + u64::from(run.len));
+            let continues = |after: &Run<'_>| {
+                after.state == RunState::Open && after.token == token && after.start == end
+            };
+            if room == 0
+                || run.state != RunState::Open
+                || !continues(&self.runs[next as usize])
+                || !self.cut_refused(next)
+                || !continues(&self.runs[next as usize])
+            {
+                return;
+            }
+            let taken = room.min(self.runs[next as usize].len);
+            self.move_head(next, first, taken);
+            if self.runs[next as usize].len > 0 {
+                return;
+            }
+            self.open_runs.remove(1);
+            self.write_held -= 1;
+            self.idle(next);
+        }
+    }
+
+    fn large_from(&self, index: u32) -> u64 {
+        let run = &self.runs[index as usize];
+        let large = |member: &&Member| {
+            (self.writes.get(member.set.slot, member.set.generation)).is_some_and(|record| {
+                let bytes = u64::from(record.progress.len_units) * IO_UNIT as u64;
+                PutClass::of(bytes) != PutClass::Small
+            })
+        };
+        (run.members.iter())
+            .filter(|_| !run.small)
+            .filter(large)
+            .map(|member| member.start)
+            .min()
+            .unwrap_or(u64::MAX)
+    }
+
+    fn move_head(&mut self, next: u32, first: u32, taken: u32) {
+        let large = self.large_from(next);
+        let Ok([from, into]) = (self.runs).get_disjoint_mut([next as usize, first as usize]) else {
+            unreachable!("two waiting runs hold two records")
+        };
+        let (Some(source), Some(held)) = (from.buffer.as_mut(), into.buffer.as_mut()) else {
+            unreachable!("an open run holds its members' bytes")
+        };
+        let (at, len) = (into.len as usize, taken as usize);
+        held.bytes_mut()[at..at + len].copy_from_slice(&source.bytes()[..len]);
+        (source.bytes_mut()).copy_within(len..from.len as usize, 0);
+        let cut = from.start + u64::from(taken);
+        let mut at = 0;
+        while let Some(member) = from.members.get_mut(at) {
+            if member.start >= cut {
+                at += 1;
+                continue;
+            }
+            let units = ((cut - member.start) / IO_UNIT as u64) as u32;
+            if member.units <= units {
+                into.members.push(from.members.swap_remove(at));
+                continue;
+            }
+            into.members.push(Member { units, ..*member });
+            (member.start, member.units) = (cut, member.units - units);
+            if let Some(record) = self.writes.get_mut(member.set.slot, member.set.generation)
+                && record.id.incarnation() == member.incarnation
+            {
+                record.progress.outstanding_commands += 1;
+                self.write_ends += 1;
+            }
+            at += 1;
+        }
+        into.len += taken;
+        into.small &= large >= cut;
+        (from.start, from.len) = (cut, from.len - taken);
+        self.runs[next as usize].small = self.large_from(next) == u64::MAX;
     }
 
     /// [`flush_runs`](Self::flush_runs) calls `flush_open_runs` only when `open_runs` holds at least one run.
@@ -1229,26 +1352,40 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     #[inline(never)]
     fn flush_open_runs(&mut self, hold: bool) -> (u32, bool) {
         let mut submitted = 0;
-        let held = if hold { self.held_run() } else { None };
-        for &index in &self.open_runs {
-            if held != Some(index) {
-                self.runs[index as usize].state = RunState::Sealed;
+        let by_place = hold && !self.storage.hold_full;
+        let held = if hold && !by_place {
+            self.held_run()
+        } else {
+            None
+        };
+        if by_place {
+            self.sort_by_place();
+        } else {
+            for &index in &self.open_runs {
+                if held != Some(index) {
+                    self.runs[index as usize].state = RunState::Sealed;
+                }
             }
         }
         if !self.scratch.is_empty() && !self.observe_recorded_loss() {
             return (submitted, false);
         }
-        while let Some(&index) = self.open_runs.front() {
+        let mut at = 0;
+        while let Some(&index) = self.open_runs.get(at) {
             let token = self.runs[index as usize].token;
             if let Some((ending, refusal)) = self.ending_before_submit(token) {
-                self.open_runs.pop_front();
+                self.open_runs.remove(at);
                 self.refuse_members(index, refusal);
                 self.end_run(index, ending);
                 continue;
             }
             if !self.cut_refused(index) {
-                self.open_runs.pop_front();
+                self.open_runs.remove(at);
                 self.end_run(index, Ending::Refused);
+                continue;
+            }
+            if by_place && (at > 0 || self.first_stays()) {
+                at += 1;
                 continue;
             }
             // The owner turn's allowance is spent: this run waits, sealed, for the next turn.
@@ -1275,6 +1412,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 unreachable!("a run is the union of adjacent member ranges")
             };
             run.state = RunState::Submitting;
+            let sent_end = range.end();
             self.open_runs.pop_front();
             self.unwound_writes += 1;
             let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
@@ -1285,6 +1423,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 Ok(token) => {
                     let run = &mut self.runs[index as usize];
                     run.state = RunState::Mapped;
+                    self.sent_end = sent_end;
                     submitted += 1;
                     map_token(&mut self.tokens, token, Owner::Run(index));
                     self.report.writes_submitted += 1;
@@ -1371,15 +1510,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         true
     }
 
-    /// Starts an owner turn that may submit `commands` payload commands. Each payload command the volume submits before the next call counts against that allowance, and a flush submits a run only while the allowance has a command left; the run at which the flush stops stays sealed, first in line for the next turn's flush, and a newest run that JOIN-HOLD kept stays open behind it.
+    /// Starts an owner turn that may submit `commands` payload commands. Each payload command the volume submits before the next call counts against that allowance, and a flush submits a run only while the allowance has a command left; a run that the flush tries behind the last command stays sealed, first in line for the next turn's flush.
     pub(crate) fn begin_write_turn(&mut self, commands: u32) {
         self.turn_writes = Some(commands);
     }
 
-    /// Each waiting run holds one command of the turn's remaining payload allowance, down to zero. A segment sent as its own command or a new run needs one command; joining a waiting run needs none. On a volume that no owner turn drives, `turn_write_room` returns `u32::MAX`.
+    /// On a volume that no owner turn drives, `turn_write_room` returns `u32::MAX`.
     pub(crate) fn turn_write_room(&self) -> u32 {
         self.turn_writes
-            .map_or(u32::MAX, |left| left.saturating_sub(self.waiting_runs()))
+            .map_or(u32::MAX, |left| left.saturating_sub(self.owed_runs()))
     }
 
     /// The owner flushes waiting runs after PUT progress, so runs opened during that pass can submit in the same turn while payload allowance remains. With runs pending, `flush_writes` calls `observe_unwound` before flushing to handle a tick, `close`, `write_at` or `flush_writes` that unwound while armed.
@@ -1480,13 +1619,17 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
         }
         self.write_held -= 1;
+        self.idle(index);
+        all
+    }
+
+    fn idle(&mut self, index: u32) {
         let run = &mut self.runs[index as usize];
         run.state = RunState::Idle;
         run.buffer = None;
         run.token = None;
         run.members.clear();
         self.idle_runs.push(index);
-        all
     }
 
     /// Ends one outstanding command of the set in `slot`. A `Written` ending completes `units` when `admit_at_sample` admits the set's token for a fill; every other outcome fails the set, and `Failed` also records a device failure. A `Device` ending also sets the failed-write mark on the slot word, and the set's last command returns its write right; both go through `end_write`, which writes the mark ahead of the release.
