@@ -1079,6 +1079,10 @@ fn a_killed_role_without_its_kill_is_the_defect() {
             "-9",
         ),
         (r#"[[["section", "cases", 0, "killed"], ["killed"]]]"#, "-9"),
+        (
+            r#"[[["section", "cases", 0, "killed", "ended"], -9]]"#,
+            "-9",
+        ),
     ] {
         assert_eq!(
             alone("killed", edits),
