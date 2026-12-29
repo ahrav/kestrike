@@ -4200,3 +4200,30 @@ fn a_fence_s_first_listing_takes_the_next_survey_s_time_and_the_fence_settles_a_
     generation_once(&cell, &lost);
     cell.clean();
 }
+
+/// The survey that dates a fence's first listing settles nothing, however late it comes. The loop stands still for a
+/// whole settle time behind the step that kept the listing, so its next survey stands the settle time behind the
+/// listing's own survey and gives the listing its own time. That survey's step waits, and the flip follows a settle
+/// time behind it and not one microsecond sooner.
+#[test]
+fn the_survey_that_dates_a_fence_s_first_listing_settles_nothing_however_late_it_comes() {
+    let Fenced { mut cell, lost, .. } = fenced_zone();
+    let own = keeping(&mut cell);
+    let dated = own + SETTLE_US;
+    cell.now_us = dated;
+    let dating = turn(&mut cell);
+    assert_eq!(verdict(&dating), Some(Verdict::Wait(Reason::Settling)));
+    assert!(!flipped(&cell, &lost), "the dating survey");
+    while cell.now_us < dated + SETTLE_US {
+        let waited = turn(&mut cell);
+        assert!(!flipped(&cell, &lost), "{}", waited.at - dated);
+    }
+    cell.now_us = dated + SETTLE_US - 1;
+    turn(&mut cell);
+    assert!(!flipped(&cell, &lost), "one microsecond short");
+    cell.now_us = dated + SETTLE_US;
+    let settled = turn(&mut cell);
+    let flip = settled.step.and_then(|step| step.replaced);
+    assert_eq!(flip, Some(Replaced::Flipped));
+    generation_once(&cell, &lost);
+}
