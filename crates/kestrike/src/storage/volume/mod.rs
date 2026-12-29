@@ -137,7 +137,7 @@ mod helpers;
 #[cfg(test)]
 test_module! { mod helpers_adoption_tests; }
 #[cfg(test)]
-test_module! { mod helpers_cancel_tests; }
+mod helpers_cancel_tests;
 #[cfg(all(test, loom))]
 mod helpers_model;
 #[cfg(test)]
