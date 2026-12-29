@@ -664,6 +664,8 @@ mod depth_bound_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod device;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod displaced_replay_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod drain_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod drop_unmap_tests;

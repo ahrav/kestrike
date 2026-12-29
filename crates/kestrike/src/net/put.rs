@@ -722,7 +722,7 @@ pub struct PutReport {
     /// Reservations refused with [`FillReserveError::RetiredPressure`] because the retired charge had reached the retired allowance.
     pub reserve_refused_retired: u64,
     pub reserve_refused_writes_failed: u64,
-    /// PUT reservations return [`FillReserveError::Bootstrapping`] while the volume's readiness is below `Live`.
+    /// Reservations refused with [`FillReserveError::Bootstrapping`], among whose causes are a readiness below `Live` and a warm load's hold on fills, which ends when the tenure's suffix log opens or, where the load lost a checkpoint unit, at the first settled Publish.
     pub reserve_refused_bootstrapping: u64,
     /// Reservations refused with [`FillReserveError::HistoryUnready`], ahead of any payload write, at the shard hold of a placement of several extents alone: the tenure's suffix log was required and unopened, or the widest record for the fill's count of extents would have ended at or past a reserved or certified end below the capacity, which a store step raises while the tenure's open reads opened. A PREPARE counts none here: it reads each of those states as the journal's room. They end `Contended` and count in no part of ordinary contention. A volume that is closed, withdrawn or below `Live` is not asked for the log: its refusal counts under its own cause.
     pub reserve_refused_history_unready: u64,
