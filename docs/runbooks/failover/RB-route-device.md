@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 48 |
+| Revision | 49 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost, its served reads fail checks or a warm load read it twice with two answers, or a serving owner's Report has aged past its bound, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -288,6 +288,9 @@ The row is silent for:
 - an owner whose window renews from the shard record: its entry reads no Report age;
 - an owner whose serving window is absent: no Report has opened one, and its entry reads no age;
 - an entry built with no reading of the serving clock;
+- a window that ends and opens again before the Report's age passes the number: for that spell, which stays
+  under 60 s, the owner answers each read `OwnerUnavailable` and its entry carries the refusal named above, the
+  next Report that shows the owner holding ends it, and no page fires for it;
 - a second stall of a tenure that has paged once: the row fires once for a shard and tenure, and the shard's
   next tenure pages anew. The page behind a stop of the owner's process, which the table's row states, spends
   the tenure's page as well;
