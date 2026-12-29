@@ -37,7 +37,12 @@ version.
 The gate compares no owner's configuration file. An owner's file may state its volume's two rates,
 `volume_iops` and `volume_bytes_per_sec`, and a build from before those keys refuses a file that holds either
 one, as a key it does not know, at its load and ahead of any device or store access (`ConfigError::Unknown` in
-`crates/kestrike/src/host/config.rs`). So before a rollback restarts a host toward such a build, both keys are
+`crates/kestrike/src/host/config.rs`). A build that reads the two keys and whose start refuses a stated rate on
+every kind refuses a file that holds both at its plan and a file that holds one of them at its load, each by
+both keys and ahead of any device or store access: the
+builds from the keys' first landing up to the one that starts an `ebs` owner from them hold that refusal
+(`Plan::starting` in `crates/kestrike/src/host/plan.rs`, which this build keeps for `hdd` and `nvme` alone). So
+before a rollback restarts a host toward a build of either kind, both keys are
 taken out of each owner's file on that host. The owner then plans the command table of an owner with no stated
 rate, over the volume's own layout, which no rate enters
 ([Under a stated rate](../../sizing.md#under-a-stated-rate)).
