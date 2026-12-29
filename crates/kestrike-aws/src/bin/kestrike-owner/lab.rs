@@ -37,18 +37,11 @@
 //!   `kestrike-inspect format-set` prints its own, on standard output.
 //!   It loads no configuration, takes no lock and writes no file.
 //!
-//! Every other invocation is left to the binary's entry, which hands the word `run` and the words `supervise`
-//! and `status` to their own modules and
-//! answers the rest with the lab build's own refusal and the status [`REFUSED`]: no serving word stands in
-//! this module.
-//!
 //! The statuses, one table: [`DONE`] for a command that ran to its end, [`REFUSED`] for a command line of
 //! `init` or `reset` that is not one of the two forms above and for a configuration that the loader refuses or
 //! whose places are not
 //! admitted, a host whose user or mount table the admission cannot read among them, and for a `format-set`
-//! whose executable could not be read or whose set could not be written, and [`FAILED`] for every
-//! other end, a held owner
-//! lock among them.
+//! whose executable could not be read or whose set could not be written.
 //! A refused configuration ends ahead of the owner lock: the loader's refusal and the
 //! provision's refusal of the two files' places both stand before it, for `init` and for `reset` alike.
 //!
@@ -63,6 +56,8 @@ use kestrike::bind::{Host, Imds, KEPT_ACT, KeptStaging, Metadata, OwnerLock};
 use kestrike::failover::identity::is_az;
 use kestrike::host::config::Config;
 use kestrike::host::lab::lab_provision;
+
+pub(crate) mod acts;
 
 /// The command ran to its end.
 pub(crate) const DONE: u8 = 0;
@@ -106,8 +101,7 @@ pub(crate) struct Lab<'a> {
     pub(crate) err: &'a mut dyn Write,
 }
 
-/// The process's own invocation, whose words behind its name are `words`: the status of `init` or `reset`,
-/// or `None` where the first word is neither, which the binary refuses or another of its modules answers. The
+/// The process's own invocation, whose words behind its name are `words`. The
 /// binary answers `format-set` through [`format_set`], ahead of this call.
 pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
     let host = Host::system();
@@ -152,14 +146,13 @@ pub(crate) fn format_set(
 }
 
 impl Lab<'_> {
-    /// The status of the subcommand `words` name, or `None` where their first word is neither `init` nor
-    /// `reset`.
     pub(crate) fn invoked(&mut self, words: &[OsString]) -> Option<u8> {
         let (command, rest) = words.split_first()?;
-        let run: fn(&mut Self, &Path) -> u8 = match command.to_str()? {
+        let command = command.to_str()?;
+        let run: fn(&mut Self, &Path) -> u8 = match command {
             "init" => Self::init,
             "reset" => Self::reset,
-            _ => return None,
+            _ => return self.act(command, rest),
         };
         let status = match rest {
             [flag, file] if flag == "--config" => run(self, Path::new(file)),
