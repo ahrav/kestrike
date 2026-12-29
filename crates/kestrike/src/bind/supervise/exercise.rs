@@ -180,8 +180,10 @@ impl std::error::Error for Unkilled {}
 /// Behind a signal that was sent it returns the note with the result of the kill file's write. `Ok` says
 /// that the kernel took the `SIGKILL` for the recorded child, whatever the second value holds, and no
 /// more: how the child ended is what its `end` line states. It says so for a caller in the PID namespace
-/// of the supervisor that wrote the record (HELD-TO-THE-RECORD). A second kill reaches the supervisor's
-/// next child once that child's `start` line stands in the record, and is refused until then.
+/// of the supervisor that wrote the record (HELD-TO-THE-RECORD). Each call takes the record's newest
+/// child anew: a second call between the first signal and that child's end can signal the same child
+/// again, and then replaces the first note's readings. A caller that wants the supervisor's next child
+/// waits for that child's `start` line in the record.
 ///
 /// The caller is another process than the record's newest child: behind a signal to itself no note is
 /// written and nothing returns. And the caller has the signals that answer a write ignored or handled
