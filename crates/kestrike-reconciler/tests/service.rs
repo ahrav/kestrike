@@ -5513,6 +5513,10 @@ mod long_ticks {
                 let took = |field: &str| document[field].as_u64().unwrap();
                 let length_us = took("ended_us") - took("observed_us");
                 assert_eq!(length_us, 7 * READ_US, "{name}, {seven}: {document}");
+                assert_eq!(
+                    document["part"]["surveys_late"], document["tick"],
+                    "{name}, a survey of 2.8 s on each tick of 1 s: {document}"
+                );
                 let store = &document["complete"]["store"];
                 assert_eq!(store, &json!(true), "{name}: {document}");
             }

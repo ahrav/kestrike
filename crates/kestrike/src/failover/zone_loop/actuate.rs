@@ -14,6 +14,9 @@
 //!   plan `actuate` runs is the plan the loop made over that survey's observation. Any other call returns a
 //!   [`Discard`] before its first effect. `actuate` reads its clock once on entry, for `now_us`, and again
 //!   before each provider call (CALL-IN-TICK).
+//! - LATE-RUN: [`LateRun`] counts late ticks since the last reset. `actuate` counts the survey's tick on
+//!   `Discard::Overrun` and resets `run` on admission. Both counting paths skip a tick equal to the stored `tick`,
+//!   which survives a reset.
 //! - CALL-IN-TICK: the loop spends a call only if the clock reads less than `tick_us` past the survey's `now_us`.
 //!   Each spend of a call reads the clock first: the spend before an attach request, a detach request, a
 //!   fence's detach request, and a create or settling read. On a reading `tick_us` or more past the survey's
@@ -296,6 +299,33 @@ pub enum Discard {
     Overrun,
     /// The clock returned no reading on entry.
     Unread,
+}
+
+/// LATE-RUN: `run` counts late ticks since the last reset.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct LateRun {
+    run: u32,
+    tick: u64,
+}
+
+impl LateRun {
+    pub(super) fn run(self) -> u32 {
+        self.run
+    }
+
+    pub(super) fn surveyed(&mut self, tick: u64, spent_us: Option<u64>, tick_us: u64) {
+        match spent_us.map(|spent_us| spent_us >= tick_us) {
+            Some(true) => self.count(tick),
+            Some(false) => self.run = 0,
+            None => {}
+        }
+    }
+
+    fn count(&mut self, tick: u64) {
+        if self.tick != tick {
+            (self.run, self.tick) = (self.run.saturating_add(1), tick);
+        }
+    }
 }
 
 /// The condition a step's `Wait` or `Alarm` names.
@@ -1153,8 +1183,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     ) -> Result<Vec<Outcome>, Discard> {
         let now_us = clock.elapsed_us().ok_or(Discard::Unread)?;
         let admitted = self.admits(survey, now_us);
-        if admitted == Err(Discard::Overrun) {
-            self.survey.slots.overran();
+        match admitted {
+            Err(Discard::Overrun) => {
+                self.survey.slots.overran();
+                self.late.count(survey.status().tick);
+            }
+            Ok(_) => self.late.run = 0,
+            Err(_) => {}
         }
         let (surveyed_us, started_us) = admitted?;
         self.actuated = survey.status().tick;
