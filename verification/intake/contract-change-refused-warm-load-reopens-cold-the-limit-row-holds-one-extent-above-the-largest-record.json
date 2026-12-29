@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-refused-warm-load-reopens-cold-the-limit-row-holds-one-extent-above-the-largest-record",
+  "kind": "contract-change",
+  "changed": "The invariant of the record refused-warm-load-reopens-cold said that an entry of several extents ends LoadRefusal::Unrestorable cause=Limit, drops once and reopens cold. The clause now names what the fixture holds: a checkpoint entry whose one extent holds more units than the largest record of the loading composition. A suffix insert of several extents is no row of that refusal any more: the replay leaves out an insert of more extents than the reader's limit, the load installs without it and the recovery report counts it.",
+  "property_action": {
+    "action": "none",
+    "reason": "The cases each_limit_class_prints_its_cause_drops_once_and_the_next_incarnation_opens_cold and each_limit_class_on_single_reach_drops_once_and_the_next_incarnation_opens_cold read two rows, and their second row is the volume whose checkpoint holds one entry of one extent of two units, more than the largest record of the loading composition holds. The row of a suffix insert of several extents left those cases when the replay began to leave such an insert out, and the clause kept its words. The fallback's code and its cases are unchanged; the case a_suffix_insert_of_two_extents_stays_out_of_an_installed_load_and_the_recovery_report_counts_it holds the load that installs."
+  }
+}

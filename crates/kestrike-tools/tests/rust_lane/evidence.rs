@@ -282,6 +282,7 @@ fn each_judged_lane_records_its_commit_ahead_of_its_first_tool_in_an_evidence_of
         "rustup",
         "pkg-config",
         "herd7",
+        "llvm-symbolizer",
         "sha256sum",
     ] {
         executable(&lane.bin().join(program), &failing);
@@ -314,6 +315,35 @@ fn each_judged_lane_records_its_commit_ahead_of_its_first_tool_in_an_evidence_of
         assert_ne!(step.code, Some(0), "{shows}");
         assert_eq!(read(&seen), Some(format!("{head}\n")), "{shows}");
         fs::remove_file(&seen).expect("the first tool's reading leaves");
+    }
+}
+
+#[test]
+fn a_lane_started_with_git_pointed_elsewhere_records_the_commit_of_its_own_checkout() {
+    let lane = Lane::new();
+    let root = tooled(&lane, "own");
+    let other = tooled(&lane, "other");
+    git(&lane, &other, &["commit", "-q", "--amend", "-m", "another"]);
+    let tree = |root: &Path| git(&lane, root, &["rev-parse", "HEAD^{tree}"]);
+    assert_eq!(tree(&root), tree(&other), "premise: one tree under both");
+    let own = git(&lane, &root, &["rev-parse", "HEAD"]);
+    assert_ne!(own, git(&lane, &other, &["rev-parse", "HEAD"]));
+    let empty = lane.path("empty");
+    fs::create_dir(&empty).expect("an empty directory");
+    let (foreign, absent) = (other.join(".git"), empty.join("index"));
+    for pointed in [
+        &[("GIT_DIR", &foreign), ("GIT_WORK_TREE", &root)][..],
+        &[("GIT_WORK_TREE", &other)],
+        &[("GIT_COMMON_DIR", &foreign)],
+        &[("GIT_OBJECT_DIRECTORY", &empty)],
+        &[("GIT_INDEX_FILE", &absent)],
+    ] {
+        seeded(&root, &TLC);
+        let mut command = script(&lane, &root, &["tlc", "pr"]);
+        command.envs(pointed.iter().copied());
+        let step = lane.run(command);
+        assert_eq!(step.code, Some(0), "{pointed:?}: {step:?}");
+        assert_eq!(record(&root), Some(format!("{own}\n")), "{pointed:?}");
     }
 }
 
@@ -374,7 +404,7 @@ fn a_tlc_lane_writes_its_0_behind_every_check_of_the_lock_and_the_checkout() {
     let script = lane_script();
     let zero = |line: &&str| line.contains(r"printf '0\n'") && line.contains("/exit.txt");
     let zeros: Vec<&str> = script.lines().filter(zero).collect();
-    let end: Vec<&str> = script.lines().rev().take(4).collect();
+    let end: Vec<&str> = script.lines().rev().skip(3).take(4).collect();
     let created = "[ \"$LANE_WORD\" = quint ] || set -C";
     assert_eq!(end, [zeros[0], created, "commit_check", "lock_check"]);
     assert_eq!(zeros.len(), 1, "{zeros:?}");

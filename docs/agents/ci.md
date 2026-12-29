@@ -408,16 +408,16 @@ Pull requests and pushes to `main` run, in dependency order:
    none, are its
    first commands that compile
    and link the test binaries, every one of them on a runner whose
-   target directory holds none. The steps have deadlines of 9, 15, 15, 12,
-   13, 18, 20 and 20
+   target directory holds none. The steps have deadlines of 12, 18, 24, 15,
+   18, 24, 24 and 25
    minutes and write `build-worker.txt`, `build-net.txt`,
    `build-failover.txt`, `build-storage.txt`, `build-cell.txt`, `build-library.txt`,
    `build-tools-library.txt` and
    `build.txt` in the evidence. Each deadline is the least whole minute
-   that holds 1.8 times the step's build in the record of 2026-12-26
-   below with 10 s added; the lane's
+   that holds 1.8 times the step's build in the record of 2026-12-28
+   below; the lane's
    deadlines stand
-   14 minutes above the workflow's step of 303, and the job holds 323. The two listings behind them name
+   58 minutes above the workflow's step of 303, and the job holds 323. The two listings behind them name
    the same selection, so Cargo compiles no crate in them.
    Cargo names a library's test target by `--lib` alone, which takes
    every member's, and a selection of one package gives the kernel
@@ -490,10 +490,9 @@ Pull requests and pushes to `main` run, in dependency order:
    kernel crate's six whole-tree targets at once, and the two checks
    together passed the 12,288 MiB that a runner's service then had: 12,443
    MiB in a cgroup of that size, which the kernel then killed, and 13,066
-   MiB outside one. One such check read 7,278 MiB on 2026-12-19, in the
-   record below, so two at once are 14,556 MiB of the 18,432 MiB that this
-   lane's runner has, and no run has read two checks together in that
-   frame. A check
+   MiB outside one. One such check read 7,278 MiB on 2026-12-19 and 10,674
+   MiB on 2026-12-28, in the records below, so two at once would pass the
+   18,432 MiB that this lane's runner has. A check
    generates no code, so one job costs the step the seconds of checking
    units in turn. Each listing
    still compiles the workspace's doctests: rustdoc builds them every
@@ -503,7 +502,7 @@ Pull requests and pushes to `main` run, in dependency order:
    doctests and 0.5 seconds without them, 5.3 seconds again pinned to
    one CPU, at a peak under 0.5 GiB resident. The listings have 1
    minute each, 11 times that, so a listing that reaches its deadline
-   hung. Check has 3 minutes and clippy 31. In a run of the lane's lints
+   hung. Check has 4 minutes and clippy 36. In a run of the lane's lints
    and build steps on an aarch64 host of 32 CPUs at two Cargo jobs, from
    an empty target directory, in a cgroup
    with a runner service's four-CPU quota and 12 GiB memory maximum and
@@ -534,8 +533,7 @@ Pull requests and pushes to `main` run, in dependency order:
    the first. Other builds and test runs used the host's other processors,
    so the seconds are upper readings. Until 2026-12-26 each build step's
    deadline held 1.8 times that run's build of the step.
-   The lane's present record is of 2026-12-26, in the frame its runner
-   has now: two runs of the lane itself on the tree of `main`'s commit
+   A record of 2026-12-26 is of the frame its runner then had: two runs of the lane itself on the tree of `main`'s commit
    `582758ce2a`, by the lane script of the commit `e6730f2b29`, which
    differs from that tree's in the bound of 15,360 MiB and its remedy
    alone, with `CARGO_BUILD_JOBS=2` in the lane's environment, each alone
@@ -551,8 +549,8 @@ Pull requests and pushes to `main` run, in dependency order:
    minute on the same compiles;
    [Runner capacity and isolation](#runner-capacity-and-isolation) states
    the cause. The second read the install under a prefix that holds the
-   install alone and was stopped at the suite's first line; it is the
-   record. In it `check` took 58 s, `clippy` on its one job 912 s and the
+   install alone and was stopped at the suite's first line; it is that
+   record. In it `check` took 58 s, `clippy` 912 s and the
    eight build steps 290 s, 490 s, 483 s, 377 s, 400 s, 587 s, 638 s and
    630 s, their largest processes read 8,215, 12,876, 12,613, 10,963,
    11,204, 13,196, 11,814 and 4,922 MiB, and `build` found the six targets
@@ -560,16 +558,28 @@ Pull requests and pushes to `main` run, in dependency order:
    of one step differ by at most 10 s, at `build-storage`, and the first
    run's second compile is among the causes; `build` took 155 s longer in
    the first run, which compiled the six whole-tree targets again there.
+   The lane's present record is of 2026-12-28, on `main`'s commit
+   `499f1ac11c`: the lane's commands in the lane's order, outside the
+   lane, on an aarch64 host of 64 CPUs with other work on it, so the
+   seconds are upper readings, at the lane's profile values and two Cargo
+   jobs, in a cgroup with a four-CPU quota, an 18 GiB memory maximum and
+   no swap. The build steps ran from an empty target directory, and
+   `check` and `clippy` behind them from another. There
+   `check` took 63 s, `clippy` on its one job 1066 s and the eight build steps
+   370 s, 586 s, 767 s, 484 s, 574 s, 779 s, 792 s and 825 s, with largest
+   processes of 9,236, 14,519, 14,922, 12,320, 13,053, 14,506, 12,223 and
+   5,249 MiB and no kill; the largest process of `clippy` read 10,674 MiB. `build-failover` took 483 s in the record of
+   2026-12-26 and 686 s in a run of the lane at `37cc527b86` on 2026-12-27,
+   on the host of the present record.
    Each build step's deadline is the
-   least whole minute that holds 1.8 times the step's build in the record
-   with those 10 s added:
-   `build-worker` has 9 minutes, `build-net` 15, `build-failover` 15,
-   `build-storage` 12, `build-cell` 13, `build-library` 18,
-   `build-tools-library` 20 and `build` 20. The deadline of check holds
-   three times its run, and that of clippy, 31 minutes, is the least whole minute that
+   least whole minute that holds 1.8 times the step's build in the
+   present record: `build-worker` has 12 minutes, `build-net` 18,
+   `build-failover` 24, `build-storage` 15, `build-cell` 18,
+   `build-library` 24, `build-tools-library` 24 and `build` 25. The deadline of check holds
+   three times its run, and that of clippy, 36 minutes, is the least whole minute that
    holds twice its run. With them and with the deadlines of the steps
    behind the suite, which the end of this item states, the lane's
-   deadlines stand 14 minutes
+   deadlines stand 58 minutes
    above the workflow's step of 303, as the paragraph on
    the sum below states, and the suite's watchdog keeps its minutes.
    Each of the six listings
@@ -598,11 +608,9 @@ Pull requests and pushes to `main` run, in dependency order:
    the workspace's `Cargo.toml`, which sets that level, also outranks the
    `workspace` lane's `CARGO_PROFILE_DEV_OPT_LEVEL=1`, so the lane's steps
    `build-tools-library` and `build` compile the tools crate's library
-   test target and its `tools` test target at level 2; their record of
-   2026-12-26 above, 638 s and 630 s with largest processes of 11,814
-   and 4,922 MiB, and the deadlines of 20 minutes that rest on it were
-   taken at level 1, and no run of the lane with the table was taken.
-   One reading outside the lane's frame, on an aarch64 host of 96 CPUs,
+   test target and its `tools` test target at level 2, as they stand in
+   the record of 2026-12-28 above; the record of 2026-12-26 was taken at
+   level 1. One reading outside the lane's frame, on an aarch64 host of 96 CPUs,
    pinned to four of them at two Cargo jobs under the lane's profile
    values, with every other target built ahead, one run each: the tools
    library's test target compiled in 688 s without the table and 763 s
@@ -665,7 +673,7 @@ Pull requests and pushes to `main` run, in dependency order:
    deadlines, the
    60 seconds of the run of the mount cases, the 30 seconds of the probe
    of the suite's hold and the 30 seconds of the six listings of
-   `same_features` among them, sum to 317 minutes, 14 minutes above the
+   `same_features` among them, sum to 361 minutes, 58 minutes above the
    workflow's 303-minute step. Ten Git reads of the lane's commit, each of up
    to 60 seconds, stand outside that sum. The job holds
    323. The workflow's file stays as it is while the workflow is switched
@@ -690,7 +698,7 @@ Pull requests and pushes to `main` run, in dependency order:
    so does a workflow step that moves without it. Until 2026-12-26 the
    case also held five minutes of margin between the sum and the step;
    it holds none now. When the workflow is switched on again, its step
-   takes the 14 minutes that the sentence states, and five more where
+   takes the 58 minutes that the sentence states, and five more where
    the margin is kept, and the job's `timeout-minutes` moves with the
    step: the case `every_lane_keeps_its_prerequisite_and_run_deadlines`
    holds the job ten minutes above the budgets of its steps. The row
@@ -752,7 +760,7 @@ Pull requests and pushes to `main` run, in dependency order:
    and in each other lane whose suite it runs. The probe of the suite's
    hold runs in `suite_hold` under its 30 seconds and through no
    `step`, so a job's log holds no line for that half minute of the
-   lane's 317 minutes of deadlines. The TLC run and a Kani batch are no steps either,
+   lane's 361 minutes of deadlines. The TLC run and a Kani batch are no steps either,
    since their exit statuses are the judges' to read, and their lanes
    write the same line behind each: `tlc` beside the limit the tool
    check and the identity left the run, and `kani-1`, `kani-2` and on
@@ -880,7 +888,7 @@ Pull requests and pushes to `main` run, in dependency order:
    measured. The `took` lines of the first `workspace` job on each
    class are the figures these five deadlines are judged by: a step
    whose run there stands under the multiple its deadline is stated
-   to hold is rebalanced inside the lane's 317 minutes of deadlines.
+   to hold is rebalanced inside the lane's 361 minutes of deadlines.
 
    The steps behind the suite have a record in the lane's present
    frame. On 2026-12-26, on an aarch64 host of 32 CPUs, at two Cargo
@@ -1858,7 +1866,10 @@ when the step's test selection or the nightly pin changes.
   `<machine>-unknown-linux-gnu`, on aarch64 with `-Ctarget-feature=+lse` among
   its flags, and refuses another machine before it reads an install. A
   sanitized AArch64 program runs the sanitizer's constructors, priority 99,
-  ahead of the CPU check of `crates/spdk-sys/native/cpu.c`, priority 100.
+  ahead of the CPU check of `crates/spdk-sys/native/cpu.c`, priority 100. The
+  case that holds every other constructor behind that check leaves out a
+  priority-99 one by its relocations, so it does not see a constructor that
+  calls `__asan_init` and does further work that leaves no relocation.
   At one commit the two machines list the same cases of `net_unit`,
   `failover_unit`, `storage_unit` and `cell_unit`. The library's target and
   `spdk-sys` differ by the cases of code that one machine alone compiles. On
@@ -2369,10 +2380,12 @@ when the step's test selection or the nightly pin changes.
   workers and 239 in the three witnesses and the variant
   `tenure-mutant-resume-ignores-page-fence` at eight workers, all four on
   shard 0, the variant taking 164,
-  the four tenure cases of a first bump's settlement, which took 27
-  case-seconds one case at a time at eight workers on a 32-vCPU Graviton4
-  (Neoverse V2) host under those builds, beside a build, and with which the
-  restart schedule's six searches stand at 8,631,770 distinct states,
+  the six tenure cases of a first bump's settlement, which took 44
+  case-seconds at eight workers, in a run of the family's 541 TLC cases
+  four at a time that took 19,521, on a 32-vCPU Graviton4
+  (Neoverse V2) host under those builds, beside builds and tests, and with
+  which the restart schedule's six searches stand at 9,827,428 distinct
+  states,
   the two tenure cases that read the takeover fence from the attach entries,
   which took 389 case-seconds one case at a time at eight workers on that
   host under those builds, beside a build: 383 in the search and 6 in its
@@ -4927,7 +4940,9 @@ A failing run fails the lane ahead of the frame run and leaves its output in
 `fuzz.json` and the removal of a former `exit.txt`, so in an evidence
 directory that an earlier attempt filled a failing run leaves neither that
 attempt's count of runs in `fuzz.json` nor its `exit.txt`; that attempt's
-fuzz logs, `run.txt` among them, stay. A fuzz lane's receipt binds no digest of
+other fuzz logs stay. The lane's start empties `seeds/` and `artifacts/` of
+the evidence, so a second run there loads the tracked seeds alone and counts
+no crash input of the first. A fuzz lane's receipt binds no digest of
 `doctests.txt`, and the step credits no obligation record. The step's
 6-minute deadline holds four times its longest cold run on an aarch64 host,
 and the comment at the step states the figures. The x86-64 runner classes
@@ -4939,6 +4954,15 @@ of `crates/kestrike-tools/tests/rust_lane_text.rs` holds the step's packages
 to the crates that hold such a block, and a case of
 `crates/kestrike-tools/tests/rust_lane_fuzz.rs` holds the step's command in
 both lanes.
+
+The fuzz package is a workspace of its own, and its tracked
+`crates/kestrike/fuzz/Cargo.lock` holds the workspace lock's versions.
+`cargo fuzz` takes no `--locked`, so the step `fuzz-lock` runs
+`cargo fetch --locked` on the package first, and a lock that a changed
+dependency of `kestrike` leaves short fails both fuzz lanes there. After such a
+change, copy the workspace's `Cargo.lock` over it and run
+`cargo metadata --format-version 1 --manifest-path crates/kestrike/fuzz/Cargo.toml`,
+which cuts it to the package's own dependencies.
 
 Lane policy lives once, in `FAST_JOBS`, `HEAVY_JOBS`, `ADVISORY_JOBS`,
 `PENDING_JOBS`, and `EVENT_HEAVY` of the tool `verify-receipts`; its `gate`
@@ -4957,9 +4981,10 @@ credit step's own `bash scripts/tool.sh verify-receipts credit` needs `rustup` w
 pinned stable, so the `rc11` job installs it ahead of its `Judge build` step and the `quint` job ahead
 of its judgment step, each under `always()`; without it the step's launcher exits 127 before the
 verifier starts and the step writes no credit report. The launcher's first start in a checkout builds
-the tools binary into `target/tools`: from an empty `target/tools` on an aarch64 worker of 32
-processors that build took 53.1 s, 54.7 s and 55.1 s at two Cargo jobs and 37.0 s, 36.7 s and 36.7 s
-at four; a hosted runner's own time is read once the workflow is enabled. A built tool's `check` over
+the tools binary into `target/tools`: from an empty `target/tools` on an aarch64 host of 64
+processors, one run each on 2026-12-28, that build took 328 s at two Cargo jobs and 193 s at four, with
+largest processes of 4,664 and 5,306 MiB; a hosted runner's own time is read once the workflow is
+enabled. A built tool's `check` over
 the committed census takes about 5 s.
 
 ## Cases that read the host sources
@@ -5211,10 +5236,13 @@ A stored run of the `workspace`, the `loom` or the
 `tlc` lane is judged where its evidence holds `commit.txt` with the
 judged commit's id and one line feed: evidence with no such record, or
 with another commit, is exit 2. Each of the three lanes writes the record
-ahead of its first build, where its starting directory is the top of a
+ahead of its main build, where its starting directory is the top of a
 repository at a commit where Git's status shows no tracked change and the
-index marks each entry as a plain tracked file. It reads `HEAD`, the status
-and the marks again behind the suite and ahead of the selection's judgment
+index marks each entry as a plain tracked file, where every path under
+`crates/` that Git does not track is one it ignores, and where no untracked
+`.cargo`, `.gitattributes` or `.gitignore` stands, an ignored one among them.
+An ignored directory is read by its own name and not for what it holds. It reads `HEAD`,
+the status and the marks again behind the suite and ahead of the selection's judgment
 for the `workspace` and the `loom` lane, ahead of its judge for the `tlc`
 lane, and at the script's end for all three. Each of these
 reads has 60 seconds, and one that runs past them is a read that Git
@@ -7570,9 +7598,10 @@ the printed one already holds the weakened state.
 
 A change that ignores an existing test or changes the condition of its
 conditional ignore (`ignore-existing`), lowers a declared test budget
-(`budget-lowered`), or removes a case of the tools crate (`case-removed`),
-fails the push and the CI step until a commit in
-the scanned range carries this line, with the `CLASS:PATH` key the report
+(`budget-lowered`), removes a case of the tools crate (`case-removed`), or
+leaves a standing test case without its `#[test]` (`attribute-lost`),
+fails the push, and the CI step where `agent-checks` is enabled, until a commit
+in the scanned range carries this line, with the `CLASS:PATH` key the report
 prints and a nonempty reason:
 
 ```text
@@ -7627,8 +7656,39 @@ key names the base entry's path, such as
 `src/` are not cases.
 
 One line clears every finding of that class in that file. The scanner's other
-findings print and never block. A pushed ref with no comparison base prints
-that its scan was skipped; CI still scans the pull request.
+findings print and never block.
+
+`attribute-lost` reads `#[test]` among the outer attributes of each function of
+a changed file, with comments and literals blanked, and takes blanks, comments
+and `r#` inside the attribute as the compiler does. No Rust file of the tree
+declares a case by another attribute. A case that changes to one, such as
+`#[tokio::test]` or the attribute's full path, is reported although it may
+still run, and a reason clears it. A case that a target with its own harness
+lists in a table, and a doctest, carry no attribute and are outside the class.
+
+The scan compares the merge base with the head by the function's name in its
+file. The name holds the inline modules around the function, and `{}` for each
+other block. A name is reported where its declarations with the attribute fell
+in number while those without it rose, over the whole name or over the
+declarations that carry the same written `cfg`. A case that is removed, renamed
+or moved to another module or file is therefore no finding, unless a function
+without the attribute takes its old name in that file. The scan evaluates no
+`cfg` and does not read one that stands on an enclosing module. A function in a
+macro's input counts as declared. A macro template's function is compared under
+its written name, such as `$name`, in the file that holds the template, and no
+call of the macro is followed.
+
+A loss is seen only where the merge base that the scan compares holds the case.
+The hook compares with the old remote tip, or with the merge base with
+`origin/main` for a new ref or a tip that this clone lacks. So a merge can
+bring a case from another branch, drop its attribute, and pass the hook. After
+such a merge, scan against the branch that held the case:
+`bash scripts/tool.sh scan-weakened-tests --base origin/main` where that branch
+is `main`. The CI step scans a pull request from its base branch, for a branch
+of this repository and only while `agent-checks` is enabled.
+
+A pushed ref with no comparison base prints that its scan was skipped. The CI
+step still scans its pull request under the same two conditions.
 
 ### The landed format table
 
@@ -7763,26 +7823,43 @@ pull request that cites a mutation report, follow
   behind the receipt, so a file copied from another run reads as the lane's own.
   `rust-lane.sh summary LANE` writes neither file, and `kani-compare`, which
   writes its own `exit.txt`, removes the Kani lane's report, receipt and credit
-  first. A tag comparison lane saves its receipt inside the lane too, and
-  `credit` refuses it beside a `failure.txt`; its `exit.txt` is its callers'
-  exit, so a lane of it that is killed behind its scan leaves no sign. Every
+  first. Three lanes scan a build and write their own end to `end.txt`:
+  `barriers` and the two tag comparisons, whose `exit.txt` is their callers'
+  exit. The script's last line writes `0` there, behind the closing checks of
+  the lock and the checkout, and the lane's start removes an earlier one, so a
+  scan lane that is killed at any point leaves no `0` beside its report. The
+  receipt of a tag comparison and the credited `report.json` of the barrier
+  scan count only beside that file and no `failure.txt`, and are otherwise
+  refused as `tool-failure`. The
+  heading of a barrier scan or a tag comparison that ended with another exit
+  than 0 reads `red`, whatever its report credits. Every
   other lane writes no such record. The `exit.txt` of the `workspace`, the
   `loom` and each other test lane is the test run's own exit, or 124 or 143 where
   a deadline or a stop ended a step; their receipt
   step runs behind the lane and binds that file, and `failure.txt` where one
-  stands, by digest. The `exit.txt` of the barrier lane is its callers' exit.
-  That lane writes its own end, `0` in `end.txt`, behind a scan that exited 0,
-  its summary and the closing checks of the lock and the checkout. The
-  judgment of its evidence takes a credited `report.json` only beside that
-  file and no `failure.txt`, and otherwise refuses it as `tool-failure`. The
-  heading of a barrier scan or a tag comparison that ended with another exit
-  than 0 reads `red`, whatever its report credits.
+  stands, by digest.
 - A run counts for the commit that it ran on. Each lane of the table writes
   `commit.txt` by `commit_record`, behind the removal of an earlier run's record
-  and ahead of its first build, and `commit_check` reads the checkout again at
-  its end, on the conditions that [the row judge](#the-row-judge) states. A lane
-  whose checkout is at no one commit, with a tracked change among them, writes
-  none and runs on. `verify-receipts credit` and `aggregate` refuse a completed
+  and ahead of the lane's main build. Where that record named another commit, or none
+  stood, `commit_record` removes `exit.txt` and `report.json` as well: each
+  receipt of these lanes binds one of the two, so an earlier run's files earn
+  nothing under the new commit. `commit_check` reads the checkout again at
+  its end, on the conditions that [the row judge](#the-row-judge) states. On a
+  cold checkout the launcher builds the tools ahead of the record. The script
+  clears `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR` and
+  `GIT_OBJECT_DIRECTORY` at its start, so its reads are of the checkout it
+  starts in. They sample the source at the start and at the end and hold it at
+  no point between, so make a run of record in a checkout that nobody else
+  uses and that holds no untracked file under `crates/`, with no edit, commit or
+  checkout until its `credit` step. A lane
+  whose checkout is at no one commit, with a tracked change or such a file among
+  the causes, writes
+  none and runs on. The `workspace`, `loom`, `long-run`, `campaigns`, search and
+  ISA lanes run `cargo-config check` ahead of their first build and fail where
+  an inherited variable or a Cargo configuration file names a compiler, a
+  wrapper, a flag, a target, a profile or a source; the tracked
+  `.cargo/config.toml` passes, and `CARGO_TARGET_DIR` is the lane's to set.
+  `verify-receipts credit` and `aggregate` refuse a completed
   run as `unbound-revision` where its evidence holds no `commit.txt`, or one of
   another commit than the judged one, for every lane that a record of
   `verification/obligations.json` can name but `quint`, and for the barrier scan.
@@ -7792,7 +7869,7 @@ pull request that cites a mutation report, follow
   | `workspace`, `loom` | `commit.txt`, read again ahead of the selection's judgment | the receipt binds it; `credit`, `aggregate`, `row` |
   | `tlc` | `commit.txt`, read again ahead of the judge | the judge's receipt binds it; `credit`, `aggregate`, `row` |
   | `long-run`, `campaigns`, `search`, `search-nightly`, `isa-x86-64`, `isa-aarch64`, `miri`, `sweep`, `asan` | `commit.txt`, read again ahead of the selection's judgment | `credit`, `aggregate` |
-  | `qemu`, `fuzz`, `fuzz-smoke` | `commit.txt` | `credit`, `aggregate` |
+  | `qemu`, `fuzz`, `fuzz-smoke` | `commit.txt`, read again ahead of the selection's judgment for `qemu` and ahead of each worker target's count for the fuzz lanes | `credit`, `aggregate` |
   | `rc11`, `verus`, `genmc` | `commit.txt`; the receipt names `HEAD` as the judge reads it behind the run | `credit`, `aggregate` |
   | `kani` | `commit.txt`; `kani-run.json` names `HEAD` at each batch | `credit`, `aggregate`; the judge reads the run record |
   | `tag-compare-x86-64`, `tag-compare-aarch64`, `barriers` | `commit.txt`; `identity.json` names `HEAD` behind the build | `credit`, `aggregate` |
@@ -7805,7 +7882,8 @@ pull request that cites a mutation report, follow
 - The start of `workspace`, `loom`, `tlc`, `verus`, `genmc`, `kani-compare` and
   of a tag comparison lane removes the records of an earlier run in `EVIDENCE`
   that its receipt binds or its end rests on, and the other lanes their earlier
-  report and `failure.txt`, `rc11` and `kani` with their receipt. Each removal
+  report and `failure.txt`, `rc11` and `kani` with their receipt and `miri`
+  with its controls' records. Each removal
   stands behind the word `evidence` that the next item states, which ends the
   lane with every record as it stood where a repository tracks an entry under
   `EVIDENCE` or Git gives no answer at a `.git` above it.
