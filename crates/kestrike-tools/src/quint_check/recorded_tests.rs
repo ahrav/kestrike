@@ -113,6 +113,54 @@ pub(super) fn noticed(line: &str) {
     eprintln!("{line}");
 }
 
+/// `BEHIND` lists `(family, model)` pairs whose recorded model text differs from the checkout's.
+const BEHIND: &[(&str, &str)] = &[];
+
+/// `stands` requires [`BEHIND`] to name the recording exactly while its model differs from the checkout's.
+pub(super) fn stands(family: &str, model: &str, same: bool) -> Result<(), String> {
+    named_behind(BEHIND, family, model, same)
+}
+
+fn named_behind(
+    behind: &[(&str, &str)],
+    family: &str,
+    model: &str,
+    same: bool,
+) -> Result<(), String> {
+    match (same, behind.contains(&(family, model))) {
+        (true, false) | (false, true) => Ok(()),
+        (false, false) => Err(format!(
+            "{family}: the recording was taken over another text of {model}: take its rows again, or \
+             name it in BEHIND"
+        )),
+        (true, true) => Err(format!(
+            "{family}: BEHIND names the recording, and {model} is the text it was taken over"
+        )),
+    }
+}
+
+#[test]
+fn a_recording_over_another_text_of_its_model_stands_only_where_it_is_named() {
+    let behind = [("join", "coverage.qnt")];
+    let judged = |family, model, same| named_behind(&behind, family, model, same);
+    assert_eq!(judged("join", "coverage.qnt", false), Ok(()));
+    assert_eq!(judged("join", "capture.qnt", true), Ok(()));
+    for (family, model) in [("join", "capture.qnt"), ("coverage", "coverage.qnt")] {
+        let refusal = format!(
+            "{family}: the recording was taken over another text of {model}: take its rows again, or \
+             name it in BEHIND"
+        );
+        assert_eq!(judged(family, model, false), Err(refusal));
+    }
+    assert_eq!(
+        judged("join", "coverage.qnt", true),
+        Err(
+            "join: BEHIND names the recording, and coverage.qnt is the text it was taken over"
+                .to_owned()
+        )
+    );
+}
+
 /// A directed reach twin runs a recipe of N actions and expects a violation of the invariant its `extra`
 /// defines as `not(turn == N and (outcome))`. Its witness holds N + 1 states: the initial state and the
 /// state after each action.
@@ -955,6 +1003,7 @@ pub(super) fn family(document: &str, name: &str) -> Result<Compared, String> {
     if let Some(notice) = &compared.notice {
         println!("{notice}");
     }
+    stands(name, &format!("{name}.qnt"), compared.same)?;
     Ok(compared)
 }
 
