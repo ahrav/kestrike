@@ -66,7 +66,7 @@
 //!   with [`PROBER_CLASS`] as its observer class. Each sent request takes one answer per prober and is kept for one
 //!   window past the time a DEAD vote on it stops counting, which covers the judging window, so a late ALIVE veto
 //!   still reaches the detector, which judges the reply's cycle and round. The turn drops expired bindings before it
-//!   reads any reply. After an accepted sync moves or removes a prober, its bindings pass only an ALIVE reply, so
+//!   reads any reply. After an accepted sync moves a prober, its bindings pass only an ALIVE reply, so
 //!   a DEAD or UNKNOWN reading counts only in the partition where the probe was requested. [`Watch::probe`] takes
 //!   that ALIVE veto while the last sync places the prober outside the suspect's partition and refuses it otherwise.
 //! - KEYS-WITH-PLACEMENT: an accepted sync sets the records, the placement, the peers' keys and the directory
