@@ -242,15 +242,6 @@ fn record(asked: &Asked, ran: &Ran, boot: &str) -> String {
 }
 
 pub(in super::super) fn destination(dir: &Path) -> Result<PathBuf, String> {
-    if dir.symlink_metadata().is_ok() {
-        return Err(format!("{dir:?}: an entry stands at --dir"));
-    }
-    let above = dir.parent().unwrap_or(dir).canonicalize();
-    let above = above.map_err(|error| format!("--dir {dir:?}: {error}"))?;
-    let shared = shared_directories(&above).map_err(|error| format!("--dir: {error}"))?;
-    if !shared.is_empty() {
-        return Err(format!("--dir: another user can write {shared:?}"));
-    }
     let host = host_clock(Path::new("/proc/self/ns"));
     if !host.map_err(|error| format!("the time namespace is not read: {error}"))? {
         return Err("a time namespace of this command is not the host's".to_owned());
@@ -267,6 +258,15 @@ pub(in super::super) fn destination(dir: &Path) -> Result<PathBuf, String> {
         None => Err(format!("--dir leads to {dir:?}, which is not UTF-8")),
     }
 }
+    if dir.symlink_metadata().is_ok() {
+        return Err(format!("{dir:?}: an entry stands at --dir"));
+    }
+    let above = dir.parent().unwrap_or(dir).canonicalize();
+    let above = above.map_err(|error| format!("--dir {dir:?}: {error}"))?;
+    let shared = shared_directories(&above).map_err(|error| format!("--dir: {error}"))?;
+    if !shared.is_empty() {
+        return Err(format!("--dir: another user can write {shared:?}"));
+    }
 
 fn prepared(args: &[OsString], environ: Environ) -> Result<Asked, String> {
     let mut asked = arguments(args, environ).map_err(|why| format!("{why}\n{USAGE}"))?;

@@ -264,8 +264,14 @@ fn an_owner_of_a_local_kind_gets_its_drive_s_serial_and_a_cache_name_of_its_own(
     let given = |kind: Option<&str>, serials: [&str; 2]| {
         let scratch = Scratch::new("measure-host-start");
         let mut asked = asked(&scratch.0, "");
-        asked.args[1] =
-            "echo \"${KESTRIKE_CELL_VOLUME-unset} ${KESTRIKE_CELL_SERIAL-unset}\"".into();
+        let looks = asked.limit_us / 50_000;
+        asked.args[1] = format!(
+            "echo \"${{KESTRIKE_CELL_VOLUME-unset}} ${{KESTRIKE_CELL_SERIAL-unset}}\"\n\
+             for ((left = {looks}; left > 0; left--)); do\n\
+             [ -e \"$RUN/owner-1.out\" ] && break; sleep 0.05\n\
+             done"
+        )
+        .into();
         let kind = kind.map(|kind| ("KESTRIKE_CELL_KIND".into(), kind.into()));
         asked.environ.extend(kind);
         asked.owners.truncate(2);

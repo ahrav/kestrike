@@ -3,6 +3,8 @@ use std::fs;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
+use std::process::Command;
+use std::time::Duration;
 
 use super::super::owners::{Ended, OWN, Ran};
 use super::{arguments, free, host_clock, host_pids, prepared, record, run, share, written};
@@ -330,4 +332,66 @@ fn a_process_table_is_the_host_s_in_the_first_pid_namespace_alone() {
     assert_eq!(pids(), Err(std::io::ErrorKind::NotFound));
     symlink("/proc/self/ns/uts", scratch.0.join("pid")).expect("another namespace");
     assert_eq!(pids(), Ok(false));
+}
+
+const ELSEWHERE: &str = "KESTRIKE_START_CASE_NAMESPACE";
+
+#[test]
+fn a_call_in_another_pid_or_time_namespace_than_the_host_s_is_refused_ahead_of_its_directory() {
+    const NAME: &str =
+        "a_call_in_another_pid_or_time_namespace_than_the_host_s_is_refused_ahead_of_its_directory";
+    let namespaces = [
+        (
+            "pid",
+            "-Urpf --kill-child",
+            "the PID namespace of this command is not the host's",
+        ),
+        (
+            "time",
+            "-UrT",
+            "a time namespace of this command is not the host's",
+        ),
+    ];
+    if let Some(inside) = std::env::var_os(ELSEWHERE) {
+        let own = namespaces.into_iter().find(|(word, ..)| inside == *word);
+        let (_, _, reason) = own.expect("a namespace of the case");
+        let scratch = Scratch::new("measure-host-start-elsewhere");
+        let dir = scratch.0.join("run");
+        let line = format!("--owner /dev/nvme0n1=A@0-1 --dir {} -- m", dir.display());
+        let args: Vec<OsString> = line.split(' ').map(OsString::from).collect();
+        let environ = vec![(LIMIT.0.into(), LIMIT.1.into())];
+        let refused = prepared(&args, environ).err().expect(reason);
+        assert!(refused.contains(reason), "{refused}");
+        assert!(!dir.exists());
+        return;
+    }
+    for (word, flags, _) in namespaces {
+        let unshared = || {
+            let mut command = Command::new("unshare");
+            command.args(flags.split(' ')).arg("--");
+            command
+        };
+        let mut probe = unshared();
+        probe.arg("true");
+        let probe = crate::restart::bounded(probe, Duration::from_secs(30));
+        if !probe.status.success() {
+            eprintln!(
+                "skipped: {NAME}: the host gave no {word} namespace: {}",
+                String::from_utf8_lossy(&probe.stderr).trim()
+            );
+            continue;
+        }
+        let test = crate::restart::case_id(module_path!(), NAME);
+        let mut run = unshared();
+        run.arg(std::env::current_exe().expect("the test executable has a path"))
+            .args(["--exact", &test, "--nocapture"])
+            .env(ELSEWHERE, word);
+        let run = crate::restart::bounded(run, Duration::from_secs(120));
+        let output = String::from_utf8_lossy(&run.stdout);
+        assert!(
+            run.status.success() && output.contains("1 passed"),
+            "{word}: {output}\n{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
 }
