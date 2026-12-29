@@ -3340,6 +3340,8 @@ fn a_waiting_run_goes_at_its_length_at_its_wait_at_a_cut_at_an_ask_at_half_the_q
 fn unwaited_log(kind: crate::bind::DeviceKind, first: u64, region: u64) -> SuffixLog {
     use crate::storage::device::AttachShape;
     let limits = SuffixLimits {
+        flush_ns: AttachShape::suffix_flush_ns(kind),
+        rest_ns: AttachShape::suffix_rest_ns(kind),
         queue_blocks: AttachShape::suffix_queue(kind),
         uncertified: 256,
         ..LIMITS
@@ -4114,5 +4116,116 @@ fn a_build_that_reads_run_forms_0_to_2_reads_a_command_of_256_blocks_as_a_conten
         refused,
         Vec::from_iter(64..256),
         "the distances a form 2 reader refuses"
+    );
+}
+
+/// The greatest time in microseconds from a fill's acknowledgment to the completion of its block's write, for a log
+/// under the volume's row whose first block has LSN `from`. Each of `bursts` gives a time and the evicting fills that
+/// come at it. A write takes `write_us`, and the writer polls each 10 microseconds.
+fn oldest_us(from: u64, write_us: u64, bursts: &[(u64, u64)]) -> u64 {
+    let mut log = unwaited_log(crate::bind::DeviceKind::Ebs, from, 1 << 10);
+    log.turns();
+    let mut acked = std::collections::VecDeque::<(u64, u64)>::new();
+    let (mut now, mut oldest, mut out) = (0, 0, None::<(u64, u64)>);
+    while now <= bursts.last().map_or(0, |burst| burst.0) || !acked.is_empty() {
+        if let Some((lsn, _)) = out.take_if(|(_, ends)| *ends <= now) {
+            log.written(lsn);
+            while let Some((_, at)) = acked.pop_front_if(|(block, _)| *block < log.durable()) {
+                oldest = oldest.max(now - at);
+            }
+        }
+        let fills = bursts.iter().filter(|(at, _)| *at == now);
+        for _ in 0..fills.map(|(_, fills)| fills).sum() {
+            log.append(now * 1_000, &remove(&wide(0, 8, 1), Cause::Evict))
+                .unwrap();
+            log.append(now * 1_000, &Record::Insert(wide(1, 9, 1)))
+                .unwrap();
+            acked.push_back((log.last_block(), now));
+        }
+        log.flush_due(now * 1_000);
+        if log.ready(now * 1_000)
+            && let Some((lsn, _)) = take_run(&mut log, 16)
+        {
+            out = Some((lsn, now + write_us));
+        }
+        now += 10;
+    }
+    oldest
+}
+
+/// One fill goes alone in the block two ahead of the region's end, and 430 come behind it. The commands carry 1 block,
+/// the region's last unit, 16 blocks, and the rest. A writer that leaves the open block to a fifth command holds its
+/// fills for 4.98 ms at 1 ms a write.
+#[test]
+fn a_burst_two_blocks_ahead_of_the_region_s_turn_is_durable_within_2_ms_and_two_writes() {
+    let ages =
+        [400, 1_000].map(|write_us| oldest_us((1 << 10) - 2, write_us, &[(0, 1), (20, 430)]));
+    assert_eq!(
+        ages,
+        [10 + 4 * 400 - 20, 10 + 4 * 1_000 - 20],
+        "four writes from the poll behind the first fill, less the 20 microseconds ahead of the burst, where the interval of 2 ms and two writes \
+         allow 2,800 and 4,000; two writes alone would allow 800 and 2,000"
+    );
+}
+
+/// The open block goes with the second command that leaves while it stands open, and with no command that ends at the
+/// region's last unit. A writer that takes each open block along writes a partly filled block with every command.
+#[test]
+fn an_open_block_goes_with_the_second_command_behind_its_first_record_and_crosses_no_turn() {
+    let record = |log: &mut SuffixLog| log.append(5, &insert(63, 504)).map(drop).unwrap();
+    let mut log = unwaited_log(crate::bind::DeviceKind::Ebs, 0, 1 << 10);
+    sealed_blocks(&mut log, 3);
+    record(&mut log);
+    let (lsn, first) = take_run(&mut log, 16).expect("the sealed blocks");
+    assert_eq!(
+        (lsn, first.len(), log.head()),
+        (0, 3, 3),
+        "the first command"
+    );
+    log.failed(0);
+    let (_, again) = take_run(&mut log, 16).expect("the resend");
+    assert!(
+        again == first,
+        "the resend is the failed command's three blocks"
+    );
+    log.written(0);
+    log.seal();
+    record(&mut log);
+    let (lsn, units) = take_run(&mut log, 16).expect("block 3");
+    assert_eq!(
+        (lsn, units.len(), log.head()),
+        (3, 1, 4),
+        "block 4 opened since"
+    );
+    log.written(3);
+
+    let region = 1 << 10;
+    let mut log = unwaited_log(crate::bind::DeviceKind::Ebs, 5, region);
+    sealed_blocks(&mut log, 17);
+    record(&mut log);
+    assert_eq!(
+        take_run(&mut log, 16).map(|(lsn, units)| (lsn, units.len())),
+        Some((5, 16))
+    );
+    log.written(5);
+    let taken = take_run(&mut log, 16).map(|(lsn, units)| (lsn, units.len()));
+    assert_eq!(
+        (taken, log.head()),
+        (Some((21, 2)), 23),
+        "the last sealed block and the open one"
+    );
+    log.written(21);
+    assert_eq!((log.durable(), log.idle()), (23, true));
+
+    let mut log = unwaited_log(crate::bind::DeviceKind::Ebs, region - 17, region);
+    sealed_blocks(&mut log, 17);
+    record(&mut log);
+    take_run(&mut log, 16).expect("the first sixteen");
+    log.written(region - 17);
+    let taken = take_run(&mut log, 16).map(|(lsn, units)| (lsn, units.len()));
+    assert_eq!(
+        (taken, log.head()),
+        (Some((region - 1, 1)), region),
+        "the region's last unit"
     );
 }
