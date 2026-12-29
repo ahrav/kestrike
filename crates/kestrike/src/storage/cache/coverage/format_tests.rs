@@ -1,5 +1,8 @@
 //! A tenure takes a page stored in format 1 only where the page means the same under format 2's placement, and
-//! refuses the shard, ahead of any write and with every stored page as it stood, where it does not.
+//! refuses the shard where it does not. Where every page of the shard stood in format 1 and no write of that format
+//! was still outstanding, the refusal comes ahead of any write, with every stored page as it stood. On a shard of
+//! both formats an earlier pass that read pages of format 2 alone may have raised their fences, and a format-1
+//! write that commits behind a pass's read leaves its page beside siblings in format 2 (PLACEMENT).
 //!
 //! The cases plant each page as bytes built by hand from the record's layout, so the stored format of a page is
 //! the one its case names whatever the encoder writes. Their three keys lie where the stored vectors of the page
@@ -8,10 +11,10 @@
 use std::num::NonZeroU16;
 
 use super::super::super::store::sim::{Arm, Counting, MemLog, Requests, Shared};
-use super::super::super::store::{Client, Key, Outcome, Store, Write};
+use super::super::super::store::{Client, Item, Key, Outcome, Store, Unavailable, Write};
 use super::super::super::store_tests::{record, shard, stored_page};
 use super::{Entry, FenceRefused, Fencing, Interval, Progress, Withdraw, encode_entries};
-use crate::failover::records::ShardRecord;
+use crate::failover::records::{Namespace, ShardRecord};
 use crate::storage::{CacheVersion, Session, session_at};
 
 const INTERVALS: usize = 4;
@@ -212,9 +215,11 @@ fn mixed_formats_are_taken_where_each_format_1_page_is_empty_and_refused_otherwi
     );
 }
 
-/// A shard of one page places every key on page 0 under either format, so its format-1 page is taken whatever it
-/// holds: an entry keeps its versions out, a saturation keeps every version out, and the fence write stores the
-/// page in format 2 with what it held.
+/// A shard of one page places every key on page 0 under either format, so its format-1 page is taken whatever
+/// blocked set it holds: an entry keeps its versions out, a saturation keeps every version out, and the fence write
+/// stores the page in format 2 with what it held. The table answers for the page's placement alone: a format-1 page
+/// that reads saturated beside an entry is refused for its form, as malformed, with one read and no write, where
+/// the same page in a shard of two answers the table's refusal (the third part).
 #[test]
 fn a_one_page_shard_takes_its_format_1_page_whatever_it_holds() {
     let held_entry = [entry(MOVES, 3, 5)];
@@ -237,6 +242,82 @@ fn a_one_page_shard_takes_its_format_1_page_whatever_it_holds() {
     }
     let written = stored(2, later().get(), true, &[]);
     assert_eq!(held(&store, 0), (written, 2));
+
+    let pages = [stored(1, earlier().get(), true, &held_entry)];
+    let (store, record) = planted(&pages);
+    let (fenced, sent) = fence(&store, &record);
+    let malformed = FenceRefused::Fence(Withdraw::Malformed { page: 0 });
+    assert_eq!(fenced.err(), Some(malformed));
+    assert_eq!(sent, (1, 0));
+    assert_as_planted(&store, &pages, "saturated beside an entry");
+}
+
+/// A page under the fence of a later tenure deposes the tenure whatever its format: the newer fence is answered
+/// ahead of the table of the formats. Page 0 stands in format 1 with an entry, which the table refuses in a shard
+/// of two, under a session above the tenure's. The fence answers the newer fence and writes nothing. A check that
+/// asked the table first would park the host on a refusal of the shard where the tenure was deposed.
+#[test]
+fn a_format_1_page_under_a_newer_fence_answers_the_newer_fence_ahead_of_the_table() {
+    let newer = session_at(3, 2).get();
+    let pages = [
+        stored(1, newer, false, &[entry(STAYS, 3, 5)]),
+        stored(1, earlier().get(), false, &[]),
+    ];
+    let (store, record) = planted(&pages);
+    let (fenced, sent) = fence(&store, &record);
+    let deposed = Withdraw::NewerFence {
+        page: 0,
+        fence: newer,
+    };
+    assert_eq!(fenced.err(), Some(FenceRefused::Fence(deposed)));
+    assert_eq!(sent.1, 0, "the fence wrote nothing");
+    assert_as_planted(&store, &pages, "a format-1 page under a newer fence");
+}
+
+/// The hold asks every page the pass read for its format. A shard of three pages holds one page in format 2 and
+/// one empty page in format 1, in either order, and a third page in format 1 that holds an entry and whose read
+/// returns no value. The pass read a page of each format and writes neither: the third page can still refuse the
+/// shard. The next pass reads it and refuses the shard with every page as planted. A hold that asked the first
+/// page it read alone would store both read pages where the page of format 2 comes first.
+#[test]
+fn a_pass_that_read_both_formats_beside_an_unread_page_writes_nothing() {
+    // Under format 1 a key whose first eight bytes read 2 lies on page 2 of 3.
+    let mut third = [0; 32];
+    third[0] = 2;
+    let hashed = stored(2, earlier().get(), false, &[]);
+    let prefixed = stored(1, earlier().get(), false, &[]);
+    let unread = stored(1, earlier().get(), false, &[entry(third, 1, 1)]);
+    for (row, pages) in [
+        (
+            "format 2 first",
+            [hashed.clone(), prefixed.clone(), unread.clone()],
+        ),
+        ("format 1 first", [prefixed, hashed, unread]),
+    ] {
+        let (store, record) = planted(&pages);
+        let (mut client, requests) = counted(&store);
+        let mut fencing = Fencing::new(&record, &later(), INTERVALS).unwrap();
+        let opened = requests.seen();
+        for arm in [Arm::Pass, Arm::Pass, Arm::Unavailable] {
+            store.schedule(arm);
+        }
+        let first = fencing.fence_all(&mut client);
+        assert_eq!(first, Ok(Progress::Unresolved), "{row}");
+        assert_eq!(
+            requests.seen(),
+            (opened.0 + 3, opened.1),
+            "{row}: the pass read two pages, was refused the third and wrote nothing"
+        );
+        for at in 0..3 {
+            assert!(fencing.known(at).is_none(), "{row}: page {at} is unfenced");
+        }
+        assert_as_planted(&store, &pages, row);
+
+        let second = fencing.fence_all(&mut client);
+        assert_eq!(second, Err(Withdraw::Placement { page: 2 }), "{row}");
+        assert_eq!(requests.seen().1, opened.1, "{row}: no write went out");
+        assert_as_planted(&store, &pages, row);
+    }
 }
 
 /// A shard in format 1 whose page 1 cannot be read. Page 0 is empty, so the table takes it, and the pass that
@@ -342,4 +423,61 @@ fn the_hold_counts_every_page_neither_fenced_nor_read_in_the_pass() {
         "the fence read page 1 alone and wrote it"
     );
     assert_eq!(held(&store, 1), (fenced, 2));
+}
+
+/// A store that applies every parked write ahead of the first write it is handed, so a write that an earlier
+/// writer sent and whose reply was unknown commits between a fence pass's reads and its writes.
+struct Late(Shared);
+
+impl Store for Late {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        self.0.read(key)
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        self.0.release();
+        self.0.write(key, write)
+    }
+
+    fn namespace(&self) -> Namespace {
+        self.0.namespace()
+    }
+}
+
+/// The fence's converting write is conditioned on the version the pass read, which is what the one race PLACEMENT
+/// states rests on. Both pages of a shard stand empty in format 1, and a write of page 1 with an entry, which an
+/// earlier tenure of format 1 sent, is still outstanding: its reply was unknown. It commits behind the pass's reads
+/// and ahead of its writes. The pass's write of page 1 then fails its condition, so the page holds the late
+/// write's entry in format 1 beside page 0 in format 2. The next pass reads page 1 and refuses the shard: no entry
+/// of the late write is lost, and the tenure serves nothing. A converting write that carried no condition would
+/// store the empty page it read over the late entry and end the fence done.
+#[test]
+fn a_late_format_1_write_fails_the_converting_write_and_keeps_its_entry() {
+    let pages = [
+        stored(1, earlier().get(), false, &[]),
+        stored(1, earlier().get(), false, &[]),
+    ];
+    let (store, record) = planted(&pages);
+    let key = Key::Page(shard(), 1);
+    let late = stored(1, earlier().get(), false, &[entry(LAST, 1, 1)]);
+    let write = Write::Exact {
+        expect: store.0.borrow().current(&key).unwrap().version,
+        value: late.clone(),
+    };
+    store.schedule(Arm::Hold);
+    let sent = store.clone().write(&key, &write);
+    assert_eq!(sent, Outcome::Unknown, "the earlier write is outstanding");
+    assert_as_planted(&store, &pages, "ahead of the pass");
+
+    let mut client = Client::open(Late(store.clone()), MemLog::default()).unwrap();
+    let mut fencing = Fencing::new(&record, &later(), INTERVALS).unwrap();
+    assert_eq!(fencing.fence_all(&mut client), Ok(Progress::Unresolved));
+    let converted = stored(2, later().get(), false, &[]);
+    assert_eq!(held(&store, 0), (converted, 2));
+    assert_eq!(held(&store, 1), (late.clone(), 2), "the late entry stands");
+
+    let refused = Err(Withdraw::Placement { page: 1 });
+    assert_eq!(fencing.fence_all(&mut client), refused);
+    assert!(fencing.coverage().is_none(), "the tenure serves nothing");
+    assert_eq!(held(&store, 1), (late, 2));
 }

@@ -1171,6 +1171,36 @@ fn a_start_over_format_1_pages_carries_every_unfenced_page_behind_a_pass_that_wa
     assert_eq!(commits(&store, 4), [2; 4]);
 }
 
+/// A start over a shard of four empty format-1 pages, one of which reads no value in every pass, to the end of the
+/// time a start waits for a page. Each pass reads all four pages and writes nothing, and none is charged to the
+/// start's store calls: the start goes on far past the passes those calls would pay for, and ends when thirty
+/// seconds have passed with no page gained, unresolved at the lowest unfenced page, with every page as it was
+/// created. The reads of two passes do not add up, so a store that never answers every page in one pass holds such
+/// a start to that end (PLACEMENT). A hold that gave way when the time ran out, or at any pass, would store a part
+/// of the shard in format 2 beside a page that can still refuse it, and a start that charged each held pass would
+/// end behind `FENCE_ROUNDS` passes.
+#[test]
+fn a_start_over_format_1_pages_with_a_page_unread_in_every_pass_writes_none_and_ends_unresolved() {
+    let record = record_of(4);
+    let store = blank_in_format_1(4);
+    let unread = [Arm::Pass, Arm::Pass, Arm::Unavailable, Arm::Pass];
+    schedule(&store, &repeated(&unread, 400));
+    let run = started_wide(&store, &record, 0, (16, 5), false);
+    assert_eq!(run.held(), Err(FenceRefused::Unresolved { page: 0 }));
+    assert_eq!(run.writes, Vec::<usize>::new());
+    assert_eq!(commits(&store, 4), [1; 4]);
+    let passes = run.reads.len();
+    assert_eq!(run.reads, vec![4; passes]);
+    assert!(passes > 8 * FENCE_ROUNDS, "{passes} passes");
+    assert!(
+        run.waits.iter().all(|&wait| wait == FENCE_WAIT_US as usize),
+        "{:?}",
+        run.waits
+    );
+    assert!(run.elapsed_us >= FENCE_SPAN_US, "{} us", run.elapsed_us);
+    assert!(run.elapsed_us < FENCE_LIMIT_US, "{} us", run.elapsed_us);
+}
+
 #[test]
 fn a_store_class_that_states_one_request_in_flight_gets_calls_of_sixteen() {
     let record = record_of(64);
