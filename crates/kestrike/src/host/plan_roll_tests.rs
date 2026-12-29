@@ -97,6 +97,7 @@ struct Offer {
     fast_from: u64,
     rest_us: u64,
     reads: bool,
+    keys: u64,
 }
 
 const OFFER: Offer = Offer {
@@ -106,6 +107,7 @@ const OFFER: Offer = Offer {
     fast_from: 0,
     rest_us: 0,
     reads: false,
+    keys: KEYS,
 };
 
 fn stream_over(
@@ -132,7 +134,7 @@ fn stream_over(
         tenure_under(plan, bytes, at, (1, Some(stepping)), once).0
     };
     let held = (cut, device_rounds_to_first_publication);
-    stream_of(KEYS, at.1, paced, held, offer, run)
+    stream_of(offer.keys, at.1, paced, held, offer, run)
 }
 
 fn stream_of(
@@ -279,10 +281,22 @@ fn a_tenure_publishes_while_fills_go_on_and_its_roll_starts_no_capture_pass() {
     ] {
         let (plan, bytes, volume) = standby_named();
         let cut = (Cut::Never, by_margin.0);
-        let first = stream(&plan, bytes, (Role::Fresh, &volume), (0, 1), cut);
+        let offer = Offer {
+            keys: 1_040,
+            ..OFFER
+        };
+        let first = stream_over(&plan, bytes, (Role::Fresh, &volume), (0, 1), cut, 1, offer);
         assert_eq!(first.exit, Exit::Rerun(Rerun::Planned), "{by_margin:?}");
         let cut = (Cut::Never, by_margin.1);
-        let second = stream(&plan, bytes, (Role::Restart, &volume), (1_000, 1), cut);
+        let second = stream_over(
+            &plan,
+            bytes,
+            (Role::Restart, &volume),
+            (1_000, 1),
+            cut,
+            1,
+            offer,
+        );
         assert_eq!(second.exit, Exit::Rerun(Rerun::Planned), "{by_margin:?}");
         let started = [first.started.as_slice(), second.started.as_slice()];
         assert_eq!(started, [&kinds[..1], &kinds[1..]], "{by_margin:?}");
@@ -301,7 +315,8 @@ fn a_tenure_publishes_while_fills_go_on_and_its_roll_starts_no_capture_pass() {
                 Some(MARGIN + 2 * 15),
                 "the blocks the first tenure's cut lies under its bound: the margin, and twice the 15 that a \
                  pass of the lab's pool lets in once the table holds more than twice the one unit of the \
-                 open's pass and the pool has evicted behind that pass: one and a half times twice that \
+                 open's pass and the pool has evicted behind that pass, as it does from the 1,025th of the \
+                 1,040 keys on, 16 more than the lab's table rests: one and a half times twice that \
                  pass's 39 rounds, 117 rounds at a block each 8 to 9 rounds; the second tenure \
                  opens more than the margin under its bound, so it publishes at its \
                  open and once more ahead of its bound"
@@ -1445,6 +1460,7 @@ fn a_pace_that_returns_behind_a_rest_under_the_bound_is_read_in_a_quarter_view_p
             fast_from: UNDER,
             rest_us: 3 * view_us,
             reads: false,
+            keys: KEYS,
         };
         let left = stream_over(&plan, bytes, fresh, (0, 1), held, 1, offer);
         assert_eq!(left.exit, Exit::Rerun(Rerun::Planned), "{view_us}");
