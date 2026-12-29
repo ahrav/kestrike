@@ -512,10 +512,11 @@ Where the doubled count's processors stand on queues of one parity, or on no que
 of it, the count is doubled again ahead of the climb's end: until they stand on both parities and on
 a queue more than the doubling ahead and read flat. Two flat doublings one after the other end the
 climb too, once a further queue of the list was tried or where no doubled count stands on one, but
-not where the whole list stands on both parities and on a queue more than the climb. A doubling
-of the queues is flat where it reads under 2 percent above the doubling ahead of it, and the first
-under 2 percent above its rung. A list whose queues all have one parity can leave a further queue
-untried, and it can still read drive at the rate of one half, so name processors on queues of both.
+not where the whole list stands on both parities and on a queue more than the second of them. A
+doubling of the queues is flat where it reads under 2 percent above the doubling ahead of it, and
+the first under 2 percent above its rung. A list whose queues all have one parity can leave a
+further queue untried, and it can still read drive at the rate of one half, so name processors on
+queues of both.
 bound is drive for a climb that ended so: more depth and more queues raised nothing. A limit that
 the host sets on the drive, as a cgroup's io.max does, reads the same. bound is unsettled, with no
 ceiling, where ran_out names what stood in the way: processors, depth, processors and depth, or

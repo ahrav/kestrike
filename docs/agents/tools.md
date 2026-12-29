@@ -4949,10 +4949,10 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
   stands on device queues of both parities and on a queue more than the doubling ahead of it. Else
   the count doubles again. Two flat doublings one after the other end the climb too, once a further
   queue of the list was tried or where no doubled count stands on one, but not where the whole list
-  stands on both parities and on a queue more than the climb: there it goes on until such a count is
-  tried or the processors run out. A list whose queues all have one parity can leave a further
-  queue untried. A doubling of the queues is flat where it reads under 2 percent above the doubling
-  ahead of it, and the first under 2 percent above the rung that it doubles.
+  stands on both parities and on a queue more than the second of them: there it goes on until such a
+  count is tried or the processors run out. A list whose queues all have one parity can leave a
+  further queue untried. A doubling of the queues is flat where it reads under 2 percent above the
+  doubling ahead of it, and the first under 2 percent above the rung that it doubles.
 - With `--workload FILE` a sweep adds one climb for each load, of `size` `"workload"`, which draws
   the sizes of that workload; `split` of the record lists them with their percents.
   `payload_bytes_per_s` is then an estimate by the mix asked. On the kernel's road a point at `--rate`

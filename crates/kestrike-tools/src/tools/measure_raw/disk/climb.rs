@@ -67,7 +67,7 @@ pub(super) fn climbed<E>(
             (most, last) = (most.max(wider), wider);
             let tried = adds(queues, more) || !adds(queues, reached);
             let settled = whole(more / 2, more) && flat > 0;
-            if settled || (flat >= 2 && tried && !whole(queues, listed)) {
+            if settled || (flat >= 2 && tried && !whole(more, listed)) {
                 break;
             }
         }
