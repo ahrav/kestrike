@@ -182,11 +182,12 @@ fn a_store_that_fails_inside_the_wait_or_behind_it_ends_the_open_of_generation_2
 }
 
 #[test]
-fn the_open_of_generation_2_has_the_wait_beside_its_rig_s_patience_and_generation_1_the_patience_alone() {
+fn the_open_of_each_generation_has_its_wait_beside_its_rig_s_patience() {
     let _gated = crate::storage::gated();
     let reached = &REACHES[0];
     let _assumed = crate::storage::device::assume_supplies(reached.kind);
-    for (generation, ended) in [(1, (Opened::Refused, "Bootstrapping")), (2, (Opened::Cold, "Open"))] {
+    for generation in [1, 2] {
+        let ended = (Opened::Cold, "Open");
         let mut setup = Setup::new();
         match generation {
             1 => mapped(&mut setup, reached, reached.a),

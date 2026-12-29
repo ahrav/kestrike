@@ -1639,11 +1639,12 @@ impl Core {
         device: DeviceRange,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
-        let transfer = match device.byte_len() > self.config.max_transfer {
+        let most = match device.byte_len() > self.config.max_transfer {
             true => self.config.max_transfer,
             false => self.part,
         };
-        let count = parts::count(device.byte_len(), transfer);
+        let transfer = parts::share(device.byte_len(), most);
+        let count = parts::count(device.byte_len(), most);
         let full = self.device_records() + count as usize > self.room();
         if !self.gone && (full || !self.parts.room()) {
             self.calls += 1;
