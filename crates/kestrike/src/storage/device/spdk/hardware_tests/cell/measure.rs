@@ -4064,6 +4064,11 @@ fn measure() {
 
 pub(crate) fn run() -> ! {
     super::said::entered();
+    super::binding::head_form! {
+        if let Err(why) = super::counted::ahead(&|name| std::env::var_os(name)) {
+            std::process::exit(usage(&why));
+        }
+    }
     // SAFETY: If `KESTRIKE_CELL_STEP` is set, the starter transfers sole ownership of the two descriptors it names to this process. `run` calls `command` once and exits.
     let exit = unsafe { command(&|name| std::env::var_os(name), &ebs) };
     std::process::exit(exit);

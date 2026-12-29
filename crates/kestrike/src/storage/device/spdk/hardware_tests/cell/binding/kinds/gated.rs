@@ -28,7 +28,9 @@ use super::super::super::state;
 use super::super::super::tools::{Printed, children_awaited, limits_as_errors};
 use super::super::super::units::{Live, Stopped, Systemd, Units, prefix, shown_words};
 use super::super::{Binder, Host};
-pub(super) use super::prepare::{kind_stated, prepare_by, prepare_command, run};
+pub(super) use super::prepare::{kind_stated, prepare_command, run};
+#[cfg(test)]
+pub(super) use super::prepare::{prepare_by, prepare_each};
 use super::{KIND, Local, SERIAL, Stated, VOLUME, labelled, owned, stopping};
 use crate::bind::{DeviceKind, SerialRule, identity_reach};
 use crate::failover::records::Reach;

@@ -1085,6 +1085,7 @@ fn the_record_items_that_the_shared_files_name_are_items_of_the_start_commit() {
         "counted.rs",
         "shipped.rs",
         "shipped_tests.rs",
+        "shipped_ebs_tests.rs",
         "shipped_hdd_tests.rs",
     ];
     tree.retain(|(path, _)| {

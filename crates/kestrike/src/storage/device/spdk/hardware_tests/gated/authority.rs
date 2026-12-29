@@ -128,7 +128,7 @@ pub(crate) enum Unlaid {
     Unassigned(String),
 }
 
-/// The assignment fields `prepare` reads for a single-host disk.
+/// The assignment fields a signing `prepare` reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Assigned {
     zone: String,
@@ -137,17 +137,17 @@ pub(crate) struct Assigned {
 
 impl Assigned {
     pub(crate) fn new(zone: String, reach: Reach) -> Option<Self> {
-        (is_az(&zone) && reach != Reach::Shared).then_some(Self { zone, reach })
+        is_az(&zone).then_some(Self { zone, reach })
     }
 
     pub(crate) fn zone(&self) -> &str {
         &self.zone
     }
 
-    /// For `Reach::Attached`, the assignment requests volume retention with
+    /// For a volume, of `Reach::Attached` or `Reach::Shared`, the assignment requests retention with
     /// `delete_on_termination = Some(false)`. For instance reach, the field is `None`.
     pub(crate) fn kept(&self) -> Option<bool> {
-        (self.reach == Reach::Attached).then_some(false)
+        (self.reach != Reach::Instance).then_some(false)
     }
 
     /// The assignment for `record`'s binding and key incarnation, with format permission for the cycle's
@@ -706,6 +706,8 @@ pub(crate) fn prepare_command(var: Var<'_>) -> i32 {
     prepared(var, caller, &mut Printed)
 }
 
+/// `prepare_single_command` lays the host key, the assignment and the record of a device of `reach`. A shipped owner
+/// of each reach reads all three at its start.
 pub(crate) fn prepare_single_command(var: Var<'_>, reach: Reach) -> i32 {
     if !cfg!(any(test, kestrike_lab)) {
         return refused(UNSIGNED, true);
