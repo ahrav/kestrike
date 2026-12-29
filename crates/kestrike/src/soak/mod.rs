@@ -939,6 +939,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 | FillReserveError::Contended
                 | FillReserveError::Superseded
                 | FillReserveError::Corrupt
+                | FillReserveError::WritesFailed
                 | FillReserveError::HistoryUnready
                 | FillReserveError::HistoryFull,
             ) => {

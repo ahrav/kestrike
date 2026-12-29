@@ -32,6 +32,7 @@
 //! ```
 
 pub mod aws;
+pub mod base;
 pub mod change;
 pub mod check;
 pub mod cli;
