@@ -25,7 +25,8 @@ pub(crate) mod observe;
 mod over_ticks;
 mod owed;
 mod reclaim;
-mod refused;
+#[cfg(test)]
+test_module! { mod refused; }
 mod rejection;
 mod replace;
 mod replace_displaced;
@@ -33,12 +34,14 @@ mod replaced_host;
 mod retention;
 mod returned_owner;
 mod rising_counts;
-mod second_send;
+#[cfg(test)]
+test_module! { mod second_send; }
 mod silent;
 mod single_reach;
 mod slot_host;
 mod spend;
-mod spend_clock;
+#[cfg(test)]
+test_module! { mod spend_clock; }
 pub(crate) mod spread;
 mod stalled_call;
 mod succession;

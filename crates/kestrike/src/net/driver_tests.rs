@@ -43,19 +43,25 @@ use super::rules::{Chain, Effect, MANIFEST, Message, Rule, Selector};
 use crate::failover::route::HighWater;
 
 mod crowd;
-mod ended;
-mod full_volume;
+#[cfg(test)]
+test_module! { mod ended; }
+#[cfg(test)]
+test_module! { mod full_volume; }
 mod hardware_transport;
-mod invalidates;
+#[cfg(test)]
+test_module! { mod invalidates; }
 mod linked_owners;
-mod occupied;
-mod offers;
+#[cfg(test)]
+test_module! { mod occupied; }
+#[cfg(test)]
+test_module! { mod offers; }
 mod owners;
 mod purges;
 mod questions;
 mod session_limits;
 mod sessions;
-mod waits;
+#[cfg(test)]
+test_module! { mod waits; }
 
 pub(crate) use linked_owners::{LinkedOwners, OwnersSide, linked_owners};
 
