@@ -1,16 +1,17 @@
 use std::sync::atomic::Ordering;
 
 use super::{
-    BEGUN, LAB, Round, STORE_US, SlotRun, Stepping, Volume, WHOLE_SLOT, configured, opened,
+    BEGUN, LAB, Round, STORE_US, SlotRun, Stage, Stepping, Volume, WHOLE_SLOT, configured, opened,
     planned, tenure_under,
 };
-use crate::failover::records::{UNIT_ENTRIES, delta_blocks};
+use crate::failover::records::{FIRST_SLOT_UNIT, UNIT_ENTRIES, delta_blocks};
 use crate::host::Exit;
 use crate::host::config::Config;
 use crate::host::duties::capture_tests::project_members;
 use crate::host::recover::Role;
+use crate::host::serve::loop_tests::{ROUND_US, journal_units};
 use crate::net::owner_tests::OWNER;
-use crate::storage::SuffixRefusal;
+use crate::storage::{IO_UNIT, SuffixRefusal};
 
 const SLOTS: u32 = 968_000;
 const UNITS: u32 = 23_611;
@@ -40,6 +41,7 @@ struct Table {
     units: u32,
     members: u64,
     walk_slots: Option<u32>,
+    unit_us: Option<u64>,
 }
 
 const WHOLE: Table = Table {
@@ -48,6 +50,7 @@ const WHOLE: Table = Table {
     units: UNITS,
     members: SLOTS as u64,
     walk_slots: None,
+    unit_us: None,
 };
 
 const LARGE: Table = Table {
@@ -56,7 +59,56 @@ const LARGE: Table = Table {
     units: 36_760,
     members: 1_500_000,
     walk_slots: Some(410),
+    unit_us: None,
 };
+
+const SLOW: Table = Table {
+    keys_max: 1_532_918,
+    slots: 1_539_998,
+    units: 37_562,
+    members: 1_532_000,
+    walk_slots: Some(410),
+    unit_us: Some(2_200),
+};
+
+#[derive(Debug, Default)]
+struct UnitCommands {
+    open: Vec<(u64, bool, u64)>,
+    most_open: usize,
+    busy_us: u64,
+    written: u64,
+    read: u64,
+    read_under_write: u32,
+}
+
+impl UnitCommands {
+    fn answer(&mut self, round: &Round<'_, '_>, unit_us: u64) {
+        let (now, control) = (round.now, round.control);
+        control.advance_to(now);
+        self.open.retain(|(until, ..)| *until >= now);
+        let slots = FIRST_SLOT_UNIT..journal_units(&round.layout).start;
+        let ready = control.ready(Stage::Post);
+        for (token, candidate) in ready.into_iter().zip(control.candidates(Stage::Post)) {
+            let [.., write, more, less, high, mid, low] = candidate.0;
+            let start = u64::from(u32::from_be_bytes([0, high, mid, low]));
+            let until = now - ROUND_US + unit_us;
+            if !slots.contains(&start) || control.try_delay(token, until).is_err() {
+                continue;
+            }
+            let units = u64::from(u16::from_be_bytes([more, less])) / (IO_UNIT as u64 / 512);
+            let written = write == 1;
+            match written {
+                true => self.written += units,
+                false => self.read += units,
+            }
+            let under = |(_, written, at): &(u64, bool, u64)| *written && *at == start;
+            self.read_under_write += u32::from(!written && self.open.iter().any(under));
+            self.open.push((until, written, start));
+        }
+        self.most_open = self.most_open.max(self.open.len());
+        self.busy_us += if self.open.is_empty() { 0 } else { ROUND_US };
+    }
+}
 
 #[derive(Debug)]
 struct Turned {
@@ -68,6 +120,7 @@ struct Turned {
     passes: u32,
     least_left: u64,
     begun: Vec<(u64, u64)>,
+    commands: UnitCommands,
 }
 
 struct Projected;
@@ -113,7 +166,11 @@ fn turned(table: &Table, store_us: Steps, blocks_a_second: Steps) -> Turned {
     let mut began = None::<(u64, u64)>;
     let (mut offered, mut taken, mut capacity, mut other) = (0_u64, 0_u64, 0_u64, 0_u64);
     let (mut blocks, mut least_left) = (0_u64, u64::MAX);
+    let mut commands = UnitCommands::default();
     let script = &mut |round: &mut Round<'_, '_>| {
+        if let Some(unit_us) = table.unit_us {
+            commands.answer(round, unit_us);
+        }
         if round.stop.load(Ordering::Relaxed) {
             return;
         }
@@ -177,6 +234,7 @@ fn turned(table: &Table, store_us: Steps, blocks_a_second: Steps) -> Turned {
         passes,
         least_left,
         begun,
+        commands,
     }
 }
 
@@ -263,6 +321,69 @@ fn an_owner_of_1_500_000_objects_at_1_000_journal_blocks_a_second_starts_its_tim
          tenure's first: a start of each pass at half the region would add passes at rest: {run:?}"
     );
     assert_eq!((run.capacity, run.other), (0, 0), "{run:?}");
+}
+
+fn whole(run: &Turned, row: &str) {
+    let commands = &run.commands;
+    let pass = 1 + SLOW.members.div_ceil(UNIT_ENTRIES);
+    assert_eq!(pass, 37_367, "1,532,000 objects at 41 to a unit");
+    assert!(
+        commands.read >= u64::from(run.passes) * pass
+            && commands.written.abs_diff(commands.read) <= 128
+            && commands.read_under_write == 0,
+        "{row}: each pass writes its 37,367 units and reads each back behind its write: {run:?}"
+    );
+    assert!(
+        commands.most_open <= 2,
+        "{row}: a pass has two commands at the device at the most, each over a maintenance buffer: {run:?}"
+    );
+}
+
+#[test]
+fn an_owner_of_1_532_000_objects_whose_unit_commands_take_2_2_ms_each_refuses_no_fill_at_3_036_and_at_3_400_journal_blocks_a_second()
+ {
+    let rows: [Steps; 2] = [&[(0, 3_036)], &[(0, 3_400)]];
+    let runs = rows.map(|load| std::thread::spawn(move || turned(&SLOW, &[(0, 20_000)], load)));
+    let runs = rows.map(|load| load[0].1).into_iter().zip(runs);
+    let runs = runs.map(|(rate, run)| (rate, run.join().expect("the tenure ends")));
+    let mut refused = Vec::new();
+    for (rate, run) in runs {
+        let row = format!("{rate} blocks a second");
+        assert_eq!(run.exit, Exit::Stopped, "{row}: {run:?}");
+        assert!(run.passes >= 15, "premise, {row}: {run:?}");
+        whole(&run, &row);
+        let offered = SPAN_US / 1_000_000 * rate * FILLS_A_BLOCK;
+        assert_eq!(run.taken + run.capacity, offered, "{row}: {run:?}");
+        refused.push((rate, run.capacity));
+    }
+    assert_eq!(
+        refused,
+        [(3_036, 0), (3_400, 0)],
+        "the fills refused for the journal's room in a minute. One command at a time, the 1,168 commands of a pass \
+         take 2.57 s, and the region of 16,387 blocks carries some 2,450 a second under them"
+    );
+}
+
+#[test]
+fn an_owner_of_1_532_000_objects_starts_six_passes_in_a_minute_at_1_000_journal_blocks_a_second_and_one_at_rest()
+ {
+    let loaded = std::thread::spawn(|| turned(&SLOW, &[(0, 20_000)], &[(0, 1_000)]));
+    let rest = turned(&SLOW, &[(0, 20_000)], &[(0, 0)]);
+    let loaded = loaded.join().expect("the tenure ends");
+    whole(&loaded, "1,000 blocks a second");
+    whole(&rest, "at rest");
+    let begun: Vec<u64> = loaded.begun.iter().map(|(_, left)| *left).collect();
+    assert!(
+        begun.len() == 6 && begun[1..].iter().all(|left| (6_200..6_450).contains(left)),
+        "each pass behind the tenure's first begins with the blocks that it lets in at its paced share and the \
+         margin left: {loaded:?}"
+    );
+    assert_eq!(
+        (rest.passes, rest.blocks),
+        (1, 0),
+        "the pass of the tenure's open: {rest:?}"
+    );
+    assert_eq!((loaded.capacity, loaded.other), (0, 0), "{loaded:?}");
 }
 
 #[test]
