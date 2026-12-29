@@ -1143,7 +1143,12 @@ fn a_record_that_does_not_state_four_whole_reads_of_the_named_extents_is_no_answ
     let mut overwrites: Vec<_> = (listed.iter())
         .map(|rows| texts(rows.iter().cloned().map(written)))
         .collect();
-    for write in [None, Some(Raw::Nvme(0x80 << 1)), Some(Raw::Kernel(512))] {
+    for write in [
+        None,
+        Some(Raw::Nvme(0x80 << 1)),
+        Some(Raw::Kernel(512)),
+        Some(Raw::Unsent),
+    ] {
         let mut all = rows(None).map(written);
         all[2].write = write;
         overwrites.push(texts(all));

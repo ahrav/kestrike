@@ -897,8 +897,16 @@ fn a_publisher_paused_before_its_inhibition_samples_after_the_readers_lookup() {
     let visible = publish(&storage, &mut dev, &key(2), &[2; 20]).unwrap();
     let barrier = Arc::new(Barrier::new(2));
     *PAUSE.lock().unwrap() = Some(Arc::clone(&barrier));
-    // A sample taken before the pause would read 9 and publish; the reader's hit consumes 9 and the inhibited sample reads 10.
-    ticks(&storage, &[Some(9 * SECOND), Some(10 * SECOND)]);
+    // The reader's hit consumes the last 9 * SECOND tick during the pause. After inhibition, the publisher samples 10 * SECOND and returns FillPublishError::Expired.
+    ticks(
+        &storage,
+        &[
+            Some(9 * SECOND),
+            Some(9 * SECOND),
+            Some(9 * SECOND),
+            Some(10 * SECOND),
+        ],
+    );
     let fill = filled(&storage, &mut dev, &k, &[1; 20]);
     let serial = fill.serial();
     let slot = fill.id().slot_index();

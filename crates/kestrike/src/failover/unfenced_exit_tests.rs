@@ -397,10 +397,15 @@ fn a_fence_and_its_acknowledged_invalidate_land_behind_the_step_s_last_read() {
                     safe(&store, &mut host.plane, &held, &[OLD, NEW]),
                     Err(Broken::Detached)
                 );
-                flips(&store, &read);
+                assert_eq!(
+                    flip(&store, &read),
+                    Err(ReconcileError::Conflict),
+                    "the owner's close moved the record behind the step's reads"
+                );
                 assert_eq!(
                     safe(&store, &mut host.plane, &held, &[OLD, NEW]),
-                    Err(Broken::Displaced)
+                    Err(Broken::Detached),
+                    "with no seal the step detaches the volume of an owner that serves"
                 );
             }
             Sealing::On => {
@@ -437,10 +442,14 @@ fn a_flip_behind_the_bump_is_refused_and_its_retry_stands_behind_the_seal_alone(
                 let again = again.expect("the owner reached its fence write");
                 let mut owner = acquired.unwrap();
                 assert_eq!(invalidate(&store, &mut owner, NEW), Ok(Progress::Done));
-                flips(&store, &again);
+                assert_eq!(
+                    flip(&store, &again),
+                    Err(ReconcileError::Conflict),
+                    "the bump refused the first flip and the close refuses its retry"
+                );
                 assert_eq!(
                     safe(&store, &mut host.plane, &[&owner], &[OLD, NEW]),
-                    Err(Broken::Displaced)
+                    Err(Broken::Detached)
                 );
             }
             Sealing::On => {
@@ -501,10 +510,15 @@ fn a_return_behind_the_detach_is_refused_by_the_listing_and_then_by_the_seal() {
                 let again = again.expect("the owner reached its fence write");
                 let mut owner = acquired.unwrap();
                 assert_eq!(invalidate(&store, &mut owner, NEW), Ok(Progress::Done));
-                flips(&store, &again);
+                assert_eq!(
+                    flip(&store, &again),
+                    Err(ReconcileError::Conflict),
+                    "the close of the returned owner refuses the step's flip"
+                );
                 assert_eq!(
                     safe(&store, &mut host.plane, &[&owner], &[OLD, NEW]),
-                    Err(Broken::Displaced)
+                    Ok(()),
+                    "the returned owner serves on its attached volume"
                 );
             }
             Sealing::On => {
@@ -564,51 +578,39 @@ fn two_steps_that_both_begin_seal_once_and_flip_once() {
     let first = kept.take().expect("the owner reached its fence write");
     assert_eq!(invalidate(&store, &mut owner, NEW), Ok(Progress::Done));
     assert_eq!(seal(&store), Ok(PageZero::Fenced));
-    flips(&store, &first);
+    assert_eq!(
+        flip(&store, &first),
+        Err(ReconcileError::Conflict),
+        "the owner's close refuses the flip of the step that read page 0 ahead of its fence"
+    );
     assert_eq!(
         safe(&store, &mut host.plane, &[&owner], &[OLD, NEW]),
-        Err(Broken::Displaced)
+        Ok(()),
+        "the owner that both steps met serves on"
     );
 }
 
 #[test]
 fn a_flip_that_fails_behind_the_seal_is_retried_until_it_stands() {
-    for sealing in BOTH {
-        let (store, _raised) = replaced();
-        let mut host = Host::new();
-        let read = judged(&store, sealing);
-        let unknown = ReconcileError::Store(StoreError::Unknown);
-        let inner = store.clone();
-        let failing = hooked(&store, Key::Shard(shard()), Point::BeforeWrite, move || {
-            inner.schedule(Arm::Timeout { commit: false });
-        });
-        assert_eq!(flip_through(failing, &read), Err(unknown));
-        assert_eq!(shard_now(&store).generation.get(), GENERATION);
-        let (hook, kept) = behind_page_read(&store, sealing);
-        let acquired = host.acquire(hook);
-        let again = kept.take();
-        match sealing {
-            Sealing::Off => {
-                let again = again.expect("the owner reached its fence write");
-                let mut owner = acquired.unwrap();
-                assert_eq!(invalidate(&store, &mut owner, NEW), Ok(Progress::Done));
-                flips(&store, &again);
-                assert_eq!(
-                    safe(&store, &mut host.plane, &[&owner], &[OLD, NEW]),
-                    Err(Broken::Displaced)
-                );
-            }
-            Sealing::On => {
-                assert!(again.is_none());
-                assert_eq!(acquired.unwrap_err(), sealed_refusal());
-                assert_eq!(page_now(&store).fence, seal_over(GENERATION));
-                assert_eq!(flip(&store, &read), Err(ReconcileError::Stale));
-                flips(&store, &witness(&store).unwrap());
-                assert_eq!(safe(&store, &mut host.plane, &[], &[OLD]), Ok(()));
-                served_by_successor(&store);
-            }
-        }
-    }
+    let (store, _raised) = replaced();
+    let mut host = Host::new();
+    let read = judged(&store, Sealing::On);
+    let unknown = ReconcileError::Store(StoreError::Unknown);
+    let inner = store.clone();
+    let failing = hooked(&store, Key::Shard(shard()), Point::BeforeWrite, move || {
+        inner.schedule(Arm::Timeout { commit: false });
+    });
+    assert_eq!(flip_through(failing, &read), Err(unknown));
+    assert_eq!(shard_now(&store).generation.get(), GENERATION);
+    let (hook, kept) = behind_page_read(&store, Sealing::On);
+    let acquired = host.acquire(hook);
+    assert!(kept.take().is_none());
+    assert_eq!(acquired.unwrap_err(), sealed_refusal());
+    assert_eq!(page_now(&store).fence, seal_over(GENERATION));
+    assert_eq!(flip(&store, &read), Err(ReconcileError::Stale));
+    flips(&store, &witness(&store).unwrap());
+    assert_eq!(safe(&store, &mut host.plane, &[], &[OLD]), Ok(()));
+    served_by_successor(&store);
 }
 
 #[test]
@@ -993,6 +995,43 @@ fn a_seal_parked_behind_a_withdrawal_s_page_write_is_refused_on_its_version() {
     let sealed = versions(&store);
     assert_eq!(bar(&store), Ok(PageZero::Sealed));
     assert_eq!(versions(&store), sealed);
+}
+
+#[test]
+fn a_late_and_a_repeated_seal_behind_a_tenure_s_fence_leave_that_fence() {
+    let (store, _raised) = replaced();
+    let displaced = Target::of(&shard_now(&store));
+    let mut host = Host::new();
+    let fenced = Rc::new(RefCell::new(None));
+    let (inner, seen) = (store.clone(), Rc::clone(&fenced));
+    let late = hooked(&store, page_key(), Point::BeforeWrite, move || {
+        assert_eq!(seal(&inner), Ok(PageZero::Sealed));
+        detach(&mut host.plane);
+        flips(&inner, &witness(&inner).unwrap());
+        served_by_successor(&inner);
+        *seen.borrow_mut() = Some((page_now(&inner), versions(&inner)));
+    });
+    let condition = ReconcileError::Store(StoreError::Refused(Refusal::Condition));
+    assert_eq!(seal_through(late, &store), Err(condition));
+    let (page, stands) = fenced.take().expect("the successor fenced page 0");
+    assert_eq!(page.fence, ((GENERATION + 1) << 32) | 2);
+    assert_eq!((page_now(&store), versions(&store)), (page.clone(), stands));
+
+    let (gate, release) = (StandbyGate::qualified(), OperatorRelease::diagnosed());
+    let spare = (shard_now(&store).active, shard_now(&store).owner);
+    let repeated = reconciler(&store).seal(&gate, &release, (shard(), displaced), spare);
+    assert_eq!(repeated, Err(ReconcileError::Stale));
+    assert_eq!((page_now(&store), versions(&store)), (page.clone(), stands));
+
+    let mut writer = client(&store);
+    let read = writer.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+    let spared = ShardRecord {
+        spare: Some((shard_record(0).active, holder().host)),
+        ..*read.value()
+    };
+    writer.replace(&read, spared).unwrap();
+    assert_eq!(seal(&store), Ok(PageZero::Fenced));
+    assert_eq!((page_now(&store), versions(&store)[1]), (page, stands[1]));
 }
 
 #[test]

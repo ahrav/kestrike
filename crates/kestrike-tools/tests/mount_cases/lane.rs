@@ -365,6 +365,7 @@ fn each_listed_case_is_a_library_test_that_mounts_and_runs_through_run_body() {
             source.contains("libc::mount(")
                 || source.contains("mounted(")
                 || source.contains("mount_code(")
+                || source.contains("mount_fuse(")
                 || source.contains("covered(")
                 || source.contains("Command::new(\"mount\")"),
             "{case}"
@@ -653,19 +654,19 @@ fn behind_the_run(gap: &str) -> String {
 }
 
 #[test]
-fn a_list_that_is_not_forty_six_test_paths_each_once_fails_the_lane_with_the_tool_s_line() {
+fn a_list_that_is_not_forty_nine_test_paths_each_once_fails_the_lane_with_the_tool_s_line() {
     let cases = cases();
     let green = output(&passing(&cases), &cases);
-    let with = |last: &str| [&cases[..45], &[last.to_owned()]].concat();
-    let quoted = format!("'{}'", cases[45]);
+    let with = |last: &str| [&cases[..48], &[last.to_owned()]].concat();
+    let quoted = format!("'{}'", cases[48]);
     let rows = [
         (
-            cases[..45].to_vec(),
-            "MOUNT_CASE lists 45 cases that mount, not forty-six".to_owned(),
+            cases[..48].to_vec(),
+            "MOUNT_CASE lists 48 cases that mount, not forty-nine".to_owned(),
         ),
         (
             [&cases[..], &["bind::another::case".to_owned()]].concat(),
-            "MOUNT_CASE lists 47 cases that mount, not forty-six".to_owned(),
+            "MOUNT_CASE lists 50 cases that mount, not forty-nine".to_owned(),
         ),
         (
             with(&cases[1]),

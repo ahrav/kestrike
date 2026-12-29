@@ -15,8 +15,8 @@ use std::os::unix::fs::FileExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use super::bringup::{
@@ -25,14 +25,16 @@ use super::bringup::{
 };
 use super::burst::{Burst, BurstError, BurstRefusal, BurstReport, Link, Port, Unproven};
 use super::dataplane::{
-    DataplaneError, SOURCE_PORTS, StartupReport, allowed_devices, claim, controls, current,
+    DataplaneError, SOURCE_PORTS, StartupReport, Stop, allowed_devices, claim, controls, current,
     stations, stop_functions, stop_port,
 };
 use super::dataplane_tests::{COVERS, MOUNTS, UNSHOWN, bound, host, mappings};
 use super::dma::{DmaObserved, DmaPolicy, DmaReport, IovaMode};
 use super::ena::{EnaPort, Llq, PortError, PortReading, Unclosed};
+use super::ena_reset::tests::Card;
 use super::ena_reset_log_tests::dpdk_lines_leave_standard_error;
 use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
+use super::frame_held_tests;
 use super::handoff::Handoff;
 use super::handoff::tests::{DEADLINE, Kept, tally};
 use super::hosted::{self, Counts, Given, Locked, Ran, Record, Streams};
@@ -40,12 +42,16 @@ use super::mempool::{MempoolError, OpsState, PacketMempool, Role};
 use super::mock::{self, MockPool};
 use super::pci::{BUS_MASTER, Command, Function};
 use super::pci_tests::{Dir, function_files};
+use super::pin::{self, PinError, PinStep};
+use super::pin_tests::{Event, Made, Setter};
 use super::recovery::RecoveryWatch;
 use super::registration::{
     ArenaRegistration, DeviceId, DeviceLease, DeviceStopped, RegistrationError, RegistrationStep,
     Retained, Unregistered,
 };
-use super::registration_tests::{Call, Fake, Recorder, new_arena, ready, register, watchdog};
+use super::registration_tests::{
+    Call, Fake, PinScript, Recorder, new_arena, ready, register, watchdog,
+};
 use super::watchdog::{Supervisor, Watchdog};
 use super::watchdog_tests::{self, scripted};
 use super::wire::{Station, Wire, WireError};
@@ -60,7 +66,15 @@ use crate::storage::{
 };
 
 mod boot_mark;
+mod card;
+mod frame_held;
+mod pin_order;
 mod runner;
+
+/// The bytes of one page the made library takes.
+const LIBRARY_PAGE: usize = 2 << 20;
+/// The pages the made library takes inside the environment's initialization, at addresses no arena of a case holds.
+const STARTED: [usize; 2] = [0x7000_0000_0000, 0x7000_0000_0000 + LIBRARY_PAGE];
 
 /// The acquisition order.
 pub(super) const UP: [Stage; 16] = [
@@ -128,6 +142,8 @@ pub(super) enum Plant {
     /// The teardown watchdog's deadline passes inside the environment's
     /// finish, behind its first finalizer.
     ExpireInFinish,
+    /// A watchdog of the start's own expires ahead of the undo and asks the supervisor, and the release is handed another, armed and not expired, in its place: a release that goes on behind the watchdog's expiry.
+    ExpiryUnheeded,
     /// The scripted clock reaches the teardown watchdog's deadline ahead of
     /// the release stage with the worker left in its wait, so no expiry is
     /// published: only a check that reads the clock finds the deadline.
@@ -226,6 +242,8 @@ pub(super) enum Seen {
     Failed,
 }
 
+const ENI: &str = "0000:00:06.0";
+
 /// The code the planted unmap refusals return.
 const KEPT: OsCode = OsCode(libc::EBUSY);
 
@@ -237,12 +255,16 @@ const CLOSE_STATUS: i32 = -libc::EIO;
 pub(super) struct Steps {
     ups: AtomicUsize,
     downs: AtomicUsize,
+    /// The registrations the release undid: the calls of the registration's undo that returned unregistered.
+    undone: AtomicUsize,
     /// How often a start asked the stages to show the scripted function's bus mastering off, which it owes where it ends with no stop of a port proven.
     clears: AtomicUsize,
     /// One more than the release steps recorded where a start first asked that; zero until then.
     asked: AtomicUsize,
     /// The scripted function's command register where the stages dropped, beside [`LEFT`]; zero until then.
     left: AtomicU32,
+    /// The platform log of a hosted start's arena.
+    memory: OnceLock<Log>,
 }
 
 /// Marks a command register [`Steps`] holds, whose own value may be zero.
@@ -263,6 +285,16 @@ impl Steps {
     /// The release steps recorded where a start first asked the stages to show the scripted function's bus mastering off: zero for an ask ahead of everything the release gives back. `None` where no start asked.
     pub(super) fn asked_at(&self) -> Option<usize> {
         self.asked.load(Ordering::SeqCst).checked_sub(1)
+    }
+
+    /// The registrations the release undid.
+    pub(super) fn undone(&self) -> usize {
+        self.undone.load(Ordering::SeqCst)
+    }
+
+    /// The platform log of the hosted start's arena: its maps and unmaps, and the mappings that stand.
+    pub(super) fn memory(&self) -> &Log {
+        (self.memory.get()).expect("a hosted start built its platform")
     }
 
     /// The scripted function's command register as the stages left it where they dropped; `None` while they stand.
@@ -304,6 +336,12 @@ pub(super) struct Script {
     pub(super) unwritable: Cell<bool>,
     /// Whether the scripted host stands in the physical-address posture, where a case sets it: no IOMMU, with a physical address for every page. The registration's stage then expects the policy that admits that posture.
     pub(super) physical: Cell<bool>,
+    /// The made kernel and library the start's pin runs over, where a case sets them. With none, the pin's step pins nothing and the scripted DMA port answers that every range is pinned.
+    pub(super) made: RefCell<Option<Made>>,
+    /// Whether both roads on which the kernel moves a huge page stand open on the scripted host, where a case sets it: the scripted DMA port then judges that host's own kernel files.
+    pub(super) movable: Cell<bool>,
+    /// The supervisor a hosted start's rig gives the start, where a case sets one; else the start's recording supervisor.
+    pub(super) supervisor: RefCell<Option<Arc<dyn Supervisor>>>,
     /// The mount table the scripted claim writes over its own, where a case sets one: `Some(None)` removes the table.
     pub(super) table: RefCell<Option<Option<String>>>,
     log: RefCell<Vec<Step>>,
@@ -329,6 +367,9 @@ pub(super) struct Script {
     volume: Cell<bool>,
     /// What the release handed the stop of the allowed functions as the caller's stage's hold of the recorded controller, where the release called that stop.
     handed: Cell<Option<bool>>,
+    /// A case's act on the polling thread where the scripted port's driver refuses its stop: the driver's last act ahead of its failure's return, behind which the port asks its supervisor with no step of a case between.
+    pub(super) at_refused_stop: RefCell<Option<Box<dyn FnMut()>>>,
+    pub(super) card: Rc<Card>,
 }
 
 impl Script {
@@ -341,6 +382,7 @@ impl Script {
 
     /// Records the release `stage` and tells whether the script refuses it.
     fn down(&self, stage: ReleaseStage) -> bool {
+        self.card.released(stage);
         self.log.borrow_mut().push(Step::Down(stage));
         self.counted.downs.fetch_add(1, Ordering::SeqCst);
         self.plants(Plant::Refuse(stage)) || self.plants(Plant::Late(stage))
@@ -406,6 +448,8 @@ struct Scripted {
     readings: u32,
     /// How often this process's starts read the host's posture ahead of an arena.
     observations: u32,
+    /// The expired watchdog under [`Plant::ExpiryUnheeded`].
+    unheeded: Option<Watchdog>,
 }
 
 impl Scripted {
@@ -547,6 +591,10 @@ impl Stages<TestPlatform> for Scripted {
         if self.script.physical.get() {
             self.fake.physical();
         }
+        if self.script.movable.get() {
+            frame_held_tests::open(&self.host.0);
+            self.fake.over(&self.host.0);
+        }
         self.observations += 1;
         DmaObserved::read(&self.fake)
     }
@@ -633,9 +681,24 @@ impl Stages<TestPlatform> for Scripted {
         reservation
             .expect("the start holds its reservation")
             .spent();
+        // The native initialization maps the libraries' first pages, whatever it then returns.
+        if let Some(made) = self.script.made.borrow().as_ref() {
+            for page in STARTED {
+                made.library.take(page, LIBRARY_PAGE);
+            }
+            made.started();
+            // As the environment's own initialization does at its native step's return: a page hold the pin refused names the failure, and behind a step that returned 0 the environment goes back live and not ready.
+            if let Some(unheld) = pin::refused() {
+                return match refused {
+                    true => Err(EnvError::Pin(unheld)),
+                    false => Ok(Environment::unready(unheld)),
+                };
+            }
+        }
         if refused {
             return Err(EnvError::Init(-libc::ENOMEM));
         }
+        self.script.card.probed();
         Ok(Environment::detached())
     }
 
@@ -706,9 +769,21 @@ impl Stages<TestPlatform> for Scripted {
             true => CLOSE_STATUS,
             false => 0,
         };
+        let mut at_refused = self.script.at_refused_stop.take();
+        let card = Rc::clone(&self.script.card);
         let port = port
             .leased(registration.device_attached())
-            .driver_stop(move |_| if unproven { -libc::EIO } else { 0 })
+            .device(Rc::clone(&card))
+            .driver_stop(move |_| {
+                if !unproven {
+                    card.driver_stopped();
+                    return 0;
+                }
+                if let Some(act) = at_refused.as_mut() {
+                    act();
+                }
+                -libc::EIO
+            })
             .driver_close(move || closed);
         Ok(match self.script.reset.get() {
             // The placement is the detached port's own, so the port's report stays as it was.
@@ -832,6 +907,7 @@ impl Stages<TestPlatform> for Scripted {
         }
         let role = receive.ops().role();
         assert_eq!(role, Role::Receive, "the port starts over its receive pool");
+        self.script.card.started();
         let eni = &mappings.eni.as_ref().unwrap().eni;
         Ok(StartupReport {
             dma: registration.report(),
@@ -927,7 +1003,7 @@ impl Stages<TestPlatform> for Scripted {
         _: &Environment,
         mappings: &Mappings,
         controller: bool,
-    ) -> Result<(), Unproven> {
+    ) -> Result<(), String> {
         // The call is recorded first, so a case reads from the script's log whether the release called the stop at all.
         let refused = self.script.down(ReleaseStage::PortStop);
         self.script.handed.set(Some(controller));
@@ -952,7 +1028,11 @@ impl Stages<TestPlatform> for Scripted {
                 config.write_all_at(&PROBED.to_le_bytes(), 4).unwrap();
             });
         }
-        stop_functions([Ok((function, held))])
+        let stop = match held {
+            true => Stop::Reset(Rc::clone(&self.script.card)),
+            false => Stop::Read,
+        };
+        stop_functions([(ENI, Ok((function, stop)))])
     }
 
     fn claims(&self) -> bool {
@@ -1000,6 +1080,12 @@ impl Stages<TestPlatform> for Scripted {
         self.armed += 1;
         match self.script.plant.get() {
             Some(Plant::NoWatchdog) => Err(std::io::ErrorKind::WouldBlock.into()),
+            Some(Plant::ExpiryUnheeded) => {
+                let (expired, clock) = scripted(Arc::clone(&supervisor));
+                assert!(clock.pass(), "the deadline passed ahead of the undo");
+                self.unheeded = Some(expired);
+                Watchdog::arm(deadline, supervisor)
+            }
             Some(
                 expiry @ (Plant::Expire(_)
                 | Plant::ExpireInFinish
@@ -1029,6 +1115,8 @@ impl Stages<TestPlatform> for Scripted {
             self.fake.fail(Call::SpdkUnregister, libc::EIO);
         }
         let undone = registration.unregister(watchdog);
+        let unregistered = usize::from(undone.is_ok());
+        (self.script.counted.undone).fetch_add(unregistered, Ordering::SeqCst);
         self.script.late_in(ReleaseStage::Undo);
         self.expire_ahead_of(ReleaseStage::PortClose);
         self.cross_ahead_of(ReleaseStage::PortClose);
@@ -1088,6 +1176,32 @@ impl Stages<TestPlatform> for Scripted {
             self.script.down(ReleaseStage::PayloadPool);
         }
         released
+    }
+
+    fn pin(&mut self, arena: &BufferArena<TestPlatform>) -> Result<bool, PinError> {
+        let made = self.script.made.borrow();
+        let Some(made) = made.as_ref() else {
+            return Ok(false);
+        };
+        let journal = made.journal.clone();
+        self.fake.pins(PinScript {
+            pin: Box::new(pin::arena),
+            unpin: Box::new(pin::release),
+            read: Box::new(move |va, len| journal.frame(va, len)),
+        });
+        let backing = arena.backing();
+        made.begin(backing.base().as_ptr().addr(), backing.extent())
+    }
+
+    fn unpin(&mut self, arena: &BufferArena<TestPlatform>, ring: bool) {
+        if self.script.made.borrow().is_none() {
+            return;
+        }
+        if ring {
+            return pin::end();
+        }
+        let backing = arena.backing();
+        pin::release(backing.base().as_ptr().addr(), backing.extent());
     }
 
     fn native_log(&mut self) -> Option<String> {
@@ -1365,6 +1479,7 @@ impl Process {
                 custody: Custody::default(),
                 readings: 0,
                 observations: 0,
+                unheeded: None,
             },
             caller: Caller {
                 script: Rc::clone(&script),
@@ -1540,7 +1655,7 @@ pub(super) fn hosted_started(
     prepare: impl FnOnce(&Process) -> Hooks + Send + 'static,
     counts: &Counts,
     at_ready: impl FnOnce(&Record, &hosted::Handle) -> Result<(), hosted::Unserved>,
-) -> Ran {
+) -> Option<Ran> {
     hosted_started_in(process_latch(), given, lock, prepare, counts, at_ready)
 }
 
@@ -1552,7 +1667,7 @@ pub(super) fn hosted_started_in(
     prepare: impl FnOnce(&Process) -> Hooks + Send + 'static,
     counts: &Counts,
     at_ready: impl FnOnce(&Record, &hosted::Handle) -> Result<(), hosted::Unserved>,
-) -> Ran {
+) -> Option<Ran> {
     let reserve = move || Reservation::of(latch);
     let bench = bench(latch, prepare);
     hosted::started(given, lock, reserve, bench, counts, at_ready)
@@ -1616,6 +1731,61 @@ pub(super) fn run_in_scratch(id: &str, deadline: Duration, body: impl FnOnce()) 
     removed.unwrap_or_else(|error| panic!("remove {}: {error}", root.display()));
 }
 
+/// Runs `body`, then runs test `id` again in a fresh child. The child's mode-0777 `TMPDIR` triggers the scratch-base fallback under `HOME`. Tests that compare a fixture root's parent with the checked base can therefore detect a root created under `TMPDIR`.
+///
+/// The helper removes the child's two directories once the child is reaped, whatever its outcome. Where `ExactChild::spawn` fails or `finish` returns `Outcome::Unreaped`, a process may still use them: the helper keeps both and names their root in the panic message.
+pub(super) fn also_under_a_refused_temporary_directory(id: &str, body: impl FnOnce()) {
+    use crate::exact_child::{ExactChild, Outcome, credited, entered, is_child, report};
+    use crate::scratch::{HOME_BASE, checked, own_dir};
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let caller = std::thread::current();
+    let declared = "the test on this thread declares another ID";
+    assert_eq!(caller.name(), Some(id), "{declared}");
+    if is_child(id) {
+        report(&entered(id));
+        return body();
+    }
+    body();
+    let user = crate::bind::fixture::euid();
+    let home = PathBuf::from(std::env::var_os("HOME").expect("premise: HOME is set"));
+    let private = home.join(HOME_BASE);
+    crate::bind::prepare_state_dir(&private, user).expect("premise: a private home fallback");
+    // `root` uses the fallback's canonical path, so `open` equals the level the check names on refusal.
+    let private = checked(&private, user).expect("premise: the home fallback passes the check");
+    let root = own_dir(&private, "refused-temp", 0o700);
+    let [open, stand_in] = ["open", "home"].map(|name| {
+        let dir = root.join(name);
+        let mut private = std::fs::DirBuilder::new();
+        private.mode(0o700).create(&dir).unwrap();
+        dir
+    });
+    std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let refused = checked(&open, user);
+    let env = [("TMPDIR", open.as_os_str()), ("HOME", stand_in.as_os_str())];
+    let within = Duration::from_secs(60);
+    let kept = || format!("its directories are kept at {}", root.display());
+    let started = ExactChild::spawn(id, &env);
+    let child = started.unwrap_or_else(|error| panic!("spawn {id}: {error}; {}", kept()));
+    let outcome = child.finish(std::time::Instant::now() + within);
+    if let Outcome::Unreaped { .. } = outcome {
+        panic!("{id} in a fresh child: {outcome:?}; {}", kept());
+    }
+    let left = std::fs::read_dir(&open).map(Iterator::count);
+    let removed = std::fs::remove_dir_all(&root);
+    assert_eq!(
+        refused,
+        Err(open),
+        "premise: the check refuses the child's temporary directory"
+    );
+    assert!(credited(id, &outcome), "{id} in a fresh child: {outcome:?}");
+    assert_eq!(
+        left.ok(),
+        Some(0),
+        "the refused temporary directory's entries"
+    );
+    removed.unwrap_or_else(|error| panic!("remove {}: {error}", root.display()));
+}
+
 /// A latch of a scripted process that several hosted starts share, as the
 /// starts of one process share its one environment.
 pub(super) fn process_latch() -> &'static AtomicBool {
@@ -1645,13 +1815,40 @@ pub(super) fn hosted_start_observed(
     observer: impl FnOnce() -> Box<dyn hosted::runtime::Observer> + Send + 'static,
 ) -> Result<hosted::Runtime, hosted::StartError> {
     let reserve = move || Reservation::of(latch);
-    hosted::runtime::start_over(config, reserve, move |_| {
+    hosted::runtime::start_over(config, reserve, scripted_rig(latch, prepare, observer))
+}
+
+/// `hosted_unwatched` waits for the polling thread to finish, then returns the shell's final `Option<Told>`.
+pub(super) fn hosted_unwatched(
+    config: hosted::Config,
+    latch: &'static AtomicBool,
+    prepare: impl FnOnce(&Script) -> Box<dyn FnMut(u64)> + Send + 'static,
+) -> Option<hosted::runtime::Told> {
+    let reserve = move || Reservation::of(latch);
+    let rig = scripted_rig(latch, prepare, || Box::new(()));
+    hosted::runtime::unwatched(config, reserve, rig)
+}
+
+/// The polling thread of [`hosted_start_observed`] invokes the returned closure to build the rig.
+fn scripted_rig(
+    latch: &'static AtomicBool,
+    prepare: impl FnOnce(&Script) -> Box<dyn FnMut(u64)> + Send + 'static,
+    observer: impl FnOnce() -> Box<dyn hosted::runtime::Observer> + Send + 'static,
+) -> impl FnOnce(
+    &hosted::Config,
+) -> Result<hosted::runtime::Rig<Scripted, TestPlatform>, hosted::StartError>
++ Send
++ 'static {
+    move |_| {
         let process = Process::under(latch);
         let between = prepare(&process.script);
+        let platform = TestPlatform::heap(4096);
+        let _ = process.script.counted.memory.set(platform.log());
+        let recording: Arc<dyn Supervisor> = process.supervisor;
         Ok(hosted::runtime::Rig {
             stages: process.stages,
-            platform: TestPlatform::heap(4096),
-            supervisor: process.supervisor,
+            platform,
+            supervisor: (process.script.supervisor.take()).unwrap_or(recording),
             mappings: process.inventory,
             guard: None,
             // The scripted stages' port has no device behind it, and a service of it calls into native libraries that never started.
@@ -1661,7 +1858,7 @@ pub(super) fn hosted_start_observed(
             between,
             crossed: Box::new(|_, _| {}),
         })
-    })
+    }
 }
 
 /// The hosted runtime's start from `config` on the public start's own path,
@@ -2973,6 +3170,7 @@ fn a_dma_policy_that_admits_no_address_mode_refuses_the_start_ahead_of_every_sta
     let forbidden = StartError::Dma(DmaObserved {
         guest_iommu: Some(false),
         vfio_no_iommu: Some(true),
+        movable: None,
     });
     assert_eq!(forbidden.stage(), None);
     assert_eq!(refused, forbidden);
@@ -4250,13 +4448,16 @@ fn native_state() -> PathBuf {
 #[test]
 fn the_native_binding_s_state_directory_is_an_entry_of_the_checked_scratch_base() {
     use std::os::unix::fs::MetadataExt;
-    let state = native_state();
-    let base = crate::bind::fixture::disk_temp_base();
-    let mode = std::fs::metadata(&state).map(|entry| entry.mode());
-    let _ = std::fs::remove_dir_all(&state);
-    assert_eq!(state.parent(), Some(base.as_path()), "the case's base");
-    let mode = mode.expect("the state directory reads");
-    assert_eq!(mode & 0o077, 0, "the state directory: {mode:o}");
+    const ID: &str = "native::bringup_tests::the_native_binding_s_state_directory_is_an_entry_of_the_checked_scratch_base";
+    also_under_a_refused_temporary_directory(ID, || {
+        let state = native_state();
+        let base = crate::bind::fixture::disk_temp_base();
+        let mode = std::fs::metadata(&state).map(|entry| entry.mode());
+        let _ = std::fs::remove_dir_all(&state);
+        assert_eq!(state.parent(), Some(base.as_path()), "the case's base");
+        let mode = mode.expect("the state directory reads");
+        assert_eq!(mode & 0o077, 0, "the state directory: {mode:o}");
+    });
 }
 
 /// The process's own binding through the public entry, in a child process,
@@ -4289,6 +4490,7 @@ fn the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_
                 config,
                 inventory,
                 MarkKeeper::Start(&lock),
+                None,
                 Arc::new(Recorder::new()),
                 &lines,
                 platform,
@@ -4306,6 +4508,14 @@ fn the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_
             ended.body.err()
         };
         // The stale start carries a configuration the arena refuses, so a start that passed the inventory's check would end at that refusal, ahead of the arena and of the environment's probe.
+        // A start whose policy admits a host with no IOMMU takes the directory for its device memory from its caller.
+        let mut listed = config();
+        listed.dma.allow_no_iommu = true;
+        let unheld = start(&listed, &mappings(false));
+        assert!(
+            matches!(unheld, Some(StartError::Unheld)),
+            "a listed start that is handed no files: {unheld:?}"
+        );
         let mut invalid = config();
         invalid.arena.pools = &[];
         let stale = start(&invalid, &mappings(false));
@@ -4563,4 +4773,51 @@ fn a_start_gives_its_port_its_writer_for_the_reset_log_and_a_start_with_none_lea
         assert_eq!(link, Some(Link::Down), "the scripted restart failed");
         assert_eq!(took, LOG, "descriptor 2 with no writer");
     });
+}
+
+#[test]
+fn a_short_pool_s_words_come_for_a_held_start_whose_arena_s_mapping_ended_for_want_of_pages() {
+    use crate::storage::{ArenaFailure, InitError, InitPhase, OsCode, Region};
+
+    let scratch = crate::bind::ScratchStart::new("short-pool");
+    let start = scratch.lock.held_start(scratch.pool()).unwrap();
+    let free = crate::bind::NodePages::read(&crate::bind::Host::system());
+    let ended = |code: i32| Ended::<(), ()> {
+        body: Err(StartError::Arena(ArenaFailure {
+            error: InitError::Os {
+                phase: InitPhase::Map,
+                region: Region::Buffers,
+                code: OsCode(code),
+            },
+            retained: None,
+        })),
+        release: Ok(super::ReleaseReport::default()),
+    };
+    let config = config();
+    let arena = config.arena.validate().unwrap();
+    let wanted = arena.backing_len() / arena.hugepage().bytes();
+    let words = super::short_pool(&config, &ended(libc::ENOMEM), Some(&start), &free).unwrap();
+    let opens = format!("the hugepage pool {} ", scratch.pool().display());
+    let asked = format!("the arena takes {wanted} pages of 2097152 bytes and ");
+    assert!(
+        words.starts_with(&opens) && words.contains(&asked),
+        "{words}"
+    );
+
+    assert_eq!(
+        super::short_pool(&config, &ended(libc::ENOMEM), None, &free),
+        None
+    );
+    assert_eq!(
+        super::short_pool(&config, &ended(libc::EINVAL), Some(&start), &free),
+        None
+    );
+    let served = Ended::<(), ()> {
+        body: Ok(()),
+        release: Ok(super::ReleaseReport::default()),
+    };
+    assert_eq!(
+        super::short_pool(&config, &served, Some(&start), &free),
+        None
+    );
 }

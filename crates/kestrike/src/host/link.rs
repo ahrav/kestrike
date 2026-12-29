@@ -22,8 +22,7 @@
 //!
 //! Invariants:
 //!
-//! - ONE-ENCODING: an absent field has a clear presence bit and zero-filled bytes. [`decode`] accepts exactly the
-//!   encodings [`encode`] and [`encode_status`] write, so a decoded message re-encodes to the bytes it came from. A
+//! - ONE-ENCODING: an absent field has a clear presence bit and zero-filled bytes. A
 //!   short, long or wrong-version encoding, an unknown kind or label byte and a field outside its type each return
 //!   a typed [`LinkError`].
 //! - BOUNDED: every message has a fixed length or a length bounded by [`REQUEST_MAX`]. The inbox holds at most
@@ -49,7 +48,7 @@
 
 use std::collections::VecDeque;
 use std::num::NonZeroU64;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
 use super::agent::Agent;
@@ -57,13 +56,14 @@ use super::exit::{Exit, Rerun};
 use crate::failover::detect::host::Revalidated;
 use crate::failover::records::{Host, VOLUME, VolumeId};
 use crate::failover::report::{
-    ENTRY_9, ENTRY_10, ENTRY_11, ENTRY_LEN, Ended, Phase, ReportError, VolumeEntry, tables,
+    ENTRY_9, ENTRY_10, ENTRY_11, ENTRY_12, ENTRY_13, ENTRY_LEN, Ended, Phase, ReportError,
+    VolumeEntry, tables,
 };
 use crate::failover::retire::Target;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 
-pub const VERSION: u16 = 12;
-const _: () = assert!(crate::failover::report::SCHEMA == 11 && ENTRY_LEN == 548 && VERSION == 12);
+pub const VERSION: u16 = 14;
+const _: () = assert!(crate::failover::report::SCHEMA == 13 && ENTRY_LEN == 611 && VERSION == 14);
 pub const REQUEST_MAX: usize = 128;
 pub const INBOX: usize = 8;
 
@@ -78,7 +78,8 @@ const PRESENT: u8 = TENURE | TARGET | REPORT_AGE | READ_AGE | ENTRY | SAMPLED;
 
 const TARGET_LEN: usize = 8 + 8 + 4;
 pub const STATUS_LEN: usize = status_len(VERSION);
-pub const READS: (u16, u16) = (10, 12);
+pub const READS: (u16, u16) = (10, 14);
+pub const STATUS_MOST: usize = status_len(READS.1);
 
 type EntryDecoder = fn(&mut In<'_>, bool) -> Result<Option<VolumeEntry>, LinkError>;
 
@@ -87,6 +88,8 @@ const fn status_form(version: u16) -> Option<(usize, u16, EntryDecoder, bool)> {
         10 => Some((ENTRY_9, 9, entry::<ENTRY_9>, false)),
         11 => Some((ENTRY_10, 10, entry::<ENTRY_10>, false)),
         12 => Some((ENTRY_11, 11, entry::<ENTRY_11>, true)),
+        13 => Some((ENTRY_12, 12, entry::<ENTRY_12>, true)),
+        14 => Some((ENTRY_13, 13, entry::<ENTRY_13>, true)),
         _ => None,
     }
 }
@@ -742,6 +745,7 @@ struct Slots {
     /// True while a slot holds an untaken status. Each side writes it while it holds `slots`.
     full: AtomicBool,
     slots: Mutex<[Option<Status>; 2]>,
+    other_version: AtomicU64,
 }
 
 impl StatusCell {
@@ -769,6 +773,17 @@ impl StatusCell {
     /// the turn it was taken for, before that turn seals a report.
     pub fn waiting(&self) -> bool {
         self.0.full.load(Ordering::Relaxed)
+    }
+
+    /// Each call records one other-version status frame in the cell's count, which saturates at `u64::MAX`.
+    pub fn count_other_version(&self) {
+        let add = |count: u64| Some(count.saturating_add(1));
+        let _ = (self.0.other_version).try_update(Ordering::Relaxed, Ordering::Relaxed, add);
+    }
+
+    /// Each take returns the other-version frame count accumulated since the previous take.
+    pub fn take_other_version(&self) -> u64 {
+        self.0.other_version.swap(0, Ordering::Relaxed)
     }
 
     /// `take` returns one status written since the last take that left the cell empty, the first slot's ahead of

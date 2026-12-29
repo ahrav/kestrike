@@ -149,6 +149,7 @@ fn a_fence_is_a_result_only_with_an_own_preempt_that_succeeded_between_two_repor
         (Some(Raw::Nvme(262)), "Nvme(262)"),
         (Some(Raw::Kernel(0)), "Kernel(0)"),
         (Some(Raw::Kernel(16)), "Kernel(16)"),
+        (Some(Raw::Unsent), "Unsent"),
         (None, "no terminal"),
     ] {
         let given = judged(&|all| all[1].status = status);
