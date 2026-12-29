@@ -153,11 +153,39 @@ pub struct VfioPosture {
     pub allow_no_iommu: bool,
 }
 
+impl VfioPosture {
+    /// The first string lists possible refusal causes; the second gives the corresponding remedies.
+    pub fn refusal(self, program: &str, word: &str) -> (String, String) {
+        let carried = match self.allow_no_iommu {
+            true => "carries",
+            false => "carries no",
+        };
+        let cause = format!(
+            "one of these holds: the IOMMU class /sys/class/iommu, the mount table or \
+             /sys/module/vfio/parameters/enable_unsafe_noiommu_mode could not be read; the host \
+             has no guest IOMMU, and that parameter is not Y or the command gives no {word}; the \
+             host has a guest IOMMU and the parameter reads Y; the vfio-pci driver is not loaded. \
+             The command {carried} {word}"
+        );
+        let remedy = format!(
+            "where a mount covers one of those entries or the mount table cannot be read, run \
+             {program} in the host's own mount namespace; otherwise load vfio-pci where it is not \
+             loaded; a change of /sys/module/vfio/parameters/enable_unsafe_noiommu_mode waits \
+             until every binding of this host is released: on a host with a guest IOMMU whose \
+             parameter reads Y, set it to N; on a host without one, set it to Y and give {word} \
+             only where the host stands on the no-IOMMU allowlist, and bind nothing on any other \
+             such host"
+        );
+        (cause, remedy)
+    }
+}
+
 /// The ENI's first check hands its second the record the bind writes and
 /// what the resolution saw.
 struct EniChecked {
     binding: EniBinding,
     seen: Sighting,
+    mark: Marked,
 }
 
 /// A device's driver and override as last observed.
@@ -407,6 +435,10 @@ pub enum BindError {
         error: Option<io::Error>,
         state: DeviceState,
     },
+    EarlierKept {
+        error: io::Error,
+        state: DeviceState,
+    },
 }
 
 impl fmt::Display for BindError {
@@ -422,6 +454,9 @@ impl fmt::Display for BindError {
                 error: None,
                 state,
             } => write!(f, "{step} did not take effect; device now {state:?}"),
+            Self::EarlierKept { error, state } => {
+                write!(f, "mappings failed: {error}; device now {state:?}")
+            }
             Self::Identity(IdentityError::OpenFile(namespace)) => write!(
                 f,
                 "{self:?}: the kernel counts an open file of {namespace} or of one of its \
@@ -526,7 +561,7 @@ impl VfioUnbind<'_> {
 pub const RELEASE_SCOPE: &str = "kestrike-bind release revalidates the recorded BDF, the host's \
 instance and boot identity, the module manifest, the controller's PCI vendor and device ID against the \
 record and the identity table of the recorded kind, the ENI's PCI vendor and device ID against the \
-supported ENA IDs, the driver state, the network device of an ENI on its recorded driver against the recorded MAC, and the guards, and refuses a device another given owner's state directory records; a controller on \
+supported ENA IDs, the driver state, the network device of an ENI on its recorded driver against the recorded MAC, and the guards, and refuses a device another given owner's state directory records, except that over a record of format 5 a device whose function has left its address is passed over with no question to another record; a controller on \
 vfio-pci reports no NVMe serial, so over a record of format 4 release identifies the volume by those facts \
 alone, and over one of format 5 by the record's mark as well";
 
@@ -1461,6 +1496,26 @@ impl<K: Kernel> Binder<K> {
             .map_err(|_| BindError::Eni(EniError::Unverifiable("version")))?;
         let ip = self.start_ip();
         let (found, net, seen) = self.eni_preflight(eni, posture, None, ip, read)?;
+        let function = self
+            .function(&found.bdf)
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::NotFound => BindError::Eni(EniError::NotFound),
+                _ => BindError::Eni(EniError::Attribute("device")),
+            })?;
+        // The record's mark names the directory this descriptor holds, so the
+        // device that carries the ENI's MAC must sit on that directory once
+        // it is open.
+        let device = (self.host.sys.join("class/net"))
+            .join(&found.netdev)
+            .join("device");
+        if !self
+            .host
+            .netdev_carries_on(&found.netdev, found.mac, &found.bdf)
+            || !fs::metadata(device).is_ok_and(|on| function.is(&on).unwrap_or(false))
+        {
+            return Err(BindError::Changed);
+        }
+        let mark = Host::held_mark(&function);
         if !net.holds(found.ipv4) {
             return Err(BindError::Eni(EniError::Attribute("local-ipv4s")));
         }
@@ -1474,7 +1529,11 @@ impl<K: Kernel> Binder<K> {
             net,
             next_hops: Vec::new(),
         };
-        Ok(EniChecked { binding, seen })
+        Ok(EniChecked {
+            binding,
+            seen,
+            mark,
+        })
     }
 
     /// Repeats the first check's resolution, network-state and VFIO checks
@@ -1494,7 +1553,7 @@ impl<K: Kernel> Binder<K> {
         // so their 30-second run deadlines from spawn exclude the bind's
         // work between the two checks.
         let ip = self.start_ip();
-        let EniChecked { binding, seen } = checked;
+        let EniChecked { binding, seen, .. } = checked;
         let found = &binding.eni;
         let original = DeviceState {
             bdf: found.bdf.clone(),
@@ -1761,8 +1820,9 @@ impl<K: Kernel> Binder<K> {
                     .device
                     .map(|device| {
                         self.preflight(&device, request.posture, false, asked).map(
-                            |(controller, original, claim, ..)| {
-                                (device, controller, original, claim)
+                            |(controller, original, claim, _, function)| {
+                                let mark = Host::held_mark(&function);
+                                (device, controller, original, claim, mark)
                             },
                         )
                     })
@@ -1794,7 +1854,7 @@ impl<K: Kernel> Binder<K> {
         })?;
         let bdfs: Vec<&str> = controller
             .iter()
-            .map(|(_, found, _, _)| found.bdf.as_str())
+            .map(|(_, found, ..)| found.bdf.as_str())
             .chain(
                 eni.iter()
                     .map(|(_, checked)| checked.binding.eni.bdf.as_str()),
@@ -1809,7 +1869,7 @@ impl<K: Kernel> Binder<K> {
             .collect::<Result<Vec<_>, _>>()?;
         let held = || true;
         let consulted: Vec<Consulted<'_>> = (controller.iter())
-            .map(|(_, found, _, _)| (found.bdf.as_str(), found.serial.as_str()))
+            .map(|(_, found, ..)| (found.bdf.as_str(), found.serial.as_str()))
             .chain(eni.iter().map(|(_, checked)| {
                 let eni = &checked.binding.eni;
                 (eni.bdf.as_str(), eni.id.as_str())
@@ -1844,7 +1904,7 @@ impl<K: Kernel> Binder<K> {
         let (instance, boot) = self.host.shown_instance_and_boot().ok_or(BindError::Host)?;
         let nvme = controller
             .as_ref()
-            .map(|(device, controller, original, _)| {
+            .map(|(device, controller, original, ..)| {
                 Ok::<_, BindError>(NvmeBinding {
                     volume: volume_id_of(device.volume)
                         .ok_or(BindError::Identity(IdentityError::VolumeId))?,
@@ -1860,16 +1920,18 @@ impl<K: Kernel> Binder<K> {
                 })
             })
             .transpose()?;
-        let mark = |bdf: &str| {
+        let marked = |mark: Marked, bdf: &str| {
             let unmarked = || BindError::Unmarked {
                 bdf: bdf.to_owned(),
             };
-            self.host.instance_mark(bdf).ok_or_else(unmarked)
+            mark.ok_or_else(unmarked)
         };
         let marks = Marks {
-            nvme: (nvme.as_ref().map(|n| mark(&n.bdf))).transpose()?,
+            nvme: (controller.as_ref())
+                .map(|(_, found, .., mark)| marked(*mark, &found.bdf))
+                .transpose()?,
             eni: (eni.as_ref())
-                .map(|(_, checked)| mark(&checked.binding.eni.bdf))
+                .map(|(_, checked)| marked(checked.mark, &checked.binding.eni.bdf))
                 .transpose()?,
         };
         let mappings = Mappings {
@@ -1902,14 +1964,18 @@ impl<K: Kernel> Binder<K> {
         if let Err(error) = checkpoint::step("publish", "", || {
             mappings.write_in(lock.directory(), record)
         }) {
-            let error = match earlier
-                .as_ref()
-                .map(|earlier| earlier_again(earlier, &error))
-            {
-                Some(Err(both)) => both,
-                _ => error,
+            let Some(earlier) = &earlier else {
+                return Err(unkept(error));
             };
-            return Err(unkept(error));
+            let error = earlier_again(earlier, &error).err().unwrap_or(error);
+            let kept = (lock.mappings()).is_ok_and(|record| record.boot == earlier.boot);
+            return Err(match kept {
+                true => BindError::EarlierKept {
+                    error,
+                    state: self.state(mappings.first_bdf()),
+                },
+                false => unkept(error),
+            });
         }
         let mut moved = Vec::new();
         let exchanged = || {
@@ -1922,9 +1988,6 @@ impl<K: Kernel> Binder<K> {
             }
             Ok(())
         };
-        let controller = controller.map(|(device, found, original, claim)| {
-            (device, found, original, claim, mappings.marks.nvme)
-        });
         let eni = eni.map(|(wanted, checked)| (wanted, checked, mappings.marks.eni));
         if let Err(error) = self
             .move_recorded(request, controller, eni, &mut moved, read, asked)
@@ -3195,7 +3258,11 @@ impl<K: Kernel> Binder<K> {
         detached: bool,
         mut left: Vec<Left>,
     ) -> Result<Vec<Left>, BindError> {
-        if let Some(eni) = &mappings.eni {
+        let restored = |left: &[Left]| {
+            let stands = |eni: &&EniBinding| !left.iter().any(|left| left.bdf == eni.eni.bdf);
+            mappings.eni.as_ref().filter(stands)
+        };
+        if let Some(eni) = restored(&left) {
             (self.host.leader_network("network")).map_err(BindError::Eni)?;
             let named = names::check(&self.host)
                 .map_err(|refusal| BindError::Eni(EniError::Names(refusal)))?;
@@ -3262,9 +3329,7 @@ impl<K: Kernel> Binder<K> {
             .iter()
             .map(|bdf| checkpoint::guard(bdf, || self.host.guard_group(&self.kernel, bdf)))
             .collect::<Result<Vec<File>, _>>()?;
-        if let Some(binding) = (mappings.eni.as_ref())
-            .filter(|binding| !left.iter().any(|left| left.bdf == binding.eni.bdf))
-        {
+        if let Some(binding) = restored(&left) {
             self.admit_ip()
                 .map_err(|error| self.network_failed(binding, error))?;
         }

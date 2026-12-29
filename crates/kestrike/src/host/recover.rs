@@ -50,7 +50,8 @@
 //!   EARLY-END status that `held_back_status` builds.
 //! - REQUEST-PARK: two ends of an incarnation ahead of serving park on a status that carries the report entry of
 //!   their request to retire: a fresh first acquisition's refusal that asks to retire (`fresh_request_status`,
-//!   which `incarnation::begin` builds) and a bring-up that ends short of `Live` with the request
+//!   which `incarnation::begin` builds for a role read of `Role::Fresh` and for a restart role's resumed first
+//!   acquisition) and a bring-up that ends short of `Live` with the request
 //!   (`short_request_status`, which `serve::ended_short` builds from the owner in its custody). The status names
 //!   no tenure and carries the request's `(g, owner, E)` as its target, which a holder of the status reads and no
 //!   report carries. Its entry holds the role `Owner` beside the fields its end observed (NO-INVENTED-VALUES),
@@ -79,8 +80,9 @@
 //!   another (`Retirement::admit`). The commit wrote `E = 1`: the request of the plain refusal of that bump
 //!   (`fresh::Check::Bump`) is admitted there, on the same shard, generation, owner and active volume, and the
 //!   request of that refusal inside `fresh::Check::Retention`, which names its exact target, is stale there. The
-//!   status confers nothing, as every report entry (`ReportsConferNoAuthority`). A restart's request to retire
-//!   parks on no such status: its incarnation hands the request to its caller (RETIRE-HANDED in `incarnation`).
+//!   status confers nothing, as every report entry (`ReportsConferNoAuthority`). The request to retire of a
+//!   restart's own sequence parks on no such status: its incarnation hands the request to its caller
+//!   (RETIRE-HANDED in `incarnation`).
 
 use super::agent::STALE_US;
 use super::cause::Cause;
@@ -101,7 +103,7 @@ use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{ControlPlane, InstanceId, Peer};
 use crate::failover::detect::host::Revalidated;
 use crate::failover::flip::{VolumeMismatch, volume_state};
-use crate::failover::fresh::resume::Hold;
+use crate::failover::fresh::resume::resumes;
 use crate::failover::fresh::{self, Refusals};
 use crate::failover::identity::Key as ReservationKey;
 use crate::failover::poll::Holder;
@@ -442,8 +444,8 @@ pub struct Ended<'a, D: Disk> {
     /// Whether a fresh first acquisition's refusal shows the record bumped, which selects the restart's role for the
     /// park: the flip target the refusal carries is past `E = 0`, or, for a refusal that carries no target, its check
     /// is one that follows the acknowledged bump with the record as the bump wrote it (`fresh::Check::restarts`), as
-    /// the fence's refusals that park are. A `fresh::Check::Restart` reads true as well: its record already stood
-    /// past `E = 0` when the attempt read it, and the attempt sent no bump of its own. A bump of unknown reply and
+    /// the fence's refusals that park are. A `fresh::Check::Restart` reads true as well: its record stood
+    /// past `E = 0` when the attempt read it. A bump of unknown reply and
     /// every other refusal ahead of the bump read false, the page cap that the record checks refuse and the host
     /// parks among them, as does
     /// every end of another sequence. Behind an acknowledged bump the records name the host for a restart.
@@ -566,7 +568,7 @@ where
                 .map(|(acquired, read)| {
                     let taken = serving(inputs, serving_clock(), acquired.0);
                     Taken {
-                        authority: enrolled(taken.authority, read.read()),
+                        authority: enrolled(taken.authority, read.read()).headed(inputs.head()),
                         enrolled: Some(Enrollment::of(read)),
                         ..taken
                     }
@@ -580,7 +582,7 @@ where
                     let (authority, fencing) =
                         ServingAuthority::activated(inputs.bounds(), serving_clock(), acquired.0);
                     Taken {
-                        authority: enrolled(authority, read.read()),
+                        authority: enrolled(authority, read.read()).headed(inputs.head()),
                         fencing,
                         lineage: false,
                         enrolled: Some(Enrollment::of(read)),
@@ -597,30 +599,28 @@ where
                 Ok(restarted) => return Ok(serving(inputs, serving_clock(), restarted)),
                 Err(refused) => refused,
             };
+            let mut exit = restart_exit(&refused);
+            let mut cause = Cause::Restart(refused.check.clone());
             if refused.check == Check::Unheld && resumes() {
                 let fresh = inputs::fresh(inputs);
                 let (shard, volume) = (inputs.shard(), inputs.holder().volume);
+                recovery.start(RecoveryKind::Fresh, now_us);
                 match fresh.resume(client, plane, local, &mut fencer, refusals) {
                     Ok(result) => {
-                        recovery.start(RecoveryKind::Fresh, now_us);
                         return result
                             .map(|activated| activated_by(inputs, serving_clock(), activated))
                             .map_err(|refused| fresh_end(&refused, shard, volume));
                     }
-                    Err(Hold::Records(error) | Hold::Page(error)) if client.withdrawn() => {
-                        let check = fresh::Check::Records(error);
-                        return Err(fresh_end(
-                            &fresh::Refused { check, flip: None },
-                            shard,
-                            volume,
-                        ));
+                    Err(hold) => {
+                        recovery.unresumed();
+                        if let Some(check) = hold.rerun() {
+                            exit = fresh_class(&check, &check);
+                            cause = Cause::Fresh(check);
+                        }
                     }
-                    Err(_) => {}
                 }
             }
-            let class = RecoveryRefusal::from(&refused);
-            let cause = Cause::Restart(refused.check.clone());
-            Err((restart_exit(&refused), Some((class, cause))))
+            Err((exit, Some((RecoveryRefusal::from(&refused), cause))))
         }),
         (Role::Fresh, None) => contain(|| {
             inputs::fresh(inputs)
@@ -1635,8 +1635,8 @@ pub fn held_load_status(
 /// no request from it.
 ///
 /// `None` for every other end: another exit, and an end whose last attempt is no refused one of kind `fresh`
-/// ([`fresh_request`]). The builder takes no role: its caller admits a role read of `Role::Fresh` alone, and the
-/// builder requires a refused fresh attempt.
+/// ([`fresh_request`]). The builder takes no role: its caller admits a fresh acquisition alone, a role read of
+/// `Role::Fresh` or a restart role's resumed first acquisition, and the builder requires a refused fresh attempt.
 pub(super) fn fresh_request_status(
     key: (&Holder, Shard, Run),
     exit: &Exit,
@@ -1756,8 +1756,9 @@ pub(super) fn fresh_rerun_status(
     now_us: u64,
 ) -> Option<Status> {
     let part = recovery.recovery(now_us);
-    let refused =
-        part.kind == Some(RecoveryKind::Fresh) && part.outcome == Some(RecoveryOutcome::Refused);
+    let sequence =
+        part.kind == Some(RecoveryKind::Fresh) || part.check == Some(RecoveryCheck::Unheld);
+    let refused = sequence && part.outcome == Some(RecoveryOutcome::Refused);
     let reruns = matches!(exit, Exit::Rerun(Rerun::Records | Rerun::Unactivated));
     (refused && reruns).then(|| early_end(key, (Phase::Starting, exit), None, (None, part)))
 }
@@ -2330,36 +2331,6 @@ pub(crate) fn single_exit(
     };
     let refusal = RecoveryRefusal::of_single_reach(refused, next);
     (exit, Some(refusal))
-}
-
-#[cfg(test)]
-thread_local! {
-    pub(crate) static RESUMES: Cell<bool> = const { Cell::new(false) };
-}
-
-fn resumes() -> bool {
-    #[cfg(test)]
-    return RESUMES.with(Cell::get);
-    #[cfg(not(test))]
-    false
-}
-
-#[cfg(test)]
-pub(crate) struct Resuming;
-
-#[cfg(test)]
-impl Resuming {
-    pub(crate) fn set() -> Self {
-        RESUMES.with(|resumes| resumes.set(true));
-        Self
-    }
-}
-
-#[cfg(test)]
-impl Drop for Resuming {
-    fn drop(&mut self) {
-        RESUMES.with(|resumes| resumes.set(false));
-    }
 }
 
 #[cfg(test)]
