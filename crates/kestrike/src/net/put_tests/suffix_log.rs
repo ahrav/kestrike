@@ -674,11 +674,10 @@ fn a_put_of_several_extents_short_of_the_journal_s_room_ends_object_pressure_at_
     });
 }
 
-/// Stages a log whose ring ended with its reserved end past its bound and its head at that bound. The log turns,
-/// a sample of a floor at block 6 and a step carry its capacity and its reserved end to block 15, and its head
-/// reaches block 9; then its ring ends, as a failed block write ends it, and its bound stands again [`REGION`]
-/// blocks from its start, at block 9, below both. The journal's room reads those ends alone and finds a record of
-/// the widest body: the reserved end lies six blocks past the head.
+/// Stages a log whose ring ended, with its head at its bound. The log turns, a sample of a floor at block 6 and a
+/// step carry its capacity and its reserved end to block 15, and its head reaches block 9; then its ring ends, as a
+/// failed block write ends it. The ended ring keeps the room it had: its bound is block 15, its capacity. The log is
+/// spent up to there.
 fn end_ring_at_its_bound(scene: &mut Scene<'_, '_>) {
     // A log turns only where its queue fits the region.
     let limits = SuffixLimits {
@@ -705,23 +704,23 @@ fn end_ring_at_its_bound(scene: &mut Scene<'_, '_>) {
     });
     assert_eq!(
         ended,
-        Ok((None, REGION, 2 * REGION - 3)),
-        "premise: the ended ring's bound lies below its reserved end"
+        Ok((None, 2 * REGION - 3, 2 * REGION - 3)),
+        "premise: the ended ring keeps its capacity as its bound"
     );
+    assert_eq!(spend(scene, REGION - 4), 2 * REGION - 4);
     assert_eq!(
-        scene.storage.suffix_admits(1),
-        Some(Ok(())),
-        "premise: the journal's room alone admits the PUT"
+        scene.storage.admits_prepare(1, 1),
+        Ok(Err(SuffixShort::Room)),
+        "the block below the bound is refused for no cause of the log, and the journal is short of room"
     );
+    assert_eq!(spend(scene, 1), 2 * REGION - 3);
 }
 
-/// A log whose ring ended with its reserved end past its bound ([`end_ring_at_its_bound`]). The journal's room
-/// admits the PUT. The plan of the PUT's own record ends at the bound, so the PUT ends `ObjectPressure` at its
-/// PREPARE with no payload written, counted under the log's full cause, where the room alone would grant it and
-/// leave the refusal to its publication, behind its payload write.
+/// A log whose ring ended, at its bound ([`end_ring_at_its_bound`]). A turning log that is spent to its capacity
+/// makes a PUT wait for the step that raises it, and an ended ring's capacity rises no more: the PUT ends
+/// `ObjectPressure` at its PREPARE with no payload written, counted under the log's full cause.
 #[test]
-fn a_put_at_the_bound_of_an_ended_ring_is_refused_at_its_prepare_where_the_reserved_end_lies_past_it()
- {
+fn a_put_at_the_bound_of_an_ended_ring_is_refused_at_its_prepare() {
     log_scene(|mut scene| {
         let object = payload(1_000, 42);
         end_ring_at_its_bound(&mut scene);
@@ -975,28 +974,47 @@ fn a_prepare_the_claim_would_refuse_ends_under_the_journal_s_cause_at_a_required
 }
 
 /// A volume that refuses fills by its own word is not asked for its log's bound. At the bound of an ended ring
-/// ([`end_ring_at_its_bound`]), where the journal's room admits a PUT and the plan of its record refuses it, a
-/// PREPARE on a withdrawn volume ends `Closed`, as it does where no log refuses, with no payload written, and
-/// neither cause of the log counts.
+/// ([`end_ring_at_its_bound`]), where the plan of a PUT's record refuses it and the journal is short of room, a
+/// PREPARE on a withdrawn volume draws no reply and waits for the room, which no step raises. At the end of its run
+/// wait, twenty turns, it ends `ObjectPressure` with no payload written, counted for want of the journal's room and
+/// under neither cause of the log.
 #[test]
-fn a_put_on_a_withdrawn_volume_ends_closed_at_the_bound_of_an_ended_ring() {
-    log_scene(|mut scene| {
+fn a_put_on_a_withdrawn_volume_waits_at_the_bound_of_an_ended_ring_and_counts_no_cause_of_the_log()
+{
+    /// Microseconds a claim waits before its PUT ends, twenty of the scene's turns.
+    const SPAN_US: u64 = 2_000;
+    let config = OwnerConfig {
+        put: PutConfig {
+            run_wait_us: SPAN_US,
+            ..OWNER.put
+        },
+        ..OWNER
+    };
+    let storage = storage_prefixed_as(FIXTURE, CHUNK_LEN);
+    scene_over(storage, config, &PRINCIPALS, |mut scene| {
         end_ring_at_its_bound(&mut scene);
         assert_eq!(scene.storage.withdraw(), Readiness::Withheld);
-        let upload = upload(&mut scene, 1, 20, &payload(1_000, 41));
+        let writes = scene.owner.volume_report().writes_submitted;
+        send_prepare(&mut scene, 1, 20, &payload(1_000, 41));
+        scene.turns(4);
         assert_eq!(
-            (upload.prepared.as_slice(), upload.writes),
-            (&[(Kind::PutError, Some(Status::Closed))][..], 0),
-            "the volume's own cause ends the PUT: {upload:?}"
+            (replies(&mut scene), scene.owner.put_report().run_waiters),
+            (Vec::new(), 1),
+            "the log's bound refuses no PREPARE of a withdrawn volume"
         );
+        scene.turns(SPAN_US / 100);
         let report = scene.owner.put_report();
         assert_eq!(
             (
-                report.reserve_refused,
-                report.reserve_refused_history_unready,
-                report.reserve_refused_history_full
+                replies(&mut scene),
+                journal_counts(&report),
+                scene.owner.volume_report().writes_submitted - writes
             ),
-            (1, 0, 0),
+            (
+                vec![(Kind::PutError, Some(Status::ObjectPressure))],
+                (1, 1, (0, 0), 1, (0, 0)),
+                0
+            ),
             "{report:?}"
         );
     });
