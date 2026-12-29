@@ -251,10 +251,10 @@ pub(crate) use spdk::{
     withdraw_with,
 };
 pub use spdk::{
-    DRAIN_BOUND_US, DeviceClaim, Drive, EbsStatistics, HeadRead, HostIdFailure, IdentityPart,
-    LatencyBin, LatencyHistogram, LendRefusal, Lent, LimitsError, PROOF_BOUND_US, Reading, Seat,
-    SeatPhase, Slice, SpdkAttachError, SpdkConfig, SpdkDisk, StatisticsError, StatisticsFailure,
-    StatisticsHandle, StatisticsReceipt, Turn,
+    DRAIN_BOUND_US, DeviceClaim, Drive, EbsStatistics, HeadRead, HeadWord, HostIdFailure,
+    IdentityPart, LatencyBin, LatencyHistogram, Leased, LendRefusal, Lent, LimitsError,
+    PROOF_BOUND_US, Reading, Seat, SeatPhase, Slice, SpdkAttachError, SpdkConfig, SpdkDisk,
+    StatisticsError, StatisticsFailure, StatisticsHandle, StatisticsReceipt, Turn,
 };
 pub(crate) use spdk::{MAX_COMMAND, Native, Spdk};
 #[cfg(any(test, kestrike_lab))]
