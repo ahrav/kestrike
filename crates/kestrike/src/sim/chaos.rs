@@ -275,9 +275,11 @@ const UNDER_GATE: &str = "under the pool gate no other thread writes the word, s
 
 #[cfg(test)]
 const NO_START: &str = "no profile enters the function: by the callers in the source, only \
-                        `OwnerBudgets::enter_within` calls it, and only `OwnerBudgets::enter` and \
-                        the crate's tests call that; `run` of a lab build of the owner binary \
-                        calls `enter`, and no profile's plan runs that binary";
+                        `OwnerBudgets::enter_within` calls it, and `OwnerBudgets::running` calls \
+                        `table` and `standing` as well; only `OwnerBudgets::enter`, the word \
+                        `owners` of `kestrike-inspect` and \
+                        the crate's tests call those; `run` of a lab build of the owner binary \
+                        calls `enter`, and no profile's plan runs either binary";
 
 #[cfg(test)]
 const RETRIES: &str = "the failure branch retries and returns no outcome";
@@ -575,7 +577,7 @@ pub(crate) const DECLINED: [Candidate; 56] = [
              and `hold_once` call it; `hold` is called by the native driver's attach, stop, \
              fence and teardown and their watchdogs, on a controller they hold, by the soak's \
              park and, in a test build, by the hardware cases and the cases that read a park; \
-             `hold_once` is called by the hosted client's three parks; no profile's plan \
+             `hold_once` is called by the hosted client's parks; no profile's plan \
              attaches a controller, runs a soak, starts a hosted client or runs such a case",
         ),
     },

@@ -22,22 +22,25 @@ use std::sync::atomic::Ordering;
 use super::super::cache::coverage::Coverage;
 use super::super::checkpoint::READ_DEPTH;
 use super::super::device::{
-    BlockWrite, Buffer, CommandToken, DeviceRange, Disk, Failure, PoolKind, ReadDone, Rejected,
-    Terminal,
+    BlockWrite, Buffer, CommandToken, DeviceRange, Disk, Failure, PoolKind, ReadDone, Refusal,
+    Rejected, Terminal,
 };
 use super::super::os::Platform;
 use super::super::readiness::{Event, ReadinessError};
+use super::super::recovery::checkpoint::ReadEnd;
 use super::super::recovery::{
     Area, Decision, Elsewhere, FormatId, HeldBack, IoClass, Labeled, LoadRefusal, Looked,
     MetadataOutcome, Pattern, Persisted, Probe, Probed, ROOT_AREA, Recorded, Root, Slot,
-    StoreLabel, UNIT_BYTES, Undecodable, WIDER_READ, Wide, beside, candidates, damaged, decide,
-    decide_kept, decide_under, elsewhere, encode_in, look, patterned, probe, unowned, warm_format,
-    warm_gate_under,
+    StoreLabel, UNIT_BYTES, Undecodable, Under, WIDER_READ, Wide, beside, candidates, damaged,
+    decide, decide_kept, decide_under, elsewhere, encode_in, look, patterned, probe, unowned,
+    warm_format, warm_gate_under,
 };
 use super::attach::{Owner, Volume, map_token};
 use super::fence::{Fenced, GateStep};
 use super::tick::{busy, lost};
 use crate::entropy::{EntropyError, nonce_from, os_entropy};
+use crate::failover::records::{Label, LabelState, ShardRecord};
+use crate::storage::store::Read;
 
 /// The root cell: the bootstrap's probes and RESET writes.
 pub(super) const ROOT: usize = 0;
@@ -203,6 +206,7 @@ pub(super) struct Metadata<'a> {
     /// `turn` records which contender has priority when a checkpoint-unit command and a suffix block both need the
     /// journal cell.
     pub(super) turn: Turn,
+    pub(super) unit_price: Option<(u64, u64)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -211,6 +215,16 @@ pub(super) enum Turn {
     Asked,
     Owed,
     Left,
+}
+
+pub(super) fn priced(price: Option<(u64, u64)>, bytes: u64) -> u64 {
+    match price {
+        Some((fast, paced)) if fast < paced => {
+            let charged = (u128::from(bytes) * u128::from(fast)).div_ceil(u128::from(paced));
+            u64::try_from(charged).unwrap_or(bytes)
+        }
+        _ => bytes,
+    }
 }
 
 /// Boxing `Copies` lets its fields grow while preserving the size of `Metadata` and the offsets of its other fields.
@@ -479,7 +493,7 @@ pub(super) enum ScanEnd {
 
 pub(super) fn scan_end(
     pair: &(Probed, Probed),
-    label: Labeled,
+    label: impl Into<Under>,
     cold_reads: bool,
     warm: bool,
 ) -> ScanEnd {
@@ -639,6 +653,7 @@ impl<'a> Metadata<'a> {
             delta: None,
             delta_retry: (0, 0),
             turn: Turn::Journal,
+            unit_price: None,
         }
     }
 
@@ -706,10 +721,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ///
     /// Once the attempt is withheld, `format` returns the current outcome and leaves the slots as they are.
     /// Outside the `Unformatted` phase, `format` preserves the slots and returns the current outcome. If the entropy draw fails or returns all zeros, `format` returns `EntropyUnavailable`, sets the outcome to `EntropyUnavailable`, and closes admission.
+    /// Labeled volumes format through [`format_under`](Self::format_under). For these volumes, `format` preserves the volume state and returns `Err(self.metadata.outcome)`.
     pub(crate) fn format(&mut self) -> Result<(), MetadataOutcome> {
-        if self.label() != Labeled::Shared {
-            return Err(self.metadata.outcome);
-        }
         self.format_from(os_entropy)
     }
 
@@ -721,33 +734,85 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.authority.label()
     }
 
+    pub(super) fn shared(&self) -> bool {
+        #[cfg(test)]
+        if PLANT.get() == Some(Plant::LabelUnread) {
+            return true;
+        }
+        self.label() == Labeled::Shared
+    }
+
     /// When admission fails, [`format_from`](Self::format_from) returns `Err(self.metadata.outcome)` before calling
     /// `fill`.
     pub(crate) fn format_admitted(&self) -> bool {
         matches!(self.metadata.phase, Phase::Unformatted) && !self.readiness().stops_metadata()
     }
 
-    /// [`format`](Self::format), drawing the format ID from `fill`.
+    fn format_due(&mut self) -> bool {
+        !self.observe_loss_between_ticks()
+            && self.format_admitted()
+            && self.first_format_check().is_none()
+    }
+
+    /// `stated` returns the label of `read`'s record when the volume's label differs from `Labeled::Shared` and the record names the volume's tenure by shard, `(g, owner, E)` and active volume. For every other volume and record, `stated` returns `None`.
+    ///
+    /// LABEL-UNDER-READ: `format_under` stages a RESET only under the pending label that `stated(read)` obtains from the volume's tenure record.
+    pub(super) fn stated(&self, read: &Read<ShardRecord>) -> Option<Label> {
+        let labeled = self.label() != Labeled::Shared && read.names_tenure(self.tenure());
+        read.value().label.filter(|_| labeled)
+    }
+
+    /// `format_from` formats `Labeled::Shared` volumes using `fill` as the entropy source for the format ID.
+    ///
+    /// # Errors
+    ///
+    /// As [`format`](Self::format). Under a label other than `Labeled::Shared`, `format_from` returns `Err(self.metadata.outcome)` before calling `fill`.
     pub(crate) fn format_from(
         &mut self,
         fill: impl FnOnce(&mut [u8; 16]) -> Result<(), EntropyError>,
     ) -> Result<(), MetadataOutcome> {
-        if self.observe_loss_between_ticks()
-            || !self.format_admitted()
-            || self.first_format_check().is_some()
-        {
+        if !self.shared() || !self.format_due() {
             return Err(self.metadata.outcome);
         }
         let Ok(format) = nonce_from(fill) else {
             self.end(MetadataOutcome::EntropyUnavailable);
             return Err(self.metadata.outcome);
         };
-        let format = FormatId(format);
+        self.reset_under(FormatId(format));
+        Ok(())
+    }
+
+    /// `format_under` formats a volume whose label differs from `Labeled::Shared`. The format ID is the ID of the pending label that [`stated`](Self::stated) returns for `read`.
+    ///
+    /// # Errors
+    ///
+    /// `format_under` returns `Err(self.metadata.outcome)` before any state change when `stated(read)` returns `None` or a committed label. After that check, `format_under` returns the errors that [`format`](Self::format) returns for a withheld attempt and for a phase other than `Unformatted`.
+    pub(crate) fn format_under(&mut self, read: &Read<ShardRecord>) -> Result<(), MetadataOutcome> {
+        let pending = self
+            .stated(read)
+            .filter(|label| label.state == LabelState::Pending);
+        match pending {
+            Some(Label { id, .. }) if self.format_due() => {
+                self.reset_under(id);
+                Ok(())
+            }
+            _ => Err(self.metadata.outcome),
+        }
+    }
+
+    /// `format_undrawn` handles the caller's failed format ID draw in volume metadata. If `format_due()` returns true, `format_undrawn` sets the outcome to `EntropyUnavailable` and closes admission. It always returns `self.metadata.outcome`.
+    pub(crate) fn format_undrawn(&mut self) -> MetadataOutcome {
+        if self.format_due() {
+            self.end(MetadataOutcome::EntropyUnavailable);
+        }
+        self.metadata.outcome
+    }
+
+    fn reset_under(&mut self, format: FormatId) {
         self.metadata.format = Some(format);
         self.metadata.outcome = MetadataOutcome::Bootstrapping;
         let session = self.authority.session().get();
         self.metadata.phase = self.reset_from(Slot::A, format, session);
-        Ok(())
     }
 
     fn reset_from(&mut self, first: Slot, format: FormatId, session: u64) -> Phase {
@@ -1126,13 +1191,17 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // SHARE-BEFORE-ISSUE: `Volume::submit` charges the recovery I/O share before issuing the command.
         // Checkpoint-unit commands and probe reads marked `charged` charge their byte counts against the recovery I/O
         // share. Slot commands charge their byte counts when `self.recovery_io.charges_load()` returns `true`.
+        let price = match target {
+            Target::UnitWrite { .. } | Target::UnitRead { .. } => metadata.unit_price,
+            _ => None,
+        };
         let charged = match target {
             Target::Slot => self.recovery_io.charges_load(),
             Target::UnitWrite { .. } | Target::UnitRead { .. } => true,
             Target::Probe { charged, .. } => charged,
             Target::Root | Target::Clear | Target::Survey | Target::Delta(_) => false,
         }
-        .then(|| u64::from(command.recorded.range.byte_len()));
+        .then(|| priced(price, u64::from(command.recorded.range.byte_len())));
         // When `recovery_io.admit` denies admission, `Volume::submit` returns 0 and leaves the command staged with its buffer.
         if let Some(bytes) = charged
             && !(self.recovery_io).admit(self.recovery.now(), bytes, IoClass::Bulk)
@@ -1206,7 +1275,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 }
                 if target == Target::Slot {
                     // A read the device refused for good counts as unread; the reader decides the load.
-                    self.slot_read(range, super::warm::SlotEnd::Failed);
+                    let end = match refusal {
+                        Refusal::Closed | Refusal::Stopped => ReadEnd::Stopped,
+                        Refusal::Device(refused) => ReadEnd::Refused(Some(refused.reason)),
+                        _ => ReadEnd::Refused(None),
+                    };
+                    self.slot_read(range, super::warm::SlotEnd::Failed(end));
                     return 0;
                 }
                 if let Target::Probe { slot, .. } = target {
@@ -1634,11 +1708,22 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     Terminal::Failed { failure: Failure::Device, status, .. }
                         if status.unrecovered_read()
                 );
+                // The load's report names this end for the lowest unit or block the read left unread.
+                let read = match &ended {
+                    Terminal::Failed {
+                        failure: Failure::Short { transferred },
+                        ..
+                    } => ReadEnd::Short {
+                        transferred: *transferred,
+                    },
+                    Terminal::Failed { status, .. } => ReadEnd::Status(*status),
+                    _ => ReadEnd::Stopped,
+                };
                 drop(ended);
                 self.report.metadata_unreadable += u64::from(unreadable);
                 let end = match unreadable {
-                    true => super::warm::SlotEnd::Unreadable,
-                    false => super::warm::SlotEnd::Failed,
+                    true => super::warm::SlotEnd::Unreadable(read),
+                    false => super::warm::SlotEnd::Failed(read),
                 };
                 self.slot_read(recorded.range, end);
             }
@@ -1792,7 +1877,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         };
         let label = self.authority.label;
         let session = self.authority.session();
-        let decision = decide_under(&a, &probed, session, label);
+        let decision = decide_under(&a, &probed, session, (label, self.authority.head));
         let writes = !matches!(decision, Decision::Refused(_));
         let refused_other = |outcome: Option<MetadataOutcome>| {
             matches!(label, Labeled::Committed(_)) && outcome == Some(MetadataOutcome::OtherDevice)
@@ -1804,7 +1889,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let skips = false;
         let checks = label != Labeled::Shared && !skips;
         if self.warm_rooting() && !self.metadata.cold_reads {
-            let gated = warm_gate_under(&a, &probed, label);
+            let gated = warm_gate_under(&a, &probed, (label, self.authority.head));
             if checks && (refused_other(gated) || invalid(&a) && invalid(&probed)) {
                 if let Some((slot_b, read)) = self.metadata.held.take() {
                     self.metadata.wide_a = Some(slot_b);
@@ -1966,12 +2051,22 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let label = self.authority.label;
         let end = match found {
             Some(outcome) => ScanEnd::Refused(outcome),
-            None => scan_end(&pair, label, self.metadata.cold_reads, self.warm_rooting()),
+            None => scan_end(
+                &pair,
+                (label, self.authority.head),
+                self.metadata.cold_reads,
+                self.warm_rooting(),
+            ),
         };
         let refusal = match end {
             ScanEnd::Refused(outcome) => Some(outcome),
             ScanEnd::Decide => {
-                match decide_under(&pair.0, &pair.1, self.authority.session(), label) {
+                match decide_under(
+                    &pair.0,
+                    &pair.1,
+                    self.authority.session(),
+                    (label, self.authority.head),
+                ) {
                     Decision::Refused(outcome) => Some(outcome),
                     Decision::Reset { .. } | Decision::Unformatted => None,
                 }
@@ -1994,7 +2089,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             ScanEnd::Refused(outcome) => self.end(outcome),
             ScanEnd::Rooted => {
                 let writes = !matches!(
-                    decide_under(&pair.0, &pair.1, self.authority.session(), label),
+                    decide_under(
+                        &pair.0,
+                        &pair.1,
+                        self.authority.session(),
+                        (label, self.authority.head)
+                    ),
                     Decision::Refused(_)
                 );
                 let sealed = self.metadata.area.block_write() == BlockWrite::Sealed;
@@ -2100,7 +2200,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     fn decided(&mut self, a: &Probed, b: &Probed) {
         let (session, kept) = (self.authority.session(), self.authority.store_label);
-        let decided = decide_under(a, b, session, self.authority.label);
+        let decided = decide_under(a, b, session, (self.authority.label, self.authority.head));
         match decide_kept(decided, (a, b), session, kept) {
             Decision::Reset {
                 format,
@@ -2318,6 +2418,8 @@ pub(crate) enum Plant {
     InvalidAsUnread,
     /// A warm bootstrap forwards a root slot's first verdict as `ForeignLayout` where the read decoded `Invalid`.
     InvalidAsOtherLayout,
+    /// With `Plant::LabelUnread` armed, `Volume::shared` returns `true` for every label.
+    LabelUnread,
 }
 
 /// `Forwarded` tells whether `Volume::probed` took zero, one or several verdicts for one root slot during one

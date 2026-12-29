@@ -266,6 +266,7 @@ fn a_restart_whose_record_names_no_checkpoint_rises_cold_and_its_sweep_fails_the
     // A record that names no checkpoint names no cut and no suffix.
     (record.cut, record.ancestry) = (0, crate::failover::records::Ancestry::default());
     super::host_tests::commit_shard(&cold, &record);
+    super::host_tests::unobserve(&cold, cold.cells[at].placement.owner);
     let sweep = restarted_sweep(&mut cold, at);
     assert_eq!(sweep, Some((8, 0)));
     let retention = Retention {
@@ -301,6 +302,7 @@ fn a_cold_tenure_of_the_drawn_cycles_names_one_checkpoint_and_takes_no_pass_by_t
     assert!(named.is_some(), "the seeded record names its checkpoint");
     (record.cut, record.ancestry) = (0, crate::failover::records::Ancestry::default());
     super::host_tests::commit_shard(&fleet, &record);
+    super::host_tests::unobserve(&fleet, fleet.cells[at].placement.owner);
     let captures = restarted(&mut fleet, at, |fleet, live| {
         let serving = live[at].as_mut().expect("the restart's tenure");
         assert_eq!(serving.restores, None, "the tenure attached cold");

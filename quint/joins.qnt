@@ -33,14 +33,18 @@ module captureSuffix {
     S::session' = S::session, S::live' = S::live, S::ever' = S::ever, S::nextId' = S::nextId, S::lsnHead' = S::lsnHead,
     S::open' = S::open, S::reserved' = S::reserved, S::capacity' = S::capacity, S::start' = S::start,
     S::region' = S::region, S::pending' = S::pending, S::replaced' = S::replaced, S::durable' = S::durable,
-    S::certified' = S::certified, S::chain' = S::chain, S::cut' = S::cut, S::base' = S::base,
-    S::passCut' = S::passCut, S::passBase' = S::passBase, S::held' = S::held, S::payload' = S::payload,
+    S::certified' = S::certified, S::chain' = S::chain, S::owed' = S::owed, S::applied' = S::applied,
+    S::departed' = S::departed, S::cut' = S::cut, S::base' = S::base, S::passCut' = S::passCut,
+    S::passBase' = S::passBase, S::held' = S::held, S::payload' = S::payload,
     S::liveAt' = S::liveAt, S::durableLive' = S::durableLive, S::before' = S::before, S::removedIds' = S::removedIds,
     S::tombAt' = S::tombAt, S::insAt' = S::insAt, S::damagedLsns' = S::damagedLsns, S::prior' = S::prior,
+    S::missed' = S::missed, S::gone' = S::gone,
     S::phase' = S::phase, S::recovered' = S::recovered, S::damage' = S::damage, S::conflict' = S::conflict,
     S::excludedIds' = S::excludedIds, S::supersededIds' = S::supersededIds, S::droppedIds' = S::droppedIds,
     S::turn' = S::turn, S::ev' = S::ev, S::drainPublished' = S::drainPublished, S::dropFloor' = S::dropFloor,
-    S::named' = S::named,
+    S::named' = S::named, S::origin' = S::origin, S::ring' = S::ring, S::stray' = S::stray, S::hidden' = S::hidden,
+    S::askedCut' = S::askedCut, S::askedBase' = S::askedBase, S::askedRaises' = S::askedRaises,
+    S::askedLanded' = S::askedLanded,
   }
   action joint(a: str): bool = all { turn < BOUND, turn' = turn + 1, act' = a }
   action keepGhost = all { idOf' = idOf, startCut' = startCut }

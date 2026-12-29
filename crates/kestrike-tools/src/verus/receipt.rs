@@ -464,7 +464,8 @@ fn revision_of(top: &Path, environ: &Environ) -> Result<Value, Error> {
         OsStr::new("--quiet"),
         OsStr::new("HEAD^{commit}"),
     ];
-    let ran = git::output(environ, &args).map_err(|error| tool_failure(error.to_string()))?;
+    let environ = crate::kani::top::bounded(top, environ).map_err(tool_failure)?;
+    let ran = git::output(&environ, &args).map_err(|error| tool_failure(error.to_string()))?;
     let decoded = |stream: &str, bytes: &[u8]| {
         std::str::from_utf8(bytes)
             .map(str::to_owned)

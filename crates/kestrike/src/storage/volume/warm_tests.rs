@@ -247,6 +247,7 @@ fn limits(storage: &Storage<TestPlatform>) -> LoadLimits {
         slot_count: descriptor.slot_count,
         n_max: 1024,
         record_chunk_len: storage.record.chunk_len(),
+        extents: crate::storage::geometry::EXTENT_LIMIT as usize,
     }
 }
 
@@ -527,7 +528,8 @@ pub(super) fn live<D: super::super::super::device::Disk>(
     storage: &Storage<TestPlatform>,
     volume: &mut super::super::Volume<'_, '_, TestPlatform, D>,
 ) {
-    match volume.begin_replay(storage.feed_contract(), 0) {
+    assert_eq!(storage.feed_contract(), volume.storage().feed_contract());
+    match crate::storage::store_tests::replay_fixture(volume) {
         Ok(State::Replaying) => assert_eq!(volume.complete_replay(), Ok(State::Live)),
         Ok(State::Live) => assert_eq!(
             volume.metadata.warm.as_ref().map(|warm| warm.rows()),
@@ -2570,7 +2572,7 @@ fn warm_share(storage: &Storage<TestPlatform>, rows: u32) -> (super::Planned, us
         layout,
         reader: session,
         coverage: fenced(&[]),
-        captures: false,
+        captures_until: None,
     };
     let unit = super::super::super::IO_UNIT as u32;
     let planned = super::Planned::on(storage, (unit, unit), &source).unwrap();
@@ -3499,6 +3501,7 @@ fn a_load_past_the_unit_capacity_waits_for_the_clock_and_a_trusted_reading_opens
                     outcome,
                     cause: warm.cause,
                     unread_units: warm.unread_units,
+                    failed_read: warm.failed_reads.any,
                     unread_blocks: warm.suffix_missed,
                     authority: crate::failover::serving::State::Recovering,
                     identity: true,
@@ -5581,23 +5584,18 @@ fn repeated_finds_exactly_the_equal_words() {
 /// What a storage's finalization returned.
 type Finalized = Result<super::super::super::Finalization, super::super::super::FinalizeError>;
 
-/// Runs a warm attempt of three entries to its commit stage, after every pair was published and before
-/// `LoadComplete`, then either ends it there by withdrawal or, with `commit`, lets it commit; releases the volume and
-/// closes admission. With `sweep`, the close service then runs to a complete report twice, with certification and
-/// slot service after each call. Returns the units free after the release and after the service, the finalization's
-/// result and the unmap count.
-fn closed_after_its_publication(
+/// At `Stage::Commit`, the warm attempt has published all three pairs and still awaits `LoadComplete`. The helper
+/// commits if `commit` is true and withdraws otherwise, then releases the volume.
+fn released_after_its_publication(
     commit: bool,
-    sweep: bool,
-) -> ((u64, u64), (u64, u64), Finalized, usize) {
-    use super::super::super::budget::WorkBudget;
-    use super::super::super::publication_tests::drain;
-    use super::super::super::test_platform::Op;
+) -> (
+    Storage<TestPlatform>,
+    super::super::super::BufferArena<TestPlatform>,
+) {
     let (store, entries, _) = written(3);
-    let mut storage = narrow();
-    let platform_log = storage.platform.log();
+    let storage = narrow();
     let buffers = arena_with(4, 9);
-    let (held, serviced) = {
+    {
         let (mut volume, control) = attach_over(&storage, &buffers, &store).unwrap();
         let load = decoded(&storage, &entries, volume.authority.session().get(), false);
         volume.assume_warm(load, fenced(&[])).unwrap();
@@ -5630,22 +5628,57 @@ fn closed_after_its_publication(
             out.clear();
         }
         assert!(volume.release().is_ok());
-        let held = units(&storage);
-        storage.close();
-        drain(&storage);
-        if sweep {
-            for _ in 0..2 {
-                let report = storage
-                    .close_service(&mut WorkBudget::new(1 << 16))
-                    .unwrap();
-                assert!(report.complete, "premise: {report:?}");
-                drain(&storage);
-            }
+    }
+    (storage, buffers)
+}
+
+/// Runs a warm attempt of three entries to its commit stage, after every pair was published and before
+/// `LoadComplete`, then either ends it there by withdrawal or, with `commit`, lets it commit; releases the volume and
+/// closes admission. With `sweep`, the close service then runs to a complete report twice, with certification and
+/// slot service after each call. Returns the units free after the release and after the service, the finalization's
+/// result and the unmap count.
+fn closed_after_its_publication(
+    commit: bool,
+    sweep: bool,
+) -> ((u64, u64), (u64, u64), Finalized, usize) {
+    use super::super::super::budget::WorkBudget;
+    use super::super::super::publication_tests::drain;
+    use super::super::super::test_platform::Op;
+    let (mut storage, _buffers) = released_after_its_publication(commit);
+    let platform_log = storage.platform.log();
+    let held = units(&storage);
+    storage.close();
+    drain(&storage);
+    if sweep {
+        for _ in 0..2 {
+            let report = storage
+                .close_service(&mut WorkBudget::new(1 << 16))
+                .unwrap();
+            assert!(report.complete, "premise: {report:?}");
+            drain(&storage);
         }
-        (held, units(&storage))
-    };
+    }
+    let serviced = units(&storage);
     let ended = storage.finalize(&mut WorkBudget::new(1 << 16));
     (held, serviced, ended, platform_log.ranges(Op::Unmap).len())
+}
+
+#[test]
+fn a_close_behind_a_warm_attempt_ended_past_its_publication_keeps_the_storage_mapped_and_frees_the_arena()
+ {
+    use super::super::super::test_platform::Op;
+    use super::super::super::{CloseBlockers, CloseRefusal, Released};
+    let (mut storage, buffers) = released_after_its_publication(false);
+    let log = storage.platform.log();
+    let installed = CloseBlockers {
+        held_slots: 3,
+        ..CloseBlockers::default()
+    };
+    assert_eq!(storage.close_out(), Err(CloseRefusal::Held(installed)));
+    assert_eq!(log.ranges(Op::Unmap), []);
+    assert!(log.live_bytes() > 0);
+    assert_eq!(storage.mapped_bytes(), log.live_bytes());
+    assert!(matches!(buffers.release(), Ok(Released::Complete)));
 }
 
 /// ENDED-HOLDS past the publication: a warm attempt withdrawn after it published every pair and before its commit
@@ -6254,7 +6287,7 @@ fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
                     0 => String::new(),
                     missed => format!(
                         " unread_units=0 first_unread_unit=- unread_blocks={missed} first_unread_lsn=- \
-                         disputed_units=0 disputed_blocks=0 second_reads=0"
+                         disputed_units=0 disputed_blocks=0 second_reads=0 first_unit_read=- first_lsn_read=-"
                     ),
                 };
                 assert_eq!(
@@ -6961,5 +6994,95 @@ fn a_warm_load_s_commit_lists_its_restored_slots_by_place_ahead_of_the_first_req
             );
             access.release();
         },
+    );
+}
+
+#[test]
+fn a_warm_load_s_commit_starts_a_sweep_at_the_load_s_clock_and_a_loaded_sweep_replaces_it() {
+    use super::super::super::evict::Sweep;
+    let (store, entries, _) = written(3);
+    relaunch(
+        &store,
+        |storage, reader| decoded(storage, &entries, reader, false),
+        |storage, volume, control| {
+            settle(volume, control);
+            assert_eq!(volume.readiness(), State::Loaded);
+            let live = storage.live_pool().unwrap();
+            let start = live.insert_step.load(std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(start, 3, "premise: the load stores its last installed step");
+            assert_eq!(
+                storage.sweep(),
+                Sweep { start, victims: 0 },
+                "a load with no stored sweep starts one with no victim counted"
+            );
+            let loaded = Sweep {
+                start: 1,
+                victims: 2,
+            };
+            storage.resume_sweep(loaded);
+            assert_eq!(storage.sweep(), loaded);
+        },
+    );
+}
+
+#[test]
+fn a_load_s_member_of_its_last_step_behind_leased_members_at_the_tail_is_the_selection_s_choice() {
+    use super::super::super::budget::WorkBudget;
+    use super::super::super::evict::{Commit, OBSERVE_COMMIT};
+    use std::sync::atomic::Ordering::Relaxed;
+    thread_local! {
+        static CHOSEN: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    }
+    fn note(victim: super::super::super::allocation::AllocationId, _: Option<Commit>) {
+        CHOSEN.set(Some(victim.slot_index()));
+    }
+    let (store, entries, _) = written(7);
+    let turned = (0..8).any(|_| {
+        relaunch(
+            &store,
+            |storage, reader| decoded(storage, &entries, reader, false),
+            |storage, volume, control| {
+                settle(volume, control);
+                live(storage, volume);
+                let pool = storage.live_pool().unwrap();
+                let mut access = pool.lock().unwrap();
+                let mut members = access.tables().queue().members();
+                access.release();
+                members.reverse();
+                let clock = pool.insert_step.load(Relaxed);
+                let last = |&slot: &usize| pool.steps()[slot].load(Relaxed) == clock;
+                let Some(last) = members.iter().position(last).filter(|at| (1..6).contains(at))
+                else {
+                    return false;
+                };
+                let mut reader = storage.register().unwrap();
+                let leases: Vec<_> = (members[..last].iter())
+                    .map(|&slot| {
+                        let entry = entries.iter().find(|entry| entry.slot() == slot);
+                        lookup(&mut reader, &entry.expect("a member's entry").key, 4).unwrap()
+                    })
+                    .collect();
+                CHOSEN.set(None);
+                OBSERVE_COMMIT.with(|cell| cell.set(Some(note)));
+                let report = storage
+                    .evict_step(&mut WorkBudget::new(1 << 16), |_, _| true)
+                    .unwrap();
+                OBSERVE_COMMIT.with(|cell| cell.set(None));
+                assert_eq!(
+                    (CHOSEN.get(), report.commit),
+                    (Some(members[last]), Some(Commit::History)),
+                    "leases hold the {last} members from the tail, and the selection chooses the unread member \
+                     behind them, which the load linked with its last step; the fixture's volume holds no open \
+                     log, so the commit of a restored key refuses. Tail first: {members:?}, {report:?}"
+                );
+                drop(leases);
+                true
+            },
+        )
+    });
+    assert!(
+        turned,
+        "premise: one of the thread's next eight sessions turns the load's list of seven so that the member of \
+         the load's last step stands between the tail and the head"
     );
 }

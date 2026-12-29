@@ -200,6 +200,7 @@ fn reserving(
         instance,
         boot,
         nvme,
+        ..
     } = recorded(setup.host(), &setup.lock).unwrap();
     let provenance = Provenance {
         instance: &instance,
@@ -922,6 +923,37 @@ fn a_sigterm_sent_to_a_process_started_with_it_blocked_ends_the_mode_with_status
     drop(blocked);
 }
 
+/// The control of the refusal of a second owner. A copy of a claim, dropped beside a live guard, gives that
+/// guard's hold back, as a guard that keeps no hold would leave it: the next install takes SIGTERM and clears
+/// the request the live guard had taken, where the install ahead of that drop is refused and leaves it.
+#[test]
+fn negative_control_a_hold_given_back_beside_a_live_guard_admits_a_second_owner_that_clears_its_request()
+ {
+    child(
+        "negative_control_a_hold_given_back_beside_a_live_guard_admits_a_second_owner_that_clears_its_request",
+        || {
+            use crate::net::serving::Serving;
+            let claim = Serving::claimed().unwrap();
+            // SAFETY: a claim holds no data, and its drop stores the free word alone, so the copy's drop repeats
+            // that store and frees nothing twice.
+            let copy = unsafe { std::ptr::read(&claim) };
+            drop(claim);
+            let _live = Serving::try_installed().unwrap();
+            terminate();
+            assert!(
+                Serving::try_installed().is_err() && Serving::requested(),
+                "the premise: the live guard's hold refuses a second owner and keeps the request"
+            );
+            drop(copy);
+            let second = Serving::try_installed();
+            assert!(
+                second.is_ok() && !Serving::requested(),
+                "a second owner installed beside a live guard and cleared its request"
+            );
+        },
+    );
+}
+
 #[test]
 fn a_sigterm_during_a_refused_attach_s_rollback_prints_nothing_and_ends_with_status_2() {
     child(
@@ -1108,6 +1140,7 @@ fn a_record_of_another_boot_or_instance_behind_the_checked_read_prints_nothing_a
                     instance,
                     boot,
                     nvme,
+                    ..
                 } = recorded(setup.host(), &setup.lock).unwrap();
                 let mut other = setup.lock.mappings().unwrap();
                 match part {
@@ -1150,6 +1183,7 @@ fn the_step_s_driver_refuses_a_well_formed_read_write_and_reservation_command_no
                 instance,
                 boot,
                 nvme,
+                ..
             } = recorded(setup.host(), &setup.lock).unwrap();
             let provenance = Provenance {
                 instance: &instance,
@@ -1390,6 +1424,7 @@ fn an_entry_outside_the_device_line_s_rule_or_of_another_instance_or_boot_ends_t
                 );
                 let line = match line {
                     "mappings: Boot" => super::bound_tests::another_boot(&setup.state),
+                    "mappings: Instance" => super::bound_tests::another_instance(&setup.state),
                     line => line.to_owned(),
                 };
                 assert_eq!(
@@ -1452,6 +1487,7 @@ fn the_device_line_names_the_checked_volume_whatever_the_file_holds_behind_the_c
                     instance,
                     boot,
                     nvme,
+                    ..
                 } = recorded(setup.host(), &setup.lock).unwrap();
                 assert_eq!(nvme.volume, CHECKED, "{verdict}: the checked read");
                 let provenance = Provenance {
@@ -1816,7 +1852,7 @@ fn the_checked_read_refuses_a_record_of_another_instance_or_boot_and_returns_the
             };
             assert_eq!(
                 other(|mappings| mappings.instance.push('1')),
-                Err("mappings: Instance".to_owned())
+                Err(super::bound_tests::another_instance(&setup.state))
             );
             assert_eq!(
                 other(|mappings| mappings.boot.push('1')),
@@ -2183,6 +2219,7 @@ fn the_attached_record_is_held_to_each_field_of_the_checked_binding() {
                     instance,
                     boot,
                     nvme,
+                    ..
                 } = recorded(setup.host(), &setup.lock).unwrap();
                 let provenance = Provenance {
                     instance: &instance,
@@ -2287,6 +2324,7 @@ fn a_checked_binding_that_differs_from_the_connect_s_read_in_one_field_prints_no
                     instance,
                     boot,
                     nvme,
+                    ..
                 } = recorded(setup.host(), &setup.lock).unwrap();
                 let provenance = Provenance {
                     instance: &instance,
@@ -2326,6 +2364,7 @@ fn a_mappings_file_that_differs_at_the_connect_s_read_prints_nothing_and_ends_wi
                     instance,
                     boot,
                     nvme,
+                    ..
                 } = recorded(setup.host(), &setup.lock).unwrap();
                 let provenance = Provenance {
                     instance: &instance,
@@ -2361,6 +2400,7 @@ fn a_mappings_file_without_its_nvme_section_at_the_connect_s_read_prints_nothing
                 instance,
                 boot,
                 nvme,
+                ..
             } = recorded(setup.host(), &setup.lock).unwrap();
             let provenance = Provenance {
                 instance: &instance,
@@ -2395,6 +2435,7 @@ fn a_record_refused_at_the_attach_prints_under_the_checked_instance_and_boot_wha
                     instance,
                     boot,
                     nvme,
+                    ..
                 } = recorded(setup.host(), &setup.lock).unwrap();
                 let provenance = Provenance {
                     instance: &instance,
@@ -2438,6 +2479,7 @@ fn a_mappings_file_removed_behind_the_checked_read_prints_nothing_and_connects_n
                 instance,
                 boot,
                 nvme,
+                ..
             } = recorded(setup.host(), &setup.lock).unwrap();
             let provenance = Provenance {
                 instance: &instance,
@@ -3813,11 +3855,30 @@ fn the_owner_lock_refuses_a_path_through_a_proc_mount_under_a_home_behind_a_link
     std::fs::remove_dir_all(&outer).unwrap();
 }
 
+thread_local! {
+    /// The directory at or below which [`proc_below_the_mount`] reports each descriptor as procfs.
+    static PROC_MOUNT: RefCell<Option<std::path::PathBuf>> = const { RefCell::new(None) };
+}
+
+fn proc_below_the_mount(
+    held: std::os::fd::BorrowedFd<'_>,
+) -> std::io::Result<crate::bind::local_fs::Magic> {
+    use std::os::fd::AsRawFd;
+    let at = std::fs::read_link(format!("/proc/self/fd/{}", held.as_raw_fd()))?;
+    let below =
+        PROC_MOUNT.with_borrow(|mount| mount.as_ref().is_some_and(|mount| at.starts_with(mount)));
+    match below {
+        true => Ok(libc::PROC_SUPER_MAGIC),
+        false => crate::bind::local_fs::type_of(held),
+    }
+}
+
 /// Removes `base` at its end.
 fn through_a_proc_mount(base: &Path) {
     let state = state_dir(base, 0o700);
     let mount = base.join("else where");
     std::fs::create_dir_all(mount.join("self/fd")).unwrap();
+    PROC_MOUNT.set(Some(mount.clone()));
     let through = mount.join("self/fd/7");
     std::os::unix::fs::symlink(&state, &through).unwrap();
     std::os::unix::fs::symlink(&through, base.join("link")).unwrap();
@@ -3844,8 +3905,11 @@ fn through_a_proc_mount(base: &Path) {
         (through.join("mappings"), through.as_path()),
         (base.join("link/mappings"), mount.as_path()),
     ] {
+        crate::bind::STAND_IN_TYPE.set(Some(proc_below_the_mount));
+        let refused = super::bound::owner_lock_on(&mounted, &path).map(|_| ());
+        crate::bind::STAND_IN_TYPE.set(None);
         assert_eq!(
-            super::bound::owner_lock_on(&mounted, &path).map(|_| ()),
+            refused,
             Err(format!(
                 "state directory: a path that reads no entry of a proc file system: {read:?}"
             )),
@@ -4660,6 +4724,7 @@ fn the_step_s_claim_ends_the_step_refused_ahead_of_its_environment_where_another
                 instance,
                 boot,
                 nvme,
+                ..
             } = recorded(setup.host(), &setup.lock).unwrap();
             let provenance = Provenance {
                 instance: &instance,
@@ -4706,6 +4771,34 @@ fn the_step_s_claim_ends_the_step_refused_ahead_of_its_environment_where_another
                 "the refusal whose print failed released the device lock"
             );
             stamp(nvme.pci.1);
+            let shows = |mark: &str| {
+                let file = setup.host().pci(BDF).join(crate::bind::INSTANCE_MARK);
+                std::fs::write(file, mark).unwrap();
+            };
+            let marked = device.marked(Some(crate::bind::InstanceMark::of(41)));
+            shows("7\n");
+            let mut out = Watched::default();
+            let ended = claimed(setup.host(), provenance, marked, &mut out).err();
+            assert_eq!(ended, Some(Ok(Judged::Refused)));
+            let (text, at_flush) = out.flushed.expect("the refusal was printed and flushed");
+            assert!(
+                text.ends_with("verdict=refused reason=SpdkAttachError::Identity part=instance\n"),
+                "{text}"
+            );
+            assert!(
+                at_flush.is_empty() && calls().is_empty(),
+                "the refusal of another mark precedes every native call: {:?}",
+                calls()
+            );
+            assert!(
+                DeviceLock::acquire(&locks, BDF).is_ok(),
+                "the refusal of another mark released the device lock"
+            );
+            shows("41\n");
+            let own = claimed(setup.host(), provenance, marked, &mut Watched::default());
+            assert!(own.is_ok(), "the function of the recorded mark is claimed");
+            drop(own);
+            shows("7\n");
             let mut out = Watched::default();
             let claim = claimed(setup.host(), provenance, device, &mut out);
             assert!(claim.is_ok(), "the recorded pair is claimed");
@@ -4717,6 +4810,71 @@ fn the_step_s_claim_ends_the_step_refused_ahead_of_its_environment_where_another
                 ),
                 "the step holds the device lock for its attach"
             );
+        },
+    );
+}
+
+#[test]
+fn the_mode_over_a_marked_record_ends_refused_at_its_claim_where_another_volume_took_the_address() {
+    use super::acceptance::claimed;
+    const BDF: &str = "0000:5c:1f.6";
+    child(
+        "the_mode_over_a_marked_record_ends_refused_at_its_claim_where_another_volume_took_the_address",
+        || {
+            let setup = recorded_attach(0, Live::Recorded, BDF);
+            let recorded = Some(crate::bind::InstanceMark::of(41));
+            let mut file = setup.lock.mappings().unwrap();
+            file.marks.nvme = recorded;
+            file.write(&setup.state.join("mappings")).unwrap();
+            let shows = |mark: &str| {
+                let file = setup.host().pci(BDF).join(crate::bind::INSTANCE_MARK);
+                std::fs::write(file, mark).unwrap();
+            };
+            let dir = crate::scratch::own_dir(&std::env::temp_dir(), "acceptance-mark", 0o700);
+            let report = std::fs::File::create(dir.join("out")).unwrap();
+            shows("7\n");
+            let ended = on_standard_output(&report, || {
+                ordered(
+                    setup.host(),
+                    OFF,
+                    || Ok::<_, String>(&setup.lock),
+                    |lock, provenance, device, out| {
+                        let host = setup.host();
+                        super::acceptance::opened(host, lock, provenance, device, OFF.value, out)
+                    },
+                )
+            });
+            assert_eq!(ended, Ok(Judged::Refused), "the mode ends at its claim");
+            let printed = std::fs::read_to_string(dir.join("out")).unwrap();
+            assert!(
+                printed
+                    .ends_with("verdict=refused reason=SpdkAttachError::Identity part=instance\n")
+                    && calls().is_empty(),
+                "the refusal of another mark is printed with no native call: {printed} {:?}",
+                calls()
+            );
+            let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
+            assert!(
+                DeviceLock::acquire(&locks, BDF).is_ok(),
+                "the refusal released the device lock"
+            );
+            shows("41\n");
+            let own = ordered(
+                setup.host(),
+                OFF,
+                || Ok::<_, String>(&setup.lock),
+                |_, provenance, device, out| {
+                    assert_eq!(device.mark(), recorded, "the open's device");
+                    let claim = claimed(setup.host(), provenance, device, out);
+                    assert!(
+                        claim.is_ok(),
+                        "the function of the recorded mark is claimed"
+                    );
+                    Ok(Judged::Accepted)
+                },
+            );
+            assert_eq!(own, Ok(Judged::Accepted));
+            std::fs::remove_dir_all(&dir).unwrap();
         },
     );
 }
@@ -5086,7 +5244,7 @@ fn a_disposition_of_sigxfsz_that_cannot_be_installed_is_the_selection_s_error_ah
         let refused = selected_behind(
             || Err(std::io::Error::from_raw_os_error(libc::EINVAL)),
             unread,
-            selector,
+            || selector.map(std::ffi::OsStr::to_os_string),
             || ran.0 = true,
             |_| ran.1 = true,
         );
@@ -5118,9 +5276,12 @@ fn each_run_starts_with_sigxfsz_ignored_by_the_process() {
                 );
             };
             default();
-            let soak = selected(std::iter::empty(), None, ignored, |_| {
-                panic!("the acceptance mode started")
-            });
+            let soak = selected(
+                std::iter::empty(),
+                || None,
+                ignored,
+                |_| panic!("the acceptance mode started"),
+            );
             assert_eq!(
                 soak.map_err(|error| error.to_string()),
                 Ok(Selected::Ran(true)),
@@ -5130,7 +5291,7 @@ fn each_run_starts_with_sigxfsz_ignored_by_the_process() {
             let selector = std::ffi::OsStr::new("2");
             let acceptance = selected(
                 std::iter::empty(),
-                Some(selector),
+                || Some(selector.to_owned()),
                 || panic!("the soak run started"),
                 |given| (given == selector, ignored()),
             );
@@ -5149,7 +5310,7 @@ fn the_clock_word_starts_neither_the_soak_nor_the_device_acceptance() {
     let mut acceptance = false;
     let clock = selected(
         std::iter::once(std::ffi::OsString::from("clock-reading")),
-        None,
+        || None,
         || {
             soak = true;
             0
@@ -5168,7 +5329,7 @@ fn the_clock_word_starts_neither_the_soak_nor_the_device_acceptance() {
             std::ffi::OsString::from("clock-reading"),
             std::ffi::OsString::from("again"),
         ],
-        None,
+        || None,
         || panic!("the soak started"),
         |_| panic!("the acceptance started"),
     )
@@ -5300,5 +5461,51 @@ fn a_sigterm_during_a_failed_start_whose_standard_error_takes_no_byte_ends_the_m
     child(
         "a_sigterm_during_a_failed_start_whose_standard_error_takes_no_byte_ends_the_mode_with_status_2",
         || stalled_start(true),
+    );
+}
+/// The one word `format-set` is selected behind the `SIGXFSZ` disposition, with no read of the selector and no
+/// start of a mode: the words' iterator finds the signal ignored at its first read, the selector and both
+/// modes panic where they are called, and the result is [`Selected::FormatSet`]. A word behind `format-set`
+/// other than `--version` and `-V`, which select the version, is refused by that word, again with no selector
+/// read, and the word `build` is refused as any word the program does not take. A `selected` that read the
+/// selector ahead of the words, or ran a mode for the word, panics here.
+#[test]
+fn the_word_format_set_is_selected_behind_the_sigxfsz_disposition_with_no_selector_read_and_no_mode()
+ {
+    child(
+        "the_word_format_set_is_selected_behind_the_sigxfsz_disposition_with_no_selector_read_and_no_mode",
+        || {
+            let ignored = || {
+                let status = std::fs::read_to_string("/proc/thread-self/status").unwrap();
+                holds(libc::SIGXFSZ, &status, "SigIgn:")
+            };
+            // SAFETY: `SIG_DFL` selects the kernel's default disposition for `SIGXFSZ` alone.
+            let set = unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_DFL) };
+            assert_ne!(set, libc::SIG_ERR);
+            assert!(
+                !ignored(),
+                "the premise: the case set SIGXFSZ to its default"
+            );
+            let read = |words: &'static [&'static str]| {
+                let words = words.iter().map(move |word| {
+                    assert!(ignored(), "a word is read behind the disposition");
+                    std::ffi::OsString::from(word)
+                });
+                let result: std::io::Result<Selected<()>> = selected(
+                    words,
+                    || panic!("the selector was read"),
+                    || panic!("the soak run started"),
+                    |_| panic!("the acceptance mode started"),
+                );
+                result.map_err(|error| error.to_string())
+            };
+            assert_eq!(read(&["format-set"]), Ok(Selected::FormatSet));
+            assert!(ignored(), "the word leaves SIGXFSZ ignored");
+            assert_eq!(
+                read(&["format-set", "check"]),
+                Ok(Selected::Refused("check".to_owned()))
+            );
+            assert_eq!(read(&["build"]), Ok(Selected::Refused("build".to_owned())));
+        },
     );
 }

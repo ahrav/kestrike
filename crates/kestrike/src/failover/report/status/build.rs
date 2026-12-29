@@ -54,7 +54,7 @@ use super::part::{
 };
 use crate::failover::assignment::hmac;
 use crate::failover::bounds::Bounds;
-use crate::failover::loss::{Health, Phase as ReceiptPhase};
+use crate::failover::loss::{Health, Phase as ReceiptPhase, tick_judges};
 use crate::failover::reconcile;
 use crate::failover::records::{
     ATTEMPTS_MAX, EventKind, Host, Reach, ShardRecord, VolumeId, VolumeRecord,
@@ -121,8 +121,8 @@ pub struct Memory {
     spare: Vec<(Shard, u64)>,
     /// LOST-CARRIED: per shard, the active volume whose judgement last read lost.
     lost: BTreeMap<Shard, VolumeId>,
-    /// EXHAUSTED-CARRIED: the shards the last tick counted under `Blocker::ReplacementExhausted` beside a lost
-    /// active volume.
+    /// EXHAUSTED-CARRIED: the shards the last tick counted under `Blocker::ReplacementExhausted`. A shard with an
+    /// entry in `lost` holds its count by that volume; any other holds it by the evidence of its tenure.
     exhausted: BTreeSet<Shard>,
     /// For each alarm reason, `standing` records each shard's last alarmed tick and the time of its last counted
     /// alarm beginning.
@@ -130,6 +130,10 @@ pub struct Memory {
 }
 
 impl Memory {
+    pub(crate) fn keeps_exhausted(&self, shard: Shard, judged: bool) -> bool {
+        !judged && self.exhausted.contains(&shard) && !self.lost.contains_key(&shard)
+    }
+
     /// When `judged` is false, the tick preserves the alarm count and any standing alarm.
     pub(crate) fn alarmed(
         &mut self,
@@ -542,13 +546,13 @@ impl<'a> Builder<'a> {
             });
         }
         let Some(records) = records else {
-            if let Some(&volume) = self.memory.lost.get(&status.shard)
-                && (!self.part.flags.volumes || self.errored.contains(&volume))
-            {
+            let kept = (self.memory.lost.get(&status.shard).copied())
+                .filter(|volume| !self.part.flags.volumes || self.errored.contains(volume));
+            if let Some(volume) = kept {
                 self.lost.insert(status.shard, volume);
                 count_one(&mut self.part.volumes[health_at(Some(Health::Lost))]);
-                self.exhausted(status, volume, false);
             }
+            self.exhausted(status, None, kept.map(|volume| (volume, false)));
             return class;
         };
         let record = &records.record;
@@ -580,11 +584,11 @@ impl<'a> Builder<'a> {
         }
         let health = self.carried(status.shard, records);
         count_one(&mut self.part.volumes[health_at(health)]);
-        if health == Some(Health::Lost) {
+        let lost = (health == Some(Health::Lost)).then(|| {
             let judged = records.judgement.health == Some(Health::Lost);
-            let served = judged && self.serves(status.shard, record);
-            self.exhausted(status, record.active, served);
-        }
+            (record.active, judged && self.serves(status.shard, record))
+        });
+        self.exhausted(status, Some(records), lost);
         self.attaches(&records.active);
         if records.active.volume == record.active && records.active.ended(record.owner) {
             count_one(&mut self.part.owners_ended);
@@ -632,19 +636,31 @@ impl<'a> Builder<'a> {
         Some(Health::Lost)
     }
 
-    /// EXHAUSTED-CARRIED for one shard whose active `volume` this tick counts lost. [`Builder::shard`] counts the
-    /// row's own blocker. For a kept shard, `exhausted` adds the `ReplacementExhausted` count when `status.blocker`
-    /// is `None` or names a different blocker. `served` is true where the tick's own judgement reads `volume` lost
-    /// and [`Builder::serves`] holds for the shard's record: a row that reads `Protected` on such a tick ends the
-    /// shard's kept count.
-    fn exhausted(&mut self, status: &ShardStatus, volume: VolumeId, served: bool) {
+    fn exhausted(
+        &mut self,
+        status: &ShardStatus,
+        records: Option<&ShardRecords>,
+        lost: Option<(VolumeId, bool)>,
+    ) {
         let shard = status.shard;
         let read = status.blocker == Some(Blocker::ReplacementExhausted);
-        let ended = served && status.state == ShardState::Protected;
-        let kept = self.memory.exhausted.contains(&shard)
-            && self.memory.lost.get(&shard) == Some(&volume)
-            && !status.state.retires_or_replaces()
-            && !ended;
+        let unread = matches!(status.state, ShardState::Unobserved(_));
+        let stands = match (self.memory.lost.get(&shard), lost) {
+            (Some(kept), Some((volume, served))) => {
+                *kept == volume && !(served && status.state == ShardState::Protected)
+            }
+            (Some(_), None) => false,
+            (None, _) => {
+                let listed = (self.part.flags.instances, self.part.flags.volumes);
+                let judged = match records {
+                    Some(held) => tick_judges(held, Some(self.verdict(held.record.owner)), listed),
+                    None => listed.0,
+                };
+                self.memory.keeps_exhausted(shard, !unread && judged)
+            }
+        };
+        let kept =
+            stands && self.memory.exhausted.contains(&shard) && !status.state.retires_or_replaces();
         if kept && !read {
             count_one(&mut self.part.blockers[Blocker::ReplacementExhausted.position()]);
         }

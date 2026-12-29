@@ -506,7 +506,8 @@ fn parked() {
 /// `KESTRIKE_PAIR_RUN` names. `pending-stop` and `driver-stop` are [`withheld`] in its two forms; `pending-kill`
 /// and `driver-kill` are the same with the wait for a kill behind the check, which on a device never returns;
 /// `register` is [`register`], behind the state directory's records for the second attach entry of the volume,
-/// which the case writes where they are absent and refuses where they are another entry's. Every line goes to
+/// which the case writes where they are absent and refuses where they are another entry's, or of another
+/// volume or instance than the run's. Every line goes to
 /// standard error as it is formed, and the case judges behind the detach, where a line whose write failed fails
 /// it as well. A stop that stays unproven gives no verdict: the case then waits with its controller, as a kill
 /// run waits, and on a host with no IOMMU that process is not killed before the host is contained.
@@ -515,9 +516,8 @@ fn parked() {
 /// test binding; `register` needs the binding's state directory outside `/run`. A withheld run writes nothing to
 /// the volume and registers nothing. It attaches under the bound claim of the mapped entry, which the case takes
 /// ahead of the environment's initialization and of its read of the function ([`ahead`]), as the owner's stage
-/// takes it. The mappings file's format holds no
-/// mark of the instance its bind bound, so that claim is refused for an entry read from the file and a withheld
-/// run ends there, ahead of every lock and native call, until a bind records a mark. The registration leaves
+/// takes it. The claim rejects entries lacking the instance mark recorded at bind time before acquiring a device
+/// lock or making a native call. The registration leaves
 /// this host's pair registered, holding nothing: the driver binds no command that ends a registration.
 #[test]
 #[ignore = "needs a cell: root, a bound Multi-Attach io2 volume shared with the holder's host, and KESTRIKE_MAPPINGS and KESTRIKE_PAIR_RUN of the module documentation"]
@@ -538,9 +538,8 @@ fn the_non_holder_hands_the_library_no_command_its_run_does_not_name() {
     let host = Host::system();
     let read = mapped();
     let function = (read.nvme.clone()).expect("the mappings record a volume");
-    // Ahead of the environment's initialization and of every open of the function: a withheld run's bound claim
-    // and, only behind it, the read of the function. An entry read from the mappings file carries no mark.
-    let (claim, found) = ahead(&host, &function, run, None)
+    // `ahead` acquires the withheld run's bound claim before reading the PCI function.
+    let (claim, found) = ahead(&host, &function, run, read.marks.nvme)
         .unwrap_or_else(|error| panic!("the run refused ahead of its environment: {error}"));
     let (mut lock, mappings) = locked();
     // The claim and `found` are of the entry the owner lock holds: mappings that changed between this case's

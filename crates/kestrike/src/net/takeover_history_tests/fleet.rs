@@ -3013,6 +3013,8 @@ struct Cell {
     reports: usize,
     /// The tenures that closed with their serving duties' open at `Opened`.
     duty_opened: u32,
+    /// Whether the teardown of a tenure of this cell raised its suffix log's durable prefix.
+    sealed: bool,
     /// Each closed tenure whose serving duties ended at an exit, with that exit and the shard's records of the exit's
     /// turn and of the close ([`ExitRecords`]), read with no request, in close order.
     duty_exits: Vec<(Tenure, crate::host::Exit, ExitRecords)>,
@@ -3241,11 +3243,11 @@ impl Cell {
         if let Some((member, record)) = &third {
             successors.push((topology.members[*member].host, record.pair()));
         }
-        let mut volume = VolumeRecord {
+        let mut volume = crate::storage::warm_sim::stating(VolumeRecord {
             layout: layout(),
             shard: Some(placement.shard),
             ..lineage_on(placement.volume, (owner, own.pair()), &successors)
-        };
+        });
         // Each seeded attach binds its host's instance, as `Reconciler::record_standby` writes an entry
         // (BIND-AT-ATTACH).
         for event in &mut volume.events {
@@ -3321,6 +3323,7 @@ impl Cell {
             withdrawals: 0,
             reports: 0,
             duty_opened: 0,
+            sealed: false,
             duty_exits: Vec::new(),
             lines: Vec::new(),
             waited: std::collections::BTreeMap::new(),
@@ -5440,8 +5443,19 @@ impl<'c> Fleet<'c> {
         if at == hosts::DUTY_CELL && self.faulted.is_some_and(|(of, ..)| of == tenure) {
             self.faulted_withdrawal = withdrawn(serving.owner.authority_report());
         }
+        let storage = serving.owner.storage();
+        let durable = || storage.with_suffix(|log| log.durable()).ok();
+        let before = durable();
+        let served = serving.owner.authority_report().state == State::Serving;
         let shut = serving.tear_down(TEARDOWN_ROUNDS) && !self.kept_owner;
+        let wrote = matches!((before, durable()), (Some(before), Some(after)) if after > before);
         let shard = self.cells[at].placement.shard.get();
+        assert!(
+            served || !wrote,
+            "shard {shard}: the teardown of {tenure:?} raised the journal's durable prefix under an authority \
+             that did not serve at the close"
+        );
+        self.cells[at].sealed |= wrote;
         self.torn.push((shard, tenure, shut));
         shut
     }
@@ -6104,6 +6118,9 @@ impl<'c> Fleet<'c> {
             crate::storage::LoadCause::Saved => crate::oracle::LoadCause::Saved,
             crate::storage::LoadCause::Limit => crate::oracle::LoadCause::Limit,
             crate::storage::LoadCause::Clock => crate::oracle::LoadCause::Clock,
+            crate::storage::LoadCause::Later => {
+                panic!("a drop committed behind a slot of a later version")
+            }
         };
         cell.world.record_drop(tenure, checkpoint, cause);
         cell.dropped = true;
@@ -6755,7 +6772,8 @@ impl<'c> Fleet<'c> {
             .iter()
             .zip(&histories)
             .map(|(cell, (_, history))| {
-                match self.config.scenario.plans() && restored_a_suffix(history, &cell.recoveries) {
+                let suffixed = self.config.scenario.plans() || cell.sealed;
+                match suffixed && restored_a_suffix(history, &cell.recoveries) {
                     true => (Judged::Undecided, Vec::new()),
                     false => cell.judgment(),
                 }
