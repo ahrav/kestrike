@@ -572,7 +572,7 @@
         {"path": "crates/kestrike/src/net/namespace.rs", "quote": "pub(super) fn unbind(", "digest": "f9cc290bb1bf1ae44d8fc319031a9fc073bf2e1183a7bf10064b6f533073ba03"},
         {"path": "crates/kestrike/src/net/namespace.rs", "quote": "fn binds(self, id: RequestId) -> bool", "digest": "105d8b9cef07eb119f36f2866e2f3374e4df78fbcf94bf263ad31c9e48294640"},
         {"path": "crates/kestrike/src/net/namespace.rs", "quote": "fn free(&mut self, at: usize)", "digest": "fc3a578c006e69bc380f2590ebf685fbc4e459189c433350db5d27be04d8f7ab"},
-        {"path": "crates/kestrike/src/net/serve.rs", "quote": "fn settle<C: Chunk, F>(&mut self, requests: &mut Requests<C, F>, taken: usize, now_us: u64)", "digest": "76974c4c2d2bb5e2cac9fa19f92181e66691d4f01fd5ba826d31361bc6419eb7"},
+        {"path": "crates/kestrike/src/net/serve.rs", "quote": "fn settle<C: Chunk, F>(&mut self, requests: &mut Requests<C, F>, taken: usize, now_us: u64)", "digest": "c8af6ad90d90de96c2b43d76415961baf40f30c9f8bbe4d88ed6ffda7049d922"},
         {"path": "crates/kestrike/src/net/serve.rs", "quote": "fn unbind_sent<C, F>(", "digest": "000bc9447197af0d108b3169187c8d28439434c4e079620e3f385ab10eef5b10"},
         {"path": "crates/kestrike/src/net/serve.rs", "quote": "pub fn cancel<C: Chunk, F>(", "digest": "bd05ca193fc17c917e30c864fb2ba27987c9085e238bc3c5e8fc980810987b54"},
         {"path": "crates/kestrike/src/net/serve.rs", "quote": "pub(super) fn retire_peer<C: Chunk, F>(", "digest": "aa223d6554fdae26d9383ed67fb53431f6b0282a2de83e87eab69cb38fe2082f"}

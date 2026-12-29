@@ -158,7 +158,8 @@
 //!   wait on a healthy owner. The turn goes back with a frame that the
 //!   owner's send does not count as taken: an answer among them earns no
 //!   request frame a turn, and a request frame among them that staged
-//!   behind an answer's token or on an owed turn is owed the next token,
+//!   behind the token of an answer that left, or on an owed turn, is owed
+//!   the next token,
 //!   and the next poll stages requests first and comes to it behind at most
 //!   one visit of each ready request ahead of its slot and, on a shaped
 //!   core, at most `SHORT_AHEAD` frames of short reads behind each frame of
