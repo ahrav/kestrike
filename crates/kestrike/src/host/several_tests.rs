@@ -255,7 +255,8 @@ fn a_process_that_the_host_s_memory_processors_or_hugepages_do_not_hold_is_refus
         arena: 0,
         bind: &unbound,
     };
-    let four = seating(&[0, 1, 2, 3, 4, 5]);
+    // Each of two owners takes every second permitted processor and needs four of them.
+    let eight = seating(&[0, 1, 2, 3, 4, 5, 6, 7]);
     let refused = |locks: &Path, seating: &Seating<'_>| match two.admitted(host, locks, seating) {
         Err(Unfit::Host(BudgetsRefusal::Owners { owners: 2, short })) => short,
         other => panic!(
@@ -264,27 +265,27 @@ fn a_process_that_the_host_s_memory_processors_or_hugepages_do_not_hold_is_refus
         ),
     };
     let locks = stated(host, memory - 1024, pages);
-    let short = refused(&locks, &four);
+    let short = refused(&locks, &eight);
     assert!(
         matches!(short, Short::Memory { host, bytes, .. } if (host, bytes) == (memory - 1024, cost.budgets)),
         "{short:?}"
     );
     let locks = stated(host, memory, pages);
-    let short = refused(&locks, &seating(&[0, 1, 2, 3, 4]));
+    let short = refused(&locks, &seating(&[0, 1, 2, 3, 4, 5, 6]));
     assert!(
         matches!(
             short,
             Short::Processors {
-                asked: 6,
-                permitted: 5,
-                free: 5,
+                owner: 1,
+                permitted: 3,
+                free: 3,
                 ..
             }
         ),
         "{short:?}"
     );
     let locks = stated(host, memory, pages - 1);
-    let short = refused(&locks, &four);
+    let short = refused(&locks, &eight);
     assert!(
         matches!(short, Short::Pages { node: 0, asked, free: Some(free) } if (asked, free) == (pages, pages - 1)),
         "{short:?}"
@@ -295,7 +296,7 @@ fn a_process_that_the_host_s_memory_processors_or_hugepages_do_not_hold_is_refus
         "no refusal wrote an entry"
     );
     let locks = stated(host, memory, pages);
-    let admitted = two.admitted(host, &locks, &four).ok();
+    let admitted = two.admitted(host, &locks, &eight).ok();
     assert_eq!(admitted.map(|admitted| admitted.cost()), Some(cost));
     assert_eq!(
         entries(&locks),
