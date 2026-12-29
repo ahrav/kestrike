@@ -737,20 +737,29 @@ impl Fixture {
             .envs(self.env.iter().cloned())
             .current_dir(&self.repo);
         let umask = self.umask;
-        // SAFETY: the closure runs in the child before `execve` and calls `umask` alone, which is
-        // async-signal-safe and always succeeds.
-        unsafe {
-            command.pre_exec(move || {
-                libc::umask(umask);
-                Ok(())
-            });
+        // A command with a hook starts through `fork`, which copies the page tables of the test
+        // process's memory, so the hook stands only where the child's mask is not this process's.
+        if own_umask() != Some(umask) {
+            // SAFETY: the closure runs in the child before `execve` and calls `umask` alone, which
+            // is async-signal-safe and always succeeds.
+            unsafe {
+                command.pre_exec(move || {
+                    libc::umask(umask);
+                    Ok(())
+                });
+            }
         }
         command
     }
 
     /// `git` runs `git args`, fails the case unless it passes, and returns its trimmed standard output.
+    /// It names git by the path of the first git on the fixture's `PATH`: a command whose environment
+    /// names `PATH` starts a program without a path through `fork`.
     pub fn git(&self, args: &[&str]) -> String {
-        let stdout = git_passes(&|| self.command("git"), args);
+        let path = self.env.iter().rev().find(|(name, _)| name == "PATH");
+        let (_, path) = path.expect("the fixture's environment names PATH");
+        let git = crate::scratch_support::executable_on("git", path);
+        let stdout = git_passes(&|| self.command(&git), args);
         String::from_utf8(stdout)
             .expect("git writes UTF-8")
             .trim()
@@ -1418,6 +1427,16 @@ pub fn hunks(staged_line: &str) -> Hunks {
             cases,
         ),
     ])
+}
+
+/// `own_umask` reads this process's file mode creation mask from `/proc/self/status`, and is `None`
+/// where no such line is read.
+fn own_umask() -> Option<libc::mode_t> {
+    let status = fs::read_to_string("/proc/self/status").ok()?;
+    let mask = status
+        .lines()
+        .find_map(|line| line.strip_prefix("Umask:"))?;
+    libc::mode_t::from_str_radix(mask.trim(), 8).ok()
 }
 
 fn git_passes(git: &dyn Fn() -> Command, args: &[&str]) -> Vec<u8> {
