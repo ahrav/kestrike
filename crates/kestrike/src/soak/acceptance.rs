@@ -335,6 +335,18 @@ pub(super) fn environment<T, E: std::fmt::Debug>(
         .map_err(|error| format!("environment: {error:?}"))
 }
 
+/// The mode's step over the bound device: the device claim, the environment, the registration, the attach
+/// with its print and its stop ([`step`]), then the environment's finish and the arena's release.
+///
+/// THE FINISH FOLLOWS NO OPEN FUNCTION, which is the caller's duty at [`Environment::finish`]: the environment is
+/// allowed one function, the volume's controller. Its native initialization starts the EAL, whose bus probe maps
+/// a function only for a driver that is registered with the bus by then, and registers the NVMe driver with the
+/// bus behind that probe (`rte_eal_init` ahead of `pci_env_init` in `spdk_env_init` of the pinned install). The
+/// probe that maps the controller and turns its bus mastering on runs in the driver's own enumeration, which the
+/// step's attach starts, over the registration ([`attach`]). So where the registration refused, no call of this
+/// process has opened the controller, and the finish there follows no stop. Behind a registration the finish
+/// stands behind that registration's undo, which refuses while a leased device has not proved its stop, and
+/// each error of the step skips the finish and the release.
 pub(super) fn opened(
     host: &Host,
     lock: &OwnerLock,
