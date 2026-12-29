@@ -57,7 +57,7 @@ const READS: u32 = 1_000;
 /// The pause ahead of each read of a wait.
 const INTERVAL: Duration = Duration::from_millis(10);
 
-/// The steps of the proof, by their numbers in the module's table.
+/// The steps of the module's table, by their numbers there. `Device` and `Reset` are steps 5 and 6 of the network function's table, in the places of `Registers` and `Disable`, and the other seven are steps of both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Step {
     Function,
@@ -66,6 +66,10 @@ pub(super) enum Step {
     Command,
     Registers,
     Disable,
+    #[cfg(test)]
+    Device,
+    #[cfg(test)]
+    Reset,
     Certificate,
     Close,
     Mark,
@@ -81,6 +85,10 @@ impl Step {
             Self::Command => 4,
             Self::Registers => 5,
             Self::Disable => 6,
+            #[cfg(test)]
+            Self::Device => 5,
+            #[cfg(test)]
+            Self::Reset => 6,
             Self::Certificate => 7,
             Self::Close => 8,
             Self::Mark => 9,
@@ -95,6 +103,10 @@ impl Step {
             Self::Command => "the command register",
             Self::Registers => "the controller's registers",
             Self::Disable => "the controller's disable",
+            #[cfg(test)]
+            Self::Device => "the device's registers",
+            #[cfg(test)]
+            Self::Reset => "the device's reset",
             Self::Certificate => "the certificate",
             Self::Close => "the close of the function's descriptors",
             Self::Mark => "the mark's removal",

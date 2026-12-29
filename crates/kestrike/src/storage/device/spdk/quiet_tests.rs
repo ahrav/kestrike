@@ -19,7 +19,7 @@ use crate::native::{Command, DeviceFile, Unopened};
 /// A killed owner's function: memory decoding, bus mastering and interrupt disable.
 pub(crate) const LEFT: u16 = 0x0406;
 /// The function behind an open that cleared bus mastering.
-const OPENED: u16 = 0x0402;
+pub(crate) const OPENED: u16 = 0x0402;
 /// The low word of the capabilities, the configuration and the status a controller of the kind read with no driver bound: a timeout field of 255, enabled, ready.
 const CAPABILITIES: u32 = 0xff01_003f;
 const ENABLED: u32 = 0x0046_4001;
@@ -29,7 +29,7 @@ const BIT: u32 = 1;
 /// The configuration the disable writes over [`ENABLED`]: the enable bit clear and every other bit as it read.
 pub(crate) const DISABLED: u32 = 0x0046_4000;
 /// The bytes the cases' mark holds: a boot's id.
-const BOOT: &str = "0f2c7e9a-5b1d-4c3e-8a6f-9d0b1c2e3f4a";
+pub(crate) const BOOT: &str = "0f2c7e9a-5b1d-4c3e-8a6f-9d0b1c2e3f4a";
 
 /// CERTIFICATE, held at build time: if [`Certificate`] implements `Clone`, two `AmbiguousIfClone` implementations apply and the lookup becomes ambiguous, so a certificate cannot be copied to stand behind a second removal. `Copy` needs `Clone`, so it is implemented neither. That its fields are its module's alone and that the removal takes it by value are held by the module's privacy and by the signature of `admitted`.
 const _: () = {
@@ -50,14 +50,14 @@ enum Register {
 
 /// What a planted read answers in place of the controller's value.
 #[derive(Debug, Clone, Copy)]
-enum Planted {
+pub(crate) enum Planted {
     Reads(u32),
     Fails,
 }
 
 /// One of the two closes of step 8.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Closing {
+pub(crate) enum Closing {
     DeviceFile,
     Config,
 }
@@ -66,7 +66,7 @@ enum Closing {
 pub(crate) type Answer = fn() -> Unopened;
 
 /// The error of a planted failure.
-fn failed() -> io::Error {
+pub(crate) fn failed() -> io::Error {
     io::ErrorKind::BrokenPipe.into()
 }
 
@@ -75,17 +75,17 @@ fn failed() -> io::Error {
 pub(crate) struct Scene {
     /// The command register ahead of the proof, and whether the function advertises function-level reset.
     command: u16,
-    flr: bool,
+    pub(crate) flr: bool,
     /// Whether the function's `config` is gone ahead of the proof.
-    unconfigured: bool,
+    pub(crate) unconfigured: bool,
     /// Rewrites the bytes of the function's `config` ahead of the proof, for a capability list the fixture does not write.
-    relisted: Option<fn(&mut [u8])>,
+    pub(crate) relisted: Option<fn(&mut [u8])>,
     /// What the device file's open answers, where it does not return.
     pub(crate) unopened: Option<Answer>,
     /// The command register the open of the device file leaves.
     pub(crate) behind_open: u16,
     /// Whether the function's Transactions Pending reads set.
-    pending: bool,
+    pub(crate) pending: bool,
     capabilities: u32,
     configuration: u32,
     status: u32,
@@ -100,10 +100,10 @@ pub(crate) struct Scene {
     /// Whether the write of the configuration fails.
     write_fails: bool,
     /// The close that fails.
-    close_fails: Option<Closing>,
+    pub(crate) close_fails: Option<Closing>,
     /// The `n`th read of the function's configuration space, counted from 0, fails: its shape is read 0, its command register is reads 1 and 2, and its Transactions Pending is read 3.
-    config_fails: Option<usize>,
-    lift_fails: bool,
+    pub(crate) config_fails: Option<usize>,
+    pub(crate) lift_fails: bool,
 }
 
 impl Scene {
@@ -132,7 +132,7 @@ impl Scene {
     }
 }
 
-fn function(scene: &Scene) -> Rc<Dir> {
+pub(crate) fn function(scene: &Scene) -> Rc<Dir> {
     let dir = Dir::new(scene.command, Some(scene.flr));
     if scene.pending {
         set_pending(dir.path(), true);
@@ -142,25 +142,25 @@ fn function(scene: &Scene) -> Rc<Dir> {
 
 /// What the doubles saw of one proof.
 #[derive(Default)]
-struct Seen {
-    log: RefCell<Vec<&'static str>>,
-    clock: Cell<Duration>,
-    writes: RefCell<Vec<u32>>,
+pub(crate) struct Seen {
+    pub(crate) log: RefCell<Vec<&'static str>>,
+    pub(crate) clock: Cell<Duration>,
+    pub(crate) writes: RefCell<Vec<u32>>,
     written_at: Cell<Option<Duration>>,
     reads: RefCell<Vec<Register>>,
 }
 
 impl Seen {
-    fn note(&self, call: &'static str) {
+    pub(crate) fn note(&self, call: &'static str) {
         self.log.borrow_mut().push(call);
     }
 }
 
 /// The controller of one case: the file-backed function in `dir`, which its scripted registers share, and the scripted registers.
 pub(crate) struct Double {
-    dir: Rc<Dir>,
-    scene: Scene,
-    seen: Rc<Seen>,
+    pub(crate) dir: Rc<Dir>,
+    pub(crate) scene: Scene,
+    pub(crate) seen: Rc<Seen>,
 }
 
 impl Double {
