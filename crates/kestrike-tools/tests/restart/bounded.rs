@@ -211,38 +211,50 @@ fn a_killed_child_that_ends_inside_the_reading_past_the_limit_is_reaped() {
     );
 }
 
-/// A child that still runs at the reading at the limit is given up: the wait answers `Ok(None)`
-/// behind the poll that follows that reading and leaves `done` set. A reading one nanosecond
-/// short of the limit keeps the wait going, and the clock panics at a fourth reading. The case
-/// rejects a wait that never gives up, one that gives up short of the limit and one that gives
-/// up with `done` unset.
+/// A child that still runs at the poll behind a reading at or past the limit is given up: that
+/// poll gives no report, and the wait answers `Ok(None)` and leaves `done` set. Each of the two
+/// rows starts a child of its own and scripts three readings: the first, one a nanosecond short
+/// of the limit, which keeps the wait going, and a last one, at the limit in the first row and
+/// a nanosecond past it in the second. The clock panics at a fourth reading. The case rejects a
+/// wait that never gives up, one that gives up short of the limit, one that gives up only past
+/// the limit or only at a reading equal to it, and one that gives up with `done` unset.
 #[test]
 fn a_child_that_runs_at_the_reading_at_the_limit_is_given_up() {
     waitable().unwrap();
-    let mut command = Command::new("/usr/bin/sleep");
-    command.arg("600");
-    let (mut held, _streams) = Held::start(&mut command, &watch);
-    let (first, limit) = (Instant::now(), Duration::from_secs(1));
-    let readings = std::cell::Cell::new(0);
-    let now = || match readings.replace(readings.get() + 1) {
-        0 => first,
-        1 => first + limit - Duration::from_nanos(1),
-        2 => first + limit,
-        _ => panic!("the wait read its clock behind the reading at the limit"),
-    };
-    let given_up = held.reaped_within(limit, &now);
-    let done = held.done;
-    // A wait that gave up leaves `done` set, and the drop of such a `Held` sends no signal.
-    // Behind that answer alone, clearing the flag hands the child back to the drop, which kills
-    // and reaps it. A child that the wait reaped, or one whose wait failed, stays as the wait
-    // left it.
-    if matches!(given_up, Ok(None)) {
-        held.done = false;
+    let limit = Duration::from_secs(1);
+    let rows = [
+        ("the last reading at the limit", limit),
+        (
+            "the last reading one nanosecond past the limit",
+            limit + Duration::from_nanos(1),
+        ),
+    ];
+    for (row, last) in rows {
+        let mut command = Command::new("/usr/bin/sleep");
+        command.arg("600");
+        let (mut held, _streams) = Held::start(&mut command, &watch);
+        let first = Instant::now();
+        let readings = std::cell::Cell::new(0);
+        let now = || match readings.replace(readings.get() + 1) {
+            0 => first,
+            1 => first + limit - Duration::from_nanos(1),
+            2 => first + last,
+            _ => panic!("{row}: the wait read its clock behind that reading"),
+        };
+        let given_up = held.reaped_within(limit, &now);
+        let done = held.done;
+        // A wait that gave up leaves `done` set, and the drop of such a `Held` sends no signal.
+        // Behind that answer alone, clearing the flag hands the child back to the drop, which
+        // kills and reaps it. A child that the wait reaped, or one whose wait failed, stays as
+        // the wait left it.
+        if matches!(given_up, Ok(None)) {
+            held.done = false;
+        }
+        drop(held);
+        assert!(matches!(given_up, Ok(None)), "{row}: {given_up:?}");
+        assert!(done, "{row}: a wait that gives up leaves `done` set");
+        assert_eq!(readings.get(), 3, "{row}");
     }
-    drop(held);
-    assert!(matches!(given_up, Ok(None)), "{given_up:?}");
-    assert!(done, "a wait that gives up leaves `done` set");
-    assert_eq!(readings.get(), 3);
 }
 
 /// `watch` opens a pidfd for the process `id` by its number. The kernel sets close-on-exec on
