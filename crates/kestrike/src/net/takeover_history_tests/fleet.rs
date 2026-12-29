@@ -6611,9 +6611,13 @@ impl<'c> Fleet<'c> {
     /// ceiling (`Duties::finish`), which no run reaches under the standing policy, so the record would name no
     /// checkpoint of the tenure; the drawn cycles restart no host of a volume loss's zone behind the loss, so no
     /// drawn run loads from that record. A tenure that loaded a named checkpoint takes [`standing_policy`], whose
-    /// time ceiling no run reaches, so it publishes only when its suffix makes a publication due. With
-    /// the roll cap, a tenure whose capture start finds no free checkpoint slot rolls: its duties end
-    /// `Rerun(Planned)` and its process's next incarnation restarts the shard in place. In a scenario whose duties
+    /// time ceiling no run reaches, so it publishes only when its suffix makes a publication due or its warm
+    /// load left a replacement checkpoint owed (`Duties::start`). With the roll cap, a capture start that finds
+    /// no free checkpoint slot makes the tenure's roll due (`Duties::bound_refused`): a roll that starts and
+    /// runs to its end ends the duties `Rerun(Planned)`, and the process's next incarnation restarts the shard
+    /// in place. A tenure that owes a replacement checkpoint, or whose record names no checkpoint when no slot
+    /// is left, ends `Rerun(Withdrawn)` at that refusal instead, where the start is no roll's and the owner
+    /// still takes writes (`Duties::unreplaced`). In a scenario whose duties
     /// take planned requests, [`Fleet::planned_duties`] adds the capture policy, the link, the request intake and
     /// the roll cap, and the storage clock follows the round ([`Fleet::advance_clocks`]).
     fn duties_of<'w>(
@@ -7625,10 +7629,11 @@ fn capture_policy(ceiling_ns: u64, start_ns: u64) -> crate::storage::CapturePoli
 /// The capture policy of a tenure that opens at `now_us`: a time ceiling of `now_us` from a start of zero, due at
 /// the open, which places the first pass of a tenure that loaded a named checkpoint, and due again once the tenure
 /// has served as long as the run had run when it opened. A cold tenure's first pass is due at its open whatever the
-/// ceiling (`Duties::settle`), and the ceiling places its later passes. A cold tenure of the drawn cycles outside
-/// a cell of [`Fleet::capturing`] takes [`standing_policy`] in its place ([`Fleet::duties_of`]). The volume's
-/// layout holds three checkpoint slots and a tenure writes each slot at most once, so the tenure's fourth start
-/// finds no free slot and makes its roll due.
+/// ceiling (`Duties::settle`), and the ceiling places its later passes. A cold tenure of the drawn cycles in a
+/// cell of neither [`Fleet::plain`] nor [`Fleet::capturing`] takes [`standing_policy`] in its place
+/// ([`Fleet::duties_of`]). The volume's layout holds three checkpoint slots. A capture start that finds no slot
+/// free (`PossiblyNamed::free_slot`) makes the tenure's roll due; the replacement's first tenure of
+/// [`Scenario::LostAlone`] reaches that at its fourth start.
 fn open_policy(now_us: u64) -> crate::storage::CapturePolicy {
     capture_policy(now_us.saturating_mul(1_000).max(1), 0)
 }
@@ -7638,9 +7643,9 @@ const STANDING_CEILING_NS: u64 = 1 << 50;
 
 /// The capture policy of a tenure that opens at `now_us` over a checkpoint its load restored: a time ceiling of
 /// [`STANDING_CEILING_NS`] from its open, so no pass is due by time inside a run and the tenure publishes only for
-/// a publication its suffix makes due or for a planned exit. A cold tenure of the drawn cycles outside a cell of
-/// [`Fleet::capturing`] takes it as well ([`Fleet::duties_of`]): its open makes its first pass due, and no later
-/// pass is due by time.
+/// a publication its suffix makes due, for a replacement checkpoint its warm load left owed or for a planned
+/// exit. A cold tenure of the drawn cycles in a cell of neither [`Fleet::plain`] nor [`Fleet::capturing`] takes
+/// it as well ([`Fleet::duties_of`]): its open makes its first pass due, and no later pass is due by time.
 fn standing_policy(now_us: u64) -> crate::storage::CapturePolicy {
     capture_policy(STANDING_CEILING_NS, now_us.saturating_mul(1_000))
 }
