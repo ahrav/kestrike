@@ -808,7 +808,12 @@ fn ended_with_no_word(whole: &mut Object) {
 /// from the receipt alone credits the first and the third, and refuses the second by another
 /// line, that of the role's `end` event, which holds the status 1. A fourth receipt has its word
 /// set to `absent` in the entry and in the entry's own copy of the exit event: the log holds no
-/// such event, and the judge refuses it by that.
+/// such event, and the judge refuses it by that. A fifth starts from a release the judge
+/// credits, whose read behind the case found the record, so neither its entry nor its exit
+/// event holds a word. Its entry alone is given a null end digest and the word `absent`, which
+/// the pass takes beside the release's two events, and the judge refuses it by the exit event,
+/// which holds none: a judge that compares the two words only where the exit event holds one
+/// credits it.
 #[test]
 fn a_word_of_the_read_behind_a_case_changed_in_the_receipt_alone_earns_no_credit() {
     let past = super::past_the_limit();
@@ -891,6 +896,33 @@ fn a_word_of_the_read_behind_a_case_changed_in_the_receipt_alone_earns_no_credit
         state.judge(RELEASE, &[&receipt]),
         (1, unlogged),
         "the entry's exit event is changed to match its word"
+    );
+    let (mut state, receipt) = kept(RELEASES);
+    assert_eq!(
+        state.judge(RELEASE, &[&receipt]),
+        (0, release_credited()),
+        "a release with no word in its entry and none in its exit event"
+    );
+    let log = log_of(&receipt);
+    let events = fs::read_to_string(&log).expect("the observer's log reads");
+    assert!(
+        !events.contains("mappings_unread"),
+        "the log holds no word: {events}"
+    );
+    let mut whole = parsed(&fs::read_to_string(&receipt).expect("the receipt reads"));
+    let case = first_case(&mut whole);
+    case.insert("mappings_after", Value::Null);
+    case.insert("mappings_unread", text("absent"));
+    fs::write(&receipt, json::text(&Value::Object(whole))).expect("the receipt is written");
+    assert_eq!(
+        state.judge(RELEASE, &[&receipt]),
+        (1, reworded("the word 'absent'", "none")),
+        "a null end digest and a word in the entry alone"
+    );
+    assert_eq!(
+        fs::read_to_string(&log).expect("the observer's log reads"),
+        events,
+        "the log stands as the run left it"
     );
 }
 
