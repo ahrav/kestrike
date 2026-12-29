@@ -1213,9 +1213,11 @@ impl Agent {
     /// each status of a turn ahead of that turn: a cell gives two statuses in one turn only as its first
     /// slot's status and then the final held status that follows it ([`Agent::follows`]), which names no
     /// tenure, carries an entry and is of no lower incarnation, so the first one's receipt changes no answer
-    /// for the second. The function compiles where its one caller does, the supervisor's sealer: for tests
-    /// and under the lab cfg.
-    #[cfg(any(test, kestrike_lab))]
+    /// for the second. Its one caller is the supervisor's sealer, which no default build holds.
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "the supervisor's sealer alone calls it")
+    )]
     pub(crate) fn takes(&self, status: &Status) -> bool {
         let seals = |own| Self::stamped(status, own).encode().is_ok();
         let newest = (self.newest.iter()).find(|kept| kept.volume == status.volume);
