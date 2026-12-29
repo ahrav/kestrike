@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 98 |
+| Revision | 99 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it: the new host takes standby roles as shards need them and owns a shard only behind a takeover or a handoff. So the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md); a shard of single reach has none, and [step I1 of RB-blocker](RB-blocker.md#step-i1-read-the-owners-instance) takes it) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). Of a host lost without notice, this runbook holds the retirement alone: once no shard record names it owner or standby, [step 4](#step-4-retire-the-old-host) retires it by its part on a host lost with no drain. |
@@ -428,8 +428,10 @@
   5 and no `--lost`: step 1 left the host `draining`, so the first line of part 4 reads
   `host <host> state draining -> retired`. Both parts refuse, by name, the retirement of a host that the file does
   not list `draining`. Behind that refusal stop: the edit and `--retire` carry another host's number, as that of a
-  host that serves, or the drain was set back. Read the number again from step 1's evidence, and give no `--lost`
-  to pass the refusal.
+  host that serves, or step 1's edit drained another host than the one its evidence names, or the drain was set
+  back. Read the number again from step 1's evidence, and give no `--lost`
+  to pass the refusal. Where step 1 drained another host, take step 1's rollback for that host and then step 1
+  for the right one.
   `install` keeps a copy of the
   former file at each edit and removes none: behind the edit, remove the kept copies of `{directory_file}`
   that are older than a quarter, a span this runbook assumes, but for each one whose digest a repair may still name, the copy of the
