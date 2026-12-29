@@ -803,8 +803,9 @@ volume's stop stays unproven or the quiesced volume keeps its driver, the
 run prints, ahead of the park's notice, the failure it recorded with its
 cause, or that it recorded none, and then the park's own act. The driver's
 parks print the same ahead of their notice: a controller whose stop stays
-unproven or gives no proof, a refused attach that keeps its controller, and
-a teardown that outlasts its watchdog. A run that ended on an error names
+unproven or gives no proof, a refused attach that keeps its controller, a
+run that panics between its attach and its proven stop, and a teardown that
+outlasts its watchdog. A run that ended on an error names
 that error in the failure's place. The notice is two lines, `kestrike:
 <reason>; custody stays held until the host is contained` and `kestrike:
 SIGKILL, another fatal signal or a unit's stop timeout ends this custody,

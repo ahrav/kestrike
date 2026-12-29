@@ -1089,6 +1089,7 @@ impl<'l, N: Native> Attaching<'l, LinuxPlatform, N> for Shipped<'l, '_, N> {
 }
 
 /// `attach_and_bump` takes an unbumped [`Prepared`]. [`attach_and_drive`] increments the run's attempt count after the final attach and ready steps succeed.
+/// If the run unwinds inside it, [`connect::or_hold`] parks the thread: the controller may stand attached and enabled.
 pub(super) fn attach_and_bump<'l, 'c, P: Platform, N: Native, W: Write>(
     env: &Environment,
     first: (AttachShape, Storage<P>, BufferArena<P>),
@@ -1105,7 +1106,9 @@ pub(super) fn attach_and_bump<'l, 'c, P: Platform, N: Native, W: Write>(
 ) -> Result<(Outcome, Watchdog, BufferArena<P>), String> {
     let begin =
         move |shape: &AttachShape| activated(prepared, client, |session| line(session, shape));
-    attach_and_drive(env, first, steps, config, (serving, begin), bound, receipt)
+    connect::or_hold("run", || {
+        attach_and_drive(env, first, steps, config, (serving, begin), bound, receipt)
+    })
 }
 
 pub(super) fn attach_and_drive<'l, 'c, P: Platform, N: Native, W: Write>(
