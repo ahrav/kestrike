@@ -94,10 +94,10 @@ fn enroll_b(store: &Shared) {
     let read = client
         .read::<VolumeRecord>(Key::Volume(volume_id()))
         .unwrap();
-    let next = VolumeRecord {
+    let next = crate::storage::warm_sim::stating(VolumeRecord {
         layout: layout(),
         ..with_c_and_b()
-    };
+    });
     client.replace(&read, next).unwrap();
 }
 

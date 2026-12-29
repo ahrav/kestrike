@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::failover::attachments::InstanceId;
+use crate::failover::flip::next_generation;
 use crate::failover::loss::{
     CreateError, Decision, Evidence, Phase, Provider, Receipt, refused, single_reach,
 };
@@ -235,6 +236,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     pub(super) fn prove(
         &mut self,
         view: &mut ZoneView,
+        listed: bool,
         now_us: u64,
         sources: &mut impl VolumeSource,
     ) {
@@ -250,10 +252,15 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 (self.survey.exposure).park(shard, target, refused(records), now_us);
             }
         }
+        let judged = listed && !view.late_instances;
         let proves = |records: &ShardRecords| {
-            let evidence = self.judged(view, records, now_us)?;
-            let decision = single_reach(&records.record, &evidence);
-            Some((records.record.shard, decision))
+            let record = &records.record;
+            let Some(evidence) = self.judged(view, records, now_us) else {
+                let kept = self.telemetry.keeps_exhausted(record.shard, judged)
+                    && next_generation(record).is_none();
+                return kept.then_some((record.shard, Decision::Hold(None)));
+            };
+            Some((record.shard, single_reach(record, &evidence)))
         };
         let held = view.shards.iter().filter_map(read_of).filter(single);
         view.proved = held.filter_map(proves).collect();
