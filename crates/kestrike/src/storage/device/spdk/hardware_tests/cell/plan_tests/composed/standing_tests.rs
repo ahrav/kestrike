@@ -26,12 +26,12 @@ pub(super) const TURN: OwnerTurn = OwnerTurn {
     requests: 4,
 };
 pub(super) const POPULATION: u64 = 40;
-const RETIRED: u64 = 531;
-const ROWS: u64 = FULL_RATE * 4;
+pub(super) const RETIRED: u64 = 531;
+pub(super) const ROWS: u64 = FULL_RATE * 4;
 pub(super) const NEW: u64 = ROWS / 2 - 1;
 pub(super) const YOUNG: u64 = 4;
 
-fn new_keys_tape(workload: &str, asked: u64) -> String {
+pub(super) fn new_keys_tape(workload: &str, asked: u64) -> String {
     let class = |key: u64| SplitMix64::new(key ^ 0x5eed).next_u64() % 4;
     let digest = sha256_of(workload.as_bytes());
     let mut text = format!(
@@ -255,6 +255,61 @@ fn the_planned_turn_admits_the_largest_population_of_a_drive_s_table_at_a_rate_w
         Err(format!(
             "{ENVELOPE}268438824 }}): under KESTRIKE_CELL_TURN=plan the input check plans {count} keys, the {population} of the population and {spare} spare slots, since the fill behind a get of a new key takes a slot that an eviction freed, and the largest count that this plan holds, the population and those spare slots, is {DRIVE_MOST}"
         ))
+    );
+}
+
+#[test]
+fn a_run_in_fragments_on_a_drive_counts_its_packet_buffers_into_the_pools_and_holds_the_largest_table_of_a_run_in_whole_bodies()
+ {
+    use super::cell::shape::{Arena, charged};
+    let scratch = Scratch::new();
+    let whole = admitted(&scratch);
+    let check = |population: u64, bodies: &str| {
+        let workload = scratch.path().join(format!("drive-{population}.json"));
+        let text = drive_file(population, DRIVE_RATE);
+        let changes = [
+            ("made-drive", "nvme"),
+            ("\"retired_units\":531", "\"retired_units\":1416"),
+        ];
+        let text = changes.iter().fold(text, |text, (from, to)| {
+            assert_eq!(text.matches(from).count(), 1, "{from}");
+            text.replace(from, to)
+        });
+        std::fs::write(&workload, text).unwrap();
+        let bytes = (120_u64 << 30).to_string();
+        let changes = [
+            ("WORKLOAD", workload.to_str().unwrap()),
+            ("SEED", "1"),
+            ("CLASS", "characterization"),
+            ("TURN", "plan"),
+            ("BYTES", bytes.as_str()),
+            ("BODIES", bodies),
+            ("COMPARE", "edges"),
+        ];
+        let changed = given(&whole, &changes);
+        let read = on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)));
+        read.map(|read| {
+            let shape = &read.plan.shape;
+            let pools = Arena::Cell.pools(shape).map(|pools| pools.charges());
+            let attach = charged(shape, Arena::Cell);
+            (shape.keys, shape.values().packets, pools, attach)
+        })
+    };
+    let attach = Ok(519_950_742);
+    assert_eq!(
+        check(DRIVE_MOST, "whole"),
+        Ok((DRIVE_MOST, None, Ok([46_137_344, 7_448]), attach.clone()))
+    );
+    let lent = Ok([4_475_322_368, 5_414_768]);
+    assert_eq!(
+        check(DRIVE_MOST, "fragments"),
+        Ok((DRIVE_MOST, Some(270_366), lent, attach)),
+        "the packet buffers add to the pools' backing and records and to no charge of the table"
+    );
+    assert_eq!(
+        check(DRIVE_MOST + 1, "fragments").map(drop),
+        Err(format!("{ENVELOPE}268438824 }})")),
+        "one key more passes the engine budget"
     );
 }
 

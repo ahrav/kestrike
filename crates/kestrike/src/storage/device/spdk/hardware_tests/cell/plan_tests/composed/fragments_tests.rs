@@ -45,12 +45,16 @@ const PHASES: [&str; 7] = [
 ];
 
 /// `record` with the packets that fills of `classes` in fragments lend from.
-fn lending(record: Option<Record>, classes: &[Class], concurrency: u32) -> Option<Record> {
+pub(super) fn lending(
+    record: Option<Record>,
+    classes: &[Class],
+    concurrency: u32,
+) -> Option<Record> {
     let packets = arrival::packets(classes, BLOCKS * FRAGMENT).expect("the packets");
     Some(Record::lending(record, concurrency, packets))
 }
 
-fn laid(seed: u64, classes: &[Class]) -> Pool {
+pub(super) fn laid(seed: u64, classes: &[Class]) -> Pool {
     let longest = classes.iter().map(Class::staged).max().unwrap();
     let pool = Pool::drawn(seed, longest, BLOCKS * FRAGMENT).unwrap();
     let pool = arrival::over(Some(pool), classes, STRIDE, Some((TURN, 0)));
