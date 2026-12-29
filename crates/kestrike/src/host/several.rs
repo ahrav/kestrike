@@ -282,14 +282,20 @@ pub fn ported<'t, P, Q, T>(
     owner: usize,
     arena: &'t BufferArena<P>,
     registration: &mut ArenaRegistration<'t>,
+    serial: &Mutex<()>,
     serve: impl FnOnce(&mut Q::Up<'t>, &mut ArenaRegistration<'t>) -> T,
 ) -> Result<Ported<T>, Q::Refusal>
 where
     P: Platform,
     Q: Ports<P>,
 {
-    let mut up = ports.up(owner, arena, registration)?;
+    let locked = || serial.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut up = {
+        let _serial = locked();
+        ports.up(owner, arena, registration)?
+    };
     let served = contain(|| serve(&mut up, registration)).ok();
+    let _serial = locked();
     let proven = ports.down(owner, up, registration);
     Ok(Ported { served, proven })
 }
@@ -456,6 +462,11 @@ impl<'a> Places<'a> {
             .map_err(Unplaced::Host)
     }
 }
+
+#[path = "several_ranged.rs"]
+mod ranged;
+
+pub use ranged::{Frame, Frames, Guarded, Parts, Ranged, Serves, guarded};
 
 #[cfg(test)]
 #[path = "several_tests.rs"]

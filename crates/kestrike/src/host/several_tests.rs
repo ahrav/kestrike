@@ -255,7 +255,7 @@ fn a_process_that_the_host_s_memory_processors_or_hugepages_do_not_hold_is_refus
         arena: 0,
         bind: &unbound,
     };
-    let four = seating(&[0, 1, 2, 3, 4, 5]);
+    let four = seating(&[0, 1, 2, 3, 4, 5, 6, 7]);
     let refused = |locks: &Path, seating: &Seating<'_>| match two.admitted(host, locks, seating) {
         Err(Unfit::Host(BudgetsRefusal::Owners { owners: 2, short })) => short,
         other => panic!(
@@ -270,14 +270,14 @@ fn a_process_that_the_host_s_memory_processors_or_hugepages_do_not_hold_is_refus
         "{short:?}"
     );
     let locks = stated(host, memory, pages);
-    let short = refused(&locks, &seating(&[0, 1, 2, 3, 4]));
+    let short = refused(&locks, &seating(&[0, 1, 2, 3, 4, 5, 6]));
     assert!(
         matches!(
             short,
             Short::Processors {
-                asked: 6,
-                permitted: 5,
-                free: 5,
+                owner: 1,
+                permitted: 3,
+                free: 3,
                 ..
             }
         ),
@@ -419,6 +419,8 @@ fn each_owner_enters_the_host_s_table_once_and_keeps_its_processor_and_its_bytes
 
 struct Lone {
     proves: bool,
+    serial: Mutex<()>,
+    guarded: Mutex<Vec<bool>>,
     ups: AtomicU32,
     downs: AtomicU32,
 }
@@ -434,6 +436,10 @@ impl Ports<TestPlatform> for Lone {
         registration: &mut ArenaRegistration<'t>,
     ) -> Result<DeviceLease, String> {
         self.ups.fetch_add(1, Ordering::AcqRel);
+        self.guarded
+            .lock()
+            .unwrap()
+            .push(self.serial.try_lock().is_err());
         Ok(registration.device_attached())
     }
 
@@ -444,6 +450,10 @@ impl Ports<TestPlatform> for Lone {
         registration: &mut ArenaRegistration<'t>,
     ) -> bool {
         self.downs.fetch_add(1, Ordering::AcqRel);
+        self.guarded
+            .lock()
+            .unwrap()
+            .push(self.serial.try_lock().is_err());
         match self.proves {
             true => registration.device_stopped(up.stopped()).is_ok(),
             false => {
@@ -480,6 +490,8 @@ impl Framed {
             dir,
             ports: Lone {
                 proves,
+                serial: Mutex::new(()),
+                guarded: Mutex::default(),
                 ups: AtomicU32::new(0),
                 downs: AtomicU32::new(0),
             },
@@ -570,7 +582,11 @@ impl Owner for Framed {
 
     fn tenure<'l>(&self, held: Held<'l, '_, '_, Self>) -> Tenure<(), ()> {
         let serve = |_: &mut DeviceLease, _: &mut ArenaRegistration<'_>| match self.turn {
-            Turn::Serves => 7,
+            Turn::Serves => {
+                let free = self.ports.serial.try_lock().is_ok();
+                self.ports.guarded.lock().unwrap().push(!free);
+                7
+            }
             _ => panic!("planted in a turn behind the port"),
         };
         let ported = match self.turn {
@@ -591,6 +607,7 @@ impl Owner for Framed {
                 held.owner,
                 held.arena,
                 held.registration,
+                &self.ports.serial,
                 serve,
             )
             .unwrap(),
@@ -684,6 +701,11 @@ fn a_panic_in_a_turn_behind_a_port_stops_the_port_inside_its_call_and_the_owner_
         !ending.held && end.undo.is_none() && end.note.is_none(),
         "{end:?}"
     );
+    assert_eq!(
+        *served.ports.guarded.lock().unwrap(),
+        [true, false, true],
+        "the port comes up and goes down under the serial guard, and the owner serves outside it"
+    );
 
     let unproven = Framed::new(false, Turn::Strikes);
     let (ending, end, ported) = unproven.ran();
@@ -697,5 +719,63 @@ fn a_panic_in_a_turn_behind_a_port_stops_the_port_inside_its_call_and_the_owner_
     assert!(
         ending.held && end.unproven && !end.kept.is_none(),
         "a port whose stop is unproven keeps its owner held: {end:?}"
+    );
+}
+
+struct Counts(u32);
+
+impl crate::host::owners::Holding for Counts {
+    type Seat = ();
+
+    fn lend(&mut self, _: usize) -> Option<()> {
+        None
+    }
+
+    fn turn(&mut self, _: u64) -> crate::storage::Turn {
+        self.0 += 1;
+        match self.0 {
+            1 => crate::storage::Turn::Lending,
+            _ => crate::storage::Turn::Closing,
+        }
+    }
+
+    fn close(&mut self, _: u64) {}
+
+    fn ended_proof(&mut self, _: usize) -> Option<crate::native::DeviceStopped> {
+        None
+    }
+}
+
+#[test]
+fn the_holder_s_turn_runs_under_the_serial_lock_and_is_passed_over_while_an_owner_holds_it() {
+    use crate::host::owners::Holding;
+    use crate::storage::Turn;
+
+    let serial = Mutex::new(());
+    let mut guarded = super::guarded(Counts(0), &serial);
+    let held = serial.lock().unwrap();
+    assert_eq!(
+        guarded.turn(1),
+        Turn::Lending,
+        "no turn ran yet, and none runs under an owner's hold"
+    );
+    drop(held);
+    assert_eq!(
+        guarded.turn(2),
+        Turn::Lending,
+        "the first turn of the holder"
+    );
+    assert_eq!(guarded.turn(3), Turn::Closing);
+    let held = serial.lock().unwrap();
+    assert_eq!(
+        guarded.turn(4),
+        Turn::Closing,
+        "a passed turn answers as the last one did"
+    );
+    drop(held);
+    assert_eq!(
+        guarded.into_inner().0,
+        2,
+        "the holder turned twice, each time with the lock free"
     );
 }
