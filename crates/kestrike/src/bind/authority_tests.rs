@@ -1175,14 +1175,16 @@ fn an_attach_authority_is_built_by_the_preparation_and_the_restart_alone() {
         taken,
         [
             (connect.clone(), "FreshAdmission".to_owned()),
-            (connect, "of".to_owned()),
+            (connect.clone(), "of".to_owned()),
+            (connect, "opened".to_owned()),
             (driver.clone(), "attach_single_fresh".to_owned()),
             (driver.clone(), "connect_admitted".to_owned()),
             (driver.clone(), "install".to_owned()),
             (driver.clone(), "set_authority".to_owned()),
             (driver, "single_authority".to_owned())
         ],
-        "the functions and the struct outside tests that take an authority by value: the connects under one, the \
+        "the functions and the struct outside tests that take an authority by value or give one: the fresh \
+         admission and its opening, the connects under one, the \
          install on a withheld attachment, which compiles for tests and under the lab cfg alone, the test \
          build's setter and the single-reach fresh path's second read"
     );
