@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 70 |
+| Revision | 71 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -63,6 +63,28 @@
   stay young. Where an outage reaches an owner more than 1 s ahead of the last peer it hears, that owner
   answers misses until that peer's last read is 10 s old and answers hits from then on, with the outage still
   standing. The owner's entry reads `entries.withheld` true while it withholds.
+- A serving owner of shared reach whose store answers nothing keeps its tenure and its hits, finishes fills
+  only while its journal has room and acknowledges no INVALIDATE that needs a page write until the store
+  answers again. Its journal takes a
+  change only below the log's reserved end, and no store write moves that end while the store is silent. The
+  fills that still find room finish, and each later PUT ends with status 5 (`ObjectPressure`) at every try, as
+  behind a denied write above. An INVALIDATE of a cached key needs a removal record in the journal, so from
+  the reserved end on the owner drops each such frame as declined, with no typed reply, and holds none of
+  them: `entries.invalidations` then reads far below its limit while the callers' purges wait, and
+  `mutation-backlog-full` stays silent for them. An INVALIDATE of a key with no entry needs no record and is
+  held up to the limit. Once the store answers, the owner finishes fills again, writes the pages of the pairs
+  it holds and answers a declined purge when its caller sends it again, with no operator act.
+  One set of runs gives the times, on the tree's simulated device, link and store, in the simulation's time:
+  the owner of an `ebs` plan of 32 PUTs, and a store whose every call fails for 1 to 900 s, in 56 cases of one
+  run each. The owner answered each GET as in the run with no silence, through 900 s, and ended no tenure.
+  Under evicting
+  fills at 330 a second its last fill finished 0.30 s into the silence, and 0.57 s in at a view period of 1 s.
+  Under a purge of 4,096 cached keys at 1,000 a second its log met the reserved end 0.2 s in, and the owner
+  held 203 to 217 pairs. Behind a store that had let each call run to its deadline of 1 s, the first fill
+  finished 0.04 to 0.15 s after the store's return, the first INVALIDATED came 1.04 to 1.05 s after it and
+  the last of the 4,096 waiting pairs 2.06 to 2.12 s after it; behind a store that had refused each call at
+  once, 0.05 to 0.31 s, 0.02 to 0.33 s and 0.73 to 1.15 s. No provider's store and no device was read for
+  these figures.
 - A serving owner of single reach answers nothing in a store outage. It holds its serving window by its own
   shard-record reads, one in each view (the rule RECORD-WINDOW of the serving table), and the first view whose
   shard-record read fails closes the window. From then until a read that names its tenure answers, the owner
@@ -360,7 +382,9 @@
   the outage write their pages, and the gauge falls below its limit (`INVALIDATIONS`, 4,096) and stays below it.
   INVALIDATEs of new entries that arrive after the store answers hold until a page write carries them, so a busy
   owner's gauge need
-  not reach 0. The gauge also counts each acknowledged INVALIDATE whose INVALIDATED waits for room in its asker's
+  not reach 0. A gauge that stayed low through the outage shows no purge answered: an owner of shared reach
+  declines the purges of cached keys from its log's reserved end on, and those wait at their callers
+  ([What the code does during an outage](#what-the-code-does-during-an-outage)). The gauge also counts each acknowledged INVALIDATE whose INVALIDATED waits for room in its asker's
   reply ring. Such an answer leaves the gauge when the ring takes it or when its asker's session ends, ahead of
   any send, so a falling gauge shows no answer sent or received. A wire caller whose INVALIDATE is unacknowledged resends it,
   and the two callers read an
