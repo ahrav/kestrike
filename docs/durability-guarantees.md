@@ -546,7 +546,10 @@ rested the age of the device's kind. On an EBS volume the journal turns and the 
 its first record, once each block sealed ahead of it is written. A sealed block then waits for its share of the
 recovery's I/O ahead of its write: on an `io2` volume such a block, with
 nothing ahead of it in the queue, waited 10 to 18 milliseconds, 9 of 73,189 blocks over 5 milliseconds. That is a
-time seen in another session's runs and no bound. Where the charge is longer than 50 milliseconds,
+time seen in another session's runs and no bound. The read-back of a checkpoint unit holds the journal's one
+command place as a write does. In kills of an owner on an `io2` volume that answered some of those reads after 5
+to 16 milliseconds, the oldest acknowledged PUT lost was 10.4 milliseconds old, which is no bound either. Where
+the charge is longer than 50 milliseconds,
 and on an EBS volume, the tenure can seal more blocks during a pass than the pass gives back, and a change that
 finds the journal's room taken waits or is refused ahead of its acknowledgment: a PUT at its grant (`SuffixLog::admits_puts`) and every change
 at its record (`SuffixLog::record`).
@@ -559,7 +562,7 @@ NVMe device whose delta region holds 8,192 blocks or more, with 8 in a smaller r
 `crates/kestrike/src/storage/device/shape.rs`, `suffix_bounds` in `crates/kestrike/src/host/plan.rs`). A block holds about 41 publications of one
 extent, or 22 or 23 fills that each evict an object. So a cut takes at the most about 330 publications or 180
 evicting fills from 8 blocks, 5,200 or 2,900 from 128 and 5,900 or 3,200 from 144. A record there is as old as the rest of its block,
-the writes ahead of it and what the block waits for its share of the recovery's I/O. A fill that such a tail holds is absent at the recovery. Where it replaced an earlier version of its key that no INVALIDATE
+the writes and the read-back ahead of it and what the block waits for its share of the recovery's I/O. A fill that such a tail holds is absent at the recovery. Where it replaced an earlier version of its key that no INVALIDATE
 named, the recovery serves that earlier version, as the loss of the unflushed tail states for an acknowledged
 REPLACE. An acknowledged INVALIDATE waits on no seal and keeps its versions out. A requested stop, and each other end of a tenure whose authority serves, is no such loss:
 the teardown seals the journal's open block and, while a block is not durable, ends the tenure's mutations and waits for the writes ahead of the close (`teardown` in `crates/kestrike/src/host/serve.rs`), for half its drain bound at the most, so the next start finds each record of an acknowledged change in the journal, except behind three ends of that wait, each of which leaves the tail a power cut leaves: the half bound runs out with a block not durable (15 seconds under the owner's drain bound of 30), the serving window of a tenure of single reach is closed at the stop or ends inside it, where the device takes no write of the journal, and the device answers the block's write with an error past its retries. The wait ends early for a lost device, a withdrawn or closed authority, a poisoned owner, failed metadata and a closed log, and such an end leaves the tail a power cut leaves. So a planned stop over a volume that ends no write lasts its whole drain bound: the owner waits the 15 seconds for the journal block that holds acknowledged records, and the rest of the bound for its other open commands.

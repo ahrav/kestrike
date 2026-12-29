@@ -7,7 +7,7 @@ use super::{
     CEILING_ROUNDS, LAB, PUTS, Plan, Reach, Round, STORE_STOPPED, Stage, Status, Stepping, Volume,
     VolumeRecord, configured, created, first_generation, fresh_tests, get, hosted, journal_at_rest,
     laid, media, nvme_facts, opened, planned, planned_on, put, recorded_on, shared_table, single,
-    single_reach_served, single_reach_serving, tenure_under, volume_record,
+    single_reach_served, single_reach_serving, tenure_under, uploads, volume_record,
 };
 use crate::bind::DeviceKind;
 use crate::failover::records::{Layout, delta_blocks};
@@ -239,7 +239,7 @@ fn a_plan_by_the_record_plans_each_layout_of_up_to_16384_delta_blocks_on_every_k
 }
 
 #[test]
-fn a_plan_by_the_record_admits_16384_and_65536_delta_blocks_on_nvme_and_on_hdd_and_refuses_32768_with_its_blocks()
+fn a_plan_by_the_record_admits_16384_and_65536_delta_blocks_on_every_kind_and_refuses_32768_with_its_blocks()
  {
     let config = Config {
         keys_max: 16_384,
@@ -307,16 +307,54 @@ fn a_plan_by_the_record_admits_16384_and_65536_delta_blocks_on_nvme_and_on_hdd_a
         );
     }
     for kind in [None, Some(DeviceKind::Ebs)] {
-        let plan = recorded_on(&config, kind, &first).expect("the record plans");
-        assert_eq!(plan.layout(), first, "{kind:?}");
-        let refused = recorded_on(&config, kind, &new).expect_err("a volume admits 16,384 alone");
+        let fresh = match kind {
+            Some(kind) => planned_on(&config, kind),
+            None => planned(&config),
+        };
+        let fresh = fresh.expect("the sizing plans");
+        assert_eq!(
+            fresh.layout(),
+            first,
+            "{kind:?}: a new volume holds 16,384 blocks"
+        );
+        for layout in [first, new] {
+            let plan = recorded_on(&config, kind, &layout).expect("the record plans");
+            assert_eq!(plan.layout(), layout, "{kind:?}");
+            assert_eq!(vetted(&plan, layout), Ok(()), "{kind:?}");
+            let plane = Plane(Box::new(fresh_tests::plane()));
+            let hosted = hosted(&plan, &std::rc::Rc::default());
+            let bounds = plan.serving(plane, config.periods, hosted).bounds;
+            assert_eq!(
+                bounds.admitted_over(delta_blocks(&layout)),
+                Ok(()),
+                "{kind:?}: the tenure's suffix opens over the record's region"
+            );
+        }
+        assert_eq!(delta_blocks(&new), 65_539);
+        assert_eq!(
+            vetted(&fresh, new),
+            Err(words(new, first, &by_record(65_536, 16_384))),
+            "{kind:?}"
+        );
+        let refused = recorded_on(&config, kind, &between).expect_err("no region lays it out");
         assert_eq!(refused.keys, ["keys_max", "object_bytes"], "{kind:?}");
         assert_eq!(
             refused.refusal,
-            words(new, first, &unplanned(65_539)),
+            words(between, first, &unplanned(32_771)),
             "{kind:?}"
         );
     }
+    let served = Config {
+        keys_max: 16_384,
+        endpoint: OWNER.endpoint,
+        ..configured()
+    };
+    let long = recorded_on(&served, None, &new).expect("the record plans");
+    assert_eq!(
+        uploads(&long, served.volume_bytes, (1, 1_024), false),
+        [UploadOutcome::Published],
+        "an owner opens a volume whose record holds 65,539 delta blocks and publishes on it"
+    );
 }
 
 const CHANGES: u64 = 700;
