@@ -169,6 +169,7 @@ pub struct ZoneLoop<S, L> {
     /// then reached a loop whose configuration names none, and `ZoneLoop::moving` reads every host as under a move
     /// for the rest of the loop's life.
     unserved: bool,
+    late: actuate::LateRun,
 }
 
 /// One tick's result: the survey, the tick's part of the reconciler status, and the class that part counted for each
@@ -250,6 +251,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             opened,
             deploy: None,
             unserved: false,
+            late: actuate::LateRun::default(),
         }
     }
 
@@ -263,6 +265,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         now_us: u64,
     ) -> Tick {
         let survey = self.survey(directory, sources, now_us);
+        let tick_us = self.bounds.config().tick_us;
+        let spent_us = VolumeSource::spent_us(sources);
+        (self.late).surveyed(survey.status().tick, spent_us, tick_us);
         let page_zero = std::mem::take(&mut self.page_zero);
         let (alarm, tally) = self.reconciler.store_state();
         let tally = tally.since(&self.opened);
@@ -306,7 +311,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .and_then(|at| shards[at].records.as_ref().ok()?.as_ref());
             classes.push(builder.shard(row, records, reserved.contains(&row.shard)));
         }
-        let part = builder.finish();
+        let mut part = builder.finish();
+        part.surveys_late = self.late.run();
         Tick {
             survey,
             part,

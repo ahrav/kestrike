@@ -69,7 +69,7 @@ fn quiet_link(quiet: impl FnOnce(&Gate)) -> (Counters, usize) {
     };
     let failed = gate.failed_receives.load(Ordering::SeqCst);
     drop(shut);
-    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
     (counters, failed)
 }
 
@@ -246,7 +246,7 @@ fn a_poll_whose_receive_and_send_both_fail_counts_once_and_keeps_the_later_numbe
     assert_eq!(turn(false), both, "a poll the transport served");
     assert_eq!(failed(), (receives, sends), "no call failed in it");
     drop(shut);
-    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
     assert_eq!(four(&handle.counters()), both, "behind the stop");
 }
 
@@ -275,7 +275,7 @@ fn a_send_taken_short_or_not_at_all_and_an_invalidate_failed_at_its_offer_fail_n
         "the premise: {short} sends were taken short and {empty} not at all"
     );
     assert_eq!(four(&handle.counters()), (Some(0), None, None, None));
-    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 
 /// A look writes the port's two and its link with the seven where it writes the seven, and without them where it finds the two or the link changed; a look that writes no seven and finds the two and the link as it last wrote them writes nothing. Over the mock port, turn by turn, with one read of the port in the whole run. The case scripts the runtime's clock at one instant, so each pickup of the run reads that instant and a note left behind the read falls inside the interval between two reads at any pace of the run:
@@ -473,7 +473,7 @@ fn the_port_s_two_read_absent_and_the_driver_s_two_stand_where_no_datagram_cross
     let counters = runtime.handle().counters();
     assert_eq!(four(&counters), (Some(0), None, None, None));
     assert_eq!(counters.link, Link::Up);
-    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 
 /// One row of the table of snapshots taken inside a recovery: how the port comes to recover, the turn whose service runs the recovery, whether a call ahead of the first turn asks a read of the port, and the four as a call reads them inside that recovery's restart.
@@ -623,7 +623,7 @@ fn stands_behind_the_stop(written: Recoveries, link: Link) {
     assert_eq!(read(), stands, "ahead of the stop");
     assert_eq!(
         runtime.stop().outcome,
-        Some(Outcome::Stopped),
+        Outcome::Stopped,
         "the premise: the release shows the port's stop proven, so the stop ended the runtime"
     );
     assert_eq!(read(), stands, "behind the stop");

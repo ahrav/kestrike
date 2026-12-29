@@ -154,6 +154,8 @@ const UNTAKEN: &str = "no snapshot filled the buffers";
 
 pub(crate) const HOLD_SET: u32 = u32::MAX;
 
+pub(crate) const LEFT_OUT: u32 = u32::MAX - 1;
+
 const fn level0_words(slots: usize) -> usize {
     let words = slots.div_ceil(u64::BITS as usize);
     if words == 0 { 1 } else { words }
@@ -246,10 +248,18 @@ impl<P: Platform> Storage<P> {
         extents.free_runs_into(&mut out.free_runs);
         out.extents
             .extend(extents.holds().iter().map(|held| Extent {
-                start: held.start,
-                len: held.len,
+                start: held.start_unit(),
+                len: u64::from(held.len_units()),
                 slot: HOLD_SET,
             }));
+        let left = (self.left.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        out.extents
+            .extend(left.runs.iter().map(|&(start, end)| Extent {
+                start,
+                len: end - start,
+                slot: LEFT_OUT,
+            }));
+        drop(left);
         let free = tables.free_slots();
         let records = pool.records();
         // Level 0 holds whole words, at least one, so the copy reaches the

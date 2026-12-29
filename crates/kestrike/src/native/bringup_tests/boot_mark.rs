@@ -287,6 +287,58 @@ fn a_start_that_ends_with_no_stop_proven_keeps_its_mark() {
     }
 }
 
+const UNREADY: &str = concat!(
+    "native::bringup_tests::boot_mark::",
+    "an_unready_environment_s_stop_lifts_the_mark_and_a_claim_beside_a_controller_keeps_it",
+);
+
+/// A page hold refused inside an initialization that returned 0 leaves the
+/// environment live, and the release stops what the environment was allowed
+/// ahead of its finish. For a start that claimed nothing, that stop covers
+/// every allowed function, and the mark is lifted behind it. For a start
+/// that claimed its network function alone beside a recorded controller,
+/// the stop speaks of that function alone and the probe was given the
+/// controller too: the mark stays.
+///
+/// The case rejects a lift that takes the port's stop stage as the proof of
+/// every function behind a refusal of the environment's stage.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn an_unready_environment_s_stop_lifts_the_mark_and_a_claim_beside_a_controller_keeps_it() {
+    run_in_scratch(UNREADY, Duration::from_secs(120), || {
+        let _live = Live::enter();
+        let refused = PinError {
+            step: PinStep::Page,
+            code: libc::ENOMEM,
+        };
+        for (claims, left) in [(false, None), (true, laid())] {
+            let state = State::new();
+            let mut process = state.process();
+            process.script.physical.set(true);
+            let mut made = Made::new();
+            made.refuse = Some((2, libc::ENOMEM));
+            *process.script.made.borrow_mut() = Some(made);
+            if claims {
+                claim(&mut process);
+                process.script.volume.set(true);
+                process.inventory = mappings(true);
+            }
+            let (ended, _) = process.start::<()>(None, None, &admitting(), |_, _| {
+                panic!("the start reached its body")
+            });
+            let unready = StartError::Environment(EnvError::Pin(refused));
+            assert_eq!(ended.body, Err(unready), "claims {claims}");
+            let stages = released(ended.release);
+            let stopped = stages.contains(&ReleaseStage::PortStop);
+            assert!(stopped, "the premise, claims {claims}: {stages:?}");
+            assert_eq!(state.mark(), left, "claims {claims}");
+        }
+    });
+}
+
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"

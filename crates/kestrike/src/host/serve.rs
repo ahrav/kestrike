@@ -124,6 +124,7 @@ pub struct Endpoint<'k, 'm, 'a, T> {
     pub keys: Keys<'k>,
     pub transport: T,
     pub receive: &'m PacketPool<'a>,
+    pub body_check_cpus: Vec<usize>,
 }
 
 /// The custody a failed [`bring_up`] returns. The caller stops a `Driver` directly, a `Volume` after its quiesced
@@ -678,7 +679,12 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
             }
         }
         // A load that restored no binding reaches `Live` here; one that restored bindings reaches `Replaying`.
-        let replay = owner.begin_replay(owner.storage().feed_contract(), 0);
+        let feed = owner.storage().feed_contract();
+        let read = (records.as_deref()).and_then(|records| enrollment(records, owner.tenure()));
+        let replay = match read {
+            Some(read) => owner.begin_replay_under(read, feed, 0),
+            None => owner.begin_replay(feed, 0),
+        };
         if replay == Ok(Readiness::Replaying) {
             if closed(owner) {
                 return Rising::Initializing;
@@ -738,12 +744,12 @@ fn labeled_format<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     else {
         return held;
     };
-    let id = match nonce_from(os_entropy) {
-        Ok(id) => FormatId(id),
-        Err(error) => return formatted(owner.format_from(|_| Err(error))),
+    let Ok(id) = nonce_from(os_entropy) else {
+        owner.format_undrawn();
+        return Formatted::Refused;
     };
     if records
-        .write_label(owner.tenure(), id, LabelState::Pending)
+        .write_label(owner.tenure(), FormatId(id), LabelState::Pending)
         .is_err()
     {
         return held;
@@ -752,10 +758,10 @@ fn labeled_format<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     if planted(Plant::FormatDrawsItsOwnId) {
         return formatted(owner.format_from(os_entropy));
     }
-    formatted(owner.format_from(|bytes| {
-        *bytes = id.0;
-        Ok(())
-    }))
+    match records.enrolled() {
+        Some(read) => formatted(owner.format_under(read)),
+        None => held,
+    }
 }
 
 /// `commit_label` commits a pending label before `Live` when `owner.volume_format_id()` matches the label's ID.
@@ -932,6 +938,7 @@ where
         keys,
         transport,
         receive,
+        body_check_cpus,
     } = endpoint;
     let fault = |text: String, custody| {
         Box::new(Unbrought {
@@ -1019,7 +1026,9 @@ where
     let mut lent = Some(authority);
     let attached = catch_unwind(AssertUnwindSafe(|| {
         let peers = u16::try_from(keys.principals.len()).unwrap_or(0);
+        let get_bytes = shaped.and_then(|shaped| shaped.get_bytes);
         let later = Volume::shape_ahead(storage, arena, &disk, counts.depth())
+            .map(|shape| crate::storage::ReadShape { get_bytes, ..shape })
             .and_then(|shape| Owner::<P, D, T>::charges_over(&config, storage, &shape, peers))
             .and_then(|charges| charges.total());
         let later = later.unwrap_or(0).saturating_add(budget.later());
@@ -1047,6 +1056,7 @@ where
     // the owner's start below.
     if let Some(shaped) = shaped {
         volume.bound_open_writes(shaped.open_writes);
+        volume.bound_gets(shaped.get_bytes);
     }
     let issued = storage
         .issue_cache()
@@ -1086,6 +1096,14 @@ where
             ));
         }
     };
+    if !body_check_cpus.is_empty()
+        && let Err(error) = owner.check_bodies_on(&body_check_cpus, budget)
+    {
+        return Err(fault(
+            format!("body checks: {error}"),
+            Custody::Owner(Box::new(owner)),
+        ));
+    }
     if owner.install_coverage(fencing).is_err() {
         return Err(fault(
             "coverage: the owner refused the tenure's fencing".to_owned(),
@@ -1451,7 +1469,7 @@ where
     T: Datagrams<'a>,
 {
     let mut at = from;
-    while at.saturating_sub(from) <= patience_us && writes(owner) {
+    while at.saturating_sub(from) <= patience_us && writes(owner, at) {
         let owed = owner.storage().with_suffix_counted(|log| {
             log.seal();
             log.backlog(|| None)
@@ -1468,11 +1486,15 @@ where
     at
 }
 
-fn writes<'a, P: Platform, D: Disk, T: Datagrams<'a>>(owner: &Owner<'_, 'a, '_, P, D, T>) -> bool {
+fn writes<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &mut Owner<'_, 'a, '_, P, D, T>,
+    at: u64,
+) -> bool {
     !owner.poisoned()
         && !owner.lost()
         && !owner.closing()
         && matches!(owner.authority_state(), State::Serving)
+        && (owner.window_basis() != Some(Basis::Record) || owner.record_window_open(at))
         && matches!(owner.volume_metadata_outcome(), MetadataOutcome::Open)
 }
 

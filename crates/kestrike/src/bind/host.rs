@@ -6,7 +6,8 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::net::{Ipv4Addr, UdpSocket};
-use std::os::fd::{AsRawFd, BorrowedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -14,6 +15,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use super::eni::TABLE_LISTINGS;
+use super::held_directory::HeldDirectory;
 #[cfg(test)]
 use super::identity::ControllerIdentity;
 use super::identity::{IDENTITIES, IdentityRow, Mounts};
@@ -1558,6 +1560,25 @@ impl Host {
         function.is_dir().then(|| function.ino())
     }
 
+    #[cfg(not(test))]
+    pub(crate) fn held_mark(function: &HeldDirectory) -> Option<InstanceMark> {
+        let held = function.metadata().ok()?;
+        held.is_dir().then(|| InstanceMark(held.ino()))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn held_mark(function: &HeldDirectory) -> Option<InstanceMark> {
+        match function.regular(std::ffi::OsStr::new(INSTANCE_MARK), false) {
+            Ok(mark) => Self::fitting(mark, ID_BYTES).ok()??.trim().parse().ok(),
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => {
+                let held = function.metadata().ok()?;
+                held.is_dir().then(|| held.ino())
+            }
+            Err(_) => None,
+        }
+        .map(InstanceMark)
+    }
+
     #[cfg(test)]
     pub fn instance_mark(&self, bdf: &str) -> Option<InstanceMark> {
         match self.kernel_text(&self.pci(bdf).join(INSTANCE_MARK)) {
@@ -1611,16 +1632,15 @@ impl Host {
         let text = self.mount_table()?;
         let mounts = Mounts::of(&text, self)?;
         let class = self.sys.join("class/net");
-        let held = self.held(&class)?;
-        for entry in fs::read_dir(format!("/proc/thread-self/fd/{}", held.as_raw_fd()))? {
-            let name = entry?.file_name();
+        let held = HeldDirectory::duplicate(self.held(&class)?.as_fd())?;
+        let mut entry = |name: OsString| {
             let address = class.join(&name).join("address");
             let address = match self.shown(&mounts, &address).and_then(fs::read_to_string) {
                 Ok(address) => address,
-                Err(error) if error.kind() == io::ErrorKind::NotADirectory => continue,
+                Err(error) if error.kind() == io::ErrorKind::NotADirectory => return Ok(()),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     listed.push((name, None));
-                    continue;
+                    return Ok(());
                 }
                 Err(error) => return Err(error),
             };
@@ -1632,7 +1652,16 @@ impl Host {
                 found.push(name);
             }
             listed.push((name, Some(address)));
-        }
+            Ok(())
+        };
+        let mut read = Ok(());
+        held.names_where(|name| {
+            if read.is_ok() {
+                read = entry(OsString::from_vec(name.to_vec()));
+            }
+            false
+        })?;
+        read?;
         listed.sort_unstable();
         Ok((found, listed))
     }
