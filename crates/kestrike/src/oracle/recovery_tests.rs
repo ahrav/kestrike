@@ -1661,6 +1661,113 @@ fn a_publication_that_cannot_supply_a_hit_does_not_explain_it() {
     }
 }
 
+/// What explains two labels of one key holds in one legal order.
+///
+/// The cut captured A and B of K, each from one witnessed publication. T1
+/// attempts A at version three and B at version four with a deadline at
+/// second 100, and reads B. A timed-out cover follows, B's visibility ends by
+/// expiry ahead of its deadline, and T1 reads A. T1's attempt at B explains
+/// the reading of B only where the cover landed ahead of the early end. A
+/// cover of versions three and four then takes T1's attempt at A out, and
+/// the reading of A is the live-only member's. With that cover refused the
+/// end is the live-only B's. Without the end, with a cover of version four
+/// alone, and with a second attempt at A that the cover leaves, one order
+/// explains both.
+///
+/// The same holds where the tenure restores A, which T0 attempted at version
+/// three without the witness as well, and where T1 dropped the cut and the
+/// tenure behind it reads both.
+#[test]
+fn two_labels_of_one_key_are_explained_in_one_legal_order() {
+    use super::outcome::{LoadCause, VisibilityCause};
+    use super::tenure_golden::{CUT, T1, T2};
+    fn reads_b(s: &mut Script) {
+        attempt_of_b(s, 4, Some(100));
+        let read = s.begin_lookup(K, ClockSample::Seconds(1));
+        s.end_lookup(read, HIT, Some(B));
+    }
+    fn may_cover(s: &mut Script, lo: u64, hi: u64) {
+        let mut cover = s.begin_invalidate(K);
+        cover.set_covers(Cover::Range { lo, hi });
+        s.close_custody(cover, TIMED_OUT);
+    }
+    fn ends_b(s: &mut Script) {
+        s.ended(K, B, VisibilityCause::Expiry);
+    }
+    const OF_A: Rows = |s| attempt(s, 3, None);
+    const EITHER: Rows = |s| {
+        may_cover(s, 3, 4);
+        ends_b(s);
+    };
+    const NO_END: Rows = |s| may_cover(s, 3, 4);
+    const COVERS_B: Rows = |s| {
+        may_cover(s, 4, 4);
+        ends_b(s);
+    };
+    const TWICE: Rows = |s| {
+        OF_A(s);
+        attempt(s, 5, None);
+    };
+    let captured = |plain: Rows| {
+        let mut s = Script::new();
+        witnessed_attempt(&mut s, None);
+        plain(&mut s);
+        s.untrusted_next(K);
+        attempt_of_b(&mut s, 2, None);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        s.captured(RECOVERED, (K, B), CUT, (0, 2));
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        s
+    };
+    let cases = [
+        ("a cover of both", OF_A, EITHER, true),
+        ("no early end", OF_A, NO_END, false),
+        ("a cover of B alone", OF_A, COVERS_B, false),
+        ("a second attempt at A", TWICE, EITHER, false),
+    ];
+    for (case, of_a, behind, fails) in cases {
+        let due = |kind| {
+            if fails {
+                Due::LiveOnly(kind)
+            } else {
+                Due::Passes
+            }
+        };
+        let reads = |s: &mut Script| {
+            of_a(s);
+            reads_b(s);
+            behind(s);
+            hit_at(s, 1);
+        };
+        let mut s = captured(OMITS);
+        reads(&mut s);
+        let used = due(ActionKind::Lookup);
+        judges(&format!("{case}, both read"), &s.finish(), used);
+
+        let mut s = captured(of_a);
+        reads_b(&mut s);
+        behind(&mut s);
+        RESTORES(&mut s);
+        let restored = due(ActionKind::Restore);
+        judges(&format!("{case}, A restored"), &s.finish(), restored);
+
+        let mut s = captured(OMITS);
+        s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+        s.activate(RECOVERED, Some(T2), None);
+        reads(&mut s);
+        let history = s.finish();
+        let read = (history.rows().iter()).rfind(|row| row.label == Some(A));
+        let revived = "a recovery-safe exclusion was revived after restart";
+        let failed = match check(&history) {
+            Verdict::Pass(_) => None,
+            Verdict::Violation(failed) => Some((failed.rule.text(), failed.op)),
+            verdict @ Verdict::Inconclusive(_) => panic!("{case}, dropped: {verdict:?}"),
+        };
+        let expected = fails.then(|| (revived, read.expect("the hit of A").op));
+        assert_eq!(failed, expected, "{case}, dropped");
+    }
+}
+
 /// A removal of a live-only entry's label in T1, which restores nothing of
 /// its key, selects a member that T1 held.
 ///
