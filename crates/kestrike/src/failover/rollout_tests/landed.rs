@@ -36,14 +36,14 @@ const LANDED: &[Row] = &[
     ("Frame", (5, 5), (5, 5)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 5), (5, 5)),
-    ("Link", (10, 14), (13, 13)),
-    ("Report", (9, 13), (12, 12)),
+    ("Link", (10, 14), (14, 14)),
+    ("Report", (9, 13), (13, 13)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
     ("AttachmentEra", (2, u32::MAX), (2, 2)),
     ("TakeoverFence", (2, u32::MAX), (2, 2)),
-    ("WaveGrade", (2, u32::MAX), (2, 2)),
+    ("WaveGrade", (3, u32::MAX), (3, 3)),
     ("GenerationWait", (1, 1), (1, 1)),
     ("SuffixRun", (0, 3), (2, 2)),
     ("SuffixBound", (1, 2), (2, 2)),
@@ -1091,13 +1091,14 @@ fn a_rule_number_that_moved_with_no_recorded_break_is_reported() {
         ["WaveGrade 4 to 3 is refused with no break that holds its two rows"]
     );
     let landed = (LANDED.iter()).find(|row| row.0 == "WaveGrade");
-    assert_eq!(landed.map(versions), Some(rule(2)), "the landed grade");
+    assert_eq!(landed.map(versions), Some(rule(3)), "the landed grade");
     let without: Vec<Break> = (BREAKS.into_iter())
         .filter(|each| each.family != "WaveGrade")
         .collect();
-    assert_eq!(unrecorded(LANDED, &BREAKS), [""; 0]);
+    assert_eq!(unrecorded(LANDED, &without), [""; 0]);
+    assert_eq!(unrecorded(&moved("WaveGrade", 2), &BREAKS), [""; 0]);
     assert_eq!(
-        unrecorded(LANDED, &without),
+        unrecorded(&moved("WaveGrade", 2), &without),
         ["WaveGrade 2 to 3 is refused with no break that holds its two rows"]
     );
     assert_eq!(
