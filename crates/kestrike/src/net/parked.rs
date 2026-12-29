@@ -160,7 +160,9 @@
 //!   request frame a turn, and a request frame among them that staged
 //!   behind an answer's token or on an owed turn is owed the next token,
 //!   and the next poll stages requests first and comes to it behind at most
-//!   one visit of each ready request ahead of its slot. A frame that the
+//!   one visit of each ready request ahead of its slot and, on a shaped
+//!   core, at most `SHORT_AHEAD` frames of short reads behind each frame of
+//!   a longer one. A frame that the
 //!   send counts as taken counts
 //!   as sent, also where it never reached the link. A request frame that
 //!   finds no token behind another request frame is owed nothing, so in
