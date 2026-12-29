@@ -27,16 +27,6 @@
 //! - NAMESPACE-BEFORE-STORAGE: After accepting the plan, the run checks the host time namespace before calling
 //!   `plan.storage`. On refusal, the run ends with `End::Failed` and the line
 //!   `the time namespace is refused: {refused}`.
-//! - ONE-CPU: the owner's CPU is sampled once, beside the recovery CPUs that leave it out
-//!   (`plan::recovery_cpus`), and the start binds its thread to it behind the two handoffs and ahead of
-//!   every step below. The dataplane's start pins the owner's thread to the CPU it reads the thread on, so it
-//!   pins the thread to the sampled CPU and to no CPU of the recovery set. The handoffs' drain threads are
-//!   started ahead of the bind, so they keep the thread's whole set, and the store lane sets the recovery
-//!   set. The native log's queue thread and the shim's writer thread are started behind the bind, inside
-//!   the bring-up's environment stage, so they take the owner's one CPU. The queue's thread writes each
-//!   native line on that CPU, whose time the write would take with no destination as well: the owner
-//!   begins no hold of the native log, so the thread that logs a line would write it itself, inside the
-//!   logging call. Nothing in the start sets those two threads' CPU set.
 //! - MARK-BEFORE-MEMORY: the start takes the state directory's owner lock first and reads the mark of the
 //!   boot under it (`OwnerLock::admit_boot`), ahead of the bring-up, which takes the first memory of the
 //!   dataplane, its arena's hugepages, and whose environment stage is the first step that sets a
@@ -75,7 +65,7 @@
 //!   where standard error still takes a line, and by its status, but for the three ends that keep their
 //!   own (`lines::written`).
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::ffi::OsString;
 use std::fmt::{self, Display};
 use std::fs::File;
@@ -87,8 +77,8 @@ use std::sync::Arc;
 
 use kestrike::bind::supervise::frames;
 use kestrike::bind::{
-    BootMarkRefusal, DEVICE_LOCKS, FreshRecords, Host, Mappings, Metadata, NvmeBinding,
-    OwnerBudgets, OwnerLock, mappings_path,
+    BootMarkRefusal, DEVICE_LOCKS, FreshRecords, Host, Mappings, Metadata, NodePages, NvmeBinding,
+    OwnerBudgets, OwnerLock, Seat, Seating,
 };
 use kestrike::failover::assignment::Content;
 use kestrike::failover::attachments::InstanceId;
@@ -103,9 +93,10 @@ use kestrike::host::lab::{LabStop, lab_client, lab_provision};
 use kestrike::host::link::Incarnation;
 use kestrike::host::plan::{self, Plan};
 use kestrike::host::time_namespace::{self, Source};
-use kestrike::host::{HostGate, Inputs, LabQualification};
-use kestrike::native::{Ended, MarkKeeper, bring_up};
+use kestrike::host::{HostGate, LabQualification};
+use kestrike::native::{Ended, MarkKeeper, bring_up, short_pool};
 use kestrike::net::OwnerConfig;
+use kestrike::soak::recorded_layout;
 use kestrike::storage::device::{MarkAhead, marked_ahead, quiet_boot};
 use kestrike::storage::{CpuSet, EngineBudget, LinuxPlatform, Storage};
 
@@ -198,6 +189,9 @@ impl Words {
     }
 }
 
+pub(crate) type Entered<'a> =
+    dyn Fn(&Config, &Path, (u64, u64), (CpuSet, u32)) -> Result<Seated, String> + 'a;
+
 /// What one run reads and writes beside its files and devices: the host, the read of the host's instance and
 /// boot, its metadata, the one sample of its thread's CPUs, the stream that takes the lines of a run that
 /// ends ahead of its handoffs, and the maker of the two handoffs. The process's own invocation gives the
@@ -211,7 +205,6 @@ pub(crate) struct Start<'a> {
     pub(crate) host: &'a Host,
     pub(crate) identity: &'a dyn Fn() -> Option<(String, String)>,
     pub(crate) metadata: &'a dyn Metadata,
-    /// The recovery CPUs and the owner's CPU they leave out (ONE-CPU), or the words of a sample that failed.
     pub(crate) cpus: &'a dyn Fn() -> Result<(CpuSet, u32), String>,
     /// `mapped` reads the NVMe binding from the mappings file under `config.state`.
     pub(crate) mapped: &'a dyn Fn(&Config) -> Result<NvmeBinding, String>,
@@ -219,7 +212,7 @@ pub(crate) struct Start<'a> {
     pub(crate) memory: &'a dyn Fn() -> Result<u64, String>,
     /// `entered` records the owner's byte budget under its configuration path in the host's table of owner
     /// budgets, or returns the refusal message.
-    pub(crate) entered: &'a dyn Fn(&Path, u64) -> Result<(), String>,
+    pub(crate) entered: &'a Entered<'a>,
     pub(crate) err: &'a mut dyn Write,
     pub(crate) lines: &'a dyn Fn() -> io::Result<Lines>,
 }
@@ -293,11 +286,25 @@ pub(crate) fn on(
         cpus: &plan::recovery_cpus,
         mapped: &|config| mapped(&config.state),
         memory: &|| host.available_memory().map_err(|error| error.to_string()),
-        entered: &|owner, budgets| match OwnerBudgets::enter(host, locks, owner, budgets) {
-            Ok(made) => entry
-                .set(made)
-                .map_err(|_| "the run holds an entry of the host's table".to_owned()),
-            Err(refused) => Err(refused.to_string()),
+        entered: &|config, owner, (budgets, arena), (mut permitted, standing)| {
+            permitted.insert(standing as usize);
+            let permitted: Vec<u32> = permitted.cpus().map(|cpu| cpu as u32).collect();
+            let mapped = Mappings::ruled_at(&config.state).ok();
+            let controller = mapped.and_then(|mappings| mappings.nvme);
+            let controller = controller.map(|nvme| nvme.bdf);
+            let seating = Seating {
+                permitted: &permitted,
+                standing,
+                controller: controller.as_deref(),
+                arena,
+                bind: &bound,
+            };
+            let made = OwnerBudgets::enter(host, locks, owner, budgets, &seating);
+            let made = made.map_err(|refused| refused.to_string())?;
+            let seated = Seated::of(made.seat())?;
+            let kept = entry.set(made);
+            kept.map_err(|_| "the run holds an entry of the host's table".to_owned())?;
+            Ok(seated)
         },
         err,
         lines,
@@ -306,9 +313,36 @@ pub(crate) fn on(
 }
 
 pub(crate) fn mapped(state: &Path) -> Result<NvmeBinding, String> {
-    let mappings = Mappings::read(&mappings_path(state));
+    let mappings = Mappings::ruled_at(state);
     let mappings = mappings.map_err(|error| format!("the mappings: {error:?}"))?;
     (mappings.nvme).ok_or_else(|| "the mappings record no volume".to_owned())
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Seated {
+    pub(crate) processor: u32,
+    pub(crate) node: Option<u32>,
+    pub(crate) recovery: CpuSet,
+    pub(crate) said: Vec<String>,
+}
+
+impl Seated {
+    fn of(seat: &Seat) -> Result<Self, String> {
+        let recovery: Vec<usize> = seat.recovery().iter().map(|cpu| *cpu as usize).collect();
+        let recovery = CpuSet::from_cpus(&recovery);
+        Ok(Self {
+            processor: seat.processor(),
+            node: seat.node(),
+            recovery: recovery.ok_or("a recovery CPU is beyond the affinity mask")?,
+            said: seat.said().to_vec(),
+        })
+    }
+}
+
+pub(crate) fn bound(processor: u32) -> io::Result<Option<io::Error>> {
+    let one = CpuSet::from_cpus(&[processor as usize]);
+    let one = one.ok_or_else(|| io::Error::other("the CPU is beyond the affinity mask"))?;
+    one.seat_current()
 }
 
 /// `Unheld` identifies why an owner fails the startup memory check (BUDGETS-HELD).
@@ -481,7 +515,12 @@ impl Start<'_> {
             Ok(entry) => entry,
             Err(failed) => return Err(self.ended(End::Failed, failed)),
         };
-        match Plan::starting(config, recovery, Some(&mapped)) {
+        let planned = match recorded_layout(&config.state, &mapped) {
+            Ok(Some(layout)) => Plan::recorded(config, recovery, Some(&mapped), &layout),
+            Ok(None) => Plan::starting(config, recovery, Some(&mapped)),
+            Err(failed) => return Err(self.ended(End::Failed, failed)),
+        };
+        match planned {
             Ok(plan) => Ok((mapped, plan)),
             Err(refused) => {
                 let line = format!(
@@ -538,9 +577,30 @@ impl Start<'_> {
         if let Err(unheld) = held((self.memory)(), plan.budgets()) {
             return self.ended(End::Failed, unheld);
         }
-        if let Err(refused) = (self.entered)(words.config.as_path(), plan.budgets()) {
-            return self.ended(End::Failed, refused);
+        let arena = match plan.backing() {
+            Ok(arena) => arena,
+            Err(refused) => return self.ended(End::Failed, refused),
+        };
+        let sums = (plan.budgets(), arena);
+        let entered = (self.entered)(&config, words.config.as_path(), sums, cpus);
+        let seated = match entered {
+            Ok(seated) => seated,
+            Err(refused) => return self.ended(End::Failed, refused),
+        };
+        for line in &seated.said {
+            let _ = writeln!(self.err, "kestrike-owner: run: {line}");
         }
+        if let Some((places, slots)) = plan.kept_tails() {
+            let _ = writeln!(
+                self.err,
+                "kestrike-owner: run: the engine budget holds the last bytes of a record for {places} of the \
+                 storage's {slots} slots"
+            );
+        }
+        let plan = match plan.seated(seated.recovery, seated.node) {
+            Ok(plan) => plan,
+            Err(refused) => return self.ended(End::Failed, refused),
+        };
         let ahead = {
             let identity = (self.identity)();
             let shown = identity
@@ -559,11 +619,18 @@ impl Start<'_> {
                 return self.ended(End::Refused, line);
             }
         };
-        // Ahead of the bind of the owner's thread: a drain thread keeps the thread's whole CPU set.
-        let lines = match (self.lines)() {
+        let lines = match seated
+            .recovery
+            .apply_current()
+            .and_then(|()| (self.lines)())
+        {
             Ok(lines) => lines,
             Err(error) => return self.ended(End::Failed, format!("the output streams: {error}")),
         };
+        if let Err(error) = bound(seated.processor) {
+            let line = format!("the bind to the owner's CPU {}: {error}", seated.processor);
+            return finished(End::Failed, line, lines);
+        }
         // The guard stands ahead of the first custody of a device and until the run's last line is drained.
         let stop = match LabStop::install() {
             Ok(stop) => stop,
@@ -579,7 +646,7 @@ impl Start<'_> {
             mapped: &mapped,
             storage: &storage,
             caps,
-            cpus,
+            cpus: (seated.recovery, seated.processor),
             stop: &stop,
             status: status.as_ref(),
             ahead: &ahead,
@@ -590,13 +657,6 @@ impl Start<'_> {
         status
     }
 
-    /// The start behind the handoffs, in ORDER, to the run's end and its last line (ONE-CPU,
-    /// MARK-BEFORE-MEMORY, KEPT-IN-REACH): the thread's bind to the owner's CPU, the dataplane's values, the
-    /// owner lock, and under the mark's rule the mappings, held to the host's pair, the
-    /// verified assignment and its admitted binding, the qualification and both lab gates, the file store's
-    /// client, and the dataplane with the incarnation as its body. An end ahead of the dataplane is
-    /// [`End::Failed`] with what failed, or [`End::Marked`]. The owner's CPU of the plan's sample is the CPU
-    /// the plan's recovery set leaves out, and the one CPU the thread is bound to.
     fn started(&self, planned: &Planned<'_>, lines: &Lines) -> (End, String) {
         let Planned {
             words,
@@ -606,24 +666,12 @@ impl Start<'_> {
             mapped,
             storage,
             caps,
-            cpus: (cpus, owner),
+            cpus: (cpus, _),
             stop,
             status,
             ahead,
         } = *planned;
         let failed = |what: String| (End::Failed, what);
-        let bound = CpuSet::from_cpus(&[owner as usize]).map(|one| one.apply_current());
-        match bound {
-            Some(Ok(())) => {}
-            Some(Err(error)) => {
-                return failed(format!("the bind to the owner's CPU {owner}: {error}"));
-            }
-            None => {
-                return failed(format!(
-                    "the owner's CPU {owner} is beyond the affinity mask"
-                ));
-            }
-        }
         let dataplane = plan.dataplane();
         let mut lock = match OwnerLock::acquire(&config.state) {
             Ok(lock) => lock,
@@ -639,8 +687,12 @@ impl Start<'_> {
         let shown = identity
             .as_ref()
             .map(|(instance, boot)| (instance.as_str(), boot.as_str()));
-        if let Err(ended) = quiet_boot(host, &lock, shown, None, ahead) {
+        let pool = dataplane.hugepage_dir;
+        if let Err(ended) = quiet_boot(host, &lock, shown, ahead, pool) {
             return (End::Marked, ended);
+        }
+        if let Some(stands) = lock.held_note(pool) {
+            lines.say(stands);
         }
         // The steps under the mark and the bring-up with its release, to the custody they left.
         let up = |lock: &mut OwnerLock| {
@@ -703,8 +755,8 @@ impl Start<'_> {
                 host: serving,
                 instance,
             };
-            let (bounds, limits) = (config.bounds, config.limits);
-            let Some(inputs) = Inputs::new(shard, holder, bounds, limits, plan::INTERVALS) else {
+            let limits = config.limits;
+            let Some(inputs) = plan.inputs(shard, holder, (storage, Some(mapped))) else {
                 return short("the reservation limits and the bounds disagree".to_owned());
             };
             let local = FreshRecords {
@@ -716,6 +768,25 @@ impl Start<'_> {
             };
             let mut stage = Stage::new(host, lock, &mappings, plan.spdk(), limits);
             let mut budget = EngineBudget::new(plan.allowance());
+            let ahead = NodePages::read(host);
+            let files = match listed.then(|| lock.held_start(pool)).transpose() {
+                Ok(files) => files.map(Arc::new),
+                Err(error) => {
+                    return short(format!(
+                        "the state directory's name under the hugepage pool {}: {error}",
+                        pool.display()
+                    ));
+                }
+            };
+            let page = u64::try_from(dataplane.arena.hugepage.bytes()).unwrap_or(u64::MAX);
+            if let Some(files) = files.as_deref()
+                && let Err(refused) = files.directory_of(page)
+            {
+                let _ = files.clear_behind(true);
+                return short(refused);
+            }
+            let starved = OnceCell::new();
+            let ran = Cell::new(false);
             let custody = left(|| {
                 keys.with_view(|keys| {
                     let parts = Parts {
@@ -741,17 +812,27 @@ impl Start<'_> {
                         err: &lines.err,
                         status,
                     };
-                    bring_up(
+                    let ended = bring_up(
                         &dataplane,
                         &mappings,
                         MarkKeeper::Caller(lock),
+                        files.clone(),
                         Arc::new(Parked),
                         &lines.err,
                         LinuxPlatform,
                         &mut budget,
                         &mut stage,
-                        |dataplane, stage| incarnation(parts, dataplane, stage),
-                    )
+                        |dataplane, stage| {
+                            ran.set(true);
+                            lines.say(ahead.fall(&NodePages::read(host)));
+                            incarnation(parts, dataplane, stage)
+                        },
+                    );
+                    let free = NodePages::read(host);
+                    if let Some(words) = short_pool(&dataplane, &ended, files.as_deref(), &free) {
+                        let _ = starved.set(words);
+                    }
+                    ended
                 })
             });
             if let Custody::Kept(_) = custody {
@@ -759,7 +840,29 @@ impl Start<'_> {
                 // controller no stop was proven for.
                 std::mem::forget(stage);
             }
-            custody
+            let released = matches!(custody, Custody::Released(_));
+            let cleared = files.as_deref().map(|files| files.clear_behind(released));
+            match custody {
+                Custody::Released(((end, mut line), held)) => {
+                    if let Some(words) = starved.get() {
+                        line.push_str(&format!("; {words}"));
+                    }
+                    let end = match &cleared {
+                        Some(cleared) => {
+                            if let Err(error) = cleared {
+                                line.push_str(&format!(
+                                    "; the start's files under {} stay: {error}",
+                                    pool.display()
+                                ));
+                            }
+                            cleaned(end, ran.get(), cleared)
+                        }
+                        None => end,
+                    };
+                    Custody::Released(((end, line), held))
+                }
+                kept => kept,
+            }
         };
         match guarded(&mut lock, boot, listed, up) {
             Ok((Custody::Released(((end, mut line), held)), unlifted)) => {
@@ -775,6 +878,15 @@ impl Start<'_> {
             Ok((Custody::Kept(why), _)) => hold(&why),
             Err(ended) => ended,
         }
+    }
+}
+
+/// A failed clean-up keeps the end of an incarnation that ran. Where none ran, it keeps `End::Cycle`, whose
+/// status 9 requests a reset, and returns `End::Failed` for every other end.
+pub(crate) fn cleaned<T>(end: End, ran: bool, cleared: &io::Result<T>) -> End {
+    match cleared {
+        Err(_) if !ran && end != End::Cycle => End::Failed,
+        _ => end,
     }
 }
 

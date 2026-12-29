@@ -58,13 +58,12 @@ fn each_argv_takes_the_given_executable_directory_and_port() {
 }
 
 #[test]
-fn each_case_of_the_hold_is_its_unlocked_twin_under_w_and_each_planted_hold_edits_the_target_s_search()
- {
+fn each_case_of_the_hold_is_its_unlocked_twin_under_w_and_each_plant_edits_the_target_s_search() {
     let held: Vec<&Case> = CASES
         .iter()
         .filter(|case| case.fields().name.starts_with("overlap-W-"))
         .collect();
-    assert_eq!(held.len(), 19);
+    assert_eq!(held.len(), 20);
     let mut planted = Vec::new();
     for case in held {
         let name = &case.fields().name;
@@ -107,11 +106,15 @@ fn each_case_of_the_hold_is_its_unlocked_twin_under_w_and_each_planted_hold_edit
     let crossing = r#"closed: if (CONFIG == "W") s.clock + HOLD else NONE"#;
     let last = "closed: if (m.closed == NONE) now else later(m.closed, now),";
     let short = ("pure val HOLD = DELTA\n", "pure val HOLD = DELTA - 2\n");
+    let naming = r#"val stepped = if (r.result == "naming") refresh(m, r.sentAt)"#;
+    let any =
+        r#"val stepped = if (r.result == "naming" or r.result == "other") refresh(m, r.sentAt)"#;
     let rows = [
         ("noHold", "H3", edits(crossing, "closed: NONE")),
         ("noHold", "H4", edits(crossing, "closed: NONE")),
         ("shortHold", "H3", edits(short.0, short.1)),
         ("failedReadReplaces", "H3", edits(last, "closed: now,")),
+        ("anyRecord", "H3", edits(naming, any)),
     ];
     let rows = rows.map(|(plant, target, edits)| (plant.to_owned(), target.to_owned(), edits));
     assert_eq!(planted, rows);
@@ -122,7 +125,7 @@ fn an_ordinary_replay_reads_the_model() {
     probe_unbound_replay("overlap");
 }
 
-/// `quint/overlap.qnt` at the blob the recording names: the model each scan row edits.
+/// `quint/overlap.qnt` at the blob that the recording's `other_blobs` names: the model each scan row edits.
 const SCANNED: &str = include_str!("overlap_scanned.qnt");
 
 const SCANNED_BOTH: &[(&str, Expected)] = &[
@@ -176,10 +179,11 @@ fn scan_rows(range: std::ops::Range<usize>) {
 
 #[test]
 fn the_scan_rows_edit_the_model_of_the_recorded_blob_whatever_the_tree_s_model_holds() {
-    let blobs = recorded_tests::blobs(DOCUMENT).unwrap();
-    let (path, id) = &blobs[1];
-    assert_eq!(path, "quint/overlap.qnt");
-    assert_eq!(&blob_id::<sha1::Sha1>(SCANNED.as_bytes()), id);
+    let document = crate::json::parse_unique(DOCUMENT).unwrap();
+    let head = object(object(&document).get("recorded").unwrap());
+    let scanned = object(head.get("other_blobs").unwrap());
+    let id = text(scanned.get("quint/overlap.qnt").unwrap());
+    assert_eq!(blob_id::<sha1::Sha1>(SCANNED.as_bytes()), id);
     assert_eq!(check_model(&edited(&[]), &SCANNED_TABLES), Ok(()));
 }
 

@@ -65,11 +65,11 @@ use super::geometry::FRAGMENT_LEN;
 use super::link::{Draws, Faults, LinkLimits, TxRelease, UNBOUNDED};
 use super::observe::{Failure, FirstFailure, Lenses, Observer, Registry, boundary, conserved};
 use super::owner::{MAINTAIN_REST_US, OwnerConfig, OwnerRekeyError};
-use super::owner_tests::{OWNER, PRINCIPALS, TestOwner, key, payload};
+use super::owner_tests::{FOUR_SLOTS, OWNER, PRINCIPALS, TestOwner, key, payload};
 use super::put_tests::{Drawn, Scene, Successor, scene_relaunching};
 use super::requests::RequestId;
 use super::rules::{Capture, Chain, Effect, MANIFEST, Rule, Selector};
-use super::session::RekeyError;
+use super::session::{Caps, RekeyError};
 use super::upload::UploadOutcome;
 use crate::oracle::Label;
 
@@ -505,6 +505,10 @@ enum Geometry {
     /// report `BlockWrite::Sealed` for one block, from
     /// [`OneBlock`](crate::storage::volume_fixture::OneBlock).
     SealedWarm,
+    /// [`Geometry::Fixture`]'s storage with eight read operation records
+    /// and five read commands. The run's owner takes [`FOUR_SLOTS`] as
+    /// its base configuration.
+    FourSlots,
 }
 
 /// The metadata cap of [`Geometry::Sequenced`]: one extent's payload.
@@ -524,7 +528,8 @@ impl Geometry {
             | Self::SealedWarm
             | Self::WideUnit
             | Self::OneReadCommand
-            | Self::ThreeFills => (FIXTURE, CHUNK_LEN),
+            | Self::ThreeFills
+            | Self::FourSlots => (FIXTURE, CHUNK_LEN),
             Self::Scaled => (shape(256, 16), 2 * CHUNK_LEN),
             Self::Cramped => (shape(52, 2), CHUNK_LEN),
             Self::Sequenced => (shape(512, 8), CHUNK_LEN),
@@ -535,6 +540,7 @@ impl Geometry {
         use crate::storage::owner_fixture::{
             CHUNK_LEN, sequence_storage_shaped, storage_filling, storage_prefixed_as,
             storage_reading_one_command, storage_shaped_as, storage_warm_as,
+            storage_with_read_share,
         };
         let (shape, chunk_len) = self.shape();
         match self {
@@ -548,6 +554,7 @@ impl Geometry {
             Self::OneReadCommand => storage_reading_one_command(shape, chunk_len),
             // `storage_filling` builds over the fixture's shape and chunk length.
             Self::ThreeFills => storage_filling(4, 3),
+            Self::FourSlots => storage_with_read_share(shape, chunk_len, 8, 5),
         }
     }
 }
@@ -620,7 +627,7 @@ struct Plan {
     /// Turns the run keeps taking once its goal holds.
     drain: u32,
     /// Live records one peer may hold at the owner, the owner's own share
-    /// when `None`.
+    /// when `None`. The owner's session slot cap stands at this share.
     share: Option<u32>,
     /// The uploading client's GETs read the resident object and are
     /// proposed only while its upload is prepared and undecided.
@@ -806,6 +813,19 @@ impl Plan {
 
     fn owner_batch(&self) -> u32 {
         self.batch.unwrap_or(OWNER.batch)
+    }
+
+    fn base(&self) -> OwnerConfig {
+        if self.geometry == Geometry::FourSlots {
+            FOUR_SLOTS
+        } else {
+            OWNER
+        }
+    }
+
+    /// One peer may hold up to `peer_share()` live records at the run's owner.
+    fn peer_share(&self) -> u32 {
+        self.share.unwrap_or(self.base().peer_requests)
     }
 
     /// Every budget is spent: each planned GET, upload, retry, session
@@ -1971,6 +1991,13 @@ impl<'s, 'm> Mixed<'_, 's, 'm> {
         } else {
             self.read.clone()
         };
+        // A decided GET leaves the client's table ahead of the next one, so the next finds its wire slot; a GET whose CANCEL is unsent stays.
+        if let Some(decided) = self.gets[client]
+            .as_ref()
+            .filter(|get| get.outcome.is_some())
+        {
+            let _ = self.scene.clients[client].retire(decided.id);
+        }
         let Ok(id) = self.scene.clients[client].get(wanted.0, 0, 1 << 20, now, WAIT_US) else {
             return REFUSED;
         };
@@ -3247,8 +3274,14 @@ fn mixed_run(
     let mut ran = None;
     let mut puts = 0;
     let mut settle_accounts = None;
+    let base = plan.base();
+    let share = plan.peer_share();
     let config = OwnerConfig {
-        peer_requests: plan.share.unwrap_or(OWNER.peer_requests),
+        caps: Caps {
+            slots: share,
+            ..base.caps
+        },
+        peer_requests: share,
         maintain_work: if plan.manual_maintenance {
             0
         } else {
@@ -3261,7 +3294,7 @@ fn mixed_run(
             ..OWNER.put
         },
         follow: plan.follow.unwrap_or(OWNER.follow),
-        ..OWNER
+        ..base
     };
     let drawn = Drawn {
         nonces,
@@ -3721,8 +3754,8 @@ fn refused_frame(bytes: &[u8], toward_owner: bool) -> Option<super::frame::Frame
 fn the_in_flight_observer_reads_a_packed_datagram_frame_by_frame() {
     use super::frame::FrameError;
     let faults = [Faults::default(); 2];
-    let (_near0, _far0, first) = super::link::network(8, 8384, 41, faults);
-    let (_near1, _far1, second) = super::link::network(8, 8384, 42, faults);
+    let (_near0, _far0, first) = super::link::network(8, 8400, 41, faults);
+    let (_near1, _far1, second) = super::link::network(8, 8400, 42, faults);
     let nets = [first, second];
     assert_eq!(
         in_flight(&nets),
@@ -3755,21 +3788,24 @@ fn the_in_flight_observer_reads_a_packed_datagram_frame_by_frame() {
         .unwrap()
         .header();
     let (data, _) = super::frame_tests::put_frame(Kind::PutData, &base);
+    let body = [0x3C; 192 - super::datagram::HEADER_TAG_LEN];
     let data = super::frame::Header {
-        total: 192,
-        body_len: 192,
-        datagram_len: 192,
+        total: body.len() as u64,
+        body_len: body.len() as u32,
+        datagram_len: body.len() as u32,
         ..data
     };
     let mut whole = vec![0u8; 192];
     super::frame::encode(
         crate::storage::Crc32c::detect(),
         &data,
-        [&[0x3C; 192], &[]],
+        [&body, &[]],
         (&mut whole[..]).try_into().unwrap(),
     )
     .unwrap();
-    whole.extend_from_slice(&[0x3C; 192]);
+    whole.extend_from_slice(&[0; super::datagram::HEADER_TAG_LEN]);
+    whole.extend_from_slice(&body);
+    assert_eq!(whole.len(), 384);
     nets[0].borrow_mut().inject(1, &whole);
     nets[1].borrow_mut().inject(1, &[]);
     let (parsed, errors) = in_flight(&nets);

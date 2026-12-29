@@ -1202,6 +1202,7 @@ fn a_recovery_run_is_judged_by_its_end_refusals_checks_and_skips() {
     let ran = |end, broken, failed, inconclusive, restarted, skipped| Ran {
         write_gap: None,
         compared_writes: Vec::new(),
+        admitted: Vec::new(),
         report: Report {
             record: Vec::new(),
             turns: Vec::new(),
@@ -1782,7 +1783,7 @@ fn collections_encode_as_declared_and_a_second_is_multiple() {
             assert_eq!(twice, then);
         }
     }
-    assert!(Status::from_wire(29).is_none() && Status::from_wire(0).is_none());
+    assert!(Status::from_wire(31).is_none() && Status::from_wire(0).is_none());
     let mut multiple = Collected::Multiple;
     multiple.add(Collected::Absent);
     assert_eq!(multiple, Collected::Multiple);

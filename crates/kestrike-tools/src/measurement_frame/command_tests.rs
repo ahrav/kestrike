@@ -36,7 +36,7 @@ use crate::measurement_frame::report::comparison_support::{
 };
 use crate::measurement_frame::report::{Judges, report_by};
 use crate::measurement_frame::report_support::{
-    Campaign, at, at_mut, held, holding, id_at, supported, word,
+    Campaign, at, at_mut, holding, id_at, pinned, supported, word,
 };
 use crate::measurement_frame::samples::per_request;
 use crate::measurement_frame::test_support::{
@@ -1698,7 +1698,7 @@ impl Twin {
         let (campaign, records, log) = scored_campaign(value, None, &[&format!("{WARM}/{IDLE}")]);
         let scratch = Scratch::new("command-twin");
         let path = scratch.0.join("records");
-        for (file, bytes) in held(&records) {
+        for (file, bytes) in pinned(&records) {
             let file = file.to_string();
             let name = file.rsplit('/').next().expect("a record path names a file");
             written(&path.join(name), &bytes);

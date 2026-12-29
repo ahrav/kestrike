@@ -390,7 +390,7 @@ fn a_changed_serial_address_namespace_boot_or_driver_reuses_and_restores_no_reco
     record.write_in_the_other_format(&cell.held());
     let before = unmoved();
     let lock = cell.lock();
-    let unread = "the mappings file: OtherVersion { record: 3, build: 4 }".to_owned();
+    let unread = "the mappings file: OtherVersion { record: 3, build: 5 }".to_owned();
     assert_eq!(local.held(&lock, pair), Err(unread.clone()));
     assert_eq!(probed(&base, &local, &lock), Err(unread));
     let admitted = local.admitted(&lock, pair, LOCAL_SERIAL, None);
@@ -5263,7 +5263,7 @@ fn the_release_its_guard_the_admission_and_the_read_follow_the_binding_file_s_in
 
 /// `Unbinding` returns `bind`'s result for each bind and records each release it forwards to `kind`. When
 /// `stands` is set and `release` receives an absolute deadline, the recorded step and `kind.release` use that
-/// deadline's end and a clock that caps its readings at `stands` and preserves `None`.
+/// deadline's end.
 struct Unbinding<'k> {
     kind: &'k dyn Owner,
     bind: &'k dyn Fn() -> Result<Option<Recorded>, super::super::Unbound>,
@@ -7335,7 +7335,7 @@ fn the_gated_fill_reuse_and_check_hold_the_stated_words_to_the_cycle_s_records()
                 let mut value = serde_json::json!({
                     "form": 1, "run": base.run, "cycle": base.cycle, "ordinal": 1,
                     "owner": "gated", "why": "w", "checkpoint_named": false, "seeded": [],
-                    "first_publish": null, "seed": 1, "keys": 1,
+                    "first_publish": null, "seed": 1, "keys": 1, "queue": null,
                 });
                 if let Some(played) = played {
                     value["played"] = played.into();

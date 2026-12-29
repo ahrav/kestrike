@@ -6,7 +6,8 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::net::{Ipv4Addr, UdpSocket};
-use std::os::fd::{AsRawFd, BorrowedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -14,9 +15,11 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use super::eni::TABLE_LISTINGS;
+use super::held_directory::HeldDirectory;
 #[cfg(test)]
 use super::identity::ControllerIdentity;
 use super::identity::{IDENTITIES, IdentityRow, Mounts};
+use super::listing::{self, Value};
 use super::tool::{LIMITS, Running, idle};
 
 /// The search path of every tool the bind runs, as root.
@@ -193,7 +196,7 @@ pub trait Kernel {
     /// `settled_table` in `eni.rs` to a tool's output. Its
     /// [`finish`](Fed::finish) runs the program again on the same input,
     /// each run started behind the end of the one before, until two runs
-    /// in a row agree and hold each line that a run before them printed,
+    /// in a row agree and hold each line or element that a run before them printed,
     /// in `TABLE_LISTINGS` runs at the most, the bound `settled_table`
     /// has, and returns the later one's output as that run printed it. Two
     /// runs agree where they print the same bytes but for two things that
@@ -203,6 +206,35 @@ pub trait Kernel {
     /// `linkdown` and `dead`, which `ip` prints on a route by the state of
     /// its device's link, as a release's own link set up changes it while
     /// its route read runs.
+    ///
+    /// A run's output is compared in one of two forms (`compared`). An
+    /// output that reads as one array of the tool's JSON for each command
+    /// the run was fed, in the closed form of `listing`, is compared
+    /// element for element, as the three arrays of a capture's IPv6
+    /// program are: two runs agree where each array holds the same
+    /// elements in the same order, with the number of a route's member
+    /// `expires` and the strings `linkdown` and `dead` of a route's member
+    /// `flags` and of each of its next hops' left out and no more, and the
+    /// later of the two holds each
+    /// element that a run before them printed, in the same array at
+    /// whatever place. A number with a sign, a fraction or an exponent,
+    /// or past 64 bits, counts as one value wherever it stands in an
+    /// element, since the closed form reads it as one: its presence
+    /// counts and its digits do not, as a bridge's timers in a link's
+    /// element, which move on every run, need. The count and the kind of
+    /// the arrays are read from the input's lines, one command a line, as
+    /// the binder writes each input: an input that holds a blank line, a
+    /// comment or a continued line is compared as printed lines. Every other output is compared as its printed
+    /// lines, one that leaves that form at any byte among them: no part
+    /// of an output is passed over because it could not be read. A link's
+    /// element counts whole between the two runs that agree, so a link
+    /// whose state changes between two runs costs one more run. Against a
+    /// run before those two a link is held by its `ifindex`: the later
+    /// run holds the link's element where it holds an element with the
+    /// same `ifindex`, so a link that leaves while the read runs fails
+    /// the read, as a route that leaves does. An element of a link
+    /// listing that holds no member `ifindex` that is a number is held
+    /// whole.
     ///
     /// The kernel answers a listing of routes or of rules in several
     /// replies once it passes one reply's size, holds no lock between two
@@ -218,7 +250,8 @@ pub trait Kernel {
     /// replay's route read. No one change of
     /// the table hides an entry from both of the two runs that agree, and
     /// the listing handed out lacks no line that any run of the read
-    /// printed: an entry that one run listed and the two that agree lack
+    /// printed, and no element but an earlier state of a link it still
+    /// holds: an entry that one run listed and the two that agree lack
     /// fails the read, whether the entry left the table or both of them
     /// lost it. Two runs that agree are no snapshot of the table. An entry
     /// that every run lost is left out, and `HostRoutes` in `eni.rs`
@@ -233,7 +266,7 @@ pub trait Kernel {
     /// that is stopped lie outside it. A run that fails,
     /// by the rules a plain listing run fails by, ends the read with its
     /// error, and no further run is started. Where no two runs in a row
-    /// agree and hold each line of the runs before them, the read fails:
+    /// agree and hold each line or element of the runs before them, the read fails:
     /// it returns no listing.
     ///
     /// An implementation says in a body of its own how it reads the listing
@@ -453,7 +486,7 @@ pub trait Fed {
     /// or its refusal of a listing beside which `ip` wrote to its standard
     /// error, for a program started as
     /// a listing run ([`Kernel::start_listing`]), or of a listing of which
-    /// no two runs in a row agree and hold each line of the runs before
+    /// no two runs in a row agree and hold each line or element of the runs before
     /// them, for one started as a
     /// settled listing run ([`Kernel::start_settled_listing`]). A settled
     /// listing run starts each further run inside this call, so it also
@@ -576,9 +609,16 @@ impl Started for SettledListing {
 impl Fed for SettledListing {
     /// Finishes the first run, then starts, feeds and finishes the program
     /// again, one run behind the end of the one before, until two runs in a
-    /// row agree ([`compared`]) and hold each line a run before them
+    /// row agree ([`compared`]) and hold each line or element a run before them
     /// printed, in [`TABLE_LISTINGS`] runs at the most, and returns the
-    /// later one's output as it printed it. Each further run is a listing
+    /// later one's output as it printed it. Each run's output is compared
+    /// in the form it reads in, as the elements of the tool's arrays for
+    /// the commands this run was fed or as printed lines, and two runs of
+    /// different forms do not agree. The later run holds a line where it
+    /// holds the same compared line, an element where the same array
+    /// holds the same compared element at whatever place, and a link's
+    /// element that names its `ifindex` where the same array holds an
+    /// element of that `ifindex` ([`Unit::held`]). Each further run is a listing
     /// run given the first run's deadline for its input, output and exit
     /// waits, so every run has ended, reaped
     /// or given up inside its cleanup bound, when this returns.
@@ -588,23 +628,23 @@ impl Fed for SettledListing {
     /// The error of the first run that fails, as [`Running`]'s finish
     /// gives it, or the spawn error of a further run: neither is tried
     /// again. `InvalidData` where no two runs in a row agreed and held
-    /// each line an earlier run printed.
+    /// each line or element an earlier run printed.
     fn finish(mut self: Box<Self>) -> io::Result<String> {
         let deadline = self.first.deadline();
         let args: Vec<&str> = self.args.iter().map(String::as_str).collect();
-        let mut listed = compared(&self.first.run()?);
-        // The lines of every run ahead of `listed`.
+        let mut listed = compared(&self.first.run()?, &self.input);
+        // The units of every run ahead of `listed`.
         let mut printed = BTreeSet::new();
         for _ in 1..TABLE_LISTINGS {
             let mut again = SysfsKernel::listing(&self.program, &args, None)?.ending_by(deadline);
             again.feed(&self.input);
             let output = again.run()?;
-            let relisted = compared(&output);
+            let relisted = compared(&output, &self.input);
             if relisted == listed {
-                let held: BTreeSet<&str> = relisted.iter().map(String::as_str).collect();
+                let held: BTreeSet<Held<'_>> = relisted.iter().map(Unit::held).collect();
                 if printed
                     .iter()
-                    .all(|line: &String| held.contains(line.as_str()))
+                    .all(|unit: &Unit| held.contains(&unit.held()))
                 {
                     return Ok(output);
                 }
@@ -615,14 +655,183 @@ impl Fed for SettledListing {
         Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
-                "the settled listing run printed no two outputs in a row that agree and hold each line of the runs before them, in {TABLE_LISTINGS} runs"
+                "the settled listing run printed no two outputs in a row that agree and hold each line or element of the runs before them, in {TABLE_LISTINGS} runs"
             ),
         ))
     }
 }
 
-/// What a settled listing run compares of one run's output: its lines, in
-/// their order, each as the run printed it but for the count of seconds of
+/// One unit of what a settled listing run compares of a run's output
+/// ([`compared`]): a printed line, or an element of one of the tool's
+/// arrays.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Unit {
+    /// One printed line, as [`compared`] keeps it.
+    Line(String),
+    /// One element of the array at the place `array` among the arrays of
+    /// the run's output, as [`compared`] keeps it. `link` holds the
+    /// `ifindex` of an element of a link listing that names one as a
+    /// number.
+    Element {
+        array: usize,
+        link: Option<u64>,
+        element: Value,
+    },
+}
+
+/// What the later of two runs that agree holds a unit of a run before
+/// them by ([`Unit::held`]).
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Held<'u> {
+    /// A printed line, by its compared text.
+    Line(&'u str),
+    /// A link of the array at this place, by its `ifindex`.
+    Link(usize, u64),
+    /// An element of the array at this place, by its compared value.
+    Element(usize, &'u Value),
+}
+
+impl Unit {
+    /// What a later run holds this unit by. A link's element that names
+    /// its `ifindex` is held by that number alone: a link's state moves
+    /// with no write to a table, and the index names the device for as
+    /// long as it stands. A link's element that names none is held whole,
+    /// as every other element and every line is.
+    pub(super) fn held(&self) -> Held<'_> {
+        match self {
+            Self::Line(line) => Held::Line(line),
+            Self::Element {
+                array,
+                link: Some(index),
+                ..
+            } => Held::Link(*array, *index),
+            Self::Element {
+                array,
+                link: None,
+                element,
+            } => Held::Element(*array, element),
+        }
+    }
+}
+
+/// The units of `elements`, the array at the place `array` of a run's
+/// output, which answered `command`: [`compared`] states what each kind
+/// of array keeps. A command is told by its first two words.
+fn elements(array: usize, command: &str, elements: Vec<Value>) -> impl Iterator<Item = Unit> {
+    let mut words = command.split_ascii_whitespace();
+    let listed = (words.next(), words.next());
+    elements.into_iter().map(move |element| match listed {
+        (Some("route"), Some("show")) => Unit::Element {
+            array,
+            link: None,
+            element: still(element),
+        },
+        (Some("link"), Some("show")) => Unit::Element {
+            array,
+            link: ifindex(&element),
+            element,
+        },
+        _ => Unit::Element {
+            array,
+            link: None,
+            element,
+        },
+    })
+}
+
+/// A route's element without what moves with no write to a table: the
+/// number of its member `expires`, in the place of which the one value
+/// of a number in no plain form stands, and the strings `linkdown` and
+/// `dead` of its member `flags` and of the member `flags` of each object
+/// of its member `nexthops`. An element that is no object, a member
+/// `expires` that is no number, a member `nexthops` that is no array and
+/// a next hop that is no object stay as they are.
+fn still(route: Value) -> Value {
+    let Value::Object(members) = route else {
+        return route;
+    };
+    let hop = |hop: Value| match hop {
+        Value::Object(members) => Value::Object(
+            (members.into_iter())
+                .map(|(name, value)| match name.as_str() {
+                    "flags" => (name, unflagged(value)),
+                    _ => (name, value),
+                })
+                .collect(),
+        ),
+        hop => hop,
+    };
+    let members = members.into_iter().map(|(name, value)| {
+        let value = match (name.as_str(), value) {
+            ("expires", Value::Number(_) | Value::OtherNumber) => Value::OtherNumber,
+            ("flags", flags) => unflagged(flags),
+            ("nexthops", Value::Array(hops)) => Value::Array(hops.into_iter().map(hop).collect()),
+            (_, value) => value,
+        };
+        (name, value)
+    });
+    Value::Object(members.collect())
+}
+
+/// A member `flags` without its strings `linkdown` and `dead`, which
+/// follow the state of a device's link. One that is no array, or that
+/// holds anything but strings, stays as it is.
+fn unflagged(flags: Value) -> Value {
+    match flags {
+        Value::Array(flags) if (flags.iter()).all(|flag| matches!(flag, Value::String(_))) => {
+            let moving = |flag: &Value| matches!(flag, Value::String(word) if word == "linkdown" || word == "dead");
+            Value::Array(flags.into_iter().filter(|flag| !moving(flag)).collect())
+        }
+        flags => flags,
+    }
+}
+
+/// The member `ifindex` of a link's element, where it is a number.
+fn ifindex(link: &Value) -> Option<u64> {
+    let Value::Object(members) = link else {
+        return None;
+    };
+    members.iter().find_map(|(name, value)| match value {
+        Value::Number(index) if name == "ifindex" => Some(*index),
+        _ => None,
+    })
+}
+
+/// What a settled listing run compares of one run's output, which answered
+/// the commands of `input`, one on a line: the output's units, in their
+/// order. An output is read in one of two forms.
+///
+/// An output that reads as one array for each command of `input`, in the
+/// closed form of [`listing`], gives one unit for each element of an
+/// array, in its array's place, as the three arrays of a capture's IPv6
+/// program do. An element of the array that answers a `route show`
+/// command is kept without two things that move with no write to a
+/// table: the number of its member `expires`, a count of seconds that
+/// falls with the clock alone, and the strings `linkdown` and `dead` of
+/// its member `flags` and of the member `flags` of each of its next
+/// hops, the objects of its member `nexthops`, which follow the state of
+/// a device's link. A
+/// member `expires` that is no number and a member `flags` that is no
+/// array of strings count as they stand, and so does every other member
+/// of a route and of a next hop, and every other string of a `flags`. An element of
+/// the array that answers a `link show` command counts whole, and
+/// carries its `ifindex` where that member is a number: two runs that
+/// agree hold the same element for each link, and the later of them
+/// holds a link of a run before them by that number ([`Unit::held`]), so
+/// a link whose state changed since stands and a link that left does
+/// not. An element of every other array, as a rule's, counts whole. In
+/// every array a number with a sign, a fraction or an exponent, or past
+/// 64 bits, counts as one value wherever it stands, since the closed
+/// form reads it as one (`Value::OtherNumber`): its presence counts and
+/// its digits do not. A link listing under `-details` prints a bridge's
+/// timers as such numbers, which move on every run, and no judgment of
+/// the binder reads a number of that form.
+///
+/// Every other output gives one unit for each of its lines: an output of
+/// printed lines, and one that leaves the closed form at any byte or
+/// holds another count of arrays than `input` holds commands, so no part
+/// of an output is passed over because it could not be read. Each line
+/// counts as the run printed it but for the count of seconds of
 /// a countdown and the two flags of a link's state. `ip` prints a route's
 /// expiry behind `expires`, as a count
 /// of seconds that falls with the clock alone on a table nothing changed.
@@ -637,7 +846,13 @@ impl Fed for SettledListing {
 /// it out of both runs alike hides no change of a route. Every other byte
 /// counts: a count with no `sec` behind it,
 /// a word gained or lost, a line's place and each line's end.
-pub(super) fn compared(output: &str) -> Vec<String> {
+pub(super) fn compared(output: &str, input: &str) -> Vec<Unit> {
+    let commands: Vec<&str> = input.lines().collect();
+    if let Ok(arrays) = listing::arrays_of(output, commands.len()) {
+        return (commands.iter().zip(arrays).enumerate())
+            .flat_map(|(array, (command, listed))| elements(array, command, listed))
+            .collect();
+    }
     let line = |line: &str| {
         let mut counted = false;
         let words = line.split(' ').filter_map(|word| {
@@ -654,7 +869,9 @@ pub(super) fn compared(output: &str) -> Vec<String> {
         });
         words.collect::<Vec<&str>>().join(" ")
     };
-    output.split('\n').map(line).collect()
+    (output.split('\n'))
+        .map(|printed| Unit::Line(line(printed)))
+        .collect()
 }
 
 impl SysfsKernel {
@@ -896,7 +1113,7 @@ pub(crate) const CHUNK: usize = 16 * 1024;
 const ID_BYTES: u64 = 4096;
 
 /// [`Host::attribute`] counts the final newline toward the size limit.
-const ATTRIBUTE_BYTES: u64 = 64 << 10;
+pub(super) const ATTRIBUTE_BYTES: u64 = 64 << 10;
 
 pub(crate) const MOUNT_TABLE_BYTES: u64 = 64 << 20;
 
@@ -907,11 +1124,13 @@ pub(crate) const STATUS_BYTES: u64 = 1 << 20;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InstanceMark(u64);
 
-#[cfg(test)]
 impl InstanceMark {
-    /// The mark a case gives its entry and its host.
     pub(crate) const fn of(mark: u64) -> Self {
         Self(mark)
+    }
+
+    pub(crate) const fn number(self) -> u64 {
+        self.0
     }
 }
 
@@ -1196,12 +1415,73 @@ impl Host {
         self.meminfo_field("MemTotal")
     }
 
+    /// `contiguous_memory` returns the kernel's contiguous memory areas (CMA) together, in bytes: the `CmaTotal`
+    /// field of `meminfo`, and 0 where the whole text holds no line of the areas, whose names start with `Cma`, as
+    /// under a kernel built without them. The kernel writes `Hugepagesize` behind those lines, so a text that ends
+    /// ahead of their place shows no absence.
+    ///
+    /// # Errors
+    ///
+    /// `contiguous_memory` returns an error of kind `Other` where a mount covers `meminfo` or the mount table
+    /// cannot be read or fails its check. It propagates open and read errors of `meminfo`, and returns
+    /// `InvalidData` when the text exceeds [`STATUS_BYTES`] bytes, when it holds a line of the areas and no single
+    /// well-formed `CmaTotal` line, and when it holds neither a line of the areas nor a single well-formed
+    /// `Hugepagesize` line.
+    pub(crate) fn contiguous_memory(&self) -> io::Result<u64> {
+        self.kernel(&self.proc.join("meminfo"))?;
+        let text = self.meminfo()?;
+        if text.lines().any(|line| line.starts_with("Cma")) {
+            return Self::field_of(&text, "CmaTotal");
+        }
+        Self::field_of(&text, "Hugepagesize").map(|_| 0)
+    }
+
+    /// Whether the kernel offlines a page with many corrected memory errors by itself, which moves what the page
+    /// holds: the switch `vm.enable_soft_offline`, 1 or 0. `None` where the kernel does so and has no such
+    /// switch: it has `vm.memory_failure_recovery`, which every kernel built with the handling of memory
+    /// failures has. A kernel with neither file is built without that handling and offlines no page, which reads
+    /// `Some(false)`.
+    ///
+    /// # Errors
+    ///
+    /// `soft_offline` returns an error of kind `Other` where a mount covers either file it asks for or the mount
+    /// table cannot be read or fails its check, and `InvalidData` for a switch that reads neither 0 nor 1. It
+    /// propagates every other open or read error but the absence of a file.
+    pub(crate) fn soft_offline(&self) -> io::Result<Option<bool>> {
+        let setting = |name: &str| {
+            let entry = self.proc.join("sys/vm").join(name);
+            // An absent entry is the kernel's own absence only where no mount covers its place.
+            self.kernel(&entry)?;
+            match self.shown_text(&entry, ATTRIBUTE_BYTES) {
+                Err(absent) if absent.kind() == io::ErrorKind::NotFound => Ok(None),
+                text => text.map(Some),
+            }
+        };
+        match setting("enable_soft_offline")?.as_deref() {
+            Some("0") => Ok(Some(false)),
+            Some("1") => Ok(Some(true)),
+            Some(_) => Err(io::ErrorKind::InvalidData.into()),
+            None if setting("memory_failure_recovery")?.is_some() => Ok(None),
+            None => Ok(Some(false)),
+        }
+    }
+
     fn meminfo_field(&self, name: &str) -> io::Result<u64> {
-        let unread = |what: String| io::Error::new(io::ErrorKind::InvalidData, what);
-        let text = Self::fitting(Self::regular(&self.proc.join("meminfo"))?, STATUS_BYTES)?
-            .ok_or_else(|| unread(format!("meminfo holds more than {STATUS_BYTES} bytes")))?;
-        Self::meminfo_bytes(&text, name)
-            .ok_or_else(|| unread(format!("meminfo holds no single well-formed {name} line")))
+        Self::field_of(&self.meminfo()?, name)
+    }
+
+    fn meminfo(&self) -> io::Result<String> {
+        Self::fitting(Self::regular(&self.proc.join("meminfo"))?, STATUS_BYTES)?.ok_or_else(|| {
+            let long = format!("meminfo holds more than {STATUS_BYTES} bytes");
+            io::Error::new(io::ErrorKind::InvalidData, long)
+        })
+    }
+
+    fn field_of(meminfo: &str, name: &str) -> io::Result<u64> {
+        Self::meminfo_bytes(meminfo, name).ok_or_else(|| {
+            let unread = format!("meminfo holds no single well-formed {name} line");
+            io::Error::new(io::ErrorKind::InvalidData, unread)
+        })
     }
 
     /// The host path of `absolute` under [`root`](Self::root).
@@ -1264,21 +1544,47 @@ impl Host {
         Some((hex("vendor")?, hex("device")?))
     }
 
-    /// The mark of the kernel's device object that stands at `bdf`, for an attach that must hold the function to
-    /// the instance its bind bound, read with no access to the function. No host reads one: the mark's source is
-    /// the bind's unit, which settles what a mark is and what proves it across a hot replacement of the function.
+    /// Attach compares the sysfs directory's inode number with the mark recorded at bind time to check that
+    /// `bdf` still identifies the bound device instance.
     #[cfg(not(test))]
-    pub fn instance_mark(&self, _bdf: &str) -> Option<InstanceMark> {
-        None
+    pub fn instance_mark(&self, bdf: &str) -> Option<InstanceMark> {
+        self.function_inode(bdf).map(InstanceMark)
     }
 
-    /// The mark of the function at `bdf` as a test's host shows it: the number its fixture wrote into the file
-    /// [`INSTANCE_MARK`] beside the function's sysfs files, and none where no such file stands. A case scripts a
-    /// function that holds the recorded mark, another one or none.
+    /// `function_inode` returns the inode number of the directory that `bus/pci/devices/<bdf>` leads to, and
+    /// `None` when a mount [covers](Self::kernel) the entry, when its metadata cannot be read, or when it leads
+    /// to something other than a directory.
+    pub(crate) fn function_inode(&self, bdf: &str) -> Option<u64> {
+        use std::os::unix::fs::MetadataExt;
+        let function = self.held(&self.pci(bdf)).ok()?.metadata().ok()?;
+        function.is_dir().then(|| function.ino())
+    }
+
+    #[cfg(not(test))]
+    pub(crate) fn held_mark(function: &HeldDirectory) -> Option<InstanceMark> {
+        let held = function.metadata().ok()?;
+        held.is_dir().then(|| InstanceMark(held.ino()))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn held_mark(function: &HeldDirectory) -> Option<InstanceMark> {
+        match function.regular(std::ffi::OsStr::new(INSTANCE_MARK), false) {
+            Ok(mark) => Self::fitting(mark, ID_BYTES).ok()??.trim().parse().ok(),
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => {
+                let held = function.metadata().ok()?;
+                held.is_dir().then(|| held.ino())
+            }
+            Err(_) => None,
+        }
+        .map(InstanceMark)
+    }
+
     #[cfg(test)]
     pub fn instance_mark(&self, bdf: &str) -> Option<InstanceMark> {
-        let mark = self.kernel_text(&self.pci(bdf).join(INSTANCE_MARK))?;
-        mark.parse().ok().map(InstanceMark)
+        match self.kernel_text(&self.pci(bdf).join(INSTANCE_MARK)) {
+            Some(mark) => mark.parse().ok().map(InstanceMark),
+            None => self.function_inode(bdf).map(InstanceMark),
+        }
     }
 
     /// The network devices whose MAC is `mac`, from a listing of the class
@@ -1326,27 +1632,36 @@ impl Host {
         let text = self.mount_table()?;
         let mounts = Mounts::of(&text, self)?;
         let class = self.sys.join("class/net");
-        for entry in self.shown(&mounts, &class).and_then(fs::read_dir)? {
-            let entry = entry?;
-            let address = entry.path().join("address");
+        let held = HeldDirectory::duplicate(self.held(&class)?.as_fd())?;
+        let mut entry = |name: OsString| {
+            let address = class.join(&name).join("address");
             let address = match self.shown(&mounts, &address).and_then(fs::read_to_string) {
                 Ok(address) => address,
-                Err(error) if error.kind() == io::ErrorKind::NotADirectory => continue,
+                Err(error) if error.kind() == io::ErrorKind::NotADirectory => return Ok(()),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    listed.push((entry.file_name(), None));
-                    continue;
+                    listed.push((name, None));
+                    return Ok(());
                 }
                 Err(error) => return Err(error),
             };
             if super::eni::parse_mac(&address) == Some(mac) {
-                let name = entry
-                    .file_name()
+                let name = name
+                    .clone()
                     .into_string()
                     .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
                 found.push(name);
             }
-            listed.push((entry.file_name(), Some(address)));
-        }
+            listed.push((name, Some(address)));
+            Ok(())
+        };
+        let mut read = Ok(());
+        held.names_where(|name| {
+            if read.is_ok() {
+                read = entry(OsString::from_vec(name.to_vec()));
+            }
+            false
+        })?;
+        read?;
         listed.sort_unstable();
         Ok((found, listed))
     }
@@ -1432,13 +1747,10 @@ impl Host {
     /// `Some(false)` for an empty or absent class, `None` when the class
     /// cannot be read or a mount [covers](Self::kernel) it.
     pub(crate) fn guest_iommu(&self) -> Option<bool> {
-        let class = self.sys.join("class/iommu");
-        let units = self.kernel(&class).and_then(fs::read_dir);
-        match units.map(|mut units| units.next()) {
-            Ok(None) => Some(false),
-            Ok(Some(Ok(_))) => Some(true),
+        match self.shown_names(&self.sys.join("class/iommu")) {
+            Ok(units) => Some(!units.is_empty()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Some(false),
-            Ok(Some(Err(_))) | Err(_) => None,
+            Err(_) => None,
         }
     }
 
@@ -1458,10 +1770,11 @@ impl Host {
     }
 
     /// As [`driver_link`](Self::driver_link), judged by `mounts`, the mount
-    /// table the caller's check holds.
+    /// table the caller's check holds. The link's directory is held under a
+    /// table read behind its lookup.
     pub(super) fn driver_link_in(&self, mounts: &Mounts<'_>, bdf: &str) -> Option<Option<String>> {
         let link = self.pci(bdf).join("driver");
-        match self.shown(mounts, &link).and_then(fs::read_link) {
+        match self.shown_target(mounts, &link) {
             Ok(link) => Some(Some(link.file_name()?.to_str()?.to_owned())),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Some(None),
             Err(_) => None,
