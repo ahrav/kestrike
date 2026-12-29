@@ -725,7 +725,7 @@ body on its own thread, as an owner of `ebs` or `hdd` does. Such an owner
 starts as before. Its plan names what it lacks, as
 `body checks: 1 of 2 threads: the CPUs the owner is permitted beside its own and one for its recovery helpers number 1`
 (`Plan::body_check_shortfall`), and each thread that runs carries the name
-`body-check`. Each fragment of an upload goes to
+`body-check`, or `body-check-<k>` for owner k of a process of several. Each fragment of an upload goes to
 the thread that owes fewer bytes of bodies, and the first thread checks the
 hits as well, one part of a hit ahead of each fragment. The host's table of
 owner budgets names an owner's own CPU alone. Owners that start under one set

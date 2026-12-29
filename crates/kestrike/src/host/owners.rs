@@ -30,6 +30,7 @@ use super::time_namespace::{Refused, Source};
 use crate::bind::BootMark;
 use crate::failover::report::Ended;
 use crate::native::{ArenaRegistration, DeviceStopped, Retained, Unregistered, Watchdog};
+use crate::net::body_check::OWNER_THREAD;
 use crate::storage::device::Native;
 use crate::storage::{CloseOut, DRAIN_BOUND_US, Drive, Platform, Seat, Storage, Turn};
 
@@ -386,7 +387,7 @@ impl<'s, 'e, H: Holding, E: Send> Turns<'s, 'e, H, E> {
                             proof,
                         };
                         let body = self.body;
-                        let named = Builder::new().name(format!("owner-{at}"));
+                        let named = Builder::new().name(format!("{OWNER_THREAD}{at}"));
                         #[expect(
                             clippy::disallowed_methods,
                             reason = "the loop runs each incarnation on its own thread; a simulation steps its owners on one thread and calls no `run`"
