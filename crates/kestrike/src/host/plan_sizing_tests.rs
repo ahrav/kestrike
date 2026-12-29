@@ -3079,6 +3079,32 @@ fn the_sizing_page_states_the_plan_s_figures() {
         local(4_097, hdd, false).layout(),
         local(4_097, hdd, true).layout()
     );
+    let small = configured(16 * GIB, 1_831_821, 1_000, ENGINE_BYTES).expect("the sizing configures");
+    let line = sized(16 * GIB, 1_831_821, 1_000).layout;
+    for kind in [nvme, hdd] {
+        let mapped = crate::host::recover_reach_tests::mapped(kind);
+        let plan = Plan::of(&small, CpuSet::empty(), Some(&mapped)).expect("the sizing plans");
+        assert_eq!((line.units, plan.layout().units), (195_124, 244_276));
+        for (keys, more) in [
+            (4_096, 0),
+            (4_097, 4),
+            (16_383, 49_148),
+            (16_384, 49_152),
+            (million, 49_152),
+        ] {
+            let printed = sized(64 * GIB, keys, 1_024).layout;
+            let units = printed.units + more;
+            assert_eq!(local(keys, kind, false).layout(), Layout { units, ..printed });
+        }
+    }
+    for sentence in [
+        "the line's `units` at a `keys_max` of 4,096 or fewer, four units more for each key above 4,096 up to \
+         16,384 keys, and 49,152 units more from there on.",
+        "For 1,831,821 keys of 1,000 bytes on 16 GiB the line gives 195,124 units and the start of such an owner \
+         plans 244,276.",
+    ] {
+        assert!(guide.contains(sentence), "the reconciler's guide states: {sentence}");
+    }
     page.states(&format!(
         "A new volume on a device of the kind `nvme` or `hdd` lays out four delta blocks a key up to {}, {} with \
          the three by which the root's unit rounds its prefix up, from {} keys on, and a volume on `ebs` up to {}, \

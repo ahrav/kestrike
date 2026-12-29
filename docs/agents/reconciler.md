@@ -1619,9 +1619,15 @@ slow seal prints it behind a survey in time, and a survey of exactly
 reads the count itself and tickets on the status whose count reads above
 2, and routes to the same section: it joins no late ticks that stand
 apart and no count of an earlier run, and one late survey, or two in a
-row, raise nothing. A zone whose surveys run late, late and in time
-without end reads 1, 2 and 0 and raises no row: it acts on each third
-tick. The rows that the missing steps leave behind them fire
+row, raise nothing. A run of exactly three late surveys may show its 3
+for one survey only, since the tick behind a late tick starts with no
+wait; the ticket ends on the first survey in time and fires again three
+late surveys later, and a ticket that returns under one standing cause
+is one condition. A zone whose surveys run late, late and in time
+without end reads 1, 2 and 0 and raises no `surveys-late`: it acts on
+each third tick, and `status-late` can fire there on each late survey
+that follows one in time, where the two publishes stand more than its
+window apart. The rows that the missing steps leave behind them fire
 later, `enrolling-past-stuck-bound` and `shard-unserved` among them: in
 the loop's double a zone of 2,672 shards on 167 hosts at 20 ms a store
 call, whose every survey outlasts its tick, raises `surveys-late` at tick
@@ -2082,12 +2088,15 @@ one owner at a `view_us` of 50,000 asks 133 times this service's rate for
 its shard.
 
 An owner also writes the shard record. Once its suffix is open, a step is
-due each view period, and sooner once 128 blocks stand uncertified or the
-head comes within 128 blocks of the reserved end, and a step sends at most
+due each view period, and sooner once 1,024 blocks stand uncertified, once
+the head comes within 1,024 blocks of the reserved end, or while a PUT
+that found no room waits for the certified end that returns a removed
+object's place (`Duties::needed` in `crates/kestrike/src/host/duties.rs`).
+A step sends at most
 one write, which raises the certified end, the reserved end or both: the
 certified end to the suffix's durable prefix, where that prefix passed it,
 and the reserved end, where the head came
-within the margin of it or the step certifies because 128 blocks stand
+within the margin of it or the step certifies because 1,024 blocks stand
 uncertified (`suffix_step` in
 `crates/kestrike/src/storage/checkpoint.rs`). A step is due behind each
 checkpoint the owner publishes as well, and writes only where it finds blocks
@@ -2096,15 +2105,19 @@ one step due too. Each checkpoint the owner
 publishes is one write more, beside those of the step behind it. So an owner's writes follow its changes, about
 one for each change while they come further apart than a view period. Under
 a steady load one step is due each view period, and one more comes sooner
-each time the head comes within 128 blocks of the reserved end, which a step
-sets 256 blocks past the head (`SUFFIX` in `crates/kestrike/src/host/plan.rs`):
-once for each 128 blocks the journal grows. So the writes stay at or below
-one a view period and one for each 128 blocks of growth, which is 1.0625 a view
-period where the journal grows by 8 blocks in it,
-and come to about one for each 128 blocks under a faster load,
+each time the head comes within 1,024 blocks of the reserved end, which a
+step sets 2,048 blocks past the head (`suffix_bounds` in
+`crates/kestrike/src/host/plan.rs`):
+once for each 1,024 blocks the journal grows. So where no PUT waits for room
+the writes stay at or below
+one a view period and one for each 1,024 blocks of growth, which is 1.05 a
+view period where the journal grows by 50 blocks in it,
+and come to about one for each 1,024 blocks under a faster load,
 beside the writes of its checkpoints, its purges, its rolls and its starts.
-In a delta region of fewer than 1,024 blocks each 128 here reads 32 and the
-256 reads 64 (`SUFFIX_SMALL`).
+These counts are those of a delta region of 8,192 blocks or more, a
+`keys_max` of 2,048 or more. In a smaller region of 1,024 blocks or more
+each 1,024 here reads 128 and the 2,048 reads 256 (`SUFFIX`), and in one of
+fewer blocks 32 and 64 (`SUFFIX_SMALL`).
 A purge that no page the owner committed
 already fences costs a write of its own: the owner acknowledges an invalidate
 only once it wrote the key's coverage page, whole, with the other invalidates
@@ -2240,26 +2253,40 @@ pages, 15,020 a second with the tenth, and 960,000 for 2,400 pages,
 35,200 a second. The read capacities beside them are 9,012 and 21,120
 units a second.
 
-A zone's owners start again and again, so the table takes their rent as
-well. An owner whose objects change ends its tenure in a restart once its
-changes fill the journal: at 4,096 keys or more that is 2,709.7 s at 6
-journal blocks a second and about 301 s at 54
-([How a tenure ends](../sizing.md#how-a-tenure-ends)), and each restart
-writes every page. `N` owners of one shape therefore ask the table
-`N x pages x KB a page / tenure` write units a second for their starts
-alone, and at least `N x fence time / tenure` of them fence at one time.
-Size the table at that rent with room above it, and at the capacity of
-one start at the least. Starts that overlap share what the table admits:
+An owner ends no tenure by its changes: a tenure takes each journal block
+and each checkpoint slot again
+([How a tenure ends](../sizing.md#how-a-tenure-ends)), so the table takes
+no start at the pace of a zone's changes. In one run of another session on
+a simulated NVMe device an owner of 10,000,000 objects under 1,000 changes
+a second ran one tenure for the run's 1,600 s, over 2,430,472 journal
+blocks, 37 times its region. While objects change the table takes three
+things:
+
+- **The certified ends.** They are the steps' writes of the shard record,
+  as stated above, one write unit each. At 1,000 journal blocks a second
+  and a `view_us` of 50,000 an owner asks at most 21 a second where no PUT
+  waits for room, and one write more for each checkpoint.
+- **The pages.** A purge that no page the owner committed already fences
+  takes a write of its key's whole page, shared with the purges that the
+  owner then holds for that page, up to 64 of them: 400 write units on a
+  page of 400 KB.
+- **The views.** An owner and a waiting host each take two read units a
+  view period, and an owner one more for each view that meets a commit of
+  its volume record.
+
+A start writes every page beside them where a person or a build restarts an
+owner, where a standby takes over, where a process ends, and once behind a
+write of the metadata area that ended without a success the device posted.
+Size the table at what the owners ask while they serve and, above it, at the
+capacity of one start at the least. Starts that overlap share what the table
+admits:
 each fence then ends later than 30 s, and all of them end where the
 table admits each a page inside each 30 s and all its pages inside
-600 s. Under the rent the table admits less than the starts ask, and by
-the units alone each shard is then dark for at least the share of time
-by which the table falls short of the rent. In the model below, whose
-tenures of 303 s are those of an owner of 54 blocks a second, four
+600 s. In the model below, with owners that each start once in 303 s, four
 owners of 430 pages of 400 KB on 6,307 units a second, the capacity of
-one start and 2.8 times their rent, end each start of ten tenures where
-two of their starts overlap, and 48 such owners on 54,494 units, twice
-their rent, end each start of 600 s behind ten shards that restart
+one start, end each start of ten in a row where
+two of their starts overlap, and 48 such owners on 54,494 units
+end each start of 600 s behind ten shards that restart
 together.
 
 A start that the fence ended shows as a row: the host's entry reads
@@ -2708,7 +2735,22 @@ A shard's `layout` is the layout of the shard's volumes: the `units`,
 `slots`, `slot_units` and `entries` of its owner's plan, which
 `kestrike-inspect plan` prints on its line `layout` for the owner's
 `volume_bytes`, `keys_max` and `object_bytes`, under the owner's
-`engine_bytes` where its file states one. Every host that owns the volume or
+`engine_bytes` where its file states one. That line is of an `ebs` volume.
+For an owner of kind `nvme` or `hdd` take `slots`, `slot_units` and
+`entries` from it, and work out `units`, which hold a longer delta region
+([The delta region of a local volume](../sizing.md#the-delta-region-of-a-local-volume)):
+the line's `units` at a `keys_max` of 4,096 or fewer, four units more for
+each key above 4,096 up to 16,384 keys, and 49,152 units more from there on.
+For 1,831,821 keys of 1,000 bytes on 16 GiB the line gives 195,124 units and
+the start of such an owner plans 244,276. A volume record made from the
+line's own `units` starts as well, on a quarter of the region from 16,384
+keys on, and no line of that start says so. In two runs of another session
+an owner of 10,004,096 keys under 1,000 changes a second published each
+11.62 s on that region and each 53.29 s on its own. For a volume whose record
+stands, take the record's `layout:` line
+(`kestrike-record 'volume#<volume id>'`). A start whose plan does not lay
+out its volume's record ends refused, and its line names the record's layout
+and then the plan's. Every host that owns the volume or
 stands by for it states the same `engine_bytes`: a standby whose file omits
 the key refuses a sizing past the default at its plan, ahead of the volume.
 A build from before the key refuses a file that states it. So on a wave the
@@ -2777,8 +2819,8 @@ either: a deployment takes each shard's `layout` from its owner's plan and
 example state. Neither `check` nor `install` reads the store, so a layout
 copied from the example passes both. Over this file as the candidate,
 with no file at the
-configured path, `check` exits 0 and prints, behind `candidate <path>: `,
-a line that opens
+configured path, `check` exits 0 and prints a line that opens, behind
+`candidate <path>: ` and `zone 1; `,
 `no directory file stands at /etc/kestrike-reconciler/directory/directory.json, so the candidate is compared with no earlier directory and passes the directory file's checks: version 1; zone_hold false; host_roles_max 10;`
 and goes on with each host, the SHA-256 of each of its two keys among its
 values, and each shard with its layout; a second line gives the SHA-256
