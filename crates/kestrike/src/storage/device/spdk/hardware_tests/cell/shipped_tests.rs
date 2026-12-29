@@ -537,7 +537,11 @@ fn the_record_of_each_life_names_its_boot_its_build_its_commit_and_both_switches
     assert_eq!(of("executable"), "test");
     assert_eq!(of("commit"), commit);
     assert_eq!(of("measure"), cfg!(feature = "measure"));
-    assert!(!passed && build.len() == 4, "{record}");
+    let program = std::fs::read("/proc/self/exe").expect("the executable reads");
+    let digest = <sha2::Sha256 as sha2::Digest>::digest(&program);
+    let digest: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(of("program_sha256"), digest);
+    assert!(!passed && build.len() == 5, "{record}");
     assert_eq!(record["boot_id"], BOOT);
 }
 

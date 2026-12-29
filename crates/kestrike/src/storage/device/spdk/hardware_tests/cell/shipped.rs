@@ -839,7 +839,8 @@ impl Drop for Polled {
     }
 }
 
-/// The build that made a record: its executable, the commit its operator states and its two switches.
+/// The build that made a record: its executable, that file's digest, the commit its operator states and its two
+/// switches. A digest that does not read is null.
 pub(super) fn build(commit: Option<&str>) -> serde_json::Value {
     let executable = match (cfg!(test), cfg!(debug_assertions)) {
         (true, _) => "test",
@@ -848,6 +849,7 @@ pub(super) fn build(commit: Option<&str>) -> serde_json::Value {
     };
     serde_json::json!({
         "executable": executable,
+        "program_sha256": super::tools::built().ok(),
         "commit": commit,
         "measure": cfg!(feature = "measure"),
         "kestrike_lab": cfg!(kestrike_lab),
