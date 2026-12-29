@@ -227,11 +227,6 @@ fn a_function_that_reads_unfit_takes_no_write() {
         (Register::Caps, Ok(0x1f02), "an address width of 31 bits"),
         (Register::Caps, Ok(0x3000), "states no reset timeout"),
         (Register::DevSts, Ok(0), "reads ready clear"),
-        (
-            Register::DevSts,
-            Ok(9),
-            "a reset in progress ahead of the write",
-        ),
     ];
     for (register, value, words) in rows {
         let planted = Planted {
@@ -304,6 +299,28 @@ fn each_wait_lasts_the_reset_timeout_the_device_states() {
         assert!(shown.is_err(), "premise: the reset is not shown");
         let stated = Duration::from_millis(100);
         assert!(took >= stated, "{waits} waits took {took:?}");
+    }
+}
+
+#[test]
+fn a_reset_that_stands_ahead_of_a_stop_is_ended_and_seen_off_ahead_of_the_stop_s_own() {
+    let dir = Dir::new(QUIET, Some(false));
+    let command = Command::file_backed(&dir.0).unwrap();
+    for ends in [true, false] {
+        let card = Card::default();
+        card.resetting.set(true);
+        card.ends.set(ends);
+        let shown = reset_behind(&command, &card).map_err(|error| error.to_string());
+        let (expected, writes) = match ends {
+            true => (Ok(()), [0, DEV_RESET, 0].as_slice()),
+            false => {
+                let why = "reset in progress stayed set in DEV_STS for 100ms";
+                (Err(why.to_owned()), &[0][..])
+            }
+        };
+        assert_eq!(shown, expected, "ends {ends}");
+        let writes: Vec<Act> = writes.iter().copied().map(Act::Control).collect();
+        assert_eq!(card.acts(), writes, "ends {ends}");
     }
 }
 

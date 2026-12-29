@@ -3,7 +3,7 @@ use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::PathBuf;
 use std::time::Instant;
 
-use super::super::bound::{Activated, first_build, registered};
+use super::super::bound::{Activated, first_build, registered, step_parks_over};
 use super::super::marked::{held_files, under_mark, unmarked};
 use super::*;
 use crate::bind::authority_tests::{Setup, states};
@@ -427,13 +427,20 @@ fn a_soak_that_does_not_show_its_controller_off_keeps_its_files_and_its_mark() {
     );
 }
 
+const HELD_ACT: &str = "kestrike-soak: remedy: this process is parked and still holds the device's commands, and files under the mark of the boot keep its device memory once it has ended: start no run, release, bind or zeroing on this host, keep a soak's receipt as it stands, end this process with SIGKILL, then start this state directory's owner once, whose proofs lift the mark, or reboot the host where no owner is set up here or that start is refused, and escalate with these lines";
+
+const ENDS: &str = "kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained";
+
 fn parked_and_unwound() {
     let unproven = "the volume's stop stayed unproven";
     let panicked = "run: planted behind the attach\nkestrike: the run unwound with its controller's stop unproven";
-    for (address, words, panics) in [
-        ("scripted:soak-marked-unproven", unproven, false),
-        ("scripted:soak-marked-panicked", panicked, true),
+    for (address, words, panics, filed) in [
+        ("scripted:soak-marked-unproven", unproven, false, true),
+        ("scripted:soak-marked-panicked", panicked, true, true),
+        ("scripted:soak-unmarked-unproven", unproven, false, false),
+        ("scripted:soak-unmarked-panicked", panicked, true, false),
     ] {
+        let (saved, reader, writer) = piped_standard_error();
         let (parking, parked) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let place = Place::new();
@@ -448,27 +455,64 @@ fn parked_and_unwound() {
             };
             let steps = Steps::new(address, &[LARGEST], &Log::default());
             let (under, patience) = (
-                (place.boot.as_str(), Some(place.files())),
+                (place.boot.as_str(), filed.then(|| place.files())),
                 Duration::from_millis(5),
             );
             let ran = soaked(&place.setup.lock, under, (steps, patience), &mut behind);
             let _ = parking.send(Err(ran));
         });
-        let (why, state, pool, boot) = parked
-            .recv_timeout(Duration::from_secs(60))
+        let park = parked.recv_timeout(Duration::from_secs(60));
+        let printed = String::from_utf8(drained(saved, reader, writer)).unwrap();
+        let (why, state, pool, boot) = park
             .expect("the soak parks or returns")
             .expect("the soak parks");
         assert_eq!(why, words);
-        let marked = fs::read_to_string(state.join(BOOT_MARK_NAME)).ok();
-        assert_eq!(marked, Some(boot), "{address}: the mark stands");
-        let first = starts(&state, &pool).join("0");
-        assert_eq!(
-            names(&first),
-            ["arena"],
-            "{address}: the arena's file stands"
+        let act = if filed { HELD_ACT } else { PARK_ACT };
+        let notice = format!(
+            "\n{act}\nkestrike: {words}; custody stays held until the host is contained\n{ENDS}\n"
         );
+        assert!(printed.ends_with(&notice), "{address}: {printed}");
+        let marked = fs::read_to_string(state.join(BOOT_MARK_NAME)).ok();
+        assert_eq!(marked, filed.then_some(boot), "{address}: the mark");
+        let first = starts(&state, &pool).join("0");
+        match filed {
+            true => assert_eq!(names(&first), ["arena"], "{address}: the arena's file"),
+            false => assert_eq!(names(&pool), [""; 0], "{address}: no file"),
+        }
         fs::remove_dir_all(&pool).unwrap();
         fs::remove_dir_all(state.parent().unwrap()).unwrap();
+    }
+
+    for filed in [true, false] {
+        let (saved, reader, writer) = piped_standard_error();
+        let (parking, parked) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let place = Place::new();
+            let files = filed.then(|| place.files());
+            let limits = Some(reservation_limits());
+            let arena = arena_with(TestPlatform::heap(4096), limits, &EBS, files.as_ref());
+            step_parks_over(&arena.unwrap());
+            let (state, pool) = (place.setup.state.clone(), place.pool.clone());
+            HELD.set(Some(Box::new(move |_: &str| {
+                let _ = parking.send((state, pool));
+            })));
+            connect::hold("the acceptance step outlived its deadline")
+        });
+        let park = parked.recv_timeout(Duration::from_secs(60));
+        let printed = String::from_utf8(drained(saved, reader, writer)).unwrap();
+        let (state, pool) = park.expect("the step parks");
+        fs::remove_dir_all(&pool).unwrap();
+        fs::remove_dir_all(state.parent().unwrap()).unwrap();
+        let act = if filed { HELD_ACT } else { "" };
+        let notice = format!(
+            "kestrike: the acceptance step outlived its deadline; custody stays held until the host is \
+             contained\n{ENDS}\n"
+        );
+        let expected = [act, &notice].join(if filed { "\n" } else { "" });
+        assert_eq!(
+            printed, expected,
+            "an acceptance step, its arena in a file: {filed}"
+        );
     }
 
     let place = Place::new();

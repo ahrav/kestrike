@@ -851,7 +851,7 @@ pub(super) fn bound_run<W: Write>(
     receipt: W,
     guard: &mut Option<Serving>,
 ) -> Outcome {
-    parks_behind(&Ok(None));
+    parks_behind(&Ok(None), PARK_ACT);
     // A host clock reading before UNIX_EPOCH yields None for wall_clock.
     let wall_clock = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1162,6 +1162,7 @@ pub(super) fn attach_and_drive<'l, 'c, P: Platform, N: Native, W: Write>(
     receipt: W,
 ) -> Result<(Outcome, Watchdog, BufferArena<P>), String> {
     let mut registration = steps.register(env, &arena)?;
+    parks_behind(&Ok(None), park_act(&arena));
     unasked()?;
     let disk = steps.attach(&mut registration, spdk_for(&first_shape))?;
     let selected = match AttachShape::granted(&disk, CHUNK) {
@@ -1903,7 +1904,7 @@ fn drive_under<'c, N: Native, P: Platform, W: Write>(
         }
         Err(error) => (Err(error), disk),
     };
-    parks_behind(&outcome);
+    parks_behind(&outcome, park_act(arena));
     let shared = disk.reservation_limits().is_some();
     let watchdog = stop(disk, registration, config.patience).map_err(|error| match &outcome {
         Ok(Some(failure)) => {
@@ -2086,13 +2087,21 @@ fn run<'l, N: Native, P: Platform, W: Write>(
     soak.begin(first, records.as_deref_mut());
     let ended = soaked(soak, run, records);
     let Closed::Drained(volume) = ended.closed else {
-        parked(ended.failure, "the volume's stop stayed unproven")
+        parked(
+            ended.failure,
+            "the volume's stop stayed unproven",
+            park_act(arena),
+        )
     };
     let (proof, disk) = match volume.release_driver() {
         Ok(released) => released,
         Err(kept) => {
             let _kept = kept;
-            parked(ended.failure, "the quiesced volume kept its driver")
+            parked(
+                ended.failure,
+                "the quiesced volume kept its driver",
+                park_act(arena),
+            )
         }
     };
     let depth = shape.table_depth;
@@ -2103,25 +2112,38 @@ const NO_FAILURE: &str = "kestrike-soak: the soak recorded no failure ahead of t
 
 const PARK_ACT: &str = "this process is parked and still holds the device's commands: send it no signal, start no run, release, bind or zeroing on this host, keep the receipt as it stands, and escalate with these lines and the receipt";
 
-pub(super) fn park_lines(failure: Option<SoakFailure>) -> String {
+const HELD_ACT: &str = "this process is parked and still holds the device's commands, and files under the mark of the boot keep its device memory once it has ended: start no run, release, bind or zeroing on this host, keep a soak's receipt as it stands, end this process with SIGKILL, then start this state directory's owner once, whose proofs lift the mark, or reboot the host where no owner is set up here or that start is refused, and escalate with these lines";
+
+pub(super) fn park_act<P: Platform>(arena: &BufferArena<P>) -> &'static str {
+    if arena.held() { HELD_ACT } else { PARK_ACT }
+}
+
+pub(super) fn step_parks_over<P: Platform>(arena: &BufferArena<P>) {
+    let act = arena
+        .held()
+        .then(|| format!("kestrike-soak: remedy: {HELD_ACT}"));
+    connect::ahead_of_a_park(act);
+}
+
+pub(super) fn park_lines(failure: Option<SoakFailure>, act: &str) -> String {
     match failure {
-        Some(failure) => failure_lines(&failure, PARK_ACT),
-        None => format!("{NO_FAILURE}\nkestrike-soak: remedy: {PARK_ACT}"),
+        Some(failure) => failure_lines(&failure, act),
+        None => format!("{NO_FAILURE}\nkestrike-soak: remedy: {act}"),
     }
 }
 
-pub(super) fn parks_behind(outcome: &Outcome) {
+pub(super) fn parks_behind(outcome: &Outcome, act: &str) {
     let lines = match outcome {
-        Ok(failure) => park_lines(*failure),
-        Err(error) => format!("kestrike-soak: {error}\nkestrike-soak: remedy: {PARK_ACT}"),
+        Ok(failure) => park_lines(*failure, act),
+        Err(error) => format!("kestrike-soak: {error}\nkestrike-soak: remedy: {act}"),
     };
     connect::ahead_of_a_park(Some(lines));
 }
 
-fn parked(failure: Option<SoakFailure>, why: &str) -> ! {
+fn parked(failure: Option<SoakFailure>, why: &str, act: &str) -> ! {
     crate::net::serving::ignore_terminal_signals();
     connect::ahead_of_a_park(None);
-    complain(park_lines(failure));
+    complain(park_lines(failure, act));
     hold(why)
 }
 
