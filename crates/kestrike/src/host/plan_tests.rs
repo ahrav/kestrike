@@ -4659,6 +4659,9 @@ mod places;
 #[path = "plan_parts_tests.rs"]
 mod parts;
 
+#[path = "plan_offers_tests.rs"]
+mod offers;
+
 fn turning_key(index: u32) -> [u8; 32] {
     let mut key = [0_u8; 32];
     key[..4].copy_from_slice(&index.to_le_bytes());
