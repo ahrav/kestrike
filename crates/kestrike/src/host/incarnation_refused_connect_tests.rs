@@ -39,8 +39,8 @@ fn unwinding(kept: &Rc<Cell<u32>>) -> Drive<'static> {
 /// A fresh acquisition whose connect kept a controller and returned an attach error retires behind its bump,
 /// and its exit parks. The caller's stop runs once, ahead of the park, and is handed the custody that says the
 /// connect ran and refused, so the stop knows that a controller is its to settle. The process then parks until
-/// its stop request. Where the stop is handed the transport alone, it is told of no controller, and a park
-/// follows a stop that proved the transport's device and nothing else.
+/// its stop request. Where the stop is handed the transport alone, it is not told that a connect ran and may
+/// have kept a controller.
 #[test]
 fn a_fresh_role_whose_connect_kept_a_controller_hands_its_stop_a_custody_that_says_so() {
     let (world, link, kept) = (World::fresh(), Link::default(), Rc::default());
