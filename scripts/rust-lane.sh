@@ -735,9 +735,10 @@ commit_changes() {
 }
 
 commit_record() {
-  local top=${LAUNCHER%/scripts/tool.sh} found changed why=
+  local top=${LAUNCHER%/scripts/tool.sh} found changed why= earlier=
   local -x GIT_NO_REPLACE_OBJECTS=1
   LANE_COMMIT=
+  [ -L "$EVIDENCE/commit.txt" ] || [ ! -f "$EVIDENCE/commit.txt" ] || earlier=$(< "$EVIDENCE/commit.txt") || earlier=
   (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE/commit.txt") \
     || fail "the lane could not unlink commit.txt in the evidence, the commit of an earlier run"
   if ! found=$(deadline 60s git -C "$top" rev-parse --show-toplevel 2> /dev/null); then
@@ -757,6 +758,8 @@ commit_record() {
     return
   fi
   LANE_COMMIT=$found
+  [ "$earlier" = "$LANE_COMMIT" ] || (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE"/{exit.txt,report.json}) \
+    || fail "the lane could not unlink exit.txt or report.json in the evidence, the result of a run on another commit"
   printf '%s\n' "$LANE_COMMIT" > "$EVIDENCE/commit.txt"
 }
 

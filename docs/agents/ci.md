@@ -7797,7 +7797,10 @@ pull request that cites a mutation report, follow
   stands, by digest.
 - A run counts for the commit that it ran on. Each lane of the table writes
   `commit.txt` by `commit_record`, behind the removal of an earlier run's record
-  and ahead of the lane's main build, and `commit_check` reads the checkout again at
+  and ahead of the lane's main build. Where that record named another commit, or none
+  stood, `commit_record` removes `exit.txt` and `report.json` as well: each
+  receipt of these lanes binds one of the two, so an earlier run's files earn
+  nothing under the new commit. `commit_check` reads the checkout again at
   its end, on the conditions that [the row judge](#the-row-judge) states. On a
   cold checkout the launcher builds the tools ahead of the record. The script
   clears `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR` and
