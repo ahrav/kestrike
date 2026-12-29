@@ -356,7 +356,8 @@ second resumes too
 [RB-handoff step 2](runbooks/failover/RB-handoff.md#step-2-request-the-handoff)
 gives the time a request needs).
 
-A pass's time holds a turn of the owner for each 41 key slots of its walk
+The time of a pass that an exit waits for holds a turn of the owner for each
+41 key slots of its walk
 ([How a tenure ends](#how-a-tenure-ends)), so it grows with the time of a
 turn. For the session store's owner of 28
 ([How many owners a rate of changes takes](#how-many-owners-a-rate-of-changes-takes)),
@@ -1185,9 +1186,29 @@ bulk room, at what the recovery share leaves beside the journal's blocks at
 the fastest of those three paces; and, behind a tenure's first pass, that
 pass's measured time a run for each run. Beside its units a pass takes, ahead
 of a tenure's first pass, a turn of the owner for each 41 key slots of the
-walk, or ten times as many on an NVMe device, and the publication's two store calls, and behind it the time the last
+walk, or ten times as many on an NVMe device, or twenty times the time the
+batches of the tenure's last whole walk took where that is longer, and the publication's two store calls, and behind it the time the last
 pass measured beside its units, multiplied by the table's units over that
-pass's units where the table has grown, and by two at the most. Its
+pass's units where the table has grown, and by two at the most. Where the
+last measured pass ran while the storage evicted nothing and an eviction has
+come since, its time a run and its time beside its units count one and a half
+times: two passes of one lab run on an NVMe device, the second the first over
+a full table, took 1.22 times the time a unit of the pass before. The walk
+of a pass takes a twentieth of the owner's thread: it visits at most 64 slots,
+reads the storage clock ahead of them and behind them, and then rests 19
+times the time between the two readings, a millisecond at the most. Where
+the owner's turn outlasts that rest, the time beyond it pays for further
+batches of 64 on the next turn, a nanosecond of walking for each 19, up to
+the 41 slots of the device kind, or ten times as many on an NVMe device, so
+an owner whose turns are long walks the device kind's count of slots a turn.
+A walk goes at that count of slots on
+every turn, with no reading and no rest, while a planned exit runs, is
+accepted or has asked its pass, while a roll is due at the tenure's last
+block, once the blocks left to the capacity are at most the margin and half
+of what the pass lets in, and where the clock gives no
+reading. While a walk rests, each removal of a resident that it has yet to
+reach takes an entry of the pass's side list, which holds one for every key
+slot. Its
 roll then takes that checkpoint and runs no pass: it stops changes, seals
 the open block and certifies the journal's end in the store
 (`host::plan::tests::roll::a_tenure_publishes_while_fills_go_on_and_its_roll_starts_no_capture_pass`).

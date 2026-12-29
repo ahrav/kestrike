@@ -44,6 +44,9 @@
 //!   [`INVALIDATIONS`] residents a turn through its held INVALIDATE pairs and the walk visits the policy's
 //!   `walk_slots` a turn, [`UNIT_ENTRIES`] or [`WALK_SLOTS_MOST`], so removals ahead of the cursor can reach every member
 //!   of the snapshot.
+//! - `WalkShare`: a walk takes a batch of at most [`WALK_BATCH`] slots between two samples of the storage clock and
+//!   then rests 19 times the time between those samples. The 19:1 rest-to-work ratio targets 5% of the owner's
+//!   thread time. A rest lasts at most [`WALK_REST_MOST_US`] microseconds.
 //! - `StandingServesExit`: A transfer, a requested restart, or a roll that falls due during a pass can use the
 //!   standing checkpoint.
 //! - The epoch the owner thread reads before the submit is the one [`checkpoint::publish`] requires its caller to
@@ -75,6 +78,10 @@ use crate::storage::{
 /// The pass retries three consecutive failed commands or mismatches and abandons on the fourth. A read-back resets
 /// the count when its first unit matches.
 const UNIT_RETRIES: u32 = 3;
+
+pub(super) const WALK_BATCH: usize = 64;
+pub(super) const WALK_SHARE: u64 = 20;
+pub(super) const WALK_REST_MOST_US: u64 = 1_000;
 
 /// An owner's held INVALIDATE pairs number at least the slots the walk visits in a turn, the order
 /// `SideListCoversSnapshot` rests on.
@@ -151,6 +158,16 @@ pub(super) struct Capture {
     proved: Option<(u64, u64, u64)>,
     pub(super) measured: Option<(u64, u64)>,
     measured_units: u64,
+    /// The storage's eviction total at the running pass's start.
+    began_evicted: u64,
+    /// `calm` holds the storage's eviction total at the end of the last measured pass if the total stayed constant
+    /// throughout that pass.
+    calm: Option<u64>,
+    pub(super) share: WalkShare,
+    /// `walking_ns` accumulates the running walk's batch time in nanoseconds and becomes `None` at the first
+    /// unsampled turn.
+    walking_ns: Option<u64>,
+    walked_ns: u64,
     /// The running pass started on a turn whose projection read the log's head as moving.
     began_moving: bool,
     /// `timed` stays true after the tenure measures its first pass that began with a moving head.
@@ -176,7 +193,7 @@ pub(super) struct Capture {
 #[derive(Debug)]
 pub(super) enum Pass {
     Idle,
-    /// The walk visits the policy's `walk_slots` slots a turn into `cut`.
+    /// The policy's `walk_slots` caps the number of slots the walk visits per turn.
     Walking {
         counter: u32,
         cut: Cut,
@@ -429,6 +446,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             proved: None,
             measured: None,
             measured_units: 0,
+            began_evicted: 0,
+            calm: None,
+            share: WalkShare::default(),
+            walking_ns: None,
+            walked_ns: 0,
             began_moving: false,
             timed: false,
             pace: Pace::default(),
@@ -534,7 +556,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 self.end_stage(staged);
                 self.abandon(counter)
             }
-            Pass::Walking { counter, cut } => self.walk(owner, counter, cut),
+            Pass::Walking { counter, cut } => self.walk(owner, (counter, cut), now),
             Pass::Walked {
                 counter,
                 cut,
@@ -695,6 +717,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 capture.looked = None;
                 (capture.began, capture.units_from, capture.proved) = (now, None, None);
                 capture.began_moving = capture.asked.is_some_and(|asked| asked.moving);
+                (capture.share, capture.walking_ns) = (WalkShare::at(now), Some(0));
+                capture.began_evicted = owner.storage().maintain_totals().evicted;
                 capture.pace.pass_starts();
                 capture.capacity_from = None;
                 capture.turns = 0;
@@ -804,12 +828,15 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     run_us,
                     beside_us,
                     units: capture.measured_units,
+                    evicting: (capture.calm)
+                        .is_some_and(|calm| storage.maintain_totals().evicted > calm),
                 },
                 None => PassTime::Walked {
                     trips_us,
                     n_max: capture.policy.n_max() as u64,
                     walk_slots: u64::from(capture.policy.walk_slots()),
                     turn_us,
+                    walked_ns: capture.walked_ns,
                 },
             },
         };
@@ -869,6 +896,17 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let lets = capture.lets.max(margin);
         let left = storage.with_suffix_counted(|log| log.headroom());
         matches!(left, Ok(Some((left, _))) if left <= lets)
+    }
+
+    fn hurried(&mut self, storage: &crate::storage::Storage<P>) -> bool {
+        if self.exit_presses() {
+            return true;
+        }
+        let margin = self.bounds.margin;
+        let lets = self.counts().lets.saturating_sub(margin);
+        let near = margin.saturating_add(lets / 2);
+        let left = storage.with_suffix_counted(|log| log.headroom());
+        matches!(left, Ok(Some((left, _))) if left <= near)
     }
 
     fn unreplaced<'a, D: Disk, T: Datagrams<'a>>(
@@ -963,10 +1001,13 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     fn walk<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
-        counter: u32,
-        cut: Cut,
+        (counter, cut): (u32, Cut),
+        now: u64,
     ) -> Pass {
         let capture = self.counts();
+        let Some(lent_ns) = capture.share.lent_ns(now) else {
+            return Pass::Walking { counter, cut };
+        };
         if capture.yielding {
             if !owner.discarded() {
                 return Pass::Walking { counter, cut };
@@ -985,13 +1026,24 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             }
         };
         let slots = self.counts().policy.walk_slots() as usize;
-        match walk_turn(owner.storage(), held, (counter, slots), cut) {
+        let storage = owner.storage();
+        let lent_ns = (!self.hurried(storage)).then_some(lent_ns);
+        let asked = (counter, slots, WALK_BATCH);
+        let (walked, own_ns) = walk_shared(storage, held, asked, cut, lent_ns);
+        let capture = self.counts();
+        let walking_ns = (capture.walking_ns.zip(own_ns)).map(|(sum, own)| sum.saturating_add(own));
+        capture.walking_ns = walking_ns;
+        capture.share = WalkShare::behind(now, own_ns.unwrap_or(0), lent_ns.unwrap_or(0));
+        match walked {
             Walked::More(cut) => Pass::Walking { counter, cut },
-            Walked::Done(cut, input) => Pass::Walked {
-                counter,
-                cut,
-                input,
-            },
+            Walked::Done(cut, input) => {
+                capture.walked_ns = walking_ns.unwrap_or(capture.walked_ns);
+                Pass::Walked {
+                    counter,
+                    cut,
+                    input,
+                }
+            }
             Walked::Abandoned { cut, side_list } => {
                 self.counts().side_list |= side_list;
                 self.release(owner);
@@ -1433,6 +1485,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             let beside = now.saturating_sub(capture.began).saturating_sub(written);
             capture.measured = Some((written.div_ceil(runs.max(1)), beside));
             capture.measured_units = units;
+            let evicted = owner.storage().maintain_totals().evicted;
+            capture.calm = (evicted == capture.began_evicted).then_some(evicted);
             capture.timed |= capture.began_moving;
             capture.ended = now;
         }
@@ -1592,6 +1646,62 @@ pub(super) fn walk_turn<P: Platform>(
     }
 }
 
+/// Runs [`walk_turn`] in batches of at most [`WALK_BATCH`] slots until the batches' time reaches `lent_ns` or the
+/// turn has asked for `slots` slots. Returns the last batch's outcome and the batches' time in nanoseconds.
+/// If `lent_ns` is `None` or the first sample fails, `walk_shared` runs one [`walk_turn`] for `slots` slots and
+/// returns its outcome without a timing measurement.
+pub(super) fn walk_shared<P: Platform>(
+    storage: &crate::storage::Storage<P>,
+    budget: EngineBudget,
+    (counter, slots, most): (u32, usize, usize),
+    mut cut: Cut,
+    lent_ns: Option<u64>,
+) -> (Walked, Option<u64>) {
+    let from = lent_ns.and_then(|_| storage.clock_ticks());
+    let (Some(lent_ns), Some(from)) = (lent_ns, from) else {
+        return (walk_turn(storage, budget, (counter, slots), cut), None);
+    };
+    let mut left = slots;
+    loop {
+        let batch = left.min(most);
+        left -= batch;
+        let walked = walk_turn(storage, budget, (counter, batch), cut);
+        let own_ns = (storage.clock_ticks()).map(|at| at.saturating_sub(from));
+        match walked {
+            Walked::More(more) if left > 0 && own_ns.is_some_and(|own| own < lent_ns) => cut = more,
+            walked => return (walked, own_ns),
+        }
+    }
+}
+
+/// The turn time in microseconds at which a walk's rest ends.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct WalkShare {
+    rests_us: u64,
+}
+
+impl WalkShare {
+    pub(crate) fn at(now: u64) -> Self {
+        Self { rests_us: now }
+    }
+
+    /// If `now` precedes the rest's end, `lent_ns` returns `None`. Otherwise it grants 1 ns of walking per 19 ns of
+    /// elapsed turn time.
+    pub(crate) fn lent_ns(&self, now: u64) -> Option<u64> {
+        let over_us = now.checked_sub(self.rests_us)?;
+        Some(over_us.saturating_mul(1_000) / (WALK_SHARE - 1))
+    }
+
+    /// The rest starts at `now` and lasts `own_ns` plus 19 times
+    /// the part of `own_ns` above `lent_ns`, rounded up to a microsecond and capped at [`WALK_REST_MOST_US`].
+    pub(crate) fn behind(now: u64, own_ns: u64, lent_ns: u64) -> Self {
+        let owed_ns = own_ns.saturating_sub(lent_ns);
+        let rest_ns = (owed_ns.saturating_mul(WALK_SHARE - 1)).saturating_add(own_ns);
+        let rest_us = rest_ns.div_ceil(1_000).min(WALK_REST_MOST_US);
+        Self::at(now.saturating_add(rest_us))
+    }
+}
+
 /// The capture policy's nanoseconds for the duties' turn time `now` in microseconds.
 pub(super) fn nanos(now: u64) -> u64 {
     now.saturating_mul(1_000)
@@ -1695,12 +1805,14 @@ enum PassTime {
         run_us: u64,
         beside_us: u64,
         units: u64,
+        evicting: bool,
     },
     Walked {
         trips_us: u64,
         n_max: u64,
         walk_slots: u64,
         turn_us: u64,
+        walked_ns: u64,
     },
 }
 
@@ -1810,9 +1922,14 @@ impl Asked {
                 run_us,
                 beside_us,
                 units: timed,
+                evicting,
             } => {
                 let measured_us = u128::from(runs).saturating_mul(u128::from(run_us));
                 let (beside_us, outgrown) = beside_over(beside_us, units, timed);
+                let (measured_us, beside_us) = match evicting {
+                    true => (evicted_over(measured_us), evicted_over(beside_us)),
+                    false => (measured_us, beside_us),
+                };
                 let pass_us = beside_us.saturating_add(measured_us.max(asked_us));
                 (pass_us, outgrown)
             }
@@ -1821,8 +1938,9 @@ impl Asked {
                 n_max,
                 walk_slots,
                 turn_us,
+                walked_ns,
             } => {
-                let walked_us = n_max.div_ceil(walk_slots).saturating_mul(turn_us);
+                let walked_us = walked_over(n_max.div_ceil(walk_slots), turn_us, walked_ns);
                 let pass_us = u128::from(trips_us)
                     .saturating_add(u128::from(walked_us))
                     .saturating_add(asked_us);
@@ -1861,6 +1979,17 @@ pub(crate) fn beside_over(beside_us: u64, units: u64, timed: u64) -> (u128, bool
     let counted = u128::from(units.clamp(timed, twice));
     let grown = (u128::from(beside_us) * counted).div_ceil(u128::from(timed));
     (grown, units > twice)
+}
+
+/// Returns one and a half times `calm_us`, rounded up.
+pub(crate) fn evicted_over(calm_us: u128) -> u128 {
+    calm_us.saturating_add(calm_us.div_ceil(2))
+}
+
+/// Returns the longer of `turns` turns of `turn_us` and 20 times `walked_ns`, in microseconds.
+pub(crate) fn walked_over(turns: u64, turn_us: u64, walked_ns: u64) -> u64 {
+    let shared_us = walked_ns.saturating_mul(WALK_SHARE).div_ceil(1_000);
+    turns.saturating_mul(turn_us).max(shared_us)
 }
 
 /// `publish_ahead_due` returns whether a checkpoint publication is due ahead of the log's capacity or its bound.
