@@ -189,8 +189,6 @@ fn ran(output: Output) -> Run {
     }
 }
 
-/// The programs of the shell, of its text tools and of Git that a lane, its launcher and the stand-ins start, with
-/// `rustup`, `cc` and its assembler, linker and archive readers, which each host that builds these tests has.
 const SHELL: &str = "ar as awk basename bash cat cc chmod cmp comm cp cut date diff dirname echo env expr \
     false find flock git grep head id install kill ld ln ls mkdir mkfifo mktemp mount \
     mountpoint mv nice nm nproc objdump od paste printf ps pwd readelf readlink realpath \
@@ -277,8 +275,6 @@ impl Lane {
         self.dir.join("bin")
     }
 
-    /// `led_by` is a `PATH` of `directory` and then the lane's `shell/`. A lane that starts another
-    /// program than a stand-in of the case or one of [`SHELL`] finds none, whatever the host holds.
     pub(crate) fn led_by(&self, directory: &Path) -> OsString {
         led_over(directory, self.path("shell").into())
     }
@@ -387,9 +383,6 @@ impl Lane {
         command
     }
 
-    /// `over_mount` returns `command` in a user and mount namespace of its own, where the scratch
-    /// directory `outside` is bound over the scratch directory `held`: a mount of the same file
-    /// system. The command does not start and the status is 77 where the host makes no such mount.
     pub(crate) fn over_mount(&self, command: &Command, held: &str) -> Command {
         for directory in ["outside", held] {
             fs::create_dir_all(self.path(directory))
@@ -416,9 +409,6 @@ impl Lane {
         mounted
     }
 
-    /// `mount_kept` checks a run of [`Lane::over_mount`] whose evidence directory is `evidence`: the
-    /// lane names the mount and `tree`, the directory it was to remove, and leaves the entry beyond
-    /// the mount. `false` is a run on a host that makes no such mount.
     pub(crate) fn mount_kept(&self, step: &Run, evidence: &str, held: &str, tree: &Path) -> bool {
         if step.code == Some(77) {
             assert!(

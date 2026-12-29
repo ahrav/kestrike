@@ -487,7 +487,11 @@ fn the_comparison_lane_records_both_arms_and_hands_them_to_the_judge() {
     let root = tools_in(private_top(&lane));
     let step = kani_lane(&lane, &root, &words, &first);
     assert_eq!(step.code, Some(1), "{}", step.stderr);
-    let target = lane.path("kani-target").display().to_string();
+    let target = fs::canonicalize(lane.dir())
+        .expect("the lane's directory resolves")
+        .join("kani-target")
+        .display()
+        .to_string();
     let head: Vec<String> = [
         "cargo",
         "kani",
@@ -789,13 +793,12 @@ fn the_kani_lane_clears_every_target_scoped_cargo_override() {
         step.stderr
     );
     let received = env_dump(&dump);
+    let target = fs::canonicalize(lane.dir())
+        .expect("the lane's directory resolves")
+        .join("kani-target");
     assert_eq!(
         received.get("CARGO_TARGET_DIR").map(String::as_str),
-        Some(
-            lane.path("kani-target")
-                .to_str()
-                .expect("the scratch path is UTF-8")
-        )
+        Some(target.to_str().expect("the scratch path is UTF-8"))
     );
     let survived: Vec<(&String, &String)> = received
         .iter()

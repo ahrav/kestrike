@@ -97,6 +97,13 @@ Pull requests and pushes to `main` run, in dependency order:
    runs of 2026-12-28, where the test process itself read
    2,972 to 3,441 MiB in seven runs; the entry of 2026-12-23 under
    "Judges and receipts" in `docs/DECISIONS.md` holds the measurement.
+   The reading of 2026-12-22 was taken ahead of `opt-level = 2` for the
+   tools crate in the dev profile: the launcher passes its build no
+   profile value, so the fresh build compiles the tools crate at that
+   level. One reading at each level, 4,732 MiB at level 0 and 5,098 MiB
+   at level 2, stands with its frame in the entry of 2026-12-27 on the
+   dev profile's level for the tools crate, under "Tooling" in
+   `docs/DECISIONS.md`.
    A test executable of the `kestrike` crate fixes glibc's trim
    threshold at 128 KiB at its start where `PEAK_RSS_OWN` and
    `PEAK_RSS_RUNNER` are set, the process that `PEAK_RSS_RUNNER` names
@@ -823,10 +830,10 @@ Pull requests and pushes to `main` run, in dependency order:
    pre-push row starts the four commands. The step is their one automatic
    run, and no runner runs the lane today: run them before pushing a
    change under `campaign-perf/`, to either sealed file, to
-   `shape-records.md`, to `merge.rs`, `subcommands.rs`,
-   `start-commit-recipe.md` or the merged samples fixture
-   `fixtures/merged.jsonl` of the cell, or to the tools `measure-symbols`
-   and `cargo-config`, whose words the cases read.
+   `shape-records.md`, to `merge.rs`, `measure.rs`, `ops.rs`,
+   `subcommands.rs`, `start-commit-recipe.md` or the merged samples
+   fixture `fixtures/merged.jsonl` of the cell, or to the tools
+   `measure-symbols` and `cargo-config`, whose words the cases read.
 
    The protocol contract case's target directory holds nothing the
    build steps built, so where that directory is empty the `contract`
@@ -3277,7 +3284,12 @@ The warm-recovery measurement frame lives in `verification/measurement/`:
 frame and statistics versions by SHA-256, and `revisions.json`, which logs
 each version's digest. Changing a record's bytes takes a new version and a new
 log entry, and a new frame or statistics version also re-pins
-`verification/measurement/sizing.json`. CI runs
+`verification/measurement/sizing.json`. For a campaign that names a target and
+whose own policy pin names a version above `LAST_TARGETLESS` of
+`crates/kestrike-tools/src/measurement_frame/vocabulary.rs`, the judge also
+reads `claimed-improvement.json` of `verification/measurement/` at the measured
+commit: one JSON object of exactly the members `class`, `field` and `stratum`,
+each a nonempty text, the stratum one of the hit gate's phases or `all`. CI runs
 `bash scripts/tool.sh measurement-frame check --base REV` with REV the pull
 request's base commit, the previous main commit for a push
 to main, and `origin/main` for scheduled and manual runs; it refuses a log
@@ -3757,9 +3769,14 @@ the bytes it reads to the revision's stored objects, whatever Git reports of
 the checkout. For each file that its own readers and the registry check's
 reader read below the checkout's top, it takes Git's blob ID of the bytes
 that read returned and compares it with the ID the revision's tree names at
-that path, listed with replace refs off. A read counts as below the top by
-the file's resolved name where its path holds a `..` component or reaches
-the checkout through a link above it. It refuses, with exit 2, a path
+that path, listed with replace refs off. A read is compared at its place:
+its path with the directory of the last name resolved and the last name as
+the reader spelled it. A file that a reader reaches through a link, inside
+the checkout or above it, is so compared under its directory's own name,
+and a link that is the path's last name is compared as the link the
+revision stores. The reader takes the place while it holds the file open,
+and where the directory does not resolve by its name, the name the kernel
+gives the open file stands in. It refuses, with exit 2, a path
 whose ID differs, a path the revision stores as a link or a submodule, a
 path the index holds and the revision does not, and an optional pinned file
 or the runbook README that its read found absent and the revision stores;
@@ -7816,11 +7833,15 @@ findings print and never block.
 
 `attribute-lost` reads `#[test]` among the outer attributes of each function of
 a changed file, with comments and literals blanked, and takes blanks, comments
-and `r#` inside the attribute as the compiler does. No Rust file of the tree
-declares a case by another attribute. A case that changes to one, such as
-`#[tokio::test]` or the attribute's full path, is reported although it may
-still run, and a reason clears it. A case that a target with its own harness
-lists in a table, and a doctest, carry no attribute and are outside the class.
+and `r#` inside the attribute as the compiler does. The cases of the tree
+write `#[test]`. The root macros of the `kestrike` crate write
+`#[::core::prelude::v1::test]` ahead of `$($test)*`, the case they are given
+with its own attributes. The scan reads a function at its `fn` and name, and
+that line holds none, so a root macro that loses the attribute is no finding.
+A case that changes to another attribute, such as `#[tokio::test]` or the
+attribute's full path, is reported although it may still run, and a reason
+clears it. A case that a target with its own harness lists in a table, and a
+doctest, carry no attribute and are outside the class.
 
 The scan compares the merge base with the head by the function's name in its
 file. The name holds the inline modules around the function, and `{}` for each
@@ -7832,19 +7853,35 @@ without the attribute takes its old name in that file. The scan evaluates no
 `cfg` and does not read one that stands on an enclosing module. A function in a
 macro's input counts as declared. A macro template's function is compared under
 its written name, such as `$name`, in the file that holds the template, and no
-call of the macro is followed.
+call of the macro is followed. Between the attributes of a template's function
+and its `fn` the scan passes a fragment, such as `$vis`, and a repetition, such
+as `$(#[$meta])*`. It passes a repetition whole, with the attributes inside it,
+since a repetition can expand to nothing. `ignore-existing` and the report of
+a new ignored test read an ignore attribute ahead of a template's function
+under the same written name.
 
 A loss is seen only where the merge base that the scan compares holds the case.
 The hook compares with the old remote tip, or with the merge base with
 `origin/main` for a new ref or a tip that this clone lacks. So a merge can
-bring a case from another branch, drop its attribute, and pass the hook. After
-such a merge, scan against the branch that held the case:
-`bash scripts/tool.sh scan-weakened-tests --base origin/main` where that branch
-is `main`. The CI step scans a pull request from its base branch, for a branch
-of this repository and only while `agent-checks` is enabled.
+bring a case from another branch, drop its attribute, and pass the hook. A
+rebase passes it the same way: a branch that is rebased onto a commit holding
+a case the old remote tip lacks, and pushed again, can drop that case's
+attribute. After either, scan against the commit that held the case, named by
+its id: `bash scripts/tool.sh scan-weakened-tests --base HEAD^2` where the
+merge is the head, and `--base` with the full id of the commit rebased onto
+after a rebase. `origin/main` can stand behind the local `main` that was
+merged, and a scan from it then misses the loss.
+
+The CI step scans a pull request where four conditions hold. The pull
+request's branch is of this repository, which the `if` of the
+`comment-policy` job requires. `agent-checks` is enabled. A run started: the
+workflow's `pull_request` trigger lists no activity types, so GitHub starts
+one when the pull request is opened or reopened or its branch takes a push,
+and none when its base branch changes. Each earlier step of the job passed,
+since the step carries no `if`.
 
 A pushed ref with no comparison base prints that its scan was skipped. The CI
-step still scans its pull request under the same two conditions.
+step still scans its pull request under the same four conditions.
 
 ### The landed format table
 
