@@ -35,6 +35,7 @@ pub fn fits(
     let seating = Seating {
         permitted: &permitted,
         standing,
+        checks: 0,
         controller: drive.map(|drive| drive.bdf.as_str()),
         arena: plan.backing()?,
         bind: &|_| Ok(None),

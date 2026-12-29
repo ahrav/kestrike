@@ -760,6 +760,26 @@ fn an_nvme_plan_takes_its_body_check_cpus_out_of_the_recovery_set_and_says_what_
             "{other:?}"
         );
     }
+    let entry = mapped(DeviceKind::Nvme);
+    let plan = Plan::of(&configured(), set(&[3, 5, 9, 11, 13]), Some(&entry));
+    let plan = plan.expect("the lab configuration plans");
+    assert_eq!(plan.body_checks_asked(), 3);
+    let seated = |checks: &[usize]| {
+        let seated = plan.clone().seated(set(&[1, 2, 4, 6]), checks, None);
+        let seated = seated.expect("no stated node");
+        let left: Vec<usize> = seated.storage.volume().recovery.cpus.cpus().collect();
+        assert_eq!(left, [1, 2, 4, 6]);
+        (
+            seated.body_check_cpus().to_vec(),
+            seated.body_check_shortfall().is_some(),
+        )
+    };
+    assert_eq!(seated(&[7, 8, 10]), (vec![7, 8, 10], false));
+    assert_eq!(
+        seated(&[]),
+        (vec![], true),
+        "a seated plan that takes checks out of its recovery set checks where its seat named none"
+    );
     let two = |recovery: &[usize]| {
         let (left, checks) = checking(set(recovery), 2);
         (checks.cpus, left.cpus().collect::<Vec<usize>>())
@@ -11923,7 +11943,7 @@ fn a_seated_plan_places_its_storage_and_its_arena_on_the_seat_s_node_and_recover
     };
     assert_eq!((arena(&plan), homes(&plan, 0)), (vec![0], Ok(vec![0])));
     let recovery = CpuSet::from_cpus(&[5, 9]).expect("two CPUs inside the set's width");
-    let seated = plan.clone().seated(recovery, Some(1)).expect("node 1");
+    let seated = plan.clone().seated(recovery, &[], Some(1)).expect("node 1");
     assert_eq!(
         (arena(&seated), homes(&seated, 1)),
         (vec![1], Ok(vec![1])),
@@ -11934,19 +11954,22 @@ fn a_seated_plan_places_its_storage_and_its_arena_on_the_seat_s_node_and_recover
     let volume = seated.storage.volume();
     assert_eq!(volume.nodes.nodes().collect::<Vec<usize>>(), [1]);
     assert_eq!(volume.recovery.cpus, recovery);
-    let unstated = plan.clone().seated(recovery, None).expect("no stated node");
+    let unstated = plan
+        .clone()
+        .seated(recovery, &[], None)
+        .expect("no stated node");
     assert_eq!(
         (arena(&unstated), homes(&unstated, 0)),
         (vec![0], Ok(vec![0]))
     );
     assert_eq!(unstated.storage.volume().recovery.cpus, recovery);
-    let home = plan.clone().seated(cpus(), Some(0)).expect("node 0");
+    let home = plan.clone().seated(cpus(), &[], Some(0)).expect("node 0");
     assert_eq!(
         format!("{home:?}"),
         format!("{plan:?}"),
         "a plan seated on node 0 with its own recovery CPUs is the plan that names no seat, member for member"
     );
-    let beyond = plan.seated(recovery, Some(1024));
+    let beyond = plan.seated(recovery, &[], Some(1024));
     assert_eq!(
         beyond.expect_err("a node beyond the mask"),
         "node 1024 lies beyond the node mask"
