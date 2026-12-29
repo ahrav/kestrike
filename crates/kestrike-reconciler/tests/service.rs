@@ -95,6 +95,11 @@ const NAMESPACE: Namespace = Namespace::new([7; 16]).unwrap();
 /// DynamoDB `TableId`.
 const OPENED: &str = "kestrike-reconciler: store table \"kestrike-store\" at dynamodb.zz-fixture-1.amazonaws.com: \
                       opened, TableId 07070707-0707-0707-0707-070707070707";
+
+fn opened(scratch: &Scratch) -> String {
+    format!("{OPENED}, state {}", scratch.path().join("state").display())
+}
+
 /// The largest backward step of the wall clock during a run that the cases accept, in microseconds.
 const WALL_STEP_US: u64 = 60_000_000;
 /// The format 2 fixture contains a watermark with marks.
@@ -3847,7 +3852,7 @@ mod runs {
         }
         // One page read from the head of the full pipe frees one buffer. The filler leaves exactly `room` bytes
         // free in that buffer, the two lines a run prints ahead of its first tick.
-        let room = times.len() + OPENED.len() + 1;
+        let room = times.len() + opened(&scratch).len() + 1;
         // SAFETY: `_SC_PAGESIZE` is a valid `sysconf` selector.
         let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap();
         assert!(room < page, "{room} bytes");
@@ -3902,7 +3907,11 @@ mod runs {
                          report_period_us=3000001 (3.000001 s), tick_us=50000 (0.05 s), ";
             assert!(log.starts_with(opens), "{name}: {log}");
             assert_eq!(log.matches("times in force").count(), 1, "{name}: {log}");
-            assert_eq!(log.lines().nth(1), Some(OPENED), "{name}: {log}");
+            assert_eq!(
+                log.lines().nth(1),
+                Some(&*opened(&scratch)),
+                "{name}: {log}"
+            );
             assert_eq!(log.matches("opened, TableId").count(), 1, "{name}: {log}");
 
             let (exit, calls) = calls(&scratch);
@@ -5531,7 +5540,7 @@ mod verdicts {
         assert_eq!(entries(&scratch), files);
         let (written, errors, code) = run(&scratch, "complete");
         let lines = [
-            "kestrike-reconciler: verdict zone=1 volumes=complete observations=1 loss_run=2 listed=4\n",
+            "kestrike-reconciler: verdict zone=1 name=zz-fixture-1a volumes=complete observations=1 loss_run=2 listed=4\n",
             "volume=vol-f state=Available status=InsufficientData verdict=none\n",
             "volume=vol-0a state=InUse status=Ok verdict=Available\n",
             "volume=vol-0b state=InUse status=Warning verdict=Impaired\n",
@@ -5577,7 +5586,7 @@ mod verdicts {
         let (written, errors, code) = run(&scratch, "failed");
         assert_eq!(
             written,
-            "kestrike-reconciler: verdict zone=7 volumes=incomplete observations=1 loss_run=3\n"
+            "kestrike-reconciler: verdict zone=7 name=zz-fixture-1a volumes=incomplete observations=1 loss_run=3\n"
         );
         assert_eq!(
             errors,
@@ -5604,13 +5613,13 @@ mod verdicts {
         let (written, errors, code) = run(&scratch, "between");
         assert_eq!(
             written,
-            "kestrike-reconciler: verdict zone=1 volumes=incomplete observations=1 loss_run=2\n"
+            "kestrike-reconciler: verdict zone=1 name=zz-fixture-1a volumes=incomplete observations=1 loss_run=2\n"
         );
         assert_eq!(errors, "");
         assert_eq!(code, Some(5));
         let (written, errors, code) = run(&scratch, "one-form");
         let lines = [
-            "kestrike-reconciler: verdict zone=1 volumes=complete observations=1 loss_run=2 listed=2\n",
+            "kestrike-reconciler: verdict zone=1 name=zz-fixture-1a volumes=complete observations=1 loss_run=2 listed=2\n",
             "volume=vol-0a state=InUse status=Ok verdict=Available\n",
             "volume=vol-0b state=InUse status=Ok verdict=Available\n",
         ];
