@@ -2,14 +2,16 @@
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::thread;
+use std::time::Instant;
 
 use super::super::config::PrincipalKey;
-use super::super::handle::{Handle, Refusal, Rekeyed};
+use super::super::handle::{Handle, Refusal, Rekeyed, Taken};
 use super::super::runtime::Plant;
 use super::contained::on_the_notice;
 use super::{
-    Custody, FAR_US, Gate, KEY, Order, Scripted, dark_start, done, fetched, get, link_up, ordered,
-    put, session_opens,
+    Custody, FAR_US, Gate, KEY, Order, PROMPT, Scripted, dark_start, done, fetched, get, link_up,
+    ordered, put, session_opens,
 };
 use crate::net::driver::Outcome;
 
@@ -52,18 +54,36 @@ fn a_rekey_through_the_handle_is_refused_while_a_get_is_in_flight_and_then_moves
         Outcome::Published
     );
     assert_eq!(counts(&handle), (1, 0), "the configuration's key epoch");
-    // The owner takes no turn, so the get is admitted and unanswered when the rekey's turn comes.
+    // The fixture holds the premise. The owner takes no turn, and the polling thread waits at the shut gate while the get and then the rekey are asked, so the one turn it is let make takes the get to the driver and decides the rekey over it; behind that turn it waits again, and the get stands as that turn left it.
     gate.silent.store(true, Ordering::SeqCst);
+    let shut = gate.stall();
     let ticket = get(&handle, KEY);
-    gate.passed(2);
+    let caller = {
+        let handle = handle.clone();
+        thread::spawn(move || rekey(&handle, 2))
+    };
+    // A second rekey whose deadline has come reads `Expired` while the place is free, and is refused once the caller's holds it.
+    let began = Instant::now();
+    let due = |handle: &Handle| handle.rekey(9, PrincipalKey::from_bytes(NEW_KEY), handle.now_us());
+    while due(&handle) == Rekeyed::Expired {
+        assert!(
+            began.elapsed() < PROMPT,
+            "the caller's rekey takes its place"
+        );
+        thread::yield_now();
+    }
+    gate.step();
     let busy = Rekeyed::Refused {
         cause: Refusal::Busy,
         live: Some(1),
         decision: Some(1),
     };
-    assert_eq!(rekey(&handle, 2), busy);
+    assert_eq!(caller.join().expect("the caller returned"), busy);
+    let pending = matches!(handle.take(ticket), Taken::Pending);
+    assert!(pending, "premise: the get was live at the rekey's turn");
     assert_eq!(counts(&handle), (1, 1));
     gate.silent.store(false, Ordering::SeqCst);
+    drop(shut);
     let read = done(handle.wait(ticket));
     assert_eq!(
         (read.outcome(), read.bytes()),

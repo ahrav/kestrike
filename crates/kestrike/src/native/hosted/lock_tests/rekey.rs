@@ -131,9 +131,26 @@ fn a_rekey_returns_at_its_deadline_unclaimed_as_expired_and_claimed_as_unknown()
     let mut work = Vec::with_capacity(2);
     lock.drain(&mut work);
     assert!(work.is_empty(), "an expired rekey never starts");
-    let caller = asking(&lock, 2, 100_000);
-    lock.drain(&mut work);
-    assert!(matches!(work[..], [Work::Rekey(_)]), "the turn claims it");
+    // A thread held off the processor can reach its drain behind the rekey's deadline. The drain then claims nothing, which is the case's premise failing and no fault of the lock: the caller reads `Expired`, and the claim is tried again with the wait doubled. The case fails at the bound alone.
+    let mut wait_us = 100_000;
+    let caller = loop {
+        let caller = asking(&lock, 2, wait_us);
+        lock.drain(&mut work);
+        if matches!(work[..], [Work::Rekey(_)]) {
+            break caller;
+        }
+        assert!(work.is_empty(), "the turn is handed the rekey or nothing");
+        assert_eq!(
+            answered(caller),
+            Rekeyed::Expired,
+            "a rekey no turn claimed"
+        );
+        wait_us *= 2;
+        assert!(
+            wait_us <= 12_800_000,
+            "a turn claims a rekey ahead of its deadline"
+        );
+    };
     assert_eq!(answered(caller), Rekeyed::Unknown { decision: 1 });
     assert_eq!(counts(&lock), (0, 0), "below the decision: not published");
     assert_eq!(rekey(&lock, 3, FAR_US), unclaimed(Refusal::Busy));

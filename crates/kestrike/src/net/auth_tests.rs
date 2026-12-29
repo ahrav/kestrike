@@ -2054,9 +2054,9 @@ fn tagging_authentication_and_admission_allocate_nothing() {
     assert_eq!(crate::instrument::allocations(), allocations);
 }
 
-/// AN OWNER WHOSE KEY FILE LOADS AT ONE EPOCH: a ring that starts again with new bytes at the epoch the old ring held, as an owner started from a new key file does. A client's frame under the old key fails its tag check there. The client's ring refuses the new key at that epoch and keeps the old one. Moved to the next epoch, its frames are refused for their epoch by the owner's ring, and only a fresh ring at the owner's epoch with the new key is verified.
+/// AN OWNER WHOSE KEY FILE LOADS AT ONE EPOCH: a ring that starts again with new bytes at the epoch the old ring held, as an owner started from a new key file does. A client's frame under the old key fails its tag check there. The client's ring refuses the new key at that epoch and keeps the old one: no replacement keeps its ring's epoch. Moved to the next epoch by one replacement, its frames are refused for their epoch by the owner's ring, and a fresh ring at the owner's epoch with the new key is verified. The case makes no second replacement, so it says nothing of a ring brought back to that epoch by two.
 #[test]
-fn a_new_key_at_the_ring_s_own_epoch_is_met_by_a_fresh_ring_and_by_no_replacement() {
+fn a_new_key_at_the_ring_s_own_epoch_is_met_by_a_fresh_ring_and_by_no_replacement_at_that_epoch() {
     let ring = |key: &[u8; 32]| {
         let entries = [KeyEntry {
             principal: CLIENT,
