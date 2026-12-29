@@ -86,6 +86,7 @@ thread_local! {
 struct Slot {
     plan: Option<Plan>,
     budget: Option<EngineBudget>,
+    port_out: bool,
 }
 
 pub struct Parts<'a, F, Q, S> {
@@ -128,6 +129,12 @@ impl<'a, F, N, Q, S> Ranged<'a, F, N, Q, S> {
         let slot = self.slots.get(owner);
         let slot = slot.ok_or_else(|| format!("the process plans no owner {owner}"))?;
         Ok(slot.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn port_out(&self, owner: usize, out: bool) {
+        if let Ok(mut slot) = self.slot(owner) {
+            slot.port_out = out;
+        }
     }
 
     fn plan(&self, owner: usize) -> Result<Plan, String> {
@@ -301,11 +308,17 @@ where
         let listed = plan.dataplane().dma.allow_no_iommu;
         let port = || {
             let (ports, serial) = (self.parts.ports, &self.serial);
+            self.port_out(owner, true);
             let ported = ported(ports, owner, arena, registration, serial, serve);
             let proven = match &ported {
                 Ok(ported) => ported.proven,
                 Err(_) => registration.devices() == 0,
             };
+            let out = match &ported {
+                Ok(ported) => !ported.proven,
+                Err(_) => registration.port_counted(),
+            };
+            self.port_out(owner, out);
             (ported, proven)
         };
         let (ported, unlifted) = match under_mark(lock, self.parts.boot, listed, port) {
@@ -342,6 +355,10 @@ where
         let first = self.parts.several.owners().first();
         let first = first.ok_or("the process plans no owner")?;
         self.parts.frames.watchdog(first.plan.dataplane().teardown)
+    }
+
+    fn port_stopped(&self, owner: usize) -> bool {
+        self.slot(owner).is_ok_and(|slot| !slot.port_out)
     }
 
     fn room(&self, place: &mut usize, kept: Kept) -> bool {

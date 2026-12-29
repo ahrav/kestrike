@@ -346,16 +346,10 @@ where
         running[at].store(true, Ordering::Release);
         let ending = contain(|| body(owner, start));
         running[at].store(false, Ordering::Release);
-        match ending {
+        let ending = match ending {
             Ok(ending) => {
                 if ending.held {
                     said(stays(at));
-                }
-                if ending.lost {
-                    let _ = lost.set(at);
-                }
-                if let Some(by) = lost.get().filter(|by| **by != at) {
-                    said(unstarted(at, *by));
                 }
                 ending
             }
@@ -368,10 +362,17 @@ where
                     entry: None,
                     last: false,
                     held: true,
-                    lost: false,
+                    lost: !owner.port_stopped(at),
                 }
             }
+        };
+        if ending.lost {
+            let _ = lost.set(at);
         }
+        if let Some(by) = lost.get().filter(|by| **by != at) {
+            said(unstarted(at, *by));
+        }
+        ending
     })?;
     Ok(Ran {
         over: ran.over,
