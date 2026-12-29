@@ -11613,9 +11613,11 @@
         "geometry::extent_count",
         "geometry::extent_span",
         "geometry::extent_units",
-        "geometry::object_units"
+        "geometry::object_units",
+        "proof::each_planted_extent_geometry_breaks_its_contract"
       ],
       "controls": [],
+      "no_control": "admission reads a control's violation from the text of a function and reads none for a case of the verus checker, so it refuses every control on this record; the planted forms stand in the cited item proof::each_planted_extent_geometry_breaks_its_contract, which the same run verifies: the contract of each of the four functions refuses the answer of one planted form, a count that drops the remainder, a coverage that is not cut at the length, a charge of the payload alone and a total that charges the last extent as a full one",
       "reference": "the contracts in crates/kestrike/src/storage/geometry.rs, compiled by the verifier from the production file"
     },
     {
@@ -16135,7 +16137,16 @@
       "tests": [
         "net::geometry::verification::fragments_tile_the_transfer"
       ],
-      "controls": [],
+      "controls": [
+        {
+          "test": "geometry_kani::verification::each_planted_fragment_rule_leaves_the_transfer_untiled",
+          "violation": "u128::from(whole) * u128::from(FRAGMENT) < u128::from(total)"
+        },
+        {
+          "test": "geometry_kani::verification::each_planted_fragment_rule_leaves_the_transfer_untiled",
+          "violation": "uncut.end > total"
+        }
+      ],
       "reference": "net::geometry's fragment definition (8192-byte fragments, the last carrying the remainder), restated in the harness as index * 8192 starts and u128 count bounds that share no code with fragments and fragment"
     },
     {
@@ -16173,7 +16184,16 @@
         "net::geometry::verification::constructor_units_8192_16384",
         "net::geometry::verification::constructor_units_8_16"
       ],
-      "controls": [],
+      "controls": [
+        {
+          "test": "geometry_kani::verification::each_planted_reading_of_the_limits_breaks_the_admission_rule",
+          "violation": "limit - span >= UNIT"
+        },
+        {
+          "test": "geometry_kani::verification::each_planted_reading_of_the_limits_breaks_the_admission_rule",
+          "violation": "short_header.is_ok_and(|geometry| given.header_max >= geometry.span())"
+        }
+      ],
       "reference": "the admission rule in net::geometry's module and FragmentGeometry docs (span = floor(min(buffer, transfer) / chunk) * chunk, at least a fragment, the largest admissible header's window held), restated in the harness as inequalities on span, chunk, header_max and the window end"
     },
     {
@@ -16186,7 +16206,12 @@
       "tests": [
         "net::geometry::verification::the_constructor_refuses_a_chunk_length_off_the_unit"
       ],
-      "controls": [],
+      "controls": [
+        {
+          "test": "geometry_kani::verification::a_planted_unit_of_2048_bytes_admits_a_chunk_length_the_proof_refuses",
+          "violation": "halved.is_ok() && given.record_chunk_len % UNIT != 0"
+        }
+      ],
       "reference": "GeometryInputs's chunk-length requirement, a positive multiple of 4096, and the ChunkLen refusal FragmentGeometry::new documents as its first check, asserted on the returned error and inputs"
     },
     {
@@ -16255,7 +16280,12 @@
       "tests": [
         "net::geometry::verification::span_count_is_the_quotient_for_every_admitted_span"
       ],
-      "controls": [],
+      "controls": [
+        {
+          "test": "geometry_kani::verification::a_planted_reciprocal_rounded_down_differs_from_the_quotient",
+          "violation": "rounded_down != u128::from(quotient)"
+        }
+      ],
       "reference": "u64 division bytes / span in the harness, which shares no code with FragmentGeometry::spans; geometry_tests checks Lemire's exactness bound for every span"
     },
     {
@@ -22203,9 +22233,11 @@
       "invariant": "an accepted range starts at (M + u) * 4096 + o, lies in [M * 4096, V * 4096) and keeps its length, with checked arithmetic; a range past V or a start unit at or past P is refused",
       "job": "verus",
       "tests": [
-        "geometry::payload_device_start"
+        "geometry::payload_device_start",
+        "proof::each_planted_payload_start_breaks_its_contract"
       ],
       "controls": [],
+      "no_control": "admission reads a control's violation from the text of a function and reads none for a case of the verus checker, so it refuses every control on this record; the planted forms stand in the cited item proof::each_planted_payload_start_breaks_its_contract, which the same run verifies: the contract of payload_device_start refuses a start that leaves the metadata prefix out and the acceptance of a range that ends one byte past the volume",
       "reference": "the contract in crates/kestrike/src/storage/geometry.rs, compiled by the verifier from the production file; the I/O consumers are excluded effect sites"
     },
     {
@@ -26221,7 +26253,12 @@
         "net::serving_tests::a_sigterm_pending_under_an_inherited_block_sets_the_request_by_the_install_s_return",
         "soak::acceptance_tests::a_sigterm_sent_to_a_process_started_with_it_blocked_ends_the_mode_with_status_2_and_no_native_call"
       ],
-      "controls": [],
+      "controls": [
+        {
+          "test": "soak::acceptance_tests::negative_control_a_hold_given_back_beside_a_live_guard_admits_a_second_owner_that_clears_its_request",
+          "violation": "a second owner installed beside a live guard and cleared its request"
+        }
+      ],
       "reference": "the process's SIGTERM action read through sigaction before the first start and while the first Serving is live; the installing thread's mask read through pthread_sigmask, and each thread's SigBlk line under /proc/self/task; no case takes a pending SIGTERM through a signal wait, a signalfd read or a discard"
     },
     {
