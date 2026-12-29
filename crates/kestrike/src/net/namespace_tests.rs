@@ -1161,3 +1161,83 @@ fn a_settled_put_refusal_and_a_retained_get_row_each_refuse_the_other_operation(
     ));
     assert_eq!(names.wrong_operation(), 2);
 }
+
+#[test]
+fn a_fresh_identity_supersedes_the_get_its_slot_binds_and_the_record_drains_to_its_release() {
+    let mut names = namespace();
+    let (peer, bound, fresh) = (PeerId(0), wire(1, 3), wire(1, 5));
+    let get = names
+        .admit(peer, bound, || record(Operation::Get, bound))
+        .unwrap();
+    let census = names.census();
+    assert_eq!(names.supersede(peer, fresh), Some(get));
+    let slot = names.slot(peer, 1).unwrap();
+    assert_eq!(
+        (slot.watermark, slot.active, slot.cached.is_none()),
+        (Some(3), None, true),
+        "the binding is free and the slot keeps its watermark with no row"
+    );
+    assert!(names.table().draining(get));
+    assert_eq!(
+        (names.census().live(), names.census().draining),
+        (census.live(), 1),
+        "the record keeps its table slot and drains"
+    );
+    let successor = names
+        .admit(peer, fresh, || record(Operation::Put, fresh))
+        .unwrap();
+    assert!(
+        names.release(get, peer, 1),
+        "the unbound record is released by its mark"
+    );
+    let slot = names.slot(peer, 1).unwrap();
+    assert_eq!(
+        (slot.watermark, slot.active),
+        (Some(5), Some(successor)),
+        "the release leaves the successor's binding"
+    );
+}
+
+#[test]
+fn only_a_fresh_identity_on_a_get_s_slot_supersedes() {
+    let mut names = namespace();
+    let peer = PeerId(0);
+    let (get, put) = (wire(0, 3), wire(1, 3));
+    names
+        .admit(peer, get, || record(Operation::Get, get))
+        .unwrap();
+    names
+        .admit(peer, put, || record(Operation::Put, put))
+        .unwrap();
+    let before = snapshot(&names);
+    let census = names.census();
+    for (peer, identity) in [
+        (peer, wire(1, 4)),
+        (peer, wire(0, 3)),
+        (peer, wire(0, 2)),
+        (peer, wire(2, 1)),
+        (PeerId(1), wire(0, 4)),
+        (peer, wire(WIDTH as u16, 4)),
+        (PeerId(2), wire(0, 4)),
+    ] {
+        assert_eq!(names.supersede(peer, identity), None, "{identity:?}");
+    }
+    assert_eq!(
+        (snapshot(&names), names.census()),
+        (before, census),
+        "a PUT's slot, the watermark, an older generation, a free slot, another peer's slot and a slot outside change nothing"
+    );
+    names.settle(peer, wire(0, 6), None);
+    assert!(names.supersede(peer, wire(0, 4)).is_some());
+    let slot = names.slot(peer, 0).unwrap();
+    assert_eq!(
+        (slot.watermark, slot.active, slot.refused),
+        (Some(6), None, None),
+        "the freed binding raises the watermark to the generation refused under it"
+    );
+    assert_eq!(
+        names.admit(peer, wire(0, 4), unbuilt),
+        Err(Refusal::Stale),
+        "the superseding identity lies below the refused generation"
+    );
+}

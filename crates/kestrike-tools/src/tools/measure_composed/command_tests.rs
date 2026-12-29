@@ -71,7 +71,7 @@ const NOT_FULL: &str = "the run is no run of a full volume and enters no row: ";
 const UNEVICTED: &str = "load, steady and saturation evicted nothing";
 const UNREPLACED: &str = "steady acknowledged no replace";
 const UNINVALIDATED: &str = "steady acknowledged no invalidation of a held key";
-const RESTART_REPLACES: &str = "\"replace\":{\"acked\":0,\"error\":0,\"hit\":0,\"mismatched\":0,\"miss\":0,\"refused\":5}},\"evicted\":0,\"held\":0,\"history\":9";
+const RESTART_REPLACES: &str = "\"replace\":{\"acked\":0,\"error\":0,\"hit\":0,\"mismatched\":0,\"miss\":0,\"refused\":5}},\"evicted\":0,\"held\":0,\"history\":2";
 
 #[test]
 fn the_golden_run_s_files_judge_to_the_lines_of_the_present_judge_for_its_samples() {
@@ -145,18 +145,18 @@ fn two_seconds(files: &Files) -> Files {
             row.split(',').next()?.parse::<u64>().ok()
         };
         let behind =
-            |line: &&str| intended(line).is_some_and(|at| (9_871_750..10_713_750).contains(&at));
+            |line: &&str| intended(line).is_some_and(|at| (9_871_750..10_711_250).contains(&at));
         let kept = text.split_inclusive('\n').filter(|line| !behind(line));
         kept.collect()
     };
     let samples = changed(
         &below(&cut.samples),
-        "{\"phase\":\"restart\",\"end_us\":10709750}",
-        "{\"phase\":\"restart\",\"end_us\":9708250}",
+        "{\"phase\":\"restart\",\"end_us\":10707250}",
+        "{\"phase\":\"restart\",\"end_us\":9706250}",
     );
     let mut composed = below(&cut.composed);
     for (from, to) in [
-        ("\"elapsed_us\":2838500", "\"elapsed_us\":1837000"),
+        ("\"elapsed_us\":2836000", "\"elapsed_us\":1835000"),
         (
             "\"fill\":{\"acked\":0,\"error\":0,\"hit\":0,\"mismatched\":0,\"miss\":0,\"refused\":2}",
             "\"fill\":{\"acked\":0,\"error\":0,\"hit\":0,\"mismatched\":0,\"miss\":0,\"refused\":0}",
@@ -166,8 +166,12 @@ fn two_seconds(files: &Files) -> Files {
             "\"hit\":5,\"mismatched\":0,\"miss\":0,",
         ),
         (
-            "\"refused\":5}},\"evicted\":0,\"held\":0,\"history\":9",
-            "\"refused\":4}},\"evicted\":0,\"held\":0,\"history\":6",
+            "\"refused\":5}},\"evicted\":0,\"held\":0,\"history\":2",
+            "\"refused\":4}},\"evicted\":0,\"held\":0,\"history\":2",
+        ),
+        (
+            "{\"reserve Bootstrapping\":7}",
+            "{\"reserve Bootstrapping\":4}",
         ),
         (
             "\"issued\":{\"fill\":2,\"get\":10,\"invalidate\":3,\"replace\":5}",
@@ -191,12 +195,12 @@ fn the_first_recovered_hit_is_the_first_hit_that_no_acknowledged_write_of_its_ke
         whole.lines.contains(&recovered("0.517500")),
         "key 4's hit ends at 8389250, 517500 us behind the command at 7871750"
     );
-    let first = "[7871750,7875250,7877500,\"replace\",0,4096,\"refused\"]";
-    let later = "[8705083,8706000,8709500,\"replace\",4,200000,\"refused\"]";
+    let first = "[7871750,7875250,7875500,\"replace\",0,4096,\"refused\"]";
+    let later = "[8705083,8706000,8706250,\"replace\",4,200000,\"refused\"]";
     let hit = "[8371750,8373500,8389250,\"get\",4,200000,\"hit\"]";
-    let slow = hit.replace("8389250", "8709501");
+    let slow = hit.replace("8389250", "8706251");
     let acked = |row: &str| row.replace("refused", "acked");
-    let one = tallied(&files().composed, [5, 9], 1);
+    let one = tallied(&files().composed, [5, 2], 1);
     let note = "first-recovered-hit: the restart acknowledged 1 replaces inside its span; a hit that ends behind such a replace of its key is no recovered hit";
 
     let of_another_key = Files {
@@ -215,7 +219,7 @@ fn the_first_recovered_hit_is_the_first_hit_that_no_acknowledged_write_of_its_ke
     let judged = behind_the_hit.judged(None).unwrap();
     assert_eq!(
         judged.lines, whole.lines,
-        "the replace of key 4 ends at 8709500, behind key 4's hit"
+        "the replace of key 4 ends at 8706250, behind key 4's hit"
     );
 
     let of_its_key = Files {
@@ -228,12 +232,12 @@ fn the_first_recovered_hit_is_the_first_hit_that_no_acknowledged_write_of_its_ke
         .replace(&recovered("0.517500"), &recovered("1.002000"));
     assert_eq!(
         judged.lines, moved,
-        "key 4's hit ends at 8709501, behind its replace, so key 0's hit at 8873750 is the first"
+        "key 4's hit ends at 8706251, behind its replace, so key 0's hit at 8873750 is the first"
     );
 
     let two = two_seconds(&files());
     let plain = two.judged(None).unwrap();
-    let restart_end = "{\"phase\":\"restart\",\"end_us\":9708250}";
+    let restart_end = "{\"phase\":\"restart\",\"end_us\":9706250}";
     let ending = |samples: &str, composed: &str, end_us: u64| Files {
         samples: changed(
             samples,
@@ -243,15 +247,15 @@ fn the_first_recovered_hit_is_the_first_hit_that_no_acknowledged_write_of_its_ke
         composed: lined(
             composed,
             19,
-            "\"elapsed_us\":1837000",
+            "\"elapsed_us\":1835000",
             &format!("\"elapsed_us\":{}", end_us - 7_871_250),
         ),
         workload: two.workload.clone(),
     };
-    let last = "[9705083,9706000,9708250,\"replace\",2,4096,\"refused\"]";
+    let last = "[9705083,9706000,9706250,\"replace\",2,4096,\"refused\"]";
     let ended = |end_us: u64| {
         let row = format!("[9705083,9706000,{end_us},\"replace\",2,4096,\"acked\"]");
-        let composed = changed(&tallied(&two.composed, [4, 6], 1), last, &row);
+        let composed = changed(&tallied(&two.composed, [4, 2], 1), last, &row);
         ending(&two.samples, &composed, end_us)
     };
     let at_the_end = ended(9_871_750).judged(None).unwrap();
@@ -270,7 +274,7 @@ fn the_first_recovered_hit_is_the_first_hit_that_no_acknowledged_write_of_its_ke
     let key_five = "[9538416,9539250,9555000,\"get\",5,200000,\"hit\"]";
     let samples = changed(&two.samples, hit, &slow);
     let samples = changed(&samples, key_five, &key_five.replace("9555000", "9871751"));
-    let composed = tallied(&two.composed, [4, 6], 2);
+    let composed = tallied(&two.composed, [4, 2], 2);
     let composed = changed(&composed, first, &acked(first));
     let composed = changed(&composed, later, &acked(later));
     let none = ending(&samples, &composed, 9_871_751);
@@ -373,7 +377,7 @@ fn files_of_another_digest_run_seed_or_member_and_a_run_short_of_five_phases_are
     );
     let open = changed(
         &whole.composed,
-        "\"elapsed_us\":2838500",
+        "\"elapsed_us\":2836000",
         "\"elapsed_us\":null",
     );
     assert_eq!(
@@ -627,10 +631,10 @@ fn the_judge_holds_both_files_to_the_digests_of_the_composed_file_s_last_line() 
     for (from, to) in [
         ("[5190166,5191250,5192250,", "[5190166,5191250,5192251,"),
         (
-            "[8538416,8540250,8542500,\"replace\",2,4096,\"refused\"]\n[8705083,8706000,8709500,\"replace\",4,200000,\"refused\"]",
-            "[8538416,8540250,8542500,\"replace\",4,200000,\"refused\"]\n[8705083,8706000,8709500,\"replace\",2,4096,\"refused\"]",
+            "[8538416,8540250,8540500,\"replace\",2,4096,\"refused\"]\n[8705083,8706000,8706250,\"replace\",4,200000,\"refused\"]",
+            "[8538416,8540250,8540500,\"replace\",4,200000,\"refused\"]\n[8705083,8706000,8706250,\"replace\",2,4096,\"refused\"]",
         ),
-        ("\"us\":564500", "\"us\":564499"),
+        ("\"us\":564000", "\"us\":564499"),
     ] {
         let edited = changed(&by_the_cell, from, to);
         assert_eq!(
@@ -654,8 +658,8 @@ fn the_judge_holds_both_files_to_the_digests_of_the_composed_file_s_last_line() 
         Err(unsealed.to_owned())
     );
     let upper = by_the_cell.replace(
-        "\"composed_sha256\":\"57be633b",
-        "\"composed_sha256\":\"57BE633B",
+        "\"composed_sha256\":\"738ac727",
+        "\"composed_sha256\":\"738AC727",
     );
     assert_ne!(upper, by_the_cell);
     assert_eq!(judge(&files.samples, &upper), Err(unsealed.to_owned()));
@@ -670,7 +674,7 @@ fn a_mutation_row_intended_ahead_of_its_phase_s_command_is_refused_and_one_at_th
             .samples
             .contains("{\"phase\":\"restart\",\"begin_us\":7871250,\"command_us\":7871750}\n")
     );
-    let at_the_command = "[7871750,7875250,7877500,\"replace\",0,4096,\"refused\"]\n";
+    let at_the_command = "[7871750,7875250,7875500,\"replace\",0,4096,\"refused\"]\n";
     assert!(whole.composed.contains(at_the_command));
     assert!(whole.judged(None).is_ok(), "a row intended at 7871750");
 
@@ -899,13 +903,13 @@ fn a_closed_phase_s_issued_counts_refusals_span_and_place_of_its_rows_are_held_t
             "\"fill\":3,\"get\":5,",
             "\"fill\":3,\"get\":4,",
         ),
-        (20, "restart", "\"history\":9", "\"history\":8"),
-        (20, "restart", "\"history\":9", "\"history\":10"),
+        (20, "restart", "\"history\":2", "\"history\":1"),
+        (20, "restart", "\"history\":2", "\"history\":3"),
         (
             20,
             "restart",
-            "\"refused\":{}",
-            "\"refused\":{\"begin InProgress\":1}",
+            "\"refused\":{\"reserve",
+            "\"refused\":{\"begin InProgress\":1,\"reserve",
         ),
         (
             10,
@@ -918,17 +922,17 @@ fn a_closed_phase_s_issued_counts_refusals_span_and_place_of_its_rows_are_held_t
         let other = lined(&whole.composed, line, from, to);
         assert_eq!(composed(other).refusal(), counted(phase), "{to}");
     }
-    let turned = lined(&whole.composed, 20, "\"history\":9", "\"history\":8");
+    let turned = lined(&whole.composed, 20, "\"history\":2", "\"history\":1");
     let turned = lined(
         &turned,
         20,
-        "\"refused\":{}",
-        "\"refused\":{\"begin InProgress\":1}",
+        "\"refused\":{\"reserve",
+        "\"refused\":{\"begin InProgress\":1,\"reserve",
     );
     assert_eq!(
         composed(turned).judged(None),
         whole.judged(None),
-        "eight refusals for history and one by a cause"
+        "one refusal for history and eight by two causes"
     );
 
     for (line, phase, from, to) in [
@@ -1051,17 +1055,17 @@ fn the_first_recovered_hit_leaves_out_the_keys_of_an_acknowledged_fill_and_of_an
         "the restart's first get of key 4 misses and its fill is acknowledged at 8391000, so key 4's hit at 10221750 stands behind its fill and key 0's at 8873750 is the first: {}",
         judged.lines
     );
-    let first = "[7871750,7875250,7877500,\"replace\",0,4096,\"refused\"]";
+    let first = "[7871750,7875250,7875500,\"replace\",0,4096,\"refused\"]";
     let replaced = changed(&composed, first, &first.replace("refused", "acked"));
     let both = Files {
         samples,
-        composed: tallied(&replaced, [5, 9], 1),
+        composed: tallied(&replaced, [5, 2], 1),
         ..files()
     };
     let judged = both.judged(None).unwrap();
     assert!(
         judged.lines.contains(&recovered("1.683250")),
-        "key 4's hit stands behind its fill and key 0's behind its replace, which ends at 7877500, so key 5's at 9555000 is the first: {}",
+        "key 4's hit stands behind its fill and key 0's behind its replace, which ends at 7875500, so key 5's at 9555000 is the first: {}",
         judged.lines
     );
 }
@@ -1090,7 +1094,7 @@ fn restarted_fills_stand_in_the_load_alone_and_a_closed_load_acknowledges_the_po
     for (line, phase, history) in [
         (10, "steady", None),
         (11, "saturation", None),
-        (20, "restart", Some(("\"history\":9", "\"history\":10"))),
+        (20, "restart", Some(("\"history\":2", "\"history\":3"))),
         (21, "refill", None),
     ] {
         let other = lined(&whole.composed, line, "\"restarted\":0", "\"restarted\":1");
@@ -1190,8 +1194,8 @@ fn each_closed_phase_holds_the_rows_that_the_tape_of_the_workload_and_the_seed_g
         ),
         "a load of eight acknowledged fills that fills key 0 twice and key 1 never"
     );
-    let second = "[10715500,10715500,10719000,\"fill\",1,200000,\"acked\"]\n";
-    let again = "[10715500,10715500,10719000,\"fill\",0,4096,\"acked\"]\n";
+    let second = "[10713000,10713000,10716500,\"fill\",1,200000,\"acked\"]\n";
+    let again = "[10713000,10713000,10716500,\"fill\",0,4096,\"acked\"]\n";
     assert_eq!(
         samples(second, again).refusal(),
         departs(
@@ -1283,7 +1287,7 @@ fn each_closed_phase_holds_the_rows_that_the_tape_of_the_workload_and_the_seed_g
         untaped(15),
         "stream 5 reads 79 of 100 at open row 3, steady's get of key 4: under the shares 0.25 and 0.75 the tape replaces each loaded key that it does not invalidate"
     );
-    let keyed = "[8705083,8706000,8709500,\"replace\",4,200000,\"refused\"]";
+    let keyed = "[8705083,8706000,8706250,\"replace\",4,200000,\"refused\"]";
     let other = Files {
         composed: changed(
             &whole.composed,
@@ -1302,8 +1306,8 @@ fn each_closed_phase_holds_the_rows_that_the_tape_of_the_workload_and_the_seed_g
         ("load", 2, 5_023_250u64, 18_500u64),
         ("steady", 10, 6_860_250, 1_836_750),
         ("saturation", 11, 7_870_250, 1_009_750),
-        ("restart", 20, 10_709_750, 2_838_500),
-        ("refill", 21, 10_732_750, 19_000),
+        ("restart", 20, 10_707_250, 2_836_000),
+        ("refill", 21, 10_730_250, 19_000),
     ] {
         let ended = |end_us: u64| format!("{{\"phase\":\"{phase}\",\"end_us\":{end_us}}}");
         let elapsed = |elapsed_us: u64| format!("\"elapsed_us\":{elapsed_us}");
@@ -1330,32 +1334,32 @@ fn a_refill_at_its_cap_a_saturation_short_of_its_span_and_other_opens_or_absent_
 {
     let whole = files();
     let judged = whole.judged(None).unwrap();
-    let last = "[10730000,10730000,10732750,\"fill\",7,200000,\"acked\"]";
+    let last = "[10727500,10727500,10730250,\"fill\",7,200000,\"acked\"]";
     let ending = |end_us: u64| Files {
         samples: changed(
             &changed(
                 &whole.samples,
                 last,
-                &last.replace("10732750", &end_us.to_string()),
+                &last.replace("10730250", &end_us.to_string()),
             ),
-            "{\"phase\":\"refill\",\"end_us\":10732750}",
+            "{\"phase\":\"refill\",\"end_us\":10730250}",
             &format!("{{\"phase\":\"refill\",\"end_us\":{end_us}}}"),
         ),
         composed: lined(
             &whole.composed,
             21,
             "\"elapsed_us\":19000",
-            &format!("\"elapsed_us\":{}", end_us - 10_713_750),
+            &format!("\"elapsed_us\":{}", end_us - 10_711_250),
         ),
         ..files()
     };
-    let cap = 10_714_250 + 60_000_000;
+    let cap = 10_711_750 + 60_000_000;
     let inside = ending(cap - 1).judged(None).unwrap();
     assert!(
         inside
             .lines
             .contains("\"made-composed.refill-time\", \"value\": 59.999999,"),
-        "a refill whose last fill ends one microsecond inside 60 s from its command at 10714250: {}",
+        "a refill whose last fill ends one microsecond inside 60 s from its command at 10711750: {}",
         inside.lines
     );
     let capped = "the composed file holds a closed refill that ends at or behind refill_cap_s from its command, where the run is cut";

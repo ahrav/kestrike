@@ -96,6 +96,7 @@ use kestrike::host::time_namespace::{self, Source};
 use kestrike::host::{HostGate, LabQualification};
 use kestrike::native::{Ended, MarkKeeper, bring_up, short_pool};
 use kestrike::net::OwnerConfig;
+use kestrike::soak::recorded_layout;
 use kestrike::storage::device::{MarkAhead, marked_ahead, quiet_boot};
 use kestrike::storage::{CpuSet, EngineBudget, LinuxPlatform, Storage};
 
@@ -514,7 +515,12 @@ impl Start<'_> {
             Ok(entry) => entry,
             Err(failed) => return Err(self.ended(End::Failed, failed)),
         };
-        match Plan::starting(config, recovery, Some(&mapped)) {
+        let planned = match recorded_layout(&config.state, &mapped) {
+            Ok(Some(layout)) => Plan::recorded(config, recovery, Some(&mapped), &layout),
+            Ok(None) => Plan::starting(config, recovery, Some(&mapped)),
+            Err(failed) => return Err(self.ended(End::Failed, failed)),
+        };
+        match planned {
             Ok(plan) => Ok((mapped, plan)),
             Err(refused) => {
                 let line = format!(
@@ -583,6 +589,13 @@ impl Start<'_> {
         };
         for line in &seated.said {
             let _ = writeln!(self.err, "kestrike-owner: run: {line}");
+        }
+        if let Some((places, slots)) = plan.kept_tails() {
+            let _ = writeln!(
+                self.err,
+                "kestrike-owner: run: the engine budget holds the last bytes of a record for {places} of the \
+                 storage's {slots} slots"
+            );
         }
         let plan = match plan.seated(seated.recovery, seated.node) {
             Ok(plan) => plan,

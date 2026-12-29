@@ -294,6 +294,7 @@ fn named(done: &Done) -> &'static str {
         Done::Listing { .. } => "listing",
         Done::Page { .. } => "page",
         Done::Step { .. } => "step",
+        Done::PageStep { .. } => "page-step",
         Done::Publish { .. } => "publish",
         Done::Certify { .. } => "certify",
         Done::Drop { .. } => "drop",

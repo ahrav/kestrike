@@ -101,7 +101,7 @@ pub(crate) fn packed_in<'a>(
     let mut units = Vec::new();
     while let Some(mut payload) = packer.sealed.pop_front() {
         let lsn = first.lsn + units.len() as u64;
-        name(&mut payload, lsn - command);
+        restate(&mut payload, lsn - command);
         units.push(seal(crc, Block { lsn, ..first }, &payload));
     }
     units
@@ -673,7 +673,7 @@ fn a_reader_of_run_forms_0_to_1_refuses_a_block_at_a_distance_above_0_on_every_k
                 }
             }
         }
-        for (lsn, stated) in [(70, COMMAND_BLOCKS), (70, 255), (3, 4), (0, 1)] {
+        for (lsn, stated) in [(70, 71), (70, 255), (3, 4), (0, 1)] {
             let mut past = payload.clone();
             past[9] = stated as u8;
             let at = Block { lsn, ..block };
@@ -695,4 +695,66 @@ fn a_reader_of_run_forms_0_to_1_refuses_a_block_at_a_distance_above_0_on_every_k
 fn a_distance_of_64_blocks_is_named_by_no_writer() {
     let mut payload = vec![0; room()];
     name(&mut payload, COMMAND_BLOCKS);
+}
+
+#[test]
+#[should_panic(expected = "a decode admits the distance")]
+fn a_distance_of_256_blocks_is_sealed_into_no_block() {
+    let mut payload = vec![0; room()];
+    restate(&mut payload, COMMAND_BLOCKS_READ);
+}
+
+#[test]
+fn a_reader_takes_each_distance_up_to_255_at_an_lsn_that_reaches_it_and_refuses_it_above_the_lsn_in_both_encodings()
+ {
+    use crate::storage::device::BlockWrite::{Atomic, Sealed};
+    assert_eq!(
+        (COMMAND_BLOCKS, COMMAND_BLOCKS_READ),
+        (64, 256),
+        "a writer states 0 to 63 and a reader takes 0 to 255, each value of the distance byte"
+    );
+    let crc = Crc32c::detect();
+    for write in [Atomic, Sealed] {
+        let mut packer = Packer::under(write);
+        for (seq, slot) in (0..).zip([1, 2, 3]) {
+            let (kind, body) = Record::Insert(wide(slot, 8 * slot as u64, 1))
+                .body()
+                .unwrap();
+            push(&mut packer, seq, (kind, &body));
+        }
+        packer.seal();
+        let payload = packer.sealed.pop_front().unwrap();
+        let opened = |lsn: u64, distance: u64| {
+            let mut stated = payload.clone();
+            restate(&mut stated, distance);
+            let at = Block { lsn, ..block(0) };
+            let mut unit = [0; UNIT_LEN];
+            seal_under(crc, write, at, &stated, &mut unit);
+            assert!(
+                verifies(crc, write, at, SESSION, &unit),
+                "{write:?}: the block of LSN {lsn} at distance {distance} passes its identity and crc checks"
+            );
+            let named = command(lsn, &unit);
+            let parts = open(crc, write, at, SESSION, &mut unit, Vec::new());
+            (parts.map(|parts| parts.len()), named)
+        };
+        for distance in 0..COMMAND_BLOCKS_READ {
+            for lsn in [distance, distance + 1, 4 * COMMAND_BLOCKS_READ + 7] {
+                assert_eq!(
+                    opened(lsn, distance),
+                    (Ok(3), lsn - distance),
+                    "{write:?}: distance {distance} at LSN {lsn}"
+                );
+            }
+            for lsn in [0, distance / 2, distance.saturating_sub(1)] {
+                if lsn < distance {
+                    assert_eq!(
+                        opened(lsn, distance).0,
+                        Err(BlockHole::Content),
+                        "{write:?}: distance {distance} names a block below LSN 0 at LSN {lsn}"
+                    );
+                }
+            }
+        }
+    }
 }
