@@ -102,7 +102,7 @@ use super::obligation::Obligation;
 use super::outcome::Outcome;
 use super::retention::{
     captured_in, damaged_before, damages, dropped_count, excluded_by_unknown, publications,
-    refusals, retained_set,
+    refusals, retained_set, segments,
 };
 use super::row::Row;
 use super::tenure::{Activation, ActivationLog};
@@ -167,6 +167,8 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
     let ended = implied_ends(&live);
     let rows: Vec<&Row> = all.iter().copied().chain(ended.iter()).collect();
     let log = ActivationLog::of(&rows).map_err(Verdict::Inconclusive)?;
+    let live = rows.iter().copied();
+    let live: Vec<&Row> = live.filter(|row| !row.evidence.is_recovery()).collect();
     let mut judged = Vec::new();
     let mut unknown = None;
     for activation in log.activations() {
@@ -180,7 +182,7 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
         let excluded = |entry: &Row| !spoken(entry, DurableFact::RecoveryExclusion).is_empty();
         let revival = (captured.iter())
             .filter(|entry| excluded(entry))
-            .find_map(|entry| revived(&rows, &log, activation, entry));
+            .find_map(|entry| revived(&live, &log, activation, entry));
         if let Some(row) = revival {
             return Err(Verdict::Violation(Violation {
                 obligation: Obligation::Restart,
@@ -192,8 +194,15 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
         let mut members = Vec::new();
         for entry in captured {
             let settled = spoken(entry, DurableFact::Binding);
+            // An invalidation that may still take hold in the activated tenure or above it is another effect than the
+            // one the binding was read behind, so its row stays.
+            let below = |row: &Row| {
+                let taken = segments(&live, row, &log);
+                taken.is_none_or(|(_, high)| high < activation.tenure)
+            };
             let bound = || {
-                let others = rows.iter().copied().filter(|row| !among(&settled, row));
+                let left_out = |row: &&Row| among(&settled, row) && below(row);
+                let others = rows.iter().copied().filter(|row| !left_out(row));
                 let others: Vec<&Row> = others.collect();
                 !settled.is_empty() && among(&retained_set(&others, &log, activation), entry)
             };
@@ -249,9 +258,10 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
 ///
 /// An exclusion stays true once it is true, whatever other effect was open
 /// and whatever binding was read ahead of it: a committed page that covers
-/// the entry, or the applied removal of its frozen identity, removes it. A
-/// binding says of these invalidations alone that they left the entry in
-/// place.
+/// the entry, or the applied removal of its frozen identity, removes it. So
+/// a restore beside both facts fails, while a miss beside both stays
+/// inconclusive. A binding says of these invalidations alone that they left
+/// the entry in place.
 fn spoken_of<'r>(
     rows: &[&'r Row],
     activation: &Activation,
@@ -282,20 +292,15 @@ fn spoken_of<'r>(
 /// The first row of `activation`'s tenure that shows captured `entry` held
 /// by the activation's load: a restore of it from the activated cut, or a
 /// hit of it, where no publication of its key and label may take hold in
-/// that tenure or above it.
+/// that tenure or above it. `live` holds the history's live rows.
 fn revived<'r>(
-    rows: &[&'r Row],
+    live: &[&'r Row],
     log: &ActivationLog,
     activation: &Activation,
     entry: &Row,
 ) -> Option<&'r Row> {
-    let live = rows
-        .iter()
-        .copied()
-        .filter(|row| !row.evidence.is_recovery());
-    let live: Vec<&Row> = live.collect();
-    let published = publications(&live, log, entry);
-    live.into_iter().find(|row| {
+    let published = publications(live, log, entry);
+    live.iter().copied().find(|row| {
         row.acquired_key() == entry.key()
             && row.label == entry.label
             && log.tag(row) == activation.tenure

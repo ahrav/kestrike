@@ -1679,10 +1679,13 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
         Frozen,
         Revived,
         Surfaced,
-        /// A fact row with no unanswered invalidation of the key is left to
-        /// the rules that hold without it.
+        /// The one invalidation of the key is recovery evidence and no live
+        /// request, so the fact row is left to the rules that hold without it.
         Uninvalidated,
         Bound,
+        /// A client sent the invalidation and its tenure went unrecorded, so
+        /// it may still take hold in the activated tenure.
+        Open,
         Served,
         Excused,
         Behind,
@@ -1707,6 +1710,7 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
         (Edit::Surfaced, Err(Some(revived))),
         (Edit::Uninvalidated, Ok((1, 1, 0))),
         (Edit::Bound, Err(Some(unserved))),
+        (Edit::Open, Err(None)),
         (Edit::Served, Ok((1, 1, 0))),
         (Edit::Excused, Ok((1, 0, 1))),
         (Edit::Behind, Err(None)),
@@ -1741,9 +1745,13 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
             s.close(open, Some(timed_out));
             s.fact(RECOVERED, J, C, excluded);
         }
-        if edit != Edit::Uninvalidated {
-            s.invalidate(K, timed_out);
+        s.by_client((edit == Edit::Open).then_some(ClientId(1)));
+        let mut open = s.begin_invalidate(K);
+        if edit == Edit::Uninvalidated {
+            open.set_evidence(RECOVERED);
         }
+        s.close(open, Some(timed_out));
+        s.by_client(None);
         if edit == Edit::Replaced {
             let open = s.begin_publish(K, B, BODY, None);
             s.close(open, Some(timed_out));
