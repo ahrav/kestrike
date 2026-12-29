@@ -283,6 +283,7 @@
     "crate": "kestrike",
     "target": "kestrike",
     "tests": [
+      "arena_control_tests::negative_control_a_reference_returned_ahead_of_the_read_lets_the_handle_change_the_bytes",
       "native::hosted::boundary::calls_tests::a_row_s_record_holds_each_value_in_the_member_of_its_name",
       "native::hosted::boundary::calls_tests::a_runtime_stopped_with_no_handle_given_keeps_nothing_behind_its_stop",
       "native::hosted::boundary::calls_tests::a_start_at_another_size_or_version_reads_the_head_words_alone_and_writes_nothing",

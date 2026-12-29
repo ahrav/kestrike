@@ -131,6 +131,9 @@ mod own_peak_tests;
 mod oracle;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod arena_control_tests;
+
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod clients_closed_tests;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

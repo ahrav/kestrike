@@ -19287,7 +19287,12 @@
       "tests": [
         "storage::device::nic_tests::a_held_buffer_refuses_a_mutable_view"
       ],
-      "controls": [],
+      "controls": [
+        {
+          "test": "arena_control_tests::negative_control_a_reference_returned_ahead_of_the_read_lets_the_handle_change_the_bytes",
+          "violation": "the device reads a byte that the handle changed under it"
+        }
+      ],
       "reference": "the buffer's custody state"
     },
     {
