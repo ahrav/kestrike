@@ -5,7 +5,7 @@
 //! designation of a fresh host D and D's `Takeover::run`, placed by the shared store hook inside C's store requests,
 //! or, in `so4`, while C is paused. D then serves and reads every object. Every fault is a field of [`Case`]: the
 //! placement names the history row, which fixes its store arm and its pause, and the world draws nothing, so a case
-//! replays from its name.
+//! replays from its name, with what stood ahead of C's INVALIDATE ([`Ahead`]).
 //!
 //! | Placement | Fault | Required |
 //! | --- | --- | --- |
@@ -130,7 +130,7 @@ enum Placement {
     So4,
 }
 
-/// One case's recorded choices. A case's result depends on nothing else.
+/// One case's recorded choices. A case's result depends on them and on the [`Ahead`] it runs with alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Case {
     strategy: Strategy,
@@ -363,16 +363,22 @@ enum Ahead {
 }
 
 /// The frozen identity that a whole record of the removal of A's captured entry of object `n` names, where a block of
-/// `lost`'s suffix on the media holds one. A load applies such a record only ahead of the suffix's first hole and,
-/// where another session's suffix follows, below its certified end. This reads every block that the shard record
-/// names, so a history asserts that its load met no hole.
+/// `lost`'s suffix on the media holds one. This reads every block that the shard record names, and a load applies the
+/// record only below the first hole of the suffix, so a history that hands on a removal asserts that its load met no
+/// hole.
+///
+/// # Panics
+///
+/// When `lost`'s suffix is not the last one or starts below the cut: a load reads a suffix that another session's
+/// follows below its certified end alone, and none below the cut.
 fn removal(world: &World, lost: Tenure, n: u8) -> Option<u64> {
     let captured = (world.a.entries.iter()).find(|entry| entry.key == object_key(n));
     let captured = captured.expect("an entry A captured");
     let record = restart_tests::shard_now(&world.records);
-    let mut suffixes = record.ancestry.as_slice().iter();
-    let suffix = suffixes.find(|suffix| super::tenure_of(suffix.session) == lost);
+    let suffix = record.ancestry.as_slice().last();
     let suffix = suffix.expect("the lost owner's recorded suffix");
+    assert_eq!(super::tenure_of(suffix.session), lost, "the last suffix");
+    assert!(record.cut <= suffix.start, "the suffix lies above the cut");
     let removed = (suffix.start..suffix.end).any(|lsn| {
         let block = world.unit(block_unit(lsn));
         whole_block_records(&block, suffix.session, lsn)
@@ -475,8 +481,8 @@ fn successor_step(
 /// `so2` and `so3` alone, and the printed name holds it.
 fn run(case: Case, ahead: Ahead) -> Ran {
     let name = format!(
-        "{:?} under {:?}, {ahead:?} ahead",
-        case.placement, case.strategy
+        "{:?} under {:?}, {ahead:?} ahead, detached {}",
+        case.placement, case.strategy, case.detached
     );
     let mut world = World::new(OBJECTS, false);
     world.set_moving_clock(case.strategy);
@@ -492,15 +498,20 @@ fn run(case: Case, ahead: Ahead) -> Ran {
     let page = world.page_key(n);
     let ran = serve_taken(&mut world, super::c_host(), |world, c, outcome| {
         assert_eq!(outcome, MetadataOutcome::Open, "{name}");
-        c.read_all(world);
+        let resident = !unknown || ahead == Ahead::Nothing;
+        let served = c.read_all(world).len();
+        assert_eq!(
+            served,
+            usize::from(OBJECTS) - usize::from(!resident),
+            "{name}: C serves each object that no earlier INVALIDATE removed"
+        );
         assert!(c.open_suffix(&world.records), "{name}: C's suffix opens");
         let requests = Requests::default();
         let commits_at_start = commits(&world.records);
         let own = restart_tests::shard_now(&world.records);
         let removed = hold(c, n).expect("C holds the INVALIDATE");
         assert_eq!(
-            removed,
-            !unknown || ahead == Ahead::Nothing,
+            removed, resident,
             "{name}: C's hold removes the object that no earlier INVALIDATE removed"
         );
         let observation = |c: &Serving<'_>| {
@@ -776,6 +787,11 @@ fn run(case: Case, ahead: Ahead) -> Ran {
                 Left::Covered,
                 "{name}: D's fenced page covers C's entry"
             );
+            assert_eq!(
+                removal(world, tenure, n),
+                None,
+                "{name}: no block of C's suffix holds the removal's record"
+            );
             world.events.push(Event::Unanswered {
                 n,
                 label: super::first(n),
@@ -1021,10 +1037,10 @@ struct Lost {
 
 /// C holds an INVALIDATE of object 2 and its host is lost at `cut`; D takes over inside C's tenure, so C takes no
 /// turn behind the cut, and serves. With `landed`, the removal's record stands whole on the media ahead of the page
-/// write, in a suffix one block wide, a width that the production opening refuses; otherwise C takes no owner turn
-/// behind the hold, so its device accepts no
-/// write. The history records the INVALIDATE as acknowledged at [`Cut::Acknowledged`] alone, and at every other cut
-/// as unanswered with what `recorded` gives for what [`left`] reads.
+/// write, in a suffix one block wide, opened with a step that the production opening refuses; otherwise C takes no
+/// owner turn behind the hold, so its device accepts no write. The history records the INVALIDATE as acknowledged at
+/// [`Cut::Acknowledged`] alone, and at every other cut as unanswered with what `recorded` gives for what [`left`]
+/// reads.
 fn lost_at(cut: Cut, landed: bool, recorded: impl Fn(Left) -> Option<Left>) -> Lost {
     let (n, name) = (2, format!("{cut:?}, removal landed {landed}"));
     let mut world = World::new(OBJECTS, false);
@@ -1117,7 +1133,8 @@ fn lost_at(cut: Cut, landed: bool, recorded: impl Fn(Left) -> Option<Left>) -> L
     });
     let judged = world.judged();
     println!(
-        "{name}: left {left:?}, installed and omitted {loaded:?}, served {served:?}, judged {judged:?}"
+        "{name}: left {left:?}, recorded {:?}, installed and omitted {loaded:?}, served {served:?}, judged {judged:?}",
+        recorded(left)
     );
     Lost {
         left,
