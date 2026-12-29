@@ -92,7 +92,10 @@ fn sealed(bytes: &[u8], kind: &str) -> Result<Vec<Sealed>, String> {
     Ok(read)
 }
 
-/// The `MEASURE` lines of `bytes`, each as its target and its value, under the kind `kind`.
+/// The `MEASURE` lines of `bytes`, each as its target and its value, under the kind `kind`. A
+/// line is the word `MEASURE` and one JSON object that holds a text `target`, a number `value`
+/// and, where it holds `members`, an object: a line whose marks cannot be read is no
+/// `MEASURE` line, and a line with no `members` carries no mark.
 fn lines(bytes: &[u8], kind: &str) -> Result<Vec<(String, Number)>, String> {
     let all = std::str::from_utf8(bytes).map_err(|_| "the file is no UTF-8 text")?;
     let mut read: Vec<(String, Number)> = Vec::new();
@@ -104,16 +107,19 @@ fn lines(bytes: &[u8], kind: &str) -> Result<Vec<(String, Number)>, String> {
             let members = held(object, &path).ok()?;
             let target = text(member(members, "target")?, &path).ok()?;
             let value = number(member(members, "value")?, &path).ok()?;
-            Some((members, target, value))
+            let marks = match member(members, "members") {
+                Some(marks) => held(marks, &path).ok()?,
+                None => &[],
+            };
+            Some((target, value, marks))
         });
-        let (members, target, value) =
+        let (target, value, marks) =
             measured.ok_or_else(|| refused(&path, "is no MEASURE line"))?;
         of_kind(target, kind).map_err(|why| refused(&path, why))?;
         if read.iter().any(|(earlier, _)| earlier == target) {
             return Err(refused(&path, "repeats the target of an earlier line"));
         }
-        let marks = member(members, "members").and_then(|marks| held(marks, &path).ok());
-        let carried = |mark: &str| marks.is_some_and(|marks| member(marks, mark).is_some());
+        let carried = |mark: &str| member(marks, mark).is_some();
         if let Some(mark) = REFUSED_MARKS.into_iter().find(|mark| carried(mark)) {
             return Err(refused(&path, &format!("carries the mark {mark}")));
         }

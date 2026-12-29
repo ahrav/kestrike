@@ -26,6 +26,11 @@
 //!   and the record's `workload_sha256`, and fails with both where they differ. No input of
 //!   the comparison states the run's workload, so a run of another workload would otherwise
 //!   be compared without a word.
+//! - ROWS HELD: ahead of its first child the case reads the targets of the record's `rows`
+//!   and the ids of the targets file's rows, and fails with both lists where they are not
+//!   the same set. The comparison judges the rows of the record alone and notes a line of
+//!   another target on its error stream, which the case keeps in a file, so a sealed target
+//!   that the record has no row for would otherwise be judged by nothing.
 //! - NO ERROR STREAM RELAYED: a child's standard error goes to a new file of mode 0600 in
 //!   the case's directory and to neither stream of the case: the lane counts the case's
 //!   streams, and the sentence of a start that the program was refused can hold a path of
@@ -184,8 +189,8 @@ fn held(
         serde_json::from_slice(&read(path)?).map_err(|error| format!("{path}: {error}"))
     };
     // WORKLOAD HELD: both reads stand ahead of the first child.
-    let (played, stated) = (hex(&Sha256::digest(read(workload)?)), json(record)?);
-    let stated = stated["workload_sha256"].as_str().unwrap_or("no text");
+    let (played, recorded) = (hex(&Sha256::digest(read(workload)?)), json(record)?);
+    let stated = recorded["workload_sha256"].as_str().unwrap_or("no text");
     if played != stated {
         let played = format!("the workload file's SHA-256 is {played}");
         return Err(format!("{played}, and the record states {stated}").into());
@@ -195,6 +200,14 @@ fn held(
     let ids: Vec<&str> = rows.filter_map(|row| row["id"].as_str()).collect();
     if ids.is_empty() {
         return Err(format!("{targets}: the targets file holds no row").into());
+    }
+    // ROWS HELD: the two lists are compared as sets, ahead of the first child.
+    let rows = recorded["rows"].as_array().into_iter().flatten();
+    let listed: Vec<&str> = rows.filter_map(|row| row["target"].as_str()).collect();
+    let lacks = |list: &[&str], other: &[&str]| other.iter().any(|name| !list.contains(name));
+    if lacks(&listed, &ids) || lacks(&ids, &listed) {
+        let listed = format!("the record's rows name {listed:?}");
+        return Err(format!("{listed}, and the targets file's rows name {ids:?}").into());
     }
 
     let (mut measure, name) = (Command::new(program), "kestrike-end-to-end");
@@ -312,13 +325,14 @@ macro_rules! recorded {
 
 const PASSING: &str = recorded!("passing.lines");
 
-/// The body of a stand-in that notes its words, prints `text` and ends at `status`.
+/// The body of a stand-in that notes the count of its words and the words, prints `text` and
+/// ends at `status`.
 fn printing(text: &str, status: u8) -> String {
-    format!("echo \"$*\" >> \"${{0%/*}}/started\"\ncat <<'END'\n{text}END\nexit {status}\n")
+    format!("echo \"$# $*\" >> \"${{0%/*}}/started\"\ncat <<'END'\n{text}END\nexit {status}\n")
 }
 
-/// The body of a stand-in that notes its words and stays a minute.
-const STAYING: &str = "echo \"$*\" >> \"${0%/*}/started\"\nexec sleep 60\n";
+/// The body of a stand-in that notes the count of its words and the words and stays a minute.
+const STAYING: &str = "echo \"$# $*\" >> \"${0%/*}/started\"\nexec sleep 60\n";
 
 /// Shares in milliseconds that no stand-in reaches.
 const WIDE: [u64; 3] = [120_000; 3];
@@ -541,7 +555,7 @@ fn a_run_of_another_workload_or_with_no_record_fails_and_starts_no_child() {
 #[test]
 fn a_program_s_error_stream_reaches_no_line_of_the_case_and_a_missing_digest_line_fails_it() {
     let sentence = "the hosted client did not start: /secret/mappings";
-    let noted = "echo \"$*\" >> \"${0%/*}/started\"\necho 'statuses load {}'\n";
+    let noted = "echo \"$# $*\" >> \"${0%/*}/started\"\necho 'statuses load {}'\n";
     let program = format!("{noted}echo '{sentence}' >&2\nexit 2\n");
     let (pair, compare) = (printing(PASSING, 0), printing("", 0));
     let (dir, ended, relayed, started) = ran([&program, &pair, &compare], HELD, ("none", WIDE));
