@@ -4669,8 +4669,10 @@ split record is whole only when the next block is valid too. Only the first
 hole of a suffix takes a class. It is damage where it lies below the suffix's
 certified end or a valid block of a later command stands behind it: a command
 starts at the durable end, so that block shows that the hole's block was
-durable. Every other first hole is the tail, and a valid block of the hole's
-own command behind it shows a command that a host loss tore (`damagedAt`).
+durable. Every other first hole is the tail (`damagedAt`). A valid
+block of the hole's own command behind it reads the same for a command that a
+host loss tore and for a whole command that lost a block since, so the load
+takes that hole for the tail in both.
 Tombstones of whole records exclude their identity ahead of their suffix's
 first hole and, where that hole is damage, behind it. Behind a tail the load
 cuts them with the inserts and names no dropped insert. Inserts apply only up
@@ -8149,7 +8151,8 @@ was handed out ends `Incomplete`. Of the slot: `close` retires a decided
 request once its CANCEL went out and waits for no ACK; a retired request
 owes the final ACK of its kept record alone, and only until the slot's next
 request begins; with no frame refused, lost or late the owner's record of the
-ended request is gone within two polls behind the outcome; the owner's
+ended request awaits the final ACK for fewer than two of the model's polls
+behind the outcome; the owner's
 ladder climbs one rung at most for each such frame, and its last rung ends
 the record; and no ACK of the ended request is taken for the request that
 uses the slot next.
