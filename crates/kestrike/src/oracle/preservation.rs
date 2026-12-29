@@ -8,11 +8,13 @@
 //!
 //! The retained set is the one [`retention`](super::retention) judges: the
 //! entries the activation's cut captured, less those an acknowledged
-//! invalidation, a supersession or a recorded expiry or eviction removed,
+//! invalidation, a supersession or a recorded expiry, eviction or
+//! visibility end removed,
 //! and less the live-only entries, which that module defines and which no
 //! account counts as a member.
 //! Retention removes an entry for an effect below the activated tenure, an
-//! expiry or eviction counting when recorded before the activation, and for
+//! expiry, an eviction or a visibility end counting when recorded before the
+//! activation, and for
 //! an invalidation in the activated tenure where that tenure never restores
 //! the entry. No
 //! other effect removes an entry: a member that an acknowledged

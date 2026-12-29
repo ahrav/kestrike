@@ -1057,6 +1057,9 @@ fn judges(case: &str, history: &History, due: Due) {
 
 type Rows = fn(&mut Script);
 
+/// [`Rows`] that borrow what their case varies.
+type Step<'c> = &'c dyn Fn(&mut Script);
+
 const TIMED_OUT: Outcome = Outcome::NoInformation(NoInformation::TimedOut);
 
 /// A publication of A at `version` from a fill of its own, timed out. It
@@ -1318,7 +1321,11 @@ fn a_hit_behind_an_invalidation_keeps_the_publication_it_would_cover() {
 
 /// A history in which T0 records `ahead` ahead of the capture of A and
 /// `behind` behind it, and T1 activates from the cut and records `t1`.
-fn around_the_capture(ahead: Rows, behind: Rows, t1: Rows) -> History {
+fn around_the_capture(
+    ahead: impl Fn(&mut Script),
+    behind: impl Fn(&mut Script),
+    t1: impl Fn(&mut Script),
+) -> History {
     use super::tenure_golden::{CUT, T1};
     let mut s = Script::new();
     ahead(&mut s);
@@ -1559,7 +1566,7 @@ fn a_witnessed_publication_from_a_revoked_fill_makes_no_entry_live_only() {
 /// that carries the witness and a deadline at second five. `t0` scripts what
 /// the publishing tenure records behind the captures and `t1` what T1
 /// records behind its activation from the cut.
-fn live_only_beside_c(t0: Rows, t1: Rows) -> History {
+fn live_only_beside_c(t0: Rows, t1: impl Fn(&mut Script)) -> History {
     use super::tenure_golden::{CUT, T1};
     let mut s = Script::new();
     witnessed_attempt(&mut s, Some(5));
@@ -2041,6 +2048,115 @@ fn a_removal_in_the_activated_tenure_shows_a_held_live_only_entry() {
     s.expire(K, A, 1);
     let both = s.finish();
     assert_eq!(failed(&both), first(&both, ActionKind::Expire));
+}
+
+/// A visibility end by collision collateral or by the end of a grace, read
+/// for each cause alike.
+///
+/// In T1 it selects A, which only the live-only member explains, unless it
+/// may report what took A out before it: an early eviction, which is the
+/// recovery's refusal, or a cover of the witnessed publication. A
+/// publication of A in T1 explains it as it explains any use. No recovery
+/// refuses an entry by such an end, so it shows the member ahead of T1's
+/// first restore and in a tenure that restores nothing as well.
+///
+/// In T0, behind the capture, it ends A's residence as an eviction does, and
+/// T1 owes A nothing. An end recorded ahead of the capture removes nothing
+/// that the capture holds, and one behind it that may report an eviction
+/// ahead of the capture removes nothing either: A stays owed.
+#[test]
+fn an_end_that_nothing_else_explains_selects_a_resident_member() {
+    use super::outcome::VisibilityCause;
+    let shown = Due::LiveOnly(ActionKind::VisibilityEnded);
+    for cause in [
+        VisibilityCause::CollisionCollateral,
+        VisibilityCause::GraceEnd,
+    ] {
+        let ends = |s: &mut Script| s.ended(K, A, cause);
+        let t1: [(&str, Step<'_>, Due); 6] = [
+            (
+                "behind the first restore",
+                &|s| {
+                    restore_c(s);
+                    ends(s);
+                },
+                shown,
+            ),
+            (
+                "ahead of the first restore",
+                &|s| {
+                    ends(s);
+                    restore_c(s);
+                },
+                shown,
+            ),
+            (
+                "behind an early eviction",
+                &|s| {
+                    s.evict(K, A);
+                    restore_c(s);
+                    ends(s);
+                },
+                Due::Passes,
+            ),
+            (
+                "behind a cover",
+                &|s| {
+                    restore_c(s);
+                    invalidate_version(s, 1, ACK);
+                    ends(s);
+                },
+                Due::Passes,
+            ),
+            (
+                "behind a publication of T1",
+                &|s| {
+                    restore_c(s);
+                    attempt(s, 3, None);
+                    ends(s);
+                },
+                Due::Passes,
+            ),
+            (
+                "behind a late eviction",
+                &|s| {
+                    restore_c(s);
+                    s.evict(K, A);
+                    ends(s);
+                },
+                Due::LiveOnly(ActionKind::Evict),
+            ),
+        ];
+        for (case, successor, due) in t1 {
+            let history = live_only_beside_c(OMITS, successor);
+            judges(&format!("{cause:?} {case}"), &history, due);
+        }
+        let unrestored = witnessed_beside(&[], OMITS, ends);
+        judges(
+            &format!("{cause:?} in a tenure that restores nothing"),
+            &unrestored,
+            shown,
+        );
+
+        let t0: [(&str, Step<'_>, Step<'_>, Due); 3] = [
+            ("behind the capture", &|_| {}, &ends, Due::Passes),
+            ("ahead of the capture", &ends, &|_| {}, Due::Lost),
+            (
+                "behind an eviction ahead of the capture",
+                &|s| s.evict(K, A),
+                &ends,
+                Due::Lost,
+            ),
+        ];
+        for (case, ahead, behind, due) in t0 {
+            let ahead = |s: &mut Script| {
+                attempt(s, 1, None);
+                ahead(s);
+            };
+            let history = around_the_capture(ahead, behind, OMITS);
+            judges(&format!("{cause:?} in T0 {case}"), &history, due);
+        }
+    }
 }
 
 /// A publication of A in the tenure that activated from the cut is not what

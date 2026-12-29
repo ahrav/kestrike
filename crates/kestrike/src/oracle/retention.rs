@@ -3,7 +3,8 @@
 //! retained set when the history places, below the activated tenure, an
 //! acknowledged invalidation that covers it or an acknowledged publication
 //! of another label of its key that takes effect after the entry's, at any
-//! response ordinal, or a recorded expiry or logical eviction of it after
+//! response ordinal, or a recorded expiry, logical eviction or visibility
+//! end of it after
 //! its capture and before the activation. An
 //! invalidation that the activated tenure linearizes removes it as well
 //! where that tenure never
@@ -105,16 +106,27 @@
 //! A use of a live-only entry's key and label in the activated tenure shows
 //! that the tenure held the member, and fails as a restore of it whether or
 //! not a restore row records it (`Retained::LiveOnlyRead`): a hit, an
-//! expired lookup, a recorded expiry, or a logical eviction invoked behind
-//! the tenure's first restore from the cut. A visibility end by expiry or by
-//! eviction counts as the removal does, unless it may report an earlier
+//! expired lookup, a recorded expiry, a visibility end, or a logical
+//! eviction invoked behind the tenure's first restore from the cut. A
+//! visibility end is a notice and no removal by itself. It selects a
+//! resident label or reports what took the label out before it, so it shows
+//! the member unless it may report an earlier
 //! refusal or cover ([`judge_live_only`]). The use stands where a publication
 //! that takes hold in the activated tenure, with the witness or without it,
 //! lands alone in the same search and so explains it. A publication that
 //! takes hold above the activated tenure explains no use of that tenure. An
 //! eviction invoked ahead of that first restore's response, or in a tenure
 //! that restores nothing from the cut, is a refusal at recovery, and records
-//! the omission the class asks for.
+//! the omission the class asks for. So is a visibility end by eviction
+//! there. A recovery refuses no entry by an expiry, by collision collateral
+//! or by the end of a grace: a visibility end by one of the three shows the
+//! member ahead of the first restore and in a tenure that restores nothing
+//! as it does behind the restore.
+//!
+//! Below the activated tenure and behind the capture, a visibility end by
+//! collision collateral or by the end of a grace removes the entry as an
+//! eviction does, unless it may report a removal recorded ahead of the
+//! capture ([`ends_residence`]).
 //!
 //! What explains two labels of one key has to hold in one legal order. It
 //! covers each live-only label that the activated tenure uses, by a
@@ -181,8 +193,6 @@
 //!   place an effect beside.
 //! - Each omitted entry of a key is classed by a search of its own, and no
 //!   one legal order need join two omissions.
-//! - A visibility end by collision collateral or by the end of a grace is
-//!   read as no use.
 //! - The tenure's first restore is read from the rows of the judged history.
 //!   A harness that judges a history by groups of keys can place it later
 //!   than the whole history does, or miss it.
@@ -507,13 +517,63 @@ fn records_expiry(row: &Row) -> bool {
         || (row.kind == ActionKind::VisibilityEnded && row.cause == Some(VisibilityCause::Expiry))
 }
 
+/// Whether a restore of `entry`'s key and label recorded in `tenure` makes
+/// the label resident again between `removal` and `bound` in every legal
+/// order: [`precedes`] orders `removal` before the restore and the restore
+/// before `bound`.
+fn resupplied(
+    live: &[&Row],
+    log: &ActivationLog,
+    entry: &Row,
+    (removal, bound): (&Row, &Row),
+    tenure: Tenure,
+) -> bool {
+    live.iter().any(|restore| {
+        restore.kind == ActionKind::Restore
+            && restore.records_event()
+            && restore.key() == entry.key()
+            && restore.label == entry.label
+            && log.tag(restore) == tenure
+            && precedes(live, removal, restore, tenure, log)
+            && precedes(live, restore, bound, tenure, log)
+    })
+}
+
+/// Whether `row`, a recorded row of captured `entry`'s key and label, ended
+/// the entry's residence behind the capture. An expiry, an eviction and the
+/// visibility end of either do. A visibility end by collision collateral or
+/// by the end of a grace is a notice: it selects a resident label or reports
+/// what took the label out before it. Where that was recorded in its tenure
+/// ahead of the capture, with no restore between ([`resupplied`]), the notice
+/// ends nothing behind the capture.
+fn ends_residence(rows: &[&Row], log: &ActivationLog, entry: &Row, row: &Row) -> bool {
+    let ends = |row: &Row| {
+        matches!(
+            row.kind,
+            ActionKind::Expire | ActionKind::Evict | ActionKind::VisibilityEnded
+        )
+    };
+    let tenure = log.tag(row);
+    let reports = |ahead: &Row| {
+        ends(ahead)
+            && names_label(ahead, entry.key(), entry.label)
+            && log.tag(ahead) == tenure
+            && ahead.responded < entry.responded
+            && !resupplied(rows, log, entry, (ahead, row), tenure)
+    };
+    records_expiry(row)
+        || row.is_logical_eviction()
+        || (ends(row) && !rows.iter().any(|ahead| reports(ahead)))
+}
+
 /// The rows whose effect may remove captured `entry` from the retained set
 /// of `activation` when `published` is the publication its cut captured, or
 /// `entry` itself where no publication its cut can hold lands: each by its
 /// place in `rows`, with the segment a publication of another label or an
-/// invalidation takes hold in, and no segment for a recorded expiry or
-/// eviction. A caller that forces the landing of `published` passes the rows
-/// in which it landed ([`landing`]); no landing is forced here.
+/// invalidation takes hold in, and no segment for a recorded row that ended
+/// its residence ([`ends_residence`]). A caller that forces the landing of
+/// `published` passes the rows in which it landed ([`landing`]); no landing
+/// is forced here.
 ///
 /// An invalidation of the activated tenure removes nothing where that tenure
 /// restores the entry: ahead of the restore it would leave the restore a
@@ -564,10 +624,10 @@ fn removals(
             _ => {
                 let removes = row.label == label
                     && row.records_event()
-                    && (records_expiry(row) || row.is_logical_eviction())
                     && log.tag(row) < tenure
                     && entry.responded < row.responded
-                    && row.responded < Some(activation.at);
+                    && row.responded < Some(activation.at)
+                    && ends_residence(rows, log, entry, row);
                 removals.extend(removes.then_some((at, None)));
             }
         }
@@ -708,7 +768,8 @@ impl<'r> Capture<'r> {
     /// in every order that lands the candidate, or in one that no use of the
     /// key opposes.
     ///
-    /// A recorded expiry or eviction asks nothing. An effect removes the
+    /// A recorded expiry, eviction or visibility end asks nothing. An effect
+    /// removes the
     /// entry wherever it lands where it is an interval invalidation, whose
     /// cover of a version is permanent, or where every order places it
     /// behind the candidate. An acknowledged one of these landed. A
@@ -1591,7 +1652,7 @@ impl Member<'_> {
     /// caused by eviction, collision collateral or grace end; or an
     /// invalidation that can cover the publication. A restore of the member
     /// in `tenure` that [`precedes`] orders after such a removal and before
-    /// `ended` makes the label resident again ([`Member::resupplied`]), so
+    /// `ended` makes the label resident again ([`resupplied`]), so
     /// the removal counts only
     /// for an end that some legal order places ahead of that restore. A
     /// logical eviction that selects the member resident takes effect
@@ -1649,7 +1710,7 @@ impl Member<'_> {
         let removed = self.removes(row, tenure)
             && !(row.kind == ActionKind::VisibilityEnded
                 && row.cause == Some(VisibilityCause::Expiry))
-            && !self.resupplied(row, ended, tenure)
+            && !resupplied(self.live, self.log, self.entry, (row, ended), tenure)
             && !(self.awaited(row, tenure).iter()).any(|ends| ends.iter().all(behind));
         if removed {
             return Some(Excuse::Removal);
@@ -1668,21 +1729,6 @@ impl Member<'_> {
                 }
             };
         covers.then_some(Excuse::Cover)
-    }
-
-    /// Whether a restore of the member recorded in `tenure` makes its label
-    /// resident again between `removal` and `bound` in every legal order:
-    /// [`precedes`] orders `removal` before the restore and the restore
-    /// before `bound`.
-    fn resupplied(&self, removal: &Row, bound: &Row, tenure: Tenure) -> bool {
-        self.live.iter().any(|restore| {
-            restore.kind == ActionKind::Restore
-                && restore.records_event()
-                && self.names(restore)
-                && self.log.tag(restore) == tenure
-                && precedes(self.live, removal, restore, tenure, self.log)
-                && precedes(self.live, restore, bound, tenure, self.log)
-        })
     }
 
     /// Whether `used`, a use of the member in `tenure`, is illegal once
@@ -1878,7 +1924,7 @@ impl Member<'_> {
     /// recorded in `tenure`, at least one condition must hold:
     /// [`precedes`] orders the removal after the visibility end, a restore
     /// resupplies the member between the removal and the visibility end
-    /// ([`Member::resupplied`]), or [`Member::ahead_of_fill`] orders the
+    /// ([`resupplied`]), or [`Member::ahead_of_fill`] orders the
     /// removal before `capture` whenever that removal selects the member
     /// resident.
     fn filled_behind(&self, eviction: &Row, capture: &Row, tenure: Tenure) -> bool {
@@ -1886,7 +1932,7 @@ impl Member<'_> {
             std::ptr::eq(removal, eviction)
                 || !self.removes(removal, tenure)
                 || precedes(self.live, eviction, removal, tenure, self.log)
-                || self.resupplied(removal, eviction, tenure)
+                || resupplied(self.live, self.log, self.entry, (removal, eviction), tenure)
                 || self.ahead_of_fill(removal, capture, tenure)
         };
         self.ahead_of_fill(eviction, capture, tenure)
@@ -2851,11 +2897,12 @@ fn judge_cut(
 /// tenure's restores from the cut, then a use of one in the tenure.
 ///
 /// A use of an entry's key and label shows that the tenure held the entry: a
-/// hit, an expired lookup, a recorded expiry, or a logical eviction invoked
+/// hit, an expired lookup, a recorded expiry, a visibility end, or a logical
+/// eviction invoked
 /// behind the tenure's first restore from the cut. An eviction invoked ahead
 /// of that restore's response stands for the recovery's refusal of the
-/// entry. A visibility end by expiry or by eviction is a use as the removal
-/// it stands for is, unless it may report an earlier one: a refusal that it
+/// entry. A visibility end of any cause is a use, unless it may report what
+/// took the label out before it: a refusal that it
 /// does not precede, or an invalidation that may cover the witnessed
 /// publication of the cut ([`held`]) and lands below the tenure or was
 /// invoked ahead of the end's response.
@@ -2929,13 +2976,12 @@ fn judge_live_only(
         })
     };
     let uses = |row: &Row, entry: &Row| {
-        let removal = row.is_logical_eviction() || records_expiry(row);
         names(row, entry)
+            && names_label(row, entry.key(), entry.label)
             && match row.kind {
-                ActionKind::Lookup => matches!(row.outcome, Some(Outcome::Hit | Outcome::Expired)),
-                _ if !removal || !row.records_event() || refusal(row) => false,
-                ActionKind::VisibilityEnded => !reports(row, entry),
-                _ => true,
+                ActionKind::Restore => false,
+                ActionKind::VisibilityEnded => !refusal(row) && !reports(row, entry),
+                _ => !refusal(row),
             }
     };
     let mut lands = |labels: &[&[&Row]]| lands_one_of_each(live, log, labels, &mut *search);
