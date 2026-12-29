@@ -517,11 +517,9 @@ fn the_start_form_names_the_type_that_its_cell_s_rig_answers_for_its_device_dire
     assert_eq!(types, ["pub(super) type AdmittedDevice<'d> = &'d Path;"]);
 }
 
-/// The five functions of the forms that build a value of the cell are the same text in both, but for the members that the start commit's cell lacks, each with the one value this tree's form states, and for the line by which the start form drops the numbers that its `tenures` has no member for. No build of this tree compiles the start form, so a member changed in one form alone would give the baseline another tenure, rig, bench, plan or record than this tree's. Where the module is laid over the start commit both texts are the start form, which names none of those members. The tick and the engine budget are held to the start commit's constants, which its rig attaches with. The case reads text: it shows no build of the start form.
+/// The five functions of the forms that build a value of the cell are the same text in both, but for the members that the start commit's cell lacks, each with the one value this tree's form states, and for the line by which the start form drops the numbers that its `tenures` has no member for. No build of this tree compiles the start form, so a member changed in one form alone would give the baseline another tenure, rig, bench, plan or record than this tree's. Where the module is laid over the start commit both texts are the start form, which names none of those members. The case reads text: it shows no build of the start form.
 #[test]
 fn both_forms_build_the_cell_s_values_alike_but_for_the_members_the_start_commit_s_cell_lacks() {
-    use super::super::TICK;
-    use super::super::cell::owner::ENGINE_BUDGET;
     let hidden = "/*\npub(super) fn plan() {\n    0\n}\n*/\npub(super) fn planned() {\n    1\n}\npub(super) fn plan() {\n    2\n}\n";
     assert_eq!(
         function_text(hidden, "plan"),
@@ -558,8 +556,20 @@ fn both_forms_build_the_cell_s_values_alike_but_for_the_members_the_start_commit
         let shared = |text: &str| text.replace(lacked, "").replace(dropped, "");
         assert_eq!(shared(built), shared(stated), "{name}");
     }
-    let tick = (TICK.submit_burst, TICK.terminal_burst, TICK.validate_bytes);
-    assert_eq!((tick, ENGINE_BUDGET), ((8, 8, 1 << 20), 1 << 28));
+}
+
+/// A rig that the stand builds by the form attaches with the start commit's constants for the tick and the engine budget, over either cell: it is asked by its `planner`, which each cell's attach takes the two from. The bench names them by the same text in the same file, which the case on the forms' shared text holds.
+#[test]
+fn a_rig_of_the_stand_plans_with_the_start_commit_s_tick_and_engine_budget() {
+    let (plan, dir) = (plan(), Dir::new());
+    let mut lock = OwnerLock::acquire(dir.path()).unwrap();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let env = Environment::detached();
+    let mut volume = volume(&mut lock, (&env, &arena), &plan, false);
+    let planner = volume.rigged(|rig| rig.planner()).unwrap();
+    let tick = planner.tick;
+    let tick = (tick.submit_burst, tick.terminal_burst, tick.validate_bytes);
+    assert_eq!((tick, planner.budget), ((8, 8, 1 << 20), 1 << 28));
 }
 
 /// The start commit's form of `device` makes the one comparison of the admitted serial that the baseline's executor has, since that commit's cell takes no serial. No build of this tree compiles that form, so the case holds its whole body by its text: the cell's probe, the comparison with the serial that the probe answers, and the refusal in the words that the cases of the two entries expect over either cell. The text shows neither that the form compiles over the start commit nor how it runs there.
