@@ -180,6 +180,10 @@ mod kept_reply_tests;
 #[path = "owner_reply_round_tests.rs"]
 mod reply_round_tests;
 
+#[cfg(test)]
+#[path = "owner_round_tag_tests.rs"]
+mod round_tag_tests;
+
 #[cfg(kani)]
 mod verification {
     use super::{OwnerConfig, PutConfig};
@@ -8133,10 +8137,27 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
         if pulled == 0 {
             return (0, true);
         }
-        // Tags go two frames at a time through the group path's two chains; an odd last frame is tagged alone.
+        // Bit `at` is set while `headers[at]` holds a staged frame without its tag.
+        let mut untagged = 0_u64;
+        for (at, slot) in staged.iter().enumerate() {
+            untagged |= u64::from(slot.is_some()) << at;
+        }
+        let mut left = untagged;
+        while left.count_ones() >= 4 {
+            let mut group = [0; 4];
+            for at in &mut group {
+                *at = left.trailing_zeros() as usize;
+                left &= left - 1;
+            }
+            if seal_four(ring, endpoint, &staged, headers, group) {
+                for at in group {
+                    untagged &= !(1 << at);
+                }
+            }
+        }
         let mut waiting: Option<usize> = None;
         for at in 0..N.min(headers.len()) {
-            if staged[at].is_none() {
+            if untagged >> at & 1 == 0 {
                 continue;
             }
             let Some(first) = waiting.take() else {
@@ -8494,6 +8515,48 @@ impl Staged<'_, '_> {
             None => ring.mac_input(self.peer, encoded, payload, outbound, scratch),
         }
     }
+}
+
+/// Tags the encoded headers at `group` through the group path's four chains and seals them. A `false` result leaves all four indices in `untagged` for the caller's fallback pass.
+#[inline(always)]
+fn seal_four(
+    ring: &KeyRing,
+    endpoint: u32,
+    staged: &[Option<Staged<'_, '_>>],
+    headers: &mut [[u8; HEADER_LEN]],
+    group: [usize; 4],
+) -> bool {
+    let [Some(sa), Some(sb), Some(sc), Some(sd)] = group.map(|at| staged[at].as_ref()) else {
+        return false;
+    };
+    let Ok([a, b, c, d]) = headers.get_disjoint_mut(group) else {
+        return false;
+    };
+    let mut digests = [[0; DATA_DIGEST_LEN]; 4];
+    let [da, db, dc, dd] = &mut digests;
+    let outbound = (endpoint, Direction::OwnerToClient);
+    let (Some(ia), Some(ib), Some(ic), Some(id)) = (
+        sa.mac_input(ring, a, outbound, da),
+        sb.mac_input(ring, b, outbound, db),
+        sc.mac_input(ring, c, outbound, dc),
+        sd.mac_input(ring, d, outbound, dd),
+    ) else {
+        return false;
+    };
+    let inputs = [
+        (sa.peer, &ia),
+        (sb.peer, &ib),
+        (sc.peer, &ic),
+        (sd.peer, &id),
+    ];
+    let Some([ta, tb, tc, td]) = ring.tag_group(inputs) else {
+        return false;
+    };
+    seal(a, ta);
+    seal(b, tb);
+    seal(c, tc);
+    seal(d, td);
+    true
 }
 
 /// Tags the encoded header of `staged` alone and seals it; false when the frame has no staged entry or no tag.
