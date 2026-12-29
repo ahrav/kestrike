@@ -1060,3 +1060,7 @@ pub fn child(top: &Path, args: &[OsString], out: &mut dyn std::io::Write) -> u8 
 #[cfg(test)]
 #[path = "command_tests.rs"]
 mod tests;
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "commit_tests.rs"]
+mod commit_tests;

@@ -1875,13 +1875,23 @@ and volume, and its connector compares the locked entry with the one the fencer 
 plays in the cache's place on these kinds is the attachment listing, the gate, which is the fixture's, and
 the store, which is the soak store of the state directory.
 
-**What a start states.** The record of a start, `cell-gated.<ordinal>`, keeps its twelve members and
+**What a start states.** The record of a start, `cell-gated.<ordinal>`, keeps its thirteen members and
 states under `played` what the harness played in the cache's place. An adapter whose restart took its
 driver from the rig's own bind adds `restart-attach` there, at the write behind its accepted open. On a
 device the restart connects through the cache, so the record of a restart whose open was accepted states
 `attachment-listing` alone. The record of a restart whose open was refused, or whose owner ended ahead of
 that write, states nothing of the attach. A record written ahead of this word states none either: its
 restart took the rig's bind.
+
+The thirteenth member, `queue`, states the queue pairs of the start's driver: `pairs_requested`, the
+pairs that the row of the driver's kind asks (2 on `nvme`, 1 on `ebs` and `hdd`), which is what the
+fresh admission and the restart's attach ask of the device; `pairs`, the pairs the controller granted;
+and `entries` and `commands`, the entries of one pair and the commands it holds. It is null in a record
+written ahead of the tenure's connect and over a driver that states no grant, and each write behind a
+connect states the grant of the tenure's latest driver, so the record of an accepted open, of a kill
+behind it and of a clean stop states it. A start that is granted one pair of the two it asks attaches,
+serves over that one pair and states `"pairs_requested":2,"pairs":1`; it refuses nothing for the grant,
+as the owner's own start does, and the measuring cell alone refuses such a grant, under `queue-pairs`.
 
 Ahead of its tenure the owner of such a disk writes one line to its unit's error stream, `cell: CONNECT`
 and a JSON object: the run, the cycle, the ordinal, `"connector":"product"`, the kind, the PCI pair and the
@@ -2259,13 +2269,21 @@ that ended with 0. Where the cell's result passed, the step judges the start the
 - it takes each key that A left invalidated, a key whose last row is an invalidation of the tenure ahead,
   and ends with exit 1 where the ledger holds none;
 - it sends each such key one fill at the invalidation's version and then one read, under the judged open's
-  session. The owner has to refuse the fill as `Contended`, the status the cache gives a covered version,
-  and the read has to miss. A fill that the owner acknowledges, and a hit behind a refused fill, read
-  `check:covered-fill`, name the key on standard error and end the step with no further request. A fill
-  that the owner refuses with another status or with none, as a device error, a pressure or a closed gate
-  ends it, ends the check with exit 1, and so does another answer.
+  session. The owner has to refuse the fill as `Contended` at the fill's BEGIN, where the cache reads a
+  version's coverage, and the read has to miss. A fill that the owner acknowledges, and a hit behind a
+  refused fill, read `check:covered-fill`, name the key on standard error and end the step with no further
+  request. A fill that the owner refuses with another status or with none, as a device error, a pressure or
+  a closed gate ends it, ends the check with exit 1, and so does another answer. A fill that the owner
+  refuses behind its BEGIN states its status with a mark, as `Contended behind the BEGIN`, and the step
+  holds the whole stated word against `Contended`, so such a fill ends the check with exit 1, one refused as
+  `Contended` included: a reservation is refused as `Contended` for other causes than coverage, a suffix log
+  that cannot record the fill among them.
 
-The owner states the status of a refused fill in the reply's member `refused_as`. The step appends no row to
+The owner states the status of a fill it refused in the reply's member `refused_as`, whatever stage the fill
+had reached: the status alone, as `Contended`, beside a fill it refused at the BEGIN, ahead of the put's
+PREPARE, and the status with the mark `behind the BEGIN`, as `ObjectPressure behind the BEGIN`, beside a fill
+it refused behind the BEGIN, at its reservation or later. The cell's `fill` names the stated word in its
+error for a fill the owner refused, and so does the step. The step appends no row to
 the ledger. Behind the step the case publishes the report `cell-check.<ordinal>` once, under the ledger's
 lock: the cell's report as it was handed over, or, where a rule of the step failed, with that rule's result,
 which also replaces the cell's `RESULT` line. Where the ledger has left its name in the directory the cell
@@ -2284,8 +2302,9 @@ A pass of the cycle shows one host and two volumes, neither physically removed. 
 and answered the provider's create with a volume that stood already. The zone loop ran none of the steps: the
 case called them in its order. The pass shows that B opened cold at the generation behind A's, that each key
 missed ahead of its refill, and that, for each key that A left invalidated, B's owner refused a fill at the
-invalidation's version as contended: the owner read that coverage from the store's pages. A pass says nothing
-of a provider's detach or of a deployed control plane.
+invalidation's version as contended at the fill's BEGIN, the stage at which the cache reads a version's
+coverage and ahead of the fill's reservation: the owner read that coverage from the store's pages. A pass says
+nothing of a provider's detach or of a deployed control plane.
 
 ## The takeover's cases
 
@@ -2341,7 +2360,9 @@ in the order of their names:
 It exits 2, with no record, for a word outside its form, an ask behind the detach's return, instants that do not rise, a `FORMER` that is another
 host's or equals `SUCCESSOR`, a lifecycle lock another command holds, a ledger that another writer holds (a
 `fill` under way) or whose length changed between the case's look and its lock, and a record that already
-stands. It exits 1 where the last start's open was refused and where the record or its line does not publish.
+stands. It exits 1, with no record, where the last start's open was refused, and where the ledger's invalidations make
+the record longer than 1,044,480 bytes: a reader of the record takes 1 MiB, and `probe` adds to the record behind
+`mark`. It exits 1 as well where the record or its line does not publish.
 
 ### probe
 

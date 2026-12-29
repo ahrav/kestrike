@@ -985,6 +985,13 @@ fn a_completed_receipt_of_a_lane_that_records_its_end_is_credited_by_an_end_of_0
         }
     }
     for job in TAG_COMPARE {
+        set("exit.txt", Some("0\n"));
+        let killed = "the evidence holds no end.txt, which the lane writes behind its judge";
+        assert_eq!(ends(job, None, &[]), gap(killed), "{job}");
+        set("end.txt", Some(""));
+        let cut = "end.txt holds \"\", where a lane that ends behind its judge's credit records 0";
+        assert_eq!(ends(job, None, &[]), gap(cut), "{job}");
+        set("end.txt", Some("0\n"));
         for callers in ["0\n", "1\n"] {
             set("exit.txt", Some(callers));
             assert_eq!(ends(job, None, &[]), [], "{job}: the callers' exit");
@@ -992,6 +999,7 @@ fn a_completed_receipt_of_a_lane_that_records_its_end_is_credited_by_an_end_of_0
             assert_eq!(ends(job, None, &[]), failed, "{job}");
             set("failure.txt", None);
         }
+        set("end.txt", None);
     }
     set("elsewhere", Some("0\n"));
     for name in ["exit.txt", "failure.txt"] {
