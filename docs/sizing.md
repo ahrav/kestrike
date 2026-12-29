@@ -542,21 +542,46 @@ states a figure for the network traffic of a role.
 
 A client process reaches the hosts its one slot lists, an owner and where
 listed its standby, of one shard
-([One owner a process](agents/hosted-client.md#one-owner-a-process-and-what-one-owner-holds)),
-and an owner's plan admits 2 clients, so at most 2 client processes read one
-owner. Two is a value of this plan and no limit of the product: the plan
-gives an owner a table of 12 request slots and each of two clients a share of 6, and
-no key of an owner's configuration sets either. The owner file's loader takes
-862 `client.<n>` lines, and the plan refuses the third client ahead of the
-owner's start:
+([One owner a process](agents/hosted-client.md#one-owner-a-process-and-what-one-owner-holds)).
+An owner's plan divides its gets and its puts among the `client.<n>` lines of
+its file, and each client holds at least one get and one large put. So the
+smaller of the two counts is the most client processes that read one owner:
+
+| Owner | Gets | Large puts | Most clients |
+| --- | --- | --- | --- |
+| `ebs` with no stated rate | 8 | 4 | 4 |
+| `ebs` at 16,000 operations a second | 128 | 32 | 32 |
+| `ebs` at 64,000 operations a second | 128 | 32 | 32 |
+| `nvme` | 159 | 32 | 32 |
+| `hdd` | 8 | 32 | 8 |
+
+The gets and the puts of a row are those of an owner with the most clients.
+On `nvme` the plan keeps a write command for each client, so an owner of up to
+23 clients holds 168 gets and 23 puts, and each further client adds a put and
+takes a get.
+
+The most clients is a limit of this plan, which gives each place to one
+client: places shared between clients would lift it, and this plan shares
+none. The owner file's loader takes 862 `client.<n>` lines, and the plan
+refuses a client past the table ahead of the owner's start:
 
 ```text
-the values of client are refused: endpoint config: PeerRequests: 3 clients at a share of 6 request slots each pass the owner's table of 12, which admits 2 clients; the table and the share are values of this plan, and no key of the configuration sets them
+the values of client are refused: 5 clients pass the 4 large PUTs of an owner that holds 8 GETs, 4 large PUTs and 0 small PUTs: each client holds a place of each class, so these counts admit 4 clients; the configuration's `client.<n>` lines are the clients, and on `ebs` its `volume_iops` and `volume_bytes_per_sec` set the GETs and the large PUTs
 ```
 
-The counts of this section are those of an owner on `ebs`; the sections on
-`nvme` and on `hdd` below give those kinds' own.
-A client's session gets 6 request slots. The owner holds a client's gets
+A driver that keeps fewer commands than the plan asked lowers the gets and
+the puts, and the start ends with the same words where the lower counts leave
+a client no place.
+
+Each share is rounded down, and the owner's table keeps the rest: at 16,000
+operations each of five clients holds 25 gets and 6 puts, and 3 gets and 2
+puts belong to no client.
+
+The counts below are those of an owner on `ebs` with one client or two; the
+sections on `nvme` and on `hdd` below give those kinds' own.
+A client's session gets 6 request slots, and 3 where the owner has four
+clients. A client that asks more slots keeps the owner's count: its further
+operations wait at the client, and each ends by its deadline. The owner holds a client's gets
 and its puts on places of their own: 4 places for the gets of each of two
 clients, 8 for the gets of an owner's one client, and 2 for a client's
 puts. The owner holds 4 puts in all, so two clients that each hold 2 fill
@@ -607,11 +632,11 @@ routes each key to a process of that key's owner: which owner holds a key
 is the service's to decide, and the shard number a client declares places
 no key ([a change of the count of
 shards](agents/hosted-client.md#a-change-of-the-count-of-shards) moves
-keys, and states what the service does with them). A zone of N owners is
-read by at most 2 client processes for each owner, each on one owner's
+keys, and states what the service does with them). A zone of N owners with no
+stated rate is read by at most 4 client processes for each owner, each on one owner's
 share of the keys. A host that reads N shards runs N client processes, each
 with a network interface, an arena and a polling CPU of its own, and no
-more than 2 hosts read a whole zone that way.
+more than 4 hosts read a whole zone that way.
 
 ## Under a stated rate
 
@@ -786,9 +811,12 @@ the 32 of a plan with stated rates: 252 of them from 581,568 keys on, where
 its arena holds 1,168 receive buffers and takes 50,331,648 bytes, 24 pages
 of 2 MiB.
 A plan holds as many small puts as its engine budget leaves fill records
-for, and none where it leaves room for fewer than two, since each client
-holds half of them: 26 on `ebs` at the most keys of the
-table's rows from 16 GiB on.
+for: 26 on `ebs` at the most keys of the
+table's rows from 16 GiB on. It holds none where they number fewer than its
+clients, or fewer than two, and the owner then starts without them and prints
+no refusal. An owner on `hdd` with 17,344 keys has places for 2, so it holds
+none from the third client on. The 224 of an owner on `hdd` and the 252 of one on
+`ebs` stand at every count of clients that those plans admit.
 The low-unit mark of a plan with small puts stands higher by their units
 and their retired allowance, so a volume that such a plan opens again rests
 a few objects fewer than it held, 21 of 20,000 bytes at the most keys on
@@ -1803,8 +1831,8 @@ document gives the time in which an owner is dark across a restart.
 
 - Serve a service as one cache: a client process reaches the hosts of one
   shard, and the service places each key.
-- Serve more than 2 client processes from one owner under this plan, so no
-  more than 2 hosts read a whole zone.
+- Serve more client processes from one owner than its plan admits, 4 on `ebs`
+  with no stated rate, so no more than 4 hosts read a whole zone of such owners.
 - Hold an object above 253,952 bytes with its metadata, whatever the count
   of owners.
 - Rest more objects on a larger volume once the keys bind.
@@ -1963,9 +1991,9 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   and a pass's commands
   ([What each owner and each standby takes](#what-each-owner-and-each-standby-takes)),
   and the host's instance passes the sum over its owners.
-- **Clients.** At most 222 client processes read the zone, 2 for each
+- **Clients.** At most 444 client processes read the zone, 4 for each
   owner. A host that reads every owner runs 111 client processes, with 111
-  network interfaces and 111 polling CPUs, and no more than 2 hosts do. A
+  network interfaces and 111 polling CPUs, and no more than 4 hosts do. A
   service of more hosts routes each key to a process of its owner.
 - **First protection.** The loop admits 16 new attach starts in 600 s, so
   the first standbys of 111 shards take at least 7 such windows.

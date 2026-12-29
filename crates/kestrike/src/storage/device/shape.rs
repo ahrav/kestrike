@@ -900,9 +900,8 @@ impl AttachShape {
         let small_puts = match (facts, host.free_slots) {
             (Some(facts), Some(free)) if facts.classes => {
                 let room = PUTS_ALL - shaped.puts.min(PUTS_ALL);
-                // A client holds half the class, so a class of one place would admit no small PUT.
                 match room.min(free.saturating_sub(2 * PUTS_MAX) / 2) {
-                    1 => 0,
+                    places if places < u32::from(host.clients).max(2) => 0,
                     places => places,
                 }
             }
