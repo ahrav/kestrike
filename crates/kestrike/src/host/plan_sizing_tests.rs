@@ -2088,6 +2088,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "On an EBS volume that age is two milliseconds: the records that arrive within two milliseconds of a \
          block's first record share it",
     );
+    page.states(
+        "Beside small uploads a large one may wait up to about 1 millisecond longer for its room than with blocks \
+         sealed at once, on a journal write of 0.4 milliseconds of a simulated device.",
+    );
     let a_second = 1_000_000_000 / gather;
     let seconds = (delta + a_second / 2) / a_second;
     page.states(&format!(

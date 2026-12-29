@@ -137,6 +137,39 @@ fn a_named_run_counts_until_the_block_of_its_removal_is_certified() {
 }
 
 #[test]
+fn the_log_is_asked_once_for_the_block_of_the_run_that_the_last_waiting_upload_waits_for() {
+    let mut rounds = Rounds::start();
+    rounds.at.waiting = 5;
+    rounds.at.tail = position(9);
+    rounds.ahead.read(&rounds.at);
+    assert_eq!(rounds.ahead.awaited(1), None, "no eviction made a run");
+    for block in [7, 7, 9] {
+        rounds.ahead.made(position(block));
+        rounds.ahead.named(position(block));
+    }
+    rounds.ahead.made(position(12));
+    let blocks = [0, 1, 2, 3, 4, 5].map(|waiting| rounds.ahead.awaited(waiting));
+    assert_eq!(
+        blocks,
+        [None, Some(7), Some(7), Some(9), Some(12), Some(12)],
+        "two runs' removals end in block 7 and one's in block 9, and the last eviction's record in block 12"
+    );
+    rounds.at.free = 2;
+    rounds.ahead.read(&rounds.at);
+    let blocks = [2, 3, 5].map(|waiting| rounds.ahead.awaited(waiting));
+    assert_eq!(
+        blocks,
+        [None, Some(7), Some(9)],
+        "two uploads take the two free runs"
+    );
+    rounds.ahead.hastened(7);
+    assert_eq!(
+        [3, 5].map(|waiting| rounds.ahead.awaited(waiting)),
+        [None, Some(9)]
+    );
+}
+
+#[test]
 fn a_run_named_past_the_ring_counts_until_the_ring_s_last_block_and_leaves_no_count_behind() {
     let mut flying = Flying {
         blocks: [0; BLOCKS],
