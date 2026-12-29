@@ -712,6 +712,8 @@ missing | cell-record | shape | "metadata_commands":0 for "metadata_commands":1 
 missing | cell-record | shape | "write_join":0,"sha256" for "sha256" | write_join
 missing | cell-record | shape | "write_join":4097,"sha256" for "sha256" | write_join
 missing | cell-record | shape | "write_join":4294967296,"sha256" for "sha256" | write_join
+missing | cell-record | shape | "best_fit":false,"sha256" for "sha256" | best_fit
+missing | cell-record | shape | "hold_full":1,"sha256" for "sha256" | hold_full
 missing | cell-record | compare | 7 | no word of its class as the member compare
 missing | cell-record | compare | null | no word of its class as the member compare
 missing | cell-record | compare | "sampled" | no word of its class as the member compare
@@ -828,6 +830,14 @@ fn each_word_of_the_preflight_refuses_a_made_unit_by_its_serial_and_gives_no_lin
     });
     refused("unlike", SECOND, "in shape", |case| {
         set(&mut case.units[1].record, "shape", &joined);
+    });
+    let fit = changed(
+        SHAPE,
+        "\"read_ahead\"",
+        "\"best_fit\":true,\"hold_full\":true,\"read_ahead\"",
+    );
+    refused("unlike", SECOND, "in shape", |case| {
+        set(&mut case.units[1].record, "shape", &fit);
     });
     refused("doubled", SECOND, "its namespace", |case| {
         set(&mut case.units[1].identity, "namespace", "\"nvme2n1\"");

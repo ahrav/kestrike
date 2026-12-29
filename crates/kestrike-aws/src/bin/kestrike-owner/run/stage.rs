@@ -2,9 +2,7 @@
 //! registration.
 //!
 //! Up, ahead of every acquisition, the stage takes the bound claim of the mapped device entry and keeps it for
-//! its attach; the mappings file's format holds no mark of the instance a bind bound, so the claim of an entry
-//! read from it is refused, and a `run` that reaches the claim, behind the bring-up's own check of its
-//! inventory, ends there on every host with `StartError::CallerClaim` and nothing acquired.
+//! its attach.
 //!
 //! Up, behind the registration and ahead of the port's attach, a stage whose claim held runs the withheld attach
 //! under it: it resets and connects this host's own controller with no authority and the medium withheld,
@@ -30,7 +28,7 @@ use std::time::Duration;
 
 use kestrike::bind::{Host, Mappings, OwnerLock};
 use kestrike::host::lab::{LabHanded, LabPending, LabStopped, lab_withheld_attach};
-use kestrike::native::{ArenaRegistration, CallerStage, DeviceStopped, Unregistered};
+use kestrike::native::{ArenaRegistration, CallerStage, DeviceStopped, Unregistered, marked_eni};
 use kestrike::storage::device::BoundClaim;
 use kestrike::storage::{BufferArena, LinuxPlatform, ReservationLimits, SpdkConfig};
 
@@ -118,7 +116,10 @@ impl<'l> CallerStage<LinuxPlatform> for Stage<'l> {
             return Err("the bound claim: the mappings record no device entry".to_owned());
         };
         let claimed = BoundClaim::acquire(self.host, entry, self.inventory.marks.nvme);
-        self.claim = Some(claimed.map_err(|error| format!("the bound claim: {error:?}"))?);
+        let claimed = claimed.map_err(|error| format!("the bound claim: {error:?}"))?;
+        let interface = marked_eni(self.host, self.inventory);
+        interface.map_err(|error| format!("the network interface's mark: {error:?}"))?;
+        self.claim = Some(claimed);
         Ok(())
     }
 

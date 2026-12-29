@@ -228,10 +228,8 @@ fn a_reading_that_fails_is_malformed_or_stands_under_a_mount_is_refused_by_its_s
         "no IOMMU pins a huge page here, and the kernel may move one that a device addresses: ";
     for (row, setting, cause, edit) in rows {
         let act = match setting == area {
-            true => {
-                "take numa_cma= off the kernel's command line, add cma=0 there and boot the host"
-            }
-            false => "set vm.enable_soft_offline=0",
+            true => "lift that cause and start where the kernel's own /proc/meminfo reads",
+            false => "lift that cause and start where the kernel's own /proc/sys/vm reads",
         };
         let words = format!("{head}{setting}{cause}, and a start needs it at 0: {act}");
         assert_eq!(said(edit), Err(words), "{row}");

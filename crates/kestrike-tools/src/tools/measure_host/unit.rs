@@ -180,6 +180,9 @@ impl Members {
         let joins = |join: u64| join > 0 && join >> 32 == 0 && join.is_multiple_of(4096);
         let joined = |value: &Value| matches!(value, Value::Integer(join) if joins(*join));
         known.retain(|(name, value)| name != "write_join" || !joined(value));
+        let stated = |value: &Value| matches!(value, Value::Bool(true));
+        let placed = |name: &str| matches!(name, "best_fit" | "hold_full");
+        known.retain(|(name, value)| !placed(name) || !stated(value));
         let read = Shape::read(shown(&Value::Object(known)).as_bytes());
         let read = read.map_err(|why| format!("{} holds another form of shape: {why}", self.0))?;
         let commands = read.read_commands().min(read.metadata_commands());

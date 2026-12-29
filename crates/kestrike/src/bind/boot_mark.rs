@@ -4,8 +4,8 @@
 //! stand where no device was taken. A device with no IOMMU in front of it can go on writing the memory an
 //! ended process held, so a start that finds a mark of the running boot takes no memory for a device and
 //! touches none. The mark names a boot. The mark of the instance a bind bound
-//! ([`InstanceMark`](super::InstanceMark)) is another record: it names a kernel device object, and no file
-//! holds it. The boot id's form is the one the mappings record's boot field has.
+//! ([`InstanceMark`](super::InstanceMark)) is another record: it names a kernel device object. Each format 5
+//! mappings entry records the bound function's instance mark. The boot id's form is the one the mappings record's boot field has.
 //!
 //! Invariants:
 //!
@@ -373,6 +373,20 @@ impl OwnerLock {
     /// process's name or is gone. Behind a return that failed, the entry at the process's name can be another
     /// writer's mark, which the mark's name no longer links and which the next admission judges there.
     pub fn admit_boot(&self, boot: Option<&str>) -> Result<(), BootMarkRefusal> {
+        match self.judged_marks(boot)? {
+            Some((file, boot)) => removed(self.directory(), &file, Some(boot)),
+            None => Ok(()),
+        }
+    }
+
+    pub fn unmarked_boot(&self, boot: Option<&str>) -> Result<(), BootMarkRefusal> {
+        self.judged_marks(boot).map(drop)
+    }
+
+    fn judged_marks<'b>(
+        &self,
+        boot: Option<&'b str>,
+    ) -> Result<Option<(File, &'b str)>, BootMarkRefusal> {
         let directory = self.directory();
         // The listing stands ahead of the look at the mark's name: an entry that a removal returns to the
         // mark's name behind the listing is read there. One that a removal sets aside behind the listing is
@@ -384,10 +398,7 @@ impl OwnerLock {
                 return Err(BootMarkRefusal::Aside(aside, Box::new(refusal)));
             }
         }
-        match judged(directory, name(), boot)? {
-            Some((file, boot)) => removed(directory, &file, Some(boot)),
-            None => Ok(()),
-        }
+        judged(directory, name(), boot)
     }
 
     /// Lays a mark that holds `boot`, the running boot's id, and syncs the directory behind it (CREATE-ONLY).
@@ -471,14 +482,18 @@ pub(crate) struct CurrentMark(File);
 impl OwnerLock {
     /// Callers can check the mark before acquiring `OwnerLock`. `boot_mark_ahead` returns `true` when the mark
     /// entry at `state` marks the supplied, well-formed `boot` as current. A malformed `boot`, an absent
-    /// entry, or a nonmatching mark yields `false` after successful I/O.
+    /// entry, or a nonmatching mark yields `false` after successful I/O. The entry is opened as an admission
+    /// opens it ([`HeldDirectory::regular_placed`]): one that the directory's mount does not hold is no mark
+    /// the check reads, whatever the file there holds.
     ///
     /// # Errors
     ///
     /// The check propagates errors opening `state`, errors other than `NotFound` opening the mark entry, and
-    /// the entry's read error.
+    /// the entry's read error. The open's error is `InvalidData` with the entry's name for an entry on
+    /// another mount than its directory, as a file mounted over the mark's name is, for one whose mount ID
+    /// the kernel does not give and for one whose mount does not read.
     pub(crate) fn boot_mark_ahead(state: &std::path::Path, boot: &str) -> io::Result<bool> {
-        let file = match HeldDirectory::open(state)?.regular(name(), false) {
+        let file = match HeldDirectory::open(state)?.regular_placed(name(), false) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(error) => return Err(error),
@@ -487,8 +502,12 @@ impl OwnerLock {
         Ok(formed_boot_id(boot) && MarkedBoot::of(&held, boot) == MarkedBoot::Current)
     }
 
+    /// `current_boot_mark` returns the mark's file where the entry at the mark's name, opened as an admission
+    /// opens it ([`HeldDirectory::regular_placed`]), holds the well-formed `boot`. It returns `None` for
+    /// every other entry and for a name that links nothing: an entry that the directory's mount does not
+    /// hold is no mark of the boot, whatever the file there holds.
     pub(crate) fn current_boot_mark(&self, boot: &str) -> Option<CurrentMark> {
-        let file = self.directory().regular(name(), false).ok()?;
+        let file = self.directory().regular_placed(name(), false).ok()?;
         let held = held(&file).ok()?;
         let current = formed_boot_id(boot) && MarkedBoot::of(&held, boot) == MarkedBoot::Current;
         current.then_some(CurrentMark(file))

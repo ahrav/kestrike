@@ -7,7 +7,9 @@ use super::super::cell::binding::{
     self, Check, Host, Manifest, OwnerLock, Record, Recorded, Resolved, Unbound,
 };
 use super::super::cell::measure::{Left, Reads, Steps, Stopped, Untenured, closed, custody_begun};
-use super::super::cell::owner::{Cpus, Cut, KEPT, Opened, keep_store, recover_store};
+use super::super::cell::owner::{
+    CellRig, Cpus, Cut, KEPT, Opened, Refused, keep_store, recover_store,
+};
 use super::super::cell::phases::{Bench, Plan, Runner, Stretch as Phase, five_phases, gated};
 use super::super::cell::sim::Sim;
 use super::super::cell::tape::Tape;
@@ -16,9 +18,9 @@ use super::stand::{ELSEWHERE, ELSEWHERE_NAMED, Held, TWO_ADMITTED, UNREAD, Volum
 use super::tenure::{Stand, admitted, captured, held_form, held_path, identity, numbers_of};
 use super::tenure_tests::{
     Dir, FIRST_US, Restored, STEP_US, Swap, TAPE, block_commented, doubled, entries,
-    form_functions, furnished, plan, swapped, zeroed,
+    form_functions, function_text, furnished, plan, swapped, zeroed,
 };
-use crate::native::Environment;
+use crate::native::{DmaMode, DmaReport, Environment, IovaMode};
 use crate::storage::BufferArena;
 use crate::storage::owner_fixture::TestPlatform;
 
@@ -383,7 +385,7 @@ fn a_tenure_whose_values_state_another_admitted_directory_is_refused_ahead_of_it
     );
 }
 
-/// `cell_form.rs` and `cell_form.start.rs` must expose identical sequences of unconditional `pub(super)` function signatures. Each parsed top-level function contributes one entry, preserving duplicates.
+/// `cell_form.rs` and `cell_form.start.rs` must expose identical sequences of unconditional function signatures, each `pub(super)` but for `device`, which is `pub(crate)` in both. Each parsed top-level function contributes one entry, preserving duplicates.
 #[test]
 fn the_two_forms_of_the_cell_s_calls_hold_the_same_functions_with_the_same_signatures() {
     let forms = [
@@ -443,6 +445,10 @@ fn the_two_forms_of_the_cell_s_calls_hold_the_same_functions_with_the_same_signa
             "pub(crate) fn guarded() {}\n",
             "guarded: a function other than `pub(super)`",
         ),
+        (
+            "pub(super) fn device() {}\n",
+            "device: a function other than `pub(crate)`",
+        ),
         ("pub(super) fn guarded( {}\n", "the form does not parse"),
         (
             "pub(super) fn guarded() -> bool {\n    core::cfg!(test)\n}\n",
@@ -493,6 +499,73 @@ fn both_forms_of_the_cell_s_calls_hold_the_forward_that_the_kind_s_reads_impl_ex
     let reads = &reads[..reads.find("\n}\n").unwrap()];
     assert!(reads.ends_with("\n\n    super::cell_form::forward_located!();"));
     assert_eq!(kind.matches("forward_located!").count(), 1);
+}
+
+/// The start commit's form names, under `AdmittedDevice`, the type that cell's rig answers `device_dir` with: a borrowed path, where this tree's cell answers a pair. A rig of the module's cases has the name in its signature, so a form that lost the type, or named another, stops its own tree's build. No build of this tree compiles the start form, so the case reads its one type item.
+#[test]
+fn the_start_form_names_the_type_that_its_cell_s_rig_answers_for_its_device_directory() {
+    use syn::spanned::Spanned;
+    let start = include_str!("cell_form.start.rs");
+    let form = syn::parse_file(start).expect("the form parses");
+    let types: Vec<&str> = (form.items.iter())
+        .filter_map(|item| match item {
+            syn::Item::Type(named) => Some((named.vis.span(), named.semi_token.span())),
+            _ => None,
+        })
+        .map(|(first, last)| &start[first.byte_range().start..last.byte_range().end])
+        .collect();
+    assert_eq!(types, ["pub(super) type AdmittedDevice<'d> = &'d Path;"]);
+}
+
+/// The four functions of the forms that build a value of the cell are the same text in both, but for the members that the start commit's cell lacks, each with the one value this tree's form states. No build of this tree compiles the start form, so a member changed in one form alone would give the baseline another rig, bench, plan or record than this tree's and pass every other case here. Where the module is laid over the start commit both texts are the start form, which names none of those members. The tick and the engine budget are held to the start commit's constants, which its rig attaches with. The case reads text: it shows no build of the start form.
+#[test]
+fn both_forms_build_the_cell_s_values_alike_but_for_the_members_the_start_commit_s_cell_lacks() {
+    use super::super::TICK;
+    use super::super::cell::owner::ENGINE_BUDGET;
+    let (compiled, start) = (
+        include_str!("cell_form.rs"),
+        include_str!("cell_form.start.rs"),
+    );
+    let attached = concat!(
+        "        tick: super::super::TICK,\n",
+        "        bounded: false,\n",
+        "        budget: ENGINE_BUDGET,\n",
+    );
+    let lacking = usize::from(compiled != start);
+    for (name, lacked) in [
+        ("rig", attached),
+        ("bench", attached),
+        ("plan", "        fills: None,\n"),
+        ("refused_open", "        clock: Clock::Scripted,\n"),
+    ] {
+        let opened = format!("\npub(super) fn {name}");
+        let [built, stated] = [compiled, start].map(|form| {
+            let text = &form[form.find(&opened).expect(name)..];
+            &text[..text.find("\n}\n").expect(name)]
+        });
+        assert_eq!(built.matches(lacked).count(), lacking, "{name}");
+        assert_eq!(built.replace(lacked, ""), stated, "{name}");
+    }
+    let tick = (TICK.submit_burst, TICK.terminal_burst, TICK.validate_bytes);
+    assert_eq!((tick, ENGINE_BUDGET), ((8, 8, 1 << 20), 1 << 28));
+}
+
+/// The start commit's form of `device` makes the one comparison of the admitted serial that the baseline's executor has, since that commit's cell takes no serial. No build of this tree compiles that form, so the case holds its whole body by its text: the cell's probe, the comparison with the serial that the probe answers, and the refusal in the words that the cases of the two entries expect over either cell. The text shows neither that the form compiles over the start commit nor how it runs there.
+#[test]
+fn the_start_form_refuses_a_volume_whose_probed_serial_is_not_the_admitted_one() {
+    let device = function_text(include_str!("cell_form.start.rs"), "device");
+    let signed = ") -> Result<Device, String> {\n";
+    let (_, body) = device.split_once(signed).expect("the body");
+    let held = r#"    let device = measure::device(&inputs.base(), kind, lock)?;
+    match admitted.is_none_or(|serial| serial == device.serial) {
+        true => Ok(device),
+        false => Err(format!(
+            "the volume's serial reads {:?}, and KESTRIKE_CELL_ADMITTED_SERIAL names another",
+            device.serial
+        )),
+    }
+}"#;
+    assert_eq!(body, held);
 }
 
 /// The start commit's form of the scratch rule takes its trusted user from `libc::geteuid()`, the calling thread's effective user, which the form this build compiles hands the crate's rule, and reads no status file of the process: that file states the users of the thread group's leader, which can be other than the calling thread's, and its text can hold bytes outside UTF-8. No build of this tree compiles that form, so the case holds it by its text: the body of its `scratch_checked` binds `owner` once, to that call, and no code line of the file names `/proc/self/status`. A comment may name the path, so the lines that are comments are left out.
@@ -919,6 +992,29 @@ fn the_frame_that_runs_the_stand_holds_a_deferral_scope_directly_behind_its_abor
     assert!(body.find(guarded).unwrap() < run && run < body.find(ends).unwrap());
 }
 
+/// A panic that leaves a closure over a rig or over the bench, and is caught above the stand, leaves the stop state set, whatever the rig or the bench had read by then: the stand refuses its next rig and its next draw, and a tenure that ends on it keeps its custody. The closures here panic with nothing started, so the state is set for the panic alone. The frame that runs a real stand ends the process at such a panic, so no run of the module gets here.
+#[test]
+fn a_panic_out_of_a_rig_or_the_bench_leaves_the_stand_refused() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    for over_bench in [false, true] {
+        let (plan, dir) = (plan(), Dir::new());
+        let mut lock = OwnerLock::acquire(dir.path()).unwrap();
+        let arena = plan.shape.arena(TestPlatform::heap(4096));
+        let env = Environment::detached();
+        let mut volume = volume(&mut lock, (&env, &arena), &plan, false);
+        let ran = catch_unwind(AssertUnwindSafe(|| match over_bench {
+            true => volume.benched(|_| panic!("made over the bench")),
+            false => volume.rigged(|_| panic!("made over a rig")),
+        }));
+        let ran: Result<Result<(), Cut>, _> = ran;
+        assert!(ran.is_err(), "premise: the panic leaves the stand");
+        assert!(volume.unstopped(), "over the bench: {over_bench}");
+        let unproven = Cut::unproven("a driver's stop is unproven");
+        assert_eq!(volume.rigged(|_| ()), Err(unproven.clone()));
+        assert_eq!(volume.draw(), Err(unproven));
+    }
+}
+
 /// What the cell's bench leaves of its drivers stands in the stand behind it: a bench that left an unproven stop and its I/O figures hands both back, and the stand then refuses its next draw.
 #[test]
 fn the_stand_keeps_what_the_bench_left_of_its_drivers() {
@@ -943,6 +1039,47 @@ fn the_stand_keeps_what_the_bench_left_of_its_drivers() {
     assert_eq!(volume.io, Some(figures));
     let unproven = Cut::unproven("a driver's stop is unproven");
     assert_eq!(volume.draw(), Err(unproven));
+}
+
+/// The sessions a draw left in the stand reach its rigs in their order, one rig's untaken session the next rig, and a rig behind the last finds none. The reports of the drivers the stand started reach each rig and the bench, and what either adds stands in the stand behind it.
+#[test]
+fn the_stand_s_sessions_and_reports_pass_through_its_rigs_and_its_bench() {
+    let (plan, dir) = (plan(), Dir::new());
+    let mut lock = OwnerLock::acquire(dir.path()).unwrap();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let env = Environment::detached();
+    let mut volume = volume(&mut lock, (&env, &arena), &plan, false);
+    let report = |extent: usize| DmaReport {
+        iova_mode: IovaMode::Va,
+        guest_iommu: true,
+        vfio_no_iommu: None,
+        mode: DmaMode::Iommu,
+        extent,
+        page_size: 4096,
+        mappings: 1,
+        verified_pages: 0,
+        physical_pages: 0,
+        translated_bytes: 0,
+    };
+    let drawn = ["first", "second"].map(|code| Err(Refused::new(code)));
+    (volume.drawn, volume.started) = (VecDeque::from(drawn), vec![report(1)]);
+    for (code, extent) in [("first", 1), ("second", 2), ("store", 3)] {
+        let stood: Vec<_> = (1..=extent).map(report).collect();
+        let (taken, held) = volume
+            .rigged(|rig| {
+                let held = rig.started.clone();
+                rig.started.push(report(extent + 1));
+                (rig.authority().err(), held)
+            })
+            .unwrap();
+        assert_eq!((taken, held), (Some(Refused::new(code)), stood));
+    }
+    let held = volume.benched(|held| {
+        held.bench.started.push(report(5));
+        held.bench.started.clone()
+    });
+    let all: Vec<_> = (1..=5).map(report).collect();
+    assert_eq!((&held, &volume.started), (&all, &all));
 }
 
 /// A stand that an unproven driver stop left refuses its draw and every stretch of the capture tenure, and hands the cell's bench the same state, so the five phases start no driver over the arena either; the state stands behind both.

@@ -179,8 +179,9 @@ use crate::failover::report::{
 };
 use crate::failover::rollout::formats::{Family, FormatRefusal, FormatSet, compatible};
 use crate::failover::rollout::grade::{
-    Grade, Lineage, admitted_entries, at_tenure, ended_exit, entry_of, exiting, exiting_entry,
-    grade, graded, in_progress, owner_entry, records, standby_of, target, transfer_entries,
+    Grade, Lineage, Pairs, admitted_entries, at_tenure, ended_exit, entry_of, exiting,
+    exiting_entry, grade, graded, in_progress, owner_entry, pairs_among, records, standby_of,
+    target, transfer_entries,
 };
 use crate::failover::standbys::{MAX_SLOTS, Zone};
 use crate::failover::zone_loop::directory::{Color, MAX_HOSTS, Placement};
@@ -1296,6 +1297,13 @@ impl Admitted {
     fn stood(&self, now_us: u64) -> u64 {
         let here = (self.begun_us).map_or(0, |begun_us| now_us.saturating_sub(begun_us));
         here.saturating_add(self.stood_us)
+    }
+
+    /// Installing `release` ends an unsent, unverified row when `self.action.release()` differs from `Some(release)`.
+    fn ends_unsent(&self, release: u64) -> bool {
+        self.unsent
+            && self.progress == Progress::Unverified
+            && self.action.release() != Some(release)
     }
 
     fn overdue(&self, now_us: u64, bounds: &Bounds) -> bool {
@@ -3637,7 +3645,18 @@ impl Gate {
                 return Some(reason);
             }
         }
-        None
+        let live = |row: &&Admitted| {
+            row.of(started.release.id)
+                && matches!(
+                    row.progress,
+                    Progress::Unverified | Progress::Verified { .. }
+                )
+        };
+        let restarted: BTreeSet<Host> = (self.actions.iter().filter(live))
+            .map(|row| row.action.host)
+            .collect();
+        let beside = pairs_among(&|host| restarted.contains(&host), observation);
+        matches!(beside, Pairs::Withdrawn(_)).then_some(Reason::Withdrawal)
     }
 
     /// Whether an unverified transfer of the gate moves `shard` from the owner and tenure of `before` to `record`'s
@@ -4184,10 +4203,12 @@ impl Gate {
             (started.release.id, started.authorization.wave) == (release.id, wave)
         });
         let renewal = renewed && !rollback && self.wave.as_ref().is_some_and(|held| held.lapsed);
-        let other = (self.unreleased()).any(|action| match action.release() {
-            Some(id) => id != release.id,
-            None => !renewal,
-        });
+        let other = (self.actions.iter())
+            .filter(|row| row.progress == Progress::Unverified && !row.ends_unsent(release.id))
+            .any(|row| match row.action.release() {
+                Some(id) => id != release.id,
+                None => !renewal,
+            });
         if other {
             return Decision::Refused(Reason::Busy);
         }
@@ -4241,6 +4262,14 @@ impl Gate {
         if rollback || !renewed {
             self.changed = false;
             self.began.against = false;
+        }
+        for row in &mut self.actions {
+            if row.ends_unsent(release.id) {
+                row.progress = Progress::Abandoned {
+                    past: false,
+                    spent: true,
+                };
+            }
         }
         if (self.wave.as_ref()).is_none_or(|started| started.release.id != release.id) {
             self.forget(release.id, observation.now_us);
@@ -5541,7 +5570,7 @@ fn shard_halt(fact: &ShardFact<'_>, acted: &dyn Fn(Shard) -> bool) -> Option<Rea
 }
 
 /// An owner entry in present service ([`VolumeEntry::in_service`]) with nothing withheld and no refusal.
-fn usable(entry: &VolumeEntry) -> bool {
+pub(crate) fn usable(entry: &VolumeEntry) -> bool {
     entry.in_service() && !entry.withheld && entry.refusal.is_none()
 }
 
