@@ -1847,7 +1847,8 @@ fn singles(catalog: &Value) -> [(String, String); 2] {
 /// judge turns the run down, and returns `credit`'s judgment of it by the read-only path, over
 /// the receipt that the lane's receipt step saves there. The lane stops at that judgment,
 /// ahead of its `contract` step, so the evidence holds each file that a completed receipt of
-/// the lane binds but `contract.txt`: the pins, the two listings, the passing run of each case that
+/// the lane binds but `contract.txt`: the record of the judged commit, which the lane writes
+/// ahead of its first build, the pins, the two listings, the passing run of each case that
 /// mounts outside the hold, as the lane's script lists them, the suite's output, in which the
 /// test `ok` passes and the test `red` fails under the first test process that the script
 /// names, its exit, a row of peak memory for each such process, the report that the suite's
@@ -1898,7 +1899,9 @@ fn stopped(checkout: &Checkout<'_>, evidence: &Path, ok: &str, red: &str) -> Jud
     let report = format!(
         r#"{{"cfg": "ordinary", "code": 1, "credited": false, "reason": "{TURNED_DOWN}", "targets": {{}}, "rows": []}}"#
     );
+    let commit = format!("{JUDGED}\n");
     for (name, text) in [
+        ("commit.txt", commit.as_str()),
         ("pins.txt", "- rustc 1.99.0\n"),
         ("list.txt", list.as_str()),
         ("ignored.txt", ""),
