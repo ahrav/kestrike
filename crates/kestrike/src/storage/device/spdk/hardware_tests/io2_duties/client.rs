@@ -13,10 +13,12 @@
 //!   complete with anything else ends `Mismatched` over this tree's cell, and so does one that ended incomplete behind a
 //!   byte that is not the object's.
 //! - DECIDED: each flight ends once, at the latest in the first turn that starts [`WAIT_US`] behind the flight's own
-//!   start, but in a client whose link or whose session's opening failed, where each turn is a cut. A flight that ends in
-//!   such a turn is no success. The product's client expires a get by the turn's opening reading. A fill ends as an error
-//!   where the reading that ends its sample stands at its deadline or behind it, though the owner can have published it.
-//!   So does a request that the client took no slot for until then.
+//!   start, but in a client whose link or whose session's opening failed, where each turn is a cut, and beside a later
+//!   request that the client refuses for good, as it does each one behind a lost session: up to that request's own
+//!   deadline each turn is a cut, ahead of its reads. A flight that ends in a turn past its deadline is no success. The
+//!   product's client expires a get by the turn's opening reading. A fill ends as an error where the reading that ends its
+//!   sample stands at its deadline or behind it, though the owner can have published it. So does a request that the client
+//!   took no slot for until then.
 //! - ONE-CLOCK: each reading that a turn and its caller take of the clock stands at or behind the one before it, over the
 //!   client's life. A clock that goes back or does not read is a cut.
 
@@ -264,10 +266,7 @@ impl Flight {
                 if let Some(outcome) = client.put_outcome(id) {
                     // The product's client reads an answer ahead of its own deadlines, so a late one decides the fill
                     // there.
-                    return Some(match late {
-                        true => Outcome::Error,
-                        false => uploaded(outcome),
-                    });
+                    return Some(uploaded(outcome, late));
                 }
                 if !*prepared {
                     // Refused until the owner's authority for the fill is in.
@@ -312,9 +311,11 @@ pub(super) fn fetched(outcome: Fetched, handed: &Handed) -> Outcome {
 }
 
 /// The cell's outcome of a fill that the product's client decided as `outcome`. The owner's status for a fill that did
-/// not publish is a refusal, and a fill whose end no word of the owner settled failed.
-pub(super) fn uploaded(outcome: UploadOutcome) -> Outcome {
+/// not publish is a refusal, and a fill whose end no word of the owner settled failed. So did each one whose end was read
+/// `late`, at its deadline or behind it.
+pub(super) fn uploaded(outcome: UploadOutcome, late: bool) -> Outcome {
     match outcome {
+        _ if late => Outcome::Error,
         UploadOutcome::Published => Outcome::Acked,
         UploadOutcome::Failed(_) => Outcome::Refused,
         UploadOutcome::NotStarted | UploadOutcome::Unknown => Outcome::Error,

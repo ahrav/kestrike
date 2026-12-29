@@ -124,8 +124,9 @@ impl<'r> Front<'r> {
     /// # Errors
     ///
     /// The cut names a clock that does not read or goes back, a row that states no time in an open tape, a load's fill
-    /// that failed, a flight of another front, or a count of flights that is none or passes the owner's PUTs, or it is
-    /// the client's or `take`'s own. A cut front answers the same cut from then on.
+    /// that failed, a client that holds another number of flights than the front has standing, or a count of flights that
+    /// is none or passes the owner's PUTs, or it is the client's or `take`'s own. A cut front answers the same cut from
+    /// then on.
     pub(super) fn step(
         &mut self,
         client: &mut TapeClient<'_>,
@@ -151,8 +152,12 @@ impl<'r> Front<'r> {
             let why = format!("front: {flights} flights over an owner of {puts} PUTs");
             return Err(Cut::new(why));
         }
-        if client.in_flight() != self.standing {
-            return Err(Cut::new("front: the client holds another front's flights"));
+        let (held, standing) = (client.in_flight(), self.standing);
+        if held != standing {
+            let why = format!(
+                "front: the client's count of flights is {held} and the front's {standing}"
+            );
+            return Err(Cut::new(why));
         }
         self.turned(client, clock, take)?;
         let standing = self.standing;

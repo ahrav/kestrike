@@ -372,7 +372,8 @@ fn one_other_byte_in_any_fragment_is_no_hit() {
 /// it. A refusal and a failure stand apart, and neither is a success: a get's refusal is the owner's pressure ahead of
 /// any byte, and behind handed-out bytes the same status is a failure. A get that handed out other bytes than the
 /// object's, or more than its last one, is counted with the failed gets, whether it ended complete or not. The split
-/// counts for a complete get alone.
+/// counts for a complete get alone. A fill whose end is read at its deadline or behind it failed, whatever the end: a
+/// refusal among them, so a load does not send such a fill again.
 #[test]
 fn an_end_that_is_no_success_counts_as_refused_or_failed_and_as_no_hit_or_acknowledged_fill() {
     let pressure = Status::ReadOpsPressure;
@@ -459,7 +460,8 @@ fn an_end_that_is_no_success_counts_as_refused_or_failed_and_as_no_hit_or_acknow
             one(|c| &mut c.fills_failed),
         ),
     ] {
-        assert_eq!(uploaded(end), outcome, "{end:?}");
+        assert_eq!(uploaded(end, false), outcome, "{end:?}");
+        assert_eq!(uploaded(end, true), Outcome::Error, "{end:?} read late");
         assert_eq!(counted(Op::Fill, outcome), count, "{end:?}");
     }
 }

@@ -495,7 +495,7 @@ fn a_row_starts_at_the_first_step_of_its_time_and_the_first_cut_ends_a_front() {
         assert_eq!(client.in_flight(), 0, "a row ahead of its time");
         assert_eq!(step(&mut tape, client, at + 10), Ok(false));
         assert_eq!(client.in_flight(), 1, "a row at its time");
-        let why = Cut::new("front: the client holds another front's flights");
+        let why = Cut::new("front: the client's count of flights is 1 and the front's 0");
         assert_eq!(step(&mut idle, client, at + 10), Err(why));
         for at in [at + 9, at + 10] {
             assert_eq!(step(&mut tape, client, at), Err(Cut::new("clock")));
