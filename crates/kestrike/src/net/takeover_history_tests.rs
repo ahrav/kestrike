@@ -7621,6 +7621,7 @@ fn the_owner_entry_reads_a_warm_loads_retention_account_and_its_refusal() {
         suffix_tails: 0,
         suffix_dropped: 0,
         suffix_unread: 0,
+        suffix_wide: None,
         slot_superseded: 0,
         slot_withheld: 0,
     };

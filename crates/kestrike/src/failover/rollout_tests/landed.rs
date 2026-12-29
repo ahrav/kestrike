@@ -69,8 +69,8 @@ const TABLE: &[Row] = &[
     ("Frame", (4, 4), (4, 4)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 5), (5, 5)),
-    ("Link", (10, 13), (13, 13)),
-    ("Report", (9, 12), (12, 12)),
+    ("Link", (10, 14), (13, 13)),
+    ("Report", (9, 13), (12, 12)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -661,8 +661,11 @@ fn this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_
     };
     let (link, report) = (Family::Link, Family::Report);
     let written = current.versions(link).writes.0;
-    assert_eq!(current.versions(link), reads(written - 3, written, written));
-    assert_eq!(current.versions(report), reads(9, 12, 12));
+    assert_eq!(
+        current.versions(link),
+        reads(written - 3, written + 1, written)
+    );
+    assert_eq!(current.versions(report), reads(9, 13, 12));
     let with = |link: Versions, report: Versions| {
         let mut rows = Family::ALL.map(|family| current.versions(family));
         rows[Family::Link.position()] = link;
@@ -709,7 +712,7 @@ fn this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_
             "a rollback onto this build, under the earlier build's agent"
         );
     }
-    let apart = with(Versions::one(written + 1), current.versions(report));
+    let apart = with(Versions::one(written + 2), current.versions(report));
     let neither = FormatRefusal::PresentReads(link);
     assert_eq!(compatible(&current, &apart, false), Err(neither));
     assert_eq!(compatible(&apart, &current, false), Err(neither));
@@ -754,31 +757,32 @@ fn a_family_of_the_table_holds_one_landed_row_or_enters_with_the_table_s_row() {
 
 #[test]
 fn an_owed_break_excuses_a_refusal_between_its_two_rows_alone() {
-    let now = FormatSet::current().versions(Family::Report);
+    let now = FormatSet::current().versions(Family::Frame);
     let last = (BREAKS.iter()).find_map(|each| match each.migration {
-        Migration::Owed { before, after, .. } if each.family == "Report" && after == now => {
+        Migration::Owed { before, after, .. } if each.family == "Frame" && after == now => {
             Some(before)
         }
         _ => None,
     });
-    let before = last.expect("the report's last step is an owed break");
+    let before = last.expect("the frame's last step is an owed break");
     let (from, to) = (before.writes.1, now.writes.1);
     assert_eq!((before.writes, now.writes), ((from, from), (to, to)));
-    let landed = with_rows("Report", before.reads, before.writes);
+    let landed = with_rows("Frame", before.reads, before.writes);
     assert_eq!(unrecorded(&landed, &BREAKS), [""; 0]);
     let unexcused = [format!(
-        "Report {from} to {to} is refused with no break that holds its two rows"
+        "Frame {from} to {to} is refused with no break that holds its two rows"
     )];
-    assert_eq!(unrecorded(&with_row("Report", from), &BREAKS), unexcused);
+    let wider = (from - 1, from);
     assert_eq!(
-        unrecorded(
-            &with_rows("Report", before.reads, (from - 1, from)),
-            &BREAKS
-        ),
+        unrecorded(&with_rows("Frame", wider, before.writes), &BREAKS),
+        unexcused
+    );
+    assert_eq!(
+        unrecorded(&with_rows("Frame", wider, wider), &BREAKS),
         unexcused
     );
     let without: Vec<Break> = (BREAKS.into_iter())
-        .filter(|each| !(each.family == "Report" && each.step() == (from, to)))
+        .filter(|each| !(each.family == "Frame" && each.step() == (from, to)))
         .collect();
     assert_eq!(unrecorded(&landed, &without), unexcused);
 }
