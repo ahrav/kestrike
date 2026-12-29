@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -7,12 +9,15 @@ use super::ops::{Class, Compare, Op};
 use super::peer::{Peer, Setup, Wire};
 use crate::net::owner_tests::{OWNER, PRINCIPALS, entries, packet_arena};
 use crate::net::put_tests::fenced_coverage;
-use crate::net::{Bundle, DropReason, Keys, Owner, PacketPool};
+use crate::net::{
+    Bundle, DatagramError, Datagrams, DropReason, HEADER_LEN, Header, KIND_AT, Keys, Kind,
+    Outgoing, Owner, PacketLease, PacketPool, Received, parse,
+};
 use crate::storage::owner_fixture::{Device, SimControl, SimDisk, TestPlatform, arena, storage};
 use crate::storage::store::Client as StoreClient;
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store_tests::seeded_under;
-use crate::storage::{EngineBudget, PoolKind};
+use crate::storage::{Crc32c, EngineBudget, PoolKind};
 
 const PATIENCE: Duration = Duration::from_secs(30);
 const CLASSES: [Class; 2] = [
@@ -29,11 +34,54 @@ const LARGE: u32 = 20_010;
 const SMALL: u32 = 900;
 
 struct Scene<'p, 's, 'a, 'm> {
-    owner: Owner<'s, 'a, 'm, TestPlatform, SimDisk, Memory<'a>>,
+    owner: Owner<'s, 'a, 'm, TestPlatform, SimDisk, Tapped<'a>>,
     control: SimControl,
     coverage: Option<StoreClient<Shared, MemLog>>,
     peer: Peer<'p>,
     rings: Arc<Rings>,
+    seen: Rc<RefCell<Vec<(Header, u32)>>>,
+}
+
+/// The owner's end of the rings, which keeps the header and the body checksum of each frame the owner receives.
+struct Tapped<'a> {
+    inner: Memory<'a>,
+    seen: Rc<RefCell<Vec<(Header, u32)>>>,
+}
+
+impl<'a> Datagrams<'a> for Tapped<'a> {
+    fn receive<'p>(
+        &mut self,
+        pool: &'p PacketPool<'a>,
+        into: &mut [Option<PacketLease<'p>>],
+        meta: &mut [Received],
+    ) -> Result<usize, DatagramError> {
+        let count = self.inner.receive(pool, into, meta)?;
+        for lease in into[..count].iter().flatten() {
+            let bytes = lease.bytes();
+            let packed = bytes[KIND_AT] == Kind::Get as u8;
+            for frame in bytes.chunks(if packed { HEADER_LEN } else { bytes.len() }) {
+                let frame = parse(Crc32c::detect(), frame, false).expect("a canonical frame");
+                (self.seen.borrow_mut()).push((frame.header(), frame.body_crc()));
+            }
+        }
+        Ok(count)
+    }
+
+    fn rx_ring(&self) -> u32 {
+        self.inner.rx_ring()
+    }
+
+    fn rx_drawn(&self) -> u64 {
+        self.inner.rx_drawn()
+    }
+
+    fn reclaim(&mut self) {
+        self.inner.reclaim();
+    }
+
+    fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
+        self.inner.send(batch)
+    }
 }
 
 impl Scene<'_, '_, '_, '_> {
@@ -129,7 +177,11 @@ fn scene<R>(asked: Asked, body: impl FnOnce(Scene<'_, '_, '_, '_>) -> R) -> R {
         put: &PRINCIPALS,
     };
     let rings = Rings::new(asked.rings.0, asked.rings.1);
-    let transport = Memory::over(Arc::clone(&rings));
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let transport = Tapped {
+        inner: Memory::over(Arc::clone(&rings)),
+        seen: Rc::clone(&seen),
+    };
     let mut budget = EngineBudget::new(1 << 26);
     let mut owner = Owner::start(OWNER, bundle, keys, transport, &receive, &mut budget)
         .map_err(|refused| refused.error)
@@ -169,6 +221,7 @@ fn scene<R>(asked: Asked, body: impl FnOnce(Scene<'_, '_, '_, '_>) -> R) -> R {
             coverage,
             peer: Peer::start(scope, setup).expect("the peer's thread starts"),
             rings,
+            seen,
         })
     })
 }
@@ -275,7 +328,7 @@ fn an_owner_stopped_under_way_gets_its_buffers_back_and_each_send_an_answer() {
             .shutdown()
             .map_err(|_| "blockers")
             .expect("a drained owner");
-        assert_eq!(shutdown.transport.stop(), Ok(()));
+        assert_eq!(shutdown.transport.inner.stop(), Ok(()));
         let begun = Instant::now();
         while !peer.take(&mut answers).expect("the peer stands") {
             assert!(begun.elapsed() < PATIENCE, "every send is answered");
@@ -287,4 +340,68 @@ fn an_owner_stopped_under_way_gets_its_buffers_back_and_each_send_an_answer() {
         assert_eq!(peer.stop(), Ok(()));
         drop(rings);
     });
+}
+
+/// Every header field and body checksum is equal but for those that name the session, the send's sequence, the request
+/// and the owner's fill serial. A frame that equals an earlier one counts once, a resend among them. An ACK ahead of the last fragment follows from how the fragments
+/// fell into the peer's turns, as an ACK's grant does, so the case compares the last ACK of a get without its grant.
+#[test]
+fn both_peers_send_the_same_frames_for_the_same_requests() {
+    let sent = [false, true].map(|ahead| {
+        scene(Asked { ahead, ..PLAIN }, |mut scene| {
+            ready(&mut scene);
+            scene.seen.borrow_mut().clear();
+            for (op, class) in [
+                (Op::Fill, 0),
+                (Op::Get, 0),
+                (Op::Invalidate, 0),
+                (Op::Get, 0),
+                (Op::Fill, 1),
+                (Op::Get, 1),
+            ] {
+                scene.answered(&[send(op, 1 + class, class)]);
+            }
+            scene.turn_until(|scene| {
+                let seen = scene.seen.borrow();
+                seen.last().is_some_and(|(last, _)| last.kind == Kind::Ack)
+            });
+            let mut frames: Vec<(Header, u32)> = Vec::new();
+            for (header, crc) in scene.seen.borrow().iter() {
+                let ack = header.kind == Kind::Ack;
+                let frame = (
+                    Header {
+                        grant: if ack { 0 } else { header.grant },
+                        owner_nonce: [0; 16],
+                        client_nonce: [0; 16],
+                        sequence: 0,
+                        request: 0,
+                        allocation: 0,
+                        epoch: 0,
+                        tag: [0; 16],
+                        ..*header
+                    },
+                    *crc,
+                );
+                if !(ack && header.index < header.count) && !frames.contains(&frame) {
+                    frames.push(frame);
+                }
+            }
+            frames
+        })
+    });
+    let order: Vec<_> = sent[0].iter().map(|(header, _)| header.kind).collect();
+    let fill = |count| {
+        [Kind::PutBegin, Kind::PutPrepare]
+            .into_iter()
+            .chain(std::iter::repeat_n(Kind::PutData, count))
+    };
+    let read = [Kind::Get, Kind::Ack];
+    let expected: Vec<_> = fill(3)
+        .chain(read)
+        .chain([Kind::Invalidate])
+        .chain(fill(1))
+        .chain(read)
+        .collect();
+    assert_eq!(order, expected);
+    assert_eq!(sent[1], sent[0]);
 }
