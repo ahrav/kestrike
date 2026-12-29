@@ -1,4 +1,5 @@
-//! The plan of a duties' tenure: its layout, and the storage, the capture policy and the endpoint over it.
+//! The plan of a duties' tenure: its layout, the storage and the capture policy over it, and the host's side, which is the
+//! attach, the arena and the endpoint of the owner that the module's tree deploys for the kind.
 //!
 //! - ONE-EXTENT: every class of the shape fits one extent's payload, so the storage carries no sequence arena, which
 //!   `Duties::capturing` refuses, and each pool slot takes one checkpoint row.
@@ -19,24 +20,26 @@
 
 use super::super::cell::ops::{Class, SHARDS};
 use super::super::cell::owner::{CHUNK_LEN, ENGINE_BUDGET, Shape};
-use super::super::cell::shape::{Dry, Planner, Record};
+use super::super::cell::shape::{Dry, Planner};
 use super::super::gated::owner::BOUNDS;
 use super::host_form;
 use crate::failover::records::{Layout, MAX_ROOT_UNIT, MIN_SLOTS, prefix_floor, slot_units};
 use crate::index::{IndexConfig, Ratio, ShardLimits};
-use crate::net::{BUFFERS_PER_READ, MAX_REQUEST_SLOTS, OwnerConfig};
+use crate::net::OwnerConfig;
 use crate::storage::layout::ObjectGeometry;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::{
     BufferArena, CaptureConfig, CapturePolicy, CpuSet, EXTENT_PAYLOAD, EngineBudget, IO_UNIT,
     PlacementConfig, PoolKind, RecordConfig, ReservationLimits, ServingAuthority, Storage,
-    StorageConfig, Volume,
+    StorageConfig, TickConfig, ValidatedBufferConfig, Volume,
 };
 
-/// The shape record of a tenure at a concurrency of 8, in working values. Its 16 read operations take 20 response
-/// buffers, which back 10 request slots at two buffers a read: 8 PUTs and a reserve of 2 for GETs. The cell's values
-/// for a shape with no record back 6 slots at that concurrency.
+/// The shape record of a tenure at a concurrency of 8, in working values, which a plan runs in the start commit's tree. In
+/// this one the attach of the host's plan takes its place ([`host_form::host`]).
+///
+/// Its 16 read operations take 20 response buffers, which back 10 request slots at two buffers a read: 8 PUTs and a reserve
+/// of 2 for GETs. The cell's values for a shape with no record back 6 slots at that concurrency.
 pub(super) const RECORD: &str = r#"{"read_ops":16,"read_commands":4,"read_ahead":0,"buffer_bytes":16384,"table_depth":16,"metadata_commands":1}"#;
 
 /// The time behind one pass's start at which the next one comes due, which in this tree asks a change since the
@@ -96,12 +99,84 @@ fn charges(shape: &Shape) -> Result<Charges, String> {
     })
 }
 
+/// What the caller of a plan states of its volume and of the driver. A measure takes the rates from its gate and a case
+/// states its own.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Asked {
+    /// The operations and the bytes that the volume is provisioned to complete in a second.
+    pub(super) rates: (u64, u64),
+    pub(super) limits: ReservationLimits,
+}
+
+/// An owner's places for live PUTs, which its two classes hold apart, and the one client's share of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Places {
+    pub(super) large: u32,
+    pub(super) small: u32,
+    pub(super) client_large: u32,
+    pub(super) client_small: u32,
+}
+
+/// What a plan was asked for and what its owner runs at, for the caller's record. A member is `None` where the module's tree
+/// has nothing of the kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Stated {
+    /// The operations and the bytes a second that the host planned from.
+    pub(super) rates: Option<(u64, u64)>,
+    /// The requests that the shape's caller keeps in flight, which is no member of the owner.
+    pub(super) load: u32,
+    pub(super) places: Places,
+    /// The fragments of a get's window and of a PUT's.
+    pub(super) windows: (u32, u32),
+    /// The packets of the owner's receive pool, and those of them that it keeps from data use.
+    pub(super) pool: (u32, u32),
+    /// The bytes that one write joins at most.
+    pub(super) write_join: Option<u32>,
+    /// The datagrams that one poll receives and sends at most.
+    pub(super) batch: u32,
+    /// The bytes that one turn copies out of packets at most.
+    pub(super) copy_bytes: usize,
+    /// The commands that one poll of the storage submits, the ends that it applies and the bytes that it checks, at most.
+    pub(super) poll: TickConfig,
+    /// The writes that stand open at the device at once at most.
+    pub(super) open_writes: Option<u32>,
+    /// The commands that the command table holds.
+    pub(super) depth: u16,
+}
+
+/// The host's side of a plan: what the owner that the module's tree deploys for the kind gives a shape.
+#[derive(Debug, Clone)]
+pub(super) struct Host {
+    /// The shape under the record of the attach that this owner runs, which the rig is built from too.
+    pub(super) shape: Shape,
+    /// The pools of this owner's arena, on the node of the shape's owner CPU.
+    pub(super) arena: ValidatedBufferConfig,
+    /// This owner's endpoint for one client. Its places for live PUTs are the host's, and what a caller keeps in flight is
+    /// the shape's concurrency, which is no member of it.
+    pub(super) owner: OwnerConfig,
+    /// The endpoint's places for live PUTs.
+    pub(super) places: Places,
+    /// The packets of the arena's receive pool that the endpoint keeps from data use.
+    pub(super) reserve: u32,
+    /// The live requests that the storage holds leases and object rights for.
+    pub(super) requests: u32,
+    /// The rates that this side of the plan was made from, and the join of its attach.
+    pub(super) rates: Option<(u64, u64)>,
+    pub(super) write_join: Option<u32>,
+    /// The storage poll of the attach, and its bound on the writes that stand open.
+    pub(super) poll: TickConfig,
+    pub(super) open_writes: Option<u32>,
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct Plan {
-    shape: Shape,
+    pub(super) host: Host,
+    /// The limits of the driver that the host's side was planned for.
+    pub(super) limits: ReservationLimits,
     /// The volume record's layout. Its entries are the pool's slots.
     pub(super) layout: Layout,
-    /// The units of retired objects at which the storage refuses a fill: one largest object for each PUT in flight.
+    /// The units of retired objects at which the storage refuses a fill: one largest object for each PUT that the owner
+    /// admits at once, a small one's place among them.
     retired_units: u64,
     /// The least time between two unit writes of a pass. A caller that asks passes of another length sets another
     /// pace: over a simulated device a pass of a small pool ends in about a millisecond at the plan's own.
@@ -109,9 +184,6 @@ pub(super) struct Plan {
     /// Whether the tenure times a span. Its helpers' pools are then polled as a shipped build polls them, where a test
     /// build's poll waits for a running job, so that a case can count its turns.
     pub(super) timed: bool,
-    /// The small puts that the endpoint admits at once, as [`host_form::classes`] sets them. At 0 the owner counts each
-    /// put as a large one, which keeps the start commit's admission.
-    pub(super) small_puts: u32,
 }
 
 impl Plan {
@@ -132,22 +204,22 @@ impl Plan {
     /// holds one block for each fill, since the log may seal a block behind every record, and the margins of the
     /// suffix bounds.
     ///
+    /// The host's side of the plan comes from the tree that the module is built in ([`host_form::host`]), for the shape and
+    /// what its caller states in `asked`.
+    ///
     /// # Errors
     ///
-    /// The text names the shape's member or the count that no layout holds, resident counts that are not the shape's, a
-    /// record that asks joined writes, which the plan's storage makes none of, or the payload that the residents fill
-    /// past the low watermark.
-    pub(super) fn new(
+    /// The text names the shape's member or the count that no layout holds, resident counts that are not the shape's, the
+    /// host's refusal of the shape at the rates of `asked`, a load that passes the client's share of the owner's places for
+    /// large PUTs, whose fills the owner would refuse for want of one, or the payload that the residents fill past the low
+    /// watermark.
+    pub(super) fn over(
         shape: &Shape,
         residents: &[u64],
         fills: u64,
         passes: u32,
+        asked: &Asked,
     ) -> Result<Self, String> {
-        // The record's JSON holds the member only where it asks a join, and the start commit's `Values` has no such field.
-        let joins = |record: &Record| record.json().get("write_join").is_some();
-        if shape.record.as_ref().is_some_and(joins) {
-            return Err("write_join: the plan's storage joins no writes".to_owned());
-        }
         let largest = shape.largest()? as u64;
         if largest > EXTENT_PAYLOAD {
             return Err(format!(
@@ -163,7 +235,14 @@ impl Plan {
                 shape.classes.len()
             ));
         }
-        let puts = u64::from(shape.concurrency);
+        let host = host_form::host(shape, asked)?;
+        let (load, share) = (shape.concurrency, host.places.client_large);
+        if share < load {
+            return Err(format!(
+                "rates: a load of {load} passes the client's {share} places for large PUTs"
+            ));
+        }
+        let puts = u64::from(host.owner.put.puts);
         let retired_units = puts * charges.capped;
         let entries = (shape.keys)
             .checked_add(puts + retired_units / charges.least + 1)
@@ -195,13 +274,54 @@ impl Plan {
             ));
         }
         Ok(Self {
-            shape: shape.clone(),
+            host,
+            limits: asked.limits,
             layout,
             retired_units,
             paced_unit_ns: PACED_UNIT_NS,
             timed: false,
-            small_puts: 0,
         })
+    }
+
+    /// The shape that the plan runs, which its rig is built from.
+    pub(super) fn shape(&self) -> &Shape {
+        &self.host.shape
+    }
+
+    /// What the plan was asked for and what the tenure's owner runs at: the endpoint, the pool and the attach that
+    /// [`tenure`](super::tenure::tenure) starts from this plan, so it holds ahead of the tenure and while it serves.
+    pub(super) fn stated(&self) -> Stated {
+        let (host, owner) = (&self.host, &self.host.owner);
+        Stated {
+            rates: host.rates,
+            load: host.shape.concurrency,
+            places: host.places,
+            windows: (owner.caps.window, owner.put.window),
+            pool: (host.arena.pool(PoolKind::PacketReceive).count, host.reserve),
+            write_join: host.write_join,
+            batch: owner.batch,
+            copy_bytes: owner.put.copy_bytes,
+            poll: host.poll,
+            open_writes: host.open_writes,
+            depth: host.shape.values().table_depth,
+        }
+    }
+
+    /// The arena of a rig for this plan, on `platform`: a case's on a heap and a device's on huge pages.
+    ///
+    /// # Errors
+    ///
+    /// The text names the arena's refusal.
+    pub(super) fn arena(
+        &self,
+        platform: TestPlatform,
+    ) -> Result<BufferArena<TestPlatform>, String> {
+        BufferArena::initialize(
+            &self.host.arena,
+            platform,
+            &mut EngineBudget::new(usize::MAX),
+        )
+        .map_err(|error| format!("arena: {error:?}"))
     }
 
     /// Holds a rig to what the plan and a driver of `limits` ask of it: `cap`, the bytes the owner may write, its
@@ -219,13 +339,13 @@ impl Plan {
         arena: &BufferArena<TestPlatform>,
         limits: ReservationLimits,
     ) -> Result<(), String> {
-        let bytes = self.shape.bytes;
+        let bytes = self.host.shape.bytes;
         if bytes > cap {
             return Err(format!(
                 "bytes: the plan's {bytes} pass the rig's cap of {cap}"
             ));
         }
-        let (values, reserving) = (self.shape.values(), limits.commands());
+        let (values, reserving) = (self.host.shape.values(), limits.commands());
         let depth = u64::from(planner.table_depth);
         let burst = u64::from(planner.tick.submit_burst.max(planner.tick.terminal_burst));
         // A write needs a slot beside every read, metadata and reservation command.
@@ -242,9 +362,10 @@ impl Plan {
                 values.table_depth
             ));
         }
-        let (asked, pools) = (self.shape.pools()?, arena.config());
-        for kind in PoolKind::STORAGE {
-            let (asked, held) = (asked.pool(kind), pools.pool(kind));
+        let pools = arena.config();
+        let asked = PoolKind::ALL.map(|kind| self.host.arena.pool(kind));
+        for asked in asked.into_iter().filter(|asked| asked.count > 0) {
+            let held = pools.pool(asked.kind);
             if held.count < asked.count || held.buffer_len != asked.buffer_len {
                 return Err(format!(
                     "arena: the plan asks {asked:?}, and the rig holds {held:?}"
@@ -279,7 +400,7 @@ impl Plan {
     /// read commands and the read-ahead, the tick's fields, the buffers' lengths against the record's chunk, the free
     /// maintenance and reservation buffers against their commands, and the receive buffers that are not retired against
     /// the fills. What rests on the driver's own reports, and the charge of the owner's start, stay with the attach and
-    /// that start.
+    /// that start. It takes no other limits than the plan was asked at, since the host's command table follows them.
     ///
     /// # Errors
     ///
@@ -290,7 +411,13 @@ impl Plan {
         arena: &BufferArena<TestPlatform>,
         (planner, limits): (&Planner, ReservationLimits),
     ) -> Result<(), String> {
-        let disk = Dry::new(self.shape.bytes, &self.shape.values(), limits)
+        if limits != self.limits {
+            return Err(format!(
+                "attach: the plan was asked at {:?}, and the driver has {limits:?}",
+                self.limits
+            ));
+        }
+        let disk = Dry::new(self.host.shape.bytes, &self.host.shape.values(), limits)
             .map_err(|error| format!("attach: {error}"))?;
         let charge = Volume::attach_charge(
             storage,
@@ -315,31 +442,34 @@ impl Plan {
     /// The text names the read of the thread's affinity, or the refusal of the shape's payload under the layout, of a
     /// configuration, or of the storage's initialization.
     pub(super) fn storage(&self) -> Result<Storage<TestPlatform>, String> {
-        let (shape, slots) = (&self.shape, self.layout.entries as usize);
+        let (shape, slots) = (&self.host.shape, self.layout.entries as usize);
         let payload = shape.payload(&self.layout)?;
         let cpus = match shape.cpus {
             Some(cpus) => cpus.recovery(),
             None => CpuSet::current().map_err(|error| format!("cpus: the affinity: {error}"))?,
         };
-        let mut volume = host_form::volume_on(cpus, payload, self.layout.units, slots);
+        let values = shape.values();
+        let mut volume = host_form::volume_on(cpus, payload, self.layout.units, slots, &values);
         volume.record.chunk_len = CHUNK_LEN;
         volume.reserve_units = RESERVE_UNITS;
         let retired = self.retired_units;
         volume.maintenance = Some(host_form::watermarks(low_units(retired), retired));
-        let values = shape.values();
         volume.read_ops = values.read_ops;
         volume.read_commands = values.read_commands;
         volume.read_ahead = values.read_ahead;
         volume.metadata_commands = values.metadata_commands;
-        let concurrency = shape.concurrency as usize;
+        let (puts, requests) = (
+            self.host.owner.put.puts as usize,
+            self.host.requests as usize,
+        );
         let (metadata_cap, body_cap) = caps(&shape.classes);
         let config = StorageConfig {
             page_size: 4096,
             engine_budget: ENGINE_BUDGET,
             body_cap,
             metadata_cap: Some(metadata_cap),
-            lease_limit: 2 * concurrency + 16,
-            object_rights: (concurrency + 1).max(8),
+            lease_limit: 2 * requests + 16,
+            object_rights: (requests + 1).max(8),
             reader_limit: 2,
             volume,
         };
@@ -347,7 +477,7 @@ impl Plan {
             .validate()
             .map_err(|error| format!("storage config: {error:?}"))?;
         let limits = [slots; SHARDS];
-        let fills = [concurrency; SHARDS];
+        let fills = [puts; SHARDS];
         let index = IndexConfig {
             shards: ShardLimits::Explicit(&limits),
             load: Ratio {
@@ -393,45 +523,5 @@ impl Plan {
         let now_ns = now_us.saturating_mul(1_000);
         CapturePolicy::new(config, now_ns, &mut EngineBudget::unlimited())
             .map_err(|error| format!("capture policy: {error:?}"))
-    }
-
-    /// The owner's endpoint for one client with as many flights as the shape's concurrency, each a GET or a PUT, over an
-    /// arena of `buffers` response buffers. Every request slot is backed by a read's record and buffers, which the start
-    /// commit's owner asks of all its slots, and the slots beside the PUTs are the reserve for GETs. The slots stay
-    /// within the request table's bound, which is the wire's as well. The reply ring holds at least one entry for each
-    /// slot, which suffices since the floor of the owner's start counts no more than the PUTs, the parked GETs and the GETs
-    /// waiting on reads of one peer, each of which holds one of that peer's request slots.
-    ///
-    /// # Errors
-    ///
-    /// `read_ops` with the counts, where the lesser of the reads that the shape and the arena back and of the request
-    /// table's bound leaves no slot beside the PUTs, or `buffer_bytes`, where one write of the record's buffers passes
-    /// the bytes that the endpoint submits in a turn, which the owner's start refuses.
-    pub(super) fn endpoint(&self, buffers: u32) -> Result<OwnerConfig, String> {
-        let (values, puts) = (self.shape.values(), self.shape.concurrency);
-        let held = BUFFERS_PER_READ + u32::from(values.read_ahead);
-        let backed = values.read_ops.min(buffers / held);
-        let slots = backed.min(MAX_REQUEST_SLOTS);
-        if slots <= puts {
-            return Err(format!(
-                "read_ops: {backed} read-backed request slots under a table of {MAX_REQUEST_SLOTS} leave none for a GET beside {puts} PUTs"
-            ));
-        }
-        let mut config = crate::net::owner_tests::OWNER;
-        let turn = config.put.command_bytes;
-        if values.buffer_bytes as usize > turn {
-            return Err(format!(
-                "buffer_bytes: a write of {} bytes passes the endpoint's {turn} a turn",
-                values.buffer_bytes
-            ));
-        }
-        (config.request_slots, config.peer_requests) = (slots, slots);
-        (config.get_reserve, config.peer_get_reserve) = (slots - puts, slots - puts);
-        (config.caps.slots, config.serve.slots) = (slots, slots);
-        config.serve.replies = config.serve.replies.max(slots);
-        (config.put.puts, config.put.peer_puts) = (puts, puts);
-        config.put.run_waiters = puts;
-        host_form::classes(&mut config.put, self.small_puts);
-        Ok(config)
     }
 }

@@ -28,7 +28,6 @@ use super::tenure::{TICKS, tenure};
 use super::tenure_tests::doubled;
 use crate::bind::authority_tests::{owner_records, owner_setup};
 use crate::host::Exit;
-use crate::net::owner_tests::OWNER;
 use crate::storage::WAIT_RECOVERY;
 use crate::storage::owner_fixture::TestPlatform;
 
@@ -106,8 +105,8 @@ pub(super) struct Run {
     pub(super) timed: bool,
     /// The most requests that stand at once.
     pub(super) flights: usize,
-    /// The small puts that the owner admits at once, and none where it counts each put as a large one.
-    pub(super) small_puts: u32,
+    /// What the case changes of the plan that the tenure runs.
+    pub(super) change: fn(&mut Plan),
     /// The time on the case's clock from the tenure's first turn at which it is stopped, whatever the span does.
     pub(super) patience: Duration,
     /// Whether the case's watch asks for the passes in its first call, ahead of the span.
@@ -118,7 +117,7 @@ pub(super) const RUN: Run = Run {
     pace_ms: None,
     timed: true,
     flights: 8,
-    small_puts: 0,
+    change: |_| {},
     patience: PATIENCE,
     early: false,
 };
@@ -148,14 +147,14 @@ pub(super) fn played(
         pace_ms,
         timed,
         flights,
-        small_puts,
+        change,
         patience,
         early,
     }: Run,
 ) -> Ran {
     let mut plan = Plan::new(shape, residents, 2 * shape.keys, 128).unwrap();
     plan.timed = timed;
-    plan.small_puts = small_puts;
+    change(&mut plan);
     if let Some(pace_ms) = pace_ms {
         plan.paced_unit_ns = pace_ms * 1_000_000;
     }
@@ -179,8 +178,8 @@ pub(super) fn played(
     };
     let mut span = HitSpan::new(played, (&header(), "a-run", 1 << 20)).unwrap();
     let setup = owner_setup();
-    let arena = shape.arena(TestPlatform::heap(4096));
-    let mut rig = Sim::shaped(&arena, shape);
+    let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
+    let mut rig = Sim::shaped(&arena, plan.shape());
     let (mut namings, mut named) = (Vec::new(), None);
     let (mut turns, mut behind) = (Vec::new(), false);
     let (mut ahead, mut counts) = (HashSet::new(), (None, None));
@@ -327,14 +326,14 @@ fn a_span_over_passes_back_to_back_prints_the_hit_row_with_its_bound_and_its_cou
         "{flight:?}"
     );
     assert_eq!(left.waits, Some(false));
-    let [small_puts, ..] = host_form::classes(&mut { OWNER.put }, 0);
+    let holds = host_form::rest_ns().is_some();
     for figures in &span.reported {
         let names: Vec<&String> = figures.as_object().unwrap().keys().collect();
         assert_eq!(names, host_form::REPORTED);
-        assert_eq!(figures["refused_class"], json!(small_puts.map(|_| 0)));
-        assert_eq!(figures["lends"], json!(small_puts.map(|_| true)));
+        assert_eq!(figures["refused_class"], json!(holds.then_some(0)));
+        assert_eq!(figures["lends"], json!(holds.then_some(true)));
         let nulls = names.iter().filter(|name| figures[name.as_str()].is_null());
-        assert_eq!(nulls.count(), small_puts.map_or(names.len(), |_| 0));
+        assert_eq!(nulls.count(), if holds { 0 } else { names.len() });
     }
     let sampled = phase(text, "steady");
     let count = rows.len() as u64;
@@ -550,8 +549,8 @@ impl Drop for Restored {
 fn the_passes_are_read_in_the_call_behind_the_duties_turn_alone() {
     let (shape, residents) = mixed(24);
     let plan = Plan::new(&shape, &residents, 24, 8).unwrap();
-    let arena = shape.arena(TestPlatform::heap(4096));
-    let (setup, mut rig) = (owner_setup(), Sim::shaped(&arena, &shape));
+    let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
+    let (setup, mut rig) = (owner_setup(), Sim::shaped(&arena, plan.shape()));
     let (stop, mut passes, mut moved) = (AtomicBool::new(false), Passes::default(), Vec::new());
     let records = owner_records(&setup);
     let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |turn| {
@@ -574,10 +573,10 @@ fn a_timed_tenure_polls_its_helpers_as_a_shipped_build_does_and_refuses_a_thread
     let _restored = Restored(WAIT_RECOVERY.get());
     let (shape, residents) = mixed(24);
     let mut plan = Plan::new(&shape, &residents, 24, 8).unwrap();
-    let arena = shape.arena(TestPlatform::heap(4096));
+    let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
     let run = |plan: &Plan, waits: Option<bool>| {
         let setup = owner_setup();
-        let mut rig = Sim::shaped(&arena, &shape);
+        let mut rig = Sim::shaped(&arena, plan.shape());
         let (stop, read) = (AtomicBool::new(false), Cell::new((0, None)));
         let records = owner_records(&setup);
         let ended = tenure(&mut rig, &doubled(), (plan, records), &stop, &mut |_| {

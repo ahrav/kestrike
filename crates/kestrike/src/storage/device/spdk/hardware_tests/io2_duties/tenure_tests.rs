@@ -11,11 +11,10 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use super::super::cell::cap::Capped;
 use super::super::cell::owner::{CellRig, Cut, MARKED, Refused, Shape};
-use super::super::cell::shape::Record;
 use super::super::cell::sim::Sim;
 use super::super::gated::owner::{DEADLINE_FLOOR_US, WINDOW_US, boot_ticks};
 use super::sizing::{Plan, RECORD, TIME_CEILING_NS};
-use super::sizing_tests::small;
+use super::sizing_tests::{hosted, small};
 use super::tenure::{Adapter, OWN, TICKS, tenure, timed};
 use super::witness::started;
 use crate::bind::FreshRecords;
@@ -33,7 +32,7 @@ use crate::storage::gate_fixture::{Control, Reserving, foreign, registry, reserv
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::Key;
 use crate::storage::{
-    DeviceStatus, Disk, INLINE_RECOVERY, PARK_RECOVERY, PoolKind, ReservationLimits,
+    DeviceStatus, Disk, INLINE_RECOVERY, PARK_RECOVERY, PoolKind, PoolSpec, ReservationLimits,
 };
 
 /// A step that a case has the double take once.
@@ -135,7 +134,7 @@ const PAST: u64 = 11_000_000;
 
 /// The shape of a small rig: 24 keys of the workload's largest class on 64 MiB.
 pub(super) fn shape() -> Shape {
-    small(24, &[(48, 241_011)], RECORD).unwrap()
+    hosted(&small(24, &[(48, 241_011)], RECORD).unwrap(), &[24])
 }
 
 /// What a case does to the turn clock of its thread, at the source that the tenure reads.
@@ -216,7 +215,7 @@ fn the_duties_own_passes_name_new_checkpoints_of_the_tenure_by_publishes_off_the
     let setup = owner_setup();
     let shape = shape();
     let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
-    let arena = shape.arena(TestPlatform::heap(4096));
+    let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
     let mut rig = Sim::shaped(&arena, &shape);
     let stop = AtomicBool::new(false);
     let (mut named, mut captures, mut serving) = (Vec::new(), None, None);
@@ -277,10 +276,10 @@ fn the_duties_own_passes_name_new_checkpoints_of_the_tenure_by_publishes_off_the
 #[test]
 fn a_tenure_that_spent_its_checkpoint_slots_ends_as_a_fault() {
     let shape = shape();
-    let arena = shape.arena(TestPlatform::heap(4096));
     for slots in [3, 4] {
         let setup = owner_setup();
         let plan = Plan::new(&shape, &[24], 24, slots).unwrap();
+        let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
         assert_eq!(plan.layout.slots, slots);
         let mut rig = Sim::shaped(&arena, &shape);
         let stop = AtomicBool::new(false);
@@ -319,7 +318,7 @@ fn a_tenure_whose_duties_open_stopped_ends_as_a_fault() {
     let shape = shape();
     let mut plan = Plan::new(&shape, &[24], 24, 3).unwrap();
     plan.layout.units = 32;
-    let arena = shape.arena(TestPlatform::heap(4096));
+    let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
     let mut rig = Sim::shaped(&arena, &shape);
     let (stop, mut serving) = (AtomicBool::new(false), None);
     let records = owner_records(&setup);
@@ -342,7 +341,7 @@ fn a_tenure_whose_owner_withdrew_ends_as_a_fault() {
     let setup = owner_setup();
     let shape = shape();
     let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
-    let arena = shape.arena(TestPlatform::heap(4096));
+    let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
     let mut rig = Sim::shaped(&arena, &shape);
     let doubled = doubled();
     let (stop, mut serving) = (AtomicBool::new(false), None);
@@ -368,7 +367,7 @@ fn a_tenure_whose_owner_withdrew_ends_as_a_fault() {
 fn a_thread_that_comes_to_run_a_helper_s_job_itself_ends_the_tenure() {
     let shape = shape();
     let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
-    let arena = shape.arena(TestPlatform::heap(4096));
+    let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
     for flag in [&INLINE_RECOVERY, &PARK_RECOVERY] {
         for at_start in [true, false] {
             let setup = owner_setup();
@@ -406,7 +405,7 @@ fn a_thread_that_comes_to_run_a_helper_s_job_itself_ends_the_tenure() {
 fn a_turn_clock_that_does_not_read_ends_the_tenure_in_words() {
     let shape = shape();
     let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
-    let arena = shape.arena(TestPlatform::heap(4096));
+    let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
     let unread = || "the boot clock does not read".to_owned();
     let fault = |why: String| Ok(Exit::Fault(why));
     for (own, plant, end, stops, stored) in [
@@ -455,7 +454,7 @@ fn a_turn_clock_that_does_not_read_ends_the_tenure_in_words() {
 fn the_open_s_bound_counts_from_behind_the_seed_and_holds_at_each_reading() {
     let shape = shape();
     let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
-    let arena = shape.arena(TestPlatform::heap(4096));
+    let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
     let run = |own: Option<u32>| {
         let setup = owner_setup();
         let mut rig = Sim::shaped(&arena, &shape);
@@ -524,7 +523,7 @@ fn a_tenure_refused_by_its_checks_makes_no_store_and_starts_no_driver() {
     );
     let shape = shape();
     let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
-    let arena = shape.arena(TestPlatform::heap(4096));
+    let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
     let stop = AtomicBool::new(true);
     let refused_by = |plan: &Plan, doubled: Doubled, arena, change: fn(&mut Sim<'_>)| {
         let mut rig = Sim::shaped(arena, &shape);
@@ -605,18 +604,19 @@ fn a_tenure_refused_by_its_checks_makes_no_store_and_starts_no_driver() {
     };
     refused(hasty, &arena, |_| {}, "limits: timeouts of ");
     refused(doubled(), &arena, |rig| rig.cap = Some(32 << 20), "bytes: ");
-    let filled = "table depth: 7 for 7 commands ";
-    refused(doubled(), &arena, |rig| rig.depth = 7, filled);
+    let (values, tick) = (shape.values(), Sim::shaped(&arena, &shape).planner().tick);
+    let beside = values.read_commands + values.metadata_commands;
+    let filled = format!("table depth: 7 for {} commands ", beside + 2);
+    refused(doubled(), &arena, |rig| rig.depth = 7, &filled);
     let three = || Doubled {
         limits: ReservationLimits::new(8, 3, WINDOW_US / 2, WINDOW_US / 2).unwrap(),
         ..doubled()
     };
-    let filled = "table depth: 8 for 8 commands ";
-    refused(three(), &arena, |rig| rig.depth = 8, filled);
-    let few = RECORD.replace(r#""read_commands":4"#, r#""read_commands":2"#);
-    let few = small(24, &[(48, 241_011)], &few).unwrap();
-    let few = Plan::new(&few, &[24], 24, 8).unwrap();
-    let burst = "table depth: 7 for 5 commands beside a write and a burst of 8";
+    let filled = format!("table depth: 8 for {} commands ", beside + 3);
+    refused(three(), &arena, |rig| rig.depth = 8, &filled);
+    let few = plan.restated("read_commands", 2);
+    let burst = tick.submit_burst.max(tick.terminal_burst);
+    let burst = format!("table depth: 7 for 5 commands beside a write and a burst of {burst}");
     let cut = refused_by(&few, doubled(), &arena, |rig| rig.depth = 7);
     assert_eq!(cut, Cut::new(burst));
     let thin = Shape {
@@ -625,20 +625,20 @@ fn a_tenure_refused_by_its_checks_makes_no_store_and_starts_no_driver() {
     };
     let thin = thin.arena(TestPlatform::heap(4096));
     refused(doubled(), &thin, |_| {}, "arena: the plan asks ");
-    let short = RECORD.replace(r#""buffer_bytes":16384"#, r#""buffer_bytes":8192"#);
-    let short = Shape {
-        record: Some(Record::parse(short.as_bytes()).unwrap()),
-        ..shape.clone()
+    let asked = plan.host.arena.pool(PoolKind::ReadResponse);
+    let held = PoolSpec {
+        buffer_len: asked.buffer_len / 2,
+        ..asked
     };
-    let short = short.arena(TestPlatform::heap(4096));
-    let lengths = concat!(
-        "arena: the plan asks PoolSpec { kind: ReadResponse, count: 20, buffer_len: 16384 }, ",
-        "and the rig holds PoolSpec { kind: ReadResponse, count: 20, buffer_len: 8192 }"
-    );
-    refused(doubled(), &short, |_| {}, lengths);
+    let short = plan.repooled(|pool| if pool == asked { held } else { pool });
+    let short = short.arena(TestPlatform::heap(4096)).unwrap();
+    let lengths = format!("arena: the plan asks {asked:?}, and the rig holds {held:?}");
+    refused(doubled(), &short, |_| {}, &lengths);
     refused(three(), &arena, |_| {}, "arena: 3 commands ");
     let held = arena.pools().acquire(PoolKind::ReadResponse).unwrap();
-    refused(doubled(), &arena, |_| {}, "arena: 19 of 20 response ");
+    let count = asked.count;
+    let one = format!("arena: {} of {count} response ", count - 1);
+    refused(doubled(), &arena, |_| {}, &one);
     drop(held);
     refused(doubled(), &arena, |rig| rig.budget = 1, "attach: ");
     let held = "the rig holds an earlier driver";
@@ -732,7 +732,7 @@ fn recorded(binding: Binding, seq: u32, pair: Pair) -> LocalRecord {
 fn a_host_local_record_that_changed_behind_the_checks_refuses_the_connect() {
     let shape = shape();
     let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
-    let arena = shape.arena(TestPlatform::heap(4096));
+    let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
     let stood = local_record();
     let bound = || stood.binding().clone();
     let rebound = |change: fn(&mut Binding)| {
@@ -795,7 +795,7 @@ fn a_host_local_record_that_changed_behind_the_checks_refuses_the_connect() {
 fn a_start_of_the_driver_that_did_not_settle_reads_unproven() {
     let shape = shape();
     let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
-    let arena = shape.arena(TestPlatform::heap(4096));
+    let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
     let run = |change: &dyn Fn(&mut Sim<'_>), doubled: Doubled| {
         let setup = owner_setup();
         let mut rig = Sim::shaped(&arena, &shape);
@@ -874,7 +874,7 @@ const CONFLICT: DeviceStatus = DeviceStatus::Nvme(RESERVATION_CONFLICT << 1);
 fn a_tenure_returns_behind_its_driver_s_stop_and_a_failed_stop_reads_unproven() {
     let shape = shape();
     let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
-    let arena = shape.arena(TestPlatform::heap(4096));
+    let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
     for (status, fails) in [
         (Some(CONFLICT), false),
         (None, true),
@@ -960,12 +960,12 @@ fn a_tenure_returns_behind_its_driver_s_stop_and_a_failed_stop_reads_unproven() 
 #[test]
 fn the_duties_of_a_timed_plan_run_no_pass_until_the_watch_asks_for_them() {
     let shape = shape();
-    let arena = shape.arena(TestPlatform::heap(4096));
     let unasked = Duration::from_nanos(3 * TIME_CEILING_NS);
     for timed in [true, false] {
         let setup = owner_setup();
         let mut plan = Plan::new(&shape, &[24], 24, 8).unwrap();
         plan.timed = timed;
+        let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
         let mut rig = Sim::shaped(&arena, &shape);
         let stop = AtomicBool::new(false);
         let (mut since, mut held, mut ahead, mut named) = (None, None, None, None);
@@ -996,7 +996,7 @@ fn the_duties_of_a_timed_plan_run_no_pass_until_the_watch_asks_for_them() {
 fn a_bring_up_past_the_open_s_bound_gives_its_driver_back() {
     let shape = shape();
     let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
-    let arena = shape.arena(TestPlatform::heap(4096));
+    let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
     let late: fn(&AtomicBool) = |_| PLANT.set(Some((0, Plant::Later(PAST))));
     let fails: fn(&AtomicBool) = |_| PLANT.set(Some((0, Plant::StaysFailed)));
     for (issued, stop_refuses, ends, left) in [

@@ -73,7 +73,7 @@ use std::sync::atomic::AtomicBool;
 use super::super::cell::owner::{CellRig, Cut, MARKED, condemned_at_draw};
 use super::super::gated::owner::{BOUNDS, DEADLINE_FLOOR_US, WINDOW_US, boot_ticks};
 use super::super::gated::sizing::INTERVALS;
-use super::client::{Memory, PACKET_LEN, TapeClient};
+use super::client::{Memory, TapeClient};
 use super::host_form;
 use super::sizing::Plan;
 use crate::bind::{FreshRecords, OwnerLock};
@@ -527,8 +527,7 @@ where
     let limits = adapter.limits();
     let (bounds, periods) = timed(limits)?;
     let (arena, planner) = (rig.arena(), rig.planner());
-    let responses = arena.config().pool(PoolKind::ReadResponse).count;
-    let config = plan.endpoint(responses).map_err(Cut::new)?;
+    let config = plan.host.owner;
     let storage = plan.storage().map_err(Cut::new)?;
     plan.attachable(&storage, arena, (&planner, limits))
         .map_err(Cut::new)?;
@@ -536,11 +535,7 @@ where
     let volume = VolumeId::new(&local.binding.volume).ok_or_else(|| Cut::new("binding: volume"))?;
     let instance =
         InstanceId::new(&local.binding.instance).ok_or_else(|| Cut::new("binding: instance"))?;
-    let data = host_form::data_packets(&config.put);
-    // The fixture's arena panics where it does not map.
-    let packets = contain(|| owner_tests::packet_arena(data + config.batch, PACKET_LEN));
-    let packets = packets.map_err(|_| Cut::new("packets: the arena does not map"))?;
-    let receive = PacketPool::new(&packets, PoolKind::PacketReceive, config.batch)
+    let receive = PacketPool::new(arena, PoolKind::PacketReceive, plan.host.reserve)
         .map_err(|error| Cut::new(format!("packets: {error:?}")))?;
     let entries = owner_tests::entries();
     let principals = &owner_tests::PRINCIPALS[..1];

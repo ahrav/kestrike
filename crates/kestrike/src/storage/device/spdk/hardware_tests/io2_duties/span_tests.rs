@@ -296,8 +296,8 @@ fn the_record_states_a_span_s_bound_and_the_values_that_it_ran_under() {
     let span = spanned().json("io2", Some("ab12"), Some(&judged));
     let mut stated = record(vec![span], (&plan, 5, Some(false)), built);
     let working = stated["working"].as_object_mut().unwrap();
-    let limits = working.remove("admission");
-    assert!(limits.is_some_and(|limits| limits.is_object()));
+    let cap = working.remove("rest_ns");
+    assert!(cap.is_some_and(|cap| cap.is_null() || cap.is_u64()));
     let expected = json!({
         "spans": [{
             "target": "io2.hit-latency-p99-duties-capture",

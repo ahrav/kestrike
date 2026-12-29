@@ -8,21 +8,28 @@ use std::thread::Scope;
 use serde_json::Value;
 
 use super::super::cell::ops::Outcome;
+use super::super::cell::owner::Shape;
+use super::super::cell::shape::Values;
+use super::client::PACKET_LEN;
+use super::sizing::{Asked, Host, Places};
 use crate::failover::poll::Holder;
 use crate::failover::report::RecoveryStatus;
 use crate::host::link::{Run, StatusCell};
 use crate::host::serve::{Attachment, Endpoint, Handover};
 use crate::host::{Duties, HostGate, Lane};
+use crate::net::owner_tests::OWNER;
 use crate::net::ownership::Shard;
 use crate::net::{
-    Datagrams, FRAGMENT_LEN, Keys, Kind, Owner, OwnerConfig, PacketPool, PutConfig, RequestId,
+    BUFFERS_PER_READ, Datagrams, FragmentGeometry, Keys, Kind, MAX_REQUEST_SLOTS, Owner,
+    OwnerConfig, PacketPool, RequestId,
 };
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::{Client, Store, WatermarkLog};
+use crate::storage::volume_fixture::TICK;
 use crate::storage::{
-    CpuSet, Disk, HostShare, IO_UNIT, NodeMask, PhysicalClock, Platform, RecordConfig,
-    RecoveryLimits, Storage, TEST_CLOCK, TEST_FEED, TickConfig, VolumeConfig, VolumeWatermarks,
-    work_bound,
+    BufferConfig, CpuSet, Disk, HostShare, IO_UNIT, NodeMask, PhysicalClock, Platform, PoolKind,
+    PoolSpec, RecordConfig, RecoveryLimits, Storage, TEST_CLOCK, TEST_FEED, TickConfig,
+    VolumeConfig, VolumeWatermarks, work_bound,
 };
 
 /// Starts the store lane in `scope` over `client`, which [`Lane::start`] takes by value here. A failed start drops
@@ -41,9 +48,91 @@ where
     Lane::start(gate, scope, client, storage, cpus)
 }
 
+/// The host's side of a plan for `shape`: the shape under its own record, the pools of that record beside a packet pool of a
+/// window for each PUT and a batch, which this owner copies out of the packets, and an endpoint. This tree has no owner that
+/// starts, so nothing here plans from a rate, and `asked` is unused. The poll is the cell's rig's, and no bound holds the
+/// writes that stand open.
+///
+/// The endpoint is the fixture's for one client with a place for each request that the shape keeps in flight, a GET or a
+/// PUT. Every request slot is backed by a read's record and buffers, which this owner asks of all its slots, and the slots
+/// beside the PUTs are the reserve for GETs. The slots stay within the request table's bound, which is the wire's as well.
+/// The reply ring holds at least one entry for each slot, which suffices since the floor of the owner's start counts no
+/// more than the PUTs, the parked GETs and the GETs waiting on reads of one peer, each of which holds one of that peer's
+/// request slots.
+///
+/// # Errors
+///
+/// `read_ops` with the counts, where the lesser of the reads that the shape and its pool back and of the request table's
+/// bound leaves no slot beside the PUTs, or `buffer_bytes`, where one write of the record's buffers passes the bytes that
+/// the endpoint submits in a turn, which the owner's start refuses.
+pub(super) fn host(shape: &Shape, asked: &Asked) -> Result<Host, String> {
+    let _ = asked;
+    let (recorded, values, puts) = (shape.pools()?, shape.values(), shape.concurrency);
+    let buffers = recorded.pool(PoolKind::ReadResponse).count;
+    let backed = (values.read_ops).min(buffers / (BUFFERS_PER_READ + u32::from(values.read_ahead)));
+    let slots = backed.min(MAX_REQUEST_SLOTS);
+    if slots <= puts {
+        return Err(format!(
+            "read_ops: {backed} read-backed request slots under a table of {MAX_REQUEST_SLOTS} leave none for a GET beside {puts} PUTs"
+        ));
+    }
+    let mut owner = OWNER;
+    let turn = owner.put.command_bytes;
+    if values.buffer_bytes as usize > turn {
+        return Err(format!(
+            "buffer_bytes: a write of {} bytes passes the endpoint's {turn} a turn",
+            values.buffer_bytes
+        ));
+    }
+    (owner.request_slots, owner.peer_requests) = (slots, slots);
+    (owner.get_reserve, owner.peer_get_reserve) = (slots - puts, slots - puts);
+    (owner.caps.slots, owner.serve.slots) = (slots, slots);
+    owner.serve.replies = owner.serve.replies.max(slots);
+    (owner.put.puts, owner.put.peer_puts) = (puts, puts);
+    owner.put.run_waiters = puts;
+    let packets = PoolSpec {
+        kind: PoolKind::PacketReceive,
+        count: puts * owner.put.window + owner.batch,
+        buffer_len: PACKET_LEN,
+    };
+    let pools = PoolKind::ALL.map(|kind| recorded.pool(kind)).into_iter();
+    let pools = pools.filter(|pool| pool.count > 0).chain([packets]);
+    let config = BufferConfig {
+        hugepage: recorded.hugepage(),
+        nodes: NodeMask::from_nodes(&[0]).ok_or("arena: node 0")?,
+        pools: &pools.collect::<Vec<_>>(),
+    };
+    let arena = config.validate();
+    Ok(Host {
+        owner,
+        places: Places {
+            large: puts,
+            small: 0,
+            client_large: puts,
+            client_small: 0,
+        },
+        reserve: owner.batch,
+        requests: puts,
+        rates: None,
+        write_join: None,
+        poll: TICK,
+        open_writes: None,
+        shape: shape.clone(),
+        arena: arena.map_err(|error| format!("arena config: {error:?}"))?,
+    })
+}
+
 /// The storage's test volume with `cpus` for its recovery helpers. The start commit's `test_volume_with` reads the
-/// calling thread's affinity and takes no set of its caller's, so this holds that function's values.
-pub(super) fn volume_on(cpus: CpuSet, payload: usize, units: u64, slots: usize) -> VolumeConfig {
+/// calling thread's affinity and takes no set of its caller's, so this holds that function's values. This volume has no
+/// write rule of `values`.
+pub(super) fn volume_on(
+    cpus: CpuSet,
+    payload: usize,
+    units: u64,
+    slots: usize,
+    values: &Values,
+) -> VolumeConfig {
+    let _ = values;
     VolumeConfig {
         raw_bytes: payload + units as usize * IO_UNIT,
         metadata_units: units,
@@ -134,12 +223,6 @@ pub(super) fn attachment(
     }
 }
 
-/// The data packets of the owner's receive pool, beside its reserve: a window for each PUT, which this owner copies out of
-/// the packets.
-pub(super) fn data_packets(put: &PutConfig) -> u32 {
-    put.puts * put.window
-}
-
 /// The network side of the owner. This [`Endpoint`] names no CPU for the checks of a body: the owner makes them on its own
 /// thread.
 pub(super) fn endpoint<'k, 'm, 'a, T>(
@@ -155,8 +238,8 @@ pub(super) fn endpoint<'k, 'm, 'a, T>(
     }
 }
 
-/// The bytes of fragment `index` of a fill of `len` bytes, none behind the last one: each fragment but the last is
-/// [`FRAGMENT_LEN`] long on this wire, so the client is not asked.
+/// The bytes of fragment `index` of a fill of `len` bytes, none behind the last one. This wire has one cut, which the
+/// product's [`FragmentGeometry`] gives, so the client is not asked.
 pub(super) fn fragment<'m, T: Datagrams<'m>>(
     client: &crate::net::Client<'m, T>,
     fill: RequestId,
@@ -164,8 +247,10 @@ pub(super) fn fragment<'m, T: Datagrams<'m>>(
     len: usize,
 ) -> Option<Range<usize>> {
     let _ = (client, fill);
-    let start = index as usize * FRAGMENT_LEN as usize;
-    (start < len).then(|| start..len.min(start + FRAGMENT_LEN as usize))
+    let total = len as u64;
+    let held = u64::from(index) < FragmentGeometry::fragments(total);
+    let range = held.then(|| FragmentGeometry::fragment(index, total))?;
+    Some(range.start as usize..range.end as usize)
 }
 
 /// The kind of the frame that ends a get which hits: this owner sends it behind the object's last DATA frame.
@@ -185,11 +270,9 @@ pub(super) fn stray(storage: &Storage<TestPlatform>) {
     let _ = storage;
 }
 
-/// Changes nothing and names no limit: this owner's put configuration holds no small puts, and its log no cap on the
-/// pacing deadline that a caller sets.
-pub(super) fn classes(put: &mut PutConfig, small: u32) -> [Option<u64>; 3] {
-    let _ = (put, small);
-    [None; 3]
+/// None: this log holds no cap on its pacing deadline.
+pub(super) fn rest_ns() -> Option<u64> {
+    None
 }
 
 /// The figures of the owner's report that `RECORD` states, by name, as the other form names them.
@@ -212,4 +295,97 @@ pub(super) fn reported<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
 ) -> Value {
     let _ = owner;
     REPORTED.iter().map(|&name| (name, Value::Null)).collect()
+}
+
+mod endpoint_tests {
+    use super::super::super::cell::owner::CellRig;
+    use super::super::super::cell::sim::Sim;
+    use super::super::sizing::{Places, Plan, RECORD, Stated};
+    use super::super::sizing_tests::{asked, small};
+    use crate::net::{MAX_REQUEST_SLOTS, OwnerConfig};
+    use crate::storage::owner_fixture::TestPlatform;
+    use crate::storage::volume_fixture::TICK;
+
+    /// The endpoint of a shape under `RECORD` with `members` in the place of its own.
+    fn endpoint(members: &[(&str, u32)]) -> Result<OwnerConfig, String> {
+        let mut record: serde_json::Value = serde_json::from_str(RECORD).unwrap();
+        for &(name, value) in members {
+            record[name] = value.into();
+        }
+        let shape = small(24, &[(48, 241_011)], &record.to_string())?;
+        super::host(&shape, &asked()).map(|host| host.owner)
+    }
+
+    /// The endpoint's slots by the reads that back them, over the pool of `read_ops` and four more response buffers:
+    ///
+    /// - The 16 reads of `RECORD` take 20 buffers, two a read, and back ten slots: eight PUTs or eight GETs at once, over a
+    ///   reply ring of ten entries, one for each slot, where the wire fixture's ring holds eight.
+    /// - 12 reads take 16 buffers and back 8, and the 8 PUTs leave a GET none of those.
+    /// - One read-ahead buffer makes 36 buffers of three a read, which back 12 slots, 4 of them for GETs.
+    /// - 140,000 reads back more slots than the request table and the wire take. The endpoint holds the table's 65,536 in
+    ///   each of its slot counts and 65,528 of them for GETs.
+    /// - Buffers of 2 MiB would write twice the 1 MiB that the endpoint submits in a turn, and are refused.
+    #[test]
+    fn the_fixture_s_endpoint_backs_each_slot_by_a_read_and_stays_in_the_request_table() {
+        let config = endpoint(&[]).unwrap();
+        assert_eq!((config.put.puts, config.put.peer_puts), (8, 8));
+        assert_eq!(config.put.run_waiters, 8);
+        assert_eq!((config.request_slots, config.peer_requests), (10, 10));
+        assert_eq!((config.get_reserve, config.peer_get_reserve), (2, 2));
+        assert_eq!((config.caps.slots, config.serve.slots), (10, 10));
+        assert_eq!(config.serve.replies, 10, "one reply for each slot");
+
+        let why = endpoint(&[("read_ops", 12)]).expect_err("no slot for a GET");
+        assert!(why.starts_with("read_ops: 8 "), "{why}");
+        let config = endpoint(&[("read_ahead", 1)]).unwrap();
+        assert_eq!((config.request_slots, config.get_reserve), (12, 4));
+
+        let config = endpoint(&[("read_ops", 140_000)]).unwrap();
+        assert_eq!(MAX_REQUEST_SLOTS, 65_536);
+        let slots = [
+            config.request_slots,
+            config.peer_requests,
+            config.caps.slots,
+            config.serve.slots,
+        ];
+        assert_eq!(slots, [65_536; 4]);
+        let reserves = (config.get_reserve, config.peer_get_reserve);
+        assert_eq!(reserves, (65_528, 65_528));
+
+        let why = endpoint(&[("buffer_bytes", 2 << 20)]).expect_err("a write past a turn");
+        let named = "buffer_bytes: a write of 2097152 bytes passes the endpoint's 1048576 a turn";
+        assert_eq!(why, named);
+    }
+
+    /// What a plan states on this tree: the fixture's values, no rate, no join and no bound on open writes. The pool holds a
+    /// window of 4 for each of the 8 PUTs and a batch of 8, and a turn copies 8 fragments of 8,192 bytes. The poll and the
+    /// depth are those of the cell's rig over the plan's shape.
+    #[test]
+    fn a_plan_states_the_fixture_s_values_with_no_rate_and_no_join() {
+        let shape = small(24, &[(48, 241_011)], RECORD).unwrap();
+        let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
+        let places = Places {
+            large: 8,
+            small: 0,
+            client_large: 8,
+            client_small: 0,
+        };
+        let stated = Stated {
+            rates: None,
+            load: 8,
+            places,
+            windows: (4, 4),
+            pool: (40, 8),
+            write_join: None,
+            batch: 8,
+            copy_bytes: 65_536,
+            poll: TICK,
+            open_writes: None,
+            depth: 16,
+        };
+        assert_eq!(plan.stated(), stated);
+        let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
+        let planner = Sim::shaped(&arena, plan.shape()).planner();
+        assert_eq!((planner.tick, planner.table_depth), (TICK, 16));
+    }
 }

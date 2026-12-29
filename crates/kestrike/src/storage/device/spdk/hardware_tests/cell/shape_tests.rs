@@ -187,6 +187,7 @@ fn an_absent_record_builds_the_plan_and_the_pools_of_a_file_of_the_default_s_val
         hold_full: false,
         read_buffers: None,
         write_buffers: None,
+        read_buffer_bytes: None,
         fills: None,
         kept_tails: false,
     };
@@ -1161,7 +1162,7 @@ fn the_dry_charge_of_a_shape_with_a_warm_guard_holds_the_warm_plan_s_recovery_li
         ..with(&plan().shape, DEFAULT)
     };
     assert_eq!(vast.guard(), Ok(None));
-    let (values, arena) = (vast.values(), vast.arena(TestPlatform::heap(4096)));
+    let (values, arena) = (vast.values(), vast.cell_arena(TestPlatform::heap(4096)));
     let cold = Volume::attach_charge(
         &vast.storage(false).unwrap(),
         &arena,

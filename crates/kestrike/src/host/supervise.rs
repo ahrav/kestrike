@@ -371,7 +371,6 @@ pub enum Output {
     /// one its end carries.
     Start {
         incarnation: Incarnation,
-        /// The exit label of the volume's last end, and `None` for a first start and behind a death by signal.
         /// Behind a start the caller could not carry out, which it answers with an end under the label that
         /// start carried, it is that label again.
         ended: Option<Ended>,
@@ -612,8 +611,7 @@ impl Core {
         self.streak
     }
 
-    /// The exit label of the last end that started a backoff, and `None` before any such end and behind a death
-    /// by signal. The end that answers a start the caller could not carry out carries the label that start
+    /// The end that answers a start the caller could not carry out carries the label that start
     /// carried, so that label stands behind it.
     pub const fn ended(&self) -> Option<Ended> {
         self.ended
