@@ -29,6 +29,8 @@ enum Strike {
     Reruns,
     Chance { ends: u64, draw: u64 },
     Sick { every: u64 },
+    WaveReruns { life: u64, dark: u64 },
+    Stall { at: u64, every: u64, fault: bool },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -73,12 +75,14 @@ struct Read {
     done_at: Option<usize>,
     end_build: usize,
     end_dark: usize,
+    answers: usize,
 }
 
 struct Run {
     plan: Plan,
     world: World,
     gate: Gate,
+    origin_us: u64,
     owners: BTreeMap<Shard, Owner>,
     since: BTreeMap<Host, u64>,
     ends: BTreeMap<Shard, usize>,
@@ -168,6 +172,7 @@ impl Run {
         let owners = world.records.keys().map(up).collect();
         Self {
             plan,
+            origin_us: world.now_us,
             world,
             gate,
             owners,
@@ -193,9 +198,16 @@ impl Run {
                 None
             }
             Strike::Reruns => Some(opened_us + (300 + u64::from(at.get()) * 7 % 11 * 10) * S),
-            Strike::Wave { life, .. } => {
+            Strike::Wave { life, .. } | Strike::WaveReruns { life, .. } => {
                 let since = *self.since.get(&record.owner)?;
                 Some(opened_us.max(since) + life)
+            }
+            Strike::Stall {
+                at: tick, every, ..
+            } => {
+                let stall_us = self.origin_us + tick * TICK;
+                let hit = u64::from(at.get()) % every == 0 && opened_us < stall_us;
+                hit.then_some(stall_us)
             }
             Strike::Stands | Strike::Rolls { .. } => {
                 let since = self.beside_since(&record)?;
@@ -255,7 +267,10 @@ impl Run {
                     return false;
                 };
                 let until_us = match self.plan.strike {
-                    Strike::Beside { dark, .. } | Strike::Wave { dark, .. } => end_us + dark,
+                    Strike::Beside { dark, .. }
+                    | Strike::Wave { dark, .. }
+                    | Strike::WaveReruns { dark, .. } => end_us + dark,
+                    Strike::Stall { .. } => end_us + 60 * S,
                     Strike::Rolls { every, .. } => end_us + every,
                     Strike::Reruns => end_us + TICK,
                     _ => u64::MAX,
@@ -278,7 +293,11 @@ impl Run {
                 }
                 let own = matches!(
                     self.plan.strike,
-                    Strike::Reruns | Strike::Chance { .. } | Strike::Sick { .. }
+                    Strike::Reruns
+                        | Strike::Chance { .. }
+                        | Strike::Sick { .. }
+                        | Strike::WaveReruns { .. }
+                        | Strike::Stall { .. }
                 );
                 if own {
                     let generation = record.generation.get() as u32;
@@ -287,8 +306,13 @@ impl Run {
                         ..NamedCheckpoint::default()
                     });
                 }
+                let relabeled = std::env::var_os("CG_BESIDE_RERUN").is_some()
+                    && matches!(self.plan.strike, Strike::Beside { .. });
                 let ended = match self.plan.strike {
-                    Strike::Reruns => Ended::Rerun,
+                    Strike::Reruns
+                    | Strike::WaveReruns { .. }
+                    | Strike::Stall { fault: false, .. } => Ended::Rerun,
+                    _ if relabeled => Ended::Rerun,
                     _ => Ended::Fault,
                 };
                 let entry = VolumeEntry {
@@ -485,13 +509,24 @@ impl Run {
         let mut landing: Vec<(usize, Action)> = Vec::new();
         let mut done = 0;
         let mut installed: Option<usize> = None;
-        for step in 1..=BACK_TICKS {
+        let answers = std::env::var_os("CG_ANSWER").is_some();
+        let asked_ticks = std::env::var("CG_BACK_TICKS").ok();
+        let ticks = asked_ticks.and_then(|ticks| ticks.parse().ok());
+        let ticks: usize = ticks.unwrap_or(BACK_TICKS);
+        let mut answer: Option<usize> = None;
+        for step in 1..=ticks {
             let now = begin + step;
             self.world.later(TICK);
             for action in due_now(&mut landing, now) {
                 self.land(&action, OLD);
             }
             self.turn_all();
+            if answer == Some(step) {
+                answer = None;
+                self.read.answers += 1;
+                self.abandon_all(&mut commands);
+                commands.push(resumption());
+            }
             let sent = std::mem::take(&mut commands);
             let asked = !sent.is_empty();
             let rolls = (sent.iter()).any(|command| matches!(command, Command::Rollback { .. }));
@@ -510,7 +545,7 @@ impl Run {
                 } else if rolls && step < 6 && done == 0 {
                     self.abandon_all(&mut commands);
                     commands.push(rollback(A));
-                } else if rolls && done == 1 && step < BACK_TICKS - 1 {
+                } else if rolls && done == 1 && step < ticks - 1 {
                     commands.push(rollback(B));
                 }
             }
@@ -526,6 +561,14 @@ impl Run {
             self.read.back_last = Some((outcome.state, outcome.reason));
             if outcome.hold_alarm {
                 self.read.back_alarm.get_or_insert(step);
+            }
+            if answers
+                && outcome.state == State::Halted
+                && answer.is_none()
+                && commands.is_empty()
+                && self.read.accepted_at.is_some()
+            {
+                answer = Some(step + 10);
             }
             if outcome.state == State::Done && installed.is_some_and(|at| step > at) {
                 installed = None;
@@ -564,6 +607,13 @@ fn told(strike: Strike) -> String {
         Strike::Reruns => "reruns".to_owned(),
         Strike::Chance { ends, draw } => format!("chance/ends={ends}/draw={draw}"),
         Strike::Sick { every } => format!("sick/every={}", every / S),
+        Strike::WaveReruns { life, dark } => {
+            format!("wave-reruns/life={}/dark={}", life / S, dark / S)
+        }
+        Strike::Stall { at, every, fault } => {
+            let label = if fault { "fault" } else { "rerun" };
+            format!("stall/at={at}/every={every}/{label}")
+        }
         Strike::Stands => "stands".to_owned(),
         Strike::Beside { life, dark, beat } => {
             format!("beside/life={}/dark={}/{beat:?}", life / S, dark / S)
@@ -576,7 +626,7 @@ fn told(strike: Strike) -> String {
 fn row(mark: &str, plan: Plan, read: &Read) {
     let forward = read.forward_last.unwrap();
     println!(
-        "{mark}|{}|n={}x{}|cap={}|{}/{}|fwd={}/{:?}/{:?}/t={}/done={}/alarm@{:?}/halt={:?}/held={}|struck={}|ends={}/{}|dark={}/{}/{}s/{}s|cmd={}|acc@{:?}|back={}/{}/last@{:?}|{:?}|alarm@{:?}|done={}@{:?}|end={}/{}",
+        "{mark}|{}|n={}x{}|cap={}|{}/{}|fwd={}/{:?}/{:?}/t={}/done={}/alarm@{:?}/halt={:?}/held={}|struck={}|ends={}/{}|dark={}/{}/{}s/{}s|cmd={}|acc@{:?}|back={}/{}/last@{:?}|{:?}|alarm@{:?}|done={}@{:?}|end={}/{}|answers={}",
         named(),
         plan.hosts,
         plan.per,
@@ -609,6 +659,7 @@ fn row(mark: &str, plan: Plan, read: &Read) {
         read.done_at,
         read.end_build,
         read.end_dark,
+        read.answers,
     );
 }
 
@@ -727,6 +778,75 @@ fn rows_of_what_a_sound_wave_pays() {
         for draw in 0..40 {
             let plan = sound(96, 1, Strike::Chance { ends, draw });
             row("CGC", plan, &journey(plan, false));
+        }
+    }
+}
+
+#[test]
+fn rows_of_a_build_whose_own_owners_end_and_return() {
+    for hosts in [24, 96] {
+        for cap in [1, 3] {
+            for dark in [5, 60] {
+                for life in [30, 100, 300] {
+                    let (life, dark) = (life * S, dark * S);
+                    for strike in [
+                        Strike::WaveReruns { life, dark },
+                        Strike::Wave { life, dark },
+                    ] {
+                        let plan = Plan {
+                            hosts,
+                            cap,
+                            old: false,
+                            per: 1,
+                            strike,
+                        };
+                        row("CGW", plan, &journey(plan, false));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn rows_of_a_zone_wide_stall() {
+    for at in [3, 10, 25, 50, 75, 95] {
+        for every in [1, 2, 10, 48] {
+            for fault in [false, true] {
+                let plan = Plan {
+                    hosts: 96,
+                    cap: 1,
+                    old: false,
+                    per: 1,
+                    strike: Strike::Stall { at, every, fault },
+                };
+                row("CGZ", plan, &journey(plan, false));
+            }
+        }
+    }
+}
+
+#[test]
+fn rows_of_the_way_back() {
+    for hosts in [24, 96] {
+        for old in [false, true] {
+            for life in LIVES {
+                for (dark, beat) in [(5, Beat::Loose), (5, Beat::Step), (60, Beat::Step)] {
+                    let strike = Strike::Beside {
+                        life: life * S,
+                        dark: dark * S,
+                        beat,
+                    };
+                    let plan = Plan {
+                        hosts,
+                        cap: 1,
+                        old,
+                        per: 1,
+                        strike,
+                    };
+                    row("CGB", plan, &journey(plan, true));
+                }
+            }
         }
     }
 }
