@@ -514,7 +514,7 @@
     line's `(step: <step>)` names the part where it holds one: make the two reads of
     [RB-store-degraded step 1](RB-store-degraded.md#step-1-confirm-the-outage) on `{reconciler_host}`, a few
     times each, with EC2's endpoint `ec2.{region}.amazonaws.com` in the place of the store's, escalate to
-    `{escalation_network}` with the line and both readings, and tell `{escalation_owner}`. A line that reads
+    `{escalation_network}` with the line and both readings, and tell `{escalation_owner}`. A `(step: lookup)` of another kind than `WouldBlock` and each cause of the TLS handshake, `(step: expired)` and `(step: not-valid-yet)` among them, go through [RB-store-degraded step H1](RB-store-degraded.md#step-h1-read-the-hosts-resolver-clock-and-peer) with EC2's endpoint and keep the escalation that step selects, `{escalation_owner}` for a host clock that reads wrong. A line that reads
     `(step: lookup) after <time>: operation would block` is the exception: the unit's task limit or its
     lookup helpers, held by lookups that have not returned, refused the lookup
     ([the reconciler guide](../../agents/reconciler.md#name-service-and-network-path)), so escalate it to

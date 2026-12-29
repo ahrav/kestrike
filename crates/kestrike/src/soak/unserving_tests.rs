@@ -17,7 +17,7 @@ use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::volume_fixture::{config_for, facts_for};
 use crate::storage::{AttachShape, ReservationLimits, ServingClock, session_at, test_recovery};
 
-const SHAPE: AttachShape = AttachShape::EBS;
+const SHAPE: AttachShape = AttachShape::expected(crate::bind::DeviceKind::Ebs, 8192);
 
 /// The serving clock advances by `STEP` microseconds after each soak step.
 const STEP: u64 = 10;
