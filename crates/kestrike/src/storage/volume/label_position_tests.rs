@@ -553,9 +553,7 @@ fn formatted(store: &Media, unit: u32, label: Labeled) -> Opened {
     let authority = crate::storage::ServingAuthority::fixture_under(session).labeled(label);
     let mut volume = attach_with(&storage, &arena, disk, authority);
     assert_eq!(run(&mut volume, &control), MetadataOutcome::Unformatted);
-    volume
-        .format_from(super::super::super::volume_fixture::fixture_format)
-        .expect("formats");
+    crate::storage::store_tests::format_fixture(&mut volume).expect("formats");
     Opened {
         outcome: run(&mut volume, &control),
         reads: read_starts(&control),

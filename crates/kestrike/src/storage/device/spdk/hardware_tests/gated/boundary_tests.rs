@@ -104,6 +104,7 @@ impl Former {
             "first_publish": {"cause": "time-ceiling", "turn_us": 7},
             "seed": seed,
             "keys": KEYS,
+            "queue": null,
         });
         publish(&record_name("gated", 1), format!("{gated}\n"));
         Self {
@@ -242,6 +243,30 @@ fn mark_states_no_line_for_a_cycle_with_no_fill_and_the_lines_ahead_of_a_cut_fil
     assert_eq!(first.op, Op::Invalidate, "the first act behind the fills");
     let ahead = marked(&cut, Some((fills as u64, first.key)), vec![(first.key, 1)]);
     assert_eq!((exit, Record::parse(&line)), (0, Ok(ahead)));
+}
+
+#[test]
+fn mark_writes_no_record_whose_invalidations_pass_the_bound_its_readers_take() {
+    let marked_over = |count: u64| {
+        let former = Former::new();
+        drop(Book::create(former.dir(), &former.exercise.header()).unwrap());
+        let ledger = former.dir().join(LEDGER);
+        let mut text = std::fs::read_to_string(&ledger).unwrap();
+        let op = Op::Invalidate.word();
+        for seq in 0..count {
+            let version = u64::MAX;
+            let line =
+                json!({"seq": seq, "op": op, "key": 0, "version": version, "session": OPENED});
+            text.push_str(&format!("{line}\n"));
+        }
+        std::fs::write(&ledger, text).unwrap();
+        let (exit, out) = former.mark(&words(&[]));
+        (exit, out, former.record())
+    };
+    let (exit, _, record) = marked_over(41_000);
+    let whole = Record::parse(&record.expect("a record under the bound")).unwrap();
+    assert_eq!((exit, whole.invalidated.len()), (0, 41_000));
+    assert_eq!(marked_over(42_000), (1, String::new(), None));
 }
 
 #[test]
