@@ -1361,6 +1361,41 @@ fn an_invalidation_that_would_revoke_the_fill_of_an_ended_label_removes_nothing(
     }
 }
 
+/// B, with a deadline at second five and no sample of its own, stays open
+/// across a plain acknowledged A, which is captured and which T1 omits. B
+/// supersedes A only where it takes effect behind A.
+///
+/// One tenure samples one clock, so an operation that starts behind a
+/// sample takes effect at that second or later, whatever key the sample is
+/// of, and a publication takes no effect at or past its deadline. Where a
+/// miss of J sampled at second five ends ahead of A's start, B behind A
+/// would take effect at second five or later. So B took effect ahead of A,
+/// superseded nothing, and the omission is a loss. A miss sampled at second
+/// four leaves B a second ahead of its deadline, and the omission passes.
+/// Where A starts ahead of the miss's response, one order places A and then
+/// B ahead of the sample, and the omission passes.
+#[test]
+fn a_sample_of_another_key_at_its_deadline_holds_a_publication_ahead_of_the_entry() {
+    use super::tenure_golden::{CUT, T1};
+    for (case, miss_at, across, due) in [
+        ("a miss at 5 ahead of A", 5, false, Due::Lost),
+        ("a miss at 4 ahead of A", 4, false, Due::Passes),
+        ("a miss at 5 across the start of A", 5, true, Due::Passes),
+    ] {
+        let mut s = Script::new();
+        let b = s.begin_publish(K, B, BODY, Some(5));
+        let early = across.then(|| s.begin_publish(K, A, BODY, None));
+        let read = s.begin_lookup(J, ClockSample::Seconds(miss_at));
+        s.end_lookup(read, MISSING, None);
+        let a = early.unwrap_or_else(|| s.begin_publish(K, A, BODY, None));
+        s.close(a, Some(ACK));
+        s.close(b, Some(ACK));
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        judges(case, &s.finish(), due);
+    }
+}
+
 /// A history in which T0 records `ahead` ahead of the capture of A and
 /// `behind` behind it, and T1 activates from the cut and records `t1`.
 fn around_the_capture(

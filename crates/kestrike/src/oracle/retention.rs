@@ -221,10 +221,6 @@
 //!   key. A cover that the first lands and the second refuses lets both
 //!   pass, and a label whose ends are all excused joins no other label in
 //!   one legal order.
-//! - A publication that an order places behind the entry is held by its own
-//!   clock sample ([`ahead_of`]). Where it carries none, a sample of another
-//!   key at or past its deadline, taken ahead of the entry, rules out no
-//!   such order.
 //!
 //! [`dropped_by`] counts a `Dropped` row that records its event as the drop of an activation's cut when the row carries that activation's tenure and cut, a `load_cause` of `LoadCause::Saved` or `LoadCause::Limit`, and a response ordinal after that activation and before the next activation, if there is one.
 //! [`dropped_by`] returns `None` for an activation whose tenure used its cut ([`uses_cut`]) by a row that carries information: a restore from the activation's cut, a live lookup, eviction, expiry, visibility end, publication, replacement or invalidation, or an acknowledged live fill.
@@ -249,7 +245,7 @@
 use super::action::ActionKind;
 use super::bounds::{SEARCH_BOUND, SearchBudget};
 use super::candidates::{
-    ConstraintsOf, Derived, Start, constraints, key_ops, landings, placements,
+    ConstraintsOf, Derived, Start, constraints, key_ops, landings, placements, sample_before_in,
 };
 use super::coverage::Cover;
 use super::history::History;
@@ -2471,7 +2467,10 @@ fn refusing<T>(
 /// ends of other rows the latest ordinal stands for each one, since an
 /// earlier one puts `first` ahead of more rows and `last` behind the same
 /// ones. A pair in which a copy's sample no longer fits the segment's clock
-/// is left out: the key search orders the samples of one key alone.
+/// is left out: the key search orders the samples of one key alone. So is a
+/// pair in which a copy that publishes would start behind a sample of the
+/// segment, of any key, at or past its deadline ([`sample_before_in`]): a
+/// publication takes no effect there.
 fn ahead_of(rows: &[&Row], log: &ActivationLog, first: &Row, last: &Row) -> Vec<(Row, Row)> {
     let segment = log.tag(first);
     let ((begun, ended), (behind, until)) = (first.interval(), last.interval());
@@ -2488,6 +2487,11 @@ fn ahead_of(rows: &[&Row], log: &ActivationLog, first: &Row, last: &Row) -> Vec<
     };
     let fits =
         |copy: &Row| samples_within(rows, log, copy, (Place::AtLeast(segment), latest), segment);
+    let lapsed = |copy: &Row| {
+        let sample = sample_before_in(rows, copy, segment, log).map(ClockSample::Seconds);
+        matches!(copy.kind, ActionKind::Publish | ActionKind::Replace)
+            && expired(copy.deadline, sample)
+    };
     let copies = splits.into_iter().map(|split| {
         let (mut first, mut last) = (first.clone(), last.clone());
         first.responded = Some(Ordinal(split));
@@ -2495,7 +2499,7 @@ fn ahead_of(rows: &[&Row], log: &ActivationLog, first: &Row, last: &Row) -> Vec<
         (first, last)
     });
     copies
-        .filter(|(first, last)| fits(first) && fits(last))
+        .filter(|(first, last)| fits(first) && fits(last) && !lapsed(first) && !lapsed(last))
         .collect()
 }
 
