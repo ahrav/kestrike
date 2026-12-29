@@ -178,7 +178,8 @@
 //!   A dropped sample can be the one that ruled out a witnessed publication,
 //!   so the reduced view can read as live-only an entry that the full
 //!   history leaves out for an uncertain removal alone: the preservation
-//!   account then succeeds where an unknown exclusion is due.
+//!   account then succeeds where an unknown exclusion is due, or where a
+//!   binding fact would make the entry a member.
 //!
 //! [`dropped_by`] counts a `Dropped` row that records its event as the drop of an activation's cut when the row carries that activation's tenure and cut, a `load_cause` of `LoadCause::Saved` or `LoadCause::Limit`, and a response ordinal after that activation and before the next activation, if there is one.
 //! [`dropped_by`] returns `None` for an activation whose tenure used its cut ([`uses_cut`]) by a row that carries information: a restore from the activation's cut, a live lookup, eviction, expiry, visibility end, publication, replacement or invalidation, or an acknowledged live fill.
@@ -2047,11 +2048,12 @@ fn required_set<'r>(
         .collect()
 }
 
-/// The first labelled entry `activation`'s cut captured that leaves
-/// `retained`, the retained set of `activation` over `rows`, only through a
-/// publication, replacement or invalidation whose outcome is unknown: with
-/// every such cancelled or timed-out row removed, the set keeps it. A
-/// history that holds no such row has no such entry.
+/// The labelled entries `activation`'s cut captured that leave `retained`,
+/// the retained set of `activation` over `rows`, only through a
+/// publication, replacement or invalidation whose outcome is unknown, in
+/// capture order: with every such cancelled or timed-out row removed, the
+/// set keeps them. A history that holds no such row has no such entry.
+/// [`preserved`](super::preservation::preserved) asks each for its fact row.
 /// A cancelled or timed-out publication or replacement of a captured entry's
 /// own label stays among the rows: the capture shows that a publication of
 /// that label landed, and the publication's version decides which interval
@@ -2061,11 +2063,14 @@ pub(super) fn excluded_by_unknown<'r>(
     log: &ActivationLog,
     activation: &Activation,
     retained: &[&'r Row],
-) -> Option<&'r Row> {
+) -> Vec<&'r Row> {
+    let Some(cut) = activation.cut else {
+        return Vec::new();
+    };
     if !rows.iter().any(|row| row.pending_effect()) {
-        return None;
+        return Vec::new();
     }
-    let captured = captured_in(rows, activation, activation.cut?);
+    let captured = captured_in(rows, activation, cut);
     let own = |row: &Row| {
         matches!(row.kind, ActionKind::Publish | ActionKind::Replace)
             && captured
@@ -2079,7 +2084,8 @@ pub(super) fn excluded_by_unknown<'r>(
         .collect();
     retained_set(&known, log, activation)
         .into_iter()
-        .find(|entry| !retained.iter().any(|kept| std::ptr::eq(*kept, *entry)))
+        .filter(|entry| !retained.iter().any(|kept| std::ptr::eq(*kept, *entry)))
+        .collect()
 }
 
 pub(crate) fn judge_retention(

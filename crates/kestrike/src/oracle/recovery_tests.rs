@@ -1655,6 +1655,103 @@ fn an_exclusion_by_an_unknown_outcome_is_inconclusive() {
     assert_eq!(verdict.violated(), Some((Obligation::Restart, unserved)));
 }
 
+/// Under a timed-out invalidation, one fact row recorded ahead of the
+/// activation decides a captured entry: an exclusion takes it out of the
+/// members and fails its restore, and a binding makes it a member that must
+/// be served. Each case edits the first, or its bound copy, by one step. The
+/// fact behind the activation, on another label of the key or beside the
+/// other fact leaves the judgment inconclusive, and so does a binding beside
+/// a timed-out publication of another label, which may have removed the
+/// entry. The history with no fact row is the timed-out arm of
+/// [`an_exclusion_by_an_unknown_outcome_is_inconclusive`]. An entry that its
+/// own fact excludes is captured ahead of the judged one in every case, so a
+/// judgment of the first such entry alone fails the bound case.
+#[test]
+fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
+    use super::preservation::preserved;
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Edit {
+        None,
+        Bound,
+        Served,
+        Revived,
+        Behind,
+        OtherLabel,
+        Frozen,
+        BothFacts,
+        Replaced,
+    }
+    let revived = "a recovery-safe exclusion was revived after restart";
+    let unserved = "a retained entry outside every damage set was never served after host loss";
+    let (cut, t1) = (CutId(1), Tenure { g: 1, a: 0 });
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let (excluded, bound) = (DurableFact::RecoveryExclusion, DurableFact::Binding);
+    // The members and the served, or the violated rule, or `None` for an unknown exclusion.
+    let cases = [
+        (Edit::None, Ok((0, 0))),
+        (Edit::Bound, Err(Some(unserved))),
+        (Edit::Served, Ok((1, 1))),
+        (Edit::Revived, Err(Some(revived))),
+        (Edit::Behind, Err(None)),
+        (Edit::OtherLabel, Err(None)),
+        (Edit::Frozen, Ok((0, 0))),
+        (Edit::BothFacts, Err(None)),
+        (Edit::Replaced, Err(None)),
+    ];
+    for (edit, expected) in cases {
+        let mut s = Script::new();
+        s.publish(J, C, BODY);
+        s.publish(K, A, BODY);
+        s.captured(RECOVERED, (J, C), cut, (0, 2));
+        let captured = s.captured(RECOVERED, (K, A), cut, (0, 1));
+        s.invalidate(J, timed_out);
+        s.fact(RECOVERED, J, C, excluded);
+        s.invalidate(K, timed_out);
+        match edit {
+            Edit::None | Edit::Revived => s.fact(RECOVERED, K, A, excluded),
+            Edit::Bound | Edit::Served => s.fact(RECOVERED, K, A, bound),
+            Edit::Behind => {}
+            Edit::OtherLabel => s.fact(RECOVERED, K, B, excluded),
+            Edit::Frozen => s.exclusion(RECOVERED, K, A, 1),
+            Edit::BothFacts => {
+                s.fact(RECOVERED, K, A, excluded);
+                s.fact(RECOVERED, K, A, bound);
+            }
+            Edit::Replaced => {
+                let open = s.begin_publish(K, B, BODY, None);
+                s.close(open, Some(timed_out));
+                s.fact(RECOVERED, K, A, bound);
+            }
+        }
+        s.activate(RECOVERED, Some(t1), Some(cut));
+        if edit == Edit::Behind {
+            s.fact(RECOVERED, K, A, excluded);
+        }
+        s.in_tenure(Some(t1));
+        if matches!(edit, Edit::Served | Edit::Revived) {
+            s.restore(K, A, cut);
+        }
+        if edit == Edit::Served {
+            let op = s.lookup(K, HIT, Some(A));
+            s.deliver(op, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+        } else {
+            s.lookup(K, MISSING, None);
+        }
+        let history = s.finish();
+        let verdict = check(&history);
+        assert!(matches!(verdict, Verdict::Pass(_)), "{edit:?}: {verdict:?}");
+        let judged = match preserved(&history) {
+            Ok(accounts) => Ok((accounts[0].members, accounts[0].served)),
+            Err(Verdict::Inconclusive(Inconclusive::UnknownExclusion { op })) => {
+                assert_eq!(op, captured, "{edit:?}");
+                Err(None)
+            }
+            Err(verdict) => Err(verdict.violated().map(|(_, rule)| rule)),
+        };
+        assert_eq!(judged, expected, "{edit:?}");
+    }
+}
+
 /// The activated tenure's effect on a member after the member's restore
 /// removes nothing from the retained set. An acknowledged invalidation, a
 /// recorded eviction or a publication of another label that ends the member

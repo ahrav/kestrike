@@ -28,6 +28,14 @@
 //! capture shows that a publication of that label landed, and the
 //! publication's version decides which interval invalidations cover the
 //! entry.
+//! Under a cancelled or timed-out invalidation recorded ahead of the
+//! activation, a fact row of the entry's key and label recorded ahead of it
+//! as well gives that evidence. A `RecoveryExclusion` row states that a
+//! committed coverage page covers the entry or that a whole record of its
+//! removal stands: the entry is no member, and a restore of it from the
+//! activated cut in the activated tenure fails. A `Binding` row states that
+//! neither stands: an entry that only the invalidation removes is a member.
+//! The judgment stays inconclusive with no such row and with both.
 //! Acknowledged effects that remove an entry
 //! in only some legal orders, such as an invalidation or replacement that
 //! overlaps the entry's publication, or an acknowledged invalidation in the
@@ -75,8 +83,10 @@
 
 use super::action::ActionKind;
 use super::checker::{check, implied_ends};
+use super::evidence::DurableFact;
 use super::history::History;
 use super::ids::{KeyId, Label, Tenure};
+use super::ledger::EXCLUSION_REVIVED;
 use super::obligation::Obligation;
 use super::outcome::Outcome;
 use super::retention::{
@@ -128,6 +138,9 @@ pub(crate) struct Preserved {
 /// naming the first member of a retained set that was neither served nor
 /// excused, in any activation; then `UnknownExclusion` naming the first
 /// captured entry that only an unknown outcome removes from a retained set.
+/// A `Restart` violation of an activation names a revived exclusion ahead of
+/// an unserved member, and an entry that [`decided`] settles is no unknown
+/// one.
 pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
     let verdict = check(history);
     if !matches!(verdict, Verdict::Pass(_)) {
@@ -145,9 +158,31 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
     let mut judged = Vec::new();
     let mut unknown = None;
     for activation in log.activations().iter().filter(|a| a.cut.is_some()) {
-        let retained = retained_set(&rows, &log, activation);
-        if let Some(entry) = excluded_by_unknown(&rows, &log, activation, &retained) {
-            unknown = unknown.or(Some(entry.op));
+        let mut retained = retained_set(&rows, &log, activation);
+        let unknowns = excluded_by_unknown(&rows, &log, activation, &retained);
+        let excluded =
+            |row: &Row| decided(&rows, activation, row) == Some(DurableFact::RecoveryExclusion);
+        let revived = rows.iter().find(|row| {
+            row.kind == ActionKind::Restore
+                && row.records_event()
+                && row.cut == activation.cut
+                && log.tag(row) == activation.tenure
+                && excluded(row)
+        });
+        if let Some(restore) = revived {
+            return Err(Verdict::Violation(Violation {
+                obligation: Obligation::Restart,
+                op: restore.op,
+                rule: rule!(EXCLUSION_REVIVED),
+            }));
+        }
+        retained.retain(|entry| !excluded(entry));
+        for entry in unknowns {
+            match decided(&rows, activation, entry) {
+                Some(DurableFact::RecoveryExclusion) => {}
+                Some(_) => retained.push(entry),
+                None => unknown = unknown.or(Some(entry.op)),
+            }
         }
         let mut account = Preserved {
             tenure: activation.tenure,
@@ -180,6 +215,50 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
     match unknown {
         Some(op) => Err(Verdict::Inconclusive(Inconclusive::UnknownExclusion { op })),
         None => Ok(judged),
+    }
+}
+
+/// The fact that decides `entry`, a row of a key and a label, at
+/// `activation`: `RecoveryExclusion` or `Binding`, whichever alone was
+/// recorded for them ahead of the activation, where a cancelled or timed-out
+/// invalidation of the key was recorded ahead of it as well.
+///
+/// An exclusion holds whatever other effect was open: a committed page that
+/// covers the entry, or the removal of its frozen identity, removes it
+/// beside any of them. A binding speaks of the invalidation alone, so it
+/// decides nothing where a cancelled or timed-out publication of another
+/// label of the key, invoked ahead of the activation, may have removed the
+/// entry.
+fn decided(rows: &[&Row], activation: &Activation, entry: &Row) -> Option<DurableFact> {
+    let at = Some(activation.at);
+    let of_key = || rows.iter().filter(|row| row.key() == entry.key());
+    let unanswered = of_key().any(|row| {
+        row.kind == ActionKind::Invalidate && row.pending_effect() && row.responded < at
+    });
+    if !unanswered {
+        return None;
+    }
+    let recorded = |fact| {
+        of_key().any(|row| {
+            row.kind == ActionKind::Persistence
+                && row.records_event()
+                && row.fact == Some(fact)
+                && row.label == entry.label
+                && row.responded < at
+        })
+    };
+    let replaced = || {
+        of_key().any(|row| {
+            row.kind != ActionKind::Invalidate
+                && row.pending_effect()
+                && row.label != entry.label
+                && row.invoked < at
+        })
+    };
+    match [DurableFact::RecoveryExclusion, DurableFact::Binding].map(recorded) {
+        [true, false] => Some(DurableFact::RecoveryExclusion),
+        [false, true] if !replaced() => Some(DurableFact::Binding),
+        _ => None,
     }
 }
 

@@ -174,7 +174,8 @@ pub(crate) enum Inconclusive {
     },
     /// `op` is a captured entry that leaves an activation's retained set
     /// only through a cancelled or timed-out publication, replacement or
-    /// invalidation, so whether the successor had to serve it is unknown.
+    /// invalidation, so whether the successor had to serve it is unknown,
+    /// and that no single fact row recorded ahead of the activation decides.
     UnknownExclusion {
         op: OpId,
     },
