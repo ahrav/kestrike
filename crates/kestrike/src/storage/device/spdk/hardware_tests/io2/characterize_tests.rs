@@ -2745,7 +2745,11 @@ fn the_characterization_entry_refuses_a_volume_of_another_serial_and_admits_one_
         node_shown(&host);
         let steps = admitted(&|_| None, host, state.path(), "io2");
         let steps = steps.unwrap_or_else(|refused| panic!("{refused}"));
-        let inputs = inputs_admitting(state.path(), false, serial);
+        let inputs = Inputs {
+            class: "characterization".to_owned(),
+            ..inputs_admitting(state.path(), false, serial)
+        };
+        assert_eq!(class_admitted(&inputs.class), Ok(()), "premise: the class");
         let var = |name: &str| -> Option<OsString> {
             (serial.filter(|_| name == "KESTRIKE_CELL_ADMITTED_SERIAL")).map(Into::into)
         };
