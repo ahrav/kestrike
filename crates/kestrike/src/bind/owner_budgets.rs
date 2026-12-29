@@ -34,7 +34,9 @@
 //!   with at least two permitted processors and exactly one free takes the free processor; its recovery set
 //!   contains the caller's other permitted processors, each of which a locked entry names.
 //! - PROCESS-JUDGED: [`OwnerBudgets::admits`] performs a read-only admission check under [`TABLE_LOCK`] for a
-//!   process of several owners.
+//!   process of several owners. Each owner of such a process needs [`OWNER_PROCESSORS`] processors of its share that
+//!   no running owner polls on and no check file names. [`OwnerBudgets::enter_of`] judges that need again under the
+//!   [`TABLE_LOCK`] of the owner's own entry and takes the owner's processors among them.
 //! - KEPT-COUNTED: [`OwnerBudgets::grow`] adds bytes to the caller's entry under [`TABLE_LOCK`].
 
 use std::cell::RefCell;
@@ -462,7 +464,7 @@ impl Display for BudgetsRefusal {
                             " the body checks of running owners hold processors {checks:?},"
                         )?;
                     }
-                    write!(f, " no owner of this start has started")
+                    write!(f, " this owner has not started")
                 }
                 Short::Pages { node, asked, free } => {
                     write!(
@@ -531,7 +533,25 @@ impl OwnerBudgets {
         bytes: u64,
         seating: &Seating<'_>,
     ) -> Result<Self, BudgetsRefusal> {
-        Self::enter_within(host, locks, owner, bytes, seating, TABLE_WAIT)
+        Self::enter_within(host, locks, owner, bytes, seating, None, TABLE_WAIT)
+    }
+
+    /// [`OwnerBudgets::enter`] for owner `index` of a process of `owners`, whose share is `seating.permitted`.
+    ///
+    /// # Errors
+    ///
+    /// Those of `enter`, and [`BudgetsRefusal::Owners`] with [`Short::Processors`] when the share of one of several
+    /// owners fails the processor check of [`OwnerBudgets::admits`].
+    pub fn enter_of(
+        host: &Host,
+        locks: &Path,
+        owner: &Path,
+        bytes: u64,
+        seating: &Seating<'_>,
+        (owners, index): (u8, u8),
+    ) -> Result<Self, BudgetsRefusal> {
+        let of = (owners > 1).then_some((owners, index));
+        Self::enter_within(host, locks, owner, bytes, seating, of, TABLE_WAIT)
     }
 
     pub fn seat(&self) -> &Seat {
@@ -606,72 +626,35 @@ impl OwnerBudgets {
         let at = refused(locks);
         let short = |short| BudgetsRefusal::Owners { owners, short };
         let (table, _lock) = table(locks, TABLE_WAIT).map_err(|failed| at((None, failed)))?;
-        let Standing {
-            owners: mut standing,
-            mut processors,
-            checks: mut files,
-            ..
-        } = standing(&table, "").map_err(&at)?;
+        let mut standing = standing(&table, "").map_err(&at)?;
         let process = u128::from(bytes) * u128::from(owners);
-        if summed(&standing, 0) + process > u128::from(total) {
+        if summed(&standing.owners, 0) + process > u128::from(total) {
             return Err(short(Short::Memory {
                 host: total,
-                standing,
+                standing: standing.owners,
                 bytes,
             }));
         }
         let shares = (0..owners).map(|index| share(seating.permitted, owners, index));
         let shares: Vec<BTreeSet<u32>> = shares.map(|own| own.into_iter().collect()).collect();
-        let unnamed = |own: &BTreeSet<u32>, processors: &[Option<u32>]| {
-            let free = own.iter().copied();
-            let free: Vec<u32> = free
-                .filter(|processor| !processors.contains(&Some(*processor)))
-                .collect();
-            let cores = free.iter().copied();
-            let cores = cores.filter(|processor| *processor < spdk_sys::RTE_MAX_LCORE);
-            (cores.collect::<Vec<u32>>(), free)
-        };
-        let checking: BTreeSet<u32> = files.iter().flatten().flatten().copied().collect();
-        let unseated = |owner: u8, standing: &[(String, u64)], processors: &[Option<u32>]| {
-            let own = &shares[usize::from(owner)];
-            let (cores, free) = unnamed(own, processors);
-            let clear = |found: &[u32]| {
-                let clear = found
-                    .iter()
-                    .filter(|processor| !checking.contains(processor));
-                clear.count()
-            };
-            let names = standing.iter().map(|(name, _)| name.clone());
-            Short::Processors {
-                owner,
-                permitted: own.len(),
-                free: clear(&free),
-                cores: clear(&cores),
-                checks: own.intersection(&checking).copied().collect(),
-                standing: names.zip(processors.iter().copied()).collect(),
-            }
-        };
+        let several = owners > 1;
         for (index, own) in (0..owners).zip(&shares) {
-            let (cores, free) = unnamed(own, &processors);
-            let clear = free
-                .iter()
-                .filter(|processor| !checking.contains(processor));
-            if (owners > 1 && clear.count() < OWNER_PROCESSORS) || cores.is_empty() {
-                return Err(short(unseated(index, &standing, &processors)));
+            if !standing.seats(own, several) {
+                return Err(short(standing.unseated(index, own, several)));
             }
         }
         let arena = seating.arena.div_ceil(HUGEPAGE);
         let mut asked: BTreeMap<u32, u64> = BTreeMap::new();
         for (index, own) in (0..owners).zip(&shares) {
-            let (cores, free) = unnamed(own, &processors);
+            let (cores, free) = standing.clear(own, several);
             let left = |node: u32| {
                 let taken = asked.get(&node).copied().unwrap_or(0);
                 free_pages(host, node).map(|free| free.saturating_sub(taken))
             };
             let sets = (own, free.as_slice(), cores.as_slice());
-            let named = (processors.as_slice(), files.as_slice());
-            let Some(seat) = seat(host, seating, sets, &standing, named, &left) else {
-                return Err(short(unseated(index, &standing, &processors)));
+            let named = (standing.processors.as_slice(), standing.checks.as_slice());
+            let Some(seat) = seat(host, seating, sets, &standing.owners, named, &left) else {
+                return Err(short(standing.unseated(index, own, several)));
             };
             let node = seat.node.unwrap_or(0);
             let sum = asked.get(&node).copied().unwrap_or(0).saturating_add(arena);
@@ -684,9 +667,11 @@ impl OwnerBudgets {
                 }));
             }
             asked.insert(node, sum);
-            standing.push((format!("owner {index} of this start"), bytes));
-            processors.push(Some(seat.processor));
-            files.push(Some(seat.checks));
+            let name = format!("owner {index} of this start");
+            standing.owners.push((name, bytes));
+            standing.processors.push(Some(seat.processor));
+            standing.checks.push(Some(seat.checks));
+            standing.ended.push(false);
         }
         let arenas = arena.saturating_mul(u64::from(owners));
         let heap = PROBE_HEAP + PORT_HEAP * u64::from(owners);
@@ -728,6 +713,7 @@ impl OwnerBudgets {
         owner: &Path,
         bytes: u64,
         seating: &Seating<'_>,
+        of: Option<(u8, u8)>,
         wait: Duration,
     ) -> Result<Self, BudgetsRefusal> {
         let total = host.total_memory().map_err(BudgetsRefusal::Memory)?;
@@ -747,16 +733,10 @@ impl OwnerBudgets {
             return Err(at((None, refused)));
         }
         let (table, _lock) = table(locks, wait).map_err(|failed| at((None, failed)))?;
-        let Standing {
-            owners: standing,
-            processors,
-            checks,
-            taken,
-            ended,
-            own,
-        } = standing(&table, &name).map_err(&at)?;
+        let standing = standing(&table, &name).map_err(&at)?;
         // WHAT-STANDS-COUNTS: an ended entry under this start's own name counts against every other start.
-        let counted = standing.iter().zip(&own).filter(|(_, own)| !**own);
+        let counted = standing.owners.iter().zip(&standing.own);
+        let counted = counted.filter(|(_, own)| !**own);
         let counted: Vec<(String, u64)> = counted.map(|(held, _)| held.clone()).collect();
         if summed(&counted, bytes) > u128::from(total) {
             return Err(BudgetsRefusal::Over {
@@ -766,39 +746,29 @@ impl OwnerBudgets {
             });
         }
         let permitted: BTreeSet<u32> = seating.permitted.iter().copied().collect();
-        let free = permitted.iter().copied();
-        let free: Vec<u32> = free
-            .filter(|processor| {
-                let named = processors.iter().zip(&ended);
-                !named
-                    .into_iter()
-                    .any(|(named, ended)| !ended && *named == Some(*processor))
-            })
-            .collect();
-        let cores = free.iter().copied();
-        let cores: Vec<u32> = cores
-            .filter(|processor| *processor < spdk_sys::RTE_MAX_LCORE)
-            .collect();
+        if let Some((owners, index)) = of
+            && !standing.seats(&permitted, true)
+        {
+            let short = standing.unseated(index, &permitted, true);
+            return Err(BudgetsRefusal::Owners { owners, short });
+        }
+        let (cores, free) = standing.clear(&permitted, of.is_some());
         let sets = (&permitted, free.as_slice(), cores.as_slice());
-        let named = (processors.as_slice(), checks.as_slice());
+        let named = (standing.processors.as_slice(), standing.checks.as_slice());
         let pages = |node: u32| free_pages(host, node);
-        let Some(mut seat) = seat(host, seating, sets, &standing, named, &pages) else {
-            let names = standing.into_iter().map(|(name, _)| name);
+        let Some(mut seat) = seat(host, seating, sets, &standing.owners, named, &pages) else {
             return Err(BudgetsRefusal::Processors {
                 permitted: permitted.len(),
                 free: free.len(),
                 cores: cores.len(),
-                standing: (names.zip(processors).zip(&ended))
-                    .filter(|(_, ended)| !**ended)
-                    .map(|(held, _)| held)
-                    .collect(),
+                standing: standing.running(),
                 start: name,
             });
         };
         let processor = seat.processor;
         seat.said.extend(bound(processor, seating.bind)?);
         let line = format!("{bytes} \"{processor}\" {name}\n");
-        let number = (0..=u32::MAX).find(|at| !taken.contains(at));
+        let number = (0..=u32::MAX).find(|at| !standing.taken.contains(at));
         let number = number.ok_or_else(|| io::Error::other("every entry number is taken"));
         let number = number.map_err(|failed| at((None, failed)))?;
         let entry = format!("{ENTRY_PREFIX}{number}");
@@ -1262,6 +1232,54 @@ struct Standing {
     ended: Vec<bool>,
     /// Whether the entry is an ended one under the name `standing` was given.
     own: Vec<bool>,
+}
+
+impl Standing {
+    /// The names of the running owners and the processor each entry names.
+    fn running(&self) -> Vec<(String, Option<u32>)> {
+        let named = self.owners.iter().zip(&self.processors).zip(&self.ended);
+        let named = named.filter(|(_, ended)| !**ended);
+        named
+            .map(|(((name, _), processor), _)| (name.clone(), *processor))
+            .collect()
+    }
+
+    fn checking(&self) -> impl Iterator<Item = &u32> {
+        self.checks.iter().flatten().flatten()
+    }
+
+    /// The processors of `own` that no running owner polls on, and for one of `several` owners no check file names. The
+    /// first list holds those below `spdk_sys::RTE_MAX_LCORE` alone.
+    fn clear(&self, own: &BTreeSet<u32>, several: bool) -> (Vec<u32>, Vec<u32>) {
+        let polled = self.processors.iter().zip(&self.ended);
+        let polled = polled.filter(|(_, ended)| !**ended);
+        let mut held: BTreeSet<u32> = polled.filter_map(|(processor, _)| *processor).collect();
+        if several {
+            held.extend(self.checking());
+        }
+        let free: Vec<u32> = own.difference(&held).copied().collect();
+        let cores = free.iter().copied();
+        let cores = cores.filter(|processor| *processor < spdk_sys::RTE_MAX_LCORE);
+        (cores.collect(), free)
+    }
+
+    fn seats(&self, own: &BTreeSet<u32>, several: bool) -> bool {
+        let (cores, free) = self.clear(own, several);
+        !cores.is_empty() && (!several || free.len() >= OWNER_PROCESSORS)
+    }
+
+    fn unseated(&self, owner: u8, own: &BTreeSet<u32>, several: bool) -> Short {
+        let (cores, free) = self.clear(own, several);
+        let checking: BTreeSet<u32> = self.checking().copied().collect();
+        Short::Processors {
+            owner,
+            permitted: own.len(),
+            free: free.len(),
+            cores: cores.len(),
+            checks: own.intersection(&checking).copied().collect(),
+            standing: self.running(),
+        }
+    }
 }
 
 fn standing(table: &HeldDirectory, start: &str) -> Result<Standing, Failed> {

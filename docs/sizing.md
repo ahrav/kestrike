@@ -1187,8 +1187,9 @@ that runs carries the name `body-check`, or `body-check-<k>` for owner k of a
 process of several. Such a process gives each of its owners a share of its
 permitted CPUs, and its start is refused where a share holds fewer than five
 that no running owner polls on and no check file names. Each fragment of an upload goes to
-the thread that owes fewer bytes of bodies, and the first thread checks the
-hits as well, one part of a hit ahead of each fragment. An owner of a build
+the thread that owes fewer bytes of bodies. The threads check the hits as well,
+one part of a hit ahead of each fragment, and two idle threads can take one
+large read in halves. An owner of a build
 that writes no check file names no check CPU, and a start beside it says so
 and counts none for it: until each owner of a host runs a build that writes
 the file, give each owner of a local drive a set of five that no other owner

@@ -7051,19 +7051,25 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.checks_beyond = self.checks_beyond.saturating_add(more);
         let hits = match cpus {
             [] => None,
-            _ => match self.volume.check_hits_apart(cpus.len(), budget) {
-                Ok(takers) => {
+            _ => {
+                // The volume gives its takers once, so the row's charge stands ahead of them.
+                if self.hit_queues == 0 {
                     self.hold_results(budget)?;
-                    let rings = self.volume.read_shape().hit_checks(cpus.len());
-                    self.hit_queues = rings.map_or(0, |rings| rings + Walks::behind_charge());
-                    Some(takers.into_iter().map(|taker| Hits::new(taker, self.crc)))
+                    self.hit_queues = Walks::behind_charge();
                 }
-                Err(ChecksApartRefusal::Given) => None,
-                Err(refusal) => {
-                    let refused = format!("a hit's checks on the checking thread: {refusal:?}");
-                    return Err(std::io::Error::other(refused));
+                match self.volume.check_hits_apart(cpus.len(), budget) {
+                    Ok(takers) => {
+                        let rings = self.volume.read_shape().hit_checks(cpus.len());
+                        self.hit_queues += rings.unwrap_or(0);
+                        Some(takers.into_iter().map(|taker| Hits::new(taker, self.crc)))
+                    }
+                    Err(ChecksApartRefusal::Given) => None,
+                    Err(refusal) => {
+                        let refused = format!("a hit's checks on the checking thread: {refusal:?}");
+                        return Err(std::io::Error::other(refused));
+                    }
                 }
-            },
+            }
         };
         self.hits_apart = hits.is_some();
         let started = match hits {

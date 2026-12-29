@@ -36,7 +36,7 @@ fn entry(kind: DeviceKind, name: &str) -> NvmeBinding {
     }
 }
 
-fn ranges(owners: u8) -> Several {
+pub(crate) fn ranges(owners: u8) -> Several {
     let drive = entry(DeviceKind::Nvme, DRIVE);
     match road(&shared_by(owners), cpus(), &drive) {
         Ok(Road::Ranges(several)) => several,
@@ -239,7 +239,7 @@ pub(crate) fn admitted(owners: u8) -> super::Admitted {
     several.admitted(setup.host(), &locks, &seating).unwrap()
 }
 
-fn stated(host: &Host, memory_bytes: u64, free_pages: u64) -> PathBuf {
+pub(crate) fn stated(host: &Host, memory_bytes: u64, free_pages: u64) -> PathBuf {
     let meminfo = format!("MemTotal: {} kB\n", memory_bytes / 1024);
     std::fs::write(host.proc.join("meminfo"), meminfo).unwrap();
     let pool = host
@@ -354,7 +354,7 @@ fn each_owner_enters_the_host_s_table_once_and_keeps_its_processor_and_its_bytes
         checks: 0,
         bind: &bind,
     };
-    let four = seating(&[0, 1, 2, 3]);
+    let six = seating(&[0, 1, 2, 3, 4, 5]);
     let names = [
         Path::new("/var/lib/kestrike/owner.0"),
         Path::new("/var/lib/kestrike/owner.1"),
@@ -362,7 +362,7 @@ fn each_owner_enters_the_host_s_table_once_and_keeps_its_processor_and_its_bytes
     let places = Places::new(host, &locks, 2);
     let seats: Vec<u32> = (0..2)
         .map(|owner| {
-            let seated = places.seat(owner, names[owner], 1_000, &four);
+            let seated = places.seat(owner, names[owner], 1_000, &six);
             seated.expect("each owner enters").0.processor()
         })
         .collect();
@@ -371,7 +371,7 @@ fn each_owner_enters_the_host_s_table_once_and_keeps_its_processor_and_its_bytes
         "each owner's thread takes a processor of its own"
     );
     let again = places
-        .seat(0, names[0], 1_000, &four)
+        .seat(0, names[0], 1_000, &six)
         .expect("the next start of owner 0");
     assert_eq!(
         again.0.processor(),
@@ -409,20 +409,12 @@ fn each_owner_enters_the_host_s_table_once_and_keeps_its_processor_and_its_bytes
         "a refused growth keeps the entry's line"
     );
     assert!(matches!(
-        places.seat(2, names[0], 1, &four),
+        places.seat(2, names[0], 1, &six),
         Err(Unplaced::Owner(2))
     ));
     assert!(matches!(places.grow(2, 1), Err(Unplaced::Owner(2))));
-    let taken: &'static [u32] = if seats.contains(&0) && seats.contains(&1) {
-        &[0, 1]
-    } else {
-        &[2, 3]
-    };
-    let both = seats.iter().all(|seat| taken.contains(seat));
-    assert!(
-        both,
-        "premise: the two owners stand on {taken:?}: {seats:?}"
-    );
+    assert_eq!(seats, [5, 4], "premise: each owner takes the highest one");
+    let taken = &[4, 5];
     let beside = OwnerBudgets::admits(host, &locks, 1, 1, &seating(taken));
     assert!(
         matches!(
@@ -437,6 +429,57 @@ fn each_owner_enters_the_host_s_table_once_and_keeps_its_processor_and_its_bytes
     drop(places);
     OwnerBudgets::admits(host, &locks, 1, 1, &seating(taken))
         .expect("the entries end with the process's places");
+}
+
+/// The process is admitted on an empty table. Owner 1's share is 1, 3, 5, 7 and 9, and between the two entries another
+/// process's owner takes 9 to poll on and 5 to check on.
+#[test]
+fn an_owner_of_several_is_refused_at_its_entry_where_its_share_was_taken_behind_the_judgment() {
+    let setup = Setup::new();
+    let host = setup.host();
+    let locks = stated(host, 1 << 20, 64);
+    let seating = |permitted, checks| Seating {
+        permitted,
+        standing: 64,
+        controller: None,
+        arena: 1,
+        checks,
+        bind: &unbound,
+    };
+    let ten: Vec<u32> = (0..10).collect();
+    OwnerBudgets::admits(host, &locks, 2, 1_000, &seating(&ten, 3)).expect("two shares of five");
+    let places = Places::new(host, &locks, 2);
+    let name = |owner: &str| PathBuf::from(format!("/var/lib/kestrike/{owner}"));
+    let (even, odd) = ([0, 2, 4, 6, 8], [1, 3, 5, 7, 9]);
+    let first = places.seat(0, &name("owner.0"), 1_000, &seating(&even, 3));
+    assert_eq!(first.expect("owner 0 enters").0.processor(), 8);
+    let beside = name("beside");
+    let beside = OwnerBudgets::enter(host, &locks, &beside, 1_000, &seating(&[3, 5, 9], 1));
+    let beside = beside.expect("another process's owner");
+    assert_eq!(
+        (beside.seat().processor(), beside.seat().checks()),
+        (9, &[5][..])
+    );
+    let enter = || places.seat(1, &name("owner.1"), 1_000, &seating(&odd, 3));
+    let refused = enter().expect_err("an entry with 1, 3 and 7 runs one checking thread of three");
+    assert!(
+        matches!(
+            refused,
+            Unplaced::Host(BudgetsRefusal::Owners {
+                owners: 2,
+                short: Short::Processors {
+                    owner: 1,
+                    free: 3,
+                    ..
+                }
+            })
+        ),
+        "{refused}"
+    );
+    assert_eq!(lines(&locks).len(), 2, "the refused owner makes no entry");
+    drop(beside);
+    let (seat, _) = enter().expect("the share is clear again");
+    assert_eq!((seat.processor(), seat.checks()), (9, &[3, 5, 7][..]));
 }
 
 struct Lone {

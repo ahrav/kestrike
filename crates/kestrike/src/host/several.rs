@@ -645,11 +645,19 @@ impl<'a> Places<'a> {
             let said = entered.rebind(seating.bind).map_err(Unplaced::Host)?;
             return Ok((entered.seat().clone(), said));
         }
-        let entered = OwnerBudgets::enter(self.host, self.locks, name, bytes, seating);
+        let of = [self.entries.len(), owner].map(|count| u8::try_from(count).unwrap_or(u8::MAX));
+        let entered =
+            OwnerBudgets::enter_of(self.host, self.locks, name, bytes, seating, of.into());
         let entered = entered.map_err(Unplaced::Host)?;
         let seat = entered.seat().clone();
         *entry = Some(entered);
         Ok((seat, None))
+    }
+
+    /// Ends the entry of an owner whose first start failed behind [`Places::seat`].
+    pub fn leave(&self, owner: usize) -> Result<(), Unplaced> {
+        *self.entry(owner)? = None;
+        Ok(())
     }
 
     pub fn grow(&self, owner: usize, kept: u64) -> Result<(), Unplaced> {

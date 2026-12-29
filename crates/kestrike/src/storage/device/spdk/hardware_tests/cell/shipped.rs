@@ -251,7 +251,7 @@ pub(super) struct Plan {
     store_ms: u64,
     shard: u32,
     /// What each listing waits, in milliseconds, and the listing period in microseconds.
-    listing: (u64, u64),
+    pub(super) listing: (u64, u64),
 }
 
 impl Plan {

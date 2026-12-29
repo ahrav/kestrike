@@ -820,6 +820,38 @@ fn a_wrong_tag_in_the_middle_fragment_of_a_fill_checked_on_the_thread_publishes_
     }
 }
 
+/// The whole charge is read on an owner whose budget holds it. Rejects a start that leaves a charge out of the owner's
+/// bytes when the budget refuses the next one, and one that gives up the volume's one set of takers with it.
+#[test]
+fn a_start_of_the_checks_that_the_budget_refuses_part_way_keeps_each_charge_and_starts_later() {
+    let permitted = CpuSet::current().expect("the thread's affinity reads");
+    let cpu = permitted.cpus().last().expect("a permitted CPU");
+    let started = |limit: Option<usize>| {
+        let storage = storage(8);
+        let buffers = arena(8);
+        let receive = pool();
+        let (_client_end, owner_end, _net) = network(64, 8384, 43, [Faults::default(); 2]);
+        let device = Device::new(&storage, &buffers);
+        let (mut owner, _control) =
+            start_on(OWNER, &storage, device, &receive, Mux::new(vec![owner_end]));
+        let plain = owner.start_bytes().expect("the owner's charges");
+        let held = limit.map_or(0, |limit| {
+            let mut short = EngineBudget::new(limit);
+            let refused = owner.check_bodies_on(&[cpu], &mut short);
+            refused.expect_err("the budget is a byte short");
+            assert_eq!(owner.start_bytes(), Some(plain + short.used()));
+            short.used()
+        });
+        let mut budget = EngineBudget::new(1 << 24);
+        let started = owner.check_bodies_on(&[cpu], &mut budget);
+        started.expect("the checking thread starts");
+        assert_eq!(owner.start_bytes(), Some(plain + held + budget.used()));
+        held + budget.used()
+    };
+    let whole = started(None);
+    assert_eq!(started(Some(whole - 1)), whole);
+}
+
 /// Each checking thread has job and verdict queues of its own. The expected charges are equal steps: the
 /// second and the third thread add the same bytes, and a thread the owner charged before adds none.
 #[test]

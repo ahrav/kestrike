@@ -1368,17 +1368,20 @@ fn the_owners_of_a_planned_process_each_serve_over_their_own_plan_directory_proc
     );
     let mut told = lines.lock().unwrap().clone();
     told.sort();
+    let checks = "body checks: 3 of 3 threads on processors of their own,";
     let seated = [
-        "owner 0: the owner takes processor 10,",
-        "owner 1: the owner takes processor 11,",
+        format!("owner 0: {checks} [4, 6, 8]"),
+        "owner 0: the owner takes processor 10,".to_owned(),
+        format!("owner 1: {checks} [5, 7, 9]"),
+        "owner 1: the owner takes processor 11,".to_owned(),
     ];
     assert!(
-        told.len() == 2
+        told.len() == 4
             && told
                 .iter()
                 .zip(seated)
-                .all(|(line, seat)| line.starts_with(seat)),
-        "each owner says its seat once and nothing else: {told:?}"
+                .all(|(line, seat)| line.starts_with(&seat)),
+        "each owner says its seat and its checking threads once and nothing else: {told:?}"
     );
     let allowance = several.owners()[0].plan.allowance();
     let mut seen = serves.seen.lock().unwrap().clone();
@@ -1414,16 +1417,31 @@ fn the_owners_of_a_planned_process_each_serve_over_their_own_plan_directory_proc
         even % 2 == 0 && odd % 2 == 1 && *even < 12 && *odd < 12,
         "each owner's processor lies in its own share of the process's: {bound:?}"
     );
-    let entries: Vec<String> = std::fs::read_dir(&locks)
+    let mut entries: Vec<String> = std::fs::read_dir(&locks)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .filter(|name| name != "budgets.lock")
         .collect();
-    assert_eq!(
-        entries.len(),
-        2,
-        "each owner holds one entry of the host's table: {entries:?}"
-    );
+    entries.sort();
+    let table = [
+        "budgets.0",
+        "budgets.0.checks",
+        "budgets.1",
+        "budgets.1.checks",
+        "budgets.lock",
+    ];
+    assert_eq!(entries, table);
+    let read = |name: String| std::fs::read_to_string(locks.join(name)).unwrap();
+    let mut held = [0, 1].map(|at| {
+        let line = read(format!("budgets.{at}"));
+        let (_, owner) = line
+            .trim_end()
+            .rsplit_once("/owner.")
+            .expect("the owner's name");
+        (owner.to_owned(), read(format!("budgets.{at}.checks")))
+    });
+    held.sort();
+    let own = |owner: &str, checks: &str| (owner.to_owned(), checks.to_owned());
+    assert_eq!(held, [own("0", "4 6 8\n"), own("1", "5 7 9\n")]);
     let closed = close(
         ran,
         || Ok(()),
@@ -1432,6 +1450,41 @@ fn the_owners_of_a_planned_process_each_serve_over_their_own_plan_directory_proc
     );
     assert!(matches!(closed, Closed::Released { .. }));
     let _removed = std::fs::remove_dir_all(&dir);
+}
+
+/// Owner 0 has ten processors: one to poll on, three for its checks and the rest for its recovery, one of them beyond the
+/// affinity mask of 1,024 processors, so its first plan is refused behind the entry it made.
+#[test]
+fn an_owner_whose_first_plan_is_refused_behind_its_entry_leaves_the_host_s_table() {
+    use crate::host::owner_body::{Kept, Owner};
+    use crate::host::several::{Parts, Places, Ranged};
+
+    let setup = crate::bind::authority_tests::Setup::new();
+    let host = setup.host();
+    let locks = crate::host::several::tests::stated(host, 1 << 30, 64);
+    let several = crate::host::several::tests::ranges(2);
+    let permitted: Vec<u32> = (0..12).chain(2_000..2_008).collect();
+    let places = Places::new(host, &locks, 2);
+    let (frames, ports, serves) = (Heap, Leased::default(), Waits::default());
+    let bind = |_: u32| -> std::io::Result<Option<std::io::Error>> { Ok(None) };
+    let ranged: Ranged<'_, Heap, Scripted, Leased, Waits> = Ranged::new(Parts {
+        several: &several,
+        places: &places,
+        permitted: &permitted,
+        standing: 64,
+        controller: None,
+        boot: Some(BOOT),
+        bind: &bind,
+        frames: &frames,
+        ports: &ports,
+        serves: &serves,
+        said: &|_| {},
+    });
+    let none = Kept::default();
+    let refused = "a recovery CPU is beyond the affinity mask";
+    assert_eq!(ranged.place(0, none), Err(refused.to_owned()));
+    let counted = crate::bind::OwnerBudgets::counted(&locks).unwrap();
+    assert_eq!(counted.len(), 0, "{counted:?}");
 }
 
 #[test]

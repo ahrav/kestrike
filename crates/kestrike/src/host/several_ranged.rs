@@ -193,10 +193,22 @@ where
         }
         let recovery: Vec<usize> = seat.recovery().iter().map(|cpu| *cpu as usize).collect();
         let recovery = CpuSet::from_cpus(&recovery);
-        let recovery = recovery.ok_or("a recovery CPU is beyond the affinity mask")?;
         let checks: Vec<usize> = seat.checks().iter().map(|cpu| *cpu as usize).collect();
         let checks = (checks.as_slice(), seat.shares());
-        slot.plan = Some(planned.plan.clone().seated(recovery, checks, seat.node())?);
+        let plan = match recovery {
+            Some(recovery) => planned.plan.clone().seated(recovery, checks, seat.node()),
+            None => Err("a recovery CPU is beyond the affinity mask".to_owned()),
+        };
+        match plan {
+            Ok(plan) => slot.plan = Some(plan),
+            Err(refused) => {
+                if slot.plan.is_none() {
+                    let left = self.parts.places.leave(owner);
+                    left.map_err(|unplaced| format!("{refused}; {unplaced}"))?;
+                }
+                return Err(refused);
+            }
+        }
         Ok(owner)
     }
 

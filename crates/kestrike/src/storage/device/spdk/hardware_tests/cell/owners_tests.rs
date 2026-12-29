@@ -992,7 +992,7 @@ fn the_seats_of_two_and_of_four_owners_of_a_drive_are_stated_by_role_with_one_pr
     );
 }
 
-fn worded(pairs: &[(&str, &str)]) -> Result<Option<Several>, String> {
+fn turned_by(pairs: &[(&str, &str)]) -> Result<super::counted::Turned, String> {
     let product = [
         ("OWNER", "product"),
         ("SINCE_TRIM_BYTES", "0"),
@@ -1003,7 +1003,11 @@ fn worded(pairs: &[(&str, &str)]) -> Result<Option<Several>, String> {
             .map(|(name, word)| (format!("KESTRIKE_CELL_{name}"), (*word).into()))
             .collect();
     let turned = asked_of(&|name| words.get(name).cloned());
-    turned.map(|turned| turned.expect("the product's owner is named").several)
+    turned.map(|turned| turned.expect("the product's owner is named"))
+}
+
+fn worded(pairs: &[(&str, &str)]) -> Result<Option<Several>, String> {
+    turned_by(pairs).map(|turned| turned.several)
 }
 
 const TWO: [(&str, &str); 4] = [
@@ -1012,6 +1016,25 @@ const TWO: [(&str, &str); 4] = [
     ("OWNERS_SEATS", "4/5-10/11,12;13/14-19/20,21"),
     ("OWNERS_RECORD", "/var/tmp/owners.json"),
 ];
+
+/// Rejects a run of several owners whose plans keep the listing that answers at once.
+#[test]
+fn each_of_two_owners_waits_for_the_listing_that_the_run_s_word_states() {
+    let ground = Simulated::new(2, Plant::Nothing);
+    let turned = turned_by(&[&TWO[..], &[("LISTING_MS", "50")]].concat()).unwrap();
+    let setup = ground.setups[0].lock().unwrap();
+    let instance = InstanceId::new(&owner_records(&setup).binding.instance).unwrap();
+    let waits = [0, 1].map(|at| {
+        let placed = (setup.state.as_path(), instance);
+        let seats = Seats {
+            recovery: crate::host::plan::recovery_cpus().unwrap().0,
+            ..Seats::unplaced()
+        };
+        let plan = turned.plan(&SIZES, &ground.drive, placed, seats, Some((2, at)));
+        plan.unwrap().listing
+    });
+    assert_eq!(waits, [(50, 60_000_000); 2]);
+}
 
 #[test]
 fn the_words_of_two_owners_name_their_count_their_seats_their_state_and_the_record() {

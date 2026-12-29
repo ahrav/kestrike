@@ -135,6 +135,22 @@ impl Turned {
         };
         Self { said, ..self }
     }
+
+    /// The plan of the run's one owner, or of owner `of` among several, with the run's store and listing.
+    pub(super) fn plan(
+        &self,
+        sizes: &Sizes,
+        mapped: &NvmeBinding,
+        placed: (&std::path::Path, InstanceId),
+        seats: Seats,
+        of: Option<(u8, u8)>,
+    ) -> Result<Plan, String> {
+        let plan = match of {
+            Some(of) => Plan::of_owner(sizes, mapped, placed, seats, self.store_ms, of),
+            None => Plan::of(sizes, mapped, placed, seats, self.store_ms),
+        };
+        plan?.listing(self.listing_ms)
+    }
 }
 
 fn turn_cpu(var: Var<'_>) -> Result<Option<u32>, String> {
@@ -582,10 +598,7 @@ impl Turned {
         };
         let sizes = self.sizes(phases, volume_bytes).map_err(refused)?;
         let at = (Path::new("/"), instance);
-        let plan = match first {
-            Some(of) => Plan::of_owner(&sizes, &planned, at, seats, self.store_ms, of),
-            None => Plan::of(&sizes, &planned, at, seats, self.store_ms),
-        };
+        let plan = self.plan(&sizes, &planned, at, seats, first);
         plan.map(drop).map_err(refused)
     }
 }
@@ -916,8 +929,7 @@ fn turn(
     };
     let sizes = turned.sizes(phases, bytes)?;
     let state = lock.directory().anchored();
-    let plan = Plan::of(&sizes, &mapped, (&state, instance), seats, turned.store_ms)?;
-    let plan = plan.listing(turned.listing_ms)?;
+    let plan = turned.plan(&sizes, &mapped, (&state, instance), seats, None)?;
     let store = Behind::new(turned.store_ms);
     let clock = Provider::named(var)?;
     let marks = Marks::laid(&state).map_err(|error| format!("the watermark's file: {error}"))?;
@@ -1118,8 +1130,7 @@ fn owned(
     for (at, seated) in (0..count).zip(&several.seats) {
         let seats = seated.seats(turned, mapped.kind)?;
         let placed = (several.state.as_path(), instance);
-        let of = (count, at);
-        let plan = Plan::of_owner(&sizes, &mapped, placed, seats, turned.store_ms, of);
+        let plan = turned.plan(&sizes, &mapped, placed, seats, Some((count, at)));
         let plan = plan.map_err(|why| format!("owner {at}: {why}"))?;
         let state = plan.state().to_owned();
         let (member, wired) = owners::Member::laid(plan, state, store.clone())

@@ -251,8 +251,15 @@ fn a_start_waits_for_the_table_s_lock_up_to_its_bound() {
         checks: 0,
         bind: &unbound,
     };
-    let waited =
-        OwnerBudgets::enter_within(&fixture.host, &locks, Path::new(B), 1, &seating, bound);
+    let waited = OwnerBudgets::enter_within(
+        &fixture.host,
+        &locks,
+        Path::new(B),
+        1,
+        &seating,
+        None,
+        bound,
+    );
     let refused =
         waited.expect_err("a start that reads the table beside the lock's holder is admitted");
     assert_eq!(kind(refused), ("table", ErrorKind::TimedOut));
@@ -1496,7 +1503,7 @@ fn unseated_process(owner: u8, owners: u8, permitted: usize, free: usize, held: 
         "owner {owner} of this start's {owners} owners takes 5 processors of its share, for its thread, its \
          recovery helpers and its 3 checking threads; the host's running owners leave {free} of the share's \
          {permitted} permitted processors free, {free} of them below {limit}, the native environment's limit \
-         on a core's number, below which the owner's thread takes its own;{held} no owner of this start has \
+         on a core's number, below which the owner's thread takes its own;{held} this owner has not \
          started"
     )
 }
@@ -1592,6 +1599,62 @@ fn a_process_of_several_owners_leaves_out_the_processors_that_a_running_owner_s_
     assert_eq!(refused.to_string(), unseated_process(0, 3, 5, 4, &held));
     drop(a);
     judged().expect("an ended owner's check file holds no processor");
+}
+
+/// Owner 0 of two has processor 2 and five that lie at the native environment's limit or above it. The running owner
+/// polls on 4 and checks on 2.
+#[test]
+fn a_process_of_several_owners_is_refused_where_its_one_core_is_a_running_owner_s_check_processor()
+{
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    pages(host, 0, "11");
+    let a = asking(host, &locks, A, (&[0, 2, 4], AWAY), 1).expect("a running owner");
+    assert_eq!(seats(&a), (4, vec![2], vec![0]));
+    let limit = spdk_sys::RTE_MAX_LCORE;
+    let permitted: Vec<u32> = [2, 3].into_iter().chain(limit..limit + 10).collect();
+    let judged = || OwnerBudgets::admits(host, &locks, 2, 1, &process(&permitted));
+    let refused = judged().expect_err("a count of five clear processors holds no core");
+    assert!(
+        matches!(
+            refused,
+            BudgetsRefusal::Owners {
+                owners: 2,
+                short: Short::Processors {
+                    owner: 0,
+                    permitted: 6,
+                    free: 5,
+                    cores: 0,
+                    ref checks,
+                    ..
+                }
+            } if *checks == [2]
+        ),
+        "{refused}"
+    );
+    drop(a);
+    judged().expect("processor 2 is clear once its owner ended");
+}
+
+/// Owner 0 of two has the processors 0, 2, 4, 6, 8 and 10. An ended owner whose files stand polled on 2, and a running
+/// owner checks on 10.
+#[test]
+fn a_process_of_several_owners_takes_the_processor_of_an_ended_owner_whose_files_stand() {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    pages(host, 0, "11");
+    drop(asking(host, &locks, B, (&[1, 2], AWAY), 0).expect("the owner that ends"));
+    fs::write(locks.join("budgets.0.held"), b"/pool/\xff/0\n").unwrap();
+    let a = asking(host, &locks, A, (&[9, 10, 13], AWAY), 1).expect("a running owner");
+    assert_eq!(seats(&a), (13, vec![10], vec![9]));
+    let counted = OwnerBudgets::counted(&locks).unwrap();
+    let counted: Vec<_> = (counted.iter())
+        .map(|entry| (entry.processor, entry.ended))
+        .collect();
+    assert_eq!(counted, [(Some(2), true), (Some(13), false)]);
+    let twelve: Vec<u32> = (0..12).collect();
+    OwnerBudgets::admits(host, &locks, 2, 1, &process(&twelve))
+        .expect("0, 2, 4, 6 and 8 are clear");
 }
 
 #[test]
