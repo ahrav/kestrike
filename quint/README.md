@@ -4438,7 +4438,7 @@ These preservation runs have no witness:
 | `logFull`, `payloadFull`, `exhaustedTakeover` | Three rules differ. A fill under an open suffix writes a record that the load replays, where the model's fill leaves no journal entry; a tenure writes at most as many blocks as the region holds, 22 where the model has 2; and a slot returns at its durable removal, where the model keeps its unit quarantined until a barrier. The saturation tests check slot and log limits at the library seams. |
 | `releaseReuse`, `journalWrap`, `damageRepairedByCapture` | Each reuses a unit that an in-tenure barrier freed, and the code holds no such barrier. |
 | `damageRepairedByFill` | Tried: the allocator placed the refill on another free unit, and no seam directs it to the damaged one. |
-| `storeRollback`, `rollbackPastReuse` | Each restores the store's record, and no store restoration stands in the code. |
+| `storeRollback`, `rollbackPastReuse` | Need the store restoration gate. Each restores the store's record, and no store restoration stands in the code. |
 
 These suffix runs and mutant have no witness:
 
