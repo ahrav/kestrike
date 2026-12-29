@@ -680,6 +680,7 @@ fn a_record_s_optional_write_join_reaches_the_plan_and_the_attach_check_and_an_a
     }
 }
 
+/// A record's `best_fit` and `hold_full` parse, stand in its values and its json as the record gave them, and plan, in both forms. The plan's volume config holds the two and the record of the kind `ebs` states both in the head form alone: the start commit's config holds neither switch and its crate no attach shape.
 #[test]
 fn a_record_s_best_fit_and_hold_full_reach_the_plan_and_the_ebs_kind_s_record_states_both() {
     let absent = plan().shape;
@@ -690,9 +691,13 @@ fn a_record_s_best_fit_and_hold_full_reach_the_plan_and_the_ebs_kind_s_record_st
     for (shape, set) in [(&plain, false), (&stated, true)] {
         let values = shape.values();
         assert_eq!((values.best_fit, values.hold_full), (set, set));
-        let (_, validated, _) = shape.plan(false).unwrap();
-        let volume = validated.volume();
-        assert_eq!((volume.best_fit, volume.hold_full), (set, set));
+        let planned = shape.plan(false);
+        assert!(planned.is_ok(), "{:?}", planned.as_ref().err());
+        super::binding::head_form! {
+            let (_, validated, _) = planned.unwrap();
+            let volume = validated.volume();
+            assert_eq!((volume.best_fit, volume.hold_full), (set, set));
+        }
         let record = json(shape);
         let shown = set.then_some(&serde_json::Value::Bool(true));
         assert_eq!(
@@ -706,9 +711,11 @@ fn a_record_s_best_fit_and_hold_full_reach_the_plan_and_the_ebs_kind_s_record_st
         number.as_ref().is_some_and(|text| text.ends_with(why)),
         "{number:?}"
     );
-    for (kind, set) in [("ebs", true), ("hdd", false), ("nvme", false)] {
-        let values = Record::selected(kind, None).unwrap().expect(kind).values();
-        assert_eq!((values.best_fit, values.hold_full), (set, set), "{kind}");
+    super::binding::head_form! {
+        for (kind, set) in [("ebs", true), ("hdd", false), ("nvme", false)] {
+            let values = Record::selected(kind, None).unwrap().expect(kind).values();
+            assert_eq!((values.best_fit, values.hold_full), (set, set), "{kind}");
+        }
     }
 }
 

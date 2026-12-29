@@ -1207,7 +1207,7 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
     fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         self.deliver(ended);
         self.advance(ended);
-        self.volume.ring();
+        super::binding::ring(self.volume);
         self.reclaim();
         let _ = self.storage.certify(&mut budget());
         let _ = self.storage.service(&mut budget());

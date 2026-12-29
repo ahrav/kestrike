@@ -6745,7 +6745,6 @@ fn an_open_and_a_zeroing_refuse_a_state_directory_that_is_no_absolute_path() {
 
 #[test]
 fn a_pending_operation_reads_error_on_a_tenure_whose_suffix_log_is_open() {
-    use crate::storage::recovery::suffix::SuffixLimits;
     let scratch = Scratch::new();
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, shape().bytes);
@@ -6753,13 +6752,7 @@ fn a_pending_operation_reads_error_on_a_tenure_whose_suffix_log_is_open() {
     let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
     let storage = tenure.volume().storage();
     let session = tenure.volume().session();
-    let limits = SuffixLimits {
-        flush_ns: 1,
-        queue_blocks: 8,
-        oldest_ns: 2,
-        uncertified: 1 << 20,
-        rest_ns: 50_000_000,
-    };
+    let limits = super::binding::suffix_limits(1, 8, 2, 1 << 20);
     let suffix = crate::failover::records::Suffix {
         session,
         start: 5,

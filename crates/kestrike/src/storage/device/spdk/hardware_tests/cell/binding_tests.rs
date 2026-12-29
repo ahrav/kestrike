@@ -410,7 +410,7 @@ fn the_soak_scan_reads_single_paths_and_brace_grouped_imports() {
     );
 }
 
-/// In `cell`, a direct reference to an item of `HEAD_ONLY` belongs in a `head_form` macro body, a binding form or a file under `binding/`. The walk reads the binding cases as it reads every other file of the cell: the listed texts they hold stand in literals, which the walk blanks. The list holds the volume's `write_members`, `write_join`, `checkpoint_run`, `stage_unit_run` and `UnitDone::Written`; the watermark members `apart_units`, `read_units` and `spare_rights`; the attach shape and the queue grant, with the driver config's `queue_pairs` and the identify data's `queue` and `grant`; the platform's `lock_program`, with the arena's `platform` and the test platform's `LockProgram`; a path into the module `io2`; the crate's `DmaObserved`; and the volume's `waiting_runs`. The case reads the listed texts alone: a file that names an unlisted item the start commit lacks passes it, and only a build of the start form refuses that file. No text tells the two members `kind`, of the recorded NVMe entry and of the attach facts, from the cell's own `kind` members: they stand in no row, and a build of the start form is what holds them.
+/// In `cell`, a direct reference to an item of `HEAD_ONLY` belongs in a `head_form` macro body, a binding form or a file under `binding/`. The walk reads the binding cases as it reads every other file of the cell: the listed texts they hold stand in literals, which the walk blanks. The list holds the volume's `write_members`, `write_join`, `checkpoint_run`, `stage_unit_run` and `UnitDone::Written`; the watermark members `apart_units`, `read_units` and `spare_rights`; the attach shape and the queue grant, with the driver config's `queue_pairs` and the identify data's `queue` and `grant`; the platform's `lock_program`, with the arena's `platform` and the test platform's `LockProgram`; a path into the module `io2`; the crate's `DmaObserved`; the volume's `waiting_runs` and `ring`; the `Disk` methods `ring`, `submit_write_list` and `write_lane`; the gate double's `with_medium_open`; the host plan's `keeping`; the volume config's `best_fit` and `hold_full`; and the suffix limits' `rest_ns`. The case reads the listed texts alone: a file that names an unlisted item the start commit lacks passes it, and only a build of the start form refuses that file. No text tells the two members `kind`, of the recorded NVMe entry and of the attach facts, from the cell's own `kind` members: they stand in no row, and a build of the start form is what holds them.
 #[test]
 fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file() {
     let held = outside_head_form(concat!(
@@ -518,6 +518,29 @@ fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file()
             "let spent = self.volume.waiting_runs() == 0;\n".to_owned(),
             ".waiting_runs()",
         ),
+        (
+            "let limits = SuffixLimits { rest_ns: 50_000_000, ..held };\n".to_owned(),
+            "rest_ns:",
+        ),
+        ("self.volume.ring();\n".to_owned(), ".ring()"),
+        ("fn ring(&mut self) -> u32 { 0 }\n".to_owned(), "fn ring("),
+        (
+            "let refused = unsafe { capped.submit_write_list(token, device, &pieces) };\n"
+                .to_owned(),
+            "submit_write_list",
+        ),
+        ("self.disk.write_lane(lane);\n".to_owned(), "write_lane"),
+        (
+            "let open = disk.with_medium_open();\n".to_owned(),
+            "with_medium_open",
+        ),
+        (
+            "let kept = crate::host::plan::keeping(config, validated, &index, total).1;\n"
+                .to_owned(),
+            "plan::keeping",
+        ),
+        ("let fit = volume.best_fit;\n".to_owned(), "volume.best_fit"),
+        ("volume.hold_full = true;\n".to_owned(), "volume.hold_full"),
     ];
     for (source, item) in direct {
         assert_eq!(head_only(&source), [item], "{source}");
@@ -572,13 +595,22 @@ fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file()
         "let roads = crate::native::DmaObserved::read(&host.0).movable?;",
         "queue_pairs: pairs.unwrap_or(super::super::CONFIG.queue_pairs),",
         "volume.waiting_runs()",
+        "unsafe { self.disk.submit_write_list(token, device, pieces) }",
+        "self.disk.ring()",
+        "self.disk.write_lane(lane);",
+        "fn ring(&mut self) -> u32 {",
+        "rest_ns: 50_000_000,",
+        "volume.ring();",
+        "(volume.best_fit, volume.hold_full) = (best_fit, hold_full);",
+        "let row = crate::storage::AttachShape::named(kind);",
+        "crate::host::plan::keeping(config, validated, index, total).1",
     ] {
         assert_eq!(head.contains(item), head_form, "{item}");
         assert!(!start.contains(item), "{item}");
     }
 }
 
-const HEAD_ONLY: [&str; 23] = [
+const HEAD_ONLY: [&str; 32] = [
     ".write_members",
     ".write_join =",
     "volume.write_join",
@@ -602,6 +634,15 @@ const HEAD_ONLY: [&str; 23] = [
     "arena().platform()",
     "DmaObserved",
     ".waiting_runs()",
+    "rest_ns:",
+    ".ring()",
+    "fn ring(",
+    "submit_write_list",
+    "write_lane",
+    "with_medium_open",
+    "plan::keeping",
+    "volume.best_fit",
+    "volume.hold_full",
 ];
 
 /// `head_only` returns the `HEAD_ONLY` items in `source` outside comments, literal text and `head_form` bodies. An item that ends in ` =` counts as an assignment unless a second `=` follows it.
@@ -756,7 +797,7 @@ fn literal(rest: &str, before: Option<char>) -> Option<(usize, usize, usize)> {
 /// Shared executor files may reference `crate::soak::STORE_DIR` and `crate::soak::SoakFailure` directly.
 #[test]
 fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
-    const ROWS: [&str; 11] = [
+    const ROWS: [&str; 13] = [
         "Draw",
         "draw",
         "Tenancy",
@@ -768,8 +809,16 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         "window_open",
         "head_form",
         "forward_single_reach",
+        "forward_write_list",
+        "dry_ring",
     ];
-    const MACROS: [&str; 3] = ["head_form", "forward_single_reach", "refusal_cases"];
+    const MACROS: [&str; 5] = [
+        "head_form",
+        "forward_single_reach",
+        "forward_write_list",
+        "dry_ring",
+        "refusal_cases",
+    ];
     let mut named = std::collections::BTreeSet::new();
     let mut head_forms = std::collections::BTreeMap::new();
     let sources = cell_sources();
@@ -810,7 +859,7 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         ("replace_tests/act.rs".to_owned(), 1),
         ("returned_tests.rs".to_owned(), 1),
         ("rules_tests.rs".to_owned(), 2),
-        ("shape_tests.rs".to_owned(), 2),
+        ("shape_tests.rs".to_owned(), 4),
         ("sim.rs".to_owned(), 1),
         ("owner_tests/program_lock.rs".to_owned(), 1),
     ]
@@ -1681,30 +1730,77 @@ const FORWARD_HEAD: &str = concat!(
 /// The arm of `forward_single_reach!` in the start form.
 const FORWARD_START: &str = "    () => {};\n";
 
-/// Besides `attach`, the binding forms differ in `forward_single_reach!` so both can share the capped driver's `Disk` impl. The head form expands to four methods, `single_reach`, `drained`, `lost` and `loss_word`, each of which returns the inner driver's answer; the start form expands to an empty token stream.
+/// The arm of `forward_write_list!` in the head form.
+const LIST_HEAD: &str = concat!(
+    "    () => {\n",
+    "        unsafe fn submit_write_list(\n",
+    "            &mut self,\n",
+    "            token: crate::storage::CommandToken,\n",
+    "            device: crate::storage::DeviceRange,\n",
+    "            pieces: &[crate::storage::DmaRange],\n",
+    "        ) -> Result<(), crate::storage::SubmitRefusal> {\n",
+    "            self.admit(device)?;\n",
+    "            // SAFETY: For an admitted `device`, the caller must satisfy the inner driver's `submit_write_list` preconditions for the unchanged `token`, `device`, and `pieces`.\n",
+    "            unsafe { self.disk.submit_write_list(token, device, pieces) }\n",
+    "        }\n",
+    "\n",
+    "        fn ring(&mut self) -> u32 {\n",
+    "            self.disk.ring()\n",
+    "        }\n",
+    "\n",
+    "        fn write_lane(&mut self, lane: Option<(u32, u64)>) {\n",
+    "            self.disk.write_lane(lane);\n",
+    "        }\n",
+    "    };\n",
+);
+
+/// The arm of `forward_write_list!` in the start form.
+const LIST_START: &str = "    () => {};\n";
+
+/// The arm of `dry_ring!` in the head form.
+const DRY_HEAD: &str = concat!(
+    "    () => {\n",
+    "        fn ring(&mut self) -> u32 {\n",
+    "            0\n",
+    "        }\n",
+    "    };\n",
+);
+
+/// The arm of `dry_ring!` in the start form.
+const DRY_START: &str = "    () => {};\n";
+
+/// Besides `attach`, the binding forms differ in three macros so both can share the `Disk` impls of the cell's two drivers. The capped driver expands `forward_single_reach!` and `forward_write_list!`. In the head form the first gives four methods, `single_reach`, `drained`, `lost` and `loss_word`, each of which returns the inner driver's answer; the second gives three: `ring`, which returns the inner driver's answer, `write_lane`, which hands the lane to the inner driver, and `submit_write_list`, which forwards a list that ends at or below the cap. The start form expands both to an empty token stream. The dry driver in `cell/shape.rs` expands `dry_ring!`: the head form gives the one method `ring`, which answers 0, and the start form nothing.
 #[test]
-fn the_capped_driver_takes_one_item_from_the_binding_file_and_none_in_the_start_form() {
-    let form = |arm: &str| {
-        format!(
-            "macro_rules! forward_single_reach {{\n{arm}}}\npub(crate) use forward_single_reach;\n"
-        )
+fn the_capped_driver_takes_two_items_from_the_binding_file_and_none_in_the_start_form() {
+    let form = |name: &str, arm: &str| {
+        format!("macro_rules! {name} {{\n{arm}}}\npub(crate) use {name};\n")
     };
-    let (stated, absent) = (form(FORWARD_HEAD), form(FORWARD_START));
-    let forward_of = |source: &'static str| {
-        let from = source.find("macro_rules! forward_single_reach {").unwrap();
-        let end = "pub(crate) use forward_single_reach;\n";
-        let to = source[from..].find(end).unwrap() + end.len();
+    let of = |source: &'static str, name: &str| {
+        let from = source.find(&format!("macro_rules! {name} {{")).unwrap();
+        let end = format!("pub(crate) use {name};\n");
+        let to = source[from..].find(&end).unwrap() + end.len();
         &source[from..from + to]
     };
-    let expected = match include_str!("binding.rs") == include_str!("binding_start.rs") {
-        true => &absent,
-        false => &stated,
-    };
-    assert_eq!(forward_of(include_str!("binding.rs")), expected);
-    assert_eq!(forward_of(include_str!("binding_start.rs")), absent);
+    let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
+    for (name, head, start) in [
+        ("forward_single_reach", FORWARD_HEAD, FORWARD_START),
+        ("forward_write_list", LIST_HEAD, LIST_START),
+        ("dry_ring", DRY_HEAD, DRY_START),
+    ] {
+        let (stated, absent) = (form(name, head), form(name, start));
+        let expected = if head_form { &stated } else { &absent };
+        assert_eq!(of(include_str!("binding.rs"), name), expected, "{name}");
+        assert_eq!(of(include_str!("binding_start.rs"), name), absent, "{name}");
+    }
     for source in [include_str!("binding.rs"), include_str!("binding_start.rs")] {
-        assert_eq!(source.matches("macro_rules!").count(), 3);
-        for name in ["forward_single_reach", "head_form", "refusal_cases"] {
+        assert_eq!(source.matches("macro_rules!").count(), 5);
+        for name in [
+            "forward_single_reach",
+            "forward_write_list",
+            "dry_ring",
+            "head_form",
+            "refusal_cases",
+        ] {
             assert_eq!(
                 source.matches(&format!("macro_rules! {name} {{")).count(),
                 1
@@ -1712,8 +1808,12 @@ fn the_capped_driver_takes_one_item_from_the_binding_file_and_none_in_the_start_
         }
     }
     let cap = include_str!("cap.rs");
-    assert_eq!(cap.matches("binding::").count(), 1);
+    assert_eq!(cap.matches("binding::").count(), 2);
     assert!(cap.contains("\n    super::binding::forward_single_reach!();\n"));
+    assert!(cap.contains("\n    super::binding::forward_write_list!();\n"));
+    let shape = include_str!("shape.rs");
+    assert_eq!(shape.matches("binding::dry_ring!").count(), 1);
+    assert!(shape.contains("\n    super::binding::dry_ring!();\n"));
 }
 
 /// `braced` returns the lines of `source` between its one `open` line and the next line that holds a closing brace alone.
@@ -1736,7 +1836,7 @@ fn methods(block: &str, indent: usize) -> Vec<&str> {
         .collect()
 }
 
-/// The capped driver defines each method of the tree's `Disk` trait once: its impl in `cell/cap.rs` names some and expands the tree's arm of `forward_single_reach!` for the others. Most of the trait's methods have a default, so a method that neither names compiles and answers with its default through the capped driver.
+/// The capped driver defines each method of the tree's `Disk` trait once: its impl in `cell/cap.rs` names some and expands the tree's arms of `forward_single_reach!` and `forward_write_list!` for the others. Most of the trait's methods have a default, so a method that none of the three names compiles and answers with its default through the capped driver.
 #[test]
 fn the_capped_driver_defines_each_method_of_the_tree_s_disk_trait() {
     let sample =
@@ -1758,9 +1858,13 @@ fn the_capped_driver_defines_each_method_of_the_tree_s_disk_trait() {
     let own = braced(include_str!("cap.rs"), own);
     let expanded = own.matches("\n    super::binding::forward_single_reach!();\n");
     assert_eq!(expanded.count(), 1, "premise: the impl expands the macro");
+    let expanded = own.matches("\n    super::binding::forward_write_list!();\n");
+    assert_eq!(expanded.count(), 1, "premise: the impl expands the macro");
     let arm = "\nmacro_rules! forward_single_reach {\n";
     let arm = braced(include_str!("binding.rs"), arm);
-    let mut defined = [methods(own, 4), methods(arm, 8)].concat();
+    let list = "\nmacro_rules! forward_write_list {\n";
+    let list = braced(include_str!("binding.rs"), list);
+    let mut defined = [methods(own, 4), methods(arm, 8), methods(list, 8)].concat();
     declared.sort_unstable();
     defined.sort_unstable();
     assert_eq!(
@@ -1794,6 +1898,11 @@ const QUEUE: &str = "queue";
 const PROGRAM: &str = "program";
 const ONCE_FREE: &str = "once-free";
 const FRAMES: &str = "frames";
+const DRY: &str = "dry";
+const SUFFIX: &str = "suffix";
+const RING: &str = "ring";
+const FIT: &str = "fit";
+const KEPT: &str = "kept";
 
 /// The start form supplies stand-ins for the soak items the head form re-exports.
 const SOAK_START: &str = concat!(
@@ -1919,8 +2028,8 @@ const FIXTURE_START: &str = concat!(
     "    }\n",
 );
 
-/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks, and at the list's end the count of the runs that wait for a flush, which the start form answers with 0; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach, the settled try of the capture mutex, the wait of an authority's generation and the reading of an authority's warm source, none of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`; `patches` covers the native library's two patch sets, which the start form states as the word `start-form`; `budget` covers the attach budget of the kind `nvme`, which the start form gives as the storage's budget for every kind; `clock` covers the measure's clock word, the shipped provider's open, the clock report's reading, an open's label and the selected attach shape, which the start form answers with the scripted word, an error, `unread`, `shared` and no selection; `quiet` covers the read of the stop mark ahead of an environment, which the head form takes from `binding/proof.rs` beside the `mod` line of its cases' file `binding/quiet_tests.rs`, and which the start form holds as the standing read; `bounded` covers the measure command's draw and its limits, the look of a turn at the serving window and the record's member `serving`, which the head form takes from `binding/bounded.rs` and which the start form holds as the fixture's draw and limits and two functions that return `None`; `queue` covers the config the bind step is asked, at its call and for a count of queue pairs, and the queue grant an attach states, which the start form answers with a config of the queue depth alone, no grant and a null `queue` member; `program` covers the lock of the program's pages, which the start form leaves out; `once-free` covers the two helpers by which a case asks a busy owner lock or lifecycle lock again, which the head form takes from the module `io2` and the start form holds as a retry of its own; `frames` covers the words by which a start refuses a host that does not show that its kernel moves no huge page by itself, which the head form takes from the crate's rule of held frames and the start form from a read of its own of the two roads.
-const REPLACEMENTS: [(&str, &str, &str); 90] = [
+/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word`, its forwards of `submit_write_list`, `ring` and `write_lane` in a macro of their own, and the `mod` line of their cases' file `binding/forward_tests.rs`; `dry` covers the dry driver's `ring`, which the start form leaves out; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks, and at the list's end the count of the runs that wait for a flush, which the start form answers with 0; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach, the settled try of the capture mutex, the wait of an authority's generation and the reading of an authority's warm source, none of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`; `patches` covers the native library's two patch sets, which the start form states as the word `start-form`; `budget` covers the attach budget of the kind `nvme`, which the start form gives as the storage's budget for every kind; `clock` covers the measure's clock word, the shipped provider's open, the clock report's reading, an open's label and the selected attach shape, which the start form answers with the scripted word, an error, `unread`, `shared` and no selection; `quiet` covers the read of the stop mark ahead of an environment, which the head form takes from `binding/proof.rs` beside the `mod` line of its cases' file `binding/quiet_tests.rs`, and which the start form holds as the standing read; `bounded` covers the measure command's draw and its limits, the look of a turn at the serving window and the record's member `serving`, which the head form takes from `binding/bounded.rs` and which the start form holds as the fixture's draw and limits and two functions that return `None`; `queue` covers the config the bind step is asked, at its call and for a count of queue pairs, and the queue grant an attach states, which the start form answers with a config of the queue depth alone, no grant and a null `queue` member; `program` covers the lock of the program's pages, which the start form leaves out; `once-free` covers the two helpers by which a case asks a busy owner lock or lifecycle lock again, which the head form takes from the module `io2` and the start form holds as a retry of its own; `frames` covers the words by which a start refuses a host that does not show that its kernel moves no huge page by itself, which the head form takes from the crate's rule of held frames and the start form from a read of its own of the two roads; `suffix` covers the limits of a suffix log that a case opens, to which the head form gives a pacing deadline that the start commit's type does not hold; `ring` covers the volume's ring of its driver, which the start form leaves out; `fit` covers the volume config's two switches of joined writes and the attach shape's row of them, which the start form neither sets nor states; `kept` covers the tails the host's plan keeps, which the start form answers with the validated config as given.
+const REPLACEMENTS: [(&str, &str, &str); 97] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -2141,6 +2250,44 @@ const REPLACEMENTS: [(&str, &str, &str); 90] = [
         "        retired_units,\n",
     ),
     (
+        SUFFIX,
+        concat!(
+            "/// The limits of a suffix log that a case opens: the four values given, under a pacing deadline of 50 ms from an open block's first record.\n",
+            "#[cfg(test)]\n",
+            "pub(crate) fn suffix_limits(\n",
+            "    flush_ns: u32,\n",
+            "    queue_blocks: usize,\n",
+            "    oldest_ns: u64,\n",
+            "    uncertified: u64,\n",
+            ") -> crate::storage::recovery::suffix::SuffixLimits {\n",
+            "    crate::storage::recovery::suffix::SuffixLimits {\n",
+            "        flush_ns,\n",
+            "        queue_blocks,\n",
+            "        oldest_ns,\n",
+            "        uncertified,\n",
+            "        rest_ns: 50_000_000,\n",
+            "    }\n",
+            "}\n",
+        ),
+        concat!(
+            "/// The limits of a suffix log that a case opens: the four values given, which are the members the start commit's limits hold, with `flush_ns` in that type's `u64`.\n",
+            "#[cfg(test)]\n",
+            "pub(crate) fn suffix_limits(\n",
+            "    flush_ns: u32,\n",
+            "    queue_blocks: usize,\n",
+            "    oldest_ns: u64,\n",
+            "    uncertified: u64,\n",
+            ") -> crate::storage::recovery::suffix::SuffixLimits {\n",
+            "    crate::storage::recovery::suffix::SuffixLimits {\n",
+            "        flush_ns: u64::from(flush_ns),\n",
+            "        queue_blocks,\n",
+            "        oldest_ns,\n",
+            "        uncertified,\n",
+            "    }\n",
+            "}\n",
+        ),
+    ),
+    (
         RUN,
         "    volume.checkpoint_run()\n",
         concat!("    let _ = volume;\n", "    1\n"),
@@ -2264,6 +2411,8 @@ const REPLACEMENTS: [(&str, &str, &str); 90] = [
         "",
     ),
     (FORWARD, FORWARD_HEAD, FORWARD_START),
+    (FORWARD, LIST_HEAD, LIST_START),
+    (DRY, DRY_HEAD, DRY_START),
     (FORWARD, "\n#[cfg(test)]\nmod forward_tests;\n", ""),
     (
         REFUSAL,
@@ -4206,6 +4355,85 @@ const REPLACEMENTS: [(&str, &str, &str); 90] = [
             "    _volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,\n",
             ") -> u32 {\n",
             "    0\n",
+            "}\n",
+        ),
+    ),
+    (
+        RING,
+        concat!(
+            "/// `volume` rings its driver for the commands it holds submitted and not yet rung.\n",
+            "#[inline]\n",
+            "pub(crate) fn ring<D: crate::storage::Disk>(\n",
+            "    volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,\n",
+            ") {\n",
+            "    volume.ring();\n",
+            "}\n",
+        ),
+        concat!(
+            "/// Nothing: the start commit's volume holds no ring. Its driver rings the submission doorbell in its completion poll, so a command the volume submitted reaches the device at the volume's next poll.\n",
+            "#[inline]\n",
+            "pub(crate) fn ring<D: crate::storage::Disk>(\n",
+            "    _volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,\n",
+            ") {\n",
+            "}\n",
+        ),
+    ),
+    (
+        FIT,
+        concat!(
+            "/// Sets the volume's two switches of joined writes, `best_fit` and `hold_full`. Both act under a nonzero `write_join` alone: the volume's placement leaves address order under `best_fit`, and `hold_full` changes when a flush holds the newest open run.\n",
+            "pub(crate) fn fitted(volume: &mut crate::storage::VolumeConfig, best_fit: bool, hold_full: bool) {\n",
+            "    (volume.best_fit, volume.hold_full) = (best_fit, hold_full);\n",
+            "}\n",
+        ),
+        concat!(
+            "/// Nothing: the start commit's `VolumeConfig` holds neither switch. Both act on joined writes alone, and the start form's plan refuses every join: the start commit's volume places a record at the best fit of its free-run index and holds no run.\n",
+            "pub(crate) fn fitted(\n",
+            "    _volume: &mut crate::storage::VolumeConfig,\n",
+            "    _best_fit: bool,\n",
+            "    _hold_full: bool,\n",
+            ") {\n",
+            "}\n",
+        ),
+    ),
+    (
+        FIT,
+        concat!(
+            "/// The two switches that the attach shape's row states for `kind`, `best_fit` then `hold_full`, and neither for a word that names no kind.\n",
+            "pub(crate) fn fit(kind: &str) -> (bool, bool) {\n",
+            "    let row = crate::storage::AttachShape::named(kind);\n",
+            "    row.map_or((false, false), |row| (row.best_fit, row.hold_full))\n",
+            "}\n",
+        ),
+        concat!(
+            "/// Neither switch, for every kind: the start commit holds no attach shape, so no row states one.\n",
+            "pub(crate) fn fit(_kind: &str) -> (bool, bool) {\n",
+            "    (false, false)\n",
+            "}\n",
+        ),
+    ),
+    (
+        KEPT,
+        concat!(
+            "/// The validated config with the tails the host's plan keeps over `config`, which validated to `validated` and whose engine charge beside `index` is `total`; `validated` itself where the plan keeps none.\n",
+            "pub(crate) fn kept(\n",
+            "    config: crate::storage::StorageConfig,\n",
+            "    validated: crate::storage::ValidatedConfig,\n",
+            "    index: &crate::index::ValidatedIndex,\n",
+            "    total: usize,\n",
+            ") -> crate::storage::ValidatedConfig {\n",
+            "    crate::host::plan::keeping(config, validated, index, total).1\n",
+            "}\n",
+        ),
+        concat!(
+            "/// `validated` as given: the start commit holds no host plan and its volume keeps no tails.\n",
+            "pub(crate) fn kept(\n",
+            "    _config: crate::storage::StorageConfig,\n",
+            "    validated: crate::storage::ValidatedConfig,\n",
+            "    _index: &crate::index::ValidatedIndex,\n",
+            "    _total: usize,\n",
+            ") -> crate::storage::ValidatedConfig {\n",
+            "    validated\n",
             "}\n",
         ),
     ),

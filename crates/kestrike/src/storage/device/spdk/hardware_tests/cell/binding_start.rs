@@ -315,6 +315,22 @@ pub(crate) fn watermarks(
     }
 }
 
+/// The limits of a suffix log that a case opens: the four values given, which are the members the start commit's limits hold, with `flush_ns` in that type's `u64`.
+#[cfg(test)]
+pub(crate) fn suffix_limits(
+    flush_ns: u32,
+    queue_blocks: usize,
+    oldest_ns: u64,
+    uncertified: u64,
+) -> crate::storage::recovery::suffix::SuffixLimits {
+    crate::storage::recovery::suffix::SuffixLimits {
+        flush_ns: u64::from(flush_ns),
+        queue_blocks,
+        oldest_ns,
+        uncertified,
+    }
+}
+
 pub(crate) fn checkpoint_run<P: crate::storage::Platform, D: crate::storage::Disk>(
     volume: &crate::storage::Volume<'_, '_, P, D>,
 ) -> u32 {
@@ -347,6 +363,18 @@ macro_rules! forward_single_reach {
     () => {};
 }
 pub(crate) use forward_single_reach;
+
+/// `Capped`'s `Disk` impl in `cell/cap.rs` invokes `forward_write_list!`.
+macro_rules! forward_write_list {
+    () => {};
+}
+pub(crate) use forward_write_list;
+
+/// `Dry`'s `Disk` impl in `cell/shape.rs` invokes `dry_ring!`.
+macro_rules! dry_ring {
+    () => {};
+}
+pub(crate) use dry_ring;
 
 #[cfg(test)]
 macro_rules! refusal_cases {
@@ -2632,4 +2660,34 @@ pub(crate) fn waiting_runs<D: crate::storage::Disk>(
     _volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,
 ) -> u32 {
     0
+}
+
+/// Nothing: the start commit's volume holds no ring. Its driver rings the submission doorbell in its completion poll, so a command the volume submitted reaches the device at the volume's next poll.
+#[inline]
+pub(crate) fn ring<D: crate::storage::Disk>(
+    _volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,
+) {
+}
+
+/// Nothing: the start commit's `VolumeConfig` holds neither switch. Both act on joined writes alone, and the start form's plan refuses every join: the start commit's volume places a record at the best fit of its free-run index and holds no run.
+pub(crate) fn fitted(
+    _volume: &mut crate::storage::VolumeConfig,
+    _best_fit: bool,
+    _hold_full: bool,
+) {
+}
+
+/// Neither switch, for every kind: the start commit holds no attach shape, so no row states one.
+pub(crate) fn fit(_kind: &str) -> (bool, bool) {
+    (false, false)
+}
+
+/// `validated` as given: the start commit holds no host plan and its volume keeps no tails.
+pub(crate) fn kept(
+    _config: crate::storage::StorageConfig,
+    validated: crate::storage::ValidatedConfig,
+    _index: &crate::index::ValidatedIndex,
+    _total: usize,
+) -> crate::storage::ValidatedConfig {
+    validated
 }

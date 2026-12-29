@@ -308,6 +308,23 @@ pub(crate) fn watermarks(
     }
 }
 
+/// The limits of a suffix log that a case opens: the four values given, under a pacing deadline of 50 ms from an open block's first record.
+#[cfg(test)]
+pub(crate) fn suffix_limits(
+    flush_ns: u32,
+    queue_blocks: usize,
+    oldest_ns: u64,
+    uncertified: u64,
+) -> crate::storage::recovery::suffix::SuffixLimits {
+    crate::storage::recovery::suffix::SuffixLimits {
+        flush_ns,
+        queue_blocks,
+        oldest_ns,
+        uncertified,
+        rest_ns: 50_000_000,
+    }
+}
+
 pub(crate) fn checkpoint_run<P: crate::storage::Platform, D: crate::storage::Disk>(
     volume: &crate::storage::Volume<'_, '_, P, D>,
 ) -> u32 {
@@ -436,6 +453,41 @@ macro_rules! forward_single_reach {
     };
 }
 pub(crate) use forward_single_reach;
+
+/// `Capped`'s `Disk` impl in `cell/cap.rs` invokes `forward_write_list!`.
+macro_rules! forward_write_list {
+    () => {
+        unsafe fn submit_write_list(
+            &mut self,
+            token: crate::storage::CommandToken,
+            device: crate::storage::DeviceRange,
+            pieces: &[crate::storage::DmaRange],
+        ) -> Result<(), crate::storage::SubmitRefusal> {
+            self.admit(device)?;
+            // SAFETY: For an admitted `device`, the caller must satisfy the inner driver's `submit_write_list` preconditions for the unchanged `token`, `device`, and `pieces`.
+            unsafe { self.disk.submit_write_list(token, device, pieces) }
+        }
+
+        fn ring(&mut self) -> u32 {
+            self.disk.ring()
+        }
+
+        fn write_lane(&mut self, lane: Option<(u32, u64)>) {
+            self.disk.write_lane(lane);
+        }
+    };
+}
+pub(crate) use forward_write_list;
+
+/// `Dry`'s `Disk` impl in `cell/shape.rs` invokes `dry_ring!`.
+macro_rules! dry_ring {
+    () => {
+        fn ring(&mut self) -> u32 {
+            0
+        }
+    };
+}
+pub(crate) use dry_ring;
 
 #[cfg(test)]
 mod forward_tests;
@@ -2798,4 +2850,33 @@ pub(crate) fn waiting_runs<D: crate::storage::Disk>(
     volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,
 ) -> u32 {
     volume.waiting_runs()
+}
+
+/// `volume` rings its driver for the commands it holds submitted and not yet rung.
+#[inline]
+pub(crate) fn ring<D: crate::storage::Disk>(
+    volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,
+) {
+    volume.ring();
+}
+
+/// Sets the volume's two switches of joined writes, `best_fit` and `hold_full`. Both act under a nonzero `write_join` alone: the volume's placement leaves address order under `best_fit`, and `hold_full` changes when a flush holds the newest open run.
+pub(crate) fn fitted(volume: &mut crate::storage::VolumeConfig, best_fit: bool, hold_full: bool) {
+    (volume.best_fit, volume.hold_full) = (best_fit, hold_full);
+}
+
+/// The two switches that the attach shape's row states for `kind`, `best_fit` then `hold_full`, and neither for a word that names no kind.
+pub(crate) fn fit(kind: &str) -> (bool, bool) {
+    let row = crate::storage::AttachShape::named(kind);
+    row.map_or((false, false), |row| (row.best_fit, row.hold_full))
+}
+
+/// The validated config with the tails the host's plan keeps over `config`, which validated to `validated` and whose engine charge beside `index` is `total`; `validated` itself where the plan keeps none.
+pub(crate) fn kept(
+    config: crate::storage::StorageConfig,
+    validated: crate::storage::ValidatedConfig,
+    index: &crate::index::ValidatedIndex,
+    total: usize,
+) -> crate::storage::ValidatedConfig {
+    crate::host::plan::keeping(config, validated, index, total).1
 }
