@@ -3085,10 +3085,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
     assert_eq!(
         [
             carried(half, 20_480) * 10 / 3_734,
+            carried(half, 20_480) * 10 / 4_800,
             (carried(4_096, 61_036) + carried(4_096, 30_518)) * 10 / 3_400,
             carried(half, 122_071) * 10 / 340,
         ],
-        [175, 24, 323],
+        [175, 136, 24, 323],
         "tenths of a million objects a kind, by its pressed intervals"
     );
     page.states(
@@ -3107,16 +3108,31 @@ fn the_sizing_page_states_the_plan_s_figures() {
          objects read | | --- | --- | --- | --- | | 24,350 | 1,135 | 24.6 million | none refused, 11,396 \
          blocks free at the least | | 43,830 | 1,929 | 14.5 million | 791 of 5.26 million fills refused | \
          | 91,600, the drive's rate | 3,734 | 7.4 million | not run over this region | A small table does \
-         not free an owner near the drive's rate.",
+         not free an owner near the drive's rate, where a pass takes longer for each object.",
     );
     page.states(
         "A pass over 1.78 million objects took 2.3 to 2.4 s at 47,185 fills a second and up to 7.9 with \
-         clients that send the next fill as soon as one ends.",
+         clients that send the next fill as soon as one ends. At nine tenths of the rate, with bodies of mixed \
+         sizes, it took 6.3 to 6.8 s on eight drives of one owner each: up to 3.8 us an object, where the passes \
+         of the table above took 1.1 to 1.3.",
+    );
+    let most = |owners: u64, blocks: u64| {
+        (owners * half * 1_000_000 * 10 / (38 * blocks) + 50_000) / 100_000
+    };
+    assert_eq!(
+        (half, most(1, 4_800), most(1, 1_200), most(4, 1_200)),
+        (32_768, 18, 72, 287),
+        "tenths of a million objects whose pass of 3.8 us each fits half of the region"
     );
     page.states(
-        "A drive filled with 79 million objects at nine tenths of its rate asks four owners by this \
+        "Such an owner wrote some 4,800 blocks a second. A pass begins with half of the region left, 32,768 \
+         blocks, so 1.8 million objects are the most there, and at 1.78 million the least room read was 296 blocks.",
+    );
+    page.states(
+        "A drive filled with 79 million objects at nine tenths of its rate asks four owners by the table's \
          count, and a drive takes four ranges at the most (`Split::new` in \
-         `crates/kestrike/src/failover/identity.rs`).",
+         `crates/kestrike/src/failover/identity.rs`). No drive was read with four owners at that rate: at 3.8 us \
+         an object and 1,200 blocks a second each would hold 7.2 million, some 29 million on the drive.",
     );
     page.states(
         "A region of 262,144 blocks was read as well: 14.5 million objects had no fill refused up to the \
@@ -3146,7 +3162,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     );
     page.states(
         "| Kind | Blocks a second | By the plan's count of the units | As read | | --- | --- | --- | --- \
-         | | `nvme` | 3,734 | 17.5 million | 7.4 million | | `ebs` | 3,400 | 2.4 million | 1.5 million, \
+         | | `nvme`, bodies of one size | 3,734 | 17.5 million | 7.4 million, by a pass at half of the drive's rate | | `nvme`, mixed bodies at nine tenths of the drive's rate | 4,800 | 13.6 million | 1.8 million | | `ebs` | 3,400 | 2.4 million | 1.5 million, \
          at some 3,000 blocks a second | | `hdd` | 340 | 32 million | not read | `kestrike-inspect plan` \
          prints the plan's count for the keys it is given, on its line `journal`: the blocks a second \
          that each kind carries over a full table.",
