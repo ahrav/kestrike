@@ -2355,7 +2355,10 @@ fn owner_lines(events: &str) -> String {
 /// credits each of these. A
 /// transcript that stays a regular file and does not open names the open's error, where the
 /// process is one that a file's mode holds off: the judge opens a transcript and does not read its
-/// entry's kind alone.
+/// entry's kind alone. A line that is no JSON, and a second exit event of the owner's case with
+/// another status, are each refused as well as the log's last line with no line feed behind it,
+/// every planted line whole ahead of it, by the reason of the same line with one: a judge that
+/// drops a last line that no line feed ends credits both.
 #[test]
 fn a_run_file_that_is_gone_or_says_otherwise_leaves_its_receipt_uncredited() {
     let owner = |defect: String| vec![uncredited("owner", OWNER_CASE, &defect)];
@@ -2424,6 +2427,15 @@ fn a_run_file_that_is_gone_or_says_otherwise_leaves_its_receipt_uncredited() {
     refuses(
         "the log holds a line that is no JSON",
         |_, log| fs::write(log, planted_log(log) + "{\n").expect("the log is written"),
+        |_, log| both(unread(log, "expected a key at byte 1")),
+    );
+    refuses(
+        "the log's last line is no JSON and no line feed ends it",
+        |_, log| {
+            let events = planted_log(log);
+            assert!(events.ends_with('\n'), "a line feed ends each planted line");
+            fs::write(log, events + "{").expect("the log is written");
+        },
         |_, log| both(unread(log, "expected a key at byte 1")),
     );
     refuses(
@@ -2516,6 +2528,17 @@ fn a_run_file_that_is_gone_or_says_otherwise_leaves_its_receipt_uncredited() {
             |_, _| owner("exited 0 by its receipt and 1 by its exit event".to_owned()),
         );
     }
+    refuses(
+        "a second exit event of another status as the log's last line, with no line feed",
+        |_, log| {
+            let events = planted_log(log);
+            let second = owner_exit(&events).replacen(r#""status": 0"#, r#""status": 1"#, 1);
+            assert_ne!(second, owner_exit(&events), "the planted event records 0");
+            assert!(events.ends_with('\n'), "a line feed ends each planted line");
+            fs::write(log, format!("{events}{second}")).expect("the log is written");
+        },
+        |_, _| owner("exited 0 by its receipt and 1 by its exit event".to_owned()),
+    );
     refuses(
         "a second exit event with no status",
         |_, log| {
