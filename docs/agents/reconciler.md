@@ -894,7 +894,9 @@ time out of it too. In the loop's double at 20 ms a call and listings that
 take no time, a zone of 2,624 shards, whose survey ends 140 ms under the
 period, has the shards of one lost host taken over within 112 ticks, and
 one of 2,640 shards, whose survey ends 80 ms under it, has none taken over
-in 360 ticks: its steps begin and find no time for their requests. The zone of 1,000
+in 360 ticks: its steps begin and find no time for their requests. These
+two figures and the run of 2,672 shards below come from runs of the double
+that no case of the tree makes. The zone of 1,000
 shards at 7 ms a call surveys in 1.33 s, 190 calls, and leaves 8.67 s of
 the period to its listings and its step. The figures assume a call that
 takes `c` whatever the count of its reads; the tree holds no measurement of
@@ -1834,7 +1836,15 @@ mean over the default `tick_us` stays 300 a second. A table in provisioned
 mode therefore takes a read capacity at or above what the survey asks in
 one second, the smaller of its `1 + 3 x shards` reads and `16 / c`, and
 not the tick's mean: a table sized at the mean serves each survey's first
-second from capacity it left unused before. The provider's guide says that
+second from capacity it left unused before. That capacity counts in read
+units, and DynamoDB counts one unit for each 4 KB of a strongly consistent
+read, so the reads of that second are counted each at its units. A shard
+record, a volume record and a receipt stay below 4 KB and cost one unit
+each. The census record holds 10 bytes and 28 for each listed shard
+(`CENSUS_ENTRY` in `crates/kestrike/src/failover/standbys.rs`): it costs 7
+units at 1,000 entries and 29 at 4,096. A read of page 0 costs up to 100
+units, the item limit of 400 KB, so a tick that reads page 0 of a full
+group of full pages asks 1,600 units in one call. The provider's guide says that
 a table keeps up to 300 s of unused capacity for such bursts and can spend
 it on its own work without notice, and it gives one partition of a table
 at most 3,000 read units a second ("DynamoDB burst and adaptive capacity"
