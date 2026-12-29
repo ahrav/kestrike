@@ -646,14 +646,9 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     answered: usize,
     transport: T,
     receive: &'m PacketPool<'a>,
-    /// Receive slots for one batch. Between turns, deferred PUT BEGIN datagrams occupy the first `deferred` receive slots.
     scratch: Box<[Option<PacketLease<'m>>]>,
     meta: Box<[Received]>,
     deferred: usize,
-    /// The leading receive slots whose deferred PUT BEGIN the report already counts as handled; a later refusal moves that count to its drop reason.
-    held: usize,
-    /// `accept` uses the receiving turn's timestamp for each held PUT BEGIN, even across multiple turns of deferral.
-    held_us: [u64; BEGINS_HELD],
     offered: [Option<RequestId>; DATA_GROUP],
     /// The keys of the receive window being handled; its length is [`window_width`]'s capacity, zero when `min(batch, BatchMax)` is below two or `lookup_work` is below `AHEAD`.
     window: Box<[Key]>,
@@ -1873,8 +1868,6 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             scratch: std::iter::repeat_with(|| None).take(batch).collect(),
             meta: vec![Received::default(); batch].into_boxed_slice(),
             deferred: 0,
-            held: 0,
-            held_us: [0; BEGINS_HELD],
             offered: [None; DATA_GROUP],
             window: vec![[0; 32]; window].into_boxed_slice(),
             tags: vec![[0; TAG_LEN]; window].into_boxed_slice(),
@@ -2511,7 +2504,6 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             }
             self.receive_batch(now_us);
         } else if self.deferred != 0 {
-            self.held = 0;
             self.scratch.iter_mut().for_each(|slot| *slot = None);
             self.deferred = 0;
         }
@@ -3252,12 +3244,20 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
     }
 
-    /// `room` expresses slot, claimable-unit, and retired-allowance headroom in whole fills. Each fill costs one slot and one record against each unit limit.
+    /// `room` expresses slot, low-unit, claimable-unit, and retired-allowance headroom in whole fills. Each fill costs one slot and one record against each unit limit, and a domain short of its marks has none.
     fn room(&self, domain: &crate::storage::DomainReport) -> u64 {
+        if domain.short() {
+            return 0;
+        }
         let terms = self.volume.storage().floor_terms();
         let record = terms.map_or(u64::MAX, |terms| terms.record_units.max(1));
         let retired = domain.retired_limit.saturating_sub(domain.retired_units);
-        (domain.free_slots as u64)
+        let slots = domain.free_slots + domain.filling_slots + domain.in_flight;
+        let above_mark = slots.saturating_sub(domain.min_free_slots);
+        let free = domain.placeable_units.min(domain.free_units) + domain.in_flight_units;
+        let above_low = free.saturating_sub(domain.escrow_units + domain.low_units);
+        (domain.free_slots.min(above_mark) as u64)
+            .min(above_low / record)
             .min(domain.claimable_units / record)
             .min(retired / record)
     }
@@ -3296,26 +3296,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let mut ahead: Option<[u8; TAG_LEN]> = None;
         let mut group: [Option<(PacketLease<'m>, Received)>; DATA_GROUP] = [None, None, None, None];
         let mut count = 0;
-        let most = BEGINS_HELD.min(self.scratch.len() / 4);
-        let tallied = std::mem::take(&mut self.held);
-        let received_us = self.held_us;
-        let received = |at: usize| match received_us.get(at) {
-            Some(us) if at < tallied => *us,
-            _ => now_us,
-        };
-        let mut held = 0;
         for at in 0..end {
             let here = ordinal;
             let meta = self.meta[at];
             let packed = packed_gets(self.scratch[at].as_ref(), meta);
             ordinal += packed.map_or(1, |(frames, _)| frames);
             let mut early_tag = ahead.take();
-            if held < most && packed.is_none() && self.begin_waits(at, end) {
-                self.report.handled += u64::from(at >= tallied);
-                self.held_us[held] = received(at);
-                held += 1;
-                continue;
-            }
             // A packed datagram's frames are handled one by one, each to its end before the next, through the GET
             // path a lone datagram of the same bytes takes; a refused frame counts under its reason alone.
             if let Some((_, peer)) = packed {
@@ -3416,53 +3402,13 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             if is_put_prepare(lease.bytes()) {
                 self.maintain_room = self.maintain_room.saturating_sub(1);
             }
-            let outcome = self.accept(lease.bytes(), meta, prepared, tag, received(at));
-            match outcome {
-                Err(reason) if at < tallied => {
-                    self.report.handled -= 1;
-                    self.drop_as(reason, 1);
-                }
-                Ok(()) if at < tallied => {}
-                outcome => self.tally(outcome),
-            }
+            let outcome = self.accept(lease.bytes(), meta, prepared, tag, now_us);
+            self.tally(outcome);
             self.report.get_datagrams += u64::from(self.report.get_frames != served);
         }
         if count > 0 {
             self.take_group(&mut group, now_us);
         }
-        if held > 0 {
-            let mut kept = 0;
-            for at in 0..end {
-                if let Some(lease) = self.scratch[at].take() {
-                    self.meta[kept] = self.meta[at];
-                    self.scratch[kept] = Some(lease);
-                    kept += 1;
-                }
-            }
-            self.deferred = kept;
-            self.held = kept;
-        }
-    }
-
-    /// After the turn takes a PUT BEGIN, `begin_waits` returns `true` for another PUT BEGIN at `at` only if it has a known peer and a readable sequence that stays within the peer's replay window across all later datagrams from that peer in the batch.
-    fn begin_waits(&self, at: usize, end: usize) -> bool {
-        let Some(lease) = self.scratch[at].as_ref() else {
-            return false;
-        };
-        if !self.turn_begun || !is_put_begin(lease.bytes()) {
-            return false;
-        }
-        let peer = self.meta[at].peer;
-        let Some(earlier) = peer.and(raw_sequence(lease.bytes())) else {
-            return false;
-        };
-        !(at + 1..end).any(|later| {
-            self.meta[later].peer == peer
-                && self.scratch[later]
-                    .as_ref()
-                    .and_then(|lease| raw_sequence(lease.bytes()))
-                    .is_some_and(|later| self.sessions.ages_out(earlier, later))
-        })
     }
 
     /// The lookup context and window tag of the frame at `ordinal`, which the window `run` holds. A window frame
@@ -6814,9 +6760,6 @@ impl<P: Platform, D: Disk, T> std::fmt::Debug for Refused<'_, '_, P, D, T> {
 const DATA_GROUP: usize = 4;
 
 const LOOKS: u32 = 3;
-
-/// A receive step defers at most `BEGINS_HELD` PUT BEGIN datagrams to the next turn.
-const BEGINS_HELD: usize = 4;
 
 fn checks_capacity(put: &PutConfig) -> u32 {
     put.puts.saturating_mul(put.window).max(1)

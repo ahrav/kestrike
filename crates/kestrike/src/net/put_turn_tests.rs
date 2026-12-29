@@ -1011,84 +1011,6 @@ fn authorities(scene: &mut Scene<'_, '_>) -> usize {
 }
 
 #[test]
-fn a_turn_takes_one_begin_and_the_turn_behind_it_takes_the_next() {
-    scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
-        let first = scene.frame(PEER, Kind::PutBegin, request(1, 1), 5, |_| {});
-        let second = scene.frame(OTHER, Kind::PutBegin, request(1, 1), 6, |_| {});
-        scene.inject(PEER, &first);
-        scene.inject(OTHER, &second);
-        scene.turns(1);
-        assert_eq!(
-            (scene.owner.put_report().begun, authorities(&mut scene)),
-            (1, 1),
-            "the turn that receives two BEGINs takes one"
-        );
-        scene.turns(1);
-        assert_eq!(
-            (scene.owner.put_report().begun, authorities(&mut scene)),
-            (2, 1),
-            "the turn behind it takes the other"
-        );
-    });
-}
-
-#[test]
-fn a_batch_of_four_begins_leaves_two_waiting_and_each_waits_two_turns_at_most() {
-    scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
-        for (peer, slot, name) in [(PEER, 0, 5), (PEER, 1, 6), (OTHER, 0, 7), (OTHER, 1, 8)] {
-            let begin = scene.frame(peer, Kind::PutBegin, request(slot, 1), name, |_| {});
-            scene.inject(peer, &begin);
-        }
-        let handled = scene.owner.report().handled;
-        let mut answered = Vec::new();
-        for turn in 0..4 {
-            let sent = scene.owner.report().sent;
-            scene.turns(1);
-            answered.push(scene.owner.report().sent - sent);
-            assert_eq!(
-                scene.owner.report().handled - handled,
-                4,
-                "turn {turn}: the report counts a waiting BEGIN as handled from the turn that receives it"
-            );
-            assert_eq!(
-                scene.accounts(),
-                Ok(()),
-                "turn {turn}: each delivered datagram has one account"
-            );
-        }
-        assert_eq!(
-            answered,
-            [2, 1, 1, 0],
-            "a batch of eight holds two BEGINs back: the first turn answers the first and the fourth"
-        );
-        assert_eq!(scene.owner.put_report().begun, 2, "one upload a peer");
-    });
-}
-
-#[test]
-fn a_begin_that_a_later_frame_of_its_peer_ages_out_is_taken_in_its_own_turn() {
-    scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
-        let first = scene.frame(PEER, Kind::PutBegin, request(0, 1), 5, |_| {});
-        let second = scene.frame(PEER, Kind::PutBegin, request(1, 1), 6, |_| {});
-        let mut far = scene.get(PEER, request(1, 2), 9);
-        far.sequence += 1 << 20;
-        let (handled, dropped) = (scene.owner.report().handled, scene.owner.report().dropped);
-        for frame in [first, second, far] {
-            scene.inject(PEER, &frame);
-        }
-        scene.turns(2);
-        assert_eq!(
-            (
-                scene.owner.report().handled - handled,
-                scene.owner.report().dropped - dropped
-            ),
-            (3, 0),
-            "the second BEGIN is taken ahead of the frame that moves its peer's window past it"
-        );
-    });
-}
-
-#[test]
 fn a_turn_that_publishes_sends_the_result_ahead_of_the_begin_its_batch_holds() {
     scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
         let object = payload(45_000, 4221);
@@ -1151,5 +1073,51 @@ fn a_turn_whose_batch_holds_a_get_sends_the_result_in_its_last_round() {
         );
         assert_eq!(scene.owner.put_report().published, 1);
         assert_eq!(results(&scene.replies(PEER)), 1);
+    });
+}
+
+fn fill_published(scene: &mut Scene<'_, '_>, generation: u64, name: u8, object: &[u8]) {
+    let (upload, count) = ready(scene, PEER, request(1, generation), name, object);
+    for index in 0..count {
+        let (header, body) = piece(scene, upload, object, index);
+        scene.inject_edited(PEER, &header, &body, |_| {});
+        scene.turns(4);
+    }
+    scene.turns(20);
+    scene.replies(PEER);
+}
+
+#[test]
+fn a_fill_at_the_volume_s_slot_mark_gets_the_maintenance_call_in_the_turn_that_publishes_it() {
+    scene_roomy_over(roomy(), OWNER, &PRINCIPALS, |mut scene| {
+        let object = payload(900, 4223);
+        for generation in 1..=6 {
+            fill_published(&mut scene, generation, 20 + generation as u8, &object);
+        }
+        let domain = scene.storage.domain_report().expect("the volume's domain");
+        assert_eq!(
+            domain.free_slots + domain.filling_slots + domain.in_flight,
+            domain.min_free_slots + 1,
+            "seven members leave one slot above the mark: {domain:?}"
+        );
+        let (upload, count) = ready(&mut scene, PEER, request(1, 7), 5, &object);
+        upload_held(&mut scene, upload, &object, count);
+        assert!(
+            writes_out(&scene) > 0,
+            "the fill's writes stay at the device"
+        );
+        let start = scene.turn * 100;
+        scene.owner.poll(start);
+        let calls = scene.owner.report().maintained;
+        turn_at(&mut scene, start + 3);
+        assert_eq!(scene.owner.put_report().published, 7);
+        assert_eq!(
+            (
+                scene.owner.report().maintained,
+                scene.owner.maintain_passed()
+            ),
+            (calls + 1, 0),
+            "the turn that publishes at the mark makes the maintenance call"
+        );
     });
 }
