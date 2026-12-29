@@ -2117,6 +2117,8 @@ fn stopped_behind(ran: &Ran) -> u64 {
         "a fill behind the stop is refused: {:?}",
         ran.refusals
     );
+    let paged = firing(&ran.entries);
+    assert!(paged.contains(&("holds-refused", 1)), "{paged:?}");
     ran.stopped
         .expect("the tenure stopped its fills")
         .kept_units
@@ -2164,6 +2166,34 @@ fn a_tenure_that_stops_its_fills_inside_its_first_hour_serves_and_purges_and_ask
         );
     }
     assert_ne!(world.held, warm);
+}
+
+#[test]
+fn a_transfer_request_to_a_young_tenure_that_stopped_its_fills_raises_its_roll_and_the_next_one_fills_again()
+ {
+    let mut world = World::seeded(3);
+    let warm = world.held.clone();
+    let plan = Plan {
+        request: Some((Trigger::Transfer, 100)),
+        ..Plan::of(NEVER, true, 3_000)
+    };
+    let ran = world.run(
+        Identity::owner(),
+        plan.failing(Class::Payload, 1, EVERY_PAYLOAD_WRITE),
+    );
+    assert!(stopped_behind(&ran) > 0);
+    assert_eq!(ran.stopped.map(|stopped| stopped.rolls), Some(false));
+    assert_eq!(ran.exit, Exit::Rerun(Rerun::Planned));
+    let next = world.run(
+        Identity::owner(),
+        Plan {
+            label: Some(Ended::from(&ran.exit)),
+            ..Plan::of(NEVER, true, 60)
+        },
+    );
+    prefix_behind((&ran, ran.durable), &warm, &next).unwrap();
+    assert_eq!((&next.marks, next.stopped), (&NONE.to_vec(), None));
+    assert!(next.fills[0] > 0, "{:?}", next.refusals);
 }
 
 #[test]
