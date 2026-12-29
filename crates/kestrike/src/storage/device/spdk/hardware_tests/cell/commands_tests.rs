@@ -22899,7 +22899,7 @@ fn gated_start(cell: &Cell, named: bool) -> Value {
         false => "cold-open",
     };
     serde_json::json!({
-        "form": 1,
+        "form": 2,
         "run": cell.exercise.base.run,
         "cycle": cell.exercise.base.cycle,
         "ordinal": 1,
@@ -23113,14 +23113,15 @@ fn check_of_a_gated_open_exits_2_unless_the_start_s_record_stands_whole_and_name
         }
         queue
     };
-    let changed: [(&str, Value); 32] = [
+    let changed: [(&str, Value); 33] = [
         ("queue", 2.into()),
         ("queue", serde_json::json!([2, 1, 128, 96])),
         ("queue", serde_json::json!({})),
         ("queue", granted("commands", None)),
         ("queue", granted("pairs", Some("1".into()))),
         ("queue", granted("depth", Some(96.into()))),
-        ("form", 2.into()),
+        ("form", 1.into()),
+        ("form", 3.into()),
         ("run", "made-run-2".into()),
         ("cycle", 5.into()),
         ("ordinal", 2.into()),
@@ -23241,6 +23242,43 @@ fn check_of_a_gated_open_exits_2_unless_the_start_s_record_stands_whole_and_name
         noted(line(&short).as_bytes());
         let code = judged(&cell, &mut mem, &row("one pair granted of two"));
         assert_eq!(code, expected, "{open:?}: a stated grant");
+    }
+}
+
+/// The literal fixture keeps the form 1 compatibility check independent of the record writer.
+#[test]
+fn check_takes_a_gated_start_s_record_of_form_1_with_its_twelve_members_and_no_queue() {
+    for open in [Opened::Warm, Opened::Cold] {
+        let (cell, mut mem) = gated_cell(open);
+        cell.pattern_published();
+        let base = &cell.exercise.base;
+        let before = format!(
+            "{{\"checkpoint_named\":false,\"cycle\":{},\"first_publish\":{{\"cause\":\"cold-open\",\"turn_us\":7}},\"form\":1,\"keys\":{},\"ordinal\":1,\"owner\":\"gated\",\"played\":[\"attachment-listing\"],\"run\":\"{}\",\"seed\":{},\"seeded\":[\"shard-0\"],\"why\":\"both owners stand\"}}\n",
+            base.cycle, cell.exercise.keys, base.run, cell.exercise.seed,
+        );
+        let noted = |line: &str| {
+            state::publish(&cell.held(), &record_name("gated", 1), line.as_bytes()).unwrap();
+        };
+        let queued = before.replace("\"run\":", "\"queue\":null,\"run\":");
+        let unqueued = before.replace("\"form\":1", "\"form\":2");
+        for (what, line) in [
+            ("form 1 with a queue", queued),
+            ("form 2 with none", unqueued),
+        ] {
+            assert_ne!(line, before, "{what}");
+            noted(&line);
+            let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+            assert_eq!((exit, out.as_str()), (2, ""), "{open:?}: {what}");
+        }
+        noted(&before);
+        let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+        assert_eq!(exit, 0, "{open:?}: {out}");
+        let result = tagged(&out, "RESULT").unwrap_or_else(|| panic!("{open:?}: {out}"));
+        let expected = match open {
+            Opened::Warm => "opened warm",
+            _ => "opened cold",
+        };
+        assert_eq!(result["reason_code"], expected, "{open:?}");
     }
 }
 

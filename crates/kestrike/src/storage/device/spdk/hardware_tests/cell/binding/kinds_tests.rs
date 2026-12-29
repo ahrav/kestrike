@@ -7493,7 +7493,7 @@ fn the_gated_fill_reuse_and_check_hold_the_stated_words_to_the_cycle_s_records()
             let name = record_name("gated", 1);
             let start = |played: Option<&[&str]>| {
                 let mut value = serde_json::json!({
-                    "form": 1, "run": base.run, "cycle": base.cycle, "ordinal": 1,
+                    "form": 2, "run": base.run, "cycle": base.cycle, "ordinal": 1,
                     "owner": "gated", "why": "w", "checkpoint_named": false, "seeded": [],
                     "first_publish": null, "seed": 1, "keys": 1, "queue": null,
                 });
