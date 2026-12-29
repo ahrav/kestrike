@@ -2168,6 +2168,48 @@ fn a_receipt_in_another_owner_s_store_or_at_a_reserved_name_of_its_state_directo
 }
 
 #[test]
+fn a_receipt_whose_directory_fails_the_look_at_a_record_s_name_is_refused_and_keeps_its_bytes() {
+    let state = state("receipt-look-fails");
+    let outside = state.with_extension("receipts");
+    fs::create_dir(&outside).unwrap();
+    let receipt = outside.join("receipt");
+    fs::write(&receipt, b"a receipt").unwrap();
+    let lock = Held::acquire(&state).unwrap();
+    let marks = [LOCK_NAME.to_owned(), "watermark".to_owned(), shard_record()];
+    let results = marks.map(|mark| {
+        let entry = outside.join(&mark);
+        fs::create_dir(&entry).unwrap();
+        let plain = open_receipt(&receipt, &lock).map(drop);
+        let looked = mark.clone();
+        crate::bind::STAND_IN_READ.set(Some(Box::new(move |asked, opened| {
+            (asked == "fstat" && opened.to_string() == looked).then_some(libc::EIO)
+        })));
+        let failing = open_receipt(&receipt, &lock).map(drop);
+        crate::bind::STAND_IN_READ.set(None);
+        fs::remove_dir(&entry).unwrap();
+        (mark, plain, failing)
+    });
+    drop(lock);
+    let kept = fs::read(&receipt).unwrap();
+    fs::remove_dir_all(&outside).unwrap();
+    remove(&state);
+    let unread = std::io::Error::from_raw_os_error(libc::EIO);
+    for (mark, plain, failing) in results {
+        assert_eq!(
+            plain,
+            Ok(()),
+            "{mark}: premise: a directory at the name marks nothing, and the receipt opens"
+        );
+        assert_eq!(
+            failing,
+            Err(format!("receipt: {unread}")),
+            "{mark}: a look that fails shows no absent record"
+        );
+    }
+    assert_eq!(kept, b"a receipt", "the receipt's bytes");
+}
+
+#[test]
 fn a_listed_record_missing_at_its_lookup_refuses_a_receipt_that_links_it_and_keeps_its_bytes() {
     type Hook = &'static std::thread::LocalKey<std::cell::Cell<Option<Box<dyn FnOnce()>>>>;
     let state = state("receipt-listed-missing");

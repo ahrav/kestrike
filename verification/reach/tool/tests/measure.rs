@@ -157,6 +157,7 @@ impl Host {
         // checkout, and it is committed, since the script measures no tree with an untracked file.
         let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../scripts/tool.sh");
         let launcher = launcher.canonicalize().expect("the checkout's launcher");
+        tools_built(&launcher);
         let stand_in = host.root.join("repo/scripts/tool.sh");
         std::fs::create_dir(stand_in.parent().expect("a parent")).expect("a new directory");
         let text = format!("#!/bin/sh\nexec bash '{}' \"$@\"\n", launcher.display());
@@ -401,6 +402,59 @@ fn until(seconds: u64, mut done: impl FnMut() -> bool) -> bool {
         std::thread::sleep(Duration::from_millis(20));
     }
     true
+}
+
+const BUILT_CAMPAIGN: &str = "{\"reason\":\"compiler-artifact\",\"target\":{\"name\":\"campaign\"},\
+    \"executable\":\"/fixture/campaign\"}\n";
+
+/// Runs `reach-measure campaign-executable` through `launcher` once in
+/// this process and blocks each caller until that run ends. The launcher
+/// completes the build before fixture timing begins. If the run stalls,
+/// callers can block indefinitely.
+///
+/// # Panics
+///
+/// Panics unless the tool exits 0 and prints `/fixture/campaign`.
+fn tools_built(launcher: &Path) {
+    static BUILT: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+    let built = BUILT.get_or_init(|| {
+        // A Bash that inherits these four variables takes its mode, options
+        // and startup file from them.
+        let mut run = Command::new("bash")
+            .arg(launcher)
+            .args(["reach-measure", "campaign-executable"])
+            .env_remove("POSIXLY_CORRECT")
+            .env_remove("SHELLOPTS")
+            .env_remove("BASHOPTS")
+            .env_remove("BASH_ENV")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("the launcher does not start: {error}"))?;
+        // The pipe can hold the entire message even if the reader has yet to
+        // start. Dropping the write end ends the tool's input.
+        let written = std::io::Write::write_all(
+            &mut run.stdin.take().expect("the run's piped input"),
+            BUILT_CAMPAIGN.as_bytes(),
+        );
+        let output = run
+            .wait_with_output()
+            .map_err(|error| format!("the launcher's run is unread: {error}"))?;
+        if written.is_ok()
+            && output.status.code() == Some(0)
+            && output.stdout == b"/fixture/campaign\n"
+        {
+            Ok(())
+        } else {
+            Err(format!(
+                "the launcher's run of reach-measure: write {written:?}, {output:?}"
+            ))
+        }
+    });
+    if let Err(refusal) = built {
+        panic!("premise: {refusal}");
+    }
 }
 
 fn running(pid: &str) -> bool {

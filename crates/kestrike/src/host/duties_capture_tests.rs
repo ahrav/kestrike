@@ -100,13 +100,23 @@ pub(super) fn policy_sized(
     (n_max, slot_bound): (usize, usize),
     q_cap: usize,
 ) -> CapturePolicy {
+    policy_paced(time_ceiling_ns, (n_max, slot_bound), q_cap, 100_000)
+}
+
+/// [`policy_sized`] whose passes stage one unit write each `unit_ns` nanoseconds, boosted or paced.
+pub(super) fn policy_paced(
+    time_ceiling_ns: u64,
+    (n_max, slot_bound): (usize, usize),
+    q_cap: usize,
+    unit_ns: u64,
+) -> CapturePolicy {
     let config = CaptureConfig {
         n_max,
         slot_bound,
         byte_trigger: u64::MAX,
         time_ceiling_ns,
-        paced_unit_ns: 100_000,
-        fast_unit_ns: 100_000,
+        paced_unit_ns: unit_ns,
+        fast_unit_ns: unit_ns,
         decision_ns: 1,
         max_removals_per_second: 1,
         q_cap,
@@ -1634,6 +1644,103 @@ fn a_tail_entry_a_later_load_installs_over_units_a_payload_write_took_answers_a_
     }
 }
 
+fn stopped_behind_its_publication(left: &Left) -> (Left, Option<Unpublished>) {
+    let ((store, media), registry) = left;
+    let volume = (store.clone(), media.clone());
+    staged_reading_on(volume, registry.clone(), UNTRUSTED, |staged| {
+        let mut stage = staged.unwrap_or_else(|short| panic!("the restart held: {short:?}"));
+        let mut duties = capture_duties_under(&stage, policy_every(20_000_000));
+        let storage = stage.storage;
+        let recorded = stage.store.clone();
+        let prior = shard_record(&recorded).checkpoint;
+        let mut filling: Filling<'_> = None;
+        let (mut units, mut refused) = (None, None);
+        let mut holding = None;
+        let done = Cell::new(false);
+        let (ending, _) = stage.serve_until(
+            |_, _, stop| {
+                if done.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                if done.get() {
+                    return None;
+                }
+                let exit = duties.turn(owner, now);
+                if duties.open == Open::Opened && refused.is_none() {
+                    assert!(!log_open(storage), "the region has no room for a suffix");
+                    duties.lane.inline_mut().hold();
+                    if holding.is_none() {
+                        let body = content(13, 13).len() - 4;
+                        let held = reserve_at(storage, &object_key(13), CacheVersion(0), 4, body);
+                        holding = Some(held.expect("a FILL reserves while the log is closed"));
+                    }
+                    refused = fill_step(owner, storage, &mut filling, 11);
+                    units = (filling.as_ref())
+                        .map(|(fill, _)| held_units(storage, fill.id()))
+                        .or(units);
+                }
+                let committed = shard_record(&recorded).checkpoint != prior;
+                if refused.is_some() && !committed {
+                    duties.lane.inline_mut().release();
+                }
+                done.set(committed);
+                assert!(
+                    !committed || (refused.is_some() && !log_open(storage)),
+                    "the Publish commits behind the FILL's refusal and ahead of the tenure's suffix"
+                );
+                exit
+            },
+        );
+        assert_eq!(ending.exit, Exit::Stopped);
+        (left_by(&stage), units.zip(refused))
+    })
+}
+
+#[test]
+fn a_late_tail_block_is_read_by_no_load_behind_a_publication_over_a_full_region() {
+    let _never = caller_never_maintains(
+        "the third start's FILL reuses object 10's units before any retired run returns",
+    );
+    let (second, last, tail) = present_tail();
+    let ((store, media), _) = &second.left;
+    rewrite::<ShardRecord>(store, Key::Shard(shard()), |record| {
+        let mut chain = record.ancestry.as_slice().to_vec();
+        chain.last_mut().unwrap().end = record.cut.max(chain[0].start) + region();
+        ShardRecord {
+            ancestry: Ancestry::new(&chain).unwrap(),
+            ..record
+        }
+    });
+    let before = shard_record(store);
+    let at = block_unit(tail) as usize * IO_UNIT + IO_UNIT / 2;
+    media.borrow_mut()[at] ^= 0xff;
+    let (left, filled) = stopped_behind_its_publication(&second.left);
+    let history = Err(FillPublishError::History);
+    assert_eq!(
+        filled,
+        Some((second.ran.filled[1].1, history)),
+        "the FILL took object 10's units and its publication ended on the closed log"
+    );
+    let after = shard_record(&left.0.0);
+    let end = before.ancestry.as_slice().last().unwrap().end;
+    assert_ne!(after.checkpoint, before.checkpoint, "the Publish committed");
+    assert_eq!(
+        (after.cut, after.ancestry.as_slice()),
+        (end, &[][..]),
+        "its cut lies at the end of session {}'s suffix, and the record keeps no suffix",
+        last.session
+    );
+    media.borrow_mut()[at] ^= 0xff;
+    let fourth = opened(&left, TRUSTED, &[Step::Get(10), Step::Get(11)]);
+    assert_eq!(
+        (fourth.resident, fourth.ran.served),
+        (0, vec![missing(10), missing(11)]),
+        "object 10's block is whole again and the load behind the Publish does not read it"
+    );
+}
+
 #[test]
 fn units_an_open_under_a_refused_clock_left_free_carry_a_fill_judged_by_its_own_pair() {
     for (present, trusted) in [(false, false), (false, true), (true, false), (true, true)] {
@@ -2543,12 +2650,14 @@ pub(super) fn pass_slot(duties: &Duties<'_, impl Store, MemLog, TestPlatform>) -
     }
 }
 
-/// QuarantineUntilBarrier: a Publish whose reply never arrives leaves its slot possibly named until the settling
-/// Confirm over the next view's read commits, which quarantines the unanswered slot; the next pass reserves another
-/// slot and publishes. The parked write then cannot commit over the moved version.
+/// QuarantineUntilBarrier on a tenure whose second use has ended: a Publish whose reply never arrives leaves its
+/// slot possibly named until the settling Confirm over the next view's read commits, which quarantines the
+/// unanswered slot; the next pass reserves another slot and publishes. The parked write then cannot commit over the
+/// moved version.
 #[test]
 fn an_unanswered_publish_keeps_its_slot_possibly_named_until_the_next_settling_write() {
     staged_over(warm_volume_certified(0), |mut stage| {
+        stage.rounds.write_once(&layout());
         let store = Unanswered::over(&stage.store, Arm::Hold);
         let armed = Rc::clone(&store.armed);
         let client = Client::open(store, MemLog::default()).unwrap();
@@ -2781,10 +2890,21 @@ fn a_cold_tenures_view_of_a_publish_its_settling_confirm_fenced_out_stops_the_op
 }
 
 /// VerifiedBeforePublish control, planted: the Publish carries the owner thread's epoch minus one, as an epoch read
-/// before a load commit would. It is refused `Replaced` before any request, and the stage's slot is quarantined.
+/// before a load commit would. It is refused `Replaced` before any request, and the stage's slot is quarantined. The
+/// gauge counts that slot on a tenure whose second use has ended, 1 of 3, and reads 0 of 3 on a tenure that takes
+/// its slots again.
 #[test]
 fn a_publish_under_a_stale_epoch_is_refused_replaced() {
+    for (once, counted) in [(true, 1), (false, 0)] {
+        refused_under_a_stale_epoch(once, counted);
+    }
+}
+
+fn refused_under_a_stale_epoch(once: bool, counted: u64) {
     staged_over(warm_volume_certified(0), |mut stage| {
+        if once {
+            stage.rounds.write_once(&layout());
+        }
         let mut duties = capture_duties(&stage);
         let before = shard_record(&stage.store);
         let store = stage.store.clone();
@@ -2828,7 +2948,7 @@ fn a_publish_under_a_stale_epoch_is_refused_replaced() {
             Gauge::known(unresolved, slots),
             "the stage's end refreshed the gauge"
         );
-        assert_eq!(unresolved, 1);
+        assert_eq!(unresolved, counted, "{once}");
     });
 }
 
@@ -2956,6 +3076,7 @@ struct Released {
 /// walk's first turn.
 fn removal_with_the_suffix_closed() -> Released {
     staged_fresh(fresh_store(), |mut stage| {
+        stage.rounds.write_once(&layout());
         let mut duties = capture_duties_under(&stage, policy_every(5_000_000));
         let storage = stage.storage;
         let mut filling: Filling<'_> = None;

@@ -1298,6 +1298,13 @@ impl Admitted {
         here.saturating_add(self.stood_us)
     }
 
+    /// Installing `release` ends an unsent, unverified row when `self.action.release()` differs from `Some(release)`.
+    fn ends_unsent(&self, release: u64) -> bool {
+        self.unsent
+            && self.progress == Progress::Unverified
+            && self.action.release() != Some(release)
+    }
+
     fn overdue(&self, now_us: u64, bounds: &Bounds) -> bool {
         let opens_us = self.action.admitted_us.saturating_add(bounds.window_us);
         self.stood(now_us) > bounds.progress_us && now_us >= opens_us
@@ -4184,10 +4191,12 @@ impl Gate {
             (started.release.id, started.authorization.wave) == (release.id, wave)
         });
         let renewal = renewed && !rollback && self.wave.as_ref().is_some_and(|held| held.lapsed);
-        let other = (self.unreleased()).any(|action| match action.release() {
-            Some(id) => id != release.id,
-            None => !renewal,
-        });
+        let other = (self.actions.iter())
+            .filter(|row| row.progress == Progress::Unverified && !row.ends_unsent(release.id))
+            .any(|row| match row.action.release() {
+                Some(id) => id != release.id,
+                None => !renewal,
+            });
         if other {
             return Decision::Refused(Reason::Busy);
         }
@@ -4241,6 +4250,14 @@ impl Gate {
         if rollback || !renewed {
             self.changed = false;
             self.began.against = false;
+        }
+        for row in &mut self.actions {
+            if row.ends_unsent(release.id) {
+                row.progress = Progress::Abandoned {
+                    past: false,
+                    spent: true,
+                };
+            }
         }
         if (self.wave.as_ref()).is_none_or(|started| started.release.id != release.id) {
             self.forget(release.id, observation.now_us);
