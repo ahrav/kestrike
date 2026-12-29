@@ -21,7 +21,9 @@ use super::layout::IO_UNIT;
 use super::owner::Storage;
 use super::probe::{self, Event};
 use super::release::ServiceReport;
-use super::sequence_tests::{Object, budget, census, published_sequence, sequence, storage, whole};
+use super::sequence_tests::{
+    Object, budget, census, published_sequence, sequence, storage, storage_with, whole,
+};
 use super::tables::SlotState;
 use super::test_platform::TestPlatform;
 use super::word;
@@ -372,4 +374,71 @@ fn a_waiting_sequence_taken_from_the_order_returns_every_extent_and_its_slot() {
         serviced += report.serviced;
     }
     assert_eq!((partial, serviced, whole(&storage)), (2, 1, true));
+}
+
+/// A call whose give-back ends on its funds ahead of a due slot walks no position. Twenty-four marked slots of one
+/// extent stand in the order ahead of a marked sequence of three, and behind the sequence stands a slot of one
+/// extent that no walk has marked. Each allowance from the least, by single steps, ends the give-back at another
+/// head, the sequence among them, whose return work is the larger. Behind each call every slot of the order is
+/// retired.
+#[test]
+fn a_give_back_that_ends_on_its_funds_leaves_every_slot_of_the_order_retired() {
+    const AHEAD: usize = 24;
+    let least = storage_with(AHEAD + 4, None).service_minimum();
+    let mut ended_at_the_sequence = 0;
+    for extra in 0..400 {
+        let storage = storage_with(AHEAD + 4, None);
+        let live = storage.live_pool().unwrap();
+        let order = |slot: usize| {
+            let mut access = live.lock().unwrap();
+            let mut tables = access.tables();
+            tables.journal().retire(slot, Some(0), None);
+            tables.order(slot);
+            access.release();
+        };
+        for _ in 0..AHEAD {
+            let fill = storage.reserve(Some(0), Some(100), &mut budget()).unwrap();
+            let slot = fill.id().slot_index();
+            drop(fill);
+            order(slot);
+        }
+        let reservation = storage.reserve(Some(0), Some(100), &mut budget()).unwrap();
+        let wide = sequence(&storage, &reservation, 3).owner.slot_index();
+        drop(reservation);
+        order(wide);
+        let marked = storage.service(&mut budget()).unwrap();
+        assert_eq!(
+            marked.awaiting_journal,
+            AHEAD + 1,
+            "premise: a call marks every slot of the order: {marked:?}"
+        );
+        let fill = storage.reserve(Some(0), Some(100), &mut budget()).unwrap();
+        let behind = fill.id().slot_index();
+        drop(fill);
+        order(behind);
+        live.journal_words().prefix.store(1, Ordering::Release);
+        storage.returns.certain.store(1, Ordering::Release);
+        let mut allowance = super::budget::WorkBudget::new(least + extra);
+        let call = storage.service(&mut allowance).unwrap();
+        let (stands, returned) = {
+            let mut access = live.lock().unwrap();
+            let tables = access.tables();
+            let stands = tables.order_slots();
+            let returned: Vec<usize> = (stands.iter().copied())
+                .filter(|&slot| word::state(tables.word(slot)) != SlotState::Retired)
+                .collect();
+            access.release();
+            (stands, returned)
+        };
+        assert_eq!(
+            returned,
+            Vec::<usize>::new(),
+            "{extra} steps over the least: slots of the order that the call returned: {call:?}"
+        );
+        ended_at_the_sequence += usize::from(stands.first() == Some(&wide));
+    }
+    assert!(
+        ended_at_the_sequence > 0,
+        "premise: an allowance ends the give-back ahead of the sequence"
+    );
 }
