@@ -1,3 +1,4 @@
+use super::handed::rollback;
 use super::owner_ends::{FAULT, HALTED, Rise, restarted, starts_again, step, wave};
 use super::*;
 use crate::failover::report::Ended;
@@ -154,5 +155,66 @@ fn a_resume_sets_the_ends_beside_back_and_counts_none_of_them_again() {
         starts_again(&mut world, number, FAULT);
         step(&mut gate, &mut world, Vec::new());
         assert_eq!(gate.halt(), halt, "shard {number} behind the resume");
+    }
+}
+
+/// Every host starts on the build that `command` leaves, and hosts 1 and 2 have returned to its target.
+fn returned(command: Command) -> (Gate, World) {
+    let (mut gate, mut world, _) = zone();
+    for hosted in world.hosts.values_mut() {
+        hosted.digest = Some(NEW);
+    }
+    let mut commands = vec![command];
+    for _ in 0..3 {
+        let admitted = step(&mut gate, &mut world, std::mem::take(&mut commands)).admitted;
+        world.complete(&admitted[0]);
+        world.hosts.get_mut(&admitted[0].host).unwrap().digest = Some(OLD);
+    }
+    step(&mut gate, &mut world, commands);
+    (gate, world)
+}
+
+#[test]
+fn under_a_rollback_an_end_counts_only_where_the_owner_and_its_standby_both_run_the_target() {
+    let (own, beside) = ([1, 2], [3, 4]);
+    let back = || rollback(A, release(2, OLD));
+    type History<'a> = (&'a str, Command, &'a [u64], [u32; 2], bool);
+    let histories: [History; 6] = [
+        ("own, beside the build", back(), &[], own, false),
+        ("own, beside one of each", back(), &[3], own, false),
+        ("own, beside the target", back(), &[3, 4], own, true),
+        ("owners on the build", back(), &[], beside, false),
+        ("owners on the target", back(), &[3, 4], beside, true),
+        ("a start", start(A, release(2, OLD)), &[], own, true),
+    ];
+    for (name, command, back, ends, halts) in histories {
+        let (mut gate, mut world) = returned(command);
+        for &number in back {
+            world.hosts.get_mut(&host(number)).unwrap().digest = Some(OLD);
+        }
+        for number in ends {
+            assert_eq!(gate.halt(), None, "{name}: ahead of shard {number}");
+            starts_again(&mut world, number, FAULT);
+            step(&mut gate, &mut world, Vec::new());
+        }
+        let halt = halts.then_some(Reason::OwnerEnded);
+        assert_eq!(gate.halt(), halt, "{name}");
+        if halts {
+            continue;
+        }
+        for number in [3, 4] {
+            world.hosts.get_mut(&host(number)).unwrap().digest = Some(OLD);
+        }
+        step(&mut gate, &mut world, Vec::new());
+        assert_eq!(gate.halt(), None, "{name}: the same ends once all returned");
+        for number in ends {
+            starts_again(&mut world, number, FAULT);
+            step(&mut gate, &mut world, Vec::new());
+        }
+        assert_eq!(
+            gate.halt(),
+            Some(Reason::OwnerEnded),
+            "{name}: the next ends"
+        );
     }
 }
