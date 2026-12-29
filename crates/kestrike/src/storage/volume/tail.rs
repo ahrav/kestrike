@@ -151,7 +151,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let Ok(buffer) = self.acquire_fill_buffer(self.write_join.max(UNIT) / UNIT) else {
             return Err(full);
         };
-        let mut budget = WorkBudget::new(self.storage.pool().image.extent_bound + 2);
+        let mut budget = WorkBudget::new(2 * self.storage.pool().image.extent_bound + 2);
         let place = match self.storage.open_tail_unit(TAIL_ROWS, promise, &mut budget) {
             Ok(place) => place,
             Err(refusal) => {

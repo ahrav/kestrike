@@ -321,7 +321,10 @@ impl AllocationLayout {
     }
 
     pub(crate) fn held_payload(&self) -> usize {
-        self.payload().min(self.units() * IO_UNIT)
+        match self.is_member() {
+            true => self.payload().min(self.units() * IO_UNIT),
+            false => self.payload(),
+        }
     }
 
     pub(crate) fn tail(&self) -> u16 {

@@ -3,7 +3,7 @@ use super::super::budget::WorkBudget;
 use super::super::claim_exit_tests::judged;
 use super::super::device::sim::{Captured, Fault, SimControl};
 use super::super::device::{
-    BlockWrite, BufferArena, CommandToken, DeviceStatus, IO_UNIT, Operation,
+    BlockWrite, BufferArena, CommandToken, DeviceStatus, IO_UNIT, Operation, SMALL_EXTENT,
 };
 use super::super::extent::ExtentLocator;
 use super::super::lookup::LookupError;
@@ -11,18 +11,20 @@ use super::super::lookup_tests::lookup;
 use super::super::owner_fixture::{write_holds, write_tokens};
 use super::super::publication_tests::{DEADLINE, drain as serve};
 use super::super::publish_tests::{TRIES, budget, key};
-use super::super::record::{Crc32c, RecordIdentity};
+use super::super::record::{Crc32c, RecordIdentity, header_bytes};
 use super::super::recovery::session_at;
 use super::super::tail_page::{TAIL_ROWS, TailPlace, open_row};
 use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::{
-    Device, OneBlock, ample_io, arena_with, device_byte, record_bytes, settle as drive,
+    BUFFER, Device, OneBlock, ample_io, arena_classed, arena_with, attach_shaped, device_byte,
+    receive_all, record_bytes, settle as drive,
 };
-use super::super::writable_tests::{bytes, reserve};
-use super::super::{FillPublishError, Storage, WritableFill};
+use super::super::writable_tests::{bytes, frames, reserve, wide_config, wide_from};
+use super::super::{FillPublishError, FillReserveError, ReceiveError, Storage, WritableFill};
 use super::removed_slot_tests::{free, invalidate, settle};
 use super::warm_sim::{
-    SUFFIX_LIMITS, TenureA, layout, storage_changed, tenure, tenure_a_with, warm_device,
+    SUFFIX_LIMITS, TenureA, layout, storage_changed, storage_with_fills, tenure, tenure_a_with,
+    warm_device,
 };
 use crate::failover::records::{Ancestry, ShardRecord, Suffix};
 use crate::index::ShardIndex;
@@ -38,6 +40,7 @@ const JOINS: [u32; 2] = [0, 4 * IO_UNIT as u32];
 /// The header of a record of one or two chunks of 8,192 bytes, and what it moves past the first unit of a [`BODY`].
 const HEADER: usize = 116;
 const TAIL: usize = HEADER + BODY - UNIT;
+const CHUNK: u64 = 8192;
 const EVERY_HOLD: u8 = TAIL_ROWS + 1;
 
 fn sharing(join: u32) -> Storage<TestPlatform> {
@@ -127,7 +130,16 @@ fn end(dev: &mut Device<'_, '_>, token: CommandToken) {
 fn stored(
     storage: &Storage<TestPlatform>,
     control: &SimControl,
+    named: (u8, AllocationId, u64),
+) -> Vec<u8> {
+    stored_of(storage, control, named, TAIL as u8)
+}
+
+fn stored_of(
+    storage: &Storage<TestPlatform>,
+    control: &SimControl,
     (n, id, session): (u8, AllocationId, u64),
+    len: u8,
 ) -> Vec<u8> {
     let slot = id.slot_index();
     let place = storage.pool().tail_places().get(slot);
@@ -140,7 +152,7 @@ fn stored(
         version: 0,
     };
     let checks = (Crc32c::detect(), &storage.record);
-    let tail = open_row(checks, &page, place, (&member, session, TAIL as u8));
+    let tail = open_row(checks, &page, place, (&member, session, len));
     let locator = storage.pool().records()[slot].locator();
     let units = locator.len_units() as usize * UNIT;
     let mut stored = control.device(device_byte(storage, locator), units);
@@ -154,7 +166,7 @@ fn built(
     body: &[u8],
 ) -> Vec<u8> {
     let mut record = record_bytes(storage, key(n), id, session, &[], body);
-    record.truncate(HEADER + body.len());
+    record.truncate(header_bytes(body.len() as u64, CHUNK) as usize + body.len());
     record
 }
 
@@ -447,8 +459,8 @@ fn second<'s, 'a>(
 }
 
 /// What tenure C holds of each of `keys` behind B's end: whether a lookup finds it. Each found one has its record whole
-/// on the medium, and the page counts as many holds as members were found.
-fn third(a: &TenureA, suffix: Suffix, keys: &[u8], case: &str) -> Vec<bool> {
+/// on the medium, and the page counts as many holds as members were found. `first` says whether A's object is found.
+fn third(a: &TenureA, suffix: Suffix, (first, keys): (bool, &[u8]), case: &str) -> Vec<bool> {
     let (storage, arena) = (sharing(0), buffers());
     let named = ShardRecord {
         checkpoint: Some(a.named),
@@ -485,10 +497,8 @@ fn third(a: &TenureA, suffix: Suffix, keys: &[u8], case: &str) -> Vec<bool> {
         assert!(pages.iter().all(|other| *other == page), "{case}");
         assert_eq!(usize::from(holds(&storage, page)), pages.len(), "{case}");
     }
-    assert!(
-        lookup(&mut reader, &key(1), 4).is_ok(),
-        "{case}: A's object"
-    );
+    let kept = lookup(&mut reader, &key(1), 4).is_ok();
+    assert_eq!(kept, first, "{case}: A's object");
     assert_eq!(judged(&storage), Ok(()), "{case}");
     found
 }
@@ -521,7 +531,7 @@ fn a_member_invalidated_ahead_of_its_page_leaves_one_entry_and_one_hold_behind_a
         assert!(settle(&storage, &mut dev), "premise: the INSERT is durable");
         recorded(&storage)
     };
-    assert_eq!(third(&a, suffix, &[2, 3], "restart"), [false, true]);
+    assert_eq!(third(&a, suffix, (true, &[2, 3]), "restart"), [false, true]);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -573,7 +583,7 @@ fn a_kill_behind_each_step_of_two_members_leaves_whole_objects_or_misses() {
                 dev.control.cut(seed);
                 suffix
             };
-            let found = third(&a, suffix, &[2, 3], &case);
+            let found = third(&a, suffix, (true, &[2, 3]), &case);
             for at in 0..2 {
                 assert!(
                     found[at] || !landed[at],
@@ -588,4 +598,272 @@ fn a_kill_behind_each_step_of_two_members_leaves_whole_objects_or_misses() {
         listed.iter().all(|&count| count >= 9),
         "premise: {listed:?}"
     );
+}
+
+#[test]
+fn a_page_opens_beside_a_free_unit_0_and_a_restart_names_it() {
+    let a = first_tenure();
+    let suffix = {
+        let (storage, arena) = (sharing(0), buffers());
+        let mut dev = second(&storage, &arena, &a);
+        let mut fill = reserve(&storage, &key(2), 0, BODY).unwrap();
+        emptied(&storage, &mut dev, &[1]);
+        let lowest = {
+            let pool = storage.live_pool().unwrap();
+            let mut access = pool.lock().unwrap();
+            let runs = access.tables().extents().free_set();
+            access.release();
+            runs[0].0
+        };
+        assert_eq!(lowest, 0, "premise: A's object lay on unit 0");
+        let taken = fill.receive(&mut dev.volume, &body(2), &mut ample_io());
+        assert_eq!((taken, fill.submit_refused()), (Ok(BODY), false));
+        assert_ne!(place(&storage, &fill).unit(), 0);
+        dev.volume.flush_writes();
+        drive(&mut dev.volume, &dev.control);
+        assert_eq!(publish(&mut dev, fill), Ok(()));
+        assert!(settle(&storage, &mut dev), "premise: the INSERT is durable");
+        recorded(&storage)
+    };
+    assert_eq!(third(&a, suffix, (false, &[2]), "restart"), [true]);
+}
+
+fn escrow(storage: &Storage<TestPlatform>) -> u64 {
+    storage.pool().telemetry().escrow()
+}
+
+#[test]
+fn a_fill_refused_at_its_page_s_promise_holds_nothing() {
+    let (storage, arena) = (sharing(0), buffers());
+    let _dev = tenure(&storage, &arena, 8);
+    let mut held = Vec::new();
+    while free(&storage) > 2 {
+        held.push(storage.reserve(Some(0), Some(40), &mut budget()).unwrap());
+    }
+    let attempt = |n: u8| reserve(&storage, &key(n), 0, BODY);
+    assert_eq!(attempt(1).err(), Some(FillReserveError::CleanReserve));
+    assert_eq!((free(&storage), escrow(&storage)), (2, 0));
+    assert_eq!(judged(&storage), Ok(()));
+    assert_eq!(held.pop().unwrap().cancel(), Ok(()));
+    let fill = attempt(2).expect("a unit, the page's and the clean reserve");
+    assert_eq!((free(&storage), escrow(&storage)), (2, 1));
+    fill.abort();
+    assert_eq!((free(&storage), escrow(&storage)), (3, 0));
+}
+
+/// 512 units is 64 times the eight slots, the bound of the units a page may lie on.
+#[test]
+fn a_member_whose_page_finds_no_unit_until_its_end_gives_back_its_units_and_its_promise() {
+    let mut config = wide_config(8, 600);
+    config.volume.shared_tails = true;
+    let (storage, arena) = (wide_from(2, &config), buffers());
+    let mut dev = Device::new(&storage, &arena);
+    let whole = free(&storage);
+    let mut fill = reserve(&storage, &key(1), 0, BODY).unwrap();
+    let taken = {
+        let pool = storage.live_pool().unwrap();
+        let mut access = pool.lock().unwrap();
+        let mut tables = access.tables();
+        let limit = pool.image.extent_bound;
+        let taken = (0..)
+            .take_while(|_| {
+                let budget = &mut WorkBudget::new(limit);
+                (tables.extents().reserve_unit_below(512, limit, budget)).is_ok()
+            })
+            .count() as u64;
+        access.release();
+        taken
+    };
+    let sent = fill.receive(&mut dev.volume, &body(1), &mut ample_io());
+    assert_eq!((sent, fill.submit_refused()), (Ok(BODY), true));
+    for _ in 0..4 {
+        drive(&mut dev.volume, &dev.control);
+        let again = fill.receive(&mut dev.volume, &[], &mut ample_io());
+        assert_eq!(again, Err(ReceiveError::TableFull));
+        let progress = fill.progress(&dev.volume);
+        assert_eq!((progress.submitted_units, progress.len_units), (1, 2));
+    }
+    assert_eq!((free(&storage), escrow(&storage)), (whole - 1 - taken, 1));
+    fill.abort();
+    serve(&storage);
+    assert_eq!((free(&storage), escrow(&storage)), (whole - taken, 0));
+}
+
+#[test]
+fn a_page_that_a_busy_pool_gate_refuses_opens_at_the_fill_s_next_step() {
+    let (storage, arena) = (sharing(0), buffers());
+    let mut dev = tenure(&storage, &arena, 8);
+    let mut fill = reserve(&storage, &key(1), 0, BODY).unwrap();
+    let gate = storage.live_pool().unwrap().lock().unwrap();
+    let taken = fill.receive(&mut dev.volume, &body(1), &mut ample_io());
+    assert_eq!((taken, fill.submit_refused()), (Ok(BODY), true));
+    gate.release();
+    let again = fill.receive(&mut dev.volume, &[], &mut ample_io());
+    assert_eq!(
+        again,
+        Err(ReceiveError::TableFull),
+        "one try of the gate a turn"
+    );
+    poll(&mut dev);
+    let again = fill.receive(&mut dev.volume, &[], &mut ample_io());
+    assert_eq!(again, Ok(0));
+    dev.volume.flush_writes();
+    drive(&mut dev.volume, &dev.control);
+    assert_eq!(publish(&mut dev, fill), Ok(()));
+}
+
+/// The ways a payload reaches a fill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Road {
+    Pieces(usize),
+    Lent,
+}
+
+/// A record of whole units and 1 to 128 bytes lands as the encoder builds it, whichever command carries which units:
+/// at a transfer of 16,384 bytes the last segment of a record of four units is its tail alone.
+#[test]
+fn a_member_of_any_length_lands_as_its_whole_record() {
+    const WIDE: u32 = 8 * IO_UNIT as u32;
+    let mut lengths = Vec::new();
+    for units in [1, 2, 4, 5] {
+        lengths.extend([1, TAIL, 128].map(|tail| {
+            let record = (units * UNIT + tail) as u64;
+            let whole = |&body: &u64| header_bytes(body, CHUNK) + body <= record;
+            (1..=record).rev().find(whole).unwrap()
+        }));
+    }
+    for (join, granted) in [(0, BUFFER), (0, WIDE), (WIDE, WIDE)] {
+        for road in [Road::Pieces(1 << 20), Road::Pieces(997), Road::Lent] {
+            let mut config = wide_config(8, 128);
+            config.volume.shared_tails = true;
+            config.volume.write_join = join;
+            let storage = wide_from(2, &config);
+            let arena = arena_classed((8, WIDE), (4, SMALL_EXTENT));
+            let mut dev = Device::granting(&storage, &arena, (granted, 8));
+            for &len in &lengths {
+                let case = format!("{len} bytes, join {join}, transfer {granted}, {road:?}");
+                let body = bytes(len as usize, len);
+                let mut fill = reserve(&storage, &key(1), 0, body.len()).unwrap();
+                let record = header_bytes(len, CHUNK) + len;
+                assert_eq!(fill.layout().units() as u64, record / UNIT as u64, "{case}");
+                let mut packets = Vec::new();
+                match (road, fill.lends(&dev.volume)) {
+                    (Road::Lent, Some(first)) => {
+                        let (held, pieces) = frames(&arena, &body, first, 0xEE);
+                        packets = held;
+                        for (piece, checksum) in pieces {
+                            let at = fill.received();
+                            let budget = &mut ample_io();
+                            let lent = fill.lend(&mut dev.volume, piece, checksum, budget);
+                            assert!(lent.is_ok(), "{case}: the piece at {at}");
+                            assert!(fill.verified(at, checksum), "{case}");
+                        }
+                        let ended = fill.receive(&mut dev.volume, &[], &mut ample_io());
+                        assert_eq!(ended, Ok(0), "{case}");
+                    }
+                    (road, _) => {
+                        let piece = match road {
+                            Road::Pieces(piece) => piece,
+                            Road::Lent => 1 << 20,
+                        };
+                        let (volume, control) = (&mut dev.volume, &dev.control);
+                        receive_all(&mut fill, volume, control, &body, piece);
+                    }
+                }
+                dev.volume.flush_writes();
+                drive(&mut dev.volume, &dev.control);
+                assert!(fill.is_ready(&dev.volume), "{case}");
+                let named = (1, fill.id(), dev.volume.session());
+                let tail = (record % UNIT as u64) as u8;
+                let whole = built(&storage, named, &body);
+                assert!(
+                    stored_of(&storage, &dev.control, named, tail) == whole,
+                    "{case}"
+                );
+                assert_eq!(publish(&mut dev, fill), Ok(()), "{case}");
+                drop(packets);
+                assert!(invalidate(&storage, 1), "{case}");
+                dev.volume.certify_to(u64::MAX);
+                serve(&storage);
+                assert_eq!((free(&storage), escrow(&storage)), (128, 0), "{case}");
+            }
+        }
+    }
+}
+
+/// One command carries a run of members with their page inside it, and a later member behind the page.
+#[test]
+fn a_run_carries_its_members_and_their_page_in_one_command() {
+    let (storage, arena) = (sharing(JOINS[1]), buffers());
+    let mut dev = tenure(&storage, &arena, 8);
+    let whole = free(&storage);
+    dev.control.clear_capture();
+    let one = sent(&storage, &mut dev, 1);
+    let two = sent(&storage, &mut dev, 2);
+    let first = first_byte(&storage, &one);
+    let page = page_byte(&storage, place(&storage, &one));
+    assert_eq!(
+        (page, first_byte(&storage, &two)),
+        (first + UNIT, first + 2 * UNIT)
+    );
+    assert_eq!(place(&storage, &one), place(&storage, &two));
+    dev.volume.flush_writes();
+    let sent = writes(&dev.control);
+    let ranges: Vec<_> = sent.iter().map(|write| (write.1, write.2)).collect();
+    assert_eq!(ranges, [(first, 3)]);
+    drive(&mut dev.volume, &dev.control);
+    for (n, fill) in [(1, one), (2, two)] {
+        let named = (n, fill.id(), dev.volume.session());
+        assert_eq!(
+            stored(&storage, &dev.control, named),
+            built(&storage, named, &body(n))
+        );
+        assert_eq!(publish(&mut dev, fill), Ok(()));
+    }
+    emptied(&storage, &mut dev, &[1, 2]);
+    assert_eq!(free(&storage), whole);
+}
+
+/// 31 rows of 10 and 116 bytes fill the 3,978 bytes behind a page's header and count.
+#[test]
+fn a_full_page_leaves_and_the_next_member_opens_another() {
+    const FILLS: usize = 33;
+    const ROWS: usize = (UNIT - HEADER - 2) / (10 + TAIL);
+    assert_eq!(ROWS, 31);
+    let storage = storage_with_fills(FILLS, |config| {
+        config.body_cap = 5 * IO_UNIT;
+        config.lease_limit = 2 * FILLS + 8;
+        config.volume.shared_tails = true;
+    });
+    let arena = arena_with(4, 80);
+    let (volume, control) = attach_shaped(&storage, &arena, 64, BUFFER).unwrap();
+    let mut dev = Device { volume, control };
+    let whole = free(&storage);
+    let keys = 1..=FILLS as u8;
+    let fills: Vec<_> = (keys.clone())
+        .map(|n| sent(&storage, &mut dev, n))
+        .collect();
+    let pages: Vec<_> = fills.iter().map(|fill| place(&storage, fill)).collect();
+    assert!(pages[..ROWS].iter().all(|page| *page == pages[0]));
+    assert!(pages[ROWS] != pages[0] && pages[ROWS] == pages[ROWS + 1]);
+    dev.volume.flush_writes();
+    drive(&mut dev.volume, &dev.control);
+    let session = dev.volume.session();
+    for (n, fill) in keys.clone().zip(fills) {
+        let named = (n, fill.id(), session);
+        assert_eq!(
+            stored(&storage, &dev.control, named),
+            built(&storage, named, &body(n))
+        );
+        assert_eq!(publish(&mut dev, fill), Ok(()), "key {n}");
+    }
+    assert_eq!(free(&storage), whole - FILLS as u64 - 2);
+    dev.volume.certify_to(u64::MAX);
+    for n in keys {
+        assert!(invalidate(&storage, n));
+    }
+    for _ in 0..8 {
+        serve(&storage);
+    }
+    assert_eq!((free(&storage), escrow(&storage)), (whole, 0));
 }
