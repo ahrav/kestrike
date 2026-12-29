@@ -6288,27 +6288,48 @@ fn h0_s_first_witness_against_h1(report: &Report) -> Option<u32> {
     first.map(|(.., target)| target.attempts)
 }
 
-/// The rows of H0's standby periods over s3 that read a witness whose target names H1 owner: each row's refusal
-/// and the count of reservation commands its period logged.
-fn h0_s_periods_against_h1(report: &Report) -> Vec<(Option<&str>, usize)> {
+/// One period of H0's standby wait over s3: its refusal, the count of reservation commands it logged, the attempt
+/// of the target its consumed witness names, the owner and the attempt of the record its role read returned, and
+/// the owner and the attempt of the record its write of the shard record carried, with whether the store
+/// acknowledged it.
+type Period<'a> = (
+    Option<&'a str>,
+    usize,
+    u32,
+    Option<(u64, u32)>,
+    Option<(u64, u32, bool)>,
+);
+
+/// The rows of H0's standby periods over s3 that consumed a witness whose target names H1 owner, each as
+/// [`Period`]: the periods behind the loss flip, since H1 owns s3 from that flip alone.
+fn h0_s_periods_against_h1(report: &Report) -> Vec<Period<'_>> {
     let shard = hosts::FAULTED as u32 + 1;
     let rows = (report.hosts.takeovers.iter()).filter(|row| (row.host, row.shard) == (H0, shard));
-    rows.filter(|row| {
-        (row.consumed.as_ref()).is_some_and(|read| read.nomination.3.owner.get() == H1)
+    rows.filter_map(|row| {
+        let took = row.consumed.as_ref()?;
+        let target = took.nomination.3;
+        let read = took
+            .read
+            .map(|record| (record.owner.get(), record.attempts));
+        let wrote = took.wrote;
+        let wrote = wrote.map(|(record, acked)| (record.owner.get(), record.attempts, acked));
+        let refused = row.refused.as_deref();
+        let period = (refused, row.commands.len(), target.attempts, read, wrote);
+        (target.owner.get() == H1).then_some(period)
     })
-    .map(|row| (row.refused.as_deref(), row.commands.len()))
     .collect()
 }
 
-/// A first format of a replacement that still runs when its standby takes a witness for the format's own attempt
+/// A retry whose bring-up of a replacement has started when its standby takes a witness for the retry's own attempt
 /// hands the replacement to that standby. H1's fresh activation of s3 holds at a kept command, and its retry starts
 /// in the round of the hold (`a_kept_command_and_its_rerun_at_the_hold`), so the retry's bump to `E = 2` stands in
 /// that round, ahead of the commit by which the loop names H0 the shard's standby and of the read H0 makes at it.
 /// H0's witnesses then name the retry's attempt. From the retry's `Starting` status H1 reads unhealthy, H0's
-/// detector declares it, and a period of H0's wait takes the shard over at `E = 3` while H1's format of the
-/// replacement runs: H1 never serves s3. The hand-over is H0's own, by its detector and its witness: the loop's
-/// count of a host's unhealthy reports (`UNHEALTHY_REPORTS`) judges the host of a standby or of a census slot and
-/// takes no shard from its owner.
+/// detector declares it, and a period of H0's wait takes the shard over at `E = 3`. The retry's tenure at `E = 2`
+/// has started its bring-up by then, and that bring-up ends cut off (`BringUp::Fenced` or `BringUp::Deposed`)
+/// ahead of H0's: H1 never serves s3. The case reads no write of that bring-up's format. The hand-over is H0's own,
+/// by its detector and its witness: the loop's count of a host's unhealthy reports (`UNHEALTHY_REPORTS`) judges the
+/// host of a standby or of a census slot and takes no shard from its owner.
 #[test]
 fn a_first_format_that_runs_past_its_standby_s_witness_hands_the_replacement_to_its_standby() {
     let report = scripted(
@@ -6325,15 +6346,39 @@ fn a_first_format_that_runs_past_its_standby_s_witness_hands_the_replacement_to_
     );
     let periods = h0_s_periods_against_h1(&report);
     let (acquired, stopped) = periods.split_last().expect("H0's periods over s3");
-    assert_eq!(acquired.0, None, "the last period acquires: {periods:?}");
-    assert!(
-        !stopped.is_empty() && stopped.iter().all(|row| *row == (Some("Stopped"), 0)),
-        "each period ahead of it stops with no command: {periods:?}"
+    let retried = Some((H1, 2));
+    let (refused, commands, consumed, read, wrote) = *acquired;
+    assert_eq!(
+        (refused, consumed, read, wrote),
+        (None, 2, retried, Some((H0, 3, true))),
+        "the last period consumes a witness for the retry's attempt and its write of (H0, 3) commits: {periods:?}"
     );
-    let formatted = (s3.recoveries.iter()).any(|served| served.host.get() == H1);
+    assert!(commands > 0, "the acquiring period fences: {periods:?}");
+    let waited = (Some("Stopped"), 0, 2, retried, None);
     assert!(
-        !formatted,
-        "H1's format runs past the hand-over and serves nothing: {:?}",
+        !stopped.is_empty() && stopped.iter().all(|row| *row == waited),
+        "each period ahead of it consumes the same attempt and stops with no command and no write: {periods:?}"
+    );
+    // H1's retry started its bring-up of the replacement at `E = 2`, the tenure `(g, 4)`, and that bring-up was cut
+    // off unserved ahead of H0's tenure at `E = 3`, `(g, 6)`.
+    let replaced = last.generation.get();
+    let risen: Vec<(u64, u64, BringUp)> = (report.evidence.activations.iter())
+        .filter(|(of, tenure, ..)| *of == s3.placement.shard && tenure.g == replaced)
+        .map(|&(_, tenure, host, ended)| (tenure.a, host.get(), ended))
+        .collect();
+    let [cut, taken] = risen[..] else {
+        panic!("two bring-ups of the replacement: {risen:?}")
+    };
+    assert_eq!((cut.0, cut.1), (4, H1), "{risen:?}");
+    assert!(
+        matches!(cut.2, BringUp::Fenced | BringUp::Deposed),
+        "H1's bring-up at E = 2 ends cut off: {risen:?}"
+    );
+    assert_eq!(taken, (6, H0, BringUp::Served), "{risen:?}");
+    let served_by_h1 = (s3.recoveries.iter()).any(|served| served.host.get() == H1);
+    assert!(
+        !served_by_h1,
+        "H1's bring-up serves nothing: {:?}",
         s3.recoveries
     );
     let served = s3.recoveries.last().map(|served| served.host);
@@ -6451,9 +6496,11 @@ fn under_the_rerun_arm_each_held_process_reruns_with_no_script_event_and_the_act
         "the read H0 makes at its naming stands ahead of the retry's bump"
     );
     let periods = h0_s_periods_against_h1(&report);
+    let stale = (Some("Stopped"), 0, 1, Some((H1, 2)), None);
     assert!(
-        !periods.is_empty() && periods.iter().all(|row| *row == (Some("Stopped"), 0)),
-        "each period that reads a witness for the superseded attempt stops with no command: {periods:?}"
+        !periods.is_empty() && periods.iter().all(|row| *row == stale),
+        "each period consumes a witness for the superseded attempt against a read of the retry's, and stops with \
+         no command and no write: {periods:?}"
     );
     let shard = hosts::FAULTED as u32 + 1;
     let volumes = &report.volumes;
