@@ -288,8 +288,8 @@ fn phase(value: &Value, rows: Vec<Row>) -> Option<(Phase, Option<(FillsName, u64
     let Value::Object(members) = value else {
         return None;
     };
-    let (waits, others): (Vec<_>, Vec<_>) = (members.iter().cloned())
-        .partition(|(key, _)| key == WAITS || key == "record_waits");
+    let (waits, others): (Vec<_>, Vec<_>) =
+        (members.iter().cloned()).partition(|(key, _)| key == WAITS || key == "record_waits");
     for (_, count) in &waits {
         number(count)?;
     }
