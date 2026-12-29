@@ -728,3 +728,92 @@ fn a_joining_volume_of_best_fit_passes_a_read_member_and_fills_the_hole_its_vict
         );
     }
 }
+
+#[test]
+fn a_member_whose_read_command_is_open_at_the_device_keeps_its_units_through_a_lap_and_goes_behind_the_terminal()
+ {
+    use super::device::sim::Event;
+    use super::volume::{ReadEvent, ReadStatus};
+    use super::volume_fixture::{DEPTH, attach_sized, maintenance_len, pools_on};
+    let storage = maintained();
+    let geometry = storage.pool().descriptor().geometry;
+    let capacity = (geometry.metadata_units() + geometry.payload_units()) * IO_UNIT as u64;
+    let join = (64 * IO_UNIT) as u32;
+    let arena = pools_on(
+        TestPlatform::heap(PAGE),
+        (4, join),
+        (9, join),
+        maintenance_len(),
+    );
+    let (mut volume, control) =
+        attach_sized(&storage, &arena, DEPTH, join, capacity).expect("premise: the attach");
+    let mut reader = storage.register().expect("premise: a reader");
+    let mut fills = Fills::new(&storage, 1);
+    fills.fill_volume();
+    let oldest = *fills.members.values().min().expect("premise: a member");
+    let lease = lookup(&mut reader, &key(oldest), RETRIES).expect("premise: a hit");
+    let leased = held_units(&storage, lease.id());
+    let op = volume
+        .read(lease, u64::MAX)
+        .expect("premise: the read is admitted");
+    let submitted = |event: &Event| match event {
+        Event::Submitted(token, _) => Some(*token),
+        _ => None,
+    };
+    let token = (control.events().iter().rev())
+        .find_map(submitted)
+        .expect("premise: the read's command is at the device");
+    control.hold(token);
+    let mut out = Vec::with_capacity(8);
+    let first = fills.laps(1, |_| {
+        control.tick(8);
+        let _ = volume.poll_storage(0, &mut out);
+    });
+    assert!(out.is_empty(), "the held command delivers no event");
+    assert!(
+        fills.members.values().any(|&number| number == oldest),
+        "the member stays through the lap"
+    );
+    let apart = |&(at, len): &Placed| {
+        at + u64::from(len) <= leased.0 || leased.0 + u64::from(leased.1) <= at
+    };
+    assert!(
+        first.iter().all(apart),
+        "no placement of the lap takes a unit under the open command"
+    );
+    volume.cancel_read(op).expect("premise: a live read");
+    control.tick(8);
+    let _ = volume.poll_storage(0, &mut out);
+    let done = |event: ReadEvent<'_>| match event {
+        ReadEvent::Done { op, status, .. } => Some((op, status)),
+        ReadEvent::Chunk { .. } => None,
+    };
+    let ended: Vec<_> = out.drain(..).filter_map(done).collect();
+    assert_eq!(
+        ended,
+        [(op, ReadStatus::Cancelled)],
+        "the cancel ends the read with its command at the device"
+    );
+    assert_ne!(
+        fills.evict(),
+        oldest,
+        "the step behind the cancel passes the member whose command is open"
+    );
+    control.release(token);
+    for _ in 0..4 {
+        control.tick(8);
+        let _ = volume.poll_storage(0, &mut out);
+    }
+    assert!(
+        out.is_empty(),
+        "the terminal of the cancelled read delivers no event"
+    );
+    assert_eq!(
+        fills.evict(),
+        oldest,
+        "the step behind the command's terminal"
+    );
+    let second = fills.laps(1, |_| {});
+    let placed = [first, second].concat();
+    assert_whole(&placed, 2, "a read command open across a lap");
+}
