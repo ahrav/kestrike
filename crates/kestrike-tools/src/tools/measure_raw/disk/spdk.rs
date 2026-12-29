@@ -26,6 +26,7 @@ use crate::process::{self, Interrupt, exited_within};
 use crate::tools::measure_judge;
 
 const ENTRIES_MAX: u64 = 256;
+const VOLUME_DIGITS: usize = 16;
 const PAGE_MIB: u64 = 2;
 const MEMORY_SPARE_MIB: u64 = 512;
 const PAGE_SIZES: &str = "sys/kernel/mm/hugepages";
@@ -180,6 +181,11 @@ fn depth_max(entries: u64) -> u64 {
     held.checked_ilog2().map_or(0, |power| 1 << power)
 }
 
+pub(in crate::tools) fn local_volume(serial: &str) -> String {
+    let digest = sha256::hex(serial.as_bytes());
+    format!("vol-{}", &digest[..VOLUME_DIGITS])
+}
+
 pub(super) struct Started {
     child: Child,
     out: File,
@@ -254,10 +260,7 @@ impl Seat {
                 let id = id.ok_or_else(|| format!("the EBS volume {serial:?} states no ID"))?;
                 (format!("vol-{}", id.trim_start_matches('-')), None)
             }
-            false => {
-                let digest = sha256::hex(serial.as_bytes());
-                (format!("vol-{}", &digest[..17]), Some(serial.clone()))
-            }
+            false => (local_volume(serial), Some(serial.clone())),
         };
         let name = format!("kestrike-measure-raw-{}-{volume}", std::process::id());
         let state = host.root.join("run").join(name);

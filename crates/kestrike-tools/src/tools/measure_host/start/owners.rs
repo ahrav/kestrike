@@ -14,9 +14,10 @@ use std::time::{Duration, Instant};
 
 use super::gate::{Act, Gate, Heard};
 use crate::environ::{self, Environ};
-use crate::measure::{input, sha256};
+use crate::measure::input;
 use crate::process::{self, Interrupt, Overlong};
 use crate::text::escaped;
+use crate::tools::measure_raw::local_volume;
 
 pub(super) const CPUS_BELOW: u32 = 128;
 const MASK_WORDS: usize = 128;
@@ -32,7 +33,6 @@ pub(super) const OWN: [&str; 5] = [
 ];
 pub(super) const LOCAL: [&str; 2] = ["KESTRIKE_CELL_VOLUME", "KESTRIKE_CELL_SERIAL"];
 pub(super) const KIND: &str = "KESTRIKE_CELL_KIND";
-const VOLUME_DIGITS: usize = 17;
 const SAID_MAX_BYTES: u64 = 1024;
 const ASK_AGAIN: Duration = Duration::from_millis(200);
 const FREE_WITHIN_US: u64 = 180_000_000;
@@ -176,9 +176,7 @@ fn local(kind: &str, serial: &str) -> [Option<String>; 2] {
     if kind == "hdd" && volume {
         return [Some(serial.to_owned()), None];
     }
-    let digest = sha256::hex(serial.as_bytes());
-    let name = format!("vol-{}", &digest[..VOLUME_DIGITS]);
-    [Some(name), Some(serial.to_owned())]
+    [Some(local_volume(serial)), Some(serial.to_owned())]
 }
 
 fn first_line(path: &Path) -> Option<String> {
