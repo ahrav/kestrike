@@ -71,6 +71,7 @@ const PORTS: (u16, u16) = (4000, 4100);
 const LINES: usize = 64;
 const TIMES: usize = 1 << 16;
 const TAKEN: Duration = Duration::from_secs(1);
+const LOOK_US: u64 = 1_000;
 
 #[derive(Clone)]
 pub(super) struct Behind {
@@ -263,6 +264,12 @@ impl Plan {
             Some(_) => product.seated(seats.recovery, seats.node)?,
             None => product,
         };
+        let mut seats = seats;
+        if seats.owner.is_some() {
+            for &cpu in product.body_check_cpus() {
+                seats.recovery.remove(cpu);
+            }
+        }
         Ok(Self {
             product,
             config,
@@ -428,6 +435,8 @@ pub(super) struct Report {
     pub totals: serde_json::Value,
     pub owner_refused: Vec<serde_json::Value>,
     pub thread: Vec<serde_json::Value>,
+    pub hits_hashed: Vec<serde_json::Value>,
+    pub arena_bytes: u64,
     pub drive_seconds: Vec<serde_json::Value>,
     pub journal_from: &'static str,
     pub journal: Vec<serde_json::Value>,
@@ -863,6 +872,8 @@ where
     let heavy = Cell::new(0_u64);
     let spans = RefCell::new(Vec::<[u64; 4]>::new());
     let mut span = [0_u64; 4];
+    let hashed = RefCell::new(Vec::new());
+    let mut hashed_before = (0_u64, 0_u64);
     let live_us = Cell::new(None::<u64>);
     let opening = Cell::new("refused");
     let checkers = Cell::new(0_usize);
@@ -872,7 +883,7 @@ where
     let seconds = RefCell::new(Vec::new());
     let journals = RefCell::new(Vec::new());
     let mut journal_began = serde_json::Value::Null;
-    let (mut mark, mut seen, mut told) = (began, moved(), 0_u64);
+    let (mut mark, mut seen, mut told, mut looked) = (began, moved(), 0_u64, 0_u64);
     let (mut phase, mut before) = (0_u32, [0_u64; REFUSALS.len()]);
     let stopped = Cell::new(None::<Result<(), String>>);
     let returned = RefCell::new(None::<T>);
@@ -931,12 +942,27 @@ where
                         spans.push(std::array::from_fn(|at| spent[at].saturating_sub(span[at])));
                     }
                     span = spent;
+                    let (tag, crc) = owner.hits_hashed();
+                    if phase != 0 {
+                        let share = serde_json::json!({
+                            "tag": tag.saturating_sub(hashed_before.0),
+                            "crc": crc.saturating_sub(hashed_before.1),
+                        });
+                        placed(phase as usize - 1, share, &mut hashed.borrow_mut());
+                    }
+                    hashed_before = (tag, crc);
                     if asked != 0 {
                         super::seconds::begin();
                     }
                     (phase, before, journal_began) = (asked, after, logged);
                     control.taken.store(asked, Ordering::Release);
                     heavy.set(heavy.get() + monotonic_ns().saturating_sub(from));
+                }
+                if !control.journal.load(Ordering::Relaxed) && now.saturating_sub(looked) >= LOOK_US
+                {
+                    looked = now;
+                    let (open, _) = journal(owner, duties.open());
+                    control.journal.store(open, Ordering::Release);
                 }
                 if now.saturating_sub(told) >= 1_000_000 {
                     told = now;
@@ -1073,6 +1099,8 @@ where
         totals: totals.take(),
         owner_refused: refused.take(),
         thread,
+        hits_hashed: hashed.take(),
+        arena_bytes: product.backing()?,
         drive_seconds: seconds.take(),
         journal_from: "the owner",
         journal: journals.take(),
@@ -1271,6 +1299,14 @@ impl<'a, 'l> Device<'a, LinuxPlatform> for Drive<'_, '_, 'l> {
 fn apart(seats: &Seats, checks: &[usize]) -> Result<usize, String> {
     let owner = seats.owner.ok_or("seats: the owner has no processor")? as usize;
     let shared = |cpu: usize| checks.contains(&cpu) || seats.recovery.contains(cpu);
+    if let Some(cpu) = checks.iter().find(|cpu| seats.recovery.contains(**cpu)) {
+        return Err(format!(
+            "seats: processor {cpu} is a check's and the lane's"
+        ));
+    }
+    if seats.recovery.is_empty() || seats.peers.is_empty() {
+        return Err("seats: no processor is left for the lane or the peer".to_owned());
+    }
     if shared(owner) || seats.peers.contains(&owner) {
         return Err(format!(
             "seats: processor {owner} is the owner's and another thread's"

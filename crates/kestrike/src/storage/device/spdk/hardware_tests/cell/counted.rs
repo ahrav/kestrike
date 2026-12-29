@@ -1,3 +1,4 @@
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
 use std::thread::Scope;
 
@@ -5,7 +6,7 @@ use super::clocked::Provider;
 use super::commands::Var;
 use super::device::{Bound, noted};
 use super::inputs::Reader;
-use super::loads::{self, Answer, Ask, Load, Pace, Peer as _, Planned, Tenure, Waits};
+use super::loads::{self, Answer, Ask, Load, Pace, Peer as _, Planned, Stated, Tenure, Waits};
 use super::memory::Far;
 use super::ops::{Class, Compare, Pool, RUN_BYTES};
 use super::owner::Cut;
@@ -19,12 +20,14 @@ use super::tape::Tape;
 use crate::bind::{Imds, Metadata};
 use crate::failover::attachments::InstanceId;
 use crate::failover::restart::LocalSource;
+use crate::storage::CpuSet;
 
 pub(crate) const OWNER: &str = "OWNER";
 pub(crate) const PRODUCT: &str = "product";
 pub(crate) const STORE: &str = "STORE_MS";
 pub(crate) const SENDS: &str = "SENDS";
-const WAIT_NS: u64 = 120_000_000_000;
+const WAIT_NS: u64 = 600_000_000_000;
+const LAY: &str = "lay";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Turned {
@@ -66,6 +69,7 @@ impl Metadata for Unanswered {
 
 /// The peer of one life. It starts once the owner's start has sent the wire.
 struct Dialed<'s, 'e> {
+    control: &'e Control,
     scope: &'s Scope<'s, 'e>,
     laid: Option<(Far, Receiver<Wire>)>,
     bodies: &'e [u8],
@@ -109,7 +113,8 @@ impl loads::Peer for Dialed<'_, '_> {
             let started = Peer::start(self.scope, setup);
             self.peer = Some(started.map_err(|error| format!("the peer's thread: {error}"))?);
         }
-        self.peer()?.ready()
+        let ready = self.peer()?.ready()?;
+        Ok(ready && self.control.journal.load(Ordering::Acquire))
     }
 
     fn offer(&mut self, sends: &[Planned]) -> Result<u64, String> {
@@ -147,6 +152,7 @@ pub(super) fn beside<R: Send>(
             };
             std::thread::scope(|scope| {
                 let mut peer = Dialed {
+                    control,
                     scope,
                     laid: Some(laid),
                     bodies,
@@ -172,6 +178,51 @@ pub(super) fn beside<R: Send>(
         loading
             .join()
             .map_err(|_| "the load's thread panicked".to_owned())
+    })
+}
+
+/// The processors that share `cpu`'s core, `cpu` among them.
+fn core(cpu: usize) -> Result<Vec<usize>, String> {
+    let path = format!("/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list");
+    let listed =
+        std::fs::read_to_string(&path).map_err(|error| format!("seats: {path}: {error}"))?;
+    let number = |word: &str| word.parse::<usize>().ok();
+    let span = |part: &str| match part.split_once('-') {
+        Some((first, last)) => Some(number(first)?..=number(last)?),
+        None => number(part).map(|only| only..=only),
+    };
+    let spans: Option<Vec<_>> = listed.trim_end().split(',').map(span).collect();
+    let cpus: Vec<usize> = spans.into_iter().flatten().flatten().collect();
+    match cpus.contains(&cpu) {
+        true => Ok(cpus),
+        false => Err(format!("seats: {path} reads {listed:?}")),
+    }
+}
+
+/// Seats of the owner on `owner` and of the other threads on `rest`, on the owner's memory node where the host states
+/// one. The owner's core and the peer's core run no other thread of the run.
+pub(super) fn seated(
+    owner: u32,
+    rest: CpuSet,
+    node_of: &dyn Fn(u32) -> Option<u32>,
+    core: &dyn Fn(usize) -> Result<Vec<usize>, String>,
+) -> Result<Seats, String> {
+    let node = node_of(owner);
+    let near = |cpu: &usize| u32::try_from(*cpu).is_ok_and(|cpu| node_of(cpu) == node);
+    let held = core(owner as usize)?;
+    let mut free: Vec<usize> = (rest.cpus().filter(near))
+        .filter(|cpu| !held.contains(cpu))
+        .collect();
+    let peer = free
+        .pop()
+        .ok_or("seats: no processor is left for the peer")?;
+    let held = core(peer)?;
+    free.retain(|cpu| !held.contains(cpu));
+    Ok(Seats {
+        owner: Some(owner),
+        recovery: CpuSet::from_cpus(&free).ok_or("seats: a processor is beyond the mask")?,
+        node,
+        peers: vec![peer],
     })
 }
 
@@ -208,18 +259,8 @@ fn turn(
             &Unanswered
         }
     };
-    let mut recovery = cpus.recovery();
-    let free: Vec<usize> = recovery.cpus().collect();
-    let peers: Vec<usize> = free.iter().rev().take(2).copied().collect();
-    for peer in &peers {
-        recovery.remove(*peer);
-    }
-    let seats = Seats {
-        owner: Some(cpus.owner()),
-        recovery,
-        node: cpus.node(),
-        peers,
-    };
+    let node = |cpu| super::binding::node_of(cpu);
+    let seats = seated(cpus.owner(), cpus.recovery(), &node, &core)?;
     let largest = phases.shape.classes.iter().map(|class| class.body).max();
     let sizes = Sizes {
         volume_bytes: bytes,
@@ -279,18 +320,42 @@ fn turn(
         );
         bench.started.extend(started);
         bench.unstopped |= unstopped;
-        let tenure = tenure?;
+        let mut tenure = tenure?;
+        if let Ok(report) = &tenure.report {
+            logged(report, &mut tenure.phases);
+        }
+        let failed = tenure.phases.iter().any(|phase| phase.failed.is_some());
         let closed = tenure
             .report
             .as_ref()
             .is_ok_and(|report| report.closed_cleanly);
-        let clean = closed && tenure.cut.is_none();
+        let clean = closed && tenure.cut.is_none() && !failed;
         lives.push((tenure, clean));
         if !clean {
             break;
         }
     }
     Ok(lives)
+}
+
+/// Fails each phase but the lay whose journal the owner states closed at its begin or its end.
+pub(super) fn logged(report: &Report, phases: &mut [Stated]) {
+    for (at, phase) in phases
+        .iter_mut()
+        .enumerate()
+        .filter(|(_, phase)| phase.name != LAY)
+    {
+        let open = |end: &str| {
+            report
+                .journal
+                .get(at)
+                .is_some_and(|read| read[end]["open"] == true)
+        };
+        if !(open("begin") && open("end")) {
+            let why = || "the owner's journal was closed at the phase's begin or end".to_owned();
+            phase.failed.get_or_insert_with(why);
+        }
+    }
 }
 
 /// The report of one life beside the statement of each of its phases.

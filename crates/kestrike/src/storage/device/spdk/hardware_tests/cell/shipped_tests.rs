@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::cap::Capped;
-use super::counted::beside;
+use super::counted::{beside, logged, seated};
 use super::loads::{Ask, Load, Pace, Tenure};
 use super::ops::{BLOCK, BLOCKS, Class, Compare, Op, Pool, Request};
 use super::owner::{CellRig, Cut};
@@ -24,7 +24,8 @@ use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::volume_fixture::facts_for;
 use crate::storage::{
-    AttachFacts, AttachShape, BootClock, BufferArena, QueueGrant, SpdkAttachError, SpdkConfig,
+    AttachFacts, AttachShape, BootClock, BufferArena, CpuSet, QueueGrant, SpdkAttachError,
+    SpdkConfig,
 };
 
 const SIZES: Sizes = Sizes {
@@ -273,7 +274,7 @@ fn a_life_on_a_simulated_drive_stores_fills_serves_them_stops_clean_and_serves_t
     };
     let lives = [("fresh", &[Ask::Standing, hits][..]), ("warm", &[hits][..])];
     for (incarnation, (start, asks)) in (1..).zip(lives) {
-        let tenure = lived(&mut ground, incarnation, &mut load, asks);
+        let mut tenure = lived(&mut ground, incarnation, &mut load, asks);
         assert_eq!(
             (tenure.cut.as_ref(), tenure.phases.len()),
             (None, asks.len()),
@@ -285,6 +286,20 @@ fn a_life_on_a_simulated_drive_stores_fills_serves_them_stops_clean_and_serves_t
             assert_eq!(counts, (KEYS, KEYS, 0, 0), "{start}: {}", phase.name);
         }
         let report = tenure.report.expect("the owner's report");
+        logged(&report, &mut tenure.phases);
+        let failed: Vec<_> = tenure
+            .phases
+            .iter()
+            .filter_map(|phase| phase.failed.clone())
+            .collect();
+        assert_eq!(failed, Vec::<String>::new(), "{start}");
+        let last = asks.len() - 1;
+        let bytes = KEYS / 2 * (4_160 + 200_064);
+        assert_eq!(
+            report.hits_hashed[last],
+            serde_json::json!({"tag": bytes, "crc": bytes}),
+            "{start}"
+        );
         assert_eq!(
             (report.start, report.closed_cleanly, report.selected),
             (start, true, true),
@@ -298,4 +313,25 @@ fn a_life_on_a_simulated_drive_stores_fills_serves_them_stops_clean_and_serves_t
         ];
         assert_eq!(phased.map(Vec::len), [asks.len(); 4], "{report:?}");
     }
+}
+
+/// Two nodes of eight processors, two a core: `n` and `n + 8` share a core, and node 1 holds the odd numbers.
+#[test]
+fn seats_keep_the_owner_s_core_and_the_peer_s_core_to_themselves_on_the_owner_s_node() {
+    let node = |cpu: u32| Some(cpu % 2);
+    let core = |cpu: usize| Ok(vec![cpu % 8, cpu % 8 + 8]);
+    let rest: Vec<usize> = (0..16).filter(|cpu| *cpu != 2).collect();
+    let rest = CpuSet::from_cpus(&rest).unwrap();
+    let seats = seated(2, rest, &node, &core).expect("seats");
+    let recovery: Vec<usize> = seats.recovery.cpus().collect();
+    assert_eq!(
+        (seats.owner, seats.node, seats.peers),
+        (Some(2), Some(0), vec![14])
+    );
+    assert_eq!(recovery, [0, 4, 8, 12]);
+    let alone = CpuSet::from_cpus(&[1, 3, 10]).unwrap();
+    assert!(
+        seated(2, alone, &node, &core).is_err(),
+        "the far node and the owner's core seat no peer"
+    );
 }
