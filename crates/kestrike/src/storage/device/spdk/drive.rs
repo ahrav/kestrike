@@ -678,7 +678,7 @@ impl<'l, N: Native> SpdkDisk<'l, N, Lent> {
     ) -> Self {
         let lease = registration.device_attached();
         // SAFETY: the seat's controller stays valid while the seat's holder keeps it attached.
-        let segments = unsafe { N::list_segments(seat.ctrlr.as_ptr()) };
+        let segments = unsafe { N::pointers(seat.ctrlr.as_ptr()) }.segments();
         let mut disk = Self {
             authority: None,
             ctrlr: seat.ctrlr,
