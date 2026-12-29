@@ -286,6 +286,8 @@ const RATE_WAITS: &str = "no owner starts from a stated rate of its volume: the 
 const WINDOW: u32 = 16;
 const RESERVE_UNITS: u64 = 1;
 const WARM_AN_ENTRY: usize = 136;
+/// The warm-load estimate reserves `WARM_A_TAIL` bytes per slot for shared tails.
+const WARM_A_TAIL: usize = 32;
 const SHARED_TAILS: bool = false;
 const CUT_AN_ENTRY: usize = 88;
 const TERMS_MARGIN: usize = 32;
@@ -649,6 +651,11 @@ fn warm_terms(
         .and_then(|sum| sum.checked_add(queue))
         .and_then(|sum| sum.checked_add(BUDGET / COVERAGE_SHARE))?;
     terms.checked_add(terms / TERMS_MARGIN)
+}
+
+fn warm_tails(slots: usize, payload: usize) -> Option<usize> {
+    let map = payload.div_ceil(64).checked_mul(size_of::<u64>())?;
+    slots.checked_mul(WARM_A_TAIL)?.checked_add(map)
 }
 
 fn pass_bytes(layout: &Layout) -> Option<usize> {
@@ -1273,7 +1280,7 @@ impl Plan {
             (charges.total()).ok_or_else(|| sizing("storage: the engine charge".to_owned()))?;
         let charged = storage.engine_budget().charge(total);
         charged.map_err(|error| refused(&ENGINE)(format!("storage: {error:?}; {ENGINE_WORDS}")))?;
-        let keeps = AttachShape::facts(kind).kept_tails;
+        let keeps = AttachShape::facts(kind).kept_tails || shared;
         let (configured, storage) = match keeps {
             true => keeping(configured, storage, &index, total),
             false => (configured, storage),
@@ -1315,8 +1322,15 @@ impl Plan {
         // `warm_terms` includes the charge measured by the first `CapturePolicy::new` call when sizing the
         // warm-start allowance.
         let queue = suffix.limits.queue_blocks.saturating_mul(IO_UNIT);
-        let fixed = (side.used(), backing, storage.place_bytes(), queue);
-        let terms = warm_terms(&layout, payload, guard, shape.buffer_bytes, fixed);
+        let tails = match shared {
+            true => warm_tails(slots, payload),
+            false => Some(0),
+        };
+        let beside = tails.and_then(|tails| tails.checked_add(storage.place_bytes()));
+        let terms = beside.and_then(|beside| {
+            let fixed = (side.used(), backing, beside, queue);
+            warm_terms(&layout, payload, guard, shape.buffer_bytes, fixed)
+        });
         let passes = pass_bytes(&layout);
         let (Some(allowance), Some(headroom)) = (
             terms.map(|terms| terms.max(BUDGET)),
