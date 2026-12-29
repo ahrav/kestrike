@@ -3826,9 +3826,10 @@ counts for nothing here. While that lasts, its warm-up hold stays on,
 report it reads and finds not serving, and the journal reads once
 `tick <n>: no live attach entry in store table "<table>" names an instance of this zone in directory file <path>, so the loop holds every step`.
 The `table` or `region` word then names another fleet's table, or the
-directory file is another zone's or was written anew without the zone's
-retired hosts. A zone's own directory passes, since each later version
-keeps every host with its instance.
+directory file is another zone's, was written anew without the zone's
+retired hosts, or places the zone's own hosts in another zone. A zone's own
+directory passes, since each later version keeps every host with its
+instance.
 
 Settle first whose table it is, by the operator's own record of the zone's
 table and Region. Where it is another fleet's, stop the unit and set the
@@ -3837,8 +3838,12 @@ row to the directory there. One instance listed in the zone ends the hold
 for every record of the table, and a loop that writes then moves that fleet's
 standbys. Where the table is the zone's own, the hold ends in the same run
 at a directory that lists one of those instances, and a retired host
-counts. List each host that the entries bind, since the end of the hold
-shows one right row and says nothing of the others.
+counts. A host that no compared directory lists enters as `retired` under
+`--retire <host> --lost <host>`. List each host that the entries bind, since
+the end of the hold shows one right row and says nothing of the others.
+While the warm-up stays on for the host reports, no line and no member of
+the document shows that end: the next start does, by printing the line again
+or not.
 
 Nothing binds the watermark's marks to a table. The client holds a shard
 record to the opened table's `TableId` and each marked record to its mark.
