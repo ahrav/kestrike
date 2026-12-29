@@ -10341,6 +10341,75 @@ fn a_full_owner_whose_1_000_000_residents_were_each_read_makes_room_inside_a_put
 }
 
 #[test]
+fn a_full_hdd_owner_whose_1_000_000_residents_were_each_read_makes_room_for_34_fills_in_ten_turns_of_100_microseconds()
+ {
+    use crate::storage::{Maintained, WorkBudget};
+    const TURNS: u64 = 20_000;
+    let sized = |volume_bytes| Config {
+        keys_max: 1_000_000,
+        volume_bytes,
+        ..configured()
+    };
+    let prefix = planned_on(&sized(1 << 30), DeviceKind::Hdd)
+        .expect("the keys plan")
+        .layout()
+        .units;
+    let config = sized((prefix + 2_200_000) * IO_UNIT as u64);
+    let plan = planned_on(&config, DeviceKind::Hdd).expect("the sizing plans");
+    let storage = plan.storage(TestPlatform::heap(4096));
+    let storage = storage.expect("the storage initializes");
+    set_clock(&storage, &[Some(1)]);
+    let caps = plan.owner(&storage).expect("the plan's owner");
+    let work = || WorkBudget::new(1 << 16);
+    let laid = Cell::new(0_u64);
+    let fill = || {
+        let Ok(reserved) = storage.reserve(Some(4), Some(1_000), &mut work()) else {
+            return false;
+        };
+        let Ok(completed) = reserved.complete(numbered(laid.get()), u64::MAX, &mut work()) else {
+            panic!("object {} binds", laid.get());
+        };
+        assert!(completed.publish(4, &mut work()).is_ok());
+        laid.set(laid.get() + 1);
+        true
+    };
+    while fill() {}
+    for _ in 0..4_000 {
+        let rested = storage.maintain(&mut WorkBudget::new(caps.maintain_work));
+        assert!(rested.is_ok(), "{rested:?}");
+    }
+    let mut reader = storage.register().expect("a reader registers");
+    let read = (0..laid.get())
+        .filter(|key| reader.lookup(&numbered(*key), 4, &mut work()).is_ok())
+        .count();
+    assert!(
+        read >= 990_000,
+        "premise: {read} residents, each read once since the hand last passed it"
+    );
+    let (mut waiting, mut most, mut evicted) = (0_u64, 0_u64, 0_u64);
+    for turn in 0..TURNS {
+        waiting += (turn + 1) * 34 / 10 - turn * 34 / 10;
+        while waiting > 0 && fill() {
+            waiting -= 1;
+        }
+        most = most.max(waiting);
+        match storage.maintain(&mut WorkBudget::new(caps.maintain_work)) {
+            Ok(Maintained::Open(report)) => evicted += report.evicted as u64,
+            other => panic!("an open report: {other:?}"),
+        }
+    }
+    assert_eq!(
+        (most, evicted),
+        (0, TURNS * 34 / 10),
+        "34,000 fills a second, the rate of 200 PUTs in flight with room, at a turn of 100 microseconds and {} \
+         steps a turn: {most} fills stood waiting for a slot at the most, and the calls evicted {evicted} \
+         residents for the 68,000 fills. The wrong form funds a turn's maintenance with the storage's \
+         least, at which a call evicts one resident in two turns",
+        caps.maintain_work
+    );
+}
+
+#[test]
 fn the_plan_asks_eight_payload_parts_for_nvme_and_one_for_each_other_kind_and_for_no_mapped_device()
 {
     let parts = |entry: Option<&NvmeBinding>| {

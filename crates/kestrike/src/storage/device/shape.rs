@@ -595,7 +595,7 @@ impl AttachShape {
                 queue: 48,
                 follows: Follows::Always,
                 read_share: ReadShare::Kept,
-                maintain: 1,
+                maintain: 6,
                 reads: Some(8),
                 write_join: 262_144,
                 whole_unit: false,

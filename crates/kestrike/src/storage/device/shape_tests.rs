@@ -395,7 +395,8 @@ fn with_no_rate_stated_each_kind_keeps_its_shape_and_its_counts_where_its_row_do
                     open_writes: write_commands + 1 + lent,
                     maintain: match kind {
                         Some(DeviceKind::Nvme) => 4,
-                        Some(DeviceKind::Ebs | DeviceKind::Hdd) | None => 1,
+                        Some(DeviceKind::Hdd) => 6,
+                        Some(DeviceKind::Ebs) | None => 1,
                     },
                 };
                 assert_eq!(derived, Ok(today), "{kind:?} at {transfer} and {queue}");
@@ -773,7 +774,7 @@ fn the_row_of_hdd_gives_a_table_of_48_with_8_gets_39_writes_and_32_puts_where_th
         puts: 32,
         small_puts: 0,
         open_writes: 32,
-        maintain: 1,
+        maintain: 6,
     };
     for host in [host(None, None), host(Some(500), Some(500 * MIB))] {
         assert_eq!(hdd(&asked, &host), Ok(row), "{host:?}");
@@ -813,7 +814,7 @@ fn the_row_of_hdd_gives_a_table_of_48_with_8_gets_39_writes_and_32_puts_where_th
             puts: 4,
             small_puts: 0,
             open_writes: 8,
-            maintain: 1,
+            maintain: 6,
         };
         let lower = hdd(&driver(48, transfer, None), &host(None, None));
         assert_eq!(lower, Ok(unjoined), "{transfer}");
@@ -827,7 +828,7 @@ fn the_row_of_hdd_gives_a_table_of_48_with_8_gets_39_writes_and_32_puts_where_th
         puts: 4,
         small_puts: 0,
         open_writes: 6,
-        maintain: 1,
+        maintain: 6,
     };
     let under_reports = hdd(&driver(48, 262_144, REPORT), &host(None, None));
     assert_eq!(under_reports, Ok(reported));
