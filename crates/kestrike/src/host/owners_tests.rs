@@ -15,7 +15,7 @@ const STEP_US: u64 = S / 10;
 const OWNERS: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Line {
+pub(crate) enum Line {
     Began {
         owner: usize,
         entry: Option<u64>,
@@ -31,17 +31,17 @@ enum Line {
 
 /// `park` advances the clock by `STEP_US` when it finds `read[owner]` set for every running owner.
 #[derive(Default)]
-struct Stage {
+pub(crate) struct Stage {
     clock: AtomicU64,
-    lines: Mutex<Vec<(u64, Line)>>,
+    pub(crate) lines: Mutex<Vec<(u64, Line)>>,
     runs: [AtomicBool; OWNERS],
     read: [AtomicBool; OWNERS],
     lent: [AtomicBool; OWNERS],
     left: [Mutex<Option<(DeviceLease, RangeTenure)>>; OWNERS],
     tenures: [AtomicU64; OWNERS],
     closing: AtomicBool,
-    stop: AtomicBool,
-    words: [AtomicBool; OWNERS],
+    pub(crate) stop: AtomicBool,
+    pub(crate) words: [AtomicBool; OWNERS],
     cells: [StatusCell; OWNERS],
 }
 
@@ -50,7 +50,7 @@ impl Stage {
         self.clock.load(Ordering::Acquire)
     }
 
-    fn log(&self, line: Line) {
+    pub(crate) fn log(&self, line: Line) {
         self.lines.lock().unwrap().push((self.now(), line));
     }
 
@@ -60,7 +60,7 @@ impl Stage {
         found.map(|(at, _)| *at)
     }
 
-    fn count(&self, counted: impl Fn(&Line) -> bool) -> usize {
+    pub(crate) fn count(&self, counted: impl Fn(&Line) -> bool) -> usize {
         let lines = self.lines.lock().unwrap();
         lines.iter().filter(|(_, line)| counted(line)).count()
     }
@@ -71,7 +71,11 @@ impl Stage {
         self.now()
     }
 
-    fn until(&self, owner: usize, done: impl Fn(u64) -> bool) {
+    pub(crate) fn leave(&self, owner: usize) {
+        self.runs[owner].store(false, Ordering::Release);
+    }
+
+    pub(crate) fn until(&self, owner: usize, done: impl Fn(u64) -> bool) {
         let began = Instant::now();
         while !done(self.read(owner)) {
             let stands = began.elapsed() > Duration::from_secs(120);
@@ -97,7 +101,7 @@ struct Held<'t> {
     dies: bool,
 }
 
-struct Seat<'t> {
+pub(crate) struct Seat<'t> {
     stage: &'t Stage,
     range: usize,
     tenure: u64,
@@ -200,7 +204,7 @@ const PLANNED: Part = Part {
     beside: false,
 };
 
-fn status(incarnation: Incarnation, phase: Phase) -> Status {
+pub(crate) fn status(incarnation: Incarnation, phase: Phase) -> Status {
     let tenure = (
         ShardGeneration::new(3).unwrap(),
         ActivatedEpoch::new(4).unwrap(),
@@ -245,7 +249,7 @@ fn frame(stage: &Stage, start: Start<'_, Seat<'_>, u64>, part: Part) -> Ending<u
         stage.until(owner, |_| stage.at(Line::Served(1)).is_some());
     }
     if part.way == Way::Left {
-        stage.runs[owner].store(false, Ordering::Release);
+        stage.leave(owner);
         resume_unwind(Box::new("an owner"));
     }
     let closes = || stage.closing.load(Ordering::Acquire) || stage.stop.load(Ordering::Acquire);
@@ -284,7 +288,7 @@ fn frame(stage: &Stage, start: Start<'_, Seat<'_>, u64>, part: Part) -> Ending<u
         stage.until(owner, |now| now >= from + clean_us);
         stage.log(Line::Cleaned(owner));
     }
-    stage.runs[owner].store(false, Ordering::Release);
+    stage.leave(owner);
     let held = (part.way == Way::Lost).then(|| Box::new(status(incarnation, Phase::Held)));
     Ending {
         label: Some(label),
@@ -335,7 +339,7 @@ fn ran_over<'t>(
     run(owners, body).unwrap().0
 }
 
-fn ran<'t>(
+pub(crate) fn ran<'t>(
     stage: &'t Stage,
     owners: usize,
     script: &mut dyn FnMut(),
@@ -349,11 +353,11 @@ fn ran<'t>(
     ran_over(stage, &ranges, false, script, body)
 }
 
-fn began(owner: usize) -> impl Fn(&Line) -> bool {
+pub(crate) fn began(owner: usize) -> impl Fn(&Line) -> bool {
     move |line| matches!(line, Line::Began { owner: of, .. } if *of == owner)
 }
 
-fn place(lines: &[(u64, Line)], wanted: Line, what: &str) -> usize {
+pub(crate) fn place(lines: &[(u64, Line)], wanted: Line, what: &str) -> usize {
     let found = lines.iter().position(|(_, line)| *line == wanted);
     found.unwrap_or_else(|| panic!("{what}: {wanted:?} in {lines:?}"))
 }

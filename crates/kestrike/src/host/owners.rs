@@ -421,4 +421,4 @@ impl<N: Native, R: FnMut() -> HeadSlots> Holding for (Drive<'_, N>, R) {
 
 #[cfg(test)]
 #[path = "owners_tests.rs"]
-mod tests;
+pub(crate) mod tests;
