@@ -1007,9 +1007,10 @@ fn the_recovery_line_is_written_once_after_the_first_safe_hit() {
             "no fill was submitted by the first hit"
         );
         let warm = report.warm;
-        let counts: [(&str, u64); 11] = [
+        let counts: [(&str, u64); 12] = [
             ("installed", warm.installed),
             ("omitted", warm.omitted),
+            ("omitted-places", warm.omitted_places),
             ("expired", warm.expired),
             ("failed-units", warm.failed_units.into()),
             ("unread-units", warm.unread_units.into()),
