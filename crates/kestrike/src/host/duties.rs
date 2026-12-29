@@ -201,9 +201,6 @@
 //!   the second age counts from; a planned request's receipt; the deadline of an accepted request and of a
 //!   running exit, and the bound roll's start (TURN-CLOCK in `duties_roll.rs`). Every time the duties hand the
 //!   owner stays the turn's sample, and the authority judges its window and its deadlines on its own clock.
-//! - ACK-ON-COMMIT: [`Duties::acknowledged`] and every INVALIDATED the duty queues name only entries of a page
-//!   write whose acknowledged commit the turn adopted: the entries the write carried, and with a saturated commit
-//!   every entry held on its page.
 //! - Submitting a listing sets `listed_last`, and a turn that ends with a shard-record or page job outstanding
 //!   clears `listed_last`. When `listed_last` is clear, the turn gives a due listing priority over page writes, the
 //!   suffix step, Publish and certify. When `listed_last` is set, the turn gives those jobs priority over a due
