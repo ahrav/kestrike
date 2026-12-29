@@ -292,6 +292,72 @@ pub(super) struct Script {
     admin_polls: usize,
     /// Each entry identifies the admin poll that served its notice by its 1-based poll number.
     pub(super) noticed_in: Vec<usize>,
+    /// The host identifier of this controller's host. While set, `report_bytes` is the registrant table.
+    registrant_host: Option<[u8; 16]>,
+    /// Accepted reservation commands of this call stay without a completion.
+    unanswered: Option<Call>,
+}
+
+impl Script {
+    /// Whether the next accepted command completes with success.
+    fn succeeds(&self) -> bool {
+        self.submit_rc.front().is_none_or(|rc| *rc == 0)
+            && self.status.front().is_none_or(|raw| *raw == 0)
+    }
+
+    /// Ends each row of the registrant table that `gone` names. A table with no holder left reads type 0.
+    fn end_rows(&mut self, gone: impl Fn(&[u8], [u8; 16]) -> bool) {
+        let Some(host) = self.registrant_host.filter(|_| self.succeeds()) else {
+            return;
+        };
+        let (rows, _) = self.report_bytes[64..].as_chunks::<64>();
+        let kept: Vec<[u8; 64]> = (rows.iter().copied())
+            .filter(|row| !gone(row, host))
+            .collect();
+        self.report_bytes.truncate(64);
+        self.report_bytes[5..7].copy_from_slice(&(kept.len() as u16).to_le_bytes());
+        if !kept.iter().any(|row| row[2] & 1 != 0) {
+            self.report_bytes[4] = 0;
+        }
+        self.report_bytes.extend(kept.iter().flatten());
+    }
+
+    fn hold(&mut self, call: Call) {
+        if self.unanswered == Some(call) {
+            self.queued.pop_back();
+        }
+    }
+}
+
+/// Scripts this thread's registrant table: `report` is the Report it answers, and with `host` set an unregister
+/// ends the row of `host` under its current key and a preempt ends each other host's row under its second key.
+pub(crate) fn scripted_registrants(host: Option<[u8; 16]>, report: Vec<u8>) {
+    SCRIPT.with_borrow_mut(|script| {
+        script.registrant_host = host;
+        script.report_bytes = report;
+    });
+}
+
+/// One reservation call with its two action words and its 16 payload bytes.
+pub(crate) type Reserved = (Call, u32, u32, [u8; 16]);
+
+/// This thread's reservation calls and the Report the script answers now.
+pub(crate) fn scripted_reservations() -> (Vec<Reserved>, Vec<u8>) {
+    SCRIPT.with_borrow(|script| {
+        let calls = (script.reservation_calls.iter())
+            .map(|&(call, action, word, _, keys)| (call, action, word, keys))
+            .collect();
+        (calls, script.report_bytes.clone())
+    })
+}
+
+/// Queues `statuses` for this thread's next completions and leaves accepted commands of `unanswered` without
+/// one.
+pub(crate) fn scripted_answers(statuses: &[u16], unanswered: Option<Call>) {
+    SCRIPT.with_borrow_mut(|script| {
+        script.status.extend(statuses);
+        script.unanswered = unanswered;
+    });
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -764,15 +830,20 @@ unsafe impl Native for Scripted {
         let bytes = unsafe { payload.cast::<[u8; 16]>().read() };
         SCRIPT.with_borrow_mut(|s| {
             s.reservation_calls
-                .push((Call::Register, action, cptpl, 16, bytes))
+                .push((Call::Register, action, cptpl, 16, bytes));
+            if action == 1 {
+                s.end_rows(|row, host| row[16..32] == host && row[8..16] == bytes[..8]);
+            }
         });
-        submit(
+        let rc = submit(
             false,
             (ns, qpair, payload.cast()),
             (0, 0),
             (callback, arg),
             None,
-        )
+        );
+        SCRIPT.with_borrow_mut(|s| s.hold(Call::Register));
+        rc
     }
 
     unsafe fn reservation_report(
@@ -791,13 +862,15 @@ unsafe impl Native for Scripted {
             bytes.resize(len as usize, 0);
             bytes
         });
-        submit(
+        let rc = submit(
             false,
             (ns, qpair, payload),
             (0, 0),
             (callback, arg),
             Some(bytes),
-        )
+        );
+        SCRIPT.with_borrow_mut(|s| s.hold(Call::Report));
+        rc
     }
 
     unsafe fn reservation_acquire(
@@ -814,7 +887,10 @@ unsafe impl Native for Scripted {
         let bytes = unsafe { payload.cast::<[u8; 16]>().read() };
         SCRIPT.with_borrow_mut(|s| {
             s.reservation_calls
-                .push((Call::Acquire, action, rtype, 16, bytes))
+                .push((Call::Acquire, action, rtype, 16, bytes));
+            if action != 0 {
+                s.end_rows(|row, host| row[16..32] != host && row[8..16] == bytes[8..]);
+            }
         });
         submit(
             false,

@@ -511,7 +511,9 @@ cut, and judges each read as every read of the run. It releases the leases
 the workload holds ahead of that read-back, so the read-back's lookups have
 the rights those leases held. A pass therefore states
 that the run recorded no failure, that every record the soak held at its
-close read back whole, and that the teardown ended. A pass leaves unshown
+close read back whole, and that the teardown ended. On a shared reach a
+pass also states that a Report behind the run's unregister listed no
+registration of the run's host ID. A pass leaves unshown
 what the soak did not hold at its close (a record evicted, expired or
 invalidated earlier), the device's behaviour across a power cut, and any
 earlier run on the volume. A run's storage spans the first 64 MiB of the
@@ -698,7 +700,10 @@ Exit status, each with what stands behind it:
      take, a usage error, a receipt the run cannot open or create, a
      composition error, a stop, unregistration or detach error, or a
      drain, environment finish or arena release error of a run that
-     recorded no failure. What stands behind it follows the place of the
+     recorded no failure. A run on a shared reach that recorded no failure
+     and could not show its reservation registration removed ends with
+     this status as well, behind one line that starts `kestrike-soak:
+     release: `. What stands behind it follows the place of the
      error. A refused word, a missing or invalid environment value, a
      refused environment name, a
      refused state directory, one on tmpfs or ramfs among them, a refused
@@ -747,6 +752,33 @@ Exit status, each with what stands behind it:
      holds for the write of the reading's line. The set of format-set is not
      among these: a standard output that does not take it ends the program
      with status 2, and the bound of 30 seconds does not cover its write.
+
+On a shared reach, a run that recorded no failure removes its own
+reservation registration ahead of its stop. Behind the volume's close it
+reads a Report, sends one Reservation Register with the action Unregister
+under its own key, and reads a second Report; the stop and the detach
+follow once that Report lists no registration of the run's host ID. The
+run holds the state directory's lock from ahead of its Register until
+behind that second Report. The pair of the state directory is the measure:
+a clean end also takes away the registration that an earlier run from the
+same state directory left, and it ends no registration under another host
+ID or another key. A run from a new state directory removes the old pair
+in no end, and the old pair then stays until the steps of RB-bind-volume
+remove it. Any other answer leaves the stop and the teardown as they are
+and ends the run with exit status 2 behind one line that names the host ID
+and the key. The line starts `kestrike-soak: release: the run sent no
+unregister, and the volume's registrants stand as they stood: ` where the
+run's close had stopped the controller with a command outstanding, or the
+first Report had no answer within KESTRIKE_T_REPORT, failed, did not pass
+the driver's check or showed another state than this registration holding
+a type-2 reservation, another reservation type among them. It starts
+`kestrike-soak: release: the run sent its unregister, and no Report shows
+its registration removed: ` where the unregister failed or had no answer
+within KESTRIKE_T_PA, or the second Report failed, had no answer or still
+lists the host ID. A run that recorded a failure, a run that a signal
+closed and a run on a single reach send none of these commands, and a run
+that recorded a failure leaves what it registered. RB-bind-volume states
+the steps under "What the run leaves on the volume".
 
 A stop that stays unproven keeps the process parked with its mappings and
 outstanding commands held, so the run returns no exit status. A proven stop
