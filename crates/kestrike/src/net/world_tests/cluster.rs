@@ -958,12 +958,19 @@ fn decoded(bytes: &[u8]) -> Option<(u8, u8, u32)> {
     opens_content(key, version, owner, bytes).then_some((key, owner, version))
 }
 
-/// For each key, the object its bytes last decoded to, under the owner and
-/// version its header names. Bytes of that length under that header are
-/// that object or no object, so a later decode of them compares them with
-/// the copy and draws no fill.
+/// An object a decode found: the owner and version its header names, and its
+/// bytes.
 #[derive(Debug, Default)]
-struct Decodes(RefCell<Vec<Option<((u8, u32), Vec<u8>)>>>);
+struct Decode {
+    named: (u8, u32),
+    object: Vec<u8>,
+}
+
+/// For each key, the object its bytes last decoded to. Bytes of that length
+/// under that header are that object or no object, so a later decode of
+/// them compares them with the copy and draws no fill.
+#[derive(Debug, Default)]
+struct Decodes(RefCell<Vec<Option<Decode>>>);
 
 impl Decodes {
     /// What [`decoded`] returns for `bytes`.
@@ -975,18 +982,18 @@ impl Decodes {
             kept.resize_with(at + 1, || None);
         }
         let slot = &mut kept[at];
-        if let Some((known, object)) = slot
-            && *known == (owner, version)
-            && object.len() == bytes.len()
+        if let Some(last) = slot
+            && last.named == (owner, version)
+            && last.object.len() == bytes.len()
         {
-            return (object.as_slice() == bytes).then_some(named);
+            return (last.object == bytes).then_some(named);
         }
         let found = decoded(bytes);
         if found.is_some() {
-            let (known, object) = slot.get_or_insert_default();
-            *known = (owner, version);
-            object.clear();
-            object.extend_from_slice(bytes);
+            let last = slot.get_or_insert_default();
+            last.named = (owner, version);
+            last.object.clear();
+            last.object.extend_from_slice(bytes);
         }
         found
     }
