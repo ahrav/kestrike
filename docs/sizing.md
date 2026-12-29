@@ -683,6 +683,31 @@ bytes rest on it. Its plan of 200,000 keys holds small places, so its
 free-slot mark is 7,211, the share of 195 and 7,016 slots. A plan with no
 stated rate keeps the marks of its puts.
 
+The puts follow the volume's free slots as well. Here a volume's slots are
+those of its keys and its spare ones: the slots above them wait for removals
+and back no put. The plan holds one put for
+each two object slots that the volume keeps free, 48 at the most, and a
+volume keeps free the larger of its 64 spare slots and one slot in 1,024.
+The figures above are those of a volume of 1,024 keys, which keeps 64 slots
+free and so holds 32 puts. A volume of 98,304 slots, 98,240 keys, keeps 96
+free and takes 48 puts. Its table is 179 commands: 128 for reads, 48 for
+writes, 1 for the metadata command and 2 for the reservation commands,
+since its 48 puts take 48 of the 96 write buffers and leave the write
+commands the other 48. It holds 176 request slots, gives each of two
+clients a share of 88, 24 of them for the client's puts, and a session 88
+slots, and at most 48 writes stand open at the device at once. Its arena
+holds 1,368 receive buffers where the smaller volume's holds 1,112:
+121,634,816 bytes, 58 pages of 2 MiB. From 67,584 slots on a volume keeps
+more than its 64 spare slots free, and the count rises with them, a put for
+each 2,048 slots, to the 48 of 98,304 slots. A volume's layout is the same
+under each count: every layout holds its 64 spare slots. Where the table
+leaves the writes fewer commands than that, the commands bind. The 48 puts
+take a table of 179 commands, which the need below gives a volume of 29,834
+operations a second or more. A volume of 16,000 operations a second holds a
+table of 96 commands, with 23 commands for its writes, and it holds 23 puts
+at every count of free slots. A volume of 3,000 operations a second holds a
+table of 18 commands, 5 of them for its writes, and 5 puts.
+
 Where the driver keeps 48 of them, the same owner attaches once and serves
 over the same arena with a table of 48: 34 reads and 11 writes, 34 gets and
 11 puts. A host whose volume gives a shorter queue therefore starts with
@@ -741,11 +766,15 @@ waited 87 to 93 ms at the median.
 
 The rated plan of the example above keeps more of the volume free for its 32
 puts than the plan of no stated rate keeps for its 4: its low-unit mark is
-6,050 units, 24,780,800 bytes. The mark counts the plan's requests and puts,
+14,109 units, 57,790,464 bytes. The mark counts the plan's requests and puts,
 so a rated plan of other counts holds another mark. A volume too small to hold an object of the largest size beside that
 mark is therefore refused under those rates, by the sizing keys, and plans
 with no rate where it holds that plan's layout and its lower mark. With 1,024
-keys and objects of 253,888 bytes that is a volume under 42,323,968 bytes.
+keys and objects of 253,888 bytes that is a volume under 42,323,968 bytes. A
+plan of 48 puts keeps more free again: with 98,240 keys and objects of
+253,888 bytes on a volume of 1 GiB it may hold 13,410 units retired, where the
+plan of 32 puts may hold 12,092, and its low-unit mark is 16,435 units,
+67,317,760 bytes.
 
 With neither key the plan is the one this page states above: a table of 16
 commands, 8 gets and 4 puts. A volume's layout is the same under every rate
@@ -898,10 +927,15 @@ maintenance keeps free past 64, and 224 of them from 131,008 keys on, 112
 for each of two clients. Its arena then holds a small buffer of 16,384
 bytes for each small put and 1,560 receive buffers in all, and its low-unit
 mark is 19,284 units.
-An owner on `ebs` holds small puts by the same rule beside its 4, or beside
-the 32 of a plan whose stated rates give it the driver's whole queue: 252 of them from 581,568 keys on, where
+An owner on `ebs` holds small puts by the same rule beside its 4: 252 of them from 581,568 keys on, where
 its arena holds 1,168 receive buffers and takes 50,331,648 bytes, 24 pages
-of 2 MiB.
+of 2 MiB. A plan that states its rates holds them beside its puts, one for
+each two free slots past the 64 spare ones and past those its puts take, up
+to 256 puts in all. Beside the 48 puts of the driver's whole queue that is
+none on a volume of 98,304 slots, which keeps 96 free, 2 from 102,400 slots
+on and 208 from 524,288 slots on. Beside the 23 puts of a volume of 16,000
+operations a second it is 16 on a volume of 98,304 slots and 233 from
+542,720 slots on.
 A plan with small puts rests a slot for each unit its kind rests, up to
 the slots above its keys: a small record can hold one unit.
 A plan holds as many small puts as its engine budget leaves fill records

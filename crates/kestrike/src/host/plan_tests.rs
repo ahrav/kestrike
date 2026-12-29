@@ -570,12 +570,16 @@ fn the_plan_of_a_rotating_disk_holds_a_window_of_data_buffers_for_each_put_and_l
         ..rotating.shaped()
     };
     assert!(joining.shape.write_join > 0, "the volume joins its writes");
+    let pool = |kind, plan: &Plan, shaped: &Shaped| {
+        receive(shaped, &plan.grant(), AttachShape::facts(kind).puts)
+    };
+    let joined = pool(DeviceKind::Hdd, &rotating, &joining);
     assert_eq!(
-        (super::WINDOW, receive(&joining), RECEIVE.1),
+        (super::WINDOW, joined, RECEIVE.1),
         (16, 1_112, 600),
         "a window of data buffers for each of 32 PUTs beside the reserve"
     );
-    let data = receive(&joining) - RECEIVE.1;
+    let data = joined - RECEIVE.1;
     let put = PutConfig {
         puts: 32,
         ..rotating.owner.put
@@ -590,7 +594,10 @@ fn the_plan_of_a_rotating_disk_holds_a_window_of_data_buffers_for_each_put_and_l
         ..local.shaped()
     };
     assert_eq!(
-        (lending.shape.write_join, receive(&lending)),
+        (
+            lending.shape.write_join,
+            pool(DeviceKind::Nvme, &local, &lending)
+        ),
         (0, 1_624),
         "the lending share of data buffers for 32 PUTs beside the reserve"
     );
@@ -1007,7 +1014,7 @@ fn a_start_with_no_rate_holds_the_ebs_shape_of_16_commands_and_one_with_both_rat
     // 64,000 operations and 4,194,304,000 bytes a second end 720 commands of 262,144 bytes in the 45 ms that
     // half the Report deadline of 100 ms leaves the table, so the queue of 192 bounds the table. 189 slots stand beside the metadata command and
     // the two reservation commands; the 256 read buffers back 128 gets, the writes keep 61, and a put takes
-    // one of the 96 write buffers up to 32.
+    // one of the 96 write buffers up to the 32 that the volume's 64 free slots back.
     let rated = Config {
         volume_iops: Some(64_000),
         volume_bytes_per_sec: Some(4_194_304_000),
@@ -4475,6 +4482,9 @@ mod ring;
 #[path = "plan_small_first_tests.rs"]
 mod small_first;
 
+#[path = "plan_places_tests.rs"]
+mod places;
+
 fn turning_key(index: u32) -> [u8; 32] {
     let mut key = [0_u8; 32];
     key[..4].copy_from_slice(&index.to_le_bytes());
@@ -5939,7 +5949,7 @@ fn an_hdd_plan_of_524_224_keys_holds_32_large_and_224_small_puts_and_a_plan_of_1
 }
 
 #[test]
-fn an_ebs_plan_holds_its_small_puts_beside_4_large_ones_with_no_stated_rate_and_beside_32_with_one()
+fn an_ebs_plan_holds_its_small_puts_beside_4_large_ones_with_no_stated_rate_and_beside_48_with_one()
 {
     let (_, _, plan, _) = classed(Classed::Ebs, 581_568);
     let shaped = plan.shaped();
@@ -5969,23 +5979,25 @@ fn an_ebs_plan_holds_its_small_puts_beside_4_large_ones_with_no_stated_rate_and_
         (2 * promised + 1, 1 + promised + 2 * promised + 1)
     );
     let (_, _, rated, _) = classed(Classed::EbsRated, CLASSED_KEYS);
+    // 524,288 slots keep 512 free: 48 large PUTs take 96 of them, and the other 416 back the 208 places
+    // that 48 leave of 256.
     let shaped = rated.shaped();
-    assert_eq!((shaped.puts, shaped.small_puts), (32, 224));
-    assert_eq!((shaped.write_buffers, shaped.open_writes), (96, 32));
+    assert_eq!((shaped.puts, shaped.small_puts), (48, 208));
+    assert_eq!((shaped.write_buffers, shaped.open_writes), (96, 48));
     let put = rated.owner.put;
     assert_eq!(
         (put.puts, put.peer_puts, put.small_puts, put.peer_small_puts),
-        (256, 128, 224, 112)
+        (256, 128, 208, 104)
     );
     assert_eq!(rated.owner.request_slots, 128 + 256);
     let dataplane = rated.dataplane();
     let arena = dataplane.arena.validate().expect("the arena validates");
     let pool = |kind| (arena.pool(kind).count, arena.pool(kind).buffer_len);
     assert_eq!(pool(PoolKind::ReceiveWrite), (96, 262_144));
-    assert_eq!(pool(PoolKind::ReceiveSmall), (224, 16_384));
+    assert_eq!(pool(PoolKind::ReceiveSmall), (208, 16_384));
     assert_eq!(
         pool(PoolKind::PacketReceive),
-        (600 + 32 * 16 + 224 * 2, 16_384)
+        (600 + 48 * 16 + 208 * 2, 16_384)
     );
     let rows = [
         (Classed::Ebs, 1_024, (4, 0)),
@@ -5995,9 +6007,12 @@ fn an_ebs_plan_holds_its_small_puts_beside_4_large_ones_with_no_stated_rate_and_
         (Classed::Ebs, 581_567, (4, 251)),
         (Classed::Ebs, 1_000_000, (4, 252)),
         (Classed::EbsRated, 1_024, (32, 0)),
-        (Classed::EbsRated, 69_567, (32, 0)),
-        (Classed::EbsRated, 69_568, (32, 2)),
-        (Classed::EbsRated, 1_000_000, (32, 224)),
+        (Classed::EbsRated, 69_567, (33, 0)),
+        (Classed::EbsRated, 69_568, (34, 0)),
+        (Classed::EbsRated, 98_240, (48, 0)),
+        (Classed::EbsRated, 100_288, (48, 0)),
+        (Classed::EbsRated, 102_336, (48, 2)),
+        (Classed::EbsRated, 1_000_000, (48, 208)),
     ];
     for (of, keys_max, puts) in rows {
         let shaped = classed(of, keys_max).2.shaped();
@@ -6126,7 +6141,7 @@ fn two_clients_hold_every_small_place_of_an_hdd_and_of_an_ebs_plan_at_once_and_n
     let plans = [
         (Classed::Hdd, CLASSED_KEYS, 112),
         (Classed::Ebs, 581_568, 126),
-        (Classed::EbsRated, CLASSED_KEYS, 112),
+        (Classed::EbsRated, CLASSED_KEYS, 104),
     ];
     for (of, keys_max, places) in plans {
         let classed = classed(of, keys_max);
@@ -6481,8 +6496,8 @@ fn a_small_put_of_each_client_is_published_where_the_free_slots_give_one_small_p
         (Classed::Hdd, 17_344, 2),
         (Classed::Ebs, 67_520, 0),
         (Classed::Ebs, 69_568, 2),
-        (Classed::EbsRated, 67_520, 0),
-        (Classed::EbsRated, 69_568, 2),
+        (Classed::EbsRated, 100_288, 0),
+        (Classed::EbsRated, 102_336, 2),
     ];
     let object = vec![0x5A_u8; 1_000];
     for (of, keys_max, places) in plans {
