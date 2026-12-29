@@ -7,7 +7,7 @@ use super::super::call::arguments;
 use super::{Admitted, swept};
 use crate::measure::sha256;
 use crate::paths::tests::Scratch;
-use crate::tools::measure_host::share::Metric;
+use crate::tools::measure_host::share::{Doc, Metric, climb};
 
 #[test]
 fn a_ceiling_that_the_run_cannot_measure_against_is_refused_ahead_of_a_write() {
@@ -84,16 +84,19 @@ fn a_sweep_on_both_roads_gives_the_ceiling_of_the_road_that_it_names() {
         )
     };
     let read = |road: &str, kernel: &str| {
-        let ceiling = |load: &str, road: &str| {
-            format!("{{\"load\": \"{load}\", \"size\": \"workload\", \"road\": {road}}}")
+        let ceiling = |load: &str, road: &str, per_s: u64| {
+            format!(
+                "{{\"load\": \"{load}\", \"size\": \"workload\", \"road\": {road}, \
+                 \"ceiling\": {{\"payload_bytes_per_s\": {per_s}}}}}"
+            )
         };
         let record = format!(
             "{{\"form\": 1, \"word\": \"sweep\", \"boot_id\": \"b\", \"drives\": [{{\"serial\": \"A\", \
              \"write_cache\": \"write through\", \"span_bytes\": 68719476736, \"bytes\": 68719480832}}], \
              \"split\": {{\"workload_sha256\": \"{sizes}\"}}, \"condition\": {{\"name\": \"fresh\"}}, \
              \"ceilings\": [{}, {}], \"climbs\": [{}, {}, {}, {}]}}",
-            ceiling("random-read", "\"spdk\""),
-            ceiling("sequential-write", road),
+            ceiling("random-read", "\"spdk\"", 4),
+            ceiling("sequential-write", road, 5),
             climb("kernel", "random-read", "drive", 3),
             climb("spdk", "random-read", "drive", 4),
             climb("kernel", "sequential-write", kernel, 5),
@@ -129,6 +132,63 @@ fn a_sweep_on_both_roads_gives_the_ceiling_of_the_road_that_it_names() {
         .expect("SPDK's ceiling");
     let reason = "its road is spdk, and this command drives the kernel's alone";
     assert!(hit.contains(reason), "{hit}");
+}
+
+#[test]
+fn ceilings_that_do_not_agree_with_one_climb_of_the_load_are_unread() {
+    let entry = "{\"load\": \"sequential-write\", \"size\": \"workload\", \"road\": \"kernel\", \
+                 \"ceiling\": {\"payload_bytes_per_s\": 5}}";
+    let kernel = "{\"road\": \"kernel\", \"load\": \"sequential-write\", \"size\": \"workload\", \
+                  \"bound\": \"drive\", \"held_rung\": 0, \"ceiling\": {\"payload_bytes_per_s\": 5}, \
+                  \"rungs\": [{\"road\": \"kernel\", \"payload_bytes_per_s\": 5}]}";
+    let spdk = "{\"road\": \"spdk\", \"load\": \"sequential-write\", \"size\": \"workload\", \
+                \"bound\": \"drive\", \"held_rung\": 0, \"ceiling\": {\"payload_bytes_per_s\": 4}, \
+                \"rungs\": [{\"road\": \"spdk\", \"payload_bytes_per_s\": 4}]}";
+    let whole = format!("{{\"ceilings\": [{entry}], \"climbs\": [{kernel}, {spdk}]}}");
+    let read = |text: &str| {
+        let sweep = Doc::read("sweep".to_owned(), text.as_bytes()).expect("one JSON value");
+        climb(Metric::Fill, &sweep).map(|own| (own.path, own.payload_per_s))
+    };
+    let own = read(&whole).map_err(|refusal| refusal.why);
+    assert_eq!(own, Ok(("climbs.0".to_owned(), 5.0)));
+    let other = entry.replace("sequential-write", "random-read");
+    let slower = entry.replace("\"payload_bytes_per_s\": 5", "\"payload_bytes_per_s\": 4");
+    for (from, to, reason) in [
+        (
+            entry,
+            other.as_str(),
+            "its ceilings hold no entry of sequential-write",
+        ),
+        (
+            "\"ceilings\": [",
+            "\"ceilings\": 7, \"rest\": [",
+            "where the road of its sequential-write ceiling stands",
+        ),
+        (
+            entry,
+            &format!("{entry}, {entry}"),
+            "its ceilings hold 2 entries of sequential-write",
+        ),
+        (
+            kernel,
+            &format!("{kernel}, {kernel}"),
+            "two of its climbs are of one road, of sequential-write",
+        ),
+        (
+            entry,
+            slower.as_str(),
+            "its ceilings state 4 payload bytes a second for sequential-write",
+        ),
+        (
+            "\"rungs\": [{\"road\": \"kernel\"",
+            "\"rungs\": [{\"road\": \"spdk\"",
+            "the held rung of its sequential-write climb is of another road",
+        ),
+    ] {
+        let refusal = read(&whole.replacen(from, to, 1)).expect_err(reason);
+        assert_eq!(refusal.word, "unread", "{reason}: {}", refusal.why);
+        assert!(refusal.why.contains(reason), "{reason}: {}", refusal.why);
+    }
 }
 
 #[test]

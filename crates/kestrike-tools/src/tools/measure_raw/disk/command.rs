@@ -388,6 +388,9 @@ impl Command<'_> {
 
     fn fits(&mut self, word: Word) -> Result<(), String> {
         let most = self.cpus(0).len() as u64;
+        if let (Word::Sweep, Some(seats)) = (word, &self.seats) {
+            seats.climbs(&self.drives)?;
+        }
         let limits = match &self.seats {
             Some(seats) if seats.alone() => seats.limits(most),
             _ => ClimbLimits::from(most),
@@ -475,10 +478,8 @@ impl Command<'_> {
             .transpose()?;
         let all = lengthened.map(|jobs| jobs.iter().map(|job| job.queues).sum());
         let given = all.unwrap_or(jobs);
+        runs(given)?;
         let kernel = self.roads().contains(&Road::Kernel);
-        if kernel || word != Word::Sweep {
-            runs(given)?;
-        }
         let unread = |error: io::Error| format!("the limit of open files does not read: {error}");
         let files = (self.host.files)(&self.host.root).map_err(unread)?;
         let opened = given.max(over * drives);
@@ -1132,6 +1133,14 @@ impl Command<'_> {
         }
     }
 
+    fn short(&self) -> Result<Option<[u64; 2]>, String> {
+        match self.seats()?.memory_mib(self.pinned(FIRST_RUNG)?) {
+            Ok(_) => Ok(None),
+            Err(Stop::Pages { needed, free }) => Ok(Some([needed, free])),
+            Err(stop) => Err(stop.into()),
+        }
+    }
+
     fn swept(&mut self, log: &mut Log) -> Result<(), String> {
         let sizes = (0..=8).map(|double| Some(SIZE_LEAST << double));
         let sizes: Vec<_> = sizes.chain(self.split.as_ref().map(|_| None)).collect();
@@ -1140,7 +1149,11 @@ impl Command<'_> {
                 if road == Road::Spdk && self.refused() {
                     continue;
                 }
-                if load != Load::Read {
+                let short = match road {
+                    Road::Kernel => None,
+                    Road::Spdk => self.short()?,
+                };
+                if load != Load::Read && short.is_none() {
                     self.conditioned(log, Some(load))?;
                 }
                 let mut ended = Ok(());
@@ -1149,12 +1162,16 @@ impl Command<'_> {
                         road,
                         load,
                         size,
-                        bound: Bound::Cut,
+                        bound: short.map_or(Bound::Cut, |_| Bound::Unsettled("memory")),
                         held: None,
-                        pages: None,
+                        pages: short,
                         processor_queues: (road == Road::Kernel).then(|| self.queue_map(0)),
                         rungs: Vec::new(),
                     };
+                    if short.is_some() {
+                        log.climbs.push(climb);
+                        continue;
+                    }
                     ended = match self.climb(&mut climb) {
                         Err(Stop::Pages { needed, free }) => {
                             climb.bound = Bound::Unsettled("memory");

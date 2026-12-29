@@ -5076,7 +5076,10 @@ bash scripts/tool.sh measure-raw sweep --road both --kind nvme --drive /dev/nvme
   rung. A rung's buffers are its queues times its depth times its request size. A point takes them
   over every drive, and a point at `--rate` for each of its sizes; a rung that draws a workload's
   sizes counts the largest of them. A sweep whose first rung, 4 KiB on one queue of depth 1, finds
-  too few pages is refused ahead of its condition. With `--allow-no-iommu` the host holds
+  too few pages is refused ahead of its condition. The pages are read again ahead of the condition
+  of each load on this road: where they do not hold that rung, the load's climbs through SPDK read
+  `unsettled` with `memory` and no rung, and its condition is not made for them. With
+  `--allow-no-iommu` the host holds
   no hugepage outside its reserved pools: the overcommit and surplus counts of each size read 0,
   ahead of the bind and again behind it. The command reserves 1,048,577 bytes for the standard error
   of fio and of each `kestrike-bind` ahead of their start, and refuses, ahead of its first write, a
@@ -5102,7 +5105,9 @@ bash scripts/tool.sh measure-raw sweep --road both --kind nvme --drive /dev/nvme
   load that writes, as on a sweep of the kernel's road alone. `Group` and `Posture` are no such
   refusal, since `kestrike-bind` also gives them for a read that failed.
 - Read `ceilings`. Each entry holds a load and size, `road`, the `ceiling` of that road, and `roads`
-  with an object for each road: its `bound`, its rate and its p99. The rate is a plateau where `bound`
+  with an object for each road: its `bound`, its rate and its p99. That p99 is over the reads and
+  the writes of the road's rung together, so under `mixed-95-5` it can differ from the `p99_ns` of
+  that rung's `read` and of its `write`. The rate is a plateau where `bound`
   reads `drive`, and the best rung that ran where it reads `unsettled` or `cut`. Both figures are null
   for a road that ran no rung, which reads `cut` where the command ended ahead of that road's climb,
   and the object whose `bound` reads `none` holds neither. A p99 in fio's last bin reads null, here
@@ -5111,6 +5116,9 @@ bash scripts/tool.sh measure-raw sweep --road both --kind nvme --drive /dev/nvme
   `unsettled` climb where the other road gives the ceiling.
 - `ran_out` can also read `queues` and `queues and depth`, for the drive's own count, which more
   processors do not raise, and `memory`, for which `pages` holds the needed and the free 2 MiB pages.
+- A climb through SPDK ends its depth within three quarters of a queue's entries and goes on from
+  half of that depth, so a sweep on `--road spdk` or `--road both` refuses, ahead of any act, a drive
+  whose queues hold fewer than 3 entries. A point takes such a drive.
 - A point at `--rate` runs each size on processors of its own, so `--cpus` gives each drive `--queues`
   times the number of sizes.
 - A request above the drive's largest transfer is split. `lat_ns` holds the time that its parts wait for
@@ -5119,7 +5127,9 @@ bash scripts/tool.sh measure-raw sweep --road both --kind nvme --drive /dev/nvme
   then starts again. With parts of 128 KiB that begins at depth 57 for 1 MiB, so read the p99 of large
   requests from a lower depth.
 - A rung on this road names its queues in `queue_ids`, which count from 1. `processor_queues` is the
-  kernel's map, which counts from 0, as it stood behind the last release. The counters that refuse
+  kernel's map, which counts from 0, as it stood behind the last release. A drive that comes back
+  from a release with another count of I/O queues than its first attachment read is refused as
+  changed, as one of other facts or of another size is. The counters that refuse
   another program's use of the drive are not read around such a rung.
 - Look at `refusal` and `spdk` first where the command exits 1. Where `refusal` asks for a reboot, make
   no release and reboot the host ahead of the next bind: `overstayed_fio` holds the process ID of an fio
@@ -5479,7 +5489,11 @@ without words prints the rows, the states, the words of a void pair and of a ref
   cut states a planned release and first request, so the side behind it is held to the end of its condition alone.
 - A series names the sweep of each drive. Its climb of the row's own load over the workload's sizes gives the ceiling,
   so a sweep that ended with exit 1 for an unsettled climb of another load or size still serves. Of a sweep on both
-  roads it is the climb on the road that `ceilings` names, and a load without such a road is refused. Without a raw
+  roads it is the climb on the road that `ceilings` names, and a load without such a road is refused. A record that
+  holds `ceilings` and no entry of the load over the workload's sizes is refused as `unread`, and only a record with no
+  `ceilings` gives the first climb of the load. `unread` too are a record with two such entries or with two such
+  climbs of one road, one whose entry states another payload rate than the climb that it names, and one whose held
+  rung is of another road than its climb. Without a raw
   point its held rung stands `burst_s` seconds or more into the load, as `load_ahead_s` counts them over separate runs.
 - `write_cache` is the kernel's reading of the drive's queue. It proves no state of the drive's own cache, so leave it
   as the driver set it: `volatile` refuses what the kernel reports, and no more.

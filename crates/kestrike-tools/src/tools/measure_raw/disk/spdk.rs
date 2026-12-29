@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use super::super::bounded::until;
 use super::super::state;
 use super::asked::{MIB, Spdk};
-use super::climb::ClimbLimits;
+use super::climb::{ClimbLimits, doubled};
 use super::command::{own_s, stated};
 use super::drive::{Controller, Drive, Host};
 use super::rung::{Engine, Group, Job, groups_on};
@@ -248,12 +248,6 @@ impl Seat {
         let controller = drive.controller()?;
         let serial = &drive.facts.serial;
         let entries = drive.facts.queue_entries.min(ENTRIES_MAX);
-        if depth_max(entries) < 2 {
-            return Err(format!(
-                "{:?} has queues of {entries} entries, too few for SPDK's driver",
-                drive.path
-            ));
-        }
         let (volume, serial) = match controller.model == EBS_MODEL {
             true => {
                 let id = serial.strip_prefix("vol");
@@ -460,14 +454,27 @@ impl<'c> Seats<'c> {
         }
     }
 
+    pub(super) fn climbs(&self, drives: &[Drive]) -> Result<(), String> {
+        let mut seats = self.seats.iter().zip(drives);
+        match seats.find(|(seat, _)| depth_max(seat.entries) < 2) {
+            Some((seat, drive)) => Err(format!(
+                "{:?} has queues of {} entries, and a climb through SPDK takes a depth of 2 or \
+                 more within three quarters of them",
+                drive.path, seat.entries
+            )),
+            None => Ok(()),
+        }
+    }
+
     pub(super) fn limits(&self, processors: u64) -> ClimbLimits {
         let kernel = ClimbLimits::from(processors);
         self.seats.iter().fold(kernel, |limits, seat| {
             let depth = limits.depth.min(depth_max(seat.entries));
-            match seat.controller.io_queues <= limits.queues {
+            let granted = seat.controller.io_queues;
+            match doubled(granted) <= doubled(limits.queues) {
                 true => ClimbLimits {
                     depth,
-                    queues: seat.controller.io_queues,
+                    queues: limits.queues.min(granted),
                     ran_out: ["queues", "queues and depth"],
                 },
                 false => ClimbLimits { depth, ..limits },
@@ -659,7 +666,7 @@ impl<'c> Seats<'c> {
             let mut absent = String::new();
             let cutoff = Instant::now() + self.asked.grace;
             let back = until(cutoff, &|| false, || {
-                match drive.retake(self.host, &seat.controller.address, cutoff) {
+                match drive.retake(self.host, &seat.controller, cutoff) {
                     Ok(()) => Ok(Some(())),
                     Err(reason) => {
                         absent = reason;

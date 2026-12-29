@@ -602,8 +602,9 @@ it was read, and the ceiling does not move: it is a reason to sweep again.
                     "  both    the kernel's climbs of a load, then those through SPDK. A condition, preconditioned
           too, is made again ahead of each road's climbs of a load that writes. ceilings names the
           better road of each load and size: the higher plateau, and within 2 percent of each other the
-          one of the lower p99 at the rung that gives its plateau, or the settled one. A p99 that
-          reads null stands above each that reads a figure. An unsettled climb that is higher by
+          one of the lower p99 at the rung that gives its plateau, or the settled one. That p99 counts
+          the rung's reads and writes together. A p99 that reads null stands above each that reads a
+          figure. An unsettled climb that is higher by
           more, two unsettled climbs and a road that ran no rung leave the load without a ceiling, and
           the sweep exits 1. Else it exits 0, beside an unsettled climb too. A road whose climb of a
           load and size the command's end kept from its start reads cut, with no rate and no p99.
@@ -613,11 +614,14 @@ it was read, and the ceiling does not move: it is a reason to sweep again.
 "
                 ),
                 "A climb through SPDK ends its depth at the greatest doubling within three quarters of a queue's
-entries, and its queues at the drive's count, which ran_out names queues. A sweep on this road alone
-is held to fio's buffers at that depth and on those queues. Where the pages run short a climb is
-unsettled, ran_out reads memory, and pages holds both counts. A sweep whose first rung, 4 KiB on one
-queue of depth 1, finds too few pages is refused ahead of its condition. Each rung attaches the drive
-anew, so load_ahead_s counts a load with pauses.
+entries, and its queues at the drive's count, which ran_out names queues. It goes on from half of
+that depth, so a sweep refuses a drive whose queues hold fewer than 3 entries ahead of any act. A
+sweep on this road alone is held to fio's buffers at that depth and on those queues. Where the pages
+run short a climb is unsettled, ran_out reads memory, and pages holds both counts. A sweep whose
+first rung, 4 KiB on one queue of depth 1, finds too few pages is refused ahead of its condition.
+The pages are read again ahead of the condition of each load on this road: where they do not hold
+that rung, the load's climbs on this road read unsettled on memory and its condition is not made
+for them. Each rung attaches the drive anew, so load_ahead_s counts a load with pauses.
 "
             )
         ),

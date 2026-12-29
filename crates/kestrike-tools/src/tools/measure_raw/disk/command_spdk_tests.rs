@@ -411,6 +411,32 @@ fn a_point_of_more_queues_than_the_drive_grants_is_refused_ahead_of_any_act() {
 }
 
 #[test]
+fn queues_of_two_entries_serve_a_point_and_refuse_a_sweep_ahead_of_any_act() {
+    let cell = seated("measure-raw-entries");
+    cell.fact(0, "device/sqsize", "1\n");
+    let line = format!("{} {COMMON} {POINT}", cell.drive(0));
+    ran(&cell, Word::Point, "spdk", &line).expect("the point is taken");
+    let order = ["bind wc-manifest", "fio spdk", "bind release"];
+    assert_eq!(lines(&cell, "order"), order);
+    let entries = of(&cell.record(), "drives.0.queue_entries").clone();
+    assert_eq!(entries, Value::Integer(2));
+    for road in ["spdk", "both"] {
+        let cell = seated("measure-raw-entries-sweep");
+        cell.fact(0, "device/sqsize", "1\n");
+        let line = format!("{} --condition fresh {COMMON}", cell.drive(0));
+        let refusal = ran(&cell, Word::Sweep, road, &line).expect_err("a depth limit of 1");
+        let cause = "has queues of 2 entries, and a climb through SPDK takes a depth of 2 or more \
+                     within three quarters of them";
+        assert!(refusal.contains(cause), "{road}: {refusal}");
+        assert!(
+            lines(&cell, "order").is_empty() && state_dirs(&cell) == 0,
+            "{road}"
+        );
+        assert!(!cell.at("record").exists(), "{road}");
+    }
+}
+
+#[test]
 fn short_memory_refuses_a_point_ahead_of_its_bind() {
     let cell = seated("measure-raw-point-memory");
     pages(&cell, 257);
@@ -539,6 +565,18 @@ fn the_queue_map_of_the_record_is_the_one_that_the_returned_drive_has() {
     let pairs = [[0, 1], [1, 0]].map(|pair| Value::Array(pair.map(Value::Integer).to_vec()));
     let map = Value::Array(pairs.to_vec());
     assert_eq!(*of(&cell.record(), "drives.0.processor_queues"), map);
+}
+
+#[test]
+fn a_drive_that_comes_back_with_another_count_of_queues_is_refused_as_changed() {
+    let cell = seated("measure-raw-requeued");
+    let fewer = "returning='echo 5 > \"$dir/bound$minor/device/queue_count\"'\n";
+    cell.write("binder-behavior", fewer);
+    let line = format!("{} {COMMON} {POINT}", cell.drive(0));
+    let refusal = ran(&cell, Word::Point, "spdk", &line).expect_err("four I/O queues for eight");
+    let cause = "came back changed: 8 I/O queues then, 4 now";
+    assert!(refusal.contains(cause), "{refusal}");
+    assert_eq!(*of(&cell.record(), "drives.0.spdk.stands"), text("unheld"));
 }
 
 #[test]
@@ -1745,12 +1783,45 @@ fn short_memory_ends_a_climb_as_unsettled_with_both_counts() {
     }
 }
 
+/// `preconditioned` takes two passes: at the sweep's start and ahead of the kernel's climbs of each
+/// of the two loads that write, six in all.
+#[test]
+fn a_load_whose_first_rung_lacks_pages_is_not_conditioned_for_its_climbs_through_spdk() {
+    let cell = seated("measure-raw-memory-load");
+    let short = "echo 100 > \"$dir/sys/kernel/mm/hugepages/hugepages-2048kB/free_hugepages\"\n";
+    cell.write("spdk-behavior", short);
+    let line = format!("{} --condition preconditioned {COMMON}", cell.drive(0));
+    let refusal = ran(&cell, Word::Sweep, "both", &line).expect_err("the pages run short");
+    let open = "loads and sizes hold no ceiling on both roads";
+    assert!(refusal.ends_with(open), "{refusal}");
+    let order = lines(&cell, "order");
+    let count = |act: &str| order.iter().filter(|line| *line == act).count();
+    assert_eq!(count("fio pass"), 6, "{order:?}");
+    assert_eq!(count("bind wc-manifest"), 1, "{order:?}");
+    let record = cell.record();
+    let climbs = items(of(&record, "climbs")).iter();
+    let writes = climbs.filter(|climb| *of(climb, "load") != text("random-read"));
+    let writes: Vec<_> = writes
+        .filter(|climb| *of(climb, "road") == text("spdk"))
+        .collect();
+    assert_eq!(writes.len(), 18);
+    for climb in writes {
+        assert_eq!(*of(climb, "bound"), text("unsettled"));
+        assert_eq!(*of(climb, "ran_out"), text("memory"));
+        assert_eq!(*of(climb, "pages.needed"), Value::Integer(257));
+        assert_eq!(*of(climb, "pages.free"), Value::Integer(93));
+        assert!(items(of(climb, "rungs")).is_empty());
+    }
+}
+
 #[test]
 fn a_queue_s_depth_ends_within_three_quarters_and_the_climb_at_the_drive_s_queues() {
     for (sqsize, count, depth) in [
         ("127", "49", 64),
         ("95", "49", 64),
         ("63", "3", 32),
+        ("127", "7", 64),
+        ("2", "49", 2),
         ("1023", "49", 128),
     ] {
         let cell = seated("measure-raw-depth");
@@ -1788,6 +1859,7 @@ fn a_queue_s_depth_ends_within_three_quarters_and_the_climb_at_the_drive_s_queue
         });
         let (queues, ran_out) = match count {
             "3" => (2, "queues and depth"),
+            "7" => (4, "queues and depth"),
             _ => (4, "processors and depth"),
         };
         assert_eq!((most, wide), (depth, queues), "{sqsize}");
