@@ -2267,10 +2267,10 @@ when the step's test selection or the nightly pin changes.
   each (an m7i.8xlarge) both met the former 360-minute deadline with no
   failed case and 34 and 11 cases left, which are about 3 minutes and
   1 minute of work there by the seconds of the first host.
-  The registry of 3,672 cases comes to 38,452 case-seconds in shard 0, with
-  1,828 cases, and to 34,860 in shard 1, with 1,844, at eight workers on
+  The registry of 3,676 cases comes to 38,459 case-seconds in shard 0, with
+  1,829 cases, and to 34,880 in shard 1, with 1,847, at eight workers on
   32-vCPU Graviton4 hosts beside other runs. 2,685 of the cases ran there. The
-  other 987 are reckoned, at 12,858 seconds in all, by the medians of 6.8
+  other 991 are reckoned, at 12,885 seconds in all, by the medians of 6.8
   seconds a case and 32.6 seconds a million distinct states. The 3,053 cases of
   `b047608e677d` came to 27,239 and 24,877 by the seconds of an earlier registry
   of 3,463 cases, so a minute there stands for 0.83 on the 16-core host, and the
@@ -2389,8 +2389,9 @@ when the step's test selection or the nightly pin changes.
   case-seconds at eight workers, in a run of the family's 541 TLC cases
   four at a time that took 19,521, on a 32-vCPU Graviton4
   (Neoverse V2) host under those builds, beside builds and tests, and with
-  which the restart schedule's six searches stand at 9,827,428 distinct
-  states,
+  which the restart schedule's six searches stood at 9,827,428 distinct
+  states, where the step of a further ask of a throttled bump leaves them at
+  9,841,869,
   the two tenure cases that read the takeover fence from the attach entries,
   which took 389 case-seconds one case at a time at eight workers on that
   host under those builds, beside a build: 383 in the search and 6 in its
