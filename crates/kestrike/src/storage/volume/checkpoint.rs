@@ -520,6 +520,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             .map(Some)
     }
 
+    /// Seals early, on a device kind whose blocks gather for longer than an upload should wait, the open block that
+    /// `waiting` uploads wait for ([`Storage::hasten_returns`](crate::storage::Storage::hasten_returns)).
+    pub(crate) fn hasten_returns(&self, waiting: u32) {
+        let facts = self.table.attach_facts();
+        let kind = facts.map_or(AttachShape::UNMAPPED, |facts| facts.kind);
+        if AttachShape::suffix_hastens(kind) {
+            self.storage.hasten_returns(waiting);
+        }
+    }
+
     /// On capture mutex contention, `stage_delta` returns after one nonblocking lock attempt.
     pub(super) fn stage_delta(&mut self) {
         let Some(woken_at) = self.delta_woken() else {

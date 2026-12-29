@@ -4587,7 +4587,11 @@ fn at_its_journals_bound(keys_max: u64, by_margin: bool) {
     };
     // A PUT is granted while the log has room for a record of the widest body, five blocks, so the last five of
     // the tenure's 16,387 blocks take no PUT.
-    assert_eq!(published, 16_382);
+    assert_eq!(
+        published,
+        3 * 16_382,
+        "three PUTs share each block that gathers for the two milliseconds of the plan"
+    );
     // The two PUTs the bound refused waited for that room and ended with no grant: the wrong form takes each whole
     // and refuses its publication.
     let puts = PUTS.take().expect("the tenure's owner reported its PUTs");
@@ -4651,7 +4655,7 @@ fn at_its_journals_bound(keys_max: u64, by_margin: bool) {
     let last = |key: u64| {
         (
             Fetched::Complete,
-            object(key, if key < 6 { 2_047 } else { 2_046 }),
+            object(key, if key < 2 { 6_143 } else { 6_142 }),
         )
     };
     assert_eq!(served, (0..KEYS).map(last).collect::<Vec<_>>());
@@ -5595,13 +5599,13 @@ fn fills_a_tenure(pause: u32, tenures: usize) -> Vec<u32> {
 }
 
 #[test]
-fn a_full_owner_publishes_a_fill_for_each_journal_block_at_a_pause_of_five_and_of_six_rounds() {
+fn a_full_owner_publishes_two_fills_for_each_journal_block_at_a_pause_of_five_and_of_six_rounds() {
     for pause in [5, 6] {
         assert_eq!(
             fills_a_tenure(pause, 2),
-            [16_382; 2],
+            [2 * 16_382; 2],
             "a pause of {pause} rounds between a publication and the next PUT: the owner is full inside the \
-             first tenure, each later fill's REMOVE and INSERT share one of the 16,387 blocks, and the last \
+             first tenure, the REMOVE and the INSERT of two later fills share one of the 16,387 blocks, and the last \
              five blocks take no PUT"
         );
     }
@@ -7203,8 +7207,7 @@ fn one_client_s_puts_commit_the_shard_record_at_most_once_in_fifteen_blocks() {
 }
 
 #[test]
-fn duties_that_step_at_the_period_alone_commit_the_shard_record_at_most_once_in_twenty_four_blocks()
-{
+fn duties_that_step_at_the_period_alone_commit_the_shard_record_at_most_once_in_twenty_blocks() {
     let stepping = Stepping {
         period_only: true,
         ..LAB
@@ -7212,8 +7215,8 @@ fn duties_that_step_at_the_period_alone_commit_the_shard_record_at_most_once_in_
     let (blocks, commits) = blocks_and_commits(stepping);
     assert!(blocks >= 800, "{blocks} blocks");
     assert!(
-        commits * 24 <= blocks,
-        "{commits} commits in {blocks} blocks"
+        commits * 20 <= blocks,
+        "{commits} commits in {blocks} blocks: a view period of 50 ms holds 25 blocks of two milliseconds"
     );
 }
 
@@ -10115,7 +10118,8 @@ fn a_restart_restores_a_chain_of_29_chosen_keys_from_its_checkpoint_and_its_suff
         assert_eq!(published, vec![UploadOutcome::Published; 29], "{at}");
         let (cut, head) = cut.expect("the power was cut behind the PUTs");
         let units = cut.shard().checkpoint.map(|named| named.units);
-        let split = (Some(1 + u32::from(early > 0)), (29 - early) as u64);
+        let blocks = ((29 - early) as u64).div_ceil(3);
+        let split = (Some(1 + u32::from(early > 0)), blocks);
         assert_eq!((units, head), split, "premise: {at}");
 
         let mut reads = Requests {

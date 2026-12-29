@@ -1060,6 +1060,74 @@ fn the_flush_interval_seals_the_open_block_only_once_every_sealed_block_is_durab
 }
 
 #[test]
+fn a_hastened_log_seals_the_open_block_that_holds_the_removal_and_no_block_behind_a_durable_removal()
+ {
+    let mut log = open(0, 10, 10);
+    log.hasten(0);
+    log.append(5, &insert(0, 0)).unwrap();
+    log.flush_due(6);
+    assert_eq!(
+        take(&mut log),
+        None,
+        "the block held no record as it was hastened"
+    );
+    let evicted = remove(&wide(1, 8, 1), Cause::Evict);
+    let tail = log.append(5, &evicted).unwrap() + 1;
+    log.hasten(tail >> LSN_SHIFT);
+    log.ask();
+    assert_eq!(log.due(), Some(5), "due at the block's first record");
+    log.flush_due(6);
+    assert_eq!(take(&mut log).map(|(lsn, _)| lsn), Some(0));
+    log.written(0);
+    log.append(10, &insert(2, 16)).unwrap();
+    log.hasten(tail >> LSN_SHIFT);
+    assert_eq!(log.due(), Some(10 + u64::from(LIMITS.flush_ns)));
+    log.flush_due(10 + u64::from(LIMITS.flush_ns) - 1);
+    assert_eq!(take(&mut log), None, "the removal is durable");
+    log.flush_due(10 + u64::from(LIMITS.flush_ns));
+    assert_eq!(take(&mut log).map(|(lsn, _)| lsn), Some(1));
+}
+
+#[test]
+fn a_hastened_block_waits_for_the_sealed_block_ahead_of_it_and_takes_the_next_lsn() {
+    let mut log = open(0, 10, 10);
+    log.append(5, &insert(0, 0)).unwrap();
+    log.flush_due(5 + u64::from(LIMITS.flush_ns));
+    assert_eq!(log.head(), 1, "premise: block 0 is sealed and waits");
+    let at = 6 + u64::from(LIMITS.flush_ns);
+    let evicted = remove(&wide(1, 8, 1), Cause::Evict);
+    let tail = log.append(at, &evicted).unwrap() + 1;
+    log.hasten(tail >> LSN_SHIFT);
+    log.flush_due(at + 1);
+    assert_eq!(log.head(), 1, "block 0 waits for its write");
+    assert_eq!(take(&mut log).map(|(lsn, _)| lsn), Some(0));
+    log.flush_due(at + 1);
+    assert_eq!(log.head(), 1, "block 0's write is outstanding");
+    log.written(0);
+    log.flush_due(at + 1);
+    assert_eq!(log.head(), 2, "block 0 is durable");
+    assert_eq!(take(&mut log).map(|(lsn, _)| lsn), Some(1));
+}
+
+#[test]
+fn a_hastened_log_sends_a_sealed_block_that_holds_the_removal_ahead_of_its_run_s_wait() {
+    let mut log = open(0, 10, 10);
+    log.runs(4, 10 * u64::from(LIMITS.flush_ns));
+    let evicted = remove(&wide(0, 0, 1), Cause::Evict);
+    let tail = log.append(5, &evicted).unwrap() + 1;
+    let sealed = 5 + u64::from(LIMITS.flush_ns);
+    log.flush_due(sealed);
+    assert_eq!(log.head(), 1, "premise: the block is sealed");
+    assert!(
+        !log.ready(sealed),
+        "premise: one block of a run of four waits"
+    );
+    log.hasten(tail >> LSN_SHIFT);
+    assert!(log.ready(sealed));
+    assert_eq!(take(&mut log).map(|(lsn, _)| lsn), Some(0));
+}
+
+#[test]
 fn a_record_that_does_not_fit_and_a_cut_each_seal_the_open_block_behind_a_sealed_block() {
     let mut log = open(0, 10, 10);
     log.append(5, &insert(0, 0)).unwrap();

@@ -2878,6 +2878,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             self.admission.lose();
         }
         self.maintain(now_us);
+        let waiting = self.put.waits_for_runs();
+        if waiting > 0 && self.admission != Admission::Closed {
+            self.volume.hasten_returns(waiting);
+        }
         self.end_turn_sources();
         self.armed = false;
     }
