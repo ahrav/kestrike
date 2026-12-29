@@ -3618,7 +3618,7 @@ impl<'m> PutCore<'m> {
                 }
                 let mut taken = 0;
                 let result = {
-                    let mut pieces = run.iter_mut().map_while(|slot| {
+                    let mut pieces = run[..gathered].iter_mut().map_while(|slot| {
                         let packet = slot.as_mut()?;
                         let (at, end) = (put_body_at(packet.bytes()), packet.len());
                         let checksum = raw_body_crc(packet.bytes());
