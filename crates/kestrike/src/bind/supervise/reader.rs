@@ -150,8 +150,9 @@ pub struct Reading {
     pub served: bool,
 }
 
-/// One child of a record (RUNS-BY-ORDER): its `start` line whole, and what the lines of that child behind
-/// it hold.
+/// One child of a record (RUNS-BY-ORDER): what it keeps of its `start` line, which is the line's volume,
+/// incarnation, time, process ID and digest (`start`), its tick and its command line, and what the lines
+/// of that child behind it hold.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Run {
     pub start: Started,
