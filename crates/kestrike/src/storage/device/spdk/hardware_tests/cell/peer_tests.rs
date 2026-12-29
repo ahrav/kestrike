@@ -9,7 +9,7 @@ use super::ahead::{Put, Step};
 use super::loads::{self, Answer, End, Pace, Peer as _, Planned, Stated, Told};
 use super::memory::{Far, Memory, Rings};
 use super::ops::{Class, Compare, Op};
-use super::peer::{Form, GETS, LARGE as LARGE_PUTS, Peer, Phase, Setup, Watch, Wire};
+use super::peer::{Form, GETS, LARGE as LARGE_PUTS, LaidLines, Peer, Phase, Setup, Watch, Wire};
 use crate::net::owner_tests::{OWNER, PRINCIPALS, entries, packet_arena};
 use crate::net::put_tests::fenced_coverage;
 use crate::net::{
@@ -166,6 +166,8 @@ struct Asked {
     form: Form,
     watched: bool,
     split: bool,
+    lines: LaidLines,
+    changes: bool,
 }
 
 const PLAIN: Asked = Asked {
@@ -175,6 +177,8 @@ const PLAIN: Asked = Asked {
     form: Form::Client,
     watched: false,
     split: false,
+    lines: LaidLines::Cache,
+    changes: false,
 };
 
 /// Runs `body` under each form of the peers, and under the laid one with a thread that hands its datagrams over.
@@ -260,6 +264,8 @@ fn scene<R>(asked: Asked, body: impl FnOnce(Scene<'_, '_, '_, '_>) -> R) -> R {
                 true => Watch::At(processor),
                 false => Watch::None,
             },
+            lines: asked.lines,
+            changes: asked.changes,
         };
         body(Scene {
             owner,
@@ -294,6 +300,19 @@ fn a_fill_a_hit_and_an_invalidate_cross_the_rings() {
             End::Miss
         );
         let report = scene.owner.report();
+        // A peer offers a fill's frames again when the owner stands still past its retry, and the owner declines a frame it already holds. So each datagram the owner drops is a declined one, and there are at most as many as frames that came again.
+        let seen = scene.seen.borrow();
+        let named = |(frame, _): &(Header, u32)| (frame.kind, frame.request, frame.index);
+        let again = (seen.iter().enumerate())
+            .filter(|(at, frame)| seen[..*at].iter().any(|first| named(first) == named(frame)))
+            .count() as u64;
+        let declined = report.dropped_by[DropReason::Declined as usize];
+        assert!(
+            report.dropped == declined && declined <= again,
+            "{:?} with {again} frames again",
+            report.dropped_by
+        );
+        drop(seen);
         // On a host that stands still for the peer's wait, a fragment goes twice and the owner drops the second.
         assert!(report.dropped <= u64::from(fill.again), "{report:?}");
         assert_eq!(scene.rings.moved(), report.received + report.sent);
@@ -810,6 +829,8 @@ fn told() -> Told {
         owner_refused: json!({}),
         hashed: (0, 0),
         evicted: 0,
+        record_waits: 0,
+        dropped_by: json!({}),
         work: json!({}),
         turned_away: 0,
         passes: json!({}),
@@ -826,6 +847,8 @@ fn told() -> Told {
 /// writing thread stood still over the planted advance shows nothing, and the case draws again with a longer one: 1 us,
 /// then 100 us and 4 ms, then 390 ms, which is longer than a turn among the watchers that copies of this case seat on
 /// one processor.
+///
+/// For a fill, `laid_ahead` counts each such frame as one header and one ring-count raise, with zero fragments handed over, and the failure names those three counts. Reporting zeros in `laid_ahead` hides the planted early fill.
 #[test]
 fn a_first_frame_written_ahead_of_its_instant_is_counted_and_fails_the_phase() {
     const AT: u64 = 5_000_000;
@@ -862,12 +885,21 @@ fn a_first_frame_written_ahead_of_its_instant_is_counted_and_fails_the_phase() {
                     let mut stated = Stated::new("sends", Pace::Half(100), CLASSES.len(), u64::MAX);
                     stated.count(&sends, 0, begin, &answers, false);
                     stated.judge();
-                    (answers[0], stated)
+                    (answers[0], stated, begin + at)
                 };
-                let (timely, mut stated) = run(AT, 0);
+                let (timely, mut stated, instant) = run(AT, 0);
+                assert!(
+                    (instant..=timely.sent).contains(&timely.wrote),
+                    "{form:?} {watched} {op:?}: {timely:?} with the instant {instant}"
+                );
                 assert_eq!(timely.written_ahead, 0, "{form:?} {watched} {op:?}");
+                assert_eq!(timely.ahead, [0; 3], "{form:?} {watched} {op:?}");
                 assert_eq!(stated.failed, None, "{form:?} {watched} {op:?}");
-                assert_eq!(stated.json(told())["frames_written_ahead"], 0);
+                let phase = stated.json(told());
+                assert_eq!(phase["frames_written_ahead"], 0);
+                let laid = &phase["laid_ahead"];
+                let zeros = [&laid["headers"], &laid["counts"], &laid["commands"]];
+                assert_eq!(zeros, [&json!(0); 3], "{form:?} {watched} {op:?}");
                 let draws = [
                     (AT, 1_000),
                     (AT, 100_000),
@@ -876,21 +908,159 @@ fn a_first_frame_written_ahead_of_its_instant_is_counted_and_fails_the_phase() {
                 ];
                 let draws = draws.map(|draw| [draw; 6]);
                 let early = (draws.as_flattened().iter()).find_map(|&(at, advance)| {
-                    Some(run(at, advance)).filter(|(send, _)| send.written_ahead != 0)
+                    Some(run(at, advance)).filter(|(send, ..)| send.written_ahead != 0)
                 });
-                let (early, mut stated) = early.expect("a draw that wrote the first frame early");
+                let (early, mut stated, instant) =
+                    early.expect("a draw that wrote the first frame early");
+                let first_early = watched || early.wrote < instant;
+                assert!(
+                    first_early && (1..=early.sent).contains(&early.wrote),
+                    "{form:?} {watched} {op:?}: {early:?} with the instant {instant}"
+                );
                 // A fill's BEGIN that leaves 3 ms or more ahead is offered again ahead of the instant, and that frame counts too.
                 let frames = early.written_ahead;
                 assert!(
                     frames == 1 || op == Op::Fill,
                     "{form:?} {watched}: {frames}"
                 );
-                let named = format!(
-                    "{frames} frames of send 0 were written into a posted buffer ahead of its planned instant"
-                );
+                let fill = op == Op::Fill;
+                let named = match fill {
+                    true => format!(
+                        "send 0, a fill, had ahead of its planned instant: headers {frames}, raises of a count {frames}, commands at most 0"
+                    ),
+                    false => format!(
+                        "{frames} frames of send 0 were written into a posted buffer ahead of its planned instant"
+                    ),
+                };
                 assert_eq!(stated.failed, Some(named), "{form:?} {watched} {op:?}");
-                assert_eq!(stated.json(told())["frames_written_ahead"], frames);
+                let ahead = if fill { [frames, frames, 0] } else { [0; 3] };
+                assert_eq!(early.ahead, ahead, "{form:?} {watched} {op:?}");
+                let phase = stated.json(told());
+                assert_eq!(phase["frames_written_ahead"], frames);
+                let laid = &phase["laid_ahead"];
+                let counts = [&laid["headers"], &laid["counts"], &laid["commands"]];
+                assert_eq!(counts, ahead.map(|count| json!(count)).each_ref());
+                let words = [&laid["commands_are"], &laid["into"], &laid["by"]];
+                let said = [
+                    "at most: the fragments handed over ahead of the instant",
+                    "posted buffers alone",
+                    "off the thread and the processor of the owner",
+                ];
+                assert_eq!(words.map(Value::as_str), said.map(Some));
             });
         }
+    }
+}
+
+/// The closed fills tell each session how the owner cuts a body, so the paced ones are sent from their laid buffers.
+/// Under the word `memory` the session cleans and invalidates the lines of each fragment's body behind its copy. The gets
+/// compare every byte, so a hit shows that the owner read the bytes that the copy wrote. A push that dropped a line's
+/// bytes fails the hit.
+#[test]
+fn a_body_whose_laid_lines_were_pushed_out_to_memory_is_stored_as_the_load_has_it() {
+    for lines in [LaidLines::Cache, LaidLines::Memory] {
+        let asked = Asked {
+            rings: (160, 64),
+            form: Form::Laid,
+            lines,
+            ..PLAIN
+        };
+        scene(asked, |mut scene| {
+            ready(&mut scene);
+            for class in [0, 1] {
+                let fills = |at: u64| {
+                    [1, 2].map(|key| Planned {
+                        at,
+                        ..send(Op::Fill, key + 2 * class, class)
+                    })
+                };
+                scene.answered(&fills(0));
+                for fill in scene.answered(&fills(5_000_000)) {
+                    let ended = (fill.end_kind, fill.copied);
+                    assert_eq!(ended, (End::Stored, false), "{lines:?}");
+                }
+                let gets = [1, 2].map(|key| send(Op::Get, key + 2 * class, class));
+                for hit in scene.answered(&gets) {
+                    assert_eq!(hit.end_kind, End::Hit, "{lines:?}");
+                }
+            }
+        });
+    }
+}
+
+/// The closed fills tell each session how the owner cuts a body, so the paced ones are sent from their laid buffers. The
+/// owner's tag check covers the body, so the fragment with the changed byte is the one datagram it refuses. The gets compare
+/// every byte, so a hit shows that the owner stored the body as the load has it. A peer that changes no byte, an owner
+/// that stores the changed one and a record that names another fill each fail the case. A draw in which the peer's thread
+/// stood still over the fills' instant changes no byte, and the case draws again.
+#[test]
+fn the_owner_refuses_the_one_fill_whose_laid_body_has_a_changed_byte_and_none_without_it() {
+    const AT: u64 = 5_000_000;
+    let refused = |scene: &Scene<'_, '_, '_, '_>| {
+        let report = scene.owner.report();
+        let by = |reason: DropReason| report.dropped_by[reason as usize];
+        by(DropReason::Unauthenticated) + by(DropReason::Body)
+    };
+    for (class, changes) in [(0, false), (0, true), (1, false), (1, true)] {
+        let asked = Asked {
+            rings: (160, 64),
+            form: Form::Laid,
+            changes,
+            ..PLAIN
+        };
+        scene(asked, |mut scene| {
+            ready(&mut scene);
+            let fills = |at: u64| {
+                [1, 2, 3, 4].map(|key| Planned {
+                    at,
+                    ..send(Op::Fill, key, class)
+                })
+            };
+            scene.answered(&fills(0));
+            let sends = fills(AT);
+            let mut draw = || {
+                let before = refused(&scene);
+                let begin = scene.peer.offer(&sends).expect("the peer takes the phase");
+                let mut answers = Vec::new();
+                scene.turn_until(|scene| scene.peer.take(&mut answers).expect("the peer stands"));
+                let ends = answers.iter().map(|answer| answer.end_kind);
+                assert!(ends.eq([End::Stored; 4]), "{class} {changes}: {answers:?}");
+                let mut stated = Stated::new("fills", Pace::Half(100), CLASSES.len(), u64::MAX);
+                stated.count(&sends, 0, begin, &answers, false);
+                stated.judge();
+                assert_eq!(stated.failed, None, "{class} {changes}");
+                let told = Told {
+                    dropped_by: json!({"Unauthenticated": 1}),
+                    ..told()
+                };
+                let said = stated.json(told)["changed_byte"].clone();
+                let changed: Vec<_> = (answers.iter().enumerate())
+                    .filter_map(|(at, answer)| Some((at, answer.changed?, answer.copied)))
+                    .collect();
+                (changed, refused(&scene) - before, said, stated.offered)
+            };
+            if changes {
+                let drawn = (0..20).map(|_| draw()).find(|drawn| !drawn.0.is_empty());
+                let (changed, refusals, said, offered) = drawn.expect("a draw that changed a byte");
+                let middle = [LARGE.min(crate::net::FRAGMENT_LEN), SMALL][usize::from(class)] / 2;
+                let [(at, byte, copied)] = changed[..] else {
+                    panic!("one fill has a changed byte: {changed:?}");
+                };
+                assert_eq!((refusals, byte, copied), (1, middle, true), "{class}");
+                let stored = "stored from a second copy of the body";
+                let owner = json!({"Unauthenticated": 1});
+                let record =
+                    json!({"send": at, "byte": middle, "ended": stored, "owner_dropped": owner});
+                assert_eq!((said, offered), (record, 3), "{class}");
+            } else {
+                let (changed, refusals, said, offered) = draw();
+                assert_eq!((&changed[..], refusals), (&[][..], 0), "{class}");
+                assert_eq!((said, offered), (Value::Null, 4), "{class}");
+            }
+            let gets = [1, 2, 3, 4].map(|key| send(Op::Get, key, class));
+            let ends = scene.answered(&gets);
+            let ends: Vec<_> = ends.iter().map(|answer| answer.end_kind).collect();
+            assert_eq!(ends, [End::Hit; 4], "{class} {changes}");
+        });
     }
 }

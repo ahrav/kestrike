@@ -851,7 +851,8 @@ pub(super) struct Offered<'p> {
 
 impl Offered<'_> {
     fn counted(&self) -> impl Iterator<Item = (&Planned, &Answer)> {
-        self.sends.iter().zip(self.answers).skip(self.lead)
+        let sends = self.sends.iter().zip(self.answers).skip(self.lead);
+        sends.filter(|(_, answer)| answer.changed.is_none())
     }
 
     fn from(&self, paced: bool, send: &Planned, answer: &Answer) -> u64 {
@@ -1026,6 +1027,8 @@ pub(super) fn seated(owners: &[&Plan], custody: u32) -> Result<Value, String> {
             "checks": checks,
             "peers": seats.peers,
             "watcher": watcher,
+            "laid_lines": seats.lines.word(),
+            "changed_byte": seats.changes,
             "node": seats.node,
         }));
     }

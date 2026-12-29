@@ -380,8 +380,10 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
             &report.passes,
             &report.stood,
             &report.commands,
+            &report.record_waits,
+            &report.dropped_by,
         ];
-        assert_eq!(phased.map(Vec::len), [asks.len(); 8], "{report:?}");
+        assert_eq!(phased.map(Vec::len), [asks.len(); 10], "{report:?}");
         for phase in &report.phase_work {
             let of = |path: &str| phase.pointer(path).and_then(serde_json::Value::as_u64);
             let of = |path: &str| of(path).unwrap_or_else(|| panic!("{path}: {phase}"));
@@ -876,7 +878,14 @@ fn a_word_that_the_product_s_plan_refuses_ends_the_check_ahead_of_the_state_dire
         ("OWNERS_SEATS", "4/5-10/11,12;13/14-19/20,21"),
         ("OWNERS_RECORD", "/var/tmp/owners.json"),
     ];
-    let split = refusal(&whole, &two).expect("a volume of 1 GiB gives two owners no whole GiB");
+    assert_eq!(
+        refusal(&whole, &two),
+        None,
+        "two owners of one drive, each with a range of the stated bytes"
+    );
+    let mut above = two.to_vec();
+    above.push(("KEYS_ABOVE", "1099511627776"));
+    let split = refusal(&whole, &above).expect("two owners and more keys than a range holds");
     let names = "KESTRIKE_CELL_STORE_MS, KESTRIKE_CELL_ENGINE_BYTES, KESTRIKE_CELL_KEYS_ABOVE, KESTRIKE_CELL_OWNERS: ";
     assert!(split.starts_with(names), "{split}");
     let small = refusal(&whole, &[("ENGINE_BYTES", "4096")]).expect("4096 bytes");

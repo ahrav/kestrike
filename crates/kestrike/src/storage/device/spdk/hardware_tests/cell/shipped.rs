@@ -26,7 +26,7 @@ use super::device::{no_iommu_allowed, noted};
 use super::loads::Flags;
 use super::memory::{Far, Memory, Rings, TX_RING};
 use super::owner::Cut;
-use super::peer::{Form, Watch, Wire};
+use super::peer::{Form, LaidLines, Watch, Wire};
 use super::seconds::SECOND_US;
 use crate::bind::{DeviceKind, FreshRecords, Mappings, Metadata, NvmeBinding, identity_reach};
 use crate::failover::admission::AdmissionError;
@@ -62,7 +62,7 @@ use crate::native::{
     ArenaRegistration, DeviceStopped, DmaPolicy, DmaReport, Environment, Unregistered, Watchdog,
 };
 use crate::net::ownership::{Shard, ShardGeneration};
-use crate::net::{Datagrams, KeyEntry, Keys, Owner, PacketPool};
+use crate::net::{Datagrams, DropReason, KeyEntry, Keys, Owner, PacketPool};
 use crate::storage::device::connect::{
     ConnectError, FreshAdmission, SingleConnected, admit_fresh, connect_single_fresh,
     connect_single_restart,
@@ -221,6 +221,8 @@ pub(super) struct Seats {
     pub peers: Vec<usize>,
     pub form: Form,
     pub watch: Watch,
+    pub lines: LaidLines,
+    pub changes: bool,
 }
 
 impl Seats {
@@ -233,6 +235,8 @@ impl Seats {
             peers: Vec::new(),
             form: Form::Laid,
             watch: Watch::None,
+            lines: LaidLines::Cache,
+            changes: false,
         }
     }
 }
@@ -580,6 +584,10 @@ pub(super) struct Report {
     pub passes: Vec<serde_json::Value>,
     pub stood: Vec<serde_json::Value>,
     pub commands: Vec<serde_json::Value>,
+    /// For each phase, the fills that began to wait for a fill record: the growth of the owner's `PutReport::record_waits`.
+    pub record_waits: Vec<serde_json::Value>,
+    /// For each phase, the datagrams the owner dropped, by the name of each `DropReason` that grew.
+    pub dropped_by: Vec<serde_json::Value>,
     pub arena_bytes: u64,
     pub hugepages: serde_json::Value,
     pub engine_bytes: u64,
@@ -697,6 +705,20 @@ const REFUSALS: [&str; 32] = [
     "writes_refused",
     "reads_failed",
     "writes_failed",
+];
+
+/// Each `DropReason`, at the index of its count in `OwnerReport::dropped_by`.
+const DROPS: [DropReason; DropReason::COUNT] = [
+    DropReason::NoPeer,
+    DropReason::Vacant,
+    DropReason::Truncated,
+    DropReason::Version,
+    DropReason::Malformed,
+    DropReason::Unauthenticated,
+    DropReason::Session,
+    DropReason::Kind,
+    DropReason::Body,
+    DropReason::Declined,
 ];
 
 fn refusals<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
@@ -1481,6 +1503,10 @@ where
     let (passes, stood) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
     let driven = RefCell::new(Vec::new());
     let mut passed = Passed::default();
+    let waits = RefCell::new(Vec::new());
+    let mut waits_before = 0_u64;
+    let drops = RefCell::new(Vec::new());
+    let mut drops_before = [0_u64; DropReason::COUNT];
     let live_us = Cell::new(None::<u64>);
     let opening = Cell::new("refused");
     let checkers = Cell::new(0_usize);
@@ -1604,6 +1630,23 @@ where
                         );
                         evicted_before = evicted;
                     }
+                    let waited = owner.put_report().record_waits;
+                    if phase != 0 {
+                        let share = waited.saturating_sub(waits_before);
+                        placed(phase as usize - 1, share.into(), &mut waits.borrow_mut());
+                    }
+                    waits_before = waited;
+                    let dropped = owner.report().dropped_by;
+                    if phase != 0 {
+                        let grown = DROPS.iter().filter_map(|&reason| {
+                            let at = reason as usize;
+                            let more = dropped[at].saturating_sub(drops_before[at]);
+                            (more > 0).then(|| (format!("{reason:?}"), more.into()))
+                        });
+                        let grown: serde_json::Map<String, serde_json::Value> = grown.collect();
+                        placed(phase as usize - 1, grown.into(), &mut drops.borrow_mut());
+                    }
+                    drops_before = dropped;
                     hashed_before = (tag, crc);
                     let span = passed.closed();
                     if phase != 0 {
@@ -1798,6 +1841,8 @@ where
             "peers": seats.peers,
             "peers_run": seats.form.word(),
             "watcher": seats.watch.seat(seats.form, &seats.peers),
+            "laid_lines": seats.lines.word(),
+            "changed_byte": seats.changes,
             "node": seats.node,
         }),
         work,
@@ -1808,6 +1853,8 @@ where
         phase_work,
         hits_hashed: hashed.take(),
         evicted: evictions.take(),
+        record_waits: waits.take(),
+        dropped_by: drops.take(),
         passes: passes.take(),
         stood: stood.take(),
         commands: driven.take(),
