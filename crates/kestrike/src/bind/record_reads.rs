@@ -223,8 +223,8 @@ pub fn record_reads(
     }
     let elsewhere = |bdf: &str| {
         format!(
-            "record: names address {bdf}, not {}: no read of a device",
-            asked.address
+            "record: names address {}, not {}: no read of a device",
+            bdf, asked.address
         )
     };
     let (volume, given) = match &asked.devices {
@@ -261,8 +261,9 @@ pub fn record_reads(
         return said(
             out,
             &format!(
-                "record: names volume {}, not {volume}: no read of a device",
-                field(&nvme.volume)
+                "record: names volume {}, not {}: no read of a device",
+                field(&nvme.volume),
+                volume
             ),
         );
     }
