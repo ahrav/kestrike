@@ -78,7 +78,7 @@ use std::sync::Arc;
 use kestrike::bind::supervise::frames;
 use kestrike::bind::{
     BootMarkRefusal, DEVICE_LOCKS, FreshRecords, Host, Mappings, Metadata, NodePages, NvmeBinding,
-    OwnerBudgets, OwnerLock, Seat, Seating,
+    OwnerBudgets, OwnerLock, Seat, Seating, node_of,
 };
 use kestrike::failover::assignment::Content;
 use kestrike::failover::attachments::InstanceId;
@@ -666,7 +666,8 @@ impl Start<'_> {
             Ok(plan) => plan,
             Err(refused) => return self.ended(End::Failed, refused),
         };
-        if let Some(line) = plan.body_check_shortfall() {
+        let apart = plan.body_checks_apart(seated.node, |cpu| node_of(self.host, cpu));
+        for line in [plan.body_check_shortfall(), apart].into_iter().flatten() {
             let _ = writeln!(self.err, "kestrike-owner: run: {line}");
         }
         let ahead = {
