@@ -335,9 +335,7 @@ thread_local! {
 pub(crate) struct DriverWitness {
     /// Commands SPDK accepted.
     pub(crate) accepted: usize,
-    /// Terminals staged for accepted commands. An accepted command without
-    /// one is a command the device may still read or write once a
-    /// completion poll rang its doorbell.
+    /// Terminals staged for accepted commands. After the submission doorbell rings, the device may still read or write an accepted command's buffer until the driver stages its terminal.
     pub(crate) staged: usize,
     /// Staged terminals a healthy poll certified that await delivery.
     pub(crate) certified: usize,
@@ -1906,9 +1904,9 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         };
         qopts.io_queue_size = limits.io_queue_size;
         qopts.io_queue_requests = qopts.io_queue_requests.max(limits.io_queue_requests);
-        // A submit writes its queue entry; the next completion poll rings the
-        // submission doorbell once for all entries written since the last ring.
-        qopts.__bindgen_anon_1.delay_cmd_submit = true;
+        // Each submit writes a queue entry. If `ring_each` is true, the submit also rings the submission doorbell.
+        // Otherwise the next completion poll rings it once for all entries written since the last ring.
+        qopts.__bindgen_anon_1.delay_cmd_submit = !AttachShape::facts(kind).ring_each;
         let mut pairs = Vec::new();
         while (pairs.len() as u64) < u64::from(config.queue_pairs) {
             super::connect::admit_within(
@@ -3464,11 +3462,19 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
             return 0;
         }
         self.submit_held();
+        let each = AttachShape::facts(self.facts.kind).ring_each;
         let mut sent = 0;
         for pair in 0..self.pairs.len() {
-            let kept = self.staging().out(pair).saturating_sub(self.rung[pair]);
+            let out = self.staging().out(pair);
+            let kept = out.saturating_sub(self.rung[pair]);
             if kept > 0 && self.state == State::Running {
-                self.poll_pair(pair, self.limits.depth);
+                match each {
+                    // Each submit of the pair rang the doorbell.
+                    true => self.rung[pair] = out,
+                    false => {
+                        self.poll_pair(pair, self.limits.depth);
+                    }
+                }
                 sent += kept;
             }
         }
