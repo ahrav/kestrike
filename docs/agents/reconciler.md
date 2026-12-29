@@ -305,20 +305,33 @@ configuration, and no command ends by that signal.
   as the service's user, as `verdict` is run: the loader takes a directory
   file only from a process of the user that owns it. Behind a whole
   comparison that the rule admits it exits 0 and prints two lines on
-  standard output. The first holds the phrases of the change with the
+  standard output. The first opens, behind `candidate <path>: `, with
+  `zone <number>; `, the zone of the candidate, which the checks hold to
+  the configuration's zone and to the compared file's: compare the number
+  with the zone the edit is for, since the reconciler host of another zone
+  holds files at the same paths. Behind the zone the line holds the
+  phrases of the change with the
   version first and the count of the candidate's hosts last, or that the
   candidate repeats the compared file. The second holds the SHA-256 of the
   candidate's bytes, the digest that `sha256sum` prints for the file and
   that `install` takes. Where the candidate lists disks, their count stands
-  ahead of the first line's text, as
-  `disks listed: 2; a loop that last admitted directory file ...`; a
+  behind the zone and ahead of the rest of the first line's text, as
+  `zone 1; disks listed: 2; a loop that last admitted directory file ...`; a
   candidate that lists none prints no count:
 
   ```text
-  kestrike-reconciler: candidate /etc/kestrike-reconciler/directory/directory.json.new: a loop that last admitted directory file /etc/kestrike-reconciler/directory/directory.json admits it: version 7 -> 8; zone_hold false -> true; host 12 state draining -> retired; host 13 added, active, instance i-0123456789abcdef0, zone 1, partition 3, color 0, report key SHA-256 of its 32 bytes deb0e38ced1e41de6f92e70e80c418d2d356afaaa99e26f5939dbc7d3ef4772a, request key SHA-256 of its 32 bytes bb391415c05e39d77ca17381d3be3f7d0cd5e5332e5a579311adaa0aa62106e9; host 11 report key replaced, SHA-256 of its 32 bytes 3af805c48a2c0ebeed554ca823ab935ac1be570533b651122cf517791fa1561c; shard 2 layout changed, units 64 -> 128; shard 4 added, units 64, slots 3, slot_units 3, entries 64; shard 3 removed; 131 of at most 4096 hosts listed
+  kestrike-reconciler: candidate /etc/kestrike-reconciler/directory/directory.json.new: zone 1; a loop that last admitted directory file /etc/kestrike-reconciler/directory/directory.json admits it: version 7 -> 8; zone_hold false -> true; host 12 state draining -> retired; host 13 added, active, instance i-0123456789abcdef0, zone 1, partition 3, color 0, report key SHA-256 of its 32 bytes deb0e38ced1e41de6f92e70e80c418d2d356afaaa99e26f5939dbc7d3ef4772a, request key SHA-256 of its 32 bytes bb391415c05e39d77ca17381d3be3f7d0cd5e5332e5a579311adaa0aa62106e9; host 11 report key replaced, SHA-256 of its 32 bytes 3af805c48a2c0ebeed554ca823ab935ac1be570533b651122cf517791fa1561c; shard 2 layout changed, units 64 -> 128; shard 4 added, units 64, slots 3, slot_units 3, entries 64; shard 3 removed; 131 of at most 4096 hosts listed
   kestrike-reconciler: candidate /etc/kestrike-reconciler/directory/directory.json.new: SHA-256 of its bytes e3e8009b5fe9cae44b50423c3064074c4c8de019577af73bc20a69bc8858de5c
-  kestrike-reconciler: candidate /etc/kestrike-reconciler/directory/directory.json: a loop that last admitted directory file /etc/kestrike-reconciler/directory/directory.json admits it: it repeats version 7, with the same listing and keys
+  kestrike-reconciler: candidate /etc/kestrike-reconciler/directory/directory.json: zone 1; a loop that last admitted directory file /etc/kestrike-reconciler/directory/directory.json admits it: it repeats version 7, with the same listing and keys
   ```
+
+  Where the candidate adds a host whose `zone` is another than the file's,
+  or sets such a host `active`, `check` prints one line more for each such
+  host, between its two lines, as
+  `kestrike-reconciler: candidate <path>: host 13 is added with zone 2, another zone than the directory file's zone 1`,
+  and exits 0 all the same: a directory file may list hosts of other zones.
+  The digest's line stays the last, and `install` prints its two lines
+  alone.
 
   A phrase names the version, `zone_hold`, `host_roles_max`, a host added
   with its instance and placement, a host's state, partition, color and
@@ -356,7 +369,7 @@ configuration, and no command ends by that signal.
   `--prior`, the candidate is the zone's first file. `check` exits 0 and
   its first line lists the whole candidate, each host with the digests of
   its two keys and each shard with its layout:
-  `no directory file stands at <path>, so the candidate is compared with no earlier directory and passes the directory file's checks: version 1; zone_hold false; host_roles_max 10; host 11 listed, active, instance i-0123456789abcdef0, zone 1, partition 1, color 0, report key SHA-256 of its 32 bytes <digest>, request key SHA-256 of its 32 bytes <digest>; shard 1 listed, units 64, slots 3, slot_units 3, entries 64`.
+  `zone 1; no directory file stands at <path>, so the candidate is compared with no earlier directory and passes the directory file's checks: version 1; zone_hold false; host_roles_max 10; host 11 listed, active, instance i-0123456789abcdef0, zone 1, partition 1, color 0, report key SHA-256 of its 32 bytes <digest>, request key SHA-256 of its 32 bytes <digest>; shard 1 listed, units 64, slots 3, slot_units 3, entries 64`.
   Hold every value of that line to the approved one: each later version
   keeps a host's instance and zone and keeps a retired host retired, so no
   later edit sets right a wrong instance, two instances exchanged or a
@@ -379,9 +392,32 @@ configuration, and no command ends by that signal.
   They also refuse a `--retire` that names any other host. The refusal
   names each host:
   ``refused by the retirement rule: it sets host 13 to `retired` and no `--retire 13` names that host; every later directory keeps a retired host retired``.
+  Where the candidate is compared with an earlier directory, the
+  configured file or the kept copy of `--prior`, both commands also read
+  the state that directory lists for the host. A host it lists `draining`
+  is retired under `--retire <host>` alone, which is the planned road:
+  [RB-host-replacement](../runbooks/failover/RB-host-replacement.md) drains
+  the host in step 1 and retires it in step 4. A host it lists `active`,
+  and a host it does not list, is refused unless the command line names
+  the host a second time with `--lost <host>`:
+  ``refused by the retirement rule: it sets host 12 to `retired`, which the compared directory does not list `draining`, and no `--lost 12` names that host; every later directory keeps a retired host retired``.
+  So a retirement that carries the number of a serving neighbour in the
+  edit and behind `--retire` stops at the neighbour's `active`. `--lost`
+  is the word for a host that was lost with no drain and whose instance
+  reads terminated. Neither command reads an instance, so the first line
+  then holds one phrase more, ahead of the count, which names the instance
+  that the directory lists for the number:
+  ``host 12 is retired with no drain under `--lost 12`, the word for a host whose instance i-0123456789abcdef0 reads terminated; this command reads no instance``.
+  Hold that instance to the one whose end was read. Both commands refuse a
+  `--lost` that names any other host, a host that the compared directory
+  lists `draining` among them, and each `--lost` under a first file or
+  `--uncompared`, where no earlier directory lists a state:
+  ``refused by the retirement rule: `--lost 12` names a host that it does not set to `retired` over a compared directory that does not list it `draining`; every later directory keeps a retired host retired``.
+  One refusal holds every part of both rules that the command line fails.
   The directory file lists hosts and shards and no owner, and neither
-  command reads the store, so neither knows which shards a host owns: the
-  rule holds for every retirement. A host that is retired while it owns a
+  command reads the store, so neither knows which shards a host owns:
+  `--retire` is asked for every retirement, and the state that the compared
+  directory lists is the one fact of a host that they read. A host that is retired while it owns a
   shard of single reach leaves that shard's row of the status document as
   it read before the edit and fires no alarm of its own, so read the shard
   records that name the host owner ahead of the retirement, as
@@ -390,7 +426,7 @@ configuration, and no command ends by that signal.
 
   `--uncompared` admits a candidate over a compared file that fails a
   check, as a unit stopped at its start over such a file needs. The first
-  line then reads the `uncompared: ...` words below, then
+  line then reads, behind the zone, the `uncompared: ...` words below, then
   ``; under `--uncompared` the candidate is compared with no earlier directory and passes the directory file's checks: ``
   and the candidate's whole listing. Over a compared file that passes its
   checks, and over a configured path with no entry, the word is refused,
@@ -446,7 +482,7 @@ configuration, and no command ends by that signal.
   those bytes have another SHA-256 than `--sha256` names, reads the
   configured file through the directory it holds open, and judges the
   candidate by the function `check` calls, under the same `--prior`,
-  `--retire` and `--uncompared`. It judges against the configured file as
+  `--retire`, `--lost` and `--uncompared`. It judges against the configured file as
   it stands and not against the file `check` read: it refuses a candidate
   that does not follow that file, as one made from the file before an
   equal or higher version, and it admits a candidate that still follows
@@ -2106,7 +2142,7 @@ measurement of a table.
 | --- | --- |
 | 0 | `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, `verdict` read the zone's volumes complete, whatever the verdicts it printed, `check` read a candidate that a loop admits behind the file it was compared with, or as a zone's first file where the configured path holds no entry, `install` put such a candidate at the configured path and synced its directory, `marks` printed the marks of a watermark file, `--version` printed a recorded revision, `--help` or `-h` printed the usage, or `format-set` printed the set its executable's build declares. For `init`, `verdict`, `check` and `install`, standard output took the report. |
 | 1 | `--version` of a build that recorded no revision, a version text, a help text or the lines of `marks` that standard output refused, or a report of `init`, `check`, `install` or a `verdict` with a complete read that standard output refused: the line reads `kestrike-reconciler: standard output: <error>`, and the command's work stands as at exit 0 ([Commands](#commands)). Otherwise: the store table failed to open (its `DescribeTable` call failed, returned an error or an unusable reply, or the table client's draw from the operating system's entropy failed; `DescribeTable reply is unusable` is the line for a table that is not keyed by one `HASH` key `pk` of type `S`, or that lists a replica, and the unit starts the service again 75 s behind each such exit until the table is made as the `table` row of [Configuration file](#configuration-file) states), the core limit failed to set, the signal handlers failed to install (the program sets the file size signal's action at its start; where that fails every command, `format-set` among them, first writes the line `kestrike-reconciler: signal handlers: <error>` to standard error and exits 1 once that write returns, with no set), the boot clock failed to read, or the status writer's draw from the operating system's entropy failed. A boot clock that fails to read at the end of the withdrawing tick is named on standard error and the run exits 3. `verdict` reads the boot clock once, ahead of its one read, and exits 1 with no line on standard output when that fails. |
-| 2 | The command line, the configuration or a file it names failed a check, the zone name does not extend the region's name, or the path of an input file passes the state directory or a symbolic link of procfs (`init`, `run`). For `check` and `install`: the candidate failed a check of the directory file, the file it is compared with failed one and no `--uncompared` stands, the loop's succession rule refuses the candidate behind that file, the candidate sets a host to `retired` that no `--retire` names or a `--retire` names another host, or `--uncompared` stands over a compared file that fails no check. For `check` and `install` also: `--prior` beside `--uncompared`, a `--prior` whose bytes have another digest than `--prior-sha256` names or that the configured file follows, a first or uncompared candidate that a start refuses for its shard count, a configured path in the state directory, or a state directory that stands and cannot be read. For `install` also: the configuration names another directory file than `--directory`, or the lock file is absent, is no regular file, or is the candidate or the configured file. Behind each of `install`'s, the configured name holds what it held. For `marks`: the file is refused as an input file is, is longer than a watermark file can be, does not decode as a watermark, or states a format version that the build does not read ([Commands](#commands)). For `format-set`: it could not read its executable, and then prints no set, or could not write its set. |
+| 2 | The command line, the configuration or a file it names failed a check, the zone name does not extend the region's name, or the path of an input file passes the state directory or a symbolic link of procfs (`init`, `run`). For `check` and `install`: the candidate failed a check of the directory file, the file it is compared with failed one and no `--uncompared` stands, the loop's succession rule refuses the candidate behind that file, the candidate sets a host to `retired` that no `--retire` names or a `--retire` names another host, it retires a host that the compared directory does not list `draining` and that no `--lost` names or a `--lost` names another host, or `--uncompared` stands over a compared file that fails no check. For `check` and `install` also: `--prior` beside `--uncompared`, a `--prior` whose bytes have another digest than `--prior-sha256` names or that the configured file follows, a first or uncompared candidate that a start refuses for its shard count, a configured path in the state directory, or a state directory that stands and cannot be read. For `install` also: the configuration names another directory file than `--directory`, or the lock file is absent, is no regular file, or is the candidate or the configured file. Behind each of `install`'s, the configured name holds what it held. For `marks`: the file is refused as an input file is, is longer than a watermark file can be, does not decode as a watermark, or states a format version that the build does not read ([Commands](#commands)). For `format-set`: it could not read its executable, and then prints no set, or could not write its set. |
 | 3 | The store client withdrew (`ClientWithdrawn`) under its alarm: `Regression` (a record's version or value fell below its mark, or a marked record was absent), `Checkpoint` (at the adopted checkpoint's generation, a shard record named an earlier `(session, capture)`, the adopted `(session, capture)` with another slot or unit count, or no checkpoint in a form other than the cold fallback's clear; or, at the marked version, a shard record's checkpoint presence differed from the one the client last observed; or, above the marked version, a shard record named no checkpoint at the generation of the checkpoint the client last observed, either in a form other than that checkpoint's clear or with a version that rose over the mark by no more than its `E` did; the client's watermark log holds the last observed checkpoint with the record's mark, so a client that reopens on the log holds a record to it; the check holds that observation and the record it reads and no version between them, so a client whose last read stands below two writes that a faulty store both applied on one version admits a drop that erased the later writer's checkpoint, which ends at the version and the record of the observed checkpoint's own clear), `Log` (the watermark failed to record, or a batch unwound) or `Namespace` (a record named another store instance). Inspect the store before a restart; the watermark keeps the marks the client raised. A watermark write that fails prints its error once on standard error, ahead of the tick's status line, as `the watermark did not record: Input/output error (os error 5)`. The error is the failed write's own. It ends with the operating system's words where a system call failed, as for a failing disk, a full disk (`No space left on device (os error 28)`), a read-only file system (`Read-only file system (os error 30)`), the descriptor limit (`Too many open files (os error 24)`) or a name `watermark` that is gone (`No such file or directory (os error 2)`), and it reads `the watermark file has more than one hard link` for a second name, `the file watermark stands on another mount (mount ID <m>) than its directory (mount ID <n>)` for a cover, `invalid data` where the file has another length than the run gave it, and `entity not found` where the name holds another file than the one the run wrote. Where it reads `invalid data`, another writer changed the file, and the file can lack the marks the client raised. |
 | 4 | The state directory failed a check, another process holds its lock, it holds no watermark (`run`: an empty directory reads ``no watermark is recorded; run `init` ...``, and one that holds another entry reads `the directory holds no watermark and holds another entry, ...`, the line `init` prints for the same directory, which `init` refuses too), already holds one or holds another entry without one (`init`), the lookup of a name the service writes there failed while the start held the input files to it (`init`, `run`), the recorded watermark failed to reload or states a format version that the build does not read, or a status failed to publish into it on a tick after which the store client reads admitted. The line reads `state directory <path>: <cause>` with the configured path, for `run` as for `init`. A `watermark` that the load or the reload refused reads as the file `watermark` with the condition the read met: `is no regular file`, `is longer than a watermark file can be, or its read ended short of its length`, `does not decode as a watermark`, or, behind a colon, `format version <found>, this build reads versions 2 and 3; run the binary that wrote it; the file stands as it was written` for a header that states a version the build does not read; one of another owner or mode reads `the watermark file is not a regular file of this user with mode 0600`, and one with a second name reads `the watermark file has more than one hard link`. A directory at the name `watermark` reads `is no regular file` where a start's load meets it, ahead of the table's open; a directory that took the name behind the load reads `the file `watermark`: Is a directory (os error 21)` behind the path at the reload, once the table is open, since the reload opens the file for writing. An error of the operating system at the load or the reload reads `the file `watermark`: <error>` in the same place, as `the file `watermark`: Permission denied (os error 13)` for a file of mode 000. A `watermark.tmp` that the open keeps reads `kept the staging entry "watermark.tmp" in <path>: <cause>` with the step that the open's one load of the `watermark` picks, or with the placement text or the read's own error in the step's place ([Commands](#commands)). An entry at `watermark.displaced` that the reload does not remove reads `the displaced name "watermark.displaced" holds an entry, and this write changed nothing: ...`, the record writer's line, once the table is open ([Commands](#commands)). A publish that fails on the withdrawing tick is named on standard error and the run exits 3. |
 | 5 | `verdict` read the zone's volumes incomplete: the listing failed, or it named a volume in two forms, two rows of one volume that differ ([Verdict output](#verdict-output)). The first line reads `volumes=incomplete` and no volume line follows; one line on standard error names the first failure of a listing that failed. |

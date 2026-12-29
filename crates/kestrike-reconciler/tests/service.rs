@@ -1270,9 +1270,10 @@ mod init {
         kestrike-reconciler verdict --config <file>\n       \
         kestrike-reconciler marks <file>\n       \
         kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 <digest>] \
-        [--retire <host>]... [--uncompared]\n       \
+        [--retire <host>]... [--lost <host>]... [--uncompared]\n       \
         kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> \
-        --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n       \
+        --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--lost <host>]... \
+        [--uncompared]\n       \
         kestrike-reconciler format-set\n";
 
     #[test]
@@ -1664,10 +1665,10 @@ mod format_set {
              kestrike-reconciler verdict --config <file>\n       \
              kestrike-reconciler marks <file>\n       \
              kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 \
-             <digest>] [--retire <host>]... [--uncompared]\n       \
+             <digest>] [--retire <host>]... [--lost <host>]... [--uncompared]\n       \
              kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> \
              --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... \
-             [--uncompared]\n       \
+             [--lost <host>]... [--uncompared]\n       \
              kestrike-reconciler format-set\n"
         );
         let unknown = binary(&["build".as_ref()]);
@@ -1727,8 +1728,8 @@ mod check {
         let digest = sha256sum(&next);
         let line = |compared: &Path, phrases: &str| {
             format!(
-                "kestrike-reconciler: candidate {next}: a loop that last admitted directory file {} admits it: \
-                 {phrases}\nkestrike-reconciler: candidate {next}: SHA-256 of its bytes {digest}\n",
+                "kestrike-reconciler: candidate {next}: zone 1; a loop that last admitted directory file {} admits \
+                 it: {phrases}\nkestrike-reconciler: candidate {next}: SHA-256 of its bytes {digest}\n",
                 compared.display(),
                 next = next.display()
             )
@@ -1827,7 +1828,7 @@ mod check {
         assert_eq!(checked.status.code(), Some(0), "{}", stderr(&checked));
         assert!(checked.stderr.is_empty(), "{}", stderr(&checked));
         let first = format!(
-            "kestrike-reconciler: candidate {}: no directory file stands at {}, so the candidate is compared \
+            "kestrike-reconciler: candidate {}: zone 1; no directory file stands at {}, so the candidate is compared \
              with no earlier directory and passes the directory file's checks: version 1; zone_hold false; \
              host_roles_max 10;",
             candidate.display(),
@@ -1864,7 +1865,7 @@ mod check {
         assert_eq!(
             String::from_utf8_lossy(&admitted.stdout),
             format!(
-                "kestrike-reconciler: candidate {}: disks listed: 2; a loop that last admitted directory file {} \
+                "kestrike-reconciler: candidate {}: zone 1; disks listed: 2; a loop that last admitted directory file {} \
                  admits it: version 1 -> 2; disk vol-0a added, host 11, reach instance, units 8; disk vol-0b \
                  added, host 12, reach attached, units 9; 2 of at most 4096 hosts listed\n\
                  kestrike-reconciler: candidate {}: SHA-256 of its bytes {}\n",
@@ -1948,16 +1949,17 @@ mod check {
         let config = scratch.config(|_| {});
         let usage = "kestrike-reconciler: expected `--config <file> --candidate <file>` and then optional \
                      `--prior <file> --prior-sha256 <digest>`, `--retire <host>` for each host the edit \
-                     retires, and `--uncompared`, which excludes `--prior` after check\n\
+                     retires, `--lost <host>` beside it for each such host that the compared directory does \
+                     not list `draining`, and `--uncompared`, which excludes `--prior` after check\n\
                      usage: kestrike-reconciler init --config <file>\n       \
                      kestrike-reconciler run --config <file>\n       \
                      kestrike-reconciler verdict --config <file>\n       \
                      kestrike-reconciler marks <file>\n       \
                      kestrike-reconciler check --config <file> --candidate <file> [--prior <file> \
-                     --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n       \
+                     --prior-sha256 <digest>] [--retire <host>]... [--lost <host>]... [--uncompared]\n       \
                      kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock \
                      <file> --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... \
-                     [--uncompared]\n       \
+                     [--lost <host>]... [--uncompared]\n       \
                      kestrike-reconciler format-set\n";
         let candidate = scratch.path().join("directory.json");
         let (config, candidate) = (config.as_os_str(), candidate.as_os_str());
@@ -2708,7 +2710,7 @@ mod install {
         let next = site.scratch.write(NEW, &text(&raised));
         let line = |compared: &Path, phrases: &str| {
             format!(
-                "kestrike-reconciler: candidate {}: a loop that last admitted directory file {} admits it: version \
+                "kestrike-reconciler: candidate {}: zone 1; a loop that last admitted directory file {} admits it: version \
                  1 -> 2; zone_hold false -> true; {phrases}2 of at most 4096 hosts listed\n",
                 next.display(),
                 compared.display()
@@ -2725,6 +2727,220 @@ mod install {
         let installed = site.install(&next, &sha256sum(&next));
         assert_eq!(installed.status.code(), Some(0), "{}", stderr(&installed));
         assert!(out(&installed).starts_with(&undone), "{installed:?}");
+    }
+
+    /// The compared fixture lists hosts 11 and 12 of zone 1 as `active`.
+    #[test]
+    fn a_retirement_ends_at_2_by_name_for_a_host_never_drained_and_at_0_behind_a_drain_or_under_the_word_lost()
+     {
+        let site = site("retire-rows");
+        let edited = |version: u64, index: usize, state: &str| {
+            let current = fs::read_to_string(&site.configured).unwrap();
+            let mut directory: Value = serde_json::from_str(&current).unwrap();
+            directory["version"] = json!(version);
+            directory["hosts"][index]["state"] = json!(state);
+            site.scratch.write(NEW, &directory.to_string())
+        };
+        let run = |next: &Path, tail: &[&str]| {
+            let checked = site.check(next, tail);
+            let installed = site.command(next, &sha256sum(next)).args(tail).output();
+            (checked, installed.unwrap())
+        };
+        let named = |next: &Path| format!("kestrike-reconciler: candidate {}: ", next.display());
+        let unnamed = |host: u64| {
+            format!("it sets host {host} to `retired` and no `--retire {host}` names that host")
+        };
+        let unretired =
+            |host: u64| format!("`--retire {host}` names a host that it does not set to `retired`");
+        let undrained = |host: u64| {
+            format!(
+                "it sets host {host} to `retired`, which the compared directory does not list `draining`, and no \
+                 `--lost {host}` names that host"
+            )
+        };
+        let refused = |index: usize, tail: &[&str], parts: &[String]| {
+            let former = fs::read(&site.configured).unwrap();
+            let next = edited(2, index, "retired");
+            let (checked, installed) = run(&next, tail);
+            let rule = format!(
+                "{}refused by the retirement rule: {}; every later directory keeps a retired host retired",
+                named(&next),
+                parts.join("; ")
+            );
+            assert_eq!(checked.status.code(), Some(2), "{tail:?}");
+            assert_eq!(stderr(&checked), format!("{rule}\n"), "{tail:?}");
+            assert_eq!(installed.status.code(), Some(2), "{tail:?}");
+            assert_eq!(stderr(&installed), format!("{rule}; {}", site.stood()));
+            assert!(checked.stdout.is_empty() && installed.stdout.is_empty());
+            assert_eq!(fs::read(&site.configured).unwrap(), former, "{tail:?}");
+        };
+        refused(0, &["--retire", "11"], &[undrained(11)]);
+        refused(
+            1,
+            &["--retire", "11"],
+            &[unnamed(12), unretired(11), undrained(12)],
+        );
+        refused(
+            0,
+            &["--retire", "12"],
+            &[unnamed(11), unretired(12), undrained(11)],
+        );
+        refused(1, &["--retire", "12"], &[undrained(12)]);
+        let admitted = |next: &Path, tail: &[&str], phrases: &str| {
+            let (checked, installed) = run(next, tail);
+            let line = format!(
+                "{}zone 1; a loop that last admitted directory file {} admits it: {phrases}; 2 of at most 4096 \
+                 hosts listed\n",
+                named(next),
+                site.configured.display()
+            );
+            assert_eq!(checked.status.code(), Some(0), "{}", stderr(&checked));
+            assert!(out(&checked).starts_with(&line), "{}", out(&checked));
+            assert_eq!(installed.status.code(), Some(0), "{}", stderr(&installed));
+            assert!(out(&installed).starts_with(&line), "{}", out(&installed));
+        };
+        let drain = edited(2, 0, "draining");
+        admitted(
+            &drain,
+            &[],
+            "version 1 -> 2; host 11 state active -> draining",
+        );
+        let neighbour = edited(3, 1, "retired");
+        let (checked, _) = run(&neighbour, &["--retire", "12"]);
+        assert_eq!(checked.status.code(), Some(2));
+        assert!(
+            stderr(&checked).contains(&undrained(12)),
+            "{}",
+            stderr(&checked)
+        );
+        let retire = edited(3, 0, "retired");
+        let tail = ["--retire", "11"];
+        admitted(
+            &retire,
+            &tail,
+            "version 2 -> 3; host 11 state draining -> retired",
+        );
+        let lost = edited(4, 1, "retired");
+        let tail = ["--retire", "12", "--lost", "12"];
+        let phrases = "version 3 -> 4; host 12 state active -> retired; host 12 is retired with no drain under \
+                       `--lost 12`, the word for a host whose instance i-0000000000000000c reads terminated; this \
+                       command reads no instance";
+        admitted(&lost, &tail, phrases);
+    }
+
+    #[test]
+    fn check_and_install_open_their_first_line_with_the_zone_of_the_directory_they_judge() {
+        let mut site = site("zone-line");
+        site.config = site.scratch.config(|config| config["zone"] = json!(2));
+        let neighbour = |directory: &mut Value| {
+            directory["zone"] = json!(2);
+            for (host, instance, digits) in [
+                (21, "i-0000000000000000d", ["5", "7"]),
+                (22, "i-0000000000000000e", ["6", "8"]),
+            ] {
+                directory["hosts"].as_array_mut().unwrap().push(json!({
+                    "host": host, "instance": instance, "zone": 2, "partition": 1, "color": 0, "state": "active"
+                }));
+                for (list, digit) in ["report_keys", "request_keys"].into_iter().zip(digits) {
+                    let key = json!({ "host": host, "key": digit.repeat(64) });
+                    directory[list].as_array_mut().unwrap().push(key);
+                }
+            }
+        };
+        site.scratch.directory(neighbour);
+        let next = site.scratch.write(
+            NEW,
+            &text(&|directory| {
+                neighbour(directory);
+                directory["version"] = json!(2);
+                directory["hosts"][0]["state"] = json!("draining");
+            }),
+        );
+        let line = format!(
+            "kestrike-reconciler: candidate {}: zone 2; a loop that last admitted directory file {} admits it: \
+             version 1 -> 2; host 11 state active -> draining; 4 of at most 4096 hosts listed\n",
+            next.display(),
+            site.configured.display()
+        );
+        let checked = site.check(&next, &[]);
+        assert_eq!(checked.status.code(), Some(0), "{}", stderr(&checked));
+        assert!(out(&checked).starts_with(&line), "{}", out(&checked));
+        let installed = site.install(&next, &sha256sum(&next));
+        assert_eq!(installed.status.code(), Some(0), "{}", stderr(&installed));
+        assert!(out(&installed).starts_with(&line), "{}", out(&installed));
+        let again = site.check(&next, &[]);
+        assert!(
+            out(&again).contains(": zone 2; a loop that last admitted directory file "),
+            "{}",
+            out(&again)
+        );
+        fs::remove_file(&site.configured).unwrap();
+        let first = site.check(&next, &[]);
+        assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
+        let opens = format!(
+            "kestrike-reconciler: candidate {}: zone 2; no directory file stands at ",
+            next.display()
+        );
+        assert!(out(&first).starts_with(&opens), "{}", out(&first));
+    }
+
+    #[test]
+    fn check_prints_a_line_of_its_own_for_a_host_of_another_zone_that_an_edit_adds_or_sets_active()
+    {
+        let added = |zone: u64, state: &'static str, version: u64| {
+            text(&move |directory| {
+                directory["version"] = json!(version);
+                directory["hosts"].as_array_mut().unwrap().push(json!({
+                    "host": 13, "instance": "i-0000000000000000d", "zone": zone, "partition": 3, "color": 0,
+                    "state": state
+                }));
+                for (list, digit) in [("report_keys", "3"), ("request_keys", "4")] {
+                    let key = json!({ "host": 13, "key": digit.repeat(64) });
+                    directory[list].as_array_mut().unwrap().push(key);
+                }
+            })
+        };
+        let lines = |site: &Site, next: &Path| {
+            let checked = site.check(next, &[]);
+            assert_eq!(checked.status.code(), Some(0), "{}", stderr(&checked));
+            assert!(checked.stderr.is_empty(), "{}", stderr(&checked));
+            let named = format!("kestrike-reconciler: candidate {}: ", next.display());
+            let printed = out(&checked);
+            let lines: Vec<String> = printed
+                .lines()
+                .map(|line| line.strip_prefix(&named).expect(line).to_owned())
+                .collect();
+            assert!(
+                lines[0].starts_with("zone 1; a loop that last admitted "),
+                "{printed}"
+            );
+            let digest = format!("SHA-256 of its bytes {}", sha256sum(next));
+            assert_eq!(lines.last(), Some(&digest), "{printed}");
+            lines[1..lines.len() - 1].to_vec()
+        };
+        let site = site("zone-of-a-host");
+        let other = site.scratch.write(NEW, &added(2, "draining", 2));
+        let listed = "host 13 is added with zone 2, another zone than the directory file's zone 1";
+        assert_eq!(lines(&site, &other), [listed]);
+        let installed = site.install(&other, &sha256sum(&other));
+        assert_eq!(installed.status.code(), Some(0), "{}", stderr(&installed));
+        assert_eq!(out(&installed).lines().count(), 2, "{}", out(&installed));
+        let active = site.scratch.write(NEW, &added(2, "active", 3));
+        let set =
+            "host 13 is set to `active` with zone 2, another zone than the directory file's zone 1";
+        assert_eq!(lines(&site, &active), [set]);
+        let held = site.scratch.write(
+            NEW,
+            &text(&|directory| {
+                let mut next: Value = serde_json::from_str(&added(2, "draining", 3)).unwrap();
+                next["zone_hold"] = json!(true);
+                *directory = next;
+            }),
+        );
+        assert_eq!(lines(&site, &held), [""; 0]);
+        let inside = self::site("zone-of-its-own-host");
+        let own = inside.scratch.write(NEW, &added(1, "draining", 2));
+        assert_eq!(lines(&inside, &own), [""; 0]);
     }
 
     #[test]
@@ -2749,7 +2965,7 @@ mod install {
                        bytes 3af805c48a2c0ebeed554ca823ab935ac1be570533b651122cf517791fa1561c; shard 2 layout \
                        changed, units 64 -> 128; 2 of at most 4096 hosts listed";
         let line = format!(
-            "kestrike-reconciler: candidate {}: a loop that last admitted directory file {} admits it: {phrases}\n",
+            "kestrike-reconciler: candidate {}: zone 1; a loop that last admitted directory file {} admits it: {phrases}\n",
             next.display(),
             site.configured.display()
         );
