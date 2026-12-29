@@ -6602,9 +6602,6 @@ fn an_exit_that_meets(asks: Asks, meets: Meets) -> Met {
 
 type Looks = dyn Fn(&TestOwner<'_>, &mut TestDuties<'_>);
 
-/// The log's head above the checkpoint's cut in blocks, at the exit's request and behind the pass it drops. The
-/// admission of the exit waits until `admits` runs, on the turn that finds the head `behind` blocks above the cut.
-/// The capture's `lets` stands at `lets`.
 struct Gap {
     met: u64,
     behind: u64,
@@ -7233,9 +7230,6 @@ fn a_request_accepted_behind_a_pause_counts_its_deadline_from_its_receipt() {
     );
 }
 
-/// Runs [`an_exit_that_meets`] with the head at half of the region above the checkpoint's cut as the exit meets the
-/// pass at `meets`, and `behind` blocks above it when the exit's admission is given. A pass lets in `lets` blocks. `looks` runs
-/// on that turn.
 fn an_exit_whose_log_goes_on(
     (asks, meets): (Asks, Meets),
     (behind, lets): (u64, u64),
@@ -7254,15 +7248,11 @@ fn an_exit_whose_log_goes_on(
     an_exit_that_meets_under(asks, meets, Some(next), 0, Some(gap))
 }
 
-/// The most blocks above the cut under which a kept checkpoint leaves the next tenure the room for a pass that lets
-/// in the whole region.
 fn kept_reach() -> u64 {
     let half = crate::storage::warm_sim::region() / 2;
     2 * half - half / 2
 }
 
-/// The passes that the tenure published and abandoned, where the exit's log goes on to `behind` blocks above the cut
-/// and a pass lets in the whole region.
 fn passes_beside(asks: Asks, meets: Meets, behind: u64) -> (u64, u64) {
     let region = crate::storage::warm_sim::region();
     let met = an_exit_whose_log_goes_on((asks, meets), (behind, region), |_, _| {});
