@@ -7642,7 +7642,7 @@ fn an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_015_entries_in_it
         Attached::attach_charge(&storage, &arena, &disk, &*clock, authority, depth, TICK).unwrap()
     };
     let pages = NonZeroU16::new(2_691).unwrap();
-    let reserved = |entries: u64| {
+    let covered = |entries: u64| {
         let mut values = vec![CoveragePage::default(); usize::from(pages.get())];
         for entry in 0..entries {
             let mut bytes = [0; ENTRY_LEN];
@@ -7650,9 +7650,16 @@ fn an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_015_entries_in_it
             let page = page_of(bytes.first_chunk().unwrap(), pages);
             (values[usize::from(page)].entries).extend_from_slice(&bytes);
         }
-        warm(Coverage::of_pages(pages, &values))
+        Coverage::of_pages(pages, &values)
     };
-    let (held, over) = (reserved(3_670_015), reserved(3_670_016));
+    let (small, doubled) = (covered(3_670_015), covered(3_670_016));
+    assert!(
+        2 * doubled.heap_bytes() > 3 * small.heap_bytes(),
+        "premise: one entry more doubles the coverage's table: {} and {} bytes",
+        small.heap_bytes(),
+        doubled.heap_bytes()
+    );
+    let (held, over) = (warm(small), warm(doubled));
     let (full, past) = (charge(&held), charge(&over));
     let cold = charge(&ServingAuthority::fixture());
 

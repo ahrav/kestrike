@@ -1434,6 +1434,9 @@ impl Coverage {
             page_bytes: usize::MAX,
         };
         let mut coverage = Self::new(pages, unbounded);
+        // One reservation for every page's entries, as a tenure's fence makes it, so the table's size follows the
+        // count of the entries and not the order in which the pages are absorbed.
+        coverage.reserve_for(values);
         for (page, value) in (0..).zip(values) {
             assert!(coverage.absorb(page, value), "page {page} absorbs");
         }
