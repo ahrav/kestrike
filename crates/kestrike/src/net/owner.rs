@@ -2867,6 +2867,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             reports_late: Some(u32::try_from(late).unwrap_or(u32::MAX)),
             read_errors: Some(crate::failover::report::command_errors(reads.read_errors)),
             write_errors: Some(crate::failover::report::command_errors(reads.write_errors)),
+            read_failed: None,
+            write_failed: None,
+            holds_refused: None,
+            holdings: crate::failover::report::Holdings::UNAVAILABLE,
         })
     }
 
