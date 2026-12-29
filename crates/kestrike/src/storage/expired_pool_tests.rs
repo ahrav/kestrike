@@ -25,8 +25,18 @@ fn lay(storage: &Storage<TestPlatform>, n: usize, bytes: usize, deadline: u64) -
     (id.slot_index(), held_units(storage, id).0)
 }
 
-fn expired_pool(free: usize) -> (Storage<TestPlatform>, Vec<(usize, u64)>) {
-    let storage = full_volume(RESIDENTS + 1, RESIDENTS);
+/// The slot, the unit and the key number of each resident, in the slots' order.
+type Standing = Vec<(usize, u64, usize)>;
+
+fn expired_pool(free: usize) -> (Storage<TestPlatform>, Standing) {
+    let pool = drawn_pool(free, ENDS_S * SECOND_NS, 1);
+    pool.0.platform.ticks(&[Some(ENDS_S * SECOND_NS)]);
+    pool
+}
+
+/// A pool whose low-unit mark is `marks` times its floor.
+fn drawn_pool(free: usize, deadline: u64, marks: u64) -> (Storage<TestPlatform>, Standing) {
+    let storage = marked_volume(RESIDENTS + 1, RESIDENTS, 0, marks);
     let pairs = RESIDENTS / 2;
     for n in 0..pairs {
         lay(&storage, RESIDENTS + n, 2 * IO_UNIT - 300, u64::MAX);
@@ -42,7 +52,7 @@ fn expired_pool(free: usize) -> (Storage<TestPlatform>, Vec<(usize, u64)>) {
         let _ = storage.certify(&mut work()).unwrap();
         storage.service(&mut work()).unwrap();
         for n in [2 * turn, 2 * turn + 1] {
-            laid.push((n, lay(&storage, n, 100, ENDS_S * SECOND_NS)));
+            laid.push((n, lay(&storage, n, 100, deadline)));
         }
     }
     let mut keys: Vec<usize> = (0..RESIDENTS).collect();
@@ -55,14 +65,13 @@ fn expired_pool(free: usize) -> (Storage<TestPlatform>, Vec<(usize, u64)>) {
     let _ = storage.certify(&mut work()).unwrap();
     storage.service(&mut work()).unwrap();
     let gone: std::collections::HashSet<usize> = keys[..free].iter().copied().collect();
-    let mut standing: Vec<(usize, u64)> = laid
+    let mut standing: Standing = laid
         .into_iter()
         .filter(|(n, _)| !gone.contains(n))
-        .map(|(_, place)| place)
+        .map(|(n, (slot, unit))| (slot, unit, n))
         .collect();
     standing.sort_unstable();
     assert_eq!(storage.maintain_totals().evicted, 0);
-    storage.platform.ticks(&[Some(ENDS_S * SECOND_NS)]);
     (storage, standing)
 }
 
@@ -93,7 +102,7 @@ fn a_largest_fill_over_a_pool_of_residents_past_their_lifetime_gets_its_run_insi
     let first: Vec<u64> = standing
         .iter()
         .take(HOLD as usize)
-        .map(|(_, unit)| *unit)
+        .map(|(_, unit, _)| *unit)
         .collect();
     assert!(
         longest_run(first) + 2 * (at_rest.longest_run as usize) < LARGEST_UNITS,
@@ -214,5 +223,288 @@ fn a_largest_fill_gets_its_run_inside_the_owner_s_hold_while_small_fills_and_exp
          evicted by place. The wrong form leaves the Expiry stage out while the window has its span chosen",
         totals.expired,
         totals.placed
+    );
+}
+
+#[test]
+fn a_largest_fill_over_living_residents_gets_its_run_inside_the_owner_s_hold_while_the_count_lies_under_the_mark()
+ {
+    let (storage, _) = drawn_pool(8, u64::MAX, 4);
+    let at_rest = storage.domain_report().unwrap();
+    assert!(
+        at_rest.free_units < at_rest.low_units
+            && at_rest.free_slots >= at_rest.min_free_slots
+            && at_rest.longest_run < LARGEST_UNITS as u64,
+        "premise: the count lies under the mark, the slots meet their floor and no run stands: {at_rest:?}"
+    );
+    let least = storage.maintain_minimum();
+    let bytes = FOUR_SIZES[3];
+    let mut claimed = storage.reserve(Some(0), Some(bytes), &mut work());
+    assert_eq!(
+        claimed.as_ref().map(drop),
+        Err(&ReserveError::CleanReserve),
+        "premise: eight free units hold no room for the fill"
+    );
+    let mut held = 0;
+    while claimed.is_err() && held < HOLD {
+        let maintained = storage.maintain(&mut WorkBudget::new(least));
+        assert!(matches!(maintained, Ok(Maintained::Open(_))));
+        held += 1;
+        claimed = storage.reserve(Some(0), Some(bytes), &mut work());
+    }
+    let (totals, at) = (storage.maintain_totals(), storage.domain_report().unwrap());
+    assert!(
+        claimed.is_ok(),
+        "no run of {LARGEST_UNITS} units behind {HOLD} calls, {} residents evicted, {} of them by place, {} units \
+         free under a mark of {}. The wrong form gives each call to the policy's hand while the count lies under \
+         the mark, and its victims of one unit lie apart: {at:?}",
+        totals.evicted,
+        totals.placed,
+        at.free_units,
+        at.low_units
+    );
+    assert!(
+        at.free_units < at.low_units && totals.evicted <= 4 * LARGEST_UNITS as u64,
+        "the run stands behind {held} calls for {} victims, {} of them by place, with {} units free under a mark \
+         of {}",
+        totals.evicted,
+        totals.placed,
+        at.free_units,
+        at.low_units
+    );
+}
+
+#[test]
+fn a_call_under_the_mark_is_the_policy_s_while_the_window_rests() {
+    let (storage, standing) = drawn_pool(100, u64::MAX, 1);
+    let at_rest = storage.domain_report().unwrap();
+    let payload = at_rest.free_units + at_rest.used_units;
+    let resident: std::collections::HashMap<u64, usize> =
+        standing.iter().map(|&(_, unit, n)| (unit, n)).collect();
+    let (mut at, mut run, mut open) = (0, 0, None);
+    for unit in 0..=payload {
+        match (resident.contains_key(&unit) || unit == payload, open) {
+            (false, None) => open = Some(unit),
+            (true, Some(start)) => {
+                if unit - start > run {
+                    (at, run) = (start, unit - start);
+                }
+                open = None;
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        at_rest.free_units < at_rest.low_units && run == at_rest.longest_run && run < 8,
+        "premise: 100 free units lie under the mark in runs of {run} at the most: {at_rest:?}"
+    );
+    let wide = LARGEST_UNITS as u64;
+    let beside = [at.checked_sub(1), Some(at + run)];
+    let spans = (0..6)
+        .map(|span| (span * wide..(span + 1) * wide).find(|unit| resident.contains_key(unit)));
+    let mut reader = storage.register().unwrap();
+    let leases: Vec<_> = beside
+        .into_iter()
+        .chain(spans)
+        .flatten()
+        .filter_map(|unit| resident.get(&unit))
+        .map(|&n| reader.lookup(&numbered(n), RETRIES, &mut work()))
+        .collect();
+    assert!(
+        leases.len() >= 7 && leases.iter().all(Result::is_ok),
+        "premise: a lease stands on each side of the longest free run and in each of the round's six other spans"
+    );
+    let claimed = storage.reserve(Some(0), Some(FOUR_SIZES[3]), &mut work());
+    assert_eq!(
+        claimed.as_ref().map(drop),
+        Err(&ReserveError::PayloadFull),
+        "premise: the fill finds no run"
+    );
+    let least = storage.maintain_minimum();
+    let call = || match storage.maintain(&mut WorkBudget::new(least)) {
+        Ok(Maintained::Open(report)) => report,
+        other => panic!("an open call: {other:?}"),
+    };
+    let rests = (0..200).any(|_| call().window_resting);
+    let before = storage.maintain_totals();
+    assert!(
+        rests && before.evicted == 0,
+        "premise: the window's rounds find a lease in every position and it rests, with no victim: {before:?}"
+    );
+    for _ in 0..REST_CALLS {
+        call();
+    }
+    let behind = storage.maintain_totals();
+    assert!(
+        behind.evicted > 0 && behind.placed == 0,
+        "{} victims in the twelve calls of the window's rest, {} of them by place. The wrong form gives the \
+         resting window each call under the mark, so no resident leaves for the free units",
+        behind.evicted,
+        behind.placed
+    );
+    drop(leases);
+    let mut calls = 0;
+    while storage.maintain_totals().placed == 0 && calls < 100 {
+        call();
+        calls += 1;
+    }
+    let at = storage.domain_report().unwrap();
+    assert!(
+        storage.maintain_totals().placed > 0 && at.free_units < at.low_units,
+        "no victim by place in the {calls} calls behind the rest's twelve, with {} units free under a mark of {}. \
+         The wrong form counts the rest in the window's own steps alone, so it lasts until the policy has \
+         refilled the mark",
+        at.free_units,
+        at.low_units
+    );
+}
+
+const HOLES: usize = 800;
+const THREE_SIZES: [usize; 3] = [FOUR_SIZES[0], FOUR_SIZES[1], FOUR_SIZES[2]];
+
+/// 2,000 times a resident of two, of three and of four units and one of one unit, in the order of place. A drawn
+/// order then replaces each of the 6,000 larger residents by one of its size at its place, and the residents of one
+/// unit leave but the last: 1,999 free units stand in holes of one unit, and one more at the volume's end.
+fn three_sizes_between_holes() -> Storage<TestPlatform> {
+    const TURNS: usize = 2_000;
+    let storage = marked_volume(10 * TURNS + 1, 4 * TURNS, 0, 1);
+    let sizes = [THREE_SIZES[0], THREE_SIZES[1], THREE_SIZES[2], 100];
+    for n in 0..4 * TURNS {
+        lay(&storage, n, sizes[n % 4], u64::MAX);
+    }
+    let mut stream = SplitMix64::new(14);
+    let mut drawn: Vec<usize> = (0..4 * TURNS).filter(|n| n % 4 != 3).collect();
+    for at in (1..drawn.len()).rev() {
+        drawn.swap(at, stream.below(at as u64 + 1) as usize);
+    }
+    for &n in &drawn {
+        invalidate(&storage, &numbered(n)).unwrap();
+        let _ = storage.certify(&mut work()).unwrap();
+        storage.service(&mut work()).unwrap();
+        lay(&storage, 4 * TURNS + n, sizes[n % 4], u64::MAX);
+    }
+    for n in (3..4 * TURNS - 4).step_by(4) {
+        invalidate(&storage, &numbered(n)).unwrap();
+    }
+    for _ in 0..8 {
+        let _ = storage.certify(&mut work()).unwrap();
+        storage.service(&mut work()).unwrap();
+    }
+    assert_eq!(storage.maintain_totals().evicted, 0);
+    storage
+}
+
+#[test]
+fn fills_of_three_sizes_find_two_runs_a_call_while_the_free_units_that_meet_the_mark_are_holes_of_one_unit()
+ {
+    const TURNS: usize = 400;
+    let storage = three_sizes_between_holes();
+    let at_rest = storage.domain_report().unwrap();
+    assert!(
+        at_rest.free_units == 2_000
+            && at_rest.free_units >= 2 * at_rest.low_units
+            && at_rest.longest_run == 1,
+        "premise: the free units are twice the mark and each is a hole of one unit: {at_rest:?}"
+    );
+    let (mut next, mut found) = (1 << 20, 0);
+    for _ in 0..TURNS {
+        let maintained = storage.maintain(&mut WorkBudget::new(1 << 20));
+        assert!(matches!(maintained, Ok(Maintained::Open(_))));
+        for _ in 0..4 {
+            let bytes = THREE_SIZES[next % 3];
+            if let Ok(mut claim) = storage.reserve(Some(0), Some(bytes), &mut work()) {
+                claim.mark_written();
+                let Ok(completed) = claim.complete(numbered(next), u64::MAX, &mut work()) else {
+                    panic!("fill {next} completes");
+                };
+                completed
+                    .publish(TRIES, &mut work())
+                    .expect("a published fill");
+                found += 1;
+            }
+            next += 1;
+        }
+    }
+    let (totals, at) = (storage.maintain_totals(), storage.domain_report().unwrap());
+    assert!(
+        found >= 2 * TURNS,
+        "{found} fills of two, three and four units found a run in {TURNS} calls, four tried behind each call, with \
+         {} residents evicted, {} of them by place, and {} units free over a mark of {}. The wrong form counts the \
+         holes of one unit as room, so the policy's hand gets no call and each run is one the window made",
+        totals.evicted,
+        totals.placed,
+        at.free_units,
+        at.low_units
+    );
+}
+
+const SIXTEEN_UNITS: usize = 16 * IO_UNIT - 300;
+
+/// Twelve residents of 16 units, the oldest, then sixteen of one unit, then 800 residents of one unit with a
+/// resident of 16 units behind each, then 2,100 residents of 16 units. The 800 then leave, so 800 free units stand
+/// in holes of one unit between residents of 16, and one more at the volume's end.
+fn wide_residents_between_holes() -> Storage<TestPlatform> {
+    let wide = 12 + HOLES + 2_100;
+    let storage = marked_volume(16 * wide + 16 + HOLES + 1, wide + 16 + HOLES, 0, 1);
+    let first = [SIXTEEN_UNITS; 12].into_iter().chain([100; 16]);
+    let between = [100, SIXTEEN_UNITS].into_iter().cycle().take(2 * HOLES);
+    let behind = std::iter::repeat_n(SIXTEEN_UNITS, 2_100);
+    for (n, bytes) in first.chain(between).chain(behind).enumerate() {
+        lay(&storage, n, bytes, u64::MAX);
+    }
+    for hole in 0..HOLES {
+        invalidate(&storage, &numbered(28 + 2 * hole)).unwrap();
+    }
+    let _ = storage.certify(&mut work()).unwrap();
+    storage.service(&mut work()).unwrap();
+    assert_eq!(storage.maintain_totals().evicted, 0);
+    storage
+}
+
+#[test]
+fn a_hand_whose_victims_hold_under_the_smallest_extent_of_late_loses_the_count_and_candidates_that_hold_it_give_it_back()
+ {
+    let storage = wide_residents_between_holes();
+    let at_rest = storage.domain_report().unwrap();
+    assert!(
+        at_rest.free_units == HOLES as u64 + 1
+            && at_rest.free_units >= at_rest.low_units
+            && at_rest.longest_run == 1
+            && at_rest.kept_run == 0,
+        "premise: the free units meet the mark and each is a hole of one unit: {at_rest:?}"
+    );
+    let calls = |count: usize| {
+        for _ in 0..count {
+            let maintained = storage.maintain(&mut WorkBudget::new(1 << 20));
+            assert!(matches!(maintained, Ok(Maintained::Open(_))));
+        }
+        let totals = storage.maintain_totals();
+        (totals.evicted, totals.evicted_units, totals.placed)
+    };
+    assert_eq!(
+        calls(100),
+        (28, 12 * 16 + 16, 0),
+        "victims behind 100 calls. Of the sixteen candidates ahead of the hand twelve hold the 16 units of the \
+         smallest extent of late, so the counter is twelve and the hand has the call. Its twelve victims of 16 \
+         units raise the counter to sixteen, and sixteen victims of one unit lower it to zero. The wrong form \
+         keeps the count and takes residents until the free units in runs of 16 meet the mark"
+    );
+    for n in 0..16 {
+        lay(&storage, (1 << 20) + n, 100, u64::MAX);
+    }
+    let (evicted, units, placed) = calls(400);
+    let at = storage.domain_report().unwrap();
+    let fit = at.free_units - at.unfit_units;
+    assert!(
+        evicted > 28
+            && (units - 208) % 16 == 0
+            && placed == 0
+            && (at.low_units..at.low_units + 17).contains(&fit),
+        "behind sixteen fills of one unit and 400 calls, the sixteen candidates each a resident of 16 units: \
+         {evicted} victims of {units} units, {placed} of them by place, and {fit} free units in runs of 16 or \
+         more over a mark of {}. The hand takes residents of 16 units until the first reading that meets the \
+         mark, a victim adding its 16 units and at most one hole. The wrong form never reads the count again \
+         once the hand lost it: {at:?}",
+        at.low_units
     );
 }

@@ -163,7 +163,7 @@ pub(super) fn file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
 }
 
 /// If the final path component is a symlink, the descriptor refers to the symlink itself.
-fn pinned(path: &Path) -> io::Result<File> {
+pub(super) fn pinned(path: &Path) -> io::Result<File> {
     let name = CString::new(path.as_os_str().as_bytes())?;
     opened_at(None, &name, libc::O_PATH, 0)
 }

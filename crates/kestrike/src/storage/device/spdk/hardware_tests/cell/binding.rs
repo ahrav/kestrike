@@ -2359,6 +2359,14 @@ pub(crate) fn puts(kind: &str, rated: Option<&Rated>) -> Result<Option<u32>, Str
     Ok(Some(planned(kind, rated)?.shaped().puts))
 }
 
+/// `keeps` reports whether the plan configures kept tails, regardless of the place count.
+pub(crate) fn keeps(kind: &str, rated: Option<&Rated>) -> Result<bool, String> {
+    let Some(kind) = DeviceKind::parse(kind) else {
+        return Ok(false);
+    };
+    Ok(planned(kind, rated)?.kept_tails().is_some())
+}
+
 /// # Errors
 ///
 /// The refusal of [`planned`].

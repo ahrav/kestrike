@@ -289,6 +289,15 @@ unsafe impl<D: Disk> Disk for Barred<D> {
         unsafe { self.disk.submit_write(token, device, memory) }
     }
 
+    unsafe fn submit_write_list(
+        &mut self,
+        _: CommandToken,
+        _: DeviceRange,
+        _: &[DmaRange],
+    ) -> Result<(), SubmitRefusal> {
+        Err(self.barred(|seen| &mut seen.medium))
+    }
+
     fn reservation_limits(&self) -> Option<ReservationLimits> {
         self.disk.reservation_limits()
     }
@@ -370,6 +379,10 @@ unsafe impl<D: Disk> Disk for Barred<D> {
         self.disk.service();
     }
 
+    fn ring(&mut self) -> u32 {
+        self.disk.ring()
+    }
+
     fn lost(&self) -> bool {
         self.disk.lost()
     }
@@ -380,6 +393,10 @@ unsafe impl<D: Disk> Disk for Barred<D> {
 
     fn attach_facts(&self) -> Option<&AttachFacts> {
         self.disk.attach_facts()
+    }
+
+    fn write_lane(&mut self, lane: Option<(u32, u64)>) {
+        self.disk.write_lane(lane);
     }
 }
 

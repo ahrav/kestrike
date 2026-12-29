@@ -88,6 +88,8 @@ pub(crate) struct Rounds<'w> {
     pub(crate) clock_reads: Rc<Cell<u32>>,
     /// Microseconds added to every round's time, so a test can move the clock past the round bound.
     pub(crate) skip: Cell<u64>,
+    /// `late` pairs each request ID whose `Fetched::Complete` [`Rounds::fetched_late`] defers with the round of first observation.
+    late: RefCell<Vec<(RequestId, u64)>>,
     /// `Some(units)` arms the rounds: each round calls [`end_second_use`] over `units` until it returns `true`.
     once: RefCell<Option<Range<u64>>>,
 }
@@ -284,6 +286,29 @@ impl Rounds<'_> {
         let outcome = client.outcome(id)?;
         let _ = client.retire(id);
         Some(outcome)
+    }
+
+    /// During the round when [`Rounds::fetched_late`] first observes `Fetched::Complete` for `id`, each poll for `id`
+    /// collects the bytes and returns `None`; the first poll in a later round retires the request and returns the
+    /// outcome. For all other outcomes, `fetched_late` matches [`Rounds::fetched`].
+    pub(crate) fn fetched_late(&self, id: RequestId, bytes: &mut Vec<u8>) -> Option<Fetched> {
+        let round = self.turn.get();
+        {
+            let mut client = self.client.borrow_mut();
+            collect(&mut client, id, bytes);
+            if client.outcome(id)? == Fetched::Complete {
+                let mut late = self.late.borrow_mut();
+                match late.iter().position(|(held, _)| *held == id) {
+                    None => {
+                        late.push((id, round));
+                        return None;
+                    }
+                    Some(at) if late[at].1 == round => return None,
+                    Some(at) => _ = late.swap_remove(at),
+                }
+            }
+        }
+        self.fetched(id, bytes)
     }
 }
 
@@ -681,7 +706,7 @@ fn staged_on<D: crate::storage::Disk, C, R>(
     let clock_reads = Rc::new(Cell::new(0));
     let serving = Counted(serving, Rc::clone(&clock_reads));
     let (mut tenure, control) = recover(&arena, &lent, Box::new(serving));
-    tenure.capturing(CAPTURES.get());
+    tenure.capturing(CAPTURES.get().then_some(u64::MAX));
     let mut renewal = records.as_mut().map(crate::host::renewal::Renewal::new);
     let given = tenure.warm().map(crate::storage::WarmSource::named);
     let storage = make();
@@ -692,7 +717,7 @@ fn staged_on<D: crate::storage::Disk, C, R>(
     let client_wire = Wire::new();
     let client_pool = client_wire.pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 21, [Faults::default(); 2]);
     let client = sourced_client(
         0,
         &client_pool,
@@ -717,6 +742,7 @@ fn staged_on<D: crate::storage::Disk, C, R>(
         dropped: Dropped::default(),
         clock_reads,
         skip: Cell::new(0),
+        late: RefCell::default(),
         once: RefCell::new(None),
     };
     let endpoint = endpoint_on(&wire, &receive, owner_end);
@@ -992,9 +1018,11 @@ fn the_recovery_line_is_written_once_after_the_first_safe_hit() {
             ("slot-superseded", warm.slot_superseded),
             ("slot-withheld", warm.slot_withheld),
         ];
+        let failed = ["failed-reads", "0", "failed-read-units", "-"].map(str::to_owned);
         let expected: Vec<String> = counts
             .iter()
             .flat_map(|(label, count)| [(*label).to_owned(), count.to_string()])
+            .chain(failed)
             .collect();
         assert_eq!(fields[HEAD + PHASE * phases.len()..], expected[..]);
         assert_eq!((warm.installed, warm.omitted), (4, 0));

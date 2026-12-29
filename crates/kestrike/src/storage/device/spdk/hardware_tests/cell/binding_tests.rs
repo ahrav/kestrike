@@ -3337,6 +3337,14 @@ const REPLACEMENTS: [(&str, &str, &str); 82] = [
             "    Ok(Some(planned(kind, rated)?.shaped().puts))\n",
             "}\n",
             "\n",
+            "/// `keeps` reports whether the plan configures kept tails, regardless of the place count.\n",
+            "pub(crate) fn keeps(kind: &str, rated: Option<&Rated>) -> Result<bool, String> {\n",
+            "    let Some(kind) = DeviceKind::parse(kind) else {\n",
+            "        return Ok(false);\n",
+            "    };\n",
+            "    Ok(planned(kind, rated)?.kept_tails().is_some())\n",
+            "}\n",
+            "\n",
             "/// # Errors\n",
             "///\n",
             "/// The refusal of [`planned`].\n",
@@ -3592,6 +3600,10 @@ const REPLACEMENTS: [(&str, &str, &str); 82] = [
             "\n",
             "pub(crate) fn puts(_kind: &str, _rated: Option<&Rated>) -> Result<Option<u32>, String> {\n",
             "    Ok(None)\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn keeps(_kind: &str, _rated: Option<&Rated>) -> Result<bool, String> {\n",
+            "    Ok(false)\n",
             "}\n",
             "\n",
             "pub(crate) fn events<D: crate::storage::Disk>(\n",
@@ -12356,7 +12368,7 @@ fn a_mappings_file_of_the_other_format_is_refused_and_left_in_place() {
     let lock = locked(&state);
     let before = (std::fs::read(&path).unwrap(), listing(&state));
     let unread = match before.0.starts_with(b"format=3\n") {
-        true => "the mappings file: OtherVersion { record: 3, build: 4 }",
+        true => "the mappings file: OtherVersion { record: 3, build: 5 }",
         false => "the mappings file: Version",
     };
     let read = held(&lock, pair).unwrap_err();

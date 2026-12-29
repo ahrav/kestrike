@@ -6,7 +6,8 @@ use std::path::Path;
 
 use super::binder_tests::private_base;
 use super::fixture::{BDF, BOOT, ENI, ENI_BDF, Fixture, INSTANCE, VOLUME};
-use super::mappings::Mappings;
+use super::host::{INSTANCE_MARK, InstanceMark};
+use super::mappings::{Mappings, Marks};
 use super::mappings_tests::{eni, sample};
 use super::record_reads::{Asked, Sysfs, record_reads};
 
@@ -60,6 +61,10 @@ fn unread(_: Sysfs<'_>) -> io::Result<String> {
     panic!("the word read a device");
 }
 
+fn unstated(bdf: &str) -> String {
+    format!("{bdf} function: unstated: the record states no mark")
+}
+
 fn recorded(eni: Option<(&str, &str)>) -> String {
     let (id, bdf) = eni.unwrap_or(("none", "none"));
     format!(
@@ -81,7 +86,49 @@ fn a_record_of_this_boot_volume_and_address_gets_its_controller_read() {
             format!("boot now: {BOOT}"),
             format!("{BDF} driver: ../../drivers/nvme"),
             format!("{BDF} override: (null)"),
+            unstated(BDF),
         ]
+    );
+}
+
+#[test]
+fn a_device_s_function_line_states_what_the_record_s_mark_and_the_host_s_show() {
+    let mut record = sample(None);
+    record.eni = Some(eni(0));
+    record.marks = Marks {
+        nvme: Some(InstanceMark::of(41)),
+        eni: Some(InstanceMark::of(42)),
+    };
+    let fixture = planted(&record);
+    let whole = asked(&fixture, VOLUME, BDF, Some(ENI));
+    let shows = |bdf: &str, mark: &str| {
+        fs::write(fixture.host.pci(bdf).join(INSTANCE_MARK), mark).expect("the mark is written");
+    };
+    shows(BDF, "41\n");
+    shows(ENI_BDF, "7\n");
+    let read = lines(&fixture, &whole, tree);
+    assert_eq!(read.len(), 8, "{read:?}");
+    assert_eq!(
+        [&read[4], &read[7]],
+        [
+            &format!("{BDF} function: the one that the bind moved"),
+            &format!("{ENI_BDF} function: another one than the bind moved"),
+        ]
+    );
+    shows(BDF, "none\n");
+    assert_eq!(
+        lines(&fixture, &whole, tree)[4],
+        format!("{BDF} function: unread: the host shows no mark")
+    );
+    let record = fixture.state_dir().join("mappings");
+    let later = fs::read_to_string(&record).expect("the record is read");
+    let later = later.replace(BOOT, "6f2a9a1c-0000-4000-8000-000000000009");
+    fs::write(&record, later).expect("the record is written");
+    shows(BDF, "41\n");
+    let other_boot = lines(&fixture, &whole, unread);
+    assert_eq!(
+        other_boot[2..],
+        ["record: of another boot: no read of a device"]
     );
 }
 
@@ -95,6 +142,7 @@ fn a_recorded_eni_is_read_only_for_the_eni_given() {
         format!("boot now: {BOOT}"),
         format!("{BDF} driver: ../../drivers/nvme"),
         format!("{BDF} override: (null)"),
+        unstated(BDF),
     ];
     assert_eq!(
         lines(&fixture, &asked(&fixture, VOLUME, BDF, Some(ENI)), tree),
@@ -103,6 +151,7 @@ fn a_recorded_eni_is_read_only_for_the_eni_given() {
             &[
                 format!("{ENI_BDF} driver: ../../drivers/vfio-pci"),
                 format!("{ENI_BDF} override: vfio-pci"),
+                unstated(ENI_BDF),
             ]
         ]
         .concat()
@@ -198,8 +247,12 @@ fn a_record_the_reader_refuses_is_one_line_and_no_further_read() {
     fs::write(&record, &text).expect("the record is restored");
     fs::set_permissions(&record, Permissions::from_mode(0o664)).expect("the mode is widened");
     let widened = lines(&fixture, &whole, unread);
-    assert_eq!(widened.len(), 1, "{widened:?}");
-    assert!(widened[0].starts_with("record: unread: Io("), "{widened:?}");
+    let refused = format!(
+        "record: unread: Io(Custom {{ kind: InvalidData, error: Unruled {{ path: \"{}\", owner: {}, mode: 0664 }} }})",
+        record.display(),
+        super::fixture::euid()
+    );
+    assert_eq!(widened, [refused]);
     fs::remove_file(&record).expect("the record is removed");
     assert_eq!(
         lines(&fixture, &whole, unread),
@@ -270,8 +323,10 @@ fn a_device_read_past_its_bound_is_a_line_and_the_word_goes_on() {
             format!(
                 "{BDF} override: no answer inside the read's bound: tool 7 passed its deadline"
             ),
+            unstated(BDF),
             format!("{ENI_BDF} driver: unread: readlink: no such link"),
             format!("{ENI_BDF} override: vfio-pci"),
+            unstated(ENI_BDF),
         ]
     );
     assert_eq!(
@@ -304,23 +359,25 @@ fn a_device_entry_that_a_mount_covers_is_unread_and_its_reader_is_not_asked() {
         [
             format!("{BDF} driver: ../../drivers/nvme"),
             format!("{BDF} override: (null)"),
+            unstated(BDF),
             format!("{ENI_BDF} driver: ../../drivers/vfio-pci"),
             format!("{ENI_BDF} override: vfio-pci"),
+            unstated(ENI_BDF),
         ]
     );
     for (covered, at, reads) in [
         (format!("{BDF}/driver"), 2, 3),
         (format!("{BDF}/driver_override"), 3, 3),
-        (format!("{ENI_BDF}/driver"), 4, 3),
-        (format!("{ENI_BDF}/driver_override"), 5, 3),
-        (ENI_BDF.to_owned(), 4, 2),
+        (format!("{ENI_BDF}/driver"), 5, 3),
+        (format!("{ENI_BDF}/driver_override"), 6, 3),
+        (ENI_BDF.to_owned(), 5, 2),
     ] {
         fixture.mounts(&format!(
             "{STOCK}tmpfs /sys/bus/pci/devices/{covered} tmpfs rw 0 0\n"
         ));
         asked_of.borrow_mut().clear();
         let read = lines(&fixture, &whole, noted);
-        assert_eq!(read.len(), 6, "{read:?}");
+        assert_eq!(read.len(), 8, "{read:?}");
         assert!(
             read[at].ends_with(": unread: a mount covers the entry"),
             "{covered}: {read:?}"
@@ -377,8 +434,8 @@ fn a_record_of_another_format_prints_its_format_and_this_build_s_behind_the_refu
     assert_eq!(
         seen,
         [
-            vec!["record: unread: OtherVersion { record: 3, build: 4 }".to_owned()],
-            vec!["record: unread: OtherVersion { record: 6, build: 4 }".to_owned()],
+            vec!["record: unread: OtherVersion { record: 3, build: 5 }".to_owned()],
+            vec!["record: unread: OtherVersion { record: 6, build: 5 }".to_owned()],
             plain.to_vec(),
             plain.to_vec(),
             plain.to_vec(),
@@ -396,6 +453,7 @@ fn an_eni_given_for_a_record_that_names_none_is_a_line_of_its_own() {
         [
             format!("{BDF} driver: ../../drivers/nvme"),
             format!("{BDF} override: (null)"),
+            unstated(BDF),
             "record: names no ENI: no read of its device".to_owned(),
         ]
     );

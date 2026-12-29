@@ -113,7 +113,9 @@ take the owner lock by the state path's name: where another directory stands the
 in it and sweep its staging names. Two limits
 remain: a manifest that is replaced and put back between two of the walks is not seen, and a file that another
 writer moves into the held directory between a walk and the removal behind it is not seen.
-Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU, as the cell's measure command reads it.
+Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU, as the cell's measure command reads it. A
+host with no IOMMU needs cma=0 with no numa_cma= on its kernel's command line and vm.enable_soft_offline=0:
+the run refuses another ahead of its environment, with a reason that starts with registration: Frames:.
 Exit 0: the batch ran whole, both lines were printed, every teardown step ended, the volume was released inside the
 limit and the record cell-batch.<run>.<cycle> was published in the state directory. Exit 1: a refusal or a cut
 behind the inputs, with no record published; a publication that fails is said and removes the file it installed

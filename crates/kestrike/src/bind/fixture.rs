@@ -44,6 +44,8 @@ use super::fake_links;
 #[cfg(test)]
 use super::fake_neighbors;
 #[cfg(test)]
+use super::fake_routes;
+#[cfg(test)]
 use super::group::VIABLE;
 #[cfg(test)]
 use super::host::{CHUNK, Fed, Host};
@@ -411,9 +413,10 @@ pub(crate) fn status_quiet(command: &mut Command) -> io::Result<ExitStatus> {
 /// The bind module's copy of the stand-in writer of the measurement cell's binding cases, for the case
 /// that forks a copy of the process beside the writer. The function's text is that of
 /// `storage/device/spdk/hardware_tests/cell/binding_tests/stand_in.rs`, whose comment states what the
-/// call does, what the caller owes and when it panics. Two copies stand because the cell's directory
-/// also builds in a second tree, whose bind module holds no stand-in writer, and because the tree's
-/// source scans refuse a file that two modules take in.
+/// call does, what the caller owes and when it panics. The cell's cases cannot call this copy: the
+/// cell's directory also builds in the start commit's tree (`cell/start-commit-recipe.md`), whose bind
+/// module holds no such writer, and no code of that directory compiled there names an item of the bind
+/// module outside `cell/binding.rs`.
 /// `the_fixture_module_s_stand_in_writer_has_the_text_of_the_cell_s` holds the two texts equal.
 #[cfg(test)]
 pub(super) fn written_by_a_child(
@@ -1364,6 +1367,18 @@ pub(super) fn hold_ring(fixture: &Fixture, task: &str, fd: u32, info: &str) {
     fixture.file(&format!("proc/{task}/fdinfo/{fd}"), info);
 }
 
+/// What `path` names against `held`, a descriptor a case opened on the file it laid there and keeps open across
+/// the act it tests: whether the name links that file, by device and inode, and the file's link count. A file
+/// system can give a freed inode number to the next file made, so a case that compares a number it read
+/// earlier takes a file laid in the removed one's place for the one it laid; while the descriptor is open the
+/// laid file's number is given to no other file. `None` where the name links no entry or a look fails.
+#[cfg(test)]
+pub(crate) fn laid(path: &Path, held: &File) -> Option<(bool, u64)> {
+    let (named, held) = (fs::symlink_metadata(path).ok()?, held.metadata().ok()?);
+    let same = (named.dev(), named.ino()) == (held.dev(), held.ino());
+    Some((same, held.nlink()))
+}
+
 /// `data_opened` returns `true` if an inotify watch on `path` receives `IN_OPEN` while `act` runs. The kernel
 /// queues `IN_OPEN` when a process opens the watched inode for reading or writing.
 ///
@@ -1683,14 +1698,6 @@ pub(super) const ENS6_LOCAL: &str =
 pub(super) const LOOPBACK_LOCAL: &str =
     "local 127.0.0.1 dev lo table local proto kernel scope host src 127.0.0.1 \n";
 
-/// The local-table entry the kernel derives from the loopback's IPv6
-/// address, as the complete listing of the host's IPv6 routes prints it.
-/// The fake kernel prints it for that listing until a case scripts the
-/// listing.
-#[cfg(test)]
-pub(super) const LOOPBACK6_LOCAL: &str =
-    "local ::1 dev lo table local proto kernel metric 0 pref medium \n";
-
 /// A change another actor makes to the fixture host.
 #[cfg(test)]
 pub(super) type Action = Box<dyn FnOnce()>;
@@ -1767,6 +1774,15 @@ pub(super) struct FakeKernel {
     /// change [`during_run`](Self::during_run) makes then falls behind the
     /// feed of every program started beside it.
     pub(super) at_finish: Cell<bool>,
+    /// The IPv6 routes and the IPv6 rules of the host, which the kernel
+    /// prints as the JSON of [`fake_routes::READ6`] for a capture's IPv6
+    /// program until a case scripts that command line in `outputs`: at
+    /// first the local-table entry of the loopback's address and the two
+    /// rules a host holds until one is added. The link listing of that
+    /// program shows the fixture's devices and, behind them, one link for
+    /// each other device a route here names.
+    pub(super) routes6: RefCell<Vec<fake_routes::Route>>,
+    pub(super) rules6: RefCell<Vec<fake_routes::Rule>>,
     /// Each run that was started holding an open file
     /// ([`Kernel::run_holding`]): its input, and the inode of that file.
     pub(super) holding: RefCell<Vec<(String, u64)>>,
@@ -1830,6 +1846,34 @@ impl FakeKernel {
             .collect()
     }
 
+    /// The links a capture's IPv6 program lists: the fixture's devices
+    /// and, behind them, one link for each other device an IPv6 route of
+    /// the fixture names, in the routes' order, at the interface indexes
+    /// from 1001 on.
+    fn links6(&self) -> Vec<fake_links::Link> {
+        let mut links = self.links();
+        for route in self.routes6.borrow().iter() {
+            for name in route.devices() {
+                if links.iter().all(|link| link.name != name) {
+                    let index = 1001 + u32::try_from(links.len()).unwrap();
+                    links.push(fake_links::Link::ether(index, name, "0a:00:00:00:10:01"));
+                }
+            }
+        }
+        links
+    }
+
+    /// What the fixture's own tables print for `line`, one of the three
+    /// listings of a capture's IPv6 program ([`fake_routes::READ6`]): its
+    /// links, its IPv6 routes and its IPv6 rules. `None` for another line.
+    pub(super) fn listed6(&self, line: &str) -> Option<String> {
+        match fake_routes::READ6.iter().position(|read| *read == line)? {
+            0 => Some(fake_links::json_numeric(&self.links6())),
+            1 => Some(fake_routes::json(&self.routes6.borrow())),
+            _ => Some(fake_routes::rules_json(&self.rules6.borrow())),
+        }
+    }
+
     pub(super) fn new(host: &Host) -> Self {
         let outputs = HashMap::from([
             (
@@ -1846,13 +1890,6 @@ impl FakeKernel {
                 ROUTE_READ[1].to_owned(),
                 Some(ENS6_LOCAL.to_owned()),
             ),
-            // The local-table entry of the loopback's IPv6 address, as the listing of every IPv6 table
-            // prints it on a host with IPv6. The capture asks for that listing only where the fixture
-            // holds an IPv6 address table.
-            (
-                "ip -6 -o route show table all".to_owned(),
-                Some(LOOPBACK6_LOCAL.to_owned()),
-            ),
             (
                 fake_links::address_listing("ens6"),
                 Some(fake_links::addressed(
@@ -1860,10 +1897,12 @@ impl FakeKernel {
                     &[fake_links::ens6_address()],
                 )),
             ),
+            // The second ENI of the cases that add one stands at the PCI slot 7, which gives it
+            // the interface index 7 in the fixture's sysfs and in its link listings.
             (
                 fake_links::address_listing("ens7"),
                 Some(fake_links::addressed(
-                    &fake_links::Link::ether(4, "ens7", ENI_MAC),
+                    &fake_links::Link::ether(7, "ens7", ENI_MAC),
                     &[fake_links::Address::inet("10.0.1.7", 24, "ens7").broadcast("10.0.1.255")],
                 )),
             ),
@@ -1901,6 +1940,8 @@ impl FakeKernel {
             after_write: RefCell::new(None),
             during_run: RefCell::new(None),
             at_finish: Cell::new(false),
+            routes6: RefCell::new(vec![fake_routes::Route::local("::1", "lo")]),
+            rules6: RefCell::new(fake_routes::host_rules()),
             holding: RefCell::new(Vec::new()),
             before_write: RefCell::new(None),
             journal: RefCell::new(None),
@@ -1918,9 +1959,8 @@ impl FakeKernel {
     /// entry's JSON object a line, and a listing prints them as one array. As
     /// in the kernel, proxy entries
     /// are a table of their own: `neigh/<netdev>` answers only the `nud all`
-    /// listing of its device, and `proxy/<netdev>` only a `neigh show proxy`.
-    /// Asked by a device, that listing prints the device's file alone.
-    /// Asked by none, it prints
+    /// listing of its device, and `proxy/<netdev>` only a `neigh show proxy`,
+    /// which is asked by no device and prints
     /// the entries of every `proxy/<netdev>` file, each with its device's
     /// name as the member `dev`, and then those of the file
     /// [`fake_neighbors::PROXIES_OF_NO_DEVICE`], which the kernel answers
@@ -1935,8 +1975,8 @@ impl FakeKernel {
             return None;
         }
         let root = &self.host.root;
-        let listed = |table: &str, netdev: &str| {
-            let table = neighbor_table(&root.join(table).join(netdev));
+        let listed = |netdev: &str| {
+            let table = neighbor_table(&root.join("neigh").join(netdev));
             Some(table.map(|table| fake_neighbors::json(&table)))
         };
         let proxies = || -> io::Result<String> {
@@ -1965,19 +2005,8 @@ impl FakeKernel {
                 netdev,
                 "nud",
                 "all",
-            ] => listed("neigh", netdev),
+            ] => listed(netdev),
             ["ip", "-4", "-json", "-N", "neigh", "show", "proxy"] => Some(proxies()),
-            [
-                "ip",
-                "-4",
-                "-json",
-                "-N",
-                "neigh",
-                "show",
-                "proxy",
-                "dev",
-                netdev,
-            ] => listed("proxy", netdev),
             ["ip", "-4", "neigh", "flush", "to", hop, "dev", netdev] => {
                 self.remove_neighbor(netdev, hop.parse().unwrap());
                 Some(Ok(String::new()))
@@ -2223,7 +2252,11 @@ impl Kernel for FakeKernel {
     }
 
     /// `-batch -` runs each input line as its own command line, after the
-    /// other options, and stops at the first that fails.
+    /// other options, and stops at the first that fails. A batch that is
+    /// fed no line prints what a case scripted in `outputs` for the
+    /// program and its options alone, with no command behind them, and
+    /// nothing where no case did: a real tool fed no command prints
+    /// nothing.
     fn run(&self, program: &str, args: &[&str], input: &str) -> io::Result<String> {
         let (options, commands): (&[&str], Vec<&str>) = match args {
             [options @ .., "-batch", "-"] => (options, input.lines().collect()),
@@ -2231,6 +2264,15 @@ impl Kernel for FakeKernel {
         };
         let mut stdout = String::new();
         self.processes.borrow_mut().push(self.runs.borrow().len());
+        if commands.is_empty() {
+            let unfed = std::iter::once(program)
+                .chain(options.iter().copied())
+                .collect::<Vec<_>>()
+                .join(" ");
+            if let Some(Some(text)) = self.outputs.borrow().get(&unfed) {
+                stdout.push_str(text);
+            }
+        }
         for command in commands {
             let line = std::iter::once(program)
                 .chain(options.iter().copied())
@@ -2272,7 +2314,9 @@ impl Kernel for FakeKernel {
                 None if line == fake_links::LINKS => {
                     stdout.push_str(&fake_links::json(&self.links()));
                 }
-                None => {}
+                // The three listings of a capture's IPv6 program that no case scripted show the
+                // fixture's own links, IPv6 routes and IPv6 rules.
+                None => stdout.push_str(&self.listed6(&line).unwrap_or_default()),
             }
             if let Some(phase) = stopped {
                 self.restore_network(&line);

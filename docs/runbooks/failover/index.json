@@ -1001,7 +1001,8 @@
    "alarms": [
     "enumeration-unlisted",
     "status-absent",
-    "status-late"
+    "status-late",
+    "surveys-late"
    ],
    "status": "DRAFT",
    "verified_sha256": null,
@@ -1221,6 +1222,16 @@
     {
      "path": "crates/kestrike/src/host/incarnation.rs",
      "symbol": "fn parked",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/serve.rs",
+     "symbol": "pub fn teardown",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/net/owner.rs",
+     "symbol": "pub fn drain",
      "sha256": null
     }
    ],
@@ -2119,6 +2130,16 @@
      "path": "crates/kestrike/src/host/recover.rs",
      "symbol": "pub(super) fn unheld_status",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/agent.rs",
+     "symbol": "pub const STALE_US",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/report.rs",
+     "symbol": "pub const MAX_ENTRIES",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -2662,7 +2683,7 @@
     },
     {
      "path": "crates/kestrike/src/host/agent.rs",
-     "symbol": "fn keep_refused",
+     "symbol": "fn keep_last",
      "sha256": null
     },
     {
@@ -3897,6 +3918,11 @@
     {
      "path": "crates/kestrike/src/failover/fresh.rs",
      "symbol": "pub(crate) fn run",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/fresh.rs",
+     "symbol": "fn settle",
      "sha256": null
     },
     {

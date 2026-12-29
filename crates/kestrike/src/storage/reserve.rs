@@ -345,6 +345,19 @@ impl<P: Platform> Storage<P> {
         // a thread that was already unwinding.
         let mut access = access.poison_on_unwind();
         let claimed = claim(&mut access, live, &layout, window, budget);
+        // A claim refused for room while a slot is retired asks the store for a certified end, and says that a
+        // slot awaits its return.
+        if matches!(
+            claimed,
+            Err(ReserveError::RetiredPressure
+                | ReserveError::CleanReserve
+                | ReserveError::ObjectSlotsFull
+                | ReserveError::PayloadFull)
+        ) && access.tables().state.ledger.retired != 0
+        {
+            self.returns.asks.store(true, Ordering::Relaxed);
+            self.returns.awaited.store(true, Ordering::Relaxed);
+        }
         access.release();
         let claim = claimed?;
         let id = AllocationId::new(SlotIndex(claim.slot), claim.incarnation);
@@ -554,6 +567,8 @@ pub(super) fn install_filling(
     record.set_locator(locator);
     if let Some(Held::Direct(extent)) = Held::decode(locator) {
         live.place.link(slot, extent.start_unit());
+        // The slot's record is out until the slot leaves Filling.
+        tables.extents().record_out(extent.start_unit());
     }
     // The record's tail, so every gate holder derives the payload the
     // ledger names from the slot's own tables until the return.
@@ -731,6 +746,9 @@ pub(crate) fn return_extent(
     }
     if let Held::Direct(locator) = tables.held(slot) {
         pool.place.unlink(slot, locator.start_unit());
+        if phase == HeldPhase::Reserved {
+            tables.extents().record_in(locator.start_unit());
+        }
     }
     // The record's locator, fixed since the claim, names what the allocator
     // and, for a sequence, the arena take back; an extent whose units are not all held is corrupt, and the
@@ -745,6 +763,7 @@ pub(crate) fn return_extent(
     // starts clean.
     tables.queue().clear(slot, units, previous);
     tables.clear_naming(slot);
+    pool.kept().clear(slot);
     tables.state.ledger.free += 1;
     release_slot(tables, slot);
     match phase {
@@ -789,7 +808,7 @@ fn return_held(
         Held::Direct(locator) => {
             let payload = pool.extent_payload(locator, Some(tail));
             let extents = &mut tables.extents();
-            let marked = failed & WRITE_FAILED != 0;
+            let marked = failed & WRITE_FAILED != 0 || pool.failed_writes.take_read(locator);
             let (freed, visits) = give_back(extents, pool, locator, (phase, payload), marked);
             Returned {
                 units: locator.len_units(),
@@ -805,6 +824,7 @@ fn return_held(
         }
     };
     tables.bound_runs();
+    pool.note_room();
     returned
 }
 
@@ -962,6 +982,7 @@ pub(crate) fn return_last(
         visits: 1 + visits,
     };
     tables.bound_runs();
+    pool.note_room();
     tables.queue().returned_part(extent.units, current);
     if phase == HeldPhase::Retired {
         tables.uncharge(slot, extent.units, false);
@@ -974,7 +995,7 @@ pub(crate) fn return_last(
 #[inline(always)]
 fn take_failed(pool: &Pool, failed: u64, locator: ExtentLocator) -> bool {
     if failed & WRITE_FAILED == 0 {
-        return false;
+        return pool.failed_writes.take_read(locator);
     }
     let recorded = pool.failed_writes.take(locator);
     recorded || failed & RANGE_DROPPED != 0
@@ -1006,11 +1027,15 @@ fn try_hold(
     (phase, payload): (HeldPhase, usize),
     offered: bool,
 ) -> Option<usize> {
-    if offered {
-        hold_extent(extents, locator, phase, payload, pool.hold_floor())
-    } else {
-        None
+    if !offered {
+        return None;
     }
+    let held = hold_extent(extents, locator, phase, payload, pool.hold_floor());
+    if held.is_none() {
+        let refused = pool.holds_refused.load(Ordering::Relaxed);
+        (pool.holds_refused).store(refused.saturating_add(1), Ordering::Relaxed);
+    }
+    held
 }
 
 /// Returns the run `(low, high, payload)` of adjoining extents from phase
