@@ -772,9 +772,16 @@ fn held_exactly(
     let held_units: u64 = held.iter().map(|extent| extent.1).sum();
     let (mut holds, units_held) = write_holds(storage);
     holds.sort_unstable();
+    let mut runs: Vec<(u64, u64)> = Vec::new();
+    for &(start, len) in &held {
+        match runs.last_mut() {
+            Some(run) if run.0 + run.1 == start => run.1 += len,
+            _ => runs.push((start, len)),
+        }
+    }
     assert_eq!(
         (holds, units_held),
-        (held.clone(), held_units),
+        (runs, held_units),
         "{case}: the hold set's entries and units"
     );
     assert_eq!(
