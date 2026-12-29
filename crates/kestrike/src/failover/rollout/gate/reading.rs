@@ -52,7 +52,6 @@ pub struct Installed {
 pub struct GateReading {
     pub state: State,
     pub reason: Option<Reason>,
-    /// True when a hold has stood for the hold-alarm bound at this tick.
     pub hold_alarm: bool,
     pub unreleased: usize,
     pub transfers: usize,

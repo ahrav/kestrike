@@ -1573,7 +1573,7 @@ fn a_survey_publishes_one_deploy_phase_s_reading_whole_across_a_rebuild_and_a_ti
     }
     zone.fixture.digests.insert(TARGET, NEW);
     let gate = StandbyGate::qualified();
-    let bounds = Bounds::new(1, 1, 10 * S, 600 * S, 10 * S, 30 * S, 0, u64::MAX).unwrap();
+    let bounds = Bounds::new(1, 1, 5 * S, 600 * S, 10 * S, 30 * S, 0, u64::MAX).unwrap();
     let opened = (zone.fixture.zone).open_served(&gate, bounds, deadline(), 100);
     assert_eq!(opened, Ok(()));
     zone.step();
@@ -1625,6 +1625,7 @@ fn a_survey_publishes_one_deploy_phase_s_reading_whole_across_a_rebuild_and_a_ti
         "the survey behind the rebuild publishes the reading of the phase ahead of it"
     );
     zone.actuated(behind);
+    zone.step();
     let next = zone.step();
     let held = GateReading {
         state: State::Held,

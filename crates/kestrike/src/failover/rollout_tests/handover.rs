@@ -1153,7 +1153,7 @@ fn ended_handoff_behind(
     latched: bool,
     ahead: Option<Change>,
 ) -> (Gate, World, Action) {
-    let bounds = || Bounds::new(1, 1, window_us, 10_000, 5_000, 100, 0, u64::MAX).unwrap();
+    let bounds = || Bounds::new(1, 1, window_us, 10_000, 10_000, 100, 0, u64::MAX).unwrap();
     let mut world = World::new();
     let mut earlier = Gate::new(bounds());
     earlier.rebuild([], [], None, 0).unwrap();
