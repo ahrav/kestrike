@@ -6,7 +6,7 @@ use std::thread::Scope;
 use super::clocked::Provider;
 use super::commands::Var;
 use super::device::{Bound, noted};
-use super::inputs::Reader;
+use super::inputs::{Reader, volume_rates};
 use super::loads::{
     self, Answer, Ask, Beside, Flags, Load, Pace, Planned, Said, Stated, Tenure, Waits,
 };
@@ -23,7 +23,7 @@ use super::shipped::{
     drive,
 };
 use super::tape::Tape;
-use crate::bind::{Imds, Metadata};
+use crate::bind::{DeviceKind, Imds, Metadata, NvmeBinding};
 use crate::failover::attachments::InstanceId;
 use crate::failover::restart::LocalSource;
 use crate::storage::CpuSet;
@@ -54,6 +54,67 @@ pub(crate) struct Turned {
     ahead: bool,
     turn_cpu: Option<u32>,
     commit: Option<String>,
+    rates: Option<(u64, u64)>,
+    pub(super) called: Called,
+}
+
+/// What the call states of its volume. A volume that several hosts reach needs each of the three.
+#[derive(Debug, Default)]
+pub(super) struct Called {
+    serial: Option<String>,
+    capacity: Option<u64>,
+    /// The hosts that the volume is attached to, as the operator counts them. The run reads no listing for it.
+    hosts: Option<u64>,
+}
+
+impl Called {
+    /// # Errors
+    ///
+    /// The first word that a volume of `kind` needs and the call leaves unset.
+    fn whole(&self, kind: &str) -> Result<(), String> {
+        let words = [
+            (SERIAL, self.serial.is_some()),
+            (CAPACITY, self.capacity.is_some()),
+            (HOSTS, self.hosts.is_some()),
+        ];
+        let unset = words.iter().find(|(_, set)| !set);
+        match unset.filter(|_| kind == DeviceKind::Ebs.name()) {
+            Some((word, _)) => Err(format!(
+                "{}: unset: a run of kind {kind} states it",
+                Reader::name(word)
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// The bound volume, held to the call ahead of the first command to it.
+    ///
+    /// # Errors
+    ///
+    /// The word of the call that names another volume, or that the kind needs and that is unset.
+    pub(super) fn held(
+        &self,
+        bound: Option<NvmeBinding>,
+        kind: &str,
+    ) -> Result<NvmeBinding, String> {
+        let bound = bound.ok_or("the mappings record no volume")?;
+        if bound.kind.name() != kind {
+            let read = bound.kind;
+            return Err(format!(
+                "the workload's kind is {kind}, and the bound volume's {read}"
+            ));
+        }
+        self.whole(kind)?;
+        let other = |word: &str, stated: &dyn std::fmt::Display, read: &dyn std::fmt::Display| {
+            let word = Reader::name(word);
+            Err(format!("{word}: {stated}: the bound volume reads {read}"))
+        };
+        match (&self.serial, self.capacity) {
+            (Some(serial), _) if *serial != bound.serial => other(SERIAL, serial, &bound.serial),
+            (_, Some(bytes)) if bytes != bound.capacity => other(CAPACITY, &bytes, &bound.capacity),
+            _ => Ok(bound),
+        }
+    }
 }
 
 fn turn_cpu(var: Var<'_>) -> Result<Option<u32>, String> {
@@ -90,6 +151,9 @@ const TRIMMED: &str = "SINCE_TRIM_BYTES";
 const BESIDE: &str = "BESIDE_RELEASE";
 const PLAYS: &str = "PLAYS";
 const PEER: &str = "PEER";
+const SERIAL: &str = "ADMITTED_SERIAL";
+const CAPACITY: &str = "CAPACITY_BYTES";
+const HOSTS: &str = "ATTACHED_HOSTS";
 
 pub(super) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
     let word =
@@ -137,7 +201,28 @@ pub(super) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
         },
         turn_cpu: turn_cpu(var)?,
         commit: word("COMMIT"),
+        rates: volume_rates(var)?,
+        called: Called {
+            serial: word(SERIAL),
+            capacity: count(CAPACITY)?,
+            hosts: match count(HOSTS)? {
+                Some(0) => return Err(refused(HOSTS, "a count of 1 or more")),
+                hosts => hosts,
+            },
+        },
     }))
+}
+
+/// Judges the words of a run of the shipped owner on an `ebs` volume ahead of the bind, and moves the calling thread
+/// to the processor they name.
+pub(crate) fn ahead(var: Var<'_>) -> Result<(), String> {
+    match asked(var)? {
+        Some(turned) => {
+            turned.called.whole(DeviceKind::Ebs.name())?;
+            stand(var)
+        }
+        None => Ok(()),
+    }
 }
 
 struct Unanswered;
@@ -410,7 +495,7 @@ fn turn(
     let mappings = lock
         .mappings()
         .map_err(|error| format!("the mappings: {error:?}"))?;
-    let mapped = mappings.nvme.ok_or("the mappings record no volume")?;
+    let mapped = turned.called.held(mappings.nvme, &tape.header().kind)?;
     let record = LocalSource::local(lock).map_err(|error| {
         format!(
             "the host-local record: {error:?}: lay it with the gated prepare of the device's kind"
@@ -431,6 +516,7 @@ fn turn(
             .ok_or("the keys above the population pass u64")?,
         object_bytes: largest.ok_or("the shape states no class")? as u64,
         engine_bytes: turned.engine_bytes,
+        rates: turned.rates,
     };
     let state = lock.directory().anchored();
     let plan = Plan::of(&sizes, &mapped, (&state, instance), seats, turned.store_ms)?;
@@ -588,14 +674,18 @@ pub(super) fn said(
         cut,
     } = tenure;
     let zeroed = turned.zeroed.map_or("not stated".into(), Into::into);
+    let hosts = (turned.called.hosts).map_or("not stated".into(), Into::into);
     let build = super::shipped::build(turned.commit.as_deref());
     let base = [
+        ("attached_hosts", hosts),
         ("life", life.into()),
-        ("build", build.clone()),
+        ("build", build),
         ("zeroed_prefix_bytes", zeroed),
     ];
     let base = base.map(|(name, value): (_, serde_json::Value)| (name.to_owned(), value));
     let base = serde_json::Map::from_iter(base);
+    let mut unmade = base.clone();
+    let ended_by = report.as_ref().map(|report| report.ended_by.clone()).ok();
     let made = report.and_then(|report| {
         let owner = serde_json::to_value(report).map_err(|error| error.to_string())?;
         loads::record(base, &turned.said, &owner, &mut phases, cut.as_deref())
@@ -603,10 +693,12 @@ pub(super) fn said(
     });
     match made {
         Ok(record) => (record["exit"] == 0, record),
-        Err(why) => (
-            false,
-            serde_json::json!({ "life": life, "build": build, "failed": why, "cut": cut }),
-        ),
+        Err(why) => {
+            unmade.insert("failed".to_owned(), why.into());
+            unmade.insert("ended_by".to_owned(), ended_by.into());
+            unmade.insert("cut".to_owned(), cut.into());
+            (false, unmade.into())
+        }
     }
 }
 

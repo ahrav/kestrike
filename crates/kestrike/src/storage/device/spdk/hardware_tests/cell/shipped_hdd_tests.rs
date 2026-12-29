@@ -363,6 +363,7 @@ const WIDE: Sizes = Sizes {
     keys_max: 131_072,
     object_bytes: 253_888,
     engine_bytes: crate::host::config::ENGINE_BYTES,
+    rates: None,
 };
 
 const NARROW: Sizes = Sizes {

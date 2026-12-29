@@ -1,3 +1,11 @@
+//! One life of the product's owner in the cell, from the plan of its configuration to the driver's detach.
+//!
+//! - CELL-ORDER: the cell itself orders the claim, the withheld attach, the check, the install, the stop and the
+//!   detach of a volume that several hosts reach, each by the library's function. The order it follows is the owner
+//!   program's: `run/stage.rs` lines 106 to 174 and `run/tenure.rs` lines 427 to 464 under
+//!   `crates/kestrike-aws/src/bin/kestrike-owner/`. A change there reaches the cell by hand alone, so each record
+//!   states [`START_ORDER`].
+
 use std::cell::{Cell, RefCell};
 use std::num::{NonZeroU16, NonZeroU32};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -6,8 +14,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use super::super::super::disk::SpdkDisk;
+use super::super::super::native::{Native, Spdk};
+#[cfg(any(test, kestrike_lab))]
+use super::super::super::{BoundClaim, withheld};
 use super::super::{PATIENCE, Unreachable};
-use super::binding::detached;
 use super::cap::{Capped, commands};
 use super::clocked::Provider;
 use super::device::{no_iommu_allowed, noted};
@@ -15,7 +25,7 @@ use super::loads::Flags;
 use super::memory::{Far, Memory, Rings, TX_RING};
 use super::owner::Cut;
 use super::peer::Wire;
-use crate::bind::{FreshRecords, Metadata, NvmeBinding, identity_reach};
+use crate::bind::{FreshRecords, Mappings, Metadata, NvmeBinding, identity_reach};
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
 use crate::failover::fresh::Refusals;
@@ -32,7 +42,7 @@ use crate::failover::restart::LocalSource;
 pub(super) use crate::host::config::ENGINE_BYTES;
 use crate::host::config::{Client as Peer, Config};
 use crate::host::duties::{Open, Periods, STATUS_US};
-use crate::host::fencer::{Admit, Admitted, Kept};
+use crate::host::fencer::{Admit, Admitted, Connect, Connected, Kept};
 use crate::host::incarnation::{
     Announce, Composition, Device as Fenced, Ending, Held, Opening, Serving, Single, Stopped,
 };
@@ -43,7 +53,9 @@ use crate::host::recover::Role;
 use crate::host::serve::{Attachment, Endpoint};
 use crate::host::time_namespace::Source;
 use crate::host::{Duties, Exit, HostGate, Lane, incarnate};
-use crate::native::{ArenaRegistration, DmaPolicy, DmaReport, Environment, Watchdog};
+use crate::native::{
+    ArenaRegistration, DeviceStopped, DmaPolicy, DmaReport, Environment, Unregistered, Watchdog,
+};
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::net::{Datagrams, KeyEntry, Keys, Owner, PacketPool};
 use crate::storage::device::connect::{
@@ -56,15 +68,18 @@ use crate::storage::store::{
     Client, FileLog, Item, Key, Outcome, Store, Unavailable, Watermark, WatermarkLog, Write,
 };
 use crate::storage::{
-    AttachShape, BootClock, BufferArena, CpuSet, Disk, EngineBudget, LinuxPlatform, PhysicalClock,
-    Platform, PoolKind, QuiesceStatus, ReservationLimits, ServingClock, Shaped, SpdkAttachError,
-    SpdkConfig, Storage,
+    AttachShape, AuthorityRefusal, Basis, BootClock, BufferArena, CpuSet, Disk, EngineBudget,
+    LinuxPlatform, PhysicalClock, Platform, PoolKind, QuiesceStatus, ReportCounts,
+    ReservationLimits, ServingClock, Shaped, SpdkAttachError, SpdkConfig, Storage,
 };
 
 pub(super) use super::record::OWNER_CODE;
 pub(super) const LEFT_OUT: &str = "left out";
+const START_ORDER: &str = "the cell's, not the owner program's";
 pub(super) const STORE_MS: u64 = 20;
 const WORK_SIGN: &str = "a turn is work where a datagram was taken or sent, a drive command was given or ended, or a pass is under way";
+/// The `retry_max` and the `report_period_us` that `docs/sizing.md` states for an owner of a shared volume.
+const REPORTED: (u32, u64) = (2, 1_000_000);
 const SHARD: u32 = 1;
 const HOST: u64 = 1;
 const PATIENCE_US: u64 = 30_000_000;
@@ -175,6 +190,8 @@ pub(super) struct Sizes {
     pub keys_max: u64,
     pub object_bytes: u64,
     pub engine_bytes: u64,
+    /// The operations and the bytes of a second that the owner's configuration states of the volume.
+    pub rates: Option<(u64, u64)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -226,7 +243,11 @@ impl Plan {
         use crate::storage::ReservationLimits;
         let limits = ReservationLimits::new(8, RESERVATION_COMMANDS, 100_000, 200_000)
             .map_err(|refusal| format!("reservation limits: {refusal:?}"))?;
-        let bounds = Bounds::new(8, 3, 10_000_000, 100_000, 90_000, 1_000)
+        let (retries, report_period_us) = match identity_reach(mapped.kind, mapped.pci) {
+            Reach::Shared => REPORTED,
+            Reach::Instance | Reach::Attached => (3, 90_000),
+        };
+        let bounds = Bounds::new(8, retries, 10_000_000, 100_000, report_period_us, 1_000)
             .map_err(|refusal| format!("bounds: {refusal:?}"))?;
         let call = store_ms.saturating_mul(1_000).saturating_add(5_000);
         let periods = Periods::new(&bounds, 150_000, 1_000_000, (call, call))
@@ -260,8 +281,8 @@ impl Plan {
             keys_max: sizes.keys_max,
             object_bytes: sizes.object_bytes,
             engine_bytes: sizes.engine_bytes,
-            volume_iops: None,
-            volume_bytes_per_sec: None,
+            volume_iops: sizes.rates.map(|(operations, _)| operations),
+            volume_bytes_per_sec: sizes.rates.map(|(_, bytes)| bytes),
             attachment: instance,
         };
         let product = Product::starting(&config, seats.recovery, Some(mapped))
@@ -379,12 +400,26 @@ impl Flags for Control {
     }
 }
 
+fn unauthorized<D>(refused: AdmissionError) -> ConnectError<D> {
+    ConnectError::Attach(SpdkAttachError::Authority(refused))
+}
+
 pub(super) trait Device<'a, P: Platform> {
     type Disk: Disk;
 
     fn admit(&mut self, reach: Reach) -> Result<FreshAdmission, SpdkAttachError>;
 
     fn connect(&mut self, kept: Kept, arena: &'a BufferArena<P>) -> SingleConnected<Self::Disk>;
+
+    /// The driver of a volume that several hosts reach, with the authority of the owner's `role` installed on it.
+    fn install(&mut self, _role: Option<Role>) -> Connected<Self::Disk> {
+        Err(unauthorized(AdmissionError::Binding))
+    }
+
+    /// Stops a controller that was attached ahead of the records and that no connect took.
+    fn untaken(&mut self) -> Result<(), Cut> {
+        Ok(())
+    }
 
     fn turn(&mut self, _ticks_ns: u64) {}
 
@@ -419,6 +454,7 @@ pub(super) struct Report {
     pub store_ms: u64,
     pub store: serde_json::Value,
     pub clock: &'static str,
+    pub start_order: &'static str,
     pub start: &'static str,
     pub live_us: Option<u64>,
     pub closed_cleanly: bool,
@@ -437,8 +473,13 @@ pub(super) struct Report {
     pub phase_work: Vec<serde_json::Value>,
     pub hits_hashed: Vec<serde_json::Value>,
     pub arena_bytes: u64,
+    pub hugepages: serde_json::Value,
     pub engine_bytes: u64,
     pub keys_max: u64,
+    pub slots: u32,
+    pub depth: u16,
+    pub volume_rates: serde_json::Value,
+    pub reservation_reports: serde_json::Value,
     pub drive_seconds: Vec<serde_json::Value>,
     pub journal_from: &'static str,
     pub journal: Vec<serde_json::Value>,
@@ -606,6 +647,81 @@ fn placed(at: usize, entry: serde_json::Value, into: &mut Vec<serde_json::Value>
     into[at] = entry;
 }
 
+/// What the owner's hook saw of the Reports by which an owner of shared reach renews its serving window.
+#[derive(Default)]
+struct Reports {
+    counts: ReportCounts,
+    /// The submission of the last Report that renewed the window, on the owner's boot clock.
+    renewed_at: Option<u64>,
+    renewals: u64,
+    longest_age_us: u64,
+    failures: u64,
+    failed: Vec<serde_json::Value>,
+}
+
+impl Reports {
+    fn ended(&self) -> u64 {
+        self.counts.ended.saturating_add(self.counts.given_up)
+    }
+
+    /// Judges one turn's reading. A Report failed where it passed its deadline, and where it ended and the window
+    /// kept its start. The first reading takes the bring-up's Reports, whose ends it did not see: of those it counts
+    /// the late ones alone.
+    fn seen(
+        &mut self,
+        (counts, start): (ReportCounts, Option<u64>),
+        now: u64,
+        refusal: impl FnOnce() -> Option<AuthorityRefusal>,
+    ) {
+        let first = self.renewed_at.is_none() && self.counts == ReportCounts::default();
+        let age = self.renewed_at.map_or(0, |at| now.saturating_sub(at));
+        self.longest_age_us = self.longest_age_us.max(age);
+        let late = counts.given_up.saturating_sub(self.counts.given_up);
+        let ended = counts.ended > self.counts.ended && !first;
+        let renewed = start.is_some() && start != self.renewed_at;
+        if renewed {
+            self.renewed_at = start;
+            self.renewals += 1;
+        }
+        self.counts = counts;
+        let unrenewed = ended && !renewed;
+        if late > 0 || unrenewed {
+            self.failures += late + u64::from(unrenewed);
+            if self.failed.len() < LINES {
+                let why = match late {
+                    0 => "it renewed nothing",
+                    _ => "it passed its deadline",
+                };
+                let refusal = refusal().map(|refusal| format!("{refusal:?}"));
+                let failed = serde_json::json!({"at_us": now, "why": why, "refusal": refusal});
+                self.failed.push(failed);
+            }
+        }
+    }
+
+    fn stated(self, bounds: &crate::failover::bounds::Bounds) -> serde_json::Value {
+        serde_json::json!({
+            "period_us": bounds.report_period(),
+            "deadline_us": bounds.report_deadline(),
+            "window_us": bounds.window(),
+            "sent": self.counts.submitted,
+            "ended": self.counts.ended,
+            "past_deadline": self.counts.given_up,
+            "renewals": self.renewals,
+            "longest_age_us": self.longest_age_us,
+            "failures": self.failures,
+            "failed": self.failed,
+        })
+    }
+}
+
+/// What the vetting step leaves for the connect, and the connect for the report.
+#[derive(Default)]
+struct Joined {
+    role: Cell<Option<Role>>,
+    ran: Cell<Option<(Shaped, u32)>>,
+}
+
 pub(super) struct Parts<'p, 's, 'a, 'm, 'l, P: Platform, V, T> {
     pub plan: &'p Plan,
     pub storage: &'s Storage<P>,
@@ -688,8 +804,11 @@ fn gates(local: &FreshRecords<'_>) -> Result<(HostGate, StandbyGate), String> {
 
 #[cfg(not(any(test, kestrike_lab)))]
 fn gates(_: &FreshRecords<'_>) -> Result<(HostGate, StandbyGate), String> {
-    Err("the product's owner starts in a lab build of this program alone".to_owned())
+    Err(UNSTARTED.to_owned())
 }
+
+#[cfg(not(any(test, kestrike_lab)))]
+const UNSTARTED: &str = "the product's owner starts in a lab build of this program alone";
 
 fn seeded(plan: &Plan, (store, marks): (&Behind, &Marks), holder: &Holder) -> Result<(), String> {
     let shard = Shard::new(SHARD).ok_or("the shard")?;
@@ -730,6 +849,8 @@ fn seeded(plan: &Plan, (store, marks): (&Behind, &Marks), holder: &Holder) -> Re
     }
 }
 
+/// One life of the product's owner. An owner of shared reach fences by reservations through a connector that takes no
+/// admission; an owner of single reach is admitted ahead of its bump.
 pub(super) fn life<'s, 'a, 'm, 'l, P, V, T>(
     parts: Parts<'_, 's, 'a, 'm, 'l, P, V, T>,
 ) -> Result<Life<T>, String>
@@ -737,6 +858,43 @@ where
     P: Platform + 'static,
     V: Device<'a, P> + 'a,
     T: Datagrams<'a>,
+{
+    let (plan, storage, arena, device) = (parts.plan, parts.storage, parts.arena, parts.device);
+    let (depth, grant) = (plan.product().depth(), plan.product().grant());
+    let joined = Joined::default();
+    let held = |disk: &V::Disk| {
+        let ran = AttachShape::admit_serving(storage, arena, disk, depth, &grant).ok();
+        let pairs = super::device::granted(disk.attach_facts()).map(|(_, queue)| queue.pairs);
+        joined.ran.set(ran.zip(pairs));
+    };
+    if plan.reach() == Reach::Shared {
+        let connect = || {
+            let connected = device.borrow_mut().install(joined.role.get());
+            connected.inspect(|(disk, _)| held(disk))
+        };
+        return lived(parts, (connect, None), &joined);
+    }
+    let single = Single {
+        mapped: plan.mapped().clone(),
+        admit: Box::new(move |reach| device.borrow_mut().admit(reach)) as Admit<'a>,
+    };
+    let connect = Admitted(|kept: Kept| {
+        let connected = device.borrow_mut().connect(kept, arena);
+        connected.inspect(|(disk, ..)| held(disk))
+    });
+    lived(parts, (connect, Some(single)), &joined)
+}
+
+fn lived<'s, 'a, 'm, 'l, P, V, T, C>(
+    parts: Parts<'_, 's, 'a, 'm, 'l, P, V, T>,
+    (connect, single): (C, Option<Single<'a>>),
+    joined: &Joined,
+) -> Result<Life<T>, String>
+where
+    P: Platform + 'static,
+    V: Device<'a, P> + 'a,
+    T: Datagrams<'a>,
+    C: Connect<V::Disk>,
 {
     let Parts {
         plan,
@@ -805,29 +963,15 @@ where
         super::seconds::turn(now);
         now
     };
-    let role = Cell::new(None::<Role>);
     let vet = |client: &mut Client<Behind, FileLog>,
                named: Role,
                volume: &VolumeRecord,
                shard: &ShardRecord| {
-        role.set(Some(named));
+        joined.role.set(Some(named));
         crate::host::ranges::vet(product, client, named, volume, shard)
     };
     let asked = (product.spdk().queue_pairs, product.body_check_cpus().len());
     let planned = stated(&product.shaped(), asked.0, asked.1);
-    let ran_shape = Cell::new(None::<(Shaped, u32)>);
-    let shaped = &ran_shape;
-    let (depth, grant) = (product.depth(), product.grant());
-    let admit: Admit<'a> = Box::new(move |reach| device.borrow_mut().admit(reach));
-    let connect = Admitted(move |kept: Kept| {
-        let connected = device.borrow_mut().connect(kept, arena);
-        if let Ok((disk, ..)) = &connected {
-            let ran = AttachShape::admit_serving(storage, arena, disk, depth, &grant).ok();
-            let pairs = super::device::granted(disk.attach_facts()).map(|(_, queue)| queue.pairs);
-            shaped.set(ran.zip(pairs));
-        }
-        connected
-    });
     let mut witness_us = || last.get();
     let mut persist = |_: AttachKey| Err::<LocalRecord, AdmissionError>(AdmissionError::Record);
     let mut attached = || false;
@@ -868,18 +1012,15 @@ where
             connect,
             arena,
             clock: fencing,
-            single: Some(Single {
-                mapped: mapped.clone(),
-                admit,
-            }),
+            single,
         },
         clock: Box::new(BootClock::default()),
         recovery: &mut recovery,
         attachment: Attachment {
             storage,
             clock: clocks()?,
-            depth,
-            grant,
+            depth: product.depth(),
+            grant: product.grant(),
             tick: product.tick(),
         },
         endpoint: Endpoint {
@@ -930,6 +1071,7 @@ where
     let mut journal_began = serde_json::Value::Null;
     let (mut mark, mut seen, mut told, mut looked) = (began, (moved(), commands()), 0_u64, 0_u64);
     let (mut phase, mut before) = (0_u32, [0_u64; REFUSALS.len()]);
+    let reports = RefCell::new(Reports::default());
     let stopped = Cell::new(None::<Result<(), String>>);
     let returned = RefCell::new(None::<T>);
     let ending = std::thread::scope(|threads| {
@@ -960,8 +1102,15 @@ where
                     control.live.store(true, Ordering::Release);
                 }
                 let at = (moved(), commands());
-                let works = at != seen || duties.passing();
+                let mut works = at != seen || duties.passing();
                 seen = at;
+                if owner.window_basis() == Some(Basis::Report) {
+                    let mut reports = reports.borrow_mut();
+                    let before = (reports.counts.submitted, reports.ended());
+                    let read = (owner.authority_report_counts(), owner.serving_window().0);
+                    reports.seen(read, now, || owner.authority_refusal());
+                    works |= before != (reports.counts.submitted, reports.ended());
+                }
                 counted.turns += 1;
                 if works {
                     counted.worked += 1;
@@ -1060,7 +1209,7 @@ where
                         device.contain(owner);
                         (Err(Cut::unproven("the owner")), None)
                     }
-                    Held::Transport(transport) => (Ok(()), Some(transport)),
+                    Held::Transport(transport) => (device.untaken(), Some(transport)),
                     Held::Unwound(transport) => {
                         (Err(Cut::unproven("a release that unwound")), transport)
                     }
@@ -1111,13 +1260,24 @@ where
     work.own_ns = heavy.get() + work.worked.saturating_mul(reading);
     work.busy_ns = work.busy_ns.saturating_sub(work.own_ns);
     let timed = store.timed();
-    let ran = shaped
+    let ran = joined
+        .ran
         .get()
         .map(|(ran, pairs)| stated(&ran, pairs, checkers.get()));
     let mut lines = opens.0;
     lines.extend(record.0);
     lines.extend(sink.0);
     let seats = &plan.seats;
+    let (backing, page) = (
+        product.backing()?,
+        product.dataplane().arena.hugepage.bytes(),
+    );
+    let page = u64::try_from(page).map_err(|_| "the page's bytes pass u64")?;
+    let rates = (plan
+        .config
+        .volume_iops
+        .zip(plan.config.volume_bytes_per_sec))
+    .map(|(operations, bytes)| serde_json::json!({"operations": operations, "bytes_per_s": bytes}));
     let report = Report {
         owner_code: OWNER_CODE,
         card: LEFT_OUT,
@@ -1130,6 +1290,7 @@ where
             "least_us": timed.map_or(0, |(.., least)| least),
         }),
         clock: "the caller's",
+        start_order: START_ORDER,
         start: opening.get(),
         live_us: live_us.get(),
         closed_cleanly: matches!(exit, Exit::Stopped) && stopped.is_ok(),
@@ -1157,9 +1318,17 @@ where
         owner_refused: refused.take(),
         phase_work,
         hits_hashed: hashed.take(),
-        arena_bytes: product.backing()?,
+        arena_bytes: backing,
+        hugepages: serde_json::json!({"page_bytes": page, "pages": backing.div_ceil(page)}),
         engine_bytes: plan.config.engine_bytes,
         keys_max: plan.config.keys_max,
+        slots: product.layout().entries,
+        depth: product.depth(),
+        volume_rates: serde_json::json!(rates),
+        reservation_reports: match plan.reach() {
+            Reach::Shared => reports.take().stated(&plan.config.bounds),
+            Reach::Instance | Reach::Attached => serde_json::Value::Null,
+        },
         drive_seconds: seconds.take(),
         journal_from: "the owner",
         journal: journals.take(),
@@ -1218,21 +1387,27 @@ pub(super) struct Driven {
 
 const TEARDOWN: Duration = Duration::from_secs(30);
 
-struct Drive<'r, 'e, 'l> {
-    host: &'r crate::bind::Host,
-    lock: &'l crate::bind::OwnerLock,
-    metadata: &'r dyn Metadata,
-    registration: Option<ArenaRegistration<'e>>,
-    config: SpdkConfig,
-    limits: ReservationLimits,
-    bytes: u64,
-    started: Vec<DmaReport>,
-    refused: Option<String>,
-    unstopped: bool,
+/// The custody of one life's driver, over the native layer `N`.
+pub(super) struct Drive<'r, 'e, 'l, N: Native = Spdk> {
+    pub(super) host: &'r crate::bind::Host,
+    pub(super) lock: &'l crate::bind::OwnerLock,
+    pub(super) metadata: &'r dyn Metadata,
+    pub(super) registration: Option<ArenaRegistration<'e>>,
+    pub(super) config: SpdkConfig,
+    pub(super) limits: ReservationLimits,
+    pub(super) bytes: u64,
+    pub(super) started: Vec<DmaReport>,
+    pub(super) refused: Option<String>,
+    pub(super) unstopped: bool,
+    /// The controller of a volume that several hosts reach, from its attach until a connect or a stop takes it.
+    #[cfg(any(test, kestrike_lab))]
+    pub(super) withheld: Option<withheld::Pending<'l, N>>,
+    #[cfg(not(any(test, kestrike_lab)))]
+    withheld: std::marker::PhantomData<N>,
 }
 
-impl<'l> Drive<'_, '_, 'l> {
-    fn halt(&mut self, mut disk: SpdkDisk<'l>) -> Result<(), Cut> {
+impl<'e, 'l, N: Native> Drive<'_, 'e, 'l, N> {
+    fn halt(&mut self, mut disk: SpdkDisk<'l, N>) -> Result<(), Cut> {
         let halted = (|| {
             let start = std::time::Instant::now();
             while disk.quiesce() != QuiesceStatus::Stopped {
@@ -1240,28 +1415,73 @@ impl<'l> Drive<'_, '_, 'l> {
                     return Err(Cut::new("driver-stop"));
                 }
             }
-            let taken = self.registration.take();
-            let mut registration = taken.ok_or_else(|| Cut::new("registration"))?;
             let stopped = disk.stop_proof().ok_or_else(|| Cut::new("stop-proof"))?;
-            registration
-                .device_stopped(stopped)
-                .inspect_err(|error| noted("device-stopped", error))
-                .map_err(|_| Cut::new("device-stopped"))?;
-            let watchdog = Watchdog::arm(TEARDOWN, Arc::new(Unreachable));
-            let watchdog = watchdog.map_err(|_| Cut::new("watchdog"))?;
-            let undone = registration
-                .unregister(&watchdog)
-                .inspect_err(|retained| noted("unregister", &retained.error))
-                .map_err(|_| Cut::new("unregister"))?;
-            detached(disk, &undone)
-                .then_some(())
-                .ok_or_else(|| Cut::new("detach"))
+            let undone = self.undone(stopped)?;
+            disk.detach(&undone).map_err(|_| Cut::new("detach"))
         })();
         self.unstopped |= halted.is_err();
         halted
     }
 
-    fn finish(&mut self) -> Result<(), String> {
+    fn undone(&mut self, stopped: DeviceStopped) -> Result<Unregistered<'e>, Cut> {
+        let taken = self.registration.take();
+        let mut registration = taken.ok_or_else(|| Cut::new("registration"))?;
+        registration
+            .device_stopped(stopped)
+            .inspect_err(|error| noted("device-stopped", error))
+            .map_err(|_| Cut::new("device-stopped"))?;
+        let watchdog = Watchdog::arm(TEARDOWN, Arc::new(Unreachable));
+        let watchdog = watchdog.map_err(|_| Cut::new("watchdog"))?;
+        registration
+            .unregister(&watchdog)
+            .inspect_err(|retained| noted("unregister", &retained.error))
+            .map_err(|_| Cut::new("unregister"))
+    }
+
+    fn capped(
+        &mut self,
+        disk: SpdkDisk<'l, N>,
+    ) -> Result<Capped<SpdkDisk<'l, N>>, ConnectError<Capped<SpdkDisk<'l, N>>>> {
+        Capped::new(disk, self.bytes).map_err(|(error, disk)| {
+            self.refused = Some(format!("cap: {error:?}"));
+            let _ = self.halt(disk);
+            ConnectError::Attach(SpdkAttachError::Connect)
+        })
+    }
+
+    /// Attaches the controller under the claim of the bound instance, with no authority and the medium withheld, and
+    /// verifies the arena's registration under it. It stands ahead of the owner's records and sends the volume no
+    /// reservation command, no read and no write.
+    #[cfg(any(test, kestrike_lab))]
+    pub(super) fn attach(&mut self, mappings: &Mappings) -> Result<(), String> {
+        let entry = mappings
+            .nvme
+            .as_ref()
+            .ok_or("the mappings record no volume")?;
+        let claim = BoundClaim::acquire(self.host, entry, mappings.marks.nvme);
+        let claim = claim.map_err(|error| format!("the bound claim: {error:?}"))?;
+        let registration = self.registration.as_mut().ok_or("no registration")?;
+        let claimed = (self.limits, claim);
+        let (host, lock, config) = (self.host, self.lock, self.config);
+        let attached =
+            withheld::Pending::attach(host, lock, registration, config, mappings, claimed);
+        let attached = attached.map_err(|error| format!("the withheld attach: {error:?}"))?;
+        let pending = self.withheld.insert(attached);
+        let unverified = |error| format!("the arena's registration: {error:?}");
+        registration.map().map_err(unverified)?;
+        self.started
+            .push(registration.verify().map_err(unverified)?);
+        let checked = pending.check(registration);
+        checked.map_err(|error| format!("the verified registration: {error:?}"))
+    }
+
+    #[cfg(not(any(test, kestrike_lab)))]
+    fn attach(&mut self, _: &Mappings) -> Result<(), String> {
+        Err(UNSTARTED.to_owned())
+    }
+
+    pub(super) fn finish(&mut self) -> Result<(), String> {
+        let _ = Device::<LinuxPlatform>::untaken(self);
         if self.unstopped {
             return Err("a driver's stop is unproven".to_owned());
         }
@@ -1279,8 +1499,8 @@ impl<'l> Drive<'_, '_, 'l> {
     }
 }
 
-impl<'a, 'l> Device<'a, LinuxPlatform> for Drive<'_, '_, 'l> {
-    type Disk = Capped<SpdkDisk<'l>>;
+impl<'a, 'l, N: Native> Device<'a, LinuxPlatform> for Drive<'_, '_, 'l, N> {
+    type Disk = Capped<SpdkDisk<'l, N>>;
 
     fn admit(&mut self, reach: Reach) -> Result<FreshAdmission, SpdkAttachError> {
         admit_fresh(self.host, self.lock, self.metadata, self.config, reach)
@@ -1291,13 +1511,12 @@ impl<'a, 'l> Device<'a, LinuxPlatform> for Drive<'_, '_, 'l> {
         &mut self,
         kept: Kept,
         _: &'a BufferArena<LinuxPlatform>,
-    ) -> SingleConnected<Capped<SpdkDisk<'l>>> {
-        let unconnected = |refused| Err(ConnectError::Attach(SpdkAttachError::Authority(refused)));
+    ) -> SingleConnected<Capped<SpdkDisk<'l, N>>> {
         let Some(registration) = self.registration.as_mut() else {
-            return unconnected(AdmissionError::Binding);
+            return Err(unauthorized(AdmissionError::Binding));
         };
         let (host, lock, limits) = (self.host, self.lock, self.limits);
-        let connected: SingleConnected<SpdkDisk<'l>> = match kept {
+        let connected: SingleConnected<SpdkDisk<'l, N>> = match kept {
             Kept::Admission(admitted) => {
                 let entry = admitted.entry();
                 let reach = identity_reach(entry.kind, entry.pci);
@@ -1307,7 +1526,7 @@ impl<'a, 'l> Device<'a, LinuxPlatform> for Drive<'_, '_, 'l> {
             Kept::Built(entry) => {
                 let reach = identity_reach(entry.kind, entry.pci);
                 let Ok(record) = LocalSource::local(lock) else {
-                    return unconnected(AdmissionError::Record);
+                    return Err(unauthorized(AdmissionError::Record));
                 };
                 let held = (record, reach, &entry);
                 connect_single_restart(host, lock, registration, self.config, held, limits)
@@ -1335,17 +1554,67 @@ impl<'a, 'l> Device<'a, LinuxPlatform> for Drive<'_, '_, 'l> {
         if let Some(registration) = &self.registration {
             self.started.push(registration.report());
         }
-        match Capped::new(disk, self.bytes) {
-            Ok(capped) => Ok((capped, pair, compared)),
-            Err((error, disk)) => {
-                self.refused = Some(format!("cap: {error:?}"));
-                let _ = self.halt(disk);
-                Err(ConnectError::Attach(SpdkAttachError::Connect))
+        Ok((self.capped(disk)?, pair, compared))
+    }
+
+    #[cfg(any(test, kestrike_lab))]
+    fn install(&mut self, role: Option<Role>) -> Connected<Capped<SpdkDisk<'l, N>>> {
+        let record = match role {
+            Some(Role::Fresh) => None,
+            _ => match LocalSource::local(self.lock) {
+                Ok(record) => Some(record),
+                Err(_) => return Err(unauthorized(AdmissionError::Record)),
+            },
+        };
+        let (Some(pending), Some(registration)) = (self.withheld.take(), &self.registration) else {
+            return Err(unauthorized(AdmissionError::Binding));
+        };
+        let connected = match record {
+            None => pending.install_fresh(self.metadata, registration),
+            Some(record) => pending.install_restart(registration, record),
+        };
+        match connected {
+            Ok((disk, pair)) => Ok((self.capped(disk)?, pair)),
+            Err(ConnectError::Attach(error)) => {
+                noted("attach", &error);
+                self.refused = Some(format!("attach: {error:?}"));
+                Err(ConnectError::Attach(error))
+            }
+            Err(ConnectError::Controller(disk)) => {
+                self.refused = Some("the controller's readiness sample failed".to_owned());
+                Err(ConnectError::Controller(Box::new(self.capped(*disk)?)))
+            }
+            Err(ConnectError::Unready(disk, unready)) => {
+                noted("install", &unready);
+                self.refused = Some(format!("install: {unready:?}"));
+                Err(ConnectError::Unready(
+                    Box::new(self.capped(*disk)?),
+                    unready,
+                ))
             }
         }
     }
 
-    fn stop(&mut self, disk: Capped<SpdkDisk<'l>>) -> Result<(), Cut> {
+    #[cfg(any(test, kestrike_lab))]
+    fn untaken(&mut self) -> Result<(), Cut> {
+        let Some(pending) = self.withheld.take() else {
+            return Ok(());
+        };
+        let halted = match withheld::Handed::Pending(pending).stop(PATIENCE) {
+            Err(unproven) => {
+                let cut = Cut::new(unproven.cause.to_string());
+                std::mem::forget(unproven);
+                Err(cut)
+            }
+            Ok(mut stopped) => (stopped.proof().ok_or_else(|| Cut::new("stop-proof")))
+                .and_then(|proof| self.undone(proof))
+                .and_then(|undone| stopped.detach(&undone).map_err(|_| Cut::new("detach"))),
+        };
+        self.unstopped |= halted.is_err();
+        halted
+    }
+
+    fn stop(&mut self, disk: Capped<SpdkDisk<'l, N>>) -> Result<(), Cut> {
         self.halt(disk.into_inner())
     }
 
@@ -1459,7 +1728,7 @@ fn driven(
     let (lived, mut drive) = {
         let view = plan.view(&arena);
         let fencing = BootClock::default();
-        let device = RefCell::new(Drive {
+        let device = RefCell::new(Drive::<Spdk> {
             host,
             lock,
             metadata,
@@ -1470,7 +1739,14 @@ fn driven(
             started: Vec::new(),
             refused: None,
             unstopped: false,
+            withheld: Default::default(),
         });
+        let attached = match plan.reach() {
+            Reach::Shared => (lock.mappings())
+                .map_err(|error| format!("the mappings: {error:?}"))
+                .and_then(|mappings| device.borrow_mut().attach(&mappings)),
+            Reach::Instance | Reach::Attached => Ok(()),
+        };
         let opened = plan.wire(&storage).and_then(|wire| card.open(wire));
         let unstopped = || false;
         let mut clocks = || -> Result<Box<dyn PhysicalClock>, String> {
@@ -1482,6 +1758,7 @@ fn driven(
             }
         };
         let lived = view.and_then(|view| {
+            attached?;
             let transport = opened?;
             let moved = || card.moved();
             life(Parts {

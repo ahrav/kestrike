@@ -728,6 +728,7 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         ("exercise_tests.rs".to_owned(), 1),
         ("holds_tests/gone.rs".to_owned(), 1),
         ("journal_tests.rs".to_owned(), 1),
+        ("measure.rs".to_owned(), 1),
         ("measure_steps_tests.rs".to_owned(), 2),
         ("measure_tests.rs".to_owned(), 1),
         ("merge_tests.rs".to_owned(), 2),
@@ -1084,6 +1085,7 @@ fn the_record_items_that_the_shared_files_name_are_items_of_the_start_commit() {
         "counted.rs",
         "shipped.rs",
         "shipped_tests.rs",
+        "shipped_ebs_tests.rs",
         "shipped_hdd_tests.rs",
     ];
     tree.retain(|(path, _)| {
