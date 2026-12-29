@@ -2668,7 +2668,7 @@ const FAILOVER_LIBRARY: [(&str, &str); 7] = [
     ("tenure_replay_tests.rs", "failover::tenure_replay_tests::"),
 ];
 
-const STORAGE_LIBRARY: [(&str, &str); 40] = [
+const STORAGE_LIBRARY: [(&str, &str); 41] = [
     ("barrier_tests.rs", "storage::barrier_tests::"),
     ("capture_replay_tests.rs", "storage::capture_replay_tests::"),
     ("churn_tests.rs", "storage::churn_tests::"),
@@ -2691,6 +2691,10 @@ const STORAGE_LIBRARY: [(&str, &str); 40] = [
     (
         "device/spdk/statistics/statistics_model.rs",
         "storage::device::spdk::statistics::statistics_model::",
+    ),
+    (
+        "displaced_replay_tests.rs",
+        "storage::displaced_replay_tests::",
     ),
     ("durable_prefix_model.rs", "storage::durable_prefix_model::"),
     ("escrow_model.rs", "storage::escrow_model::"),

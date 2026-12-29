@@ -5,9 +5,10 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
 use super::{
-    DeviceKind, LAB, Plan, Round, Stepping, Volume, configured, created, first_generation,
-    fresh_tests, laid, media, nvme_facts, opened, planned, planned_on, recorded_on, shared_table,
-    single, single_reach_served, single_reach_serving, tenure_under, volume_record,
+    CACHED_ROUNDS, DeviceKind, LAB, Plan, ROUND_US, Round, Stepping, Volume, changed_each,
+    configured, created, first_generation, fresh_tests, laid, media, nvme_facts, opened, planned,
+    planned_on, recorded_on, shared_table, single, single_reach_served, single_reach_serving,
+    tenure_under, volume_record,
 };
 use crate::failover::records::{Namespace, Reach, Record, ShardRecord, VolumeRecord, delta_blocks};
 use crate::failover::takeover::tests::{d_host, designate};
@@ -319,6 +320,77 @@ fn a_tenure_of_shared_reach_with_no_standby_named_takes_200_changes_a_second_thr
     a_tenure_of_shared_reach_turns(false);
 }
 
+/// The plan's owner serves `keys` keys on the plan's `ebs` shape for one tenure. Each store call takes 10 ms. For
+/// 120 s, one client fills one of 16 keys with 1 KiB every 5 ms. The client changes each version 63 ms after
+/// publication. In one tenure, the owner publishes every fill. At test end, the acknowledgment count trails the
+/// fill count by at most 83 ms of fills. The owner's settled cut passes `3 * region` blocks, the most that tenures
+/// record in 120 s where each takes its `region` delta blocks once and rolls 50 seconds or more after its open.
+fn an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(keys: u64, region: u64) {
+    const SECONDS: u64 = 120;
+    const PACE: u64 = 50;
+    let stepping = Stepping {
+        view_us: 1_000_000,
+        store_us: 10_000,
+        ..LAB
+    };
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        keys_max: keys,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the sizing plans");
+    assert_eq!(
+        delta_blocks(&plan.layout()),
+        region,
+        "premise: the region of {keys} keys"
+    );
+    roll_tests::reset();
+    let left = changed_each(config, (1, SECONDS), (PACE, stepping));
+    let fills = SECONDS * 10_000 / PACE;
+    assert_eq!(
+        (left.published, left.refused, roll_tests::starts()),
+        (fills, 0, 0),
+        "each fill is published, none is refused and no roll starts: {left:?}"
+    );
+    // The client sends an `INVALIDATE` 63 ms after fill publication. The owner acknowledges the `INVALIDATE` after
+    // the page store completes. The page store takes one or two calls.
+    let unanswered = (CACHED_ROUNDS + 3 * stepping.store_us / ROUND_US) / PACE;
+    assert!(
+        left.acknowledged + unanswered >= fills,
+        "each change is acknowledged but the last {unanswered}: the changes of the fills of the last 93 ms, the 63 \
+         ms ahead of a change, the page store's two calls of 10 ms, and one call more where a step for a \
+         certified end stands ahead of the pages in the store lane: {left:?}"
+    );
+    let record = &left.record;
+    assert_eq!(
+        (record.reach, record.standby),
+        (Reach::Shared, None),
+        "premise: the record is shared and names no standby"
+    );
+    assert!(
+        record.cut > 3 * region,
+        "the settled cut stands above the blocks of three tenures that each take their delta blocks once: {left:?}"
+    );
+}
+
+#[test]
+fn an_owner_of_64_keys_with_no_standby_named_takes_200_fills_and_200_changes_a_second_for_120_seconds()
+ {
+    an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(64, 259);
+}
+
+#[test]
+fn an_owner_of_256_keys_with_no_standby_named_takes_200_fills_and_200_changes_a_second_for_120_seconds()
+ {
+    an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(256, 1_027);
+}
+
+#[test]
+fn an_owner_of_1_024_keys_with_no_standby_named_takes_200_fills_and_200_changes_a_second_for_120_seconds()
+ {
+    an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(1_024, 4_099);
+}
+
 #[test]
 fn a_stray_in_the_third_region_of_a_tenure_of_shared_reach_stops_its_grants_and_it_rolls_a_margin_ahead_of_its_room()
  {
@@ -484,15 +556,15 @@ fn four_regions(recorded: Option<u64>, region: u64) {
         "{kept:?}"
     );
     assert!(kept.cut > 2 * region && kept.capture >= 4, "{kept:?}");
-    let (reserve, removals) = (32_768 / 32, 2 * 55 + 1);
+    let (reserve, removals) = (32_768 / 16, 2 * 55 + 1);
     let low = 1 + 23 + removals + reserve;
-    assert_eq!((reserve, low), (1_024, 1_159));
+    assert_eq!((reserve, low), (2_048, 2_183));
     assert_eq!(
         kept.members,
         32_768 - low,
         "premise: the pool is full above its low-unit mark. For objects of one unit the mark is one unit, one for \
          each of the 23 PUTs, two for each of the 55 REMOVE records of a log block and one more, and the reserve \
-         of one part in 32 of the payload for removals that wait for their certified end: {kept:?}"
+         of one part in 16 of the payload for removals that wait for their certified end: {kept:?}"
     );
     let refused: u64 = kept.refused.values().sum();
     assert!(
@@ -1217,7 +1289,11 @@ fn a_power_cut_on_each_side_of_a_turned_tenure_s_publish_keeps_the_invalidate_it
         assert_eq!((left.rolls, &left.exits.1), (0, &Exit::Stopped), "{left:?}");
         let gone = left.wanted.iter().filter(|(_, version)| version.is_none());
         assert!(gone.count() >= 1 && left.wanted.len() == 8, "{left:?}");
-        assert!(left.installed >= 7, "the restart loads warm: {left:?}");
+        let present = left.wanted.iter().filter(|(_, version)| version.is_some());
+        assert!(
+            left.installed as usize >= present.count(),
+            "the restart loads warm with each key the tenure left: {left:?}"
+        );
         let expected = served_as_wanted(&left.wanted);
         for (at, (read, expected)) in left.read.iter().zip(&expected).enumerate() {
             assert!(

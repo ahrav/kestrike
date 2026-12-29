@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-a-refused-open-prints-its-code-once-an-install-s-attach-error-is-kept",
+  "kind": "contract-change",
+  "changed": "The invariant of a-refused-open-prints-its-code-once gains one clause and keeps each earlier one. Before, a connect that attached its driver and then failed a readiness step left only its sequence's check as the cause, whatever the step was, so a restart behind an install that refused read restart::Check::Ready failed=Failed(None). Now the fencer keeps the attach error of an install that refused, as it keeps the connect's own attach error, and that error is the cause of the restart, the takeover or the fresh acquisition whose step fails behind it: a Host Identifier command that did not end in the driver's admin timeout reads SpdkAttachError::HostIdUnconfirmed failure=Timeout. A readiness sample that failed, and a registration step that failed, carry no attach error and keep the check as the cause. The status and the report read the refusal and not the cause, and keep the check. The record gains one case; a fencer that drops the install's refusal was put into the working tree for one run and fails it.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-refused-open-prints-its-code-once"
+  }
+}
