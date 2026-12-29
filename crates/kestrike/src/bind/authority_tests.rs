@@ -8783,3 +8783,36 @@ fn the_directory_check_holds_the_saved_path_s_own_entry_to_the_locked_directory_
         "the check with another private directory put at the saved path behind its walk"
     );
 }
+
+/// The path rule refuses an entry that is no directory though it meets the rule's owner and mode. The walk ends
+/// at a regular file as at any entry that is no link, and the rule takes the walk's descriptor as a held
+/// directory alone. A rule that took that descriptor with no reading of its kind would admit a private file
+/// of the caller's as a state directory.
+#[test]
+fn the_path_rule_refuses_a_private_file_of_the_caller_s_at_the_state_path() {
+    let owner = fs::metadata("/proc/thread-self").unwrap().uid();
+    let base = crate::scratch::own_dir(&states(owner), "file-at-the-path", 0o700);
+    let base = fs::canonicalize(base).unwrap();
+    let file = base.join("state");
+    fs::write(&file, b"").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
+    let walked = super::binder::Trusted::read(owner).unwrap().judged(&file);
+    let walked = walked
+        .map(|(path, end)| (path, end.metadata().unwrap().is_file()))
+        .map_err(|refused| (refused.path, refused.fault));
+    let admitted = super::authority::admitted_directory(&file).map(|(owner, _)| owner);
+    let ruled = super::authority_directory(&file);
+    fs::remove_file(&file).unwrap();
+    fs::remove_dir(&base).unwrap();
+    assert_eq!(
+        walked,
+        Ok((file, true)),
+        "the premise: the walk admits the file's path and ends at the file"
+    );
+    let refused = Err(AdmissionError::StateDirectory);
+    assert_eq!(
+        (admitted, ruled),
+        (refused, refused),
+        "(admitted_directory, the path rule) of a file of the caller's with mode 0700"
+    );
+}
