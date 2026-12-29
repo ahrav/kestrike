@@ -1481,7 +1481,7 @@ fn the_loader_reads_the_calling_thread_s_user_and_opens_with_no_wait_in_its_sour
 /// module's open and through the standard library's options, at the open that reads, and at the entry.
 #[test]
 fn the_loader_reads_through_the_descriptor_it_judged_in_its_source() {
-    const CALLED: &str = "read_in(&above, name)";
+    const CALLED: &str = "read_as(&above, name, user)";
     const PINNED: &str =
         "let named = directory\n        .entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)";
     const BY_BIND: &str = "opened_path(path";
@@ -1526,6 +1526,32 @@ fn the_loader_reads_through_the_descriptor_it_judged_in_its_source() {
     assert_eq!(opens(&read_by_path), ((1, 1), 0, 1, 1, 0));
     let entry_of_the_name = source.replace(ENTRY, "let held = PathBuf::from(path);");
     assert_eq!(opens(&entry_of_the_name), ((1, 1), 0, 0, 0, 1));
+}
+
+/// One reading of the calling thread's user judges a whole load: the walk of the file's parent and the file
+/// rules. A loader that read the user for the parent and once more for the file would read it twice, and a
+/// load would not say that one user admitted every entry. A caller that holds a judged directory loads through
+/// `read_in`, which reads the user for itself, once. The count is of the calls of the loader's one reader of
+/// the user on this thread.
+#[test]
+fn a_load_judges_the_parent_and_the_file_by_one_reading_of_the_thread_s_user() {
+    let scratch = Scratch::new("one-reading");
+    let valid = scratch.file("owner.conf", VALID.as_bytes(), 0o600);
+    let counted = |load: &dyn Fn() -> bool| {
+        let before = super::USER_READS.get();
+        let loaded = load();
+        (loaded, super::USER_READS.get() - before)
+    };
+    let by_its_path = counted(&|| Config::load(&valid).is_ok());
+    let held = crate::bind::HeldDirectory::open(valid.parent().unwrap()).unwrap();
+    let name = valid.file_name().unwrap();
+    let in_a_held_directory = counted(&|| super::read_in(&held, name).is_ok());
+    assert_eq!(
+        (by_its_path, in_a_held_directory),
+        ((true, 1), (true, 1)),
+        "(a load by the file's path, a read of the file's name in a held directory), each as (it read the \
+         file, the readings of the calling thread's user it made)"
+    );
 }
 
 /// The file rules run on the look ahead of the open that reads. The lease's case of them holds that only

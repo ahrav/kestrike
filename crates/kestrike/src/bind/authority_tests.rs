@@ -8847,6 +8847,37 @@ fn the_directory_check_judges_the_mode_that_the_lock_s_own_descriptor_reported()
     );
 }
 
+/// One reading of the calling thread's user judges a whole directory check: the walk of the path the lock was
+/// given by, the walk of its saved path, and both readings of an owner. The lock is given through the owner's
+/// link, so the check walks two paths, and it reads the user once. A check whose walks each read the user for
+/// themselves would read it twice, and its admission would not say that one user admitted every entry. The
+/// path rule over the same directory reads it once as well. The count is of the calls of the file's one reader
+/// of the user on this thread.
+#[test]
+fn the_directory_check_judges_both_its_walks_by_one_reading_of_the_thread_s_user() {
+    let linked = Linked::new();
+    let owner = fs::metadata("/proc/thread-self").unwrap().uid();
+    let lock = &linked.setup.lock;
+    let by_another_path = lock.named() != lock.state_dir();
+    let counted = |judge: &dyn Fn() -> Result<u32, AdmissionError>| {
+        let before = super::authority::CALLER_READS.get();
+        let judged = judge();
+        (judged, super::authority::CALLER_READS.get() - before)
+    };
+    let checked = counted(&|| lock.check_authority_directory());
+    let ruled = counted(&|| super::authority_directory(&linked.setup.state));
+    assert!(
+        by_another_path,
+        "the premise: the lock's given path is another than its saved path, so the check walks both"
+    );
+    assert_eq!(
+        (checked, ruled),
+        ((Ok(owner), 1), (Ok(owner), 1)),
+        "(the directory check of a lock given through its owner's link, the path rule over its directory), \
+         each with the readings of the calling thread's user it made"
+    );
+}
+
 /// The path rule refuses an entry that is no directory though it meets the rule's owner and mode. The walk ends
 /// at a regular file as at any entry that is no link, and the rule takes the walk's descriptor as a held
 /// directory alone. A rule that took that descriptor with no reading of its kind would admit a private file

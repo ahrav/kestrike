@@ -254,35 +254,63 @@ pub(super) fn tmpfs_or_ramfs(kind: super::local_fs::Magic) -> bool {
 /// The kernel defines `RAMFS_MAGIC` in `include/uapi/linux/magic.h`.
 pub(super) const RAMFS_MAGIC: super::local_fs::Magic = 0x8584_58f6;
 
-/// `walk` walks `path` for the calling thread's user, which procfs reports as the owner of `/proc/thread-self`
-/// (`/proc/self` names the thread-group leader, whose credentials can differ). The walk refuses every path for a
-/// user that is the overflow user ID. `walk` returns that user, the walk's canonical path and the descriptor the
-/// walk holds of the entry it ends at, a directory or another entry that is no link.
-fn walk(path: &Path) -> Result<(u32, std::path::PathBuf, fs::File), AdmissionError> {
-    let refused = |_| AdmissionError::StateDirectory;
-    let owner = fs::metadata("/proc/thread-self").map_err(refused)?.uid();
-    let trusted = super::binder::Trusted::read(owner).map_err(|_| AdmissionError::OverflowUser)?;
-    let (path, end) = trusted
-        .judged(path)
-        .map_err(|_| AdmissionError::StateDirectory)?;
-    Ok((owner, path, end))
+#[cfg(test)]
+thread_local! {
+    /// The calls of [`caller`] that the calling test thread made.
+    pub(super) static CALLER_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// `admitted_directory` walks `state_dir` as [`walk`] does and judges the directory the walk ends at on the
-/// descriptor the walk holds: it must be the calling thread's user's, with mode 0700. The walk's canonical path
-/// is then compared with the volatile roots. Each caller applies [`durable_type`] to its own descriptor's file
-/// system type.
+/// `caller` reads the calling thread's user, which procfs reports as the owner of `/proc/thread-self`
+/// (`/proc/self` names the thread-group leader, whose credentials can differ), and the rule's trusted owners for
+/// it. An admission reads the pair once and judges every path of it by that one reading. That says which user
+/// every entry was admitted for, and not that the thread still has that user when the admission returns.
+fn caller() -> Result<(u32, super::binder::Trusted), AdmissionError> {
+    #[cfg(test)]
+    CALLER_READS.set(CALLER_READS.get() + 1);
+    let owner = fs::metadata("/proc/thread-self")
+        .map_err(|_| AdmissionError::StateDirectory)?
+        .uid();
+    let trusted = super::binder::Trusted::read(owner).map_err(|_| AdmissionError::OverflowUser)?;
+    Ok((owner, trusted))
+}
+
+/// `walk` walks `path` for the user `trusted` was read for. The walk refuses every path for a user that is the
+/// overflow user ID. `walk` returns the walk's canonical path and the descriptor the walk holds of the entry
+/// it ends at, a directory or another entry that is no link.
+fn walk(
+    trusted: super::binder::Trusted,
+    path: &Path,
+) -> Result<(std::path::PathBuf, fs::File), AdmissionError> {
+    trusted
+        .judged(path)
+        .map_err(|_| AdmissionError::StateDirectory)
+}
+
+/// `admitted_directory` reads the calling thread's user ([`caller`]) and judges `state_dir` for it as
+/// [`admitted_for`] does. It returns that user with the directory the walk holds.
 pub(super) fn admitted_directory(state_dir: &Path) -> Result<(u32, HeldDirectory), AdmissionError> {
+    let (owner, trusted) = caller()?;
+    admitted_for(owner, trusted, state_dir).map(|walked| (owner, walked))
+}
+
+/// `admitted_for` walks `state_dir` as [`walk`] does and judges the directory the walk ends at on the
+/// descriptor the walk holds: it must be `owner`'s, with mode 0700. The walk's canonical path is then compared
+/// with the volatile roots. Each caller applies [`durable_type`] to its own descriptor's file system type.
+fn admitted_for(
+    owner: u32,
+    trusted: super::binder::Trusted,
+    state_dir: &Path,
+) -> Result<HeldDirectory, AdmissionError> {
     use std::os::fd::AsFd;
     let refused = |_| AdmissionError::StateDirectory;
-    let (owner, path, end) = walk(state_dir)?;
+    let (path, end) = walk(trusted, state_dir)?;
     let walked = HeldDirectory::duplicate(end.as_fd()).map_err(refused)?;
     let meta = walked.metadata().map_err(refused)?;
     if meta.uid() != owner || meta.mode() & 0o777 != 0o700 {
         return Err(AdmissionError::StateDirectory);
     }
     durable(volatile(&path))?;
-    Ok((owner, walked))
+    Ok(walked)
 }
 
 /// The directories whose contents a reboot discards.
@@ -603,7 +631,8 @@ impl OwnerLock {
     /// resolves no name. Device and inode show that the two descriptors hold one directory and no more: a
     /// mount that maps IDs can report another owner through one of them. So the check holds the owner and mode
     /// that the lock's own descriptor reported at the check's start to the same rule, the calling thread's user
-    /// and mode 0700. The walk follows a link the saved path ends at, so behind the comparison the
+    /// and mode 0700. The check reads that user once ([`caller`]) and judges both walks and both readings of an
+    /// owner by it. The walk follows a link the saved path ends at, so behind the comparison the
     /// saved path's own entry, read as `lstat` reads it, must be that directory as well: the locked directory
     /// moved aside with a link to it at its saved path is refused. That reading compares an identity, judges
     /// nothing and can only refuse. Ahead of the walk the check judges the path the lock was given by
@@ -645,11 +674,12 @@ impl OwnerLock {
         durable(held_volatile(self.directory()))?;
         #[cfg(test)]
         super::replay_control::act_ahead_of("directoryWalk");
+        let (owner, trusted) = caller()?;
         let given = self.named();
         if !HeldDirectory::anchors(given) && given != self.state_dir() {
-            walk(given)?;
+            walk(trusted, given)?;
         }
-        let (owner, walked) = admitted_directory(self.state_dir())?;
+        let walked = admitted_for(owner, trusted, self.state_dir())?;
         #[cfg(test)]
         super::replay_control::act_ahead_of("directoryIdentity");
         let private = held.uid() == owner && held.mode() & 0o777 == 0o700;

@@ -112,7 +112,7 @@ pub enum FileError {
 /// another special file, and a file the rules refuse is refused by its rule with no open of it, which leaves a
 /// lease on it with its holder. That the read is of the named file and of no special file holds where `/proc`
 /// is the kernel's process file system, through which the loader reaches the descriptor it holds and reads its
-/// user.
+/// user. The loader reads that user once for a load, and that one reading judges the parent's path and the file.
 ///
 /// The rules judge the owner, the mode and the length as the file's mount reports them to the caller, the
 /// mount's own view of the file. On an ID-mapped mount the owner is the one the mount maps the file's owner to:
@@ -143,13 +143,20 @@ pub(super) fn read(path: &Path) -> Result<Vec<u8>, FileError> {
     let (_, name) = HeldDirectory::split(path).map_err(|_| FileError::Kind)?;
     // A walk that ended at no directory holds no entry to open.
     let above = HeldDirectory::duplicate(judged.as_fd()).map_err(|_| FileError::Open)?;
-    read_in(&above, name)
+    read_as(&above, name, user)
 }
 
-/// `read_in` reads the entry `name` of `directory` under the file rules of [`read`]. The caller has already
-/// checked `directory` and its ancestors, so `read_in` resolves `name` relative to the checked `directory`.
+/// `read_in` reads the entry `name` of `directory` under the file rules of [`read`], for the calling thread's
+/// user, which it reads itself. The caller has already checked `directory` and its ancestors, so `read_in`
+/// resolves `name` relative to the checked `directory`.
 pub(crate) fn read_in(directory: &HeldDirectory, name: &OsStr) -> Result<Vec<u8>, FileError> {
-    let user = user()?;
+    read_as(directory, name, user()?)
+}
+
+/// [`read_in`] for a caller of `user`. [`read`] hands it the user it judged the file's parent for, so one
+/// reading of the calling thread's user admitted the parent's path and the file. That says which user every
+/// entry was admitted for, and not that the thread still has that user when the load returns.
+fn read_as(directory: &HeldDirectory, name: &OsStr, user: u32) -> Result<Vec<u8>, FileError> {
     let named = directory
         .entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)
         .map_err(|_| FileError::Open)?;
@@ -193,6 +200,12 @@ fn read_named(named: &fs::File, user: u32) -> Result<Vec<u8>, FileError> {
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The calls of [`user`] that the calling test thread made.
+    static USER_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The calling thread's effective user, which procfs reports as the owner of `/proc/thread-self`: `/proc/self`
 /// names the thread-group leader, whose credentials can differ. `Owner` where that owner or the kernel's
 /// overflow user ID cannot be read, and where [`mapped`] refuses the two. The overflow user ID is the setting
@@ -201,6 +214,8 @@ fn read_named(named: &fs::File, user: u32) -> Result<Vec<u8>, FileError> {
 /// every caller is then refused as `Owner`. The read of the setting goes through `/proc` as the loader's own
 /// reads do, and no bound in time holds it.
 pub(super) fn user() -> Result<u32, FileError> {
+    #[cfg(test)]
+    USER_READS.set(USER_READS.get() + 1);
     let user = fs::metadata("/proc/thread-self")
         .map_err(|_| FileError::Owner)?
         .uid();
