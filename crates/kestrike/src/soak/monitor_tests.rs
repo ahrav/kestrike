@@ -1285,6 +1285,8 @@ fn a_take_submits_no_command_of_a_read_whose_first_buffer_it_verifies() {
         1,
         "the grant given behind the take submits the read's second command"
     );
+    // The close's read-back measures the patience on the machine's clock.
+    soak.config.patience = Duration::from_secs(1);
     let ended = soak.close();
     assert_eq!(ended.failure, None);
 }
