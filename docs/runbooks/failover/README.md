@@ -913,7 +913,7 @@ modification: none
 layout: units 2455207 slots 3 slot_units 818402 entries 33554432
 next: 4
 forced: true
-fence: 12884901898
+fence: 12884901898 generation 3 epoch 10
 shard: none
 pairs: 1
 pair: host 12 exhid e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1 key epoch 3 incarnation 7 attach 3
@@ -1010,7 +1010,14 @@ line for each recorded pair and one `event:` line for each attachment event
 `zone:`, `slots:` and one `slot:` line for each reserved slot, with the shard,
 the generation, owner and attempt counter it was reserved for and its host. A
 replacement receipt prints `attempt:`, `phase:` (`open`, `issued` or `created`
-with its volume), `held:` and `released:` among its fields. The decoder,
+with its volume), `held:` and `released:` among its fields. A session's
+number, on a `checkpoint:` or a `suffix:` line, and a `fence:` above 0 of a
+volume record or a coverage page print the words `generation` and `epoch`
+behind the number with its two parts, the quotient and the remainder by
+4,294,967,296, as `12884901898 generation 3 epoch 10`: a step that splits
+such a number reads the two parts there, and the split judges nothing. A
+shard record's own session is its `generation:` with an epoch of twice its
+`attempts:`. The decoder,
 `crates/kestrike/src/bin/kestrike-record.rs`, prints a value only where the
 record's own decoder accepts it: `Record::decode` of
 `crates/kestrike/src/failover/records.rs` (shard records, volume records and
