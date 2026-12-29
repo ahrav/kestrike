@@ -1742,11 +1742,12 @@ for 4,096 residents, 100 for 131,072 and 700 for 917,504. The recovery share
 of 64 MiB a second admits the units of the larger two in 0.4 and 2.7 seconds,
 beside the walk of the pool's slots. On an NVMe device a command carries up
 to 32 units and the share is 200 MB a second, which admits the units of the
-larger two in 0.1 and 0.9 seconds. The journal presses a pass once its
-blocks left to the capacity are at most the blocks a paced pass lets in and
-the margin: the pass then goes on at 400 MB a second, 0.1 and 0.5 seconds
-for the same units, and every other charge to the share stays under 200 MB
-a second. On a rotating disk the pressed rate is the paced one. On an EBS
+larger two in 0.1 and 0.9 seconds. The journal presses a pass there once it
+has at most half of its region left to its capacity, or at most the blocks a
+paced pass lets in and the margin: the pass then goes on at 400 MB a second,
+0.1 and 0.5 seconds for the same units, and every other charge to the share
+stays under 200 MB a second. A pass that begins with that half left so has
+every unit at that rate. On a rotating disk the pressed rate is the paced one. On an EBS
 volume a pass goes on at twice its share once the journal has less than half
 of its region left to its capacity, and at 256 MiB a second, four times its
 share, once it has less than a quarter left or at most the blocks a paced

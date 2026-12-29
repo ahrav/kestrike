@@ -922,13 +922,13 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             return;
         }
         let lets = capture.lets.max(margin);
-        let graded = capture.policy.graded();
+        let (graded, once) = (capture.policy.graded(), capture.policy.presses_once());
         let read = storage.with_suffix_counted(|log| (log.headroom(), log.exit_reach()));
         let Ok((Some((left, _)), half)) = read else {
             return;
         };
         let capture = self.counts();
-        if left <= lets || (graded && left < half / 2) {
+        if left <= lets || (once && left <= half) || (graded && left < half / 2) {
             capture.policy.press(now_ns);
         } else if graded && left < half {
             capture.policy.press_half(now_ns);
