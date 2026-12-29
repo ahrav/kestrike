@@ -277,6 +277,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         out: &mut Vec<ReadEvent<'a>>,
         fold: &mut dyn ChunkFold,
     ) -> TickReport {
+        self.parts_due = false;
         self.return_ended_lent();
         let (flushed, full) = self.flush_runs();
         self.mark_waiting_at_full_share();
@@ -822,7 +823,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 && let Some(grants) = self.reads.slot(slot).map(|record| record.grants)
                 && grants > 1
             {
-                if !self.fits_side_by_side(grants) {
+                if !self.fits_side_by_side(grants, 0) {
                     self.waiting.wait(slot, true);
                     self.waiting_cursor = slot;
                     break;

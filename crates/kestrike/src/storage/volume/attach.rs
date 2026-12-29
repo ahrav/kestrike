@@ -432,6 +432,8 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) whole_unit: bool,
     /// Whether a read of several commands submits them one behind another in the waiting pass: the row's `side_by_side`, on a volume that reads ahead.
     pub(super) side_by_side: bool,
+    /// Whether a read of several commands has submitted its first one since the last tick, while the caller has still to grant its further ones.
+    pub(super) parts_due: bool,
     pub(super) one_copy: bool,
     pub(super) touches: Option<super::touches::Touches>,
     pub(super) touches_taken: bool,
@@ -792,6 +794,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             read_share,
             whole_unit,
             side_by_side,
+            parts_due: false,
             one_copy,
             touches_taken: false,
             rewrites: super::rewrite::Rewrites::new(),
@@ -1779,6 +1782,26 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if let Some((_, record)) = self.reads.slot_mut(slot) {
             record.expected.identity.key = request.key;
         }
+        // SIDE-BY-SIDE: a read of several commands that finds no place for them all, or another such read whose further commands are still to come, leaves its first one to the waiting pass, which submits it with the ones the caller grants by then.
+        let parts = match sequence {
+            Some(_) => 1,
+            None => end.div_ceil(u64::from(self.read_windows) * u64::from(self.record.chunk_len())),
+        };
+        if self.side_by_side && parts > 1 {
+            let parts = parts.min(1 + u64::from(self.read_ahead)) as u8;
+            let share = self.waiting.share() || !self.fits_side_by_side(parts, 1);
+            if share || self.parts_due {
+                drop(buffer);
+                if let Some((_, record)) = self.reads.slot_mut(slot) {
+                    record.grants = 1;
+                    self.next_deadline = self.next_deadline.min(record.deadline);
+                }
+                self.waiting.wait(slot, share);
+                self.report.reads_waited += u64::from(share);
+                return Ok(ReadOp { slot, generation });
+            }
+            self.parts_due = true;
+        }
         match self.submit_command(slot, buffer, false, true) {
             Ok(()) if self.ahead_waits(slot) => self.waiting.wait(slot, self.share_full()),
             Ok(()) => {}
@@ -1846,12 +1869,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.read_free.saturating_sub(self.borrowed_read_slots())
     }
 
-    /// Whether the read share has a slot and the response pool a buffer for each of a read's `grants` kept commands, or for as many as the share and the pool hold at all.
-    pub(super) fn fits_side_by_side(&self, grants: u8) -> bool {
+    /// Whether the read share has a slot and the response pool a buffer for each of a read's `commands`, or for as many as the share and the pool hold at all; the caller has `held` of the buffers.
+    pub(super) fn fits_side_by_side(&self, commands: u8, held: u32) -> bool {
         let pool = self.table.pools().pool(PoolKind::ReadResponse);
         let buffers = pool.span().1.count - pool.retired();
         let most = self.read_commands.min(buffers);
-        self.free_reads().min(pool.free_count()) >= u32::from(grants).min(most)
+        self.free_reads().min(pool.free_count() + held) >= u32::from(commands).min(most)
     }
 
     /// Records `token`'s binding, or marks the record incomplete once its reserved room is full.
