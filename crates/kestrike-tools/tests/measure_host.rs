@@ -13,6 +13,8 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use kestrike_tools::measure::reader::{Value, parse};
 use kestrike_tools::measure::sha256;
+use kestrike_tools::measure::tape::Tape;
+use kestrike_tools::measure::workload::Workload;
 
 use crate::model_links::runs::{UNREAD_WITHIN, unread};
 use crate::paths::tests::Scratch;
@@ -479,7 +481,7 @@ fn a_third_owner_bounds_the_window_joins_the_sums_and_is_held_to_each_other() {
         assert_eq!((code, err.as_str()), (Some(0), ""), "{order:?}");
         for line in [
             "ebs.load-throughput\", \"value\": 5226766262,",
-            "ebs.steady-delivered-ppm\", \"value\": 866666,",
+            "ebs.steady-delivered-ppm\", \"value\": 928571,",
         ] {
             assert!(out.contains(line), "{line}: {out}");
         }
@@ -575,7 +577,7 @@ fn a_row_that_failed_inside_a_window_counts_in_no_sum() {
                 ("phases.2.requests.all", 18),
                 ("phases.2.requests.refused", refused),
                 ("phases.2.requests.failed", failed),
-                ("delivered.requests", 10),
+                ("delivered.requests", 9),
             ],
         );
     }
@@ -2089,19 +2091,47 @@ fn an_owner_under_one_tenth_of_an_even_share_reads_idle_and_one_above_it_is_summ
 }
 
 #[test]
-fn a_get_is_due_by_its_intended_send_at_the_window_s_last_instant_too_and_delivered_by_its_end() {
+fn a_get_is_due_up_to_the_least_of_the_owners_last_intended_sends_and_delivered_by_its_end_there() {
     let sent = "[7333333,7333337,7333617,\"get\",4,";
-    let late = changed(&samples("ebs"), sent, "[7333333,7666600,7666900,\"get\",4,");
-    for (samples, by, delivered, ppm) in [
-        (samples("ebs"), 284, 9, 818_181),
-        (samples("ebs"), 285, 9, 900_000),
-        (late, 357, 8, 800_000),
+    let ending = |end: u64| {
+        let late = format!("[7333333,7666000,{end},\"get\",4,");
+        changed(&samples("ebs"), sent, &late)
+    };
+    for (samples, by, delivered, ppm, why) in [
+        (
+            samples("ebs"),
+            0,
+            10,
+            833_333,
+            "twelve due: the last of each owner at 7666666, one refused and one answered behind it",
+        ),
+        (
+            samples("ebs"),
+            1,
+            9,
+            900_000,
+            "ten due: one owner's first is ahead of the window and the other's last behind 7666666",
+        ),
+        (
+            ending(7_666_309),
+            357,
+            9,
+            900_000,
+            "a get that ended at 7666666 itself",
+        ),
+        (
+            ending(7_666_310),
+            357,
+            8,
+            800_000,
+            "a get that ended one microsecond behind 7666666",
+        ),
     ] {
         let mut case = Case::new();
         case.units[1].samples = shifted(&samples, by);
         case.write();
         let (code, _, err, record) = case.run();
-        assert_eq!((code, err.as_str()), (Some(0), ""), "{by}");
+        assert_eq!((code, err.as_str()), (Some(0), ""), "{why}");
         numbers(
             &record,
             &[
@@ -2112,6 +2142,112 @@ fn a_get_is_due_by_its_intended_send_at_the_window_s_last_instant_too_and_delive
             ],
         );
     }
+}
+
+fn offered(begins: [u64; 2], lag: impl Fn(usize, u64) -> u64) -> Case {
+    let mut case = Case::new();
+    case.units.iter_mut().for_each(short);
+    let rate = "\"requests_per_second\": 3";
+    reworked(&mut case, rate, "\"requests_per_second\": 50");
+    let text = fs::read(case.scratch.0.join("workload.json")).expect("the workload");
+    let workload = Workload::read(&text).expect("a workload");
+    let tape = Tape::of(&workload, 6).expect("a seed of the workload");
+    let bytes = tape.bytes();
+    for (at, unit) in case.units.iter_mut().enumerate() {
+        let later = moved(&unit.samples, 8_000_000, 3_000_000);
+        let (ahead, behind) = later.split_once("{\"phase\":\"steady\"").expect("steady");
+        let (_, behind) = behind
+            .split_once("{\"phase\":\"saturation\"")
+            .expect("saturation");
+        let (begin, mut end, mut rows) = (begins[at], 0, String::new());
+        for (i, (offset, key)) in (0..100).zip(tape.open()) {
+            let intended = begin + offset;
+            let ended = intended + lag(at, i);
+            let started = ended - lag(at, i).min(280);
+            let (size, missed) = (bytes(key), key >= 8);
+            let outcome = if missed { "miss" } else { "hit" };
+            let get =
+                format!("[{intended},{started},{ended},\"get\",{key},{size},\"{outcome}\"]\n");
+            let filled = ended + 10 * u64::from(missed);
+            let fill = format!("[{intended},{ended},{filled},\"fill\",{key},{size},\"acked\"]\n");
+            rows += &get;
+            rows += if missed { &fill } else { "" };
+            end = end.max(filled);
+        }
+        unit.samples = format!(
+            "{ahead}{{\"phase\":\"steady\",\"begin_us\":{begin}}}\n{rows}\
+             {{\"phase\":\"steady\",\"end_us\":{end}}}\n{{\"phase\":\"saturation\"{behind}"
+        );
+    }
+    case
+}
+
+#[test]
+fn the_delivered_share_falls_where_both_owners_answer_behind_the_offered_rate() {
+    let begins = [6_000_000, 6_000_357];
+    let read = |case: &mut Case| {
+        case.write();
+        let (code, out, err, record) = case.run();
+        assert_eq!((code, err.as_str()), (Some(0), ""));
+        (out, record)
+    };
+    let line = |ppm: u64| {
+        format!(
+            "HOST {{\"target\": \"ebs.steady-delivered-ppm\", \"value\": {ppm}, \"low\": null, \
+             \"high\": null}}\n"
+        )
+    };
+    let due = 99 + 99;
+    let premise = "each owner sends 100 gets 20000 microseconds apart, the first from 6000000 and the \
+                   second from 6000357, so both were offered load from 6000357 to 7980000: 99 of \
+                   each were due, the first's from its second on and the second's up to its last \
+                   but one";
+    let timely: &dyn Fn(usize, u64) -> u64 = &|_, _| 284;
+    let late: &dyn Fn(usize, u64) -> u64 = &|_, _| 200_000;
+    let closed: &dyn Fn(usize, u64) -> u64 = &|at, i| [284, 0][usize::from((at, i) == (0, 99))];
+    for (lag, delivered, ppm, why) in [
+        (
+            timely,
+            due - 1,
+            994_949,
+            "on time: the first owner's last get alone ended behind 7980000",
+        ),
+        (
+            late,
+            89 + 89,
+            898_989,
+            "a tenth of two seconds late: each get due behind 7780000 ended behind 7980000",
+        ),
+        (
+            closed,
+            due,
+            1_000_000,
+            "on time, and the first owner's last get ended in the microsecond of its send",
+        ),
+    ] {
+        let (out, record) = read(&mut offered(begins, lag));
+        numbers(
+            &record,
+            &[("delivered.requests", delivered), ("delivered.ppm", ppm)],
+        );
+        assert!(out.ends_with(&line(ppm)), "{why}: {out}");
+        assert_eq!(delivered * 1_000_000 / due, ppm, "{premise}; {why}");
+    }
+    let apart = "the first owner's later gets end while the second, which begins behind the first's \
+                 last intended send at 7980000, is offered its own: the windows of steady overlap \
+                 and no get was due while both were offered load";
+    let behind = |at: usize, i: u64| match (at, i) {
+        (0, 50..) => 2_000_000 + (i - 49) * 39_800 - i * 20_000,
+        _ => 284,
+    };
+    let (out, record) = read(&mut offered([6_000_000, 8_000_000], behind));
+    numbers(
+        &record,
+        &[("phases.1.begin_us", 8_000_000), ("delivered.requests", 0)],
+    );
+    assert_eq!(*at(&record, "delivered.ppm"), Value::Null, "{apart}");
+    assert_eq!(out.lines().count(), 19, "{apart}: {out}");
+    assert!(!out.contains("steady-delivered-ppm"), "{apart}: {out}");
 }
 
 #[test]

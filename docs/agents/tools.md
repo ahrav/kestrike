@@ -4977,10 +4977,17 @@ who owns the state directories. It starts no owner, and no program of the reposi
   independent draws. They are null where no rank meets it, above 33554432 requests and in the other figures.
   Every owner replays one tape on one host, so that coverage is not established for the run, and the
   interval bounds no other run.
-- `<kind>.steady-delivered-ppm` counts the gets of `steady` that were due in the window, by their intended send, and
-  gives the share of them that ended hit or miss inside it, rounded down. It is at most 1000000. A get due in the
-  window's last moments that ended behind it counts as due and not delivered,
-  so a run that delivered every get can read a little under 1000000. It refuses nothing, and no value of it says
+- `<kind>.steady-delivered-ppm` is of the time in which `steady` offered load to every owner: from the shared
+  window's begin to the least of the owners' last intended sends of a get. It counts the gets that were due in
+  that time, by their intended send, and gives the share of them that ended hit or miss in it, rounded down. It is
+  at most 1000000. The cell sends every get of `steady` and closes the phase at its last answer, so the shared
+  window ends with an owner's last answer: owners that all run behind the offered rate stretch it until each get
+  that was due has ended inside it. The offered load ends at the last intended send, which the tape fixes, so
+  such owners read under 1000000 by the gets that they answered behind it. A get due at that time's end that
+  ended behind it counts as due and not delivered, so owners that answered every get at once read under 1000000
+  by the last get of the owner whose last send is the least, and 1000000 where that get ended in the microsecond
+  of its send. Where one owner's `steady` began behind another's last intended send, no get was due: the line is
+  absent and the record's `delivered.ppm` is null. It refuses nothing, and no value of it says
   which requests the quantiles hold: a get due ahead of the window can end inside it, a request that ended behind
   the window stands in no quantile, and a delivered miss gives one only through its acknowledged fill.
 - The generator's share is of `saturation` alone. No figure states what the harness took of the owner's time
@@ -5036,7 +5043,7 @@ who owns the state directories. It starts no owner, and no program of the reposi
   samples file, over each whole phase, `restart` and `refill` among them. They are not the lines that the unit
   printed: no targets file selects them and none holds `warm_install_run`. `tools_sha256` names the units' tools.
 - A row that ended `refused` or `error` stands in no `HOST` figure of bytes or of latency; a get of `steady` that
-  ended so and was due in the window counts as due under `steady-delivered-ppm`. An owner's notes count such rows
+  ended so and was due while load was offered to every owner counts as due under `steady-delivered-ppm`. An owner's notes count such rows
   of its whole phases, gets and fills together, and not of the shared windows alone. A whole run's `origin-load`
   counts each fill that ended inside its restart span, whatever its outcome.
 - A refusal prints one word, the unit's SERIAL as the call names it and the reason at exit 1, with `no unit` in

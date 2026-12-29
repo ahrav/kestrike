@@ -74,6 +74,7 @@ fn read(burst: Burst, end_us: u64) -> Option<(u64, u64, Vec<u128>)> {
     let mut shared = Shared {
         name: PhaseName::Load,
         spans: vec![(1_000_000, end_us), (400_000, 40_000_000)],
+        offered_us: u64::MAX,
         bytes: Vec::new(),
         requests: Requests::default(),
         burst,
@@ -145,6 +146,7 @@ fn completions_of_one_instant_are_cut_alike_in_either_order_of_the_owners() {
         let mut shared = Shared {
             name: PhaseName::Load,
             spans: vec![(0, 9_000_000); 2],
+            offered_us: u64::MAX,
             bytes: Vec::new(),
             requests: Requests::default(),
             burst: Burst::Bytes(100),

@@ -41,6 +41,10 @@ the record states under settled the rate behind the burst: behind --burst-s seco
 to 86400 and 20 where unset, or for load behind the microsecond by which --burst-bytes bytes had ended in it,
 where given. A completion at settled.begin_us itself counts behind seconds and is left out behind bytes. It
 is null where fewer than five seconds stand behind them. For saturation it counts the hits alone.
+steady-delivered-ppm is of the time in which steady offered load to every owner, from the shared window's
+begin to the least of the owners' last intended sends of a get: the share of the gets due in it, by their
+intended send, that ended hit or miss in it. Owners that all answer late read under 1000000 by the gets
+they answered behind it. Where no get was due in it the line is absent and the record's ppm is null.
 A refusal prints one word, the unit's serial and the reason:
   missing        another count of units than N, or an N of 0 (no unit); a directory that is absent or not
                  read, a link at DIR being followed; one of its three files that is absent, not read or a

@@ -110,7 +110,8 @@ pub(super) fn text(call: &Call, judged: &Result<Figures, Refusal>) -> String {
     let phases = figures.into_iter();
     let phases = phases.flat_map(|figures| figures.phases.iter().map(|one| phase(one, figures)));
     let delivered = figures.map(|figures| {
-        object(members! { "requests": figures.delivered, "ppm": figures.delivered_ppm })
+        let ppm = or_null(figures.delivered_ppm);
+        object(members! { "requests": figures.delivered, "ppm": ppm })
     });
     let refusal = judged.as_ref().err().map(|refusal| {
         let serial = or_null(refusal.serial.as_deref().map(quoted));
@@ -160,7 +161,8 @@ pub(super) fn lines(workload: &Workload, figures: &Figures) -> String {
             }
         }
     }
-    let ppm = figures.delivered_ppm.to_string();
-    host("steady-delivered-ppm", [Some(ppm), None, None]);
+    if let Some(ppm) = figures.delivered_ppm {
+        host("steady-delivered-ppm", [Some(ppm.to_string()), None, None]);
+    }
     text
 }

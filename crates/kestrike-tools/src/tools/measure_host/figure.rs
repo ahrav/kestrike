@@ -140,6 +140,9 @@ fn judged(unit: Unit, call: &Call, phases: &mut [Shared]) -> Result<(Unit, Verdi
     for shared in phases {
         let phase = samples.phase(shared.name).expect("a judged phase");
         shared.spans.push((phase.begin_us(), phase.end_us()));
+        let gets = phase.rows().iter().filter(|row| row.op() == Op::Get);
+        let last = gets.map(Row::intended_us).max();
+        shared.offered_us = shared.offered_us.min(last.unwrap_or(u64::MAX));
     }
     Ok((unit, verdict))
 }
@@ -147,6 +150,8 @@ fn judged(unit: Unit, call: &Call, phases: &mut [Shared]) -> Result<(Unit, Verdi
 pub(super) struct Shared {
     pub(super) name: PhaseName,
     spans: Vec<(u64, u64)>,
+    /// Each owner with an `Op::Get` contributes its last `intended_us`. The minimum is the inclusive cutoff of the gets that `Figures::of` counts as due; an empty set yields `u64::MAX`.
+    offered_us: u64,
     pub(super) bytes: Vec<u128>,
     pub(super) requests: Requests,
     burst: Burst,
@@ -306,7 +311,8 @@ pub(super) struct Figures {
     pub(super) extent: (u64, u64),
     pub(super) latencies: [Latency; 4],
     pub(super) delivered: usize,
-    pub(super) delivered_ppm: u128,
+    /// `None` where no get of `steady` was due.
+    pub(super) delivered_ppm: Option<u128>,
 }
 
 impl Figures {
@@ -315,6 +321,7 @@ impl Figures {
         let mut phases = SHARED.map(|name| Shared {
             name,
             spans: Vec::new(),
+            offered_us: u64::MAX,
             bytes: Vec::new(),
             requests: Requests::default(),
             burst: match (name, asked.burst_bytes) {
@@ -345,13 +352,14 @@ impl Figures {
                 let (steady, (begin, end)) = (shared.name == PhaseName::Steady, shared.window());
                 let phase = samples.phase(shared.name).expect("a judged phase");
                 let held = |row: &&Row| (begin..=end).contains(&row.end_us());
+                let offered = begin..=shared.offered_us;
                 let wanted = |row: &&Row| {
-                    steady && row.op() == Op::Get && (begin..=end).contains(&row.intended_us())
+                    steady && row.op() == Op::Get && offered.contains(&row.intended_us())
                 };
                 for row in phase.rows().iter().filter(wanted) {
                     due += 1;
                     let answered = matches!(row.outcome(), Outcome::Hit | Outcome::Miss);
-                    delivered += usize::from(answered && held(&row));
+                    delivered += usize::from(answered && row.end_us() <= shared.offered_us);
                 }
                 let hits_alone = shared.name == PhaseName::Saturation;
                 let mut bytes = 0;
@@ -383,7 +391,7 @@ impl Figures {
         let fills = Latency::of("fill-latency", &timed, p99, |row| !hit(row));
         Ok(Figures {
             delivered,
-            delivered_ppm: delivered as u128 * u128::from(MICROS) / due,
+            delivered_ppm: (delivered as u128 * u128::from(MICROS)).checked_div(due),
             latencies: [pooled, hits, large, fills],
             phases,
             extent,
