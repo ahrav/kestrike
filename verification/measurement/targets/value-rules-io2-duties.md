@@ -149,7 +149,7 @@ They read the same in the `RECORD` of every run of the fill row. A run whose `RE
 
 - The tenure opened cold and its fills are recorded in an open log. So the charge for superseded units that a tenure's first recorded fill takes is 0 there, and a met fill row is no evidence on that charge.
 - The row holds nothing that the owner does behind its acknowledgment of a fill. A step of the log runs on the lane's thread and holds the capture mutex for up to three closures, none with a store call. A fill that meets it is refused and does not wait, and a refused fill enters no percentile. The journal tenure's rows measure a fill's publication with a pass in flight on an owner with no duties and no lane. This row measures it on an owner whose duties and lane run. A change that touches the lane or the duties on a fill's path still supplies the fuller composition, as the kind's sealed file asks.
-- The log's `uncertified`, `step` and `margin` are the fixture's, a quarter of the plan's. They refuse a fill sooner and bring a step of the log four times as often as an owner under the plan.
+- The log's `uncertified`, `step` and `margin` are the fixture's, a quarter of the plan's. They refuse a fill sooner than an owner under the plan would.
 
 ### The limit of the fill row
 
