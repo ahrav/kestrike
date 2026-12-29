@@ -2337,7 +2337,8 @@ const LEFT: &str = "[{\"dst\":\"10.0.1.77\",\"dev\":\"ens6\",\"proxy\":null}]";
 /// A proxy listing that holds no entry, as `ip` prints it.
 const NONE_LISTED: &str = "[]";
 
-/// A bind refuses a peer whose next hop the host answers by proxy, and a
+/// A bind refuses a peer whose next hop has a proxy entry on the ENI's
+/// device or on none, and a
 /// proxy listing the kernel answered in several replies can lack an entry
 /// that stood throughout. The host holds a proxy entry of the first
 /// peer's next hop from the start, beside that hop's reachable entry. The
@@ -2519,8 +2520,8 @@ fn renamed_inside_the_lookup(fixture: &Fixture, kernel: &FakeKernel) {
 /// A bind that took the two runs for the entry's absence would take the
 /// hop's MAC from its reachable entry and succeed.
 ///
-/// In the third row the lost entry is another device's, for which the
-/// ENI's device does not answer, and in the fourth no proxy entry stands.
+/// In the third row the lost entry is another device's, which a lookup
+/// for the ENI's device does not match, and in the fourth no proxy entry stands.
 /// The lookup finds none for the ENI's device in either, and the bind
 /// takes the reachable entries' MACs and succeeds: a lookup that asked
 /// for the address on any device would refuse the third.

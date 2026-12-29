@@ -2,7 +2,7 @@
 //!
 //! The proxy listing of a read shows entries that stand; two listings that agree can both lack one. So each read
 //! looks every hop up once more, by its address on the ENI's device, and takes a MAC only where the kernel answered
-//! that no such entry stands. The cases resolve next hops through `Host::next_hops` on the fake kernel, whose proxy
+//! that it found no such entry. The cases resolve next hops through `Host::next_hops` on the fake kernel, whose proxy
 //! listing a case scripts apart from the entries its lookups find, or script how a lookup's run ends. The last case
 //! runs the lookup itself through the system kernel and the host's own `ip`. The case of a whole bind, whose two
 //! listing runs both lost the entry, stands with those of the listings (`interrupted_listing_tests.rs`).

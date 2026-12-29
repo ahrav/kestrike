@@ -1967,8 +1967,8 @@ impl FakeKernel {
     /// which is asked by no device and prints
     /// the entries of every `proxy/<netdev>` file, each with its device's
     /// name as the member `dev`, and then those of the file
-    /// [`fake_neighbors::PROXIES_OF_NO_DEVICE`], which the kernel answers
-    /// for on every device, with no such member.
+    /// [`fake_neighbors::PROXIES_OF_NO_DEVICE`], which a lookup for any
+    /// device matches, with no such member.
     fn neighbors(&self, line: &str) -> Option<io::Result<String>> {
         let words: Vec<&str> = line.split_whitespace().collect();
         let queued = |line: &str| {

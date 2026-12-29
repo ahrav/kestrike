@@ -349,9 +349,11 @@ const IP_LOOKUPS: [&str; 6] = ["-4", "-json", "-N", "-force", "-batch", "-"];
 /// 6.18; an ordinary entry it does not find reads `Neighbour entry not
 /// found`. An `ip` built with libmnl prints that message in the place of
 /// the error's own text, and one built without it the error's text alone.
-/// No other wording shows an entry absent: a host whose kernel words the
-/// message otherwise, or whose `ip` prints none, refuses each bind of an
-/// ENI with `neighbors`.
+/// No other wording shows an entry absent: on a host whose kernel words
+/// the message otherwise, or whose `ip` prints none, no hop is shown
+/// absent and no bind of an ENI takes a MAC. Such a bind refuses with
+/// `neighbors`, or with `Neighbor` for a proxy entry that a listing or a
+/// lookup shows.
 const NO_PROXY_ENTRY: &str = "Error: Proxy neighbour entry not found.";
 const IFF_UP: u32 = 1;
 /// Listings of one table [`settled_table`] takes before it refuses, and
@@ -878,7 +880,12 @@ pub enum EniError {
     /// The device carries the main IPv4 table's default route or an IPv6 default route, so it manages the host.
     Management,
     /// A route or neighbor table or the device's network state is
-    /// unreadable, the device's address listing is outside the binder's
+    /// unreadable, a neighbor read's lookups of its hops' proxy entries end
+    /// in neither a hop's entry nor the kernel's not-found of each hop, or
+    /// that read's device gives no interface index, another one at the
+    /// read's end or a count of uevents that moved (`"neighbors"`; an
+    /// entry the lookups find refuses as `Neighbor`), the device's address
+    /// listing is outside the binder's
     /// closed form, is of another device or holds no `addr_info`,
     /// or a route object contains a duplicate member name, or the
     /// IPv6 program's output is outside that form or holds a link outside
@@ -2137,9 +2144,12 @@ impl Host {
     /// namespace is not the process's or cannot be shown to be, which is
     /// checked once ahead of the first listing, when a listing cannot be
     /// read, as a proxy listing of which no two runs in a row print the
-    /// same array cannot, when the lookup of a hop's proxy entry ends in
-    /// anything but that entry or the kernel's not-found, when the device's
-    /// interface index cannot be read or changes across a read, when a
+    /// same array cannot, when a read's lookups end in anything but the
+    /// kernel's not-found of each hop or the entry of the first hop with
+    /// one, a not-found of the second run for one hop among those ends,
+    /// when the device's interface index cannot be read or changes across
+    /// a read, when the host's count of uevents moves across a read's two
+    /// index readings or reads as no number, when a
     /// listing's output or one entry of either listing, of any address, stands
     /// outside the closed form that `bind/listing.rs` states, as an entry
     /// whose `dst` is no IPv4 address does, or
@@ -2259,9 +2269,11 @@ impl Host {
 /// its hop unresolved. A hop with a proxy entry refuses before an
 /// ordinary entry could resolve it, and a proxy entry that a later read of
 /// the same resolution lists or finds refuses a hop an earlier read
-/// resolved. A lookup tells of its own instant: a proxy entry added behind
-/// a read's lookup is not seen by that read, and one added behind the
-/// resolution's last lookup by none. The
+/// resolved. A lookup's not-found tells of the kernel's one walk for it
+/// ([`without_proxy`]): of one instant where the walk holds the table's
+/// lock, and elsewhere that no entry the lookup matches stood through the
+/// walk. A proxy entry added behind a read's lookup is not seen by that
+/// read, and one added behind the resolution's last lookup by none. The
 /// proxy listing is asked by no device: the kernel holds a proxy entry of
 /// no device for every device, and a listing asked by a device leaves it
 /// out. A proxy entry refuses its hop where it names the ENI's device or
@@ -2289,10 +2301,12 @@ impl Host {
 /// Each program of a read has the tool runner's 30 seconds (`LIMITS` in
 /// `tool.rs`) from its own start: the proxy listing's runs together, the
 /// ordinary listing, the lookup, and the second lookup of one hop on the
-/// way to a refusal. A read that takes a MAC therefore ends within its
-/// wait and 90 seconds, and one that refuses within its wait, 120 seconds
-/// and the 5 seconds that a run it stops is awaited, beside the start of
-/// each run.
+/// way to a refusal. The runs of a read that takes a MAC therefore have
+/// 90 seconds together, and those of one that refuses 120 seconds and the
+/// 5 seconds that a run it stops is awaited. The read's wait, the start
+/// of each run, the readings of the device's index and of the count of
+/// uevents, and the reading of the listings stand outside those sums: no
+/// deadline holds the read as a whole.
 ///
 /// A hop
 /// absent from both listings stays
@@ -2310,8 +2324,9 @@ impl Host {
 /// output of both listings is held to the form ahead of any entry's
 /// judgment: an unreadable listing, as one that `ip` flags as interrupted
 /// is, since each is a listing run, and as a proxy listing is whose runs
-/// settled on no array, a lookup that ends in anything but the entry or
-/// the not-found of each hop, a device that gives no index or two, a
+/// settled on no array, lookups that end in anything but the not-found
+/// of each hop or the entry of the first hop with one, a not-found of the
+/// second run among those ends, a device that gives no index or two, a
 /// count of uevents that moved across the two or reads as no number,
 /// an output outside the form, an entry outside its row, an entry of the
 /// proxy listing without the member `proxy`, an address that two entries
@@ -2405,28 +2420,45 @@ fn read_neighbors(
     Ok(())
 }
 
-/// Whether the kernel answers for `entry`, a proxy entry, on the device
-/// `netdev`: an entry of no device answers on every device, and one of
-/// another device on none of this one's addresses.
+/// Whether a lookup of the proxy table for the device `netdev` matches
+/// `entry`, a proxy entry: an entry of no device matches for every device
+/// of its network namespace, and one of another device for none of this
+/// one's addresses. A match is the table's alone: whether the host
+/// replies to ARP for the address rests on its routes and forwarding too.
 fn answers_on(entry: &listing::Neighbor<'_>, netdev: &str) -> bool {
     entry.device.is_none_or(|named| named == netdev)
 }
 
-/// Asks the kernel for the proxy entry of each of `hops` that it answers
-/// for on the device `netdev`, and returns `Ok` only where it answered for
-/// every one that no such entry stands. One run of `ip IP_LOOKUPS` makes
-/// one request for each hop, by the hop's address and the device
+/// Asks the kernel for the proxy entry of each of `hops` that a lookup
+/// for the device `netdev` matches, and returns `Ok` only where it
+/// answered for every one that it found none. One run of `ip IP_LOOKUPS`
+/// makes one request for each hop, by the hop's address and the device
 /// (`RTM_GETNEIGH` with `NTF_PROXY`, no dump), which the kernel answers
-/// from one walk of the address's bucket, with no reply to resume: with the
-/// entry of the device or of none, and with `ENOENT` where neither stands,
-/// so an entry of another device alone reads as not found. The tool
-/// resolves the device's name once in a run and asks for each hop of the
-/// run by that one index. An answer is the table's at its own instant and
-/// excludes no later entry.
+/// from one walk of the address's bucket, with no reply to resume: with
+/// the entry of the device or of none, and with `ENOENT` where the walk
+/// met neither, so an entry of another device alone reads as not found.
+/// Through Linux 6.16 the walk holds the table's lock, and a not-found is
+/// the table's at one instant. At 6.18 the walk stands under RCU, with no
+/// lock against a writer: it meets each entry that stands through it, and
+/// where one entry the lookup matches takes the place of another during
+/// it, as an entry of no device that of the device's own, it can meet
+/// neither. A not-found says there that no such entry stood through the
+/// walk. No answer excludes a later entry.
+///
+/// Each command names the device, and `ip` resolves the name for each: it
+/// reuses the index that its first link request cached, and resolves the
+/// name again where that request gave it none. A run alone therefore
+/// holds its hops to no one device: the index readings of
+/// [`read_neighbors`] and its count of uevents do.
 ///
 /// A hop is shown absent by its own two lines on the run's standard error
 /// alone, [`NO_PROXY_ENTRY`] and the tool's line for the hop's command,
 /// and that text holds those lines, in the hops' order, and nothing else.
+/// It is the text of the `Other` error that a [`Kernel`] hands on for a
+/// listing run's nonzero exit: a kernel that hands on another text there,
+/// or captures none, shows no hop absent, and the read refuses. A run
+/// that was stopped, or whose standard error holds any other text,
+/// refuses with no second run.
 /// The first hop that is not shown absent refuses, for its entry where a
 /// run printed it. A run whose every command succeeded printed one array
 /// for each hop, in the hops' order, and is read as it stands: each array
@@ -2448,8 +2480,9 @@ fn answers_on(entry: &listing::Neighbor<'_>, netdev: &str) -> bool {
 /// that one entry; `Unverifiable("neighbors")` for every other end: a run
 /// that fails to start or passes a bound, another text on its standard
 /// error, such as that of a device the host lacks, of a refused or of an
-/// unknown request, an output outside the form, and an entry of another
-/// address or of another device.
+/// unknown request, an output outside the form, an entry of another
+/// address or of another device, and a second run that does not print
+/// the entry it asks for, a not-found among its ends.
 pub(super) fn without_proxy(
     kernel: &dyn Kernel,
     netdev: &str,

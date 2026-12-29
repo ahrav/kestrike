@@ -190,7 +190,10 @@ pub trait Kernel {
     /// provided primitive serves an implementation that captures no
     /// standard error: with no bound it starts the program as `start`
     /// does, and with one it runs the program through `run_within` once it
-    /// is fed and finished.
+    /// is fed and finished. A neighbor read shows a next hop free of a
+    /// proxy entry by the standard error of its run of lookups alone, so
+    /// under such an implementation each bind that resolves a next hop is
+    /// refused.
     ///
     /// # Errors
     ///
@@ -569,7 +572,11 @@ pub trait Fed {
     ///
     /// # Errors
     ///
-    /// `Other` for a nonzero exit, the error of a write that left the
+    /// `Other` for a nonzero exit, whose text an implementation that
+    /// captures standard error gives as that stream's text with nothing
+    /// added, the system kernel with one character in the place of each
+    /// byte sequence that is no UTF-8: a neighbor read's lookups decide
+    /// from that text and refuse under any other. The error of a write that left the
     /// input short, which for a program started as a listing run comes
     /// ahead of that `Other`, the implementation's refusal of a run past its
     /// bounds, after which the program's effect on the host is unknown,
