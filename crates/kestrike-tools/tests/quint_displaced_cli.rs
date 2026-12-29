@@ -9,7 +9,7 @@ use crate::quint_family_cli::member;
 use crate::quint_starting_cli::{SILENT, declared, listing, run};
 
 #[rustfmt::skip]
-const CASES: [(&str, &str); 94] = [
+const CASES: [(&str, &str); 98] = [
     ("displaced-typecheck", "ok"),
     ("displaced-slot-across", "ok safety"),
     ("displaced-slot-across-no-end", "ok checksHold"),
@@ -32,6 +32,9 @@ const CASES: [(&str, &str); 94] = [
     ("displaced-takeover-by-detach", "ok safety"),
     ("displaced-attached-by-end-foreign", "ok safety"),
     ("displaced-reach-turned", "violation unreached"),
+    ("displaced-reach-room-at-the-late-success", "violation unreached"),
+    ("displaced-reach-resend-beside-its-first-attempt", "violation unreached"),
+    ("displaced-reach-no-resend-behind-a-made-up-end", "violation unreached"),
     ("displaced-reach-slot-across", "violation unreached"),
     ("displaced-reach-slot-across-late-unit", "violation unreached"),
     ("displaced-reach-slot-within", "violation unreached"),
@@ -104,6 +107,7 @@ const CASES: [(&str, &str); 94] = [
     ("displaced-mutant-journal-unread-beside-a-bad-unit", "violation LossIsTold"),
     ("displaced-mutant-earlier-suffix-read-past-its-end", "violation BarredStaysOut"),
     ("displaced-mutant-publication-below-an-inherited-end", "violation PublicationDropsEarlier"),
+    ("displaced-replay", "ok"),
 ];
 
 fn named() -> Vec<&'static str> {
