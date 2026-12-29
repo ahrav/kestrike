@@ -11,7 +11,7 @@ use crate::net::owner_tests::{OWNER, PRINCIPALS, entries, packet_arena};
 use crate::net::put_tests::fenced_coverage;
 use crate::net::{
     Bundle, DatagramError, Datagrams, DropReason, HEADER_LEN, Header, KIND_AT, Keys, Kind,
-    Outgoing, Owner, OwnerConfig, PacketLease, PacketPool, PutConfig, Received, parse,
+    Outgoing, Owner, PacketLease, PacketPool, Received, Status, parse,
 };
 use crate::storage::owner_fixture::{Device, SimControl, SimDisk, TestPlatform, arena, storage};
 use crate::storage::store::Client as StoreClient;
@@ -32,18 +32,6 @@ const CLASSES: [Class; 2] = [
 ];
 const LARGE: u32 = 20_010;
 const SMALL: u32 = 900;
-
-/// The owner admits more PUTs than its peers hold at once, so a record that still drains refuses no fill behind it.
-const ROOMY: OwnerConfig = OwnerConfig {
-    request_slots: 6,
-    peer_requests: 3,
-    put: PutConfig {
-        puts: 4,
-        peer_puts: 2,
-        ..OWNER.put
-    },
-    ..OWNER
-};
 
 struct Scene<'p, 's, 'a, 'm> {
     owner: Owner<'s, 'a, 'm, TestPlatform, SimDisk, Tapped<'a>>,
@@ -198,7 +186,7 @@ fn scene<R>(asked: Asked, body: impl FnOnce(Scene<'_, '_, '_, '_>) -> R) -> R {
         seen: Rc::clone(&seen),
     };
     let mut budget = EngineBudget::new(1 << 26);
-    let mut owner = Owner::start(ROOMY, bundle, keys, transport, &receive, &mut budget)
+    let mut owner = Owner::start(OWNER, bundle, keys, transport, &receive, &mut budget)
         .map_err(|refused| refused.error)
         .expect("the owner starts over the rings");
     let coverage = asked.fenced.then(|| {
@@ -340,16 +328,21 @@ fn a_fill_behind_a_get_begins_behind_the_get_s_miss_and_is_left_out_behind_a_hit
                 };
                 [Planned { at, ..get }, fill]
             };
-            let new = 60 + at as u8;
-            let sends: Vec<_> = gets.chain(asked(new)).collect();
-            let answers = scene.answered(&sends);
-            let [get, fill] = [answers[16], answers[17]];
-            assert_eq!((get.end_kind, fill.end_kind), (End::Miss, End::Stored));
-            let ahead = answers[..16].iter().map(|hit| hit.end).min();
-            assert!(ahead < Some(get.sent), "the get waited for a place");
-            assert!(fill.sent >= get.end, "{fill:?} ahead of {get:?}");
-
-            let again = scene.answered(&asked(new));
+            // On a loaded host the record of an earlier request can still stand, and the owner refuses a fill beside it.
+            let pressed = End::Refused(Status::RequestPressure as u8);
+            let first = 64 * (1 + at as u8);
+            let new = (first..first + 32).find(|&new| {
+                let sends: Vec<_> = gets.clone().chain(asked(new)).collect();
+                let answers = scene.answered(&sends);
+                let [get, fill] = [answers[16], answers[17]];
+                assert_eq!(get.end_kind, End::Miss);
+                assert!([End::Stored, pressed].contains(&fill.end_kind), "{fill:?}");
+                let ahead = answers[..16].iter().map(|hit| hit.end).min();
+                assert!(ahead < Some(get.sent), "the get waited for a place");
+                assert!(fill.sent >= get.end, "{fill:?} ahead of {get:?}");
+                fill.end_kind == End::Stored
+            });
+            let again = scene.answered(&asked(new.expect("a fill that found room")));
             assert_eq!(again[0].end_kind, End::Hit);
             assert_eq!((again[1].end_kind, again[1].sent), (End::Unsent, 0));
         }

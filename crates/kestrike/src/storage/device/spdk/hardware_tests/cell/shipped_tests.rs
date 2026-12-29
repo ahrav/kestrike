@@ -388,6 +388,7 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
                 {"life": 1, "phase": "lay", "evicted": 0, "standing_missed": 0},
                 {"life": 1, "phase": "hits", "evicted": 0, "standing_missed": 0},
                 {"life": 2, "phase": "hits", "evicted": 0, "standing_missed": 0},
+                {"life": 3, "phase": "hits", "evicted": 0, "standing_missed": 0},
             ]),
         ),
     ];
