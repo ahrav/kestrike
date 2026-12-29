@@ -9352,13 +9352,14 @@ fn ninety_nine_in_a_hundred_fills_of_five_units_taken_from_the_kept_run_are_foun
         found.len()
     );
     let gone = found[13..].iter().filter(|found| !**found).count();
-    assert!(
-        gone <= 1 && each[13..].iter().all(|taken| *taken <= LARGEST_UNITS),
-        "99 of the 100 fills of five units are found at the end, one being gone in this scene, and a run costs \
-         at the most the residents of one kept run. The fills at the cap and the later half of the pool are new \
-         to the window, so a run is made in a span clear of them, and behind a round that found none the \
-         position whose youngest resident is the oldest goes, which holds no fresh fill while an older \
-         resident stands beside the run: {gone} of 100 gone, {:?}, {refusals} refusals",
+    let dearest = each[13..].iter().max().expect("100 fills of five units");
+    assert_eq!(
+        (gone, *dearest),
+        (0, 5),
+        "the fills of five units gone of 100 and the residents that the dearest of them cost, on the keys of \
+         the two older cases. The warm load's members are old to the window by the load's clock, so each \
+         fill's run is made from the five one-unit residents beside the free units and each of the 100 fills \
+         is found at the end: {:?}, {refusals} refusals",
         &each[13..]
     );
 }
@@ -9388,14 +9389,16 @@ fn a_fill_of_five_units_behind_a_warm_load_takes_five_residents_on_each_of_ten_s
         let dearest = each[13..].iter().max().expect("100 fills of five units");
         costs.push((gone, *dearest));
     }
+    let mut pinned = [(0, 5); 10];
+    pinned[8] = (0, 6);
     assert_eq!(
-        costs,
-        [(0, 5); 10],
+        costs, pinned,
         "for each set of keys, the fills of five units gone of 100 and the residents that the dearest of them \
          cost. A member that the warm load restored is old to the window, so a fill's run is made from the \
-         five one-unit residents beside the free units. With the load's clock left out of the bound, the \
-         half of the loaded pool with the higher steps is new to the window, no span is clear of it and the \
-         round yields"
+         five one-unit residents beside the free units. A Headroom stage takes two victims a call, so the \
+         five leave in three calls, and on the ninth set a sixth resident leaves between two of them. With \
+         the load's clock left out of the bound, the half of the loaded pool with the higher steps is new \
+         to the window, no span is clear of it and the round yields"
     );
 }
 
