@@ -964,7 +964,9 @@ builder. Where a root's prefix length plus its turns overflows `usize`, `handoff
 The Quint replays and histories of the `kestrike` crate read these models and traces. Quint regenerates each
 trace that the `creation_fixtures` tool declares for `generated_creation_traces_replay` of
 `crates/kestrike/src/failover/creation_replay_tests.rs`, each trace that the `prefix_fixtures` tool declares
-for `generated_prefix_traces_replay` of `crates/kestrike/src/storage/prefix_replay_tests.rs`, and each trace
+for `generated_prefix_traces_replay` of `crates/kestrike/src/storage/prefix_replay_tests.rs`, each trace that
+the `displaced_fixtures` tool declares for `generated_displaced_traces_replay` of
+`crates/kestrike/src/storage/displaced_replay_tests.rs`, and each trace
 that the `detect_witness_fixtures`
 tool declares for `generated_detect_witness_traces_replay` of
 `crates/kestrike/src/failover/detect_route_replay_tests/witness.rs`; the committed fixture must equal the
