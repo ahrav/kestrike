@@ -1258,7 +1258,7 @@ edit takes with `flock --nonblock`, and `{hold_file}`, a file the operator
 file names on each reconciler host for the unit `kestrike-reconciler` of
 that host, which is the lock and the record of the unit's holds as
 [RB-store-degraded step R1](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore)
-states them), tools (`{report_viewer}`) and
+states them), tools (`{report_viewer}` and `{aws_cli}`) and
 the waits, wave values and controller commands each runbook names, among the
 waits `{evidence_store_wait}`, a time the operator file gives, which bounds in
 sum the operations in `{evidence_store}` that one step makes under
@@ -1351,6 +1351,7 @@ step that needs one stops.
 | `{host_change_record}` | The site's record of the changes made on `{reconciler_host}`: each mount and each unmount there, and each first start of the unit `kestrike-reconciler` for a zone, with its time. A step that reads it names a span of time and what that span must not hold. The reading meets the step's condition only where the record covers the whole span and no entry of the span names what the step rules out. A record that does not cover the span, and a site that keeps no such record, leave the condition open, and the step takes its stop. | site |
 | `{store_read_role}`, `{ec2_read_role}` | The read-only roles for the store and for EC2. | site |
 | `{store_read_profile}`, `{ec2_read_profile}` | The AWS CLI profiles that reach those roles, the value of `--profile`. | site |
+| `{aws_cli}` | The absolute path of the AWS CLI that the site installed. A step that names it compares it with the file that `PATH` resolves for `aws`. | site |
 | `{evidence_store}` | Where evidence is recorded. Step C1 of [RB-route-recovery](RB-route-recovery.md) keeps a record there only where the operator file states the store's search by key, its three writes, its record version and its refusals, as that runbook's row Required access names them. | site |
 | `{report_viewer}` | The tool that shows an operator a host report. | site |
 | `{instance_control}` | The instance control of a host or of a zone, which a stop of a host's instance, the start of a stopped owner's instance and a zone's return use. | site |
