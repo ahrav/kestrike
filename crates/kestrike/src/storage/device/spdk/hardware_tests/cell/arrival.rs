@@ -659,7 +659,6 @@ impl Arrival {
         (settings, Value::Object(phases.collect()))
     }
 
-    #[cfg(test)]
     pub(crate) fn counts(&self) -> Counts {
         self.state.borrow().counts
     }
