@@ -3443,7 +3443,11 @@ deleted script wrote is written again by it from its campaign, with the sizing
 inputs file's `receipt` member naming the new receipt's path and the SHA-256
 of its bytes, before the acceptance tool admits it. A citation
 whose input is absent reads unrun, a supplied input its judge refuses reads
-inconclusive, and either keeps the column from passing. Lane credit runs
+inconclusive, and either keeps the column from passing. One refusal of a judge
+is no citation: where a reservation of memory fails inside a judge and the
+entry for that fault finds no room, or the copy a class takes of a shared
+comparison finds none, the acceptance judge writes its fixed refusal line,
+exits 2 and writes no new receipt. Lane credit runs
 `verify-receipts credit --read-only`, which leaves the lane's
 evidence directory and the step summary unchanged. Both commands run
 the measurement frame's check, which builds its source lister with `cargo` and
@@ -3682,8 +3686,11 @@ child's wait status itself: a status
 that another handler took or the process discarded leaves the record
 unconfirmed. It reads at most 73 bytes of the child's standard output, and
 the child's standard error only at exit 2 and where it reports the exit with
-the last line, so output it does not use cannot keep it from admitting a
-record; a failed rewind, a failed close and a failed removal still can. It
+the last line, so a read of output it does not use cannot keep it from
+admitting a record. The child still writes both streams whole to files in the
+rerun's scratch directory, so their length can fill that file system or pass a
+limit on a file's size, and a failed rewind, a failed close and a failed
+removal still keep the rerun from admitting a record. It
 admits the tool's record only at the exit the record's verdict
 gives, 0 for `HELD` and 1 for any other verdict; a record at the other exit
 leaves the record unconfirmed with
