@@ -32,10 +32,12 @@ use super::super::cell::units::{Systemd, Units, named as shown, prefix, unit_nam
 use super::clock::{self, Provider};
 use super::endings;
 use super::hold::{self, Arming, Header, WRITES, Writes};
+pub(crate) use super::instant::once;
 use super::instant::{self, Instant};
 use super::instants::{self, Armed, Given};
 use super::owner::{
-    BOUNDS, Direct, Gated, Inside, TIME_CEILING_NS, Tenured, boot_ticks, fills_held, limits,
+    BOUNDS, Direct, Gated, Inside, TIME_CEILING_NS, Tenured, boot_clock, boot_ticks, fills_held,
+    limits,
 };
 use super::reading::{self, Admission, Prebind};
 use super::sizing::{self, Pattern, Wide};
@@ -162,13 +164,10 @@ pub(super) fn arms(var: Var<'_>, dir: &Path, scope: (&str, u64)) -> Result<hold:
             "{pointed}: it admits no word beside a word of {instant}"
         ));
     }
-    let refused = |why: String| match point {
-        Some(_) => format!("{pointed}: {why}\n{}", instant::WORDS),
-        None => instant::refused(&why),
-    };
+    let refused = |why: String| unarmed(point.is_some(), &why);
     let armed = hold::armed(point.or(state), dir, scope).map_err(refused)?;
     let pointing = match armed {
-        hold::Armed::Later(..) => hold::pointing(dir).map_err(|why| instant::refused(&why))?,
+        hold::Armed::Later(..) => hold::pointing(dir).map_err(refused)?,
         _ => None,
     };
     if pointing.is_some_and(|pointing| pointing != point.is_some()) {
@@ -177,7 +176,7 @@ pub(super) fn arms(var: Var<'_>, dir: &Path, scope: (&str, u64)) -> Result<hold:
             Some(_) => (instant::INSTANT, instants::POINT),
         };
         let (own, other) = (Reader::name(own), Reader::name(other));
-        return Err(instant::refused(&format!(
+        return Err(refused(format!(
             "{WRITES} states a hold that {own} armed, and this command names {other}: both starts of a \
              cycle take the same words"
         )));
@@ -787,7 +786,8 @@ pub(super) fn read_first(
         };
         reading::tied(&base.state, &by).map_err(|why| {
             let rule = unread(ordinal, &why);
-            instant::refused(&format!("{rule}: this owner issues no device command"))
+            let rule = format!("{rule}: this owner issues no device command");
+            unarmed(point_armed(base), &rule)
         })?;
     }
     Ok(armed)
@@ -838,14 +838,18 @@ pub(super) fn written(armed: hold::Armed, base: &Base) -> Result<hold::Armed, St
         Ok(false) => "its tenure record does not stand".to_owned(),
         Err(why) => why,
     };
-    Err(unwritten(writer, &why))
+    Err(unwritten(base, writer, &why))
 }
 
-fn unwritten(writer: u64, why: &str) -> String {
+fn unwritten(base: &Base, writer: u64, why: &str) -> String {
     let rule = format!(
         "{WRITES} states the start {writer}, no earlier start that entered its tenure: {why}"
     );
-    instant::refused(&rule)
+    unarmed(point_armed(base), &rule)
+}
+
+fn point_armed(base: &Base) -> bool {
+    matches!(hold::pointing(&base.state), Ok(Some(true)))
 }
 
 /// `unpreceded` holds a command that would begin the writes record to the cycle's first tenure: no start below
@@ -876,7 +880,17 @@ fn unpreceded(armed: hold::Armed, base: &Base, ordinal: u64) -> Result<hold::Arm
              ahead of a cycle's first start, only {quiet}"
         ),
     };
-    Err(instant::refused(&rule))
+    Err(unarmed(matches!(armed, hold::Armed::Pointed(_)), &rule))
+}
+
+fn unarmed(pointed: bool, why: &str) -> String {
+    match pointed {
+        true => {
+            let point = Reader::name(instants::POINT);
+            format!("{point}: {why}\n{}", instant::WORDS)
+        }
+        false => instant::refused(why),
+    }
 }
 
 /// `earlier` refuses, for the owner of the start `ordinal`, a writes record that [`written`] refuses or whose
@@ -901,7 +915,7 @@ pub(super) fn earlier(
     match written(armed, base)? {
         hold::Armed::Later(_, writer) if writer >= ordinal => {
             let why = format!("this owner is of the start {ordinal}");
-            Err(unwritten(writer, &why))
+            Err(unwritten(base, writer, &why))
         }
         armed => Ok(armed),
     }
@@ -1270,6 +1284,8 @@ fn tenure(
         cycle: base.cycle,
         bytes: shape.bytes,
         depth: shape.values().table_depth,
+        tick: shape.tick(),
+        bounded: shape.bounded(),
         budget: ENGINE_BUDGET,
         unstopped: false,
         io: None,
@@ -1293,6 +1309,7 @@ fn tenure(
         opened: &opened,
         intake: &intake,
         ticks_ns: &ticks,
+        serving_clock: &boot_clock,
         clock_us: &clock_us,
         timed: &timed,
         time: &time,
@@ -1614,7 +1631,6 @@ pub(crate) fn tenure_served(
 
 /// The gated start's command: [`start_under`] over [`hosted`]'s caller and launch and the host's service manager.
 fn start_command(var: Var<'_>) -> i32 {
-    let var: Var<'_> = &commands::passed_once(var);
     start_with(var, &networked)
 }
 
@@ -1651,17 +1667,33 @@ pub(crate) fn start_with(var: Var<'_>, kinded: Crashed<'_>) -> i32 {
     })
 }
 
-pub(super) type Launch<'l> =
-    &'l dyn Fn(&Exercise, &std::fs::File, &Manifest, &mut Systemd, &dyn Owner, &str) -> i32;
+pub(super) type Launch<'l, U = Systemd> =
+    &'l dyn Fn(&Exercise, &std::fs::File, &Manifest, &mut U, &dyn Owner, &str) -> i32;
 
-/// `hosted` runs `start` as the host's root over the cell's launch. It observes the count of the device's
-/// bytes once, so that the cell's launch, which reads the owner unit's settings from the command's words, hands
-/// that unit the count `start` admitted.
+/// `Launched` is the launch callback of a gated start. [`hosted`] passes [`commands::launched`].
+pub(super) type Launched<'l, U> = &'l dyn Fn(
+    Var<'_>,
+    &std::fs::File,
+    &dyn Owner,
+    (&Exercise, &Manifest, &str),
+    &mut U,
+    ((Option<u64>, Option<u64>, Option<u64>), bool),
+    (u32, &Host),
+) -> i32;
+
 pub(super) fn hosted(
     var: Var<'_>,
     start: impl FnOnce(Var<'_>, (u32, (u32, &Host)), Launch<'_>) -> i32,
 ) -> i32 {
-    let var: Var<'_> = &instant::once(var, Reader::name(BYTES));
+    hosted_over(var, start, &commands::launched)
+}
+
+pub(super) fn hosted_over<U>(
+    var: Var<'_>,
+    start: impl FnOnce(Var<'_>, (u32, (u32, &Host)), Launch<'_, U>) -> i32,
+    launched: Launched<'_, U>,
+) -> i32 {
+    let var: Var<'_> = &commands::passed_once(var);
     let micros = |clock| crate::storage::os::clock_ticks(clock).map(|ticks| ticks / 1_000);
     let clocks = (
         clock_us(),
@@ -1674,7 +1706,7 @@ pub(super) fn hosted(
         var,
         (0, (own_euid(), &host)),
         &|exercise, held, manifest, units, binder, workload_sha256| {
-            commands::launched(
+            launched(
                 var,
                 held,
                 binder,

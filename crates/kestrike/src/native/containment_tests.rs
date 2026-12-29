@@ -145,7 +145,7 @@ fn release(arena: BufferArena<TestPlatform>) -> String {
     }
 }
 
-/// The port's stop clears bus mastering, stalls before reading the clear back until the expired watchdog's request arrives, and withholds its proof.
+/// The port's stop clears bus mastering, stalls before reading the clear back until the expired watchdog's request arrives, and withholds its proof. The port stands ahead of its stop, configured: the public stop makes no access to the function of a port whose stop is already proven.
 fn port_child(mut registration: ArenaRegistration<'_>) {
     let dir = pci_tests::Dir::new(0x0406, Some(false));
     let lease = registration.device_attached();
@@ -153,7 +153,7 @@ fn port_child(mut registration: ArenaRegistration<'_>) {
         Function::file_backed(&dir.0).unwrap(),
         None,
         registration.id(),
-        true,
+        false,
         Arc::new(registration_tests::Recorder::new()),
     )
     .leased(lease);
@@ -633,6 +633,34 @@ fn an_acknowledgement_is_one_line_feed_terminated_frame_of_at_most_frame_bytes()
     assert!(
         settled(&caller) && supervisor.acknowledged(),
         "the longest endpoint fills a frame exactly"
+    );
+}
+
+/// A containment asks the allocator for nothing on the thread that asks. The channel is made ahead of the
+/// measure: the request goes into an array, and the frames come from a slice that holds one frame of exactly
+/// [`FRAME`] bytes that is no acknowledgement and then the acknowledgement, so neither end allocates in the
+/// exchange. `contain` returns acknowledged, and the thread's count of heap allocation calls, each
+/// reallocation among them, reads behind the call what it read ahead of it.
+///
+/// The case rejects an expected acknowledgement that is built inside the exchange, and a frame's storage that
+/// starts with no room or with less than [`FRAME`] bytes: a refused allocation there would end a process
+/// whose device is not shown stopped.
+#[test]
+fn an_acknowledged_containment_allocates_nothing_on_the_thread_that_asks() {
+    let mut frames = vec![b'x'; FRAME - 1];
+    frames.extend_from_slice(format!("\ncontained {ENDPOINT}\n").as_bytes());
+    let mut request = [0_u8; 64];
+    let supervisor = ControllerSupervisor::new(ENDPOINT, &mut request[..], &frames[..]).unwrap();
+    let before = crate::instrument::allocations();
+    supervisor.contain();
+    let made = crate::instrument::allocations() - before;
+    assert!(
+        supervisor.acknowledged(),
+        "the premise: the exchange read its acknowledgement behind the frame of the longest size"
+    );
+    assert_eq!(
+        made, 0,
+        "the asking thread's allocation calls across its contain"
     );
 }
 

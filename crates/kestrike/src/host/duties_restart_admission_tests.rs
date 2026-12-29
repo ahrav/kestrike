@@ -22,6 +22,7 @@ thread_local! {
     static NOW: Cell<u64> = const { Cell::new(0) };
     static CHECKS: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
     static CAP_US: Cell<Option<u64>> = const { Cell::new(None) };
+    static ASKS: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 struct Next {
@@ -33,6 +34,11 @@ impl crate::host::duties::Composes for Next {
     fn next_start(&mut self) -> NextStart<'_> {
         CHECKS.with(|checks| checks.borrow_mut().push(NOW.get()));
         self.all[self.at.get()].start()
+    }
+
+    fn filed(&mut self, again: bool) -> crate::host::duties::Filed {
+        ASKS.with(|asks| asks.borrow_mut().push(again));
+        crate::host::duties::Filed::Admitted
     }
 }
 
@@ -344,6 +350,11 @@ fn a_refused_bound_roll_checks_again_a_view_period_apart_and_starts_in_the_same_
         );
     }
     assert_eq!(kept.refused.get(), Some(READ_COMMANDS));
+    assert_eq!(
+        kept.begun.get(),
+        Some(0),
+        "a drain begun on the refusing turn"
+    );
     assert!(matches!(left.started, Some(ExitKind::Roll { .. })));
     assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
 }
@@ -395,7 +406,7 @@ fn a_requested_restart_under_a_plan_below_the_serving_plan_is_refused_before_any
         (
             |composition| {
                 sized(composition, 65, 63);
-                composition.shards = vec![32, 31];
+                composition.shards = vec![61, 61];
             },
             PlanShort {
                 member: PlanMember::Slots,
@@ -537,7 +548,6 @@ struct History {
     session: Cell<Option<u64>>,
     at_resume: Cell<Option<(u64, u64)>>,
     drained: Cell<bool>,
-    begun: Cell<Option<u32>>,
     marked: Cell<Option<Marked>>,
     starts: Cell<u32>,
 }
@@ -787,6 +797,7 @@ fn served(mut stage: crate::host::serve::loop_tests::Stage<'_>) -> Served {
     let warm = owner.warm_committed();
     let mut ended = Vec::new();
     let mut pending = None;
+    let mut bytes = Vec::new();
     let _ = stage.serve(
         |rounds, _, stop| {
             let active = rounds.client.borrow().state() == crate::net::SessionState::Active;
@@ -794,9 +805,11 @@ fn served(mut stage: crate::host::serve::loop_tests::Stage<'_>) -> Served {
                 pending = Some(rounds.get(ended.len() as u8 + 1));
             }
             if let Some(id) = pending
-                && let Some(outcome) = rounds.fetched(id, &mut Vec::new())
+                && let Some(outcome) = rounds.fetched(id, &mut bytes)
             {
-                ended.push(outcome == crate::net::Outcome::Complete);
+                let held = crate::host::duties::capture_tests::replaced(ended.len() as u8 + 1);
+                let whole = std::mem::take(&mut bytes) == held;
+                ended.push(outcome == crate::net::Outcome::Complete && whole);
                 pending = None;
             }
             if ended.len() == 4 {
@@ -1264,7 +1277,6 @@ fn a_requested_restart_is_admitted_where_the_segment_was_made_anew_behind_the_se
 struct Waited {
     turns: Cell<u32>,
     drained: Cell<bool>,
-    closed: Cell<bool>,
 }
 
 fn waiting(
@@ -1387,6 +1399,94 @@ fn a_requested_restart_whose_deadline_passes_under_an_awaited_reading_resumes_de
     assert_eq!(tenure_of(&left.record), tenure_of(&control.record));
 }
 
+/// The returned vectors contain `again` flags for the requested restart and the bound roll, respectively.
+fn asks_behind_a_request_that_ended(ends: Resume) -> (Vec<bool>, Vec<bool>) {
+    let cap = match ends {
+        Resume::Deadline => crate::failover::planned::Deadline::new(10_000),
+        _ => Ok(super::super::roll_tests::deadline()),
+    };
+    ASKS.with(|asks| asks.borrow_mut().clear());
+    let volume = warm();
+    crate::failover::takeover::tests::designate(&volume.0, None);
+    assert_eq!(record_of(&volume.0).standby, None, "premise: no standby");
+    let at = Rc::new(Cell::new(0));
+    let (next, switch) = (Rc::clone(&at), Rc::clone(&at));
+    let ended_behind = Rc::new(Cell::new(None::<usize>));
+    let seen = Rc::clone(&ended_behind);
+    let waited = Rc::new(Cell::new(false));
+    let awaited_seen = Rc::clone(&waited);
+    let mut closed = None::<u64>;
+    let left = requested_with(
+        (volume, restart_request, at_open),
+        Answer::Commit,
+        Built::BOTH,
+        cap.expect("a request cap above zero"),
+        |slot| {
+            let duties = slot.as_mut().expect("the harness keeps its duties");
+            duties.set_composing(Box::new(Next {
+                all: vec![read_as(UNSYNCHRONIZED, true), hosted()],
+                at: next,
+            }));
+        },
+        move |slot| {
+            let duties = slot.as_mut().expect("the harness keeps its duties");
+            if duties.start_refused() == Some(awaited(UNSYNCHRONIZED)) {
+                awaited_seen.set(true);
+                if ends == Resume::Cut && closed.is_none() {
+                    let capture = duties.capture.as_mut().expect("a capture policy");
+                    closed = Some(std::mem::replace(&mut capture.start_at, u64::MAX));
+                }
+            }
+            let ended = super::super::roll_tests::resumed_reason() == Some(ends);
+            if ended && seen.get().is_none() {
+                seen.set(Some(ASKS.with(|asks| asks.borrow().len())));
+                switch.set(1);
+                if let Some(start_at) = closed {
+                    duties.capture.as_mut().expect("a capture policy").start_at = start_at;
+                }
+                duties.roll_due = true;
+                super::super::roll_tests::reset();
+            }
+        },
+    );
+    assert_eq!(bindings(), [Binding::Accept]);
+    let asks = ASKS.with(|asks| asks.borrow().clone());
+    let ended = ended_behind.get().expect("the request ended");
+    let (request, roll) = asks.split_at(ended);
+    assert!(waited.get(), "premise: the request's admission waited");
+    assert!(matches!(left.started, Some(ExitKind::Roll { .. })));
+    assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
+    (request.to_vec(), roll.to_vec())
+}
+
+/// When `standby` is `None`, a requested restart reuses the file's first judgment while its admission waits for
+/// the clock. After that request ends on its deadline, the bound roll's first ask passes `again` set.
+#[test]
+fn a_roll_behind_a_request_that_ended_on_its_deadline_under_an_awaited_reading_has_the_file_read_again()
+ {
+    let (request, roll) = asks_behind_a_request_that_ended(Resume::Deadline);
+    assert!(
+        request.first() == Some(&true) && !request[1..].contains(&true),
+        "premise: one read for the request, whose admission then waited for the clock: {request:?}"
+    );
+    assert_eq!(
+        roll,
+        [true, false],
+        "the roll asks for a new read, whose judgment stands at its withdrawal"
+    );
+}
+
+#[test]
+fn a_roll_behind_a_request_that_resumed_cut_under_an_awaited_reading_has_the_file_read_again() {
+    let (request, roll) = asks_behind_a_request_that_ended(Resume::Cut);
+    assert_eq!(request, [true], "premise: one read for the request");
+    assert_eq!(
+        roll,
+        [true, false],
+        "the roll asks for a new read, whose judgment stands at its withdrawal"
+    );
+}
+
 #[test]
 fn a_requested_restart_is_refused_while_the_next_start_s_reader_reads_what_its_load_refuses() {
     for reading in [WIDE, DISRUPTED] {
@@ -1497,27 +1597,17 @@ fn least_budget(
             });
         owner.admit_restart(&next.start(), record).is_ok()
     };
-    let (mut refused, mut least) = (0_usize, 1_usize << 26);
-    assert!(admitted(least) && !admitted(refused));
-    while least - refused > 1 {
-        let middle = refused + (least - refused) / 2;
-        match admitted(middle) {
-            true => least = middle,
-            false => refused = middle,
-        }
-    }
-    least
+    crate::storage::next_start_fixture::least(1 << 26, admitted)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Priced {
-    successor: usize,
     heap: usize,
     least: usize,
 }
 
 #[test]
-fn the_owner_s_admission_prices_the_successor_s_coverage_table_and_not_the_serving_heap() {
+fn the_owner_s_admission_charges_a_start_nothing_for_the_tenure_s_coverage_table() {
     use super::super::cover_tests::{entry, hold, key_on, pages};
     const HELD: usize = 14;
     let seen = Rc::new((
@@ -1536,10 +1626,8 @@ fn the_owner_s_admission_prices_the_successor_s_coverage_table_and_not_the_servi
             }
             let priced = |owner: &mut crate::host::serve::loop_tests::TestOwner<'_>| {
                 let fencing = owner.coverage_mut().expect("the fencing");
-                let successor = fencing.successor_bytes(0).expect("a complete coverage");
                 let heap = fencing.coverage().expect("a complete coverage");
                 Priced {
-                    successor,
                     heap: heap.heap_bytes(),
                     least: least_budget(owner, &record),
                 }
@@ -1578,55 +1666,9 @@ fn the_owner_s_admission_prices_the_successor_s_coverage_table_and_not_the_servi
         .get()
         .expect("the admission ran over the empty table");
     let after = (seen.2.get()).expect("each INVALIDATE's page write was acknowledged");
-    assert_ne!(
-        after.successor, after.heap,
-        "premise: single adds leave another heap than a table built afresh"
+    assert!(
+        after.heap > before.heap,
+        "premise: the held intervals grow the tenure's table: {before:?} to {after:?}"
     );
-    assert_eq!(
-        after.least - before.least,
-        after.successor - before.successor,
-        "{before:?} to {after:?}"
-    );
-}
-
-#[test]
-fn an_invalidate_dropped_with_no_page_request_leaves_the_successor_s_price_as_it_was() {
-    use super::super::cover_tests::{entry, hold, key_on, pages};
-    let seen = Rc::new(Cell::new(None::<[usize; 3]>));
-    let probe = Rc::clone(&seen);
-    let _left = probed(
-        move |turn: Turn<'_, '_>| {
-            let Some(record) = turn.duties.read.as_ref().map(|read| *read.value()) else {
-                return;
-            };
-            if turn.duties.open() != super::super::Open::Opened || probe.get().is_some() {
-                return;
-            }
-            if turn.owner.held_invalidations() > 0 || turn.duties.paging {
-                return;
-            }
-            let before = least_budget(turn.owner, &record);
-            let pages = pages(turn.owner);
-            hold(turn.owner, entry(key_on(0, pages, 0)));
-            let held = least_budget(turn.owner, &record);
-            turn.owner.refuse_mutations();
-            assert_eq!(turn.owner.held_invalidations(), 0);
-            probe.set(Some([before, held, least_budget(turn.owner, &record)]));
-        },
-        || {
-            with_cell(&STOP_AT, Some(4_000), || {
-                requested_with(
-                    (warm(), restart_request, never),
-                    Answer::Commit,
-                    Built::BOTH,
-                    super::super::roll_tests::deadline(),
-                    |_| {},
-                    |_| {},
-                )
-            })
-        },
-    );
-    let [before, held, dropped] = seen.get().expect("the probe met an open tenure");
-    assert!(held > before, "premise: {before} to {held}");
-    assert_eq!(dropped, before, "the dropped entry reaches no page");
+    assert_eq!(after.least, before.least, "{before:?} to {after:?}");
 }

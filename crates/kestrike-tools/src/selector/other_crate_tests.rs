@@ -597,6 +597,11 @@ const LISTED_BY_ANOTHER_CRATE: &[&str] = &[
     "ec2::volumes::tests::a_listing_refused_for_a_row_of_another_zone_keeps_the_sightings_it_read",
     "ec2::volumes::tests::a_row_with_no_zone_field_lists",
     "ec2::volumes::tests::a_zone_listing_joins_every_volume_page_with_its_status_as_reported",
+    "ec2::instances::tests::another_zone_s_rows_without_a_configured_host_s_instance_are_no_listing",
+    "ec2::instances::tests::a_row_of_another_zone_among_the_zone_s_own_leaves_the_instances_unlisted",
+    "ec2::instances::tests::a_zone_field_that_reads_other_than_the_listing_s_name_leaves_the_instances_unlisted",
+    "ec2::instances::tests::a_row_with_no_zone_field_lists",
+    "ec2::instances::tests::a_zone_listing_holds_every_instance_page_as_reported",
     "activation_records::a_record_an_agent_signed_is_refused_by_the_signers_name",
     "activation_records::a_record_with_a_step_ahead_absent_is_refused_by_that_step_under_the_strict_check",
     "activation_records::each_fixture_of_the_table_ends_with_its_status_and_names_its_step_or_its_signer",
@@ -624,6 +629,13 @@ const LISTED_BY_ANOTHER_CRATE: &[&str] = &[
     "tools::measure_drive::cases::read_back_tests::a_miss_of_a_loaded_key_is_filled_and_read_back_for_each_fill_and_a_failed_fill_is_not",
     "unit::the_unit_file_holds_the_supervisor_s_settings_and_no_limit_on_its_starts",
     "unit::control_a_unit_with_a_start_limit_fails_the_supervisor_s_settings",
+    "dynamo::tests::a_shard_whose_page_cap_passes_the_table_s_budget_for_a_page_key_is_refused_with_no_request",
+    "sources::tests::the_store_class_over_a_noting_exchange_states_the_limit_its_exchange_states_for_the_key",
+    "refusal::a_default_build_asked_to_serve_exits_2_with_the_refusal_and_leaves_an_empty_state_directory_empty",
+    "refusal::a_default_build_whose_standard_error_refuses_the_line_exits_2_and_writes_nothing",
+    "refusal::the_refusal_s_check_fails_for_a_program_that_answers_with_a_print_or_another_status",
+    "format_set::format_set_prints_the_reconciler_s_set_and_reads_no_configuration",
+    "format_set::format_set_with_a_configuration_behind_it_exits_2_with_the_usage_and_no_set",
 ];
 
 /// The tests of [`LISTED_BY_ANOTHER_CRATE`] that a holder of another job behind the `workspace`

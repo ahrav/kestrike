@@ -843,6 +843,61 @@ fn an_enrolled_slot_host_the_listing_omits_takes_its_attach_request_ahead_of_its
     cell.clean();
 }
 
+#[test]
+fn an_enrolled_slot_host_whose_instance_leaves_past_the_attach_bound_takes_one_more_attach_request()
+{
+    let mut cell = Cell::new(6, 1);
+    cell.fixture.waiting = true;
+    let (first, next) = moved_inside_the_designation(&mut cell);
+    let designates =
+        move |step: &Step| matches!(*step, Step::Designate { host, .. } if host == next);
+    cell.planned(designates);
+    let before = cell.shard(1);
+    let (active, listed) = (before.active, instance(next.get()));
+    assert!(cell.volume(1).enrolled(next).is_some());
+    assert_eq!(before.standby, Some(first));
+    let sent = |cell: &Cell| {
+        let calls = cell.attach_calls();
+        calls
+            .iter()
+            .filter(|call| **call == (active, listed))
+            .count()
+    };
+    let requests = sent(&cell);
+    assert!(
+        requests > 0,
+        "the loop's own request attached the slot host"
+    );
+    cell.faults
+        .borrow_mut()
+        .unwritten
+        .push(Key::Shard(shard(1)));
+    let stuck = (cell.bounds.config().attach_stuck_us / (10 * S)) as usize;
+    for tick in 0..=stuck {
+        let (survey, _) = cell.tick();
+        assert!(steps(&survey).iter().any(designates), "tick {tick}");
+        assert_eq!(cell.shard(1), before, "tick {tick}");
+        assert_eq!(sent(&cell), requests, "tick {tick}");
+    }
+    cell.faults.borrow_mut().unwritten.clear();
+    cell.fixture.world.detach(active, listed);
+    let request = Step::Attach {
+        shard: shard(1),
+        host: next,
+        target: Target::of(&before),
+    };
+    let (survey, _) = cell.tick();
+    assert_eq!(steps(&survey), [request]);
+    assert_eq!(
+        sent(&cell),
+        requests + 1,
+        "the provider takes one more attach request"
+    );
+    assert!(cell.listed(1).iter().any(|id| id == listed.as_str()));
+    cell.run_until(4, |cell| cell.shard(1).standby == Some(next));
+    cell.clean();
+}
+
 pub(super) fn part_tick(cell: &mut Cell) -> Tick {
     publishing_tick(cell, None)
 }

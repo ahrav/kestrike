@@ -254,6 +254,7 @@ fn a_restart_whose_record_names_no_checkpoint_rises_cold_and_its_sweep_fails_the
     // A record that names no checkpoint names no cut and no suffix.
     (record.cut, record.ancestry) = (0, crate::failover::records::Ancestry::default());
     super::host_tests::commit_shard(&cold, &record);
+    super::host_tests::unobserve(&cold, cold.cells[at].placement.owner);
     let sweep = restarted_sweep(&mut cold, at);
     assert_eq!(sweep, Some((8, 0)));
     let retention = Retention {

@@ -35,7 +35,7 @@ use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::net::ownership::{Shard, session_of};
 use crate::storage::store::sim::{Arm, AsReconciler, MemLog, Shared};
 use crate::storage::store::{
-    Client, Item, Key, Outcome as Written, Store, Tracked, Unavailable, Write,
+    Client, Item, Key, Outcome as Written, ReadFailure, Store, Tracked, Unavailable, Write,
 };
 
 use super::config::{bounds, config_of};
@@ -104,6 +104,9 @@ pub(super) struct Crash {
     /// The loop keeps running after the armed effect.
     pub(super) survives: bool,
     pub(super) unread: Option<Key>,
+    /// The next `read_cause` call for this key consumes the fault and returns `Err(ReadFailure::Lost)`.
+    pub(super) lost: Option<Key>,
+    pub(super) absent: Option<Key>,
     /// The callback runs once, before the loop's next read of the stored key.
     pub(super) before: Option<(Key, Box<dyn FnOnce()>)>,
     /// The keys whose writes by the loop return unknown and commit nothing, for as long as they stand here.
@@ -140,13 +143,23 @@ pub(super) struct Probe {
     faults: Faults,
     hook: Hook,
     after: After,
+    clock: Rc<std::cell::Cell<Option<u64>>>,
+    cost_us: Rc<std::cell::Cell<u64>>,
 }
 
-impl Store for Probe {
-    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+impl Probe {
+    fn spend(&self) {
+        let past = |stood: u64| stood.saturating_add(self.cost_us.get());
+        self.clock.set(self.clock.get().map(past));
+    }
+
+    fn faulted(&mut self, key: &Key) -> Option<Result<Option<Item>, Unavailable>> {
         let faults = self.faults.borrow();
         if faults.dead || faults.unread == Some(*key) {
-            return Err(Unavailable);
+            return Some(Err(Unavailable));
+        }
+        if faults.absent == Some(*key) {
+            return Some(Ok(None));
         }
         drop(faults);
         let due = matches!(&self.faults.borrow().before, Some((at, _)) if at == key);
@@ -154,7 +167,44 @@ impl Store for Probe {
         if let Some((_, then)) = armed {
             then();
         }
+        None
+    }
+
+    fn lost(&mut self, key: &Key) -> bool {
+        let lost = self.faults.borrow_mut().lost.take_if(|lost| lost == key);
+        lost.is_some()
+    }
+}
+
+impl Store for Probe {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        if let Some(read) = self.faulted(key) {
+            return read;
+        }
+        self.spend();
         self.inner.read(key)
+    }
+
+    fn read_cause(&mut self, key: &Key) -> Result<Option<Item>, ReadFailure> {
+        match self.lost(key) {
+            true => Err(ReadFailure::Lost),
+            false => self.read(key).map_err(|Unavailable| ReadFailure::Other),
+        }
+    }
+
+    fn read_all_cause(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, ReadFailure>> {
+        self.spend();
+        let mut read = |key: &Key| {
+            if self.lost(key) {
+                return Err(ReadFailure::Lost);
+            }
+            let read = match self.faulted(key) {
+                Some(read) => read,
+                None => self.inner.read(key),
+            };
+            read.map_err(|Unavailable| ReadFailure::Other)
+        };
+        keys.iter().map(&mut read).collect()
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Written {
@@ -175,6 +225,7 @@ impl Store for Probe {
         if let Some(arm) = self.faults.borrow_mut().effect(Site::Write(*key)) {
             self.store.schedule(arm);
         }
+        self.spend();
         let outcome = self.inner.write(key, write);
         if self.store.0.borrow().commit_count(key) > commits {
             self.early.borrow_mut().extend(early);
@@ -518,6 +569,8 @@ impl Cell {
             faults: faults.clone(),
             hook: hook.clone(),
             after: after.clone(),
+            clock: fixture.world.clock.clone(),
+            cost_us: fixture.world.cost_us.clone(),
         }
     }
 
@@ -578,6 +631,10 @@ impl Cell {
     }
 
     pub(super) fn actuate(&mut self, survey: &Survey) -> Vec<Outcome> {
+        self.try_actuate(survey).unwrap()
+    }
+
+    pub(super) fn try_actuate(&mut self, survey: &Survey) -> Result<Vec<Outcome>, Discard> {
         let gate = StandbyGate::qualified();
         let before = self.snapshot();
         self.breaks.extend(plan_breaks(survey));
@@ -619,7 +676,7 @@ impl Cell {
         self.breaks.extend(order_breaks(&before, &after));
         self.breaks
             .extend(self.fixture.early.borrow_mut().drain(..));
-        outcomes.unwrap()
+        outcomes
     }
 
     pub(super) fn tick(&mut self) -> (Survey, Vec<Outcome>) {
@@ -1616,6 +1673,51 @@ fn a_reservation_reads_a_slot_host_s_unhealthy_count_by_the_record_its_step_read
     }
     let (first, next, outcomes) =
         raced.expect("a reservation of another host at the slot host's unhealthy count");
+    assert_ne!(first, next);
+    let slot = census_of(cell.store()).and_then(|census| census.slot(shard(1)));
+    assert_eq!(slot.map(|slot| slot.host), Some(first), "{outcomes:?}");
+}
+
+#[test]
+fn a_reservation_reads_a_draining_slot_host_by_the_record_its_step_reads() {
+    use crate::failover::zone_loop::directory::DirectoryState;
+    let mut cell = Cell::new(6, 1);
+    cell.fixture.owners_serve = false;
+    let (hook, after) = (Hook::default(), After::default());
+    let other = Cell::open(&cell.fixture, &cell.faults, &hook, &after, &cell.bounds);
+    let second = Rc::new(RefCell::new(other));
+    let gate = StandbyGate::qualified();
+    let mut raced = None;
+    for _ in 0..200 {
+        let slot = census_of(cell.store()).and_then(|census| census.slot(shard(1)));
+        let enrolled = |host: &Host| cell.volume(1).enrolled(*host).is_some();
+        let Some(first) = slot.map(|slot| slot.host).filter(enrolled) else {
+            let mine = cell.survey();
+            let directory = Ok(cell.fixture.directory());
+            (second.borrow_mut()).survey(directory, &mut cell.fixture.world, cell.now_us);
+            cell.actuate(&mine);
+            cell.after_actuate();
+            continue;
+        };
+        assert_eq!(cell.shard(1).standby, None);
+        cell.drain(first);
+        let mine = cell.survey();
+        let reserves = |step: &Step| match *step {
+            Step::Reserve { host, .. } if host != first => Some(host),
+            _ => None,
+        };
+        let next = mine.plan().steps.iter().find_map(reserves);
+        let next = next.expect("the first loop reserves another host for the draining one");
+        cell.list(first, DirectoryState::Active);
+        let directory = Ok(cell.fixture.directory());
+        let theirs = (second.borrow_mut()).survey(directory, &mut cell.fixture.world, cell.now_us);
+        let world = &mut cell.fixture.world;
+        let named = (second.borrow_mut()).actuate(&gate, &theirs, cell.now_us, world);
+        assert_eq!(cell.shard(1).standby, Some(first), "{named:?}");
+        raced = Some((first, next, cell.actuate(&mine)));
+        break;
+    }
+    let (first, next, outcomes) = raced.expect("an enrolled slot host ahead of its designation");
     assert_ne!(first, next);
     let slot = census_of(cell.store()).and_then(|census| census.slot(shard(1)));
     assert_eq!(slot.map(|slot| slot.host), Some(first), "{outcomes:?}");
@@ -3433,9 +3535,19 @@ fn a_record_step_on_a_volume_that_filled_after_the_survey_waits_owner_not_ready(
         "each refused record counts one conflict"
     );
     assert_eq!(cell.volume(1), before);
-    cell.survey();
+    let stuck_us = cell.bounds.config().attach_stuck_us;
+    let planned_us = cell.now_us;
+    cell.now_us = planned_us + stuck_us / 2;
+    let next = cell.survey();
+    assert!(!next.failed().contains(&(shard(1), candidate)));
     let slots = &cell.zone.survey.slots;
     assert!(!slots.unready(shard(1), candidate));
+    cell.now_us = planned_us + stuck_us + 1;
+    let late = cell.survey();
+    assert!(
+        late.failed().contains(&(shard(1), candidate)),
+        "a refused record stands no clock of the slot"
+    );
 }
 
 #[test]
@@ -3875,4 +3987,75 @@ fn a_reservation_over_a_slot_host_attached_again_since_the_survey_waits_taken() 
     assert_eq!(after, before);
     let slot = census_of(cell.store()).unwrap().slot(shard(1)).unwrap();
     assert_eq!(slot.host, candidate);
+}
+
+const ROLL_TICKS: usize = 5;
+const _: () = assert!(ROLL_TICKS as u64 * 10 * S == 50_000_000);
+
+fn named_beside_rolls(first: usize, period: usize, ticks: usize) -> Option<(usize, u32)> {
+    let mut cell = Cell::new(6, 1);
+    let mut named = None;
+    for tick in 0..ticks {
+        if tick >= first && (tick - first).is_multiple_of(period) {
+            plant_shard(&cell, 1, |record| record.attempts += 1);
+        }
+        cell.tick();
+        let record = cell.shard(1);
+        match (record.standby, named) {
+            (Some(_), None) => named = Some((tick + 1, record.attempts)),
+            (None, Some(at)) => panic!("the standby named at {at:?} is unnamed at tick {tick}"),
+            _ => {}
+        }
+    }
+    cell.clean();
+    named
+}
+
+#[test]
+fn the_loop_names_a_standby_beside_an_owner_whose_e_rises_each_fifty_seconds() {
+    let unmoved = named_beside_rolls(usize::MAX, ROLL_TICKS, 60).map(|(tick, _)| tick);
+    let unmoved = unmoved.expect("premise: the loop names a standby at one tenure");
+    for first in 0..ROLL_TICKS {
+        let named = named_beside_rolls(first, ROLL_TICKS, 60);
+        let (tick, attempts) = named.unwrap_or_else(|| panic!("first rise at tick {first}"));
+        assert!(
+            tick <= unmoved + ROLL_TICKS,
+            "first rise at tick {first}: named at tick {tick}, one tenure behind tick {unmoved}"
+        );
+        assert!(attempts > 0, "premise: `E` rose ahead of the designation");
+    }
+}
+
+#[test]
+fn control_the_loop_names_no_standby_beside_an_owner_whose_e_rises_each_tick() {
+    for first in 0..ROLL_TICKS {
+        assert_eq!(
+            named_beside_rolls(first, 1, 120),
+            None,
+            "first rise at tick {first}"
+        );
+    }
+}
+
+/// The cell seals a report each tick, so the guide's three ticks and one report period are four ticks.
+const EDGE_TICKS: usize = 4;
+
+#[test]
+fn the_loop_names_a_standby_beside_a_tenure_of_four_ticks_and_down_to_two() {
+    let unmoved = named_beside_rolls(usize::MAX, ROLL_TICKS, 60).map(|(tick, _)| tick);
+    let unmoved = unmoved.expect("premise: the loop names a standby at one tenure");
+    for period in 2..=EDGE_TICKS {
+        let late = ROLL_TICKS - period;
+        for first in 0..period {
+            let named = named_beside_rolls(first, period, 60);
+            let (tick, attempts) =
+                named.unwrap_or_else(|| panic!("a rise each {period} ticks from tick {first}"));
+            assert!(
+                tick <= unmoved + late,
+                "a rise each {period} ticks from tick {first}: named at tick {tick}, more than {late} \
+                 behind tick {unmoved}"
+            );
+            assert!(attempts > 0, "premise: `E` rose ahead of the designation");
+        }
+    }
 }

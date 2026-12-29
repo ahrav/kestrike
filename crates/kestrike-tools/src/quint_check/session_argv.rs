@@ -23,7 +23,10 @@ pub(super) fn command(
     let f = case.fields();
     Ok(match f.command {
         Command::Typecheck => forms::typecheck_argv(quint, super::session::MODEL),
-        Command::Replay => forms::replay_argv(REPLAY_TEST),
+        Command::Replay => {
+            super::session::unaltered_replay(case)?;
+            forms::replay_argv(REPLAY_TEST)
+        }
         Command::Simulate => {
             let invariant = f
                 .invariant

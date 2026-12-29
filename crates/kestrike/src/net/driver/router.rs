@@ -20,6 +20,7 @@ use std::sync::Arc;
 use crate::net::client::route::ShardRoutes;
 use crate::net::client::{Client, SessionObserved};
 use crate::net::datagram::Datagrams;
+use crate::net::frame::OtherVersion;
 use crate::net::ownership::Shard;
 
 use super::asking::Asking;
@@ -40,6 +41,8 @@ pub struct PeerRow {
     pub fault: Option<Shard>,
     /// The engine client's session as its observer reads it at this call; its `active` is `None` while no session is active.
     pub session: SessionObserved,
+    /// The wire versions of the last owner datagram that a poll of this endpoint's client dropped at the version field. A poll that reports such a datagram replaces the stored versions. A poll that accepts a datagram and reports none clears the field. Every other poll preserves it.
+    pub other_version: Option<OtherVersion>,
 }
 
 /// What the driver holds of one endpoint.
@@ -55,8 +58,11 @@ pub(super) struct Peer {
     fault: Option<Shard>,
     /// SEEN HOLDING: whether the session of the endpoint's last counted activation held its slot's route at that activation.
     routed: bool,
+    other_version: Option<OtherVersion>,
     /// Whether this turn's poll took an activating READY.
     pub(super) activated: bool,
+    /// Whether this turn's poll withheld the endpoint's session: the shard route stopped admitting the session's tenure.
+    pub(super) withheld: bool,
     asking: Asking,
 }
 
@@ -98,7 +104,9 @@ impl Router {
                 admitted: false,
                 fault: None,
                 routed: false,
+                other_version: None,
                 activated: false,
+                withheld: false,
                 asking,
             })
             .collect();
@@ -147,8 +155,12 @@ impl Router {
     }
 
     /// Adds the datagrams a poll of `endpoint`'s client accepted to the endpoint's count.
-    pub(super) fn heard(&mut self, endpoint: usize, accepted: u32) {
-        self.peers[endpoint].accepted += u64::from(accepted);
+    pub(super) fn heard(&mut self, endpoint: usize, accepted: u32, other: Option<OtherVersion>) {
+        let peer = &mut self.peers[endpoint];
+        peer.accepted += u64::from(accepted);
+        if other.is_some() || accepted > 0 {
+            peer.other_version = other;
+        }
     }
 
     /// Starting a turn clears `endpoint`'s waiting admissions and preserves its question cooldown.
@@ -158,6 +170,14 @@ impl Router {
 
     pub(super) fn waits(&mut self, endpoint: usize, admitted_us: u64) {
         self.peers[endpoint].asking.waits(admitted_us);
+    }
+
+    #[cfg(test)]
+    pub(super) fn asks_alone(&self, endpoint: usize, admitted_us: u64, now_us: u64) -> bool {
+        let peer = &self.peers[endpoint];
+        planted(Plant::QuestionEachPurge)
+            && peer.record.up()
+            && peer.asking.alone(admitted_us, now_us)
     }
 
     /// `asks` returns `true` when `endpoint`'s record is up and its question is due at `now_us`. A `true` result starts the endpoint's next cooldown.
@@ -377,6 +397,7 @@ impl Router {
             admitted: peer.admitted,
             fault: peer.fault,
             session,
+            other_version: peer.other_version,
         }
     }
 }

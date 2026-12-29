@@ -127,7 +127,7 @@ fn healed_read(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     let get = world.gets[READER].as_ref().expect("the GET after the heal");
     let exact = get.outcome == Some(Outcome::Complete) && get.bytes == version_a();
     if !exact {
-        return fail(world, Obligation::Progress, RULE);
+        return fail(world, Obligation::Progress, rule!(RULE));
     }
     mark(world, READ)
 }

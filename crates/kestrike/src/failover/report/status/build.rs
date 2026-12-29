@@ -31,7 +31,8 @@
 //!   clears the entry.
 //! - UNFENCED-LOST: a read shard of class `Fresh` or `Blocked` counts in [`ZonePart::owners_lost_unfenced`] where
 //!   the tick's verdict reads the record's owner lost and the record stands at `E = 0`, or at the `(g, owner, E)`
-//!   that [`Builder::page_zero`] took for the shard. Such a shard counts in
+//!   of an unfenced read of the shard's coverage page 0, which the caller reports through
+//!   [`Builder::page_zero`]. Such a shard counts in
 //!   [`ZonePart::owners_lost_unfenced_replaced`] too where its active volume's record names the shard and its
 //!   receipt reads created for the record's generation and names the active volume.
 //! - The [`Memory`] keeps, per shard with an exception row, the loop time it was first observed in its class (for a
@@ -53,7 +54,7 @@ use super::part::{
 };
 use crate::failover::assignment::hmac;
 use crate::failover::bounds::Bounds;
-use crate::failover::loss::{Health, Phase as ReceiptPhase};
+use crate::failover::loss::{Health, Phase as ReceiptPhase, tick_judges};
 use crate::failover::reconcile;
 use crate::failover::records::{
     ATTEMPTS_MAX, EventKind, Host, Reach, ShardRecord, VolumeId, VolumeRecord,
@@ -77,6 +78,18 @@ use crate::storage::store::{Alarm, Tally};
 
 /// A tenure `(g, 2E)`.
 type Tenure = (ShardGeneration, ActivatedEpoch);
+
+/// UNFENCED-LOST: the coverage page 0 reads of the loop's last actuation.
+#[derive(Debug, Clone, Default)]
+pub struct PageReads {
+    /// Each shard's `(g, owner, E)` from the attach record step's latest `Readiness::Unfenced` result.
+    pub unfenced: BTreeMap<Shard, Target>,
+    /// True when the actuation's survey read no whole volume listing, or its attach record step waited
+    /// `Reason::Unlisted`.
+    pub unlisted: bool,
+    /// True when `Reconciler::standby_ready` returned a store error to the attach record step.
+    pub unread: bool,
+}
 
 /// One stale claim: the lower tenure a host's fresh report claims serving at, the loop time the claim was first
 /// observed stale, and the loop time of the last tick whose fresh report of the host showed it.
@@ -108,12 +121,19 @@ pub struct Memory {
     spare: Vec<(Shard, u64)>,
     /// LOST-CARRIED: per shard, the active volume whose judgement last read lost.
     lost: BTreeMap<Shard, VolumeId>,
+    /// EXHAUSTED-CARRIED: the shards the last tick counted under `Blocker::ReplacementExhausted`. A shard with an
+    /// entry in `lost` holds its count by that volume; any other holds it by the evidence of its tenure.
+    exhausted: BTreeSet<Shard>,
     /// For each alarm reason, `standing` records each shard's last alarmed tick and the time of its last counted
     /// alarm beginning.
     standing: [BTreeMap<Shard, Stood>; ALARMS.len()],
 }
 
 impl Memory {
+    pub(crate) fn keeps_exhausted(&self, shard: Shard, judged: bool) -> bool {
+        !judged && self.exhausted.contains(&shard) && !self.lost.contains_key(&shard)
+    }
+
     /// When `judged` is false, the tick preserves the alarm count and any standing alarm.
     pub(crate) fn alarmed(
         &mut self,
@@ -227,9 +247,15 @@ pub struct Builder<'a> {
     enrolling: Vec<(Shard, u64)>,
     /// These entries replace [`Memory::lost`] at the end of the tick.
     lost: BTreeMap<Shard, VolumeId>,
+    /// These shards replace [`Memory::exhausted`] at the end of the tick.
+    exhausted: BTreeSet<Shard>,
     errored: BTreeSet<VolumeId>,
-    /// UNFENCED-LOST: per shard, the `(g, owner, E)` that [`Builder::page_zero`] took for it.
+    /// UNFENCED-LOST: per shard, the `(g, owner, E)` of an unfenced read of its coverage page 0, as the caller
+    /// reports it through [`Builder::page_zero`].
     page_zero: BTreeMap<Shard, Target>,
+    unlisted: bool,
+    unread: bool,
+    uncounted: bool,
     rows: Vec<ExceptionRow>,
     /// The highest attempt counter, generation and next LSN over the shard records read, `None` before the first.
     highest: Option<Highest>,
@@ -392,8 +418,12 @@ impl<'a> Builder<'a> {
             unread_stale: BTreeMap::new(),
             enrolling,
             lost: BTreeMap::new(),
+            exhausted: BTreeSet::new(),
             errored: BTreeSet::new(),
             page_zero: BTreeMap::new(),
+            unlisted: false,
+            unread: false,
+            uncounted: false,
             rows: Vec::new(),
             highest: None,
             pairs_used: 0,
@@ -411,10 +441,12 @@ impl<'a> Builder<'a> {
         self.errored = volumes.into_iter().collect();
     }
 
-    /// `page_zero` supplies each shard's `(g, owner, E)` target. At `E > 0`, UNFENCED-LOST requires a matching
-    /// target to count the shard.
-    pub fn page_zero(&mut self, readings: BTreeMap<Shard, Target>) {
-        self.page_zero = readings;
+    /// `page_zero` receives, per shard, the `(g, owner, E)` under which a read of the shard's coverage page 0 found
+    /// the page unfenced: a zero fence, or the fence of a session of an earlier generation. The caller asserts that
+    /// reading for each target in `readings`. At `E > 0`, UNFENCED-LOST counts a shard only at a matching target.
+    pub fn page_zero(&mut self, readings: PageReads) {
+        (self.page_zero, self.unlisted, self.unread) =
+            (readings.unfenced, readings.unlisted, readings.unread);
     }
 
     /// One host of the zone: a host the directory does not retire counts in the silent gauge's population, and a
@@ -514,22 +546,25 @@ impl<'a> Builder<'a> {
             });
         }
         let Some(records) = records else {
-            if let Some(&volume) = self.memory.lost.get(&status.shard)
-                && (!self.part.flags.volumes || self.errored.contains(&volume))
-            {
+            let kept = (self.memory.lost.get(&status.shard).copied())
+                .filter(|volume| !self.part.flags.volumes || self.errored.contains(volume));
+            if let Some(volume) = kept {
                 self.lost.insert(status.shard, volume);
                 count_one(&mut self.part.volumes[health_at(Some(Health::Lost))]);
             }
+            self.exhausted(status, None, kept.map(|volume| (volume, false)));
             return class;
         };
         let record = &records.record;
         let lost = |host| self.verdict(host) == HostEvidence::Lost;
-        let unfenced = matches!(class, Class::Fresh | Class::Blocked)
-            && lost(record.owner)
-            && self.unfenced(status.shard, record);
+        let replacing = matches!(status.state, ShardState::Replacing { .. });
+        let lost_owner =
+            matches!(class, Class::Fresh | Class::Blocked) && !replacing && lost(record.owner);
+        let unfenced = lost_owner && self.unfenced(status.shard, record);
         if let Some(need) = need_of(records, lost).filter(|_| !attempt_serves(records)) {
             count_one(&mut self.part.needs[need_at(need)]);
         }
+        self.uncounted |= lost_owner && !unfenced;
         if unfenced {
             count_one(&mut self.part.owners_lost_unfenced);
             if replaced(records) {
@@ -539,18 +574,21 @@ impl<'a> Builder<'a> {
         if let Some(receipt) = records.receipt.as_ref()
             && receipt.request.generation > record.generation
         {
-            let phase = match receipt.phase {
-                ReceiptPhase::Open => ReceiptCount::Open,
-                ReceiptPhase::Issued => ReceiptCount::Issued,
-                ReceiptPhase::Created(_) => ReceiptCount::Created,
+            let counted = match (receipt.held, receipt.phase) {
+                (true, _) => ReceiptCount::Held,
+                (false, ReceiptPhase::Open) => ReceiptCount::Open,
+                (false, ReceiptPhase::Issued) => ReceiptCount::Issued,
+                (false, ReceiptPhase::Created(_)) => ReceiptCount::Created,
             };
-            count_one(&mut self.part.receipts[at(RECEIPTS, phase)]);
-            if receipt.held {
-                count_one(&mut self.part.receipts[at(RECEIPTS, ReceiptCount::Held)]);
-            }
+            count_one(&mut self.part.receipts[at(RECEIPTS, counted)]);
         }
         let health = self.carried(status.shard, records);
         count_one(&mut self.part.volumes[health_at(health)]);
+        let lost = (health == Some(Health::Lost)).then(|| {
+            let judged = records.judgement.health == Some(Health::Lost);
+            (record.active, judged && self.serves(status.shard, record))
+        });
+        self.exhausted(status, Some(records), lost);
         self.attaches(&records.active);
         if records.active.volume == record.active && records.active.ended(record.owner) {
             count_one(&mut self.part.owners_ended);
@@ -596,6 +634,46 @@ impl<'a> Builder<'a> {
         }
         self.lost.insert(shard, volume);
         Some(Health::Lost)
+    }
+
+    fn exhausted(
+        &mut self,
+        status: &ShardStatus,
+        records: Option<&ShardRecords>,
+        lost: Option<(VolumeId, bool)>,
+    ) {
+        let shard = status.shard;
+        let read = status.blocker == Some(Blocker::ReplacementExhausted);
+        let unread = matches!(status.state, ShardState::Unobserved(_));
+        let stands = match (self.memory.lost.get(&shard), lost) {
+            (Some(kept), Some((volume, served))) => {
+                *kept == volume && !(served && status.state == ShardState::Protected)
+            }
+            (Some(_), None) => false,
+            (None, _) => {
+                let listed = (self.part.flags.instances, self.part.flags.volumes);
+                let judged = match records {
+                    Some(held) => tick_judges(held, Some(self.verdict(held.record.owner)), listed),
+                    None => listed.0,
+                };
+                self.memory.keeps_exhausted(shard, !unread && judged)
+            }
+        };
+        let kept =
+            stands && self.memory.exhausted.contains(&shard) && !status.state.retires_or_replaces();
+        if kept && !read {
+            count_one(&mut self.part.blockers[Blocker::ReplacementExhausted.position()]);
+        }
+        if kept || read {
+            self.exhausted.insert(shard);
+        }
+    }
+
+    /// `serves` requires a serving claim for `shard` in [`Builder::serving`] that matches both `record.owner` and
+    /// the record's tenure.
+    fn serves(&self, shard: Shard, record: &ShardRecord) -> bool {
+        let claims = self.serving.get(&shard).map_or(&[][..], Vec::as_slice);
+        tenure(record).is_some_and(|held| claims.contains(&(record.owner, held)))
     }
 
     /// ENROLLING-PAST for one shard. A shard that reads `enrolling` with its exposure clock open (`exposed`) keeps the
@@ -753,6 +831,8 @@ impl<'a> Builder<'a> {
     /// tick's first-observed times, those of the shards the tick could not read, and drops the rest.
     pub fn finish(mut self) -> ZonePart {
         let mut part = self.part;
+        part.flags.volumes &= !(self.unlisted && self.uncounted);
+        part.flags.store &= !(self.unread && self.uncounted);
         for standing in &mut self.memory.standing {
             standing.retain(|_, stood| stood.stands(part.tick));
         }
@@ -802,6 +882,7 @@ impl<'a> Builder<'a> {
         self.memory.held = self.held;
         self.memory.stale = self.stale;
         self.memory.lost = self.lost;
+        self.memory.exhausted = self.exhausted;
         self.memory.spare = std::mem::replace(&mut self.memory.enrolling, self.enrolling);
         part
     }

@@ -365,6 +365,7 @@ impl<'s> Replay<'s> {
             slot_count: descriptor.slot_count,
             n_max: SLOTS,
             record_chunk_len: self.storage.record.chunk_len(),
+            extents: crate::storage::geometry::EXTENT_LIMIT as usize,
         }
     }
 
@@ -442,7 +443,8 @@ impl<'s> Replay<'s> {
                     return Err("complete submitted a unit of a released pass".into());
                 }
                 let saved = storage.capture_saved(counter);
-                self.saved = saved.map_err(|error| format!("complete {error:?}"))?;
+                let saved = saved.map_err(|error| format!("complete {error:?}"))?;
+                self.saved = saved.into_iter().collect();
                 finish_test_capture(storage, counter)
                     .map_err(|error| format!("finish {error:?}"))?;
                 self.checkpoint = (self.emitted.iter().chain(&self.saved).cloned()).collect();
@@ -765,7 +767,7 @@ pub(super) fn int(value: i64) -> Value {
     serde_json::json!({ "#bigint": value.to_string() })
 }
 
-fn empty() -> Value {
+pub(super) fn empty() -> Value {
     serde_json::json!({ "#set": [] })
 }
 

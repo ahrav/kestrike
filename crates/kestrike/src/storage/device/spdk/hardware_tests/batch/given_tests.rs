@@ -7,7 +7,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::super::cell::binding::{self, OwnerLock};
+use super::super::cell::commands::own_euid;
+use super::super::cell::device::identified;
 use super::super::cell::measure::clock_us;
+use super::super::cell::measure_tests::{filter_premise, unread_affinity};
 use super::super::cell::ops::Class;
 use super::super::cell::owner::{Cpus, cpus_of};
 use super::super::cell::pattern::Pattern;
@@ -95,50 +98,6 @@ pub(super) fn on_a_thread<T: Send>(run: impl FnOnce() -> T + Send) -> T {
     })
 }
 
-/// `on_low_cpus` runs `run` on a thread of its own that may use the caller's two lowest permitted CPUs alone, both below the driver's lcore bound, so a command that reads its thread's CPUs there reads a pair it can start on.
-///
-/// # Panics
-///
-/// Where fewer than two of the caller's permitted CPUs stand below the bound, with the bound and the permitted set.
-pub(super) fn on_low_cpus<T: Send>(run: impl FnOnce() -> T + Send) -> T {
-    let bound = usize::try_from(spdk_sys::RTE_MAX_LCORE).unwrap();
-    let permitted = CpuSet::current().unwrap();
-    let low: Vec<usize> = (permitted.cpus().filter(|&cpu| cpu < bound))
-        .take(2)
-        .collect();
-    assert_eq!(
-        low.len(),
-        2,
-        "premise: two permitted CPUs below the driver's lcore bound {bound}: {permitted:?}"
-    );
-    on_a_thread(move || {
-        CpuSet::from_cpus(&low).unwrap().apply_current().unwrap();
-        run()
-    })
-}
-
-/// `unread_affinity` installs on the calling thread a seccomp filter that answers `sched_getaffinity` with `EINVAL` and admits every other call, and returns the error number of the thread's next read of its permitted CPUs. The filter stays in force for the rest of the thread's life.
-pub(super) fn unread_affinity() -> Option<i32> {
-    let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
-        code: u16::try_from(code).unwrap(),
-        jt,
-        jf: 0,
-        k,
-    };
-    let read = u32::try_from(libc::SYS_sched_getaffinity).unwrap();
-    let invalid = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EINVAL).unwrap();
-    // The system call's number is the first word of `seccomp_data`. A matching call jumps over the admitting statement.
-    let filter = [
-        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
-        statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 1, read),
-        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
-        statement(libc::BPF_RET, 0, invalid),
-    ];
-    crate::seccomp::install(&filter, 0);
-    let unread = CpuSet::current().err();
-    unread.and_then(|error| error.raw_os_error())
-}
-
 /// `given` takes the row, the seed and the two counts as stated, and of the workload file the classes, the weights, the population and the concurrency, with the file's kind word and SHA-256. The seed is any 64-bit number, in the file's seed list or not. The pattern is the cell's pattern of the seed over the fills, the file's classes and the file's weights. The limit is the clock's reading at the call and `KESTRIKE_CELL_LIMIT_S` seconds. The shape holds the pair the call was handed.
 #[test]
 fn given_takes_the_sizes_the_weights_the_population_and_the_concurrency_of_the_workload() {
@@ -208,9 +167,13 @@ fn given_of(inputs: Inputs) -> Result<Batch, String> {
     given(&inputs.var(), pair()).map(|given| given.batch)
 }
 
-/// A pair handed to `given` is the pair of the shape that the checks ran on. The case runs `given` on a thread whose every read of its permitted CPUs fails, on two pairs that no thread read. Each call passes and returns a shape that holds the handed pair, so the plans behind `prefix` and `dry_checked` took their recovery CPUs from that pair: a plan of a shape with no pair reads the thread's permitted CPUs.
+/// A pair handed to `given` is the pair of the shape that the checks ran on. The case runs `given` on a thread whose every read of its permitted CPUs fails, on two pairs that no thread read. Each call passes and returns a shape that holds the handed pair, so the plans behind `prefix` and `dry_checked` took their recovery CPUs from that pair: a plan of a shape with no pair reads the thread's permitted CPUs. The read fails under the cell's affinity filter, so the case holds the cell's premise first: on a host that refuses a seccomp filter it reports as not run.
 #[test]
 fn a_pair_handed_to_given_is_the_pair_of_the_shape_its_checks_ran_on() {
+    if let Err(premise) = filter_premise(Duration::from_secs(60)) {
+        eprintln!("skipped: {premise}");
+        return;
+    }
     let inputs = Inputs::new("ebs");
     let unread = || {
         let answer = unread_affinity();
@@ -296,6 +259,79 @@ fn an_input_that_is_the_entry_at_a_kept_state_name_is_refused_under_any_path() {
     }
 }
 
+/// The three families of staging names beside `mappings.tmp` at which the acquisition of the owner lock sweeps a file: the authority record's, and a refused and an unconfirmed record's with a digest of 64 lowercase hexadecimal digits.
+fn swept_names() -> [String; 3] {
+    let digest = "0123456789abcdef".repeat(4);
+    [
+        "authority.tmp".to_owned(),
+        format!("authority-refused-{digest}.tmp"),
+        format!("authority-unconfirmed-{digest}.tmp"),
+    ]
+}
+
+/// A state directory of `inputs` with a file at `name` that the owner lock's sweep removes: of the case's own user, with one link, mode 0600 and no byte. The directory has the mode the lock asks, and no lock of it is taken here. Returns the file's path.
+fn swept_file(inputs: &Inputs, name: &str) -> PathBuf {
+    use std::os::unix::fs::MetadataExt;
+    let state = inputs.state();
+    std::fs::create_dir(&state).unwrap();
+    std::fs::set_permissions(&state, PermissionsExt::from_mode(0o700)).unwrap();
+    let file = state.join(name);
+    std::fs::write(&file, "").unwrap();
+    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o600)).unwrap();
+    let meta = std::fs::symlink_metadata(&file).unwrap();
+    let eligible = meta.is_file() && meta.uid() == own_euid() && meta.nlink() == 1;
+    assert!(
+        eligible && meta.len() == 0,
+        "premise: a file the sweep takes"
+    );
+    file
+}
+
+/// A manifest at a staging name that the acquisition of the owner lock sweeps is refused by the first gate, ahead of the lock, and keeps its entry. The file stands in the state directory ahead of the gate, as one the sweep removes: of the case's own user, with one link and no byte, at `authority.tmp` and at a refused and an unconfirmed record's staging name. The first gate names the manifest's variable, and the entry stands with its inode and its bytes. The listing reserves the entry's device and inode as it does for the other kept names: a second name of the file outside the state directory is refused as well. A gate that knew the cell's names alone would take the manifest, and the admission's lock would unlink it. The other side: a file of the same making at a name the binder's rule does not hold, the staging name of no owner record, a digest of 63 digits and the suffix in another case, which the sweep keeps, stands at a free name and passes.
+#[test]
+fn a_manifest_at_a_staging_name_that_the_owner_lock_sweeps_is_refused_at_the_first_gate() {
+    use std::os::unix::fs::MetadataExt;
+    for name in swept_names() {
+        let inputs = Inputs::new("ebs");
+        let file = swept_file(&inputs, &name);
+        let stood = (inode(&file), std::fs::read(&file).unwrap());
+        let inputs = inputs.with("WC_MANIFEST", &file);
+        assert_eq!(first(&inputs), held_refusal("WC_MANIFEST", &file), "{name}");
+        let stands = (inode(&file), std::fs::read(&file).unwrap());
+        assert_eq!(stands, stood, "{name}: the entry stays");
+        let links = std::fs::symlink_metadata(&file).unwrap().nlink();
+        assert_eq!(links, 1, "{name}: the entry's one name");
+        let second = inputs.dir().join("second-name");
+        std::fs::hard_link(&file, &second).unwrap();
+        let inputs = inputs.with("WC_MANIFEST", &second);
+        assert_eq!(
+            first(&inputs),
+            held_refusal("WC_MANIFEST", &second),
+            "{name}: reserved"
+        );
+    }
+    let short = format!("authority-refused-{}.tmp", "0".repeat(63));
+    for name in ["notes.tmp", short.as_str(), "authority.TMP"] {
+        let inputs = Inputs::new("ebs");
+        let file = swept_file(&inputs, name);
+        let inputs = inputs.with("WC_MANIFEST", &file);
+        assert_eq!(first(&inputs), Ok(()), "{name}: a free name");
+    }
+}
+
+/// The control of the case above, in a fixture of its own in which no gate runs: the acquisition of the owner lock removes a file of the same making at each of the three staging names.
+#[test]
+fn the_owner_lock_s_acquisition_removes_a_file_at_a_staging_name_where_no_gate_ran() {
+    for name in swept_names() {
+        let inputs = Inputs::new("ebs");
+        let file = swept_file(&inputs, &name);
+        let (_lock, _) = locked(&inputs);
+        let gone = std::fs::symlink_metadata(&file).map(drop);
+        let gone = gone.map_err(|error| error.kind());
+        assert_eq!(gone, Err(std::io::ErrorKind::NotFound), "{name}");
+    }
+}
+
 /// An input must stand where the first gate reads it, so no input stands below a state directory that is yet to be made: a manifest named there, at a name the cell keeps or at a free one, is refused as a file that is absent. Once the directory stands, reached through a link above it, the manifest at a kept name of it is refused by that name and the one at a free name is taken.
 #[test]
 fn an_input_named_in_a_state_directory_stands_there_and_is_judged_by_its_name_in_it() {
@@ -319,7 +355,7 @@ fn an_input_named_in_a_state_directory_stands_there_and_is_judged_by_its_name_in
     }
 }
 
-/// Behind the admission the inputs are read again against the directory the admission lock holds. `given` takes inputs whose state directory is yet to be made; a state directory that then stands at the path with a hard link of the workload file, or of the manifest, at a kept name is the one the lock is taken on, and `held_inputs` names the variable whose file it is. With the links gone it passes. Once another directory has taken the state directory's path, `held_inputs` still reads the directory the lock holds: a link at a kept name there is refused, and one in the directory at the path is not read.
+/// The inputs are read again inside the admission's probe and once more behind the admission, each time against the directory the admission lock holds. `given` takes inputs whose state directory is yet to be made; a state directory that then stands at the path with a hard link of the workload file, or of the manifest, at a kept name is the one the lock is taken on, and `held_inputs` names the variable whose file it is. With the links gone it passes. Once another directory has taken the state directory's path, `held_inputs` still reads the directory the lock holds: a link at a kept name there is refused, and one in the directory at the path is not read.
 #[test]
 fn the_inputs_are_read_again_against_the_directory_the_lock_holds() {
     let inputs = Inputs::new("ebs");
@@ -366,7 +402,7 @@ fn the_inputs_are_read_again_against_the_directory_the_lock_holds() {
     );
 }
 
-/// The name of the run's record and each fixed name at which a step of the run removes or replaces an entry, with the staging name of each, are looked up in the state directory, and an input that one of them resolves to is refused at both gates, ahead of the retirement, with the input as it stood: the cell's record and samples, its identity record, its stop mark, the owner file and its scope, the mappings record, the handoff directory and the discard's name. No directory of a test host folds case, so a symbolic link stands in for the entry that such a directory stores under another spelling: the name's lookup resolves to the input's device and inode, and no entry that the directory lists at a reserved name has them, so the comparison of the listed entries passes the input. Each gate names the variable whose file it is, for the workload file and for the manifest, and the input keeps its inode and its bytes. A link there to a copy of the input, a link that leads to no file, and a link to the input at a free name or at the name of another cycle's record resolve to no input of the run, and the inputs pass.
+/// The name of the run's record and each fixed name at which a step of the run removes or replaces an entry, with the staging name of each, are looked up in the state directory, and an input that one of them resolves to is refused at both gates, ahead of the retirement, with the input as it stood: the cell's record and samples, its identity record, its stop mark, the owner file and its scope, the mappings record, the handoff directory and the discard's name. So is an input that one of the soak store's three names, or the staging name of one, resolves to as a file. The case asks for no directory that folds case: a symbolic link stands in for the entry that such a directory stores under another spelling: the name's lookup resolves to the input's device and inode, and no entry that the directory lists at a reserved name has them, so the comparison of the listed entries passes the input. Each gate names the variable whose file it is, for the workload file and for the manifest, and the input keeps its inode and its bytes. The store's two markers and their staging names are not looked up: a link at one of them to the input is refused at neither gate. That is the limit the usage text states, and these rows change where the markers come to be looked up. A link there to a copy of the input, a link that leads to no file, and a link to the input at a free name or at the name of another cycle's record resolve to no input of the run, and the inputs pass.
 #[test]
 fn an_input_that_the_record_s_name_resolves_to_in_the_held_directory_is_refused() {
     use std::os::unix::fs::{MetadataExt, symlink};
@@ -392,6 +428,15 @@ fn an_input_that_the_record_s_name_resolves_to_in_the_held_directory_is_refused(
         "mappings",
         "cell-release",
         "cell-discard",
+        "soak-store",
+        "soak-store.kept",
+        "soak-store.removed",
+    ];
+    let markers = [
+        "soak-store.retiring",
+        "soak-store.retiring.tmp",
+        "soak-store.keeping",
+        "soak-store.keeping.tmp",
     ];
     let both = |at: &str| (first(&inputs), held_inputs(&given, &held), at.to_owned());
     let stood = |file: &Path| {
@@ -432,6 +477,13 @@ fn an_input_that_the_record_s_name_resolves_to_in_the_held_directory_is_refused(
             assert_eq!(held_inputs(&given, &held), Ok(()), "{short} at {free}");
             std::fs::remove_file(&entry).unwrap();
         }
+        for marker in markers {
+            let entry = state.join(marker);
+            symlink(file, &entry).unwrap();
+            let passed = (Ok(()), Ok(()), marker.to_owned());
+            assert_eq!(both(marker), passed, "{short}: a marker is not looked up");
+            std::fs::remove_file(&entry).unwrap();
+        }
     }
 }
 
@@ -457,7 +509,7 @@ fn input(inputs: &Inputs, index: usize) -> (&'static str, PathBuf) {
 }
 
 /// The second gate reports the rejected input as `KESTRIKE_CELL_{short}: {path}: {rule}`.
-fn held_refusal(short: &str, path: &Path) -> Result<(), String> {
+pub(super) fn held_refusal(short: &str, path: &Path) -> Result<(), String> {
     let rule = "a path that leads to the file the input check opened, by no entry the state directory keeps";
     Err(format!("KESTRIKE_CELL_{short}: {}: {rule}", path.display()))
 }
@@ -698,10 +750,148 @@ fn a_hard_link_of_a_file_below_a_kept_directory_is_refused_at_both_gates() {
     }
 }
 
-/// A listing that does not end inside its bounds refuses the state directory at both gates, in words that name the directory and the bound it passes. A kept tree of `DEPTH` levels of directories, 4, is listed, and one level more is refused; `ENTRIES` entries, 4096, the state directory's own and those below a directory it keeps, are listed, and one more is refused. A free directory is not listed, whatever it holds.
+/// The soak store's three names, each also under the suffix `.tmp`, are looked up in the state directory, and an input below a directory that one of them resolves to is refused at both gates, under the input's own variable and with the input's inode and bytes as they stood. The case asks for no directory that folds case: a symbolic link at the store's name stands in for the directory that a state directory that folds case stores under another spelling: the link names a directory outside the state directory that holds the input, no name of the input's own route is a kept one, and the listing reserves the link and not the directory it names. With no entry at the name the input passes both gates.
+#[test]
+fn an_input_below_a_directory_that_a_store_s_name_resolves_to_is_refused_at_both_gates() {
+    use std::os::unix::fs::{MetadataExt, symlink};
+    let stores = [
+        "soak-store",
+        "soak-store.tmp",
+        "soak-store.kept",
+        "soak-store.kept.tmp",
+        "soak-store.removed",
+        "soak-store.removed.tmp",
+    ];
+    for index in 0..2 {
+        let inputs = Inputs::new("ebs");
+        let (short, plain) = input(&inputs, index);
+        let outside = inputs.dir().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        let path = outside.join("input");
+        std::fs::rename(&plain, &path).unwrap();
+        let inputs = inputs.with(short, &path);
+        let read = given(&inputs.var(), pair()).unwrap();
+        let (_lock, held) = locked(&inputs);
+        let both = || (first(&inputs), held_inputs(&read, &held));
+        let stood = || {
+            let inode = std::fs::metadata(&path).unwrap().ino();
+            (inode, std::fs::read(&path).unwrap())
+        };
+        let before = stood();
+        for name in stores {
+            assert_eq!(both(), (Ok(()), Ok(())), "{short} at {name}: no entry");
+            let entry = inputs.state().join(name);
+            symlink(&outside, &entry).unwrap();
+            let refused = (held_refusal(short, &path), held_refusal(short, &path));
+            assert_eq!(both(), refused, "{short} at {name}");
+            assert_eq!(stood(), before, "{short} at {name}: the input");
+            std::fs::remove_file(&entry).unwrap();
+        }
+    }
+}
+
+/// The entries below a directory that one of the store's names resolves to are reserved with it, as those below a kept directory that the state directory lists. An input that is a hard link of a file below that directory, one level below it and three, is refused at both gates, though the input stands at a name of its own in the scratch directory and its route does not pass the directory. A gate that reserved the device and inode of the directory alone would take that input. Ahead of the link at the store's name the input passes both gates, also while a fixed name of the state directory, the handoff directory's, resolves to the same directory: the lookup of a fixed name reserves the one entry it resolves to and nothing below it. With both links in place the input is refused: a directory that a store's name resolves to is listed unless that same mount view of it was listed in full by then, whatever the lookup of a fixed name reserved of it by its device and inode.
+#[test]
+fn a_hard_link_of_a_file_below_a_directory_that_a_store_s_name_resolves_to_is_refused_at_both_gates()
+ {
+    for name in ["soak-store", "soak-store.kept.tmp", "soak-store.removed"] {
+        for below in ["watermark", "a/b/record"] {
+            for index in 0..2 {
+                let inputs = Inputs::new("ebs");
+                let (short, path) = input(&inputs, index);
+                let read = given(&inputs.var(), pair()).unwrap();
+                let (_lock, held) = locked(&inputs);
+                let outside = inputs.dir().join("outside");
+                let linked = outside.join(below);
+                std::fs::create_dir_all(linked.parent().unwrap()).unwrap();
+                std::fs::hard_link(&path, &linked).unwrap();
+                let both = || (first(&inputs), held_inputs(&read, &held));
+                let at = format!("{short} at {below} below {name}");
+                assert_eq!(both(), (Ok(()), Ok(())), "{at}: no entry at the name");
+                let fixed = inputs.state().join("cell-release");
+                std::os::unix::fs::symlink(&outside, &fixed).unwrap();
+                assert_eq!(both(), (Ok(()), Ok(())), "{at}: a fixed name alone");
+                std::os::unix::fs::symlink(&outside, inputs.state().join(name)).unwrap();
+                assert_eq!(
+                    both(),
+                    (held_refusal(short, &path), held_refusal(short, &path)),
+                    "{at}: both"
+                );
+                std::fs::remove_file(&fixed).unwrap();
+                assert_eq!(
+                    both(),
+                    (held_refusal(short, &path), held_refusal(short, &path)),
+                    "{at}"
+                );
+            }
+        }
+    }
+}
+
+/// A store's name that resolves to the state directory itself has that directory listed in full. The state directory's own first listing keeps the entries of a kept name alone, so it is no full listing of the directory: an input that is a second name of a file at a free name of the state directory passes both gates until one of the store's names resolves to the state directory, by a link to it, and is refused at both from then on. A listing that took the state directory for listed by its own first pass would still pass the input.
+#[test]
+fn a_store_s_name_that_resolves_to_the_state_directory_has_it_listed_in_full() {
+    for index in 0..2 {
+        let inputs = Inputs::new("ebs");
+        let (short, path) = input(&inputs, index);
+        let read = given(&inputs.var(), pair()).unwrap();
+        let (_lock, held) = locked(&inputs);
+        std::fs::hard_link(&path, inputs.state().join("notes")).unwrap();
+        let both = || (first(&inputs), held_inputs(&read, &held));
+        assert_eq!(both(), (Ok(()), Ok(())), "{short}: a free name");
+        std::os::unix::fs::symlink(".", inputs.state().join("soak-store.kept")).unwrap();
+        assert_eq!(
+            both(),
+            (held_refusal(short, &path), held_refusal(short, &path)),
+            "{short}"
+        );
+    }
+}
+
+/// A name that differs from one of the store's names in the case of the part ahead of its first dot, the prefix the state directory keeps the store's names by, is another name where the directory folds no case: the state directory keeps no entry of it, and no lookup of a store's name resolves to it. An input below a directory of such a name in the state directory passes both gates, for a spelling of each of the store's three names. A gate that compared names with their case folded, or that reserved every directory of the state directory, would refuse it. A name that differs behind that prefix alone is still a kept one.
+#[test]
+fn an_input_below_a_directory_named_as_a_store_in_another_case_passes_both_gates() {
+    let spelled = [
+        ("Soak-Store", "soak-store"),
+        ("SOAK-STORE.kept", "soak-store.kept"),
+        ("Soak-store.removed", "soak-store.removed"),
+    ];
+    for (other, store) in spelled {
+        assert!(other.eq_ignore_ascii_case(store) && other != store);
+        for index in 0..2 {
+            let inputs = Inputs::new("ebs");
+            let (short, plain) = input(&inputs, index);
+            let dir = inputs.state().join(other);
+            std::fs::create_dir_all(&dir).unwrap();
+            let folds = inputs.state().join(store).exists();
+            assert!(!folds, "premise: the scratch directory folds no case");
+            let path = dir.join("input");
+            std::fs::rename(&plain, &path).unwrap();
+            let inputs = inputs.with(short, &path);
+            let read = given(&inputs.var(), pair())
+                .unwrap_or_else(|why| panic!("{short} below {other}: given: {why}"));
+            let (_lock, held) = locked(&inputs);
+            assert_eq!(held_inputs(&read, &held), Ok(()), "{short} below {other}");
+        }
+    }
+}
+
+/// A listing that does not end inside its bounds refuses the state directory at both gates, in words that name the directory and the bound it passes. A kept tree of `DEPTH` levels of directories, 4, is listed, and one level more is refused; `ENTRIES` entries, 4096, the state directory's own and those below a directory it keeps, are listed, and one more is refused. A free directory is not listed, whatever it holds. Both bounds hold in the same way for a tree that stands outside the state directory and that one of the store's names resolves to, through a symbolic link at the kept store's name: the resolved directory is the first of the four levels, and the entries below it count with the state directory's own against the one bound.
 #[test]
 fn a_state_directory_whose_listing_passes_its_bounds_is_refused_at_both_gates() {
     assert_eq!((kept::DEPTH, kept::ENTRIES), (4, 4096));
+    for resolved in [false, true] {
+        bounds_hold(resolved);
+    }
+}
+
+/// The rows of the bounds' case over one store: the directory at the live store's name, or, with `resolved`, a directory outside the state directory that the kept store's name resolves to.
+fn bounds_hold(resolved: bool) {
+    let at = if resolved {
+        "a resolved store"
+    } else {
+        "the store"
+    };
     let inputs = Inputs::new("ebs");
     let state = inputs.state();
     let refused = |bound: &str| {
@@ -716,18 +906,25 @@ fn a_state_directory_whose_listing_passes_its_bounds_is_refused_at_both_gates() 
     };
     let read = given(&inputs.var(), pair()).unwrap();
     let (_lock, held) = locked(&inputs);
-    let store = inputs.state().join("soak-store");
+    let store = match resolved {
+        false => inputs.state().join("soak-store"),
+        true => {
+            let outside = inputs.dir().join("outside");
+            std::os::unix::fs::symlink(&outside, inputs.state().join("soak-store.kept")).unwrap();
+            outside
+        }
+    };
     let mut deepest = store.clone();
     for _ in 1..kept::DEPTH {
         deepest.push("level");
     }
     std::fs::create_dir_all(&deepest).unwrap();
     std::fs::write(deepest.join("record"), "a record").unwrap();
-    assert_eq!(held_inputs(&read, &held), Ok(()), "the deepest level");
-    assert_eq!(first(&inputs), Ok(()), "the deepest level: given");
+    assert_eq!(held_inputs(&read, &held), Ok(()), "{at}: the deepest level");
+    assert_eq!(first(&inputs), Ok(()), "{at}: the deepest level: given");
     std::fs::create_dir(deepest.join("level")).unwrap();
-    assert_eq!(held_inputs(&read, &held), deep(), "a level more");
-    assert_eq!(first(&inputs), deep(), "a level more: given");
+    assert_eq!(held_inputs(&read, &held), deep(), "{at}: a level more");
+    assert_eq!(first(&inputs), deep(), "{at}: a level more: given");
     std::fs::remove_dir(deepest.join("level")).unwrap();
 
     let free = inputs.state().join("notes");
@@ -740,14 +937,14 @@ fn a_state_directory_whose_listing_passes_its_bounds_is_refused_at_both_gates() 
     for index in listed..kept::ENTRIES {
         std::fs::write(store.join(format!("record-{index}")), "").unwrap();
     }
-    assert_eq!(held_inputs(&read, &held), Ok(()), "the most entries");
-    assert_eq!(first(&inputs), Ok(()), "the most entries: given");
+    assert_eq!(held_inputs(&read, &held), Ok(()), "{at}: the most entries");
+    assert_eq!(first(&inputs), Ok(()), "{at}: the most entries: given");
     std::fs::write(store.join("one-more"), "").unwrap();
-    assert_eq!(held_inputs(&read, &held), many(), "an entry more");
-    assert_eq!(first(&inputs), many(), "an entry more: given");
+    assert_eq!(held_inputs(&read, &held), many(), "{at}: an entry more");
+    assert_eq!(first(&inputs), many(), "{at}: an entry more: given");
     std::fs::remove_file(store.join("one-more")).unwrap();
     std::fs::write(inputs.state().join("a-free-file"), "").unwrap();
-    assert_eq!(held_inputs(&read, &held), many(), "a free entry more");
+    assert_eq!(held_inputs(&read, &held), many(), "{at}: a free entry more");
 }
 
 /// Every route to a file below a kept name is refused at both gates, the one that spells the name out and the one through a hard link of the link at that name. `notes` is a symbolic link of the state directory to a directory outside it, and `route` is a hard link of that link in the scratch directory. The input below `route` passes both gates while the link stands at the free name. Once the link is renamed to `cell-samples`, the input below `route` is refused by both: the link on its route has the device and inode of an entry the state directory keeps, though no name of the route is a kept one and the file is no kept entry. The input spelled out below `cell-samples` in the state directory is refused by both as well.
@@ -1062,6 +1259,109 @@ fn an_input_reached_through_a_second_mount_is_refused_where_the_state_directory_
                     panic!(
                         "input {input}, row {row} of the table, gate {gate}: the row does not hold"
                     )
+                }
+                code => panic!("the copy exited {code}"),
+            }
+        },
+    );
+}
+
+/// The exit code of the views case's copy where its two views of the store do not stand as the case needs them: equal in device and inode, distinct in mount ID, the file shown through the second alone.
+const VIEWS: i32 = 41;
+
+/// The exit code of the views case's copy for the first check that does not hold: this base and the check's place. A place counts the workload file's checks and then the manifest's, six for each input: the input ahead of the second store name, the input behind it and the unrelated input behind it, each at the first gate and then at the second.
+const VIEW_ROW: i32 = 110;
+
+/// The body of the case below, in a forked copy of the case's child, over the scratch directory of `inputs`. The copy makes the state directory with its soak store, a directory `below` in the store with one file, and an input outside the store that is a second name of that file; it takes a user and mount namespace of its own through the crate's fixture, covers `below` in the store's own mount with another directory, and binds the store a second time, without its mounts, at a place outside the state directory. The store so stands in two mount views of one device and inode: its own, which shows the cover in `below`, and the second, which shows the file. It exits with the fixture's code where the namespace refuses the first bind, with [`LATER_BIND`] where the second is refused, with [`VIEWS`] where the two views do not stand so, with 0 where every check holds, and with [`VIEW_ROW`] and the place of the first check that does not. The mounts end with the copy, so the case's child removes the scratch directory behind it.
+fn an_input_in_a_second_view_of_the_store(inputs: &Inputs) -> i32 {
+    use crate::bind::configfs_pin_tests::{mount_code, own_user_namespace};
+    let (state, file) = (inputs.state(), inputs.dir().join("workload.json"));
+    let store = state.join("soak-store");
+    let (below, cover) = (store.join("below"), inputs.dir().join("cover"));
+    let (view, outside) = (inputs.dir().join("view"), inputs.dir().join("outside"));
+    for dir in [&state, &store, &below, &cover, &view, &outside] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    std::fs::copy(&file, below.join("record")).unwrap();
+    // The input is a second name of the file, at a path that passes neither view of the store.
+    let (input, unrelated) = (outside.join("input"), outside.join("unrelated"));
+    std::fs::hard_link(below.join("record"), &input).unwrap();
+    std::fs::copy(&file, &unrelated).unwrap();
+    let mut fresh: Vec<Inputs> = (0..2 * 3).map(|_| Inputs::new("ebs")).collect();
+    if let Err(refused) = own_user_namespace(libc::CLONE_NEWNS) {
+        return refused;
+    }
+    // The cover hides `below` in the store's own mount.
+    if let Err(refused) = mount_code(&cover, &below, c"", libc::MS_BIND) {
+        return refused;
+    }
+    // The second bind takes the store without the mounts below it, so it shows `below` as it stands under the cover.
+    if mount_code(&store, &view, c"", libc::MS_BIND).is_err() {
+        return LATER_BIND;
+    }
+    let viewed = |dir: &Path| kept::directory(dir).and_then(|dir| identified(&dir)).ok();
+    let (Some(own), Some(second_view)) = (viewed(&store), viewed(&view)) else {
+        return VIEWS;
+    };
+    let one_directory = (own.0, own.1) == (second_view.0, second_view.1) && own.2 != second_view.2;
+    let shown = view.join("below/record").exists() && !below.join("record").exists();
+    if !one_directory || !shown {
+        return VIEWS;
+    }
+    let read = given(&inputs.var(), pair()).unwrap();
+    let (_lock, held) = locked(inputs);
+    let second_name = state.join("soak-store.kept");
+    let mut place = VIEW_ROW;
+    for short in ["WORKLOAD", "WC_MANIFEST"] {
+        let checks = [
+            (&input, false, Ok(())),
+            (&input, true, held_refusal(short, &input)),
+            (&unrelated, true, Ok(())),
+        ];
+        for (path, named, expected) in checks {
+            // The second store name resolves to the second view of the store.
+            if named && !second_name.exists() {
+                std::os::unix::fs::symlink(&view, &second_name).unwrap();
+            }
+            let fresh = fresh.pop().expect("one for each check of each input");
+            let fresh = fresh.with("STATE", &state).with(short, path);
+            if first(&fresh) != expected {
+                return place;
+            }
+            if second(&read, &held, short, path) != expected {
+                return place + 1;
+            }
+            place += 2;
+        }
+        std::fs::remove_file(&second_name).unwrap();
+    }
+    0
+}
+
+/// An input that is a second name of a file below the soak store is refused at both gates where one mount view of the store alone shows that file. The store stands in two mount views, equal in device and inode and distinct in mount ID: its own, in which a mount covers the directory that holds the file, and a second mount of it outside the state directory, which shows the file. The store's live name leads to the first view, which the state directory's own listing descends, and a second store name, `soak-store.kept`, resolves through a link to the second. The input's own path lies outside both views, so no level of its route is an entry of either: only the listing of the second view reserves the file's device and inode. Both gates refuse the input under its variable, for the workload file and for the manifest. Ahead of the second store name the same input passes both gates, and behind it an unrelated file beside the input passes them. A listing that took the second view for listed, on the store's device and inode that the first view reserved, would pass the input.
+///
+/// The case takes the crate's road for a case that mounts, as the case above does: its body runs in a one-case child through the mount fixture's `run_body`, and mounts in a forked copy that takes a user and mount namespace of its own. Where the namespace refuses the first bind the case reports `not run` through the fixture, which fails it where the run requires the body; a bind behind the first that is refused, two views that do not stand as the case needs them and a check that does not hold each fail the case. A host that refuses the user namespace itself fails the case at its own last arm, with the words `the copy exited 3`. The case is not in the lane's list of the cases that mount.
+#[test]
+fn a_second_name_of_a_file_that_one_mount_view_of_the_store_alone_shows_is_refused_at_both_gates() {
+    run_body(
+        "storage::device::spdk::hardware_tests::batch::given_tests::a_second_name_of_a_file_that_one_mount_view_of_the_store_alone_shows_is_refused_at_both_gates",
+        Duration::from_secs(60),
+        || {
+            let inputs = Inputs::new("ebs");
+            let outcome = in_a_copy(|| an_input_in_a_second_view_of_the_store(&inputs));
+            drop(inputs);
+            match outcome {
+                0 => {}
+                NO_MOUNT => not_run("this host refuses a mount in a user and mount namespace"),
+                MOUNT_FAILED => {
+                    panic!("premise: the first bind fails with an error other than a refusal")
+                }
+                LATER_BIND => panic!("the second bind of the store is refused"),
+                VIEWS => panic!("premise: two views of the store, the file in the second alone"),
+                code if (VIEW_ROW..VIEW_ROW + 12).contains(&code) => {
+                    let place = code - VIEW_ROW;
+                    let (input, check, gate) = (place / 6, place / 2 % 3, place % 2 + 1);
+                    panic!("input {input}, check {check}, gate {gate}: the check does not hold")
                 }
                 code => panic!("the copy exited {code}"),
             }

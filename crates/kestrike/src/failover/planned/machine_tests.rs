@@ -14,12 +14,12 @@ use crate::storage::store_tests::record;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Plant {
     TransferBeforeCertify,
+    PendingReadsSettled,
     WaitOnBlockers,
     /// The confirm of an unopened tenure requires a suffix of the own session in the record where its rule requires
     /// none.
     OwnSuffixRequired,
-    /// A restart or roll proceeds over a record that names no standby, and the roll's start skips its standby check.
-    StandbyIgnored,
+    TransferStandbyIgnored,
 }
 
 thread_local! {
@@ -138,7 +138,7 @@ fn sealed(request: PlannedRequest) -> AuthenticatedRequest {
     decode(&encode(&request, &key), request.owner, &key).unwrap()
 }
 
-fn request(kind: Kind, deadline_us: u32, tenure: &Session) -> AuthenticatedRequest {
+pub(crate) fn request(kind: Kind, deadline_us: u32, tenure: &Session) -> AuthenticatedRequest {
     let own = tenure.target();
     sealed(PlannedRequest {
         kind,
@@ -152,6 +152,34 @@ fn request(kind: Kind, deadline_us: u32, tenure: &Session) -> AuthenticatedReque
     })
 }
 
+fn limits_of(slots: u64, payload_units: u64, reserve_units: u64) -> StatedLimits {
+    StatedLimits {
+        slots: std::num::NonZeroU64::new(slots).unwrap(),
+        payload_units: std::num::NonZeroU64::new(payload_units).unwrap(),
+        reserve_units: std::num::NonZeroU64::new(reserve_units).unwrap(),
+        chunk_len: NonZeroU32::new(4096).unwrap(),
+        encoding: crate::storage::device::BlockWrite::Atomic,
+        largest_units: NonZeroU32::new(2).unwrap(),
+        admitted: true,
+    }
+}
+
+fn fit() -> Limits {
+    let own = limits_of(64, 65, 4);
+    Limits {
+        own,
+        host: target(),
+        stated: own,
+    }
+}
+
+fn short() -> Limits {
+    Limits {
+        stated: limits_of(64, 64, 4),
+        ..fit()
+    }
+}
+
 fn started(kind: ExitKind, tenure: &Session, received_us: u64, cap: Deadline) -> Planned {
     let requested = u32::try_from(DEADLINE).unwrap();
     let asked = |kind| {
@@ -159,7 +187,11 @@ fn started(kind: ExitKind, tenure: &Session, received_us: u64, cap: Deadline) ->
         Planned::requested(&request, tenure, received_us, cap).unwrap()
     };
     match kind {
-        ExitKind::Transfer { target } => asked(Kind::Transfer { target }),
+        ExitKind::Transfer { target } => {
+            let mut planned = asked(Kind::Transfer { target });
+            assert_eq!(planned.step(Input::Limits(Some(fit()))), Step::Wait);
+            planned
+        }
         ExitKind::Restart => asked(Kind::Restart),
         ExitKind::Roll { publish } => Planned::roll(publish, tenure, received_us, cap),
     }
@@ -189,8 +221,11 @@ const TRANSFER_UNKNOWN: usize = 18;
 const TICK: usize = 19;
 const LATE: usize = 20;
 const BACKWARD: usize = 22;
+const UNSTATED: usize = 23;
+const STATED: usize = 24;
+const SHORT: usize = 25;
 
-fn columns() -> [Input; 23] {
+fn columns() -> [Input; 26] {
     let unnamed = ShardRecord {
         standby: None,
         ..receipt(0)
@@ -227,6 +262,9 @@ fn columns() -> [Input; 23] {
         Input::Clock(DEADLINE),
         Input::Unopened,
         Input::Clock(1),
+        Input::Limits(None),
+        Input::Limits(Some(fit())),
+        Input::Limits(Some(short())),
     ]
 }
 
@@ -275,6 +313,9 @@ fn each_named_column_holds_its_input() {
         (TICK, Input::Clock(10)),
         (LATE, Input::Clock(DEADLINE)),
         (BACKWARD, Input::Clock(1)),
+        (UNSTATED, Input::Limits(None)),
+        (STATED, Input::Limits(Some(fit()))),
+        (SHORT, Input::Limits(Some(short()))),
     ];
     for (column, input) in named {
         assert_eq!(c[column], input, "column {column}");
@@ -313,77 +354,95 @@ fn rows() -> Vec<(&'static str, Planned, &'static str)> {
     .concat();
     let restarting = [&restart_withdrawn[..], &inputs(&[TICK])].concat();
     vec![
-        ("received", at(transfer(), &[]), "fSOwwwwwwwwwwwwwwwwwDww"),
+        (
+            "received",
+            at(transfer(), &[]),
+            "fSOwwwwwwwwwwwwwwwwwDwwwww",
+        ),
         (
             "fills stopped",
             at(transfer(), &inputs(&[RECORD])),
-            "wSOwwwwwwwwwwwwwwwwcDwc",
+            "wSOwwwwwwwwwwwwwwwwcDwcwww",
         ),
         (
             "capturing",
             at(transfer(), &inputs(&[RECORD, TICK])),
-            "wSOmCCOCwwwwwwwwwwwwDww",
+            "wSOmCCOCwwwwwwwwwwwwDwwwww",
         ),
         (
             "capturing a restart",
             at(ExitKind::Restart, &inputs(&[RECORD, TICK])),
-            "wSOmmCOCwwwwwwwwwwwwDww",
+            "wwOmmCOCwwwwwwwwwwwwDwwwww",
         ),
         (
             "roll without a slot",
             at(roll, &inputs(&[RECORD])),
-            "wSOwwwwwwwwwwwwwwwwmDwm",
+            "wwOwwwwwwwwwwwwwwwwmDwmwww",
         ),
         (
             "sealed",
             at(transfer(), &certifying[..3]),
-            "wSOwwwwwwwwwwwwwwwwsDws",
+            "wSOwwwwwwwwwwwwwwwwsDwswww",
         ),
         (
             "sealed and closed",
             at(transfer(), &certifying[..5]),
-            "wSOwwwwwwwwkwKwwwwwwDww",
+            "wSOwwwwwwwwkwKwwwwwwDwwwww",
         ),
         (
             "certifying",
             at(transfer(), &certifying),
-            "wSOwwwwwTCOwwwwwwwwwDww",
+            "wSOwwwwwTCOwwwwwwwwwDwwwww",
         ),
         (
             "certifying a restart",
             at(ExitKind::Restart, &certifying),
-            "wSOwwwwwRCOwwwwwwwwwDww",
+            "wwOwwwwwRCOwwwwwwwwwDwwwww",
         ),
         (
             "withdrawn",
             at(transfer(), &withdrawn),
-            "wwwwwwwwwwwwwwwwxwwwwww",
+            "wwwwwwwwwwwwwwwwxwwwwwwwww",
         ),
         (
             "refused",
             at(transfer(), &refused),
-            "rrxwwwwwwwwwwwwwwwwwwww",
+            "rrxwwwwwwwwwwwwwwwwwwwwwww",
         ),
         (
             "restart withdrawn",
             at(ExitKind::Restart, &restart_withdrawn),
-            "wwwwwwwwwwwwwwwwwwwppwp",
+            "wwwwwwwwwwwwwwwwwwwppwpwww",
         ),
         (
             "transferred",
             at(transfer(), &transferred),
-            "wwwwwwwwwwwwwwwwwwwwwww",
+            "wwwwwwwwwwwwwwwwwwwwwwwwww",
         ),
-        ("exited", at(transfer(), &exited), "wwwwwwwwwwwwwwwwwwwwwww"),
+        (
+            "exited",
+            at(transfer(), &exited),
+            "wwwwwwwwwwwwwwwwwwwwwwwwww",
+        ),
         (
             "resumed",
             at(transfer(), &inputs(&[UNNAMED])),
-            "wwwwwwwwwwwwwwwwwwwwwww",
+            "wwwwwwwwwwwwwwwwwwwwwwwwww",
         ),
         (
             "restarting",
             at(ExitKind::Restart, &restarting),
-            "wwwwwwwwwwwwwwwwwwwwwww",
+            "wwwwwwwwwwwwwwwwwwwwwwwwww",
+        ),
+        (
+            "received with a short target",
+            at(transfer(), &inputs(&[SHORT])),
+            "GSOwwwwwwwwwwwwwwwwwDwwwww",
+        ),
+        (
+            "certifying with a short target",
+            at(transfer(), &[&certifying[..], &inputs(&[SHORT])].concat()),
+            "GSOwwwwwGCOwwwwwwwwwDwwwww",
         ),
     ]
 }
@@ -413,6 +472,7 @@ fn declared(code: char, before: State, input: Input) -> (Step, State) {
         'D' => resumed(Resume::Deadline),
         'C' => resumed(Resume::Cut),
         'S' => resumed(Resume::Standby),
+        'G' => resumed(Resume::Target),
         'O' => resumed(Resume::Store),
         _ => panic!("no code {code}"),
     }
@@ -424,6 +484,117 @@ fn declared(code: char, before: State, input: Input) -> (Step, State) {
 fn stale(new: Position, seen: Position) -> bool {
     let same = (new.durable, new.head) == (seen.durable, seen.head);
     new.durable < seen.durable || new.head < seen.head || (same && seen.pending && !new.pending)
+}
+
+fn fits(limits: &Limits, target: Host) -> bool {
+    let (own, stated) = (limits.own, limits.stated);
+    limits.host == target
+        && stated.slots == own.slots
+        && stated.payload_units >= own.payload_units
+        && stated.largest_units >= own.largest_units
+        && stated.reserve_units <= own.reserve_units
+        && (stated.chunk_len, stated.encoding) == (own.chunk_len, own.encoding)
+        && stated.admitted
+}
+
+#[test]
+fn a_transfer_resumes_target_for_each_limit_that_fails_alone_and_goes_on_with_no_reading() {
+    use crate::storage::device::BlockWrite;
+    let c = columns();
+    let stating = |stated: StatedLimits| Some(Limits { stated, ..fit() });
+    let own = fit().own;
+    let refusing = [
+        (
+            "another host's pair",
+            Some(Limits {
+                host: Host::new(8).unwrap(),
+                ..fit()
+            }),
+        ),
+        ("one slot fewer", stating(limits_of(63, 65, 4))),
+        ("one slot more", stating(limits_of(65, 65, 4))),
+        ("one payload unit fewer", stating(limits_of(64, 64, 4))),
+        ("one reserve unit more", stating(limits_of(64, 65, 5))),
+        (
+            "a smaller largest record",
+            stating(StatedLimits {
+                largest_units: NonZeroU32::new(1).unwrap(),
+                ..own
+            }),
+        ),
+        (
+            "another chunk length",
+            stating(StatedLimits {
+                chunk_len: NonZeroU32::new(8192).unwrap(),
+                ..own
+            }),
+        ),
+        (
+            "another encoding",
+            stating(StatedLimits {
+                encoding: BlockWrite::Sealed,
+                ..own
+            }),
+        ),
+        (
+            "no admission",
+            stating(StatedLimits {
+                admitted: false,
+                ..own
+            }),
+        ),
+    ];
+    let refused = [Step::Wait, Step::Resume(Resume::Target)];
+    for (name, reading) in refusing {
+        let fed = Input::Limits(reading);
+        for standing in [false, true] {
+            let mut planned = match standing {
+                true => machine(transfer()).standing(),
+                false => machine(transfer()),
+            };
+            let steps = run(&mut planned, &[fed, c[RECORD]]);
+            assert_eq!(steps, refused, "{name}: at the receipt, {standing}");
+            assert_eq!(planned.state(), State::Resumed(Resume::Target), "{name}");
+        }
+        let mut planned = machine(transfer());
+        let _ = run(&mut planned, &to_certifying());
+        let steps = run(&mut planned, &[fed, c[CERTIFIED]]);
+        assert_eq!(steps, refused, "{name}: at the acknowledgment");
+        for (column, earlier) in [(UNNAMED, Resume::Standby), (OTHER, Resume::Store)] {
+            let mut planned = machine(transfer());
+            let steps = run(&mut planned, &[fed, c[column]]);
+            assert_eq!(steps, [Step::Wait, Step::Resume(earlier)], "{name}");
+        }
+    }
+    let passing = [
+        ("no reading", None),
+        ("the owner's limits", stating(own)),
+        ("one payload unit more", stating(limits_of(64, 66, 4))),
+        ("one reserve unit fewer", stating(limits_of(64, 65, 3))),
+        (
+            "a larger largest record",
+            stating(StatedLimits {
+                largest_units: NonZeroU32::new(3).unwrap(),
+                ..own
+            }),
+        ),
+    ];
+    let withdrawal = Step::Withdraw(Then::Transfer { target: target() });
+    for (name, reading) in passing {
+        let fed = Input::Limits(reading);
+        let mut planned = machine(transfer());
+        let steps = run(&mut planned, &[c[SHORT], fed, c[RECORD]]);
+        assert_eq!(steps, [Step::Wait, Step::Wait, Step::StopFills], "{name}");
+        let mut planned = machine(transfer());
+        let _ = run(&mut planned, &to_certifying());
+        let steps = run(&mut planned, &[c[SHORT], fed, c[CERTIFIED]]);
+        assert_eq!(steps, [Step::Wait, Step::Wait, withdrawal], "{name}");
+    }
+    for kind in [ExitKind::Restart, ExitKind::Roll { publish: true }] {
+        let mut planned = machine(kind);
+        let steps = run(&mut planned, &[c[SHORT], c[RECORD]]);
+        assert_eq!(steps, [Step::Wait, Step::StopFills], "{kind:?}");
+    }
 }
 
 /// The machine a waiting step leaves after `input`: a clock reading holds the later of the two times; a draining
@@ -449,6 +620,7 @@ fn latched(before: &Planned, input: Input) -> Planned {
             }
         }
         Input::Coverage { acknowledgeable } if draining => after.acknowledgeable = acknowledgeable,
+        Input::Limits(reading) if draining => after.limits = reading,
         Input::Certified(_) if sealed && !before.confirming => after.certifying = None,
         Input::Transfer(Transferred::Refused) if failed => {
             after.retry = Some(Restart::TransferRefused);
@@ -465,6 +637,7 @@ fn latched(before: &Planned, input: Input) -> Planned {
         | Input::Suffix(_)
         | Input::Coverage { .. }
         | Input::Transfer(_)
+        | Input::Limits(_)
         | Input::Unopened => {}
     }
     after
@@ -573,19 +746,23 @@ fn no_input_resumes_a_withdrawn_exit() {
 /// After a resume every step waits; after the withdrawal the steps are those of [`Planned::withdrawn`]'s rule.
 fn withdrawal_follows_the_cut(kind: ExitKind, trace: &[(Input, Step)]) -> bool {
     let tenure = session();
-    let admits = |record: &ShardRecord| {
+    let admits = |record: &ShardRecord, limits: Option<Limits>| {
         let (bumps, standby) = match kind {
-            ExitKind::Transfer { target } => (2, record.standby == Some(target)),
-            ExitKind::Restart | ExitKind::Roll { .. } => {
-                let alone = matches!(record.reach, Reach::Instance | Reach::Attached);
-                (1, record.standby.is_some() || alone)
+            ExitKind::Transfer { target } => {
+                let named = record.standby == Some(target);
+                (
+                    2,
+                    named && limits.is_none_or(|limits| fits(&limits, target)),
+                )
             }
+            ExitKind::Restart | ExitKind::Roll { .. } => (1, true),
         };
         record.shard == tenure.shard()
             && Target::of(record) == tenure.target()
             && record.attempts + bumps <= ATTEMPTS_MAX
             && standby
     };
+    let mut limits = matches!(kind, ExitKind::Transfer { .. }).then(fit);
     let (mut filled, mut receipt, mut expected) = (false, None, None);
     let mut position: Option<Position> = None;
     let mut requested = None;
@@ -617,11 +794,15 @@ fn withdrawal_follows_the_cut(kind: ExitKind, trace: &[(Input, Step)]) -> bool {
                 None
             }
             Input::Certified(_) => requested.take(),
+            Input::Limits(reading) => {
+                limits = reading;
+                None
+            }
             Input::Record(_) | Input::Published(_) | Input::Transfer(_) | Input::Unopened => None,
         };
         match (*step, *input) {
             (Step::StopFills, Input::Record(record)) => {
-                filled = admits(&record);
+                filled = admits(&record, limits);
                 receipt = record.checkpoint.map(|named| (named, record.cut));
             }
             (Step::StopMutations, stopped) => {
@@ -630,7 +811,9 @@ fn withdrawal_follows_the_cut(kind: ExitKind, trace: &[(Input, Step)]) -> bool {
                     _ if !filled => None,
                     (ExitKind::Roll { publish: false }, Input::Clock(_)) => receipt,
                     (ExitKind::Roll { publish: false }, _) => None,
-                    (_, Input::Published(Published::Acknowledged(record))) if admits(&record) => {
+                    (_, Input::Published(Published::Acknowledged(record)))
+                        if admits(&record, limits) =>
+                    {
                         (record.checkpoint)
                             .filter(|named| {
                                 named.session == SESSION
@@ -667,7 +850,7 @@ fn withdrawal_follows_the_cut(kind: ExitKind, trace: &[(Input, Step)]) -> bool {
                     None => suffixes.is_empty() && cut == end,
                 };
                 let settled = !snapshot.pending && snapshot.durable == end && snapshot.head == end;
-                return admits(&record)
+                return admits(&record, limits)
                     && then == exit
                     && named
                     && covered
@@ -817,7 +1000,7 @@ fn walks(kind: ExitKind) -> Walked {
     let scripts = [progress(kind), moved_progress(kind), pending_progress(kind)];
     let template = machine(kind);
     let (mut broken, mut withdrew, mut again, mut blessed) = (Vec::new(), 0, 0, 0);
-    for walk in 0..5_000 {
+    for walk in 0..6_000 {
         let script = &scripts[walk % scripts.len()];
         let mut planned = template.clone();
         let mut trace = Vec::with_capacity(32);
@@ -996,13 +1179,6 @@ fn forged(kind: ExitKind) -> (Trace, Vec<(&'static str, Trace)>) {
             ),
         ),
         (
-            "W5 no standby",
-            with(ShardRecord {
-                standby: None,
-                ..record
-            }),
-        ),
-        (
             "W6 a passed deadline",
             at(&[wait(Input::Clock(DEADLINE))], ack),
         ),
@@ -1094,6 +1270,10 @@ fn forged(kind: ExitKind) -> (Trace, Vec<(&'static str, Trace)>) {
             let restart = Step::Restart(Restart::TransferRefused);
             let exit = outcome(Transferred::Acknowledged, Step::Exit);
             cases.extend([
+                (
+                    "a target of fewer payload units at the acknowledgment",
+                    at(&[wait(Input::Limits(Some(short())))], ack),
+                ),
                 ("a second exit", after(&[exit, exit])),
                 (
                     "a restart on an acknowledged transfer",
@@ -1197,6 +1377,13 @@ fn forged(kind: ExitKind) -> (Trace, Vec<(&'static str, Trace)>) {
         ]);
     }
     if matches!(kind, ExitKind::Transfer { .. }) {
+        cases.push((
+            "W5 no standby",
+            with(ShardRecord {
+                standby: None,
+                ..record
+            }),
+        ));
         cases.push((
             "W5 a standby other than the target",
             with(ShardRecord {
@@ -1330,6 +1517,7 @@ fn classify(input: &Input) {
         | Input::Coverage { acknowledgeable: _ }
         | Input::Transfer(_)
         | Input::Clock(_)
+        | Input::Limits(_)
         | Input::Unopened => {}
     }
 }
@@ -1415,7 +1603,7 @@ fn the_deadline_bound_refuses_zero_and_caps_a_longer_request() {
         (Planned::roll(true, &tenure, received, cap), 500),
     ];
     for (mut planned, expires) in machines {
-        let _ = run(&mut planned, &inputs(&[RECORD]));
+        let _ = run(&mut planned, &inputs(&[STATED, RECORD]));
         assert_eq!(
             planned.step(Input::Clock(received + expires - 1)),
             Step::Capture,
@@ -2183,13 +2371,12 @@ fn a_roll_or_restart_runs_its_steps_in_order_and_restarts_once() {
         let steps = run(&mut planned, &[&script[..], &[lost]].concat());
         assert_eq!(
             steps.last(),
-            Some(&Step::Resume(Resume::Standby)),
-            "{kind:?}"
+            Some(&Step::Withdraw(Then::Restart)),
+            "{kind:?}: a certify acknowledged over a record that lost its standby"
         );
-        assert!(!steps.iter().any(|step| matches!(step, Step::Withdraw(_))));
     }
     let mut unnamed = machine(ExitKind::Roll { publish: true });
-    assert_eq!(unnamed.step(c[UNNAMED]), Step::Resume(Resume::Standby));
+    assert_eq!(unnamed.step(c[UNNAMED]), Step::StopFills);
     let mut transfer = machine(transfer());
     let _ = run(&mut transfer, &inputs(&[RECORD, TICK]));
     assert_eq!(
@@ -2218,6 +2405,8 @@ fn the_status_follows_the_state() {
         ("exited", ExitStatus::Overtaken),
         ("resumed", ExitStatus::Resumed(Resume::Standby)),
         ("restarting", ExitStatus::Restarting(Restart::Planned)),
+        ("received with a short target", ExitStatus::Received),
+        ("certifying with a short target", ExitStatus::Draining),
     ];
     let rows = rows();
     assert_eq!(rows.len(), statuses.len());
@@ -2374,16 +2563,11 @@ fn each_check_false_alone_resumes_an_unopened_tenure() {
         ..good
     });
     let other_cut = acknowledged(ShardRecord { cut: 1, ..good });
-    let unnamed = acknowledged(ShardRecord {
-        standby: None,
-        ..good
-    });
     let cases = [
         ("W1 floor", floorless, Resume::Cut),
         ("W2 checkpoint", other_checkpoint, Resume::Cut),
         ("W2 cut", other_cut, Resume::Cut),
         ("an own suffix", acknowledged(opened()), Resume::Cut),
-        ("W5 standby", unnamed, Resume::Standby),
         ("refused", Input::Certified(Certified::Refused), Resume::Cut),
         ("store", Input::Certified(Certified::Store), Resume::Store),
     ];
@@ -2645,6 +2829,7 @@ fn over(reach: Reach, inputs: &[Input]) -> Vec<Input> {
     inputs.iter().map(over).collect()
 }
 
+/// Returns each failed W5 check for each reach, over records whose `standby` and `spare` are `None`.
 fn w5_by_reach() -> Vec<String> {
     let restarts = [
         ExitKind::Restart,
@@ -2652,7 +2837,7 @@ fn w5_by_reach() -> Vec<String> {
         ExitKind::Roll { publish: false },
     ];
     let mut failures = Vec::new();
-    for reach in [Reach::Instance, Reach::Attached] {
+    for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
         for kind in restarts {
             let mut planned = machine(kind);
             let script = over(reach, &progress(kind));
@@ -2680,28 +2865,12 @@ fn w5_by_reach() -> Vec<String> {
             ));
         }
     }
-    for kind in restarts {
-        let mut planned = machine(kind);
-        if planned.step(columns()[UNNAMED]) != Step::Resume(Resume::Standby) {
-            failures.push(format!("Shared {kind:?}: the drain starts"));
-        }
-        let mut closed = unopened(kind);
-        let _ = run(&mut closed, &to_unopened(kind));
-        let _ = closed.step(Input::Clock(20));
-        let unnamed = ShardRecord {
-            standby: None,
-            ..predecessor_only()
-        };
-        if closed.step(acknowledged(unnamed)) != Step::Resume(Resume::Standby) {
-            failures.push(format!("Shared {kind:?}: the closed log withdraws"));
-        }
-    }
     failures
 }
 
 #[test]
-fn a_restart_or_roll_over_a_single_reach_record_needs_no_standby_and_every_other_exit_keeps_w5() {
-    for reach in [Reach::Instance, Reach::Attached] {
+fn a_restart_or_roll_needs_no_standby_on_any_reach_and_a_transfer_keeps_w5() {
+    for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
         for fixture in [receipt(0), committed(END), predecessor_only()] {
             let record = single(reach, fixture);
             assert_eq!(ShardRecord::decode(&record.encode()), Ok(record));
@@ -2718,9 +2887,62 @@ fn a_restart_or_roll_over_a_single_reach_record_needs_no_standby_and_every_other
 }
 
 #[test]
-fn control_w5_dropped_for_every_reach_fails_the_shared_rows_alone() {
-    let failures = with_plant(Plant::StandbyIgnored, w5_by_reach);
-    assert_eq!(failures.len(), 6, "FP-HAND-09: {failures:#?}");
-    let shared = failures.iter().all(|failure| failure.starts_with("Shared"));
-    assert!(shared, "{failures:#?}");
+fn control_a_transfer_s_w5_dropped_fails_the_transfer_row_of_each_reach() {
+    let failures = with_plant(Plant::TransferStandbyIgnored, w5_by_reach);
+    let expected = [Reach::Shared, Reach::Instance, Reach::Attached]
+        .map(|reach| format!("{reach:?}: a transfer starts with no standby named"));
+    assert_eq!(failures, expected, "W5");
+}
+
+#[test]
+fn a_requested_exit_over_a_publication_of_its_session_captures_nothing_and_withdraws_over_the_receipt()
+ {
+    let earlier = ShardRecord {
+        checkpoint: Some(NamedCheckpoint {
+            session: SESSION - 2,
+            ..receipt_checkpoint()
+        }),
+        ..receipt(END)
+    };
+    let exits = [
+        (transfer(), Then::Transfer { target: target() }),
+        (ExitKind::Restart, Then::Restart),
+    ];
+    for (kind, then) in exits {
+        let mut planned = machine(kind).standing();
+        let steps = run(&mut planned, &inputs(&[RECORD, TICK, TICK, CLEAR, SETTLED]));
+        let drained = [
+            Step::StopFills,
+            Step::StopMutations,
+            Step::Seal,
+            Step::Wait,
+            Step::Certify { end: END },
+        ];
+        assert_eq!(steps, drained, "{kind:?}");
+        assert_eq!(
+            planned.clone().step(acknowledged(committed(END))),
+            Step::Resume(Resume::Cut),
+            "{kind:?}: a record that names another checkpoint than the receipt's"
+        );
+        assert_eq!(
+            planned.step(acknowledged(receipt(END))),
+            Step::Withdraw(then),
+            "{kind:?}"
+        );
+
+        let captures = [Step::StopFills, Step::Capture];
+        let mut planned = machine(kind).standing();
+        let over_earlier = [&[Input::Record(earlier)][..], &inputs(&[TICK])[..]].concat();
+        assert_eq!(
+            run(&mut planned, &over_earlier),
+            captures,
+            "{kind:?}: a publication of an earlier tenure"
+        );
+        let mut planned = machine(kind);
+        assert_eq!(
+            run(&mut planned, &inputs(&[RECORD, TICK])),
+            captures,
+            "{kind:?}: an exit that was told of no publication"
+        );
+    }
 }

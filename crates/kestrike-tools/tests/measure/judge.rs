@@ -641,7 +641,10 @@ fn sections(job_file: &str) -> Vec<Section<'_>> {
     for section in job_file.split("\n\n") {
         let mut lines = section.lines();
         let job = lines.next().expect("a section opens with its job's name");
-        let options = lines.map(|line| line.split_once('=').expect("an option is key=value"));
+        let options = lines.map(|line| {
+            let (key, value) = line.split_once('=').expect("an option is key=value");
+            (key.trim_ascii(), value.trim_ascii())
+        });
         sections.push((job, options.collect()));
     }
     sections
@@ -689,17 +692,17 @@ fn no_job_of_a_flushed_job_file_holds_a_rate_together_with_an_option_that_issues
         let run = tool(&["fio-job", "--workload", &workload]);
         assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
         let job_file = String::from_utf8(run.stdout).expect("UTF-8");
-        let sections = sections(&job_file);
-        let both = rated_and_syncing(&sections);
+        let listed = sections(&job_file);
+        let both = rated_and_syncing(&listed);
         assert!(
             both.is_empty(),
             "{name}: {both:?} hold a rate together with a sync option"
         );
-        let rated = holding(&sections, &RATE_KEYS);
+        let rated = holding(&listed, &RATE_KEYS);
         assert_eq!(rated, paced, "{name}");
-        assert_eq!(holding(&sections, &SYNC_KEYS), ["[write-rate]"], "{name}");
+        assert_eq!(holding(&listed, &SYNC_KEYS), ["[write-rate]"], "{name}");
         let mut opened_dsync = Vec::new();
-        for (job, options) in &sections {
+        for (job, options) in &listed {
             if options.contains(&("sync", "dsync")) {
                 assert!(options.contains(&("direct", "1")), "{name}: {job}");
                 assert!(options.contains(&("iodepth", "1")), "{name}: {job}");
@@ -712,9 +715,11 @@ fn no_job_of_a_flushed_job_file_holds_a_rate_together_with_an_option_that_issues
 
 #[test]
 fn a_section_that_holds_a_rate_key_and_a_sync_key_is_read_as_rated_and_syncing_by_each_key() {
-    let golden = String::from_utf8(read(&golden("job-flush.fio"))).expect("UTF-8");
-    assert!(rated_and_syncing(&sections(&golden)).is_empty());
+    let job_file = String::from_utf8(read(&golden("job-flush.fio"))).expect("UTF-8");
+    assert!(rated_and_syncing(&sections(&job_file)).is_empty());
     let (dsync, fsync) = ("\nsync=dsync\n", "\nfsync=1\n");
+    // These lists stand apart from `RATE_KEYS` and `SYNC_KEYS`, so a key dropped from a
+    // constant fails here.
     let rates = ["rate", "rate_iops", "rate_min", "ratemin", "rate_iops_min"];
     let syncs = [
         "fsync",
@@ -724,12 +729,20 @@ fn a_section_that_holds_a_rate_key_and_a_sync_key_is_read_as_rated_and_syncing_b
         "fsync_on_close",
     ];
     for (at, keys, job) in [(fsync, rates, "[write-rate]"), (dsync, syncs, "[write]")] {
-        assert_eq!(golden.matches(at).count(), 1, "{at:?}");
+        assert_eq!(job_file.matches(at).count(), 1, "{at:?}");
         for key in keys {
-            let added = golden.replacen(at, &format!("\n{key}=1{at}"), 1);
-            assert_eq!(rated_and_syncing(&sections(&added)), [job], "{key}");
+            for value in ["0", "1", "1k", ",500k"] {
+                let added = job_file.replacen(at, &format!("\n{key}={value}{at}"), 1);
+                assert_eq!(rated_and_syncing(&sections(&added)), [job], "{key}={value}");
+            }
         }
     }
+    let padded = job_file.replacen(dsync, "\n  fsync = 1\nsync=dsync\n", 1);
+    assert_eq!(
+        rated_and_syncing(&sections(&padded)),
+        ["[write]"],
+        "a sync key with blanks around it, which fio strips"
+    );
 }
 
 #[test]
@@ -1155,22 +1168,23 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
         assert_eq!(Some(usage), lines.as_deref(), "{args:?}");
         let text = manual();
         assert!(text.starts_with(USAGE_LINES), "{text}");
+        let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
         for sentence in [
             "intended issue of an operation that starts late",
             "holds no wait for a free slot of the queue depth",
             "fio reports it among a job's options and as its desc. measure-judge fio refuses an \
              output that reports another digest or none in either place",
-            "Of a section of one job a size the output reports the digest of the first job, as \
-             desc, and of the last, among its options.",
             "write at requests_per_second times rates.miss_share",
             "its rate plus 1 percent and its slack",
             "The slack is two blocks of each size for a section of one job a size",
             "under raw_flush, a write-rate job that reports a count of syncs outside its count of \
              writes less one up to that count",
-            "writes + floor(bytes / (span - least + 1)) syncs",
+            "writes + floor(bytes / P) syncs",
+            "the span's whole least blocks where every size is a multiple of the least size",
             "a section runs below its cap where the device is slower",
             "counted up to its seconds plus 1 ms",
-            "whose job_runtime is below its seconds less 1 ms",
+            "a timed section of K jobs, K being 1 for a section of one job, whose job_runtime is \
+             below K * (seconds * 1000 - 1) ms",
             "a timed side whose bytes do not fit its",
             "truncates the file it is given under --output. Each job of JOBFILE holds",
             "read-rate and write-rate hold bs_unaligned=1, and fio writes the line \
@@ -1185,7 +1199,6 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             "holds randseed=137, so a pass that begins again continues the draw",
             "a rate job whose side holds no bandwidth sample",
             "less than its rate less 1 percent and its slack",
-            "below its job_runtime by",
             "the file that fio writes under --output in fio --filename='DEVICE' --size=BYTES \
              --output-format=json --output='FILE' 'JOBFILE' where BYTES is sizes.volume_gib * \
              2^30 in decimal digits and JOBFILE is the path of the file that holds the fio-job \
@@ -1214,23 +1227,40 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             "which hold only windows in which a byte completed",
             "Under raw_flush every write job runs at depth 1.",
             "Each job of write, the rated section, holds sync=dsync: fio opens DEVICE with \
-             O_DSYNC, so each write completes once the storage behind DEVICE has reported its \
-             data durable, and raw-write-p99 holds the write up to that completion.",
-            "What that asks of a block device follows its write cache: a write marked forced unit \
-             access, a cache flush behind the write, or the write alone.",
-            "fio's output holds no sync and no count of flushes for write: measure-judge fio holds \
-             the section to sync=dsync among the options that fio reports for it and to no sync, \
-             and reads no figure of a flush.",
+             O_DSYNC, and raw-write-p99 holds the write from before its submission until fio \
+             reaps its O_DSYNC completion.",
+            "durable only where three parties honor O_DSYNC: the file system, where DEVICE is a \
+             regular file, the kernel's view of the device's write cache, and the storage \
+             behind the device; measure-judge checks none of them",
+            "What O_DSYNC asks of a block device follows what the kernel reads of the device's \
+             queue, its write cache and whether it takes forced unit access: a write marked \
+             forced unit access on a device with a volatile cache that takes the mark, a cache \
+             flush behind the write on one that takes no such mark, or the write alone on a \
+             device with no volatile cache.",
+            "For write, measure-judge fio requires sync=dsync in the reported job options, \
+             sync.total_ios=0 and sync.lat_ns.N=0. These count explicit fio sync requests and \
+             their latency samples; the judge reads no other member of that side, and fio's \
+             output holds no count of device flushes.",
             "write-rate, which holds no rate, holds fsync=1 and end_fsync=1: fio issues a sync \
-             behind each write and reports it on the job's sync side, where its lat_ns counts \
-             from the submission of the write before it, and raw-write-rate holds the write and \
-             its sync.",
+             behind each write and reports each periodic one on the job's sync side. With fio \
+             3.32 and libaio at depth 1 such a sync's lat_ns counts from the issue stamp taken \
+             after the most recent write's io_submit returns until fio records the completion \
+             after fsync returns. An end_fsync behind a last write that the deadline left \
+             unsynced is neither counted nor timed there; its time stands in the write side's \
+             runtime, and raw-write-rate holds the write and its sync.",
+            "fio 3.32 times a read or a write from before it submits the request until it reaps \
+             the completion.",
             "offsets past that take a smaller size of the split",
-            "fio holds a job of one size to the length of DEVICE alone, so fio-job and \
-             measure-judge fio refuse a split of several sizes in which the write job of a size \
-             that leaves a remainder of the span could move more than a pass's whole blocks in \
-             seconds * 1000 + 1 ms, the time in which fio issues the job's requests, at its rate \
-             plus 1 percent and two blocks; no write of such a job then ends past the span while \
+            "A timed write job of one size starts each block inside the span and begins its pass \
+             again at the span's end, but fio holds a block's end to the length of DEVICE alone. \
+             A size that divides the span ends each pass at the span's end; a size that leaves a \
+             remainder can end the block behind a pass's whole blocks past the span on a longer \
+             DEVICE. So fio-job and measure-judge fio refuse a split of several sizes in which \
+             the write job of a size that leaves a remainder of the span could move the block \
+             behind a pass's whole blocks in seconds * 1000 + 1 ms, the time in which fio issues \
+             the job's requests, at its rate plus 1 percent and two blocks. The job moves whole \
+             blocks, so a bound in bytes that ends inside that block is taken. The bound is an \
+             estimate from the job's pacing: no write of a taken job ends past the span while \
              fio paces the job.",
             "fio 3.32 handles SIGUSR1, its status signal, and runs on: the signal ends the sleep \
              that paces a job, and fio issues the job's next request ahead of its due time, so \
@@ -1248,14 +1278,20 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             "One job's limit is seconds * 1000 + 1 ms with its driven side's longest request \
              (lat_ns.max), for write-rate under raw_flush the sync's longest latency as well, and \
              1 percent of its seconds.",
+            "fio runs a final sync of end_fsync=1 where its last request was no sync",
+            "behind a pass begun again whose first request the deadline cut off",
+            "in no total_ios and no lat_ns, so the output holds no time of its own for it",
+            "leaves room for such a sync and does not show one",
+            "takes a further 1 percent of its seconds (seconds * 10 ms) as that sync's allowance",
+            "The allowance is a cutoff of the judge and no measure of a flush",
+            "a refused run prints no line",
             "a split block above 1/1024 of the span",
             "could hold more than 1 in 100 of a size the span's end forced",
             "a span above 2^63 - 1 bytes, the largest size fio reads, and a block above 2,147,418,112 bytes",
             "one block for a byte rate over one size, and one request for a rate in requests",
             "The under-rate bound refuses nothing where rate times seconds is below its slack",
-            "or above one job's limit less 1 ms, or whose side's runtime is above one job's limit;",
-            "a timed side whose runtime is 0, and the side of a section's one job whose runtime \
-             is above its job_runtime plus 1 ms",
+            "or above K * (one job's limit - 1 ms); one whose side's runtime is 0, above its run \
+             time plus 1 ms, or above one job's limit;",
             "a timed job whose driven side, or the sync side of write-rate under raw_flush, \
              reports a lat_ns whose min is above its max",
             "a side that reports a short or dropped transfer, or whose undriven side reports a request",
@@ -1270,7 +1306,7 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             "a split of three or more sizes whose table for the check of a byte total would hold \
              more than 4,194,304 entries",
             "The table holds (D - 1) * E + 1 entries",
-            "Every split of two sizes is taken.",
+            "That rule takes every split of two sizes.",
             "reports a lat_ns whose min is above its max, whose mean is more than 1 ns below its min \
              or more than 1 ns above its max",
             "or whose max is above N times the mean less N - 1 times the min",
@@ -1290,7 +1326,6 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             "a count of sync latency samples other than its syncs",
             "The job file writes the whole span of DEVICE, the prefill first; its data is lost.",
         ] {
-            let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
             assert!(flat.contains(sentence), "{sentence}: {text}");
         }
         let command = "fio --filename='DEVICE' --size=BYTES --output-format=json --output='FILE' \
@@ -1345,68 +1380,32 @@ fn the_usage_text_states_each_byte_limit() {
 fn the_usage_text_states_one_job_a_size_for_every_rated_section_of_several_sizes() {
     let text = manual();
     let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
-    let cap = "each cap rounded up to at least one request a second; a section runs below its cap \
-               where the device is slower.";
-    let paced = "A rated section, read or write, of a split of several sizes is one job for each \
-                 size: the job holds bs, the size, and rate, the section's request cap times the \
-                 size's percent of the split in bytes a second, rounded up. fio paces a job of \
-                 one size at rate / bs requests a second, so the section issues each size at its \
-                 share of the cap.";
-    let behind = format!("{cap} {paced}");
-    assert_eq!(flat.matches(paced).count(), 1, "{paced}: {text}");
-    assert_eq!(flat.matches(&behind).count(), 1, "{behind}: {text}");
-    let depth = "each of its jobs holds group_reporting=1 and the section's depth, so a section of \
-                 K sizes can hold K times that depth in flight, and under raw_flush K writes at \
-                 once.";
-    assert_eq!(flat.matches(depth).count(), 1, "{depth}: {text}");
-    let merged = "fio reports such a section as one entry: the totals and the merged latency \
-                  percentiles of its jobs, a job_runtime that is the sum of their run times, a \
-                  side's runtime that is the longest of theirs, the description of the first job \
-                  as desc, and the options of the last job. measure-judge fio holds that desc and \
-                  those options; the options of the section's other jobs are not in the output.";
-    assert_eq!(flat.matches(merged).count(), 1, "{merged}: {text}");
-    let rest = "A rated section of a split of one size is one job, paced in bytes at its request \
-                cap times that size. measure-judge fio holds a rated section's requests to its \
-                request cap by a rule below. read-rate and write-rate run with no cap, one job \
-                each, which draws its sizes by the split.";
-    assert_eq!(flat.matches(rest).count(), 1, "{rest}: {text}");
-    let window = "For the rules below a section's run time is its job_runtime where the section \
-                  is one job. For a section of one job a size, of K jobs, it is job_runtime - (K \
-                  - 1) * (seconds * 1000 - 1) ms, the most one of the jobs ran where each other \
-                  job ran its seconds less 1 ms. A section's window is its run time, counted up \
-                  to its seconds plus 1 ms.";
-    assert_eq!(flat.matches(window).count(), 1, "{window}: {text}");
-    let rated = "- a rated section that moved more than its rate plus 1 percent and its slack over \
-                 its window, and one that moved less than its rate less 1 percent and its slack \
-                 over its seconds.";
-    assert_eq!(flat.matches(rated).count(), 1, "{rated}: {text}");
-    let held = "- a section paced in bytes whose requests (total_ios) are above its request cap \
-                plus 1 percent and its slack over its window, or below its request cap less 1 \
-                percent and its slack over its seconds. \
-                That slack is two requests for each size of a section of one job a size and one \
-                request for one size. The rule holds a section's total: no single second's \
-                requests and no single size's;";
-    assert_eq!(flat.matches(held).count(), 1, "{held}: {text}");
-    let summed = "- a section of one job a size, of K jobs, whose job_runtime is below K * \
-                  (seconds * 1000 - 1) ms, or above K * (one job's limit - 1 ms); one whose \
-                  side's runtime is above its run time plus 1 ms, or above one job's limit; and \
-                  one whose job_runtime is above K times the sum of that runtime and 1 percent of \
-                  its seconds;";
-    assert_eq!(flat.matches(summed).count(), 1, "{summed}: {text}");
-    let single = "- a timed job that is its section's one job whose job_runtime is below its \
-                  seconds less 1 ms, or above one job's limit less 1 ms, or whose side's runtime \
-                  is above one job's limit;";
-    assert_eq!(flat.matches(single).count(), 1, "{single}: {text}");
-    let flushed = "Each job of write, the rated section, holds sync=dsync: fio opens DEVICE with \
-                   O_DSYNC,";
-    assert_eq!(flat.matches(flushed).count(), 1, "{flushed}: {text}");
-    let unsynced = "measure-judge fio holds the section to sync=dsync among the options that fio \
-                    reports for it and to no sync, and reads no figure of a flush.";
-    assert_eq!(flat.matches(unsynced).count(), 1, "{unsynced}: {text}");
-    let synced = "- under raw_flush, a write-rate job that reports a count of syncs outside its \
-                  count of writes less one up to that count, or a count of sync latency samples \
-                  other than its syncs.";
-    assert_eq!(flat.matches(synced).count(), 1, "{synced}: {text}");
+    for rule in [
+        "A rated section, read or write, of a split of several sizes is one job for each size",
+        "fio paces a job of one size at rate / bs requests a second",
+        "so a section of K sizes can hold K times that depth in flight, and under raw_flush K \
+         writes at once",
+        "fio reports such a section as one entry",
+        "the description of the first job as desc, and the options of the last job",
+        "A rated section of a split of one size is one job",
+        "job_runtime - (K - 1) * (seconds * 1000 - 1) ms",
+        "over its window, and one that moved less than its rate less 1 percent and its slack \
+         over its seconds",
+        "That slack is two requests for each size of a section of one job a size and one \
+         request for one size",
+        "one whose job_runtime is above K times the sum of that runtime and 1 percent of its \
+         seconds",
+        "whose requests (total_ios) are above its request cap plus 1 percent and its slack \
+         over its window, or below its request cap less 1 percent and its slack over its seconds",
+        "The rule holds a section's total: no single second's requests and no single size's",
+        "a job_runtime that is the sum of their run times, a side's runtime that is the longest \
+         of theirs",
+        "the options of the section's other jobs are not in the output",
+        "read-rate and write-rate run with no cap, one job each, which draws its sizes by the \
+         split",
+    ] {
+        assert_eq!(flat.matches(rule).count(), 1, "{rule}: {text}");
+    }
 }
 
 const FIO_RUN_USAGE: &str = "measure-judge fio-run collects an output that a targets file can take. In order, it reads \

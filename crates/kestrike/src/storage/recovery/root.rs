@@ -540,14 +540,86 @@ pub(crate) enum Labeled {
     Committed(FormatId),
 }
 
-impl Labeled {
-    pub(crate) fn reads_twice(self) -> bool {
-        matches!(self, Self::Unlabeled | Self::Pending(_))
+/// Ranges after the first use `HeadSlots` to classify the split drive's first two root slots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeadSlots {
+    Zeros,
+    Roots(FormatId, Option<FormatId>),
+    Other,
+}
+
+impl HeadSlots {
+    #[cfg(test)]
+    pub(crate) fn of(a: &Probed, b: &Probed) -> Self {
+        let blank = |probed: &Probed| matches!(probed, Some(Err(Undecodable::Blank)));
+        match (a, b, valid(a), valid(b)) {
+            (None, _, _, _) | (_, None, _, _) => Self::Other,
+            (_, _, Some((x, _)), Some((y, _))) => Self::Roots(*x, Some(*y)),
+            (_, _, Some((x, _)), None) | (_, _, None, Some((x, _))) => Self::Roots(*x, None),
+            _ if blank(a) && blank(b) => Self::Zeros,
+            _ => Self::Other,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Head {
+    pub slots: HeadSlots,
+    pub(crate) first: Labeled,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Under {
+    label: Labeled,
+    head: Option<Head>,
+}
+
+impl From<Labeled> for Under {
+    fn from(label: Labeled) -> Self {
+        Self { label, head: None }
+    }
+}
+
+impl From<(Labeled, Option<Head>)> for Under {
+    fn from((label, head): (Labeled, Option<Head>)) -> Self {
+        Self { label, head }
+    }
+}
+
+fn displaced(a: &Probed, b: &Probed, under: Under) -> Option<MetadataOutcome> {
+    let Head { slots, first } = under.head?;
+    let read = |probed: &Probed| matches!(probed, Some(Err(_)));
+    if !(read(a) && read(b)) {
+        return None;
+    }
+    let known = |x: FormatId, y: Option<FormatId>| match first {
+        Labeled::Pending(id) | Labeled::Committed(id) => Some(x == id || y == Some(id)),
+        Labeled::Shared | Labeled::Unlabeled => None,
+    };
+    let other = MetadataOutcome::OtherDevice;
+    match (under.label, slots) {
+        (Labeled::Committed(_), HeadSlots::Zeros) => {
+            matches!(first, Labeled::Committed(_)).then_some(MetadataOutcome::BlankDevice)
+        }
+        (Labeled::Committed(_), HeadSlots::Roots(x, y)) => {
+            (known(x, y) == Some(false)).then_some(other)
+        }
+        (Labeled::Unlabeled | Labeled::Pending(_), HeadSlots::Roots(x, y)) => {
+            (known(x, y) != Some(true)).then_some(other)
+        }
+        _ => None,
     }
 }
 
 /// Cold label checks can override a `StaleSession` refusal from [`decide`]; all other refusals take precedence.
-pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Labeled) -> Decision {
+pub(crate) fn decide_under(
+    a: &Probed,
+    b: &Probed,
+    session: &Session,
+    label: impl Into<Under>,
+) -> Decision {
+    let headed: Under = label.into();
+    let label = headed.label;
     #[cfg(test)]
     if planted(Plant::IgnoreLabel) {
         return decide(a, b, session);
@@ -560,6 +632,9 @@ pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Lab
     );
     if refused {
         return decided;
+    }
+    if let Some(outcome) = displaced(a, b, headed) {
+        return Decision::Refused(outcome);
     }
     match (label, first_format(a, b)) {
         (Labeled::Shared, _) => decided,
@@ -574,7 +649,13 @@ pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Lab
     }
 }
 
-pub(crate) fn warm_gate_under(a: &Probed, b: &Probed, label: Labeled) -> Option<MetadataOutcome> {
+pub(crate) fn warm_gate_under(
+    a: &Probed,
+    b: &Probed,
+    label: impl Into<Under>,
+) -> Option<MetadataOutcome> {
+    let headed: Under = label.into();
+    let label = headed.label;
     let gated = warm_gate(a, b);
     #[cfg(test)]
     if planted(Plant::IgnoreLabel) {
@@ -597,7 +678,7 @@ pub(crate) fn warm_gate_under(a: &Probed, b: &Probed, label: Labeled) -> Option<
     }
     Some(match validate(a, b) {
         Err(outcome) if outcome != MetadataOutcome::TiedRoots => outcome,
-        _ => unowned(a, b, id),
+        _ => displaced(a, b, headed).unwrap_or_else(|| unowned(a, b, id)),
     })
 }
 

@@ -722,6 +722,20 @@ fn a_recorded_route_stands_on_the_eni_only_in_its_recorded_words() {
     }
 }
 
+/// Release preserves a recorded route when the ENI lists its recorded attributes, even if another device
+/// lists a route with the same key.
+#[test]
+fn a_route_an_earlier_capture_recorded_stands_on_the_eni_in_its_recorded_words() {
+    for recorded in [
+        "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003 realm 010",
+        "10.0.1.0/24 proto kernel scope 0253 src 10.0.1.5 metric 1003",
+        "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003 hoplimit 300",
+    ] {
+        let own = format!("{recorded} \n");
+        assert_eq!(verbs(&own, OTHER_PREFIX, &[recorded]), [None], "{recorded}");
+    }
+}
+
 /// The key another route holds is the capture's: the destination, the type
 /// of service and the metric of a main-table route. A route of another
 /// device, or of a device-less type whatever device its line names, holds

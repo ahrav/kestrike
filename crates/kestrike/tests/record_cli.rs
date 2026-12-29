@@ -4,7 +4,6 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -19,6 +18,9 @@ mod file_size_limit;
 
 #[path = "support/written.rs"]
 mod written;
+
+#[path = "../src/storage/device/spdk/hardware_tests/cell/binding_tests/stand_in.rs"]
+mod child_writer;
 
 use file_size_limit::capped;
 use kestrike::failover::records::{
@@ -595,6 +597,17 @@ fn the_stored_volume_fixtures_and_empty_records_print_their_whole_output() {
     );
     let stored = include_bytes!("../src/failover/fixtures/volume-v3.rec");
     assert_prints("volume#vol-0b", stored, &v3);
+    let v5 = v3
+        .replacen("format: 3", "format: 5", 1)
+        .replacen("shard: none", "shard: 7", 1)
+        .replacen(
+            "attach 3\n",
+            "attach 3 limits slots 64 payload_units 4096 reserve_units 1 chunk_len 65536 encoding sealed \
+             largest_units 17 admitted true\n",
+            1,
+        );
+    let stored = include_bytes!("../src/failover/fixtures/volume-v5.rec");
+    assert_prints("volume#vol-0b", stored, &v5);
     let empty = CoveragePage {
         fence: 0,
         saturated: false,
@@ -654,7 +667,7 @@ fn the_decoder_takes_the_written_versions_that_lie_inside_the_read_range_version
         written,
         [
             (Family::ShardRecord, vec![2, 3, 4, 5, 6, 7]),
-            (Family::VolumeRecord, vec![2, 3, 4]),
+            (Family::VolumeRecord, vec![2, 3, 4, 5]),
             (Family::CoveragePage, vec![1]),
             (Family::Census, vec![1]),
             (Family::Receipt, vec![1, 3]),
@@ -941,10 +954,12 @@ fn request(pk: &str) -> String {
         "--table-name",
         "t",
         "--consistent-read",
+        "--return-consumed-capacity",
+        "TOTAL",
         "--key",
         &key,
         "--query",
-        "Item.[ver.N, val.B, wid.B]",
+        "[ConsumedCapacity.TableName, Item.pk.S, Item.ver.N, Item.val.B, Item.wid.B]",
         "--output",
         "text",
     ]
@@ -955,27 +970,23 @@ fn request(pk: &str) -> String {
 
 const WID: &str = "\\tAAAAAAAAAAAAAAAAAAAAAA==";
 
-const VALID: &str =
-    "printf '5\\t'; base64 -w0 < \"$RECORD\"; printf '\\tAAAAAAAAAAAAAAAAAAAAAA==\\n'";
+const VALID: &str = "printf 't\\tshard#7\\t5\\t'; base64 -w0 < \"$RECORD\"; printf '\\tAAAAAAAAAAAAAAAAAAAAAA==\\n'";
 
-/// The shell text that the stand-in `aws` evaluates to print an item whose version is `ver`: that version, the
-/// base64 of the record that [`example_dir`] wrote and a write ID of 16 bytes.
+/// The stand-in `aws` uses this reply when the requested key is absent from `t`.
+const ABSENT: &str = "printf 't\\tNone\\tNone\\tNone\\tNone\\n'";
+
+/// The stand-in `aws` uses this reply for an item at version `ver`.
 fn versioned(ver: &str) -> String {
-    format!("printf '{ver}\\t'; base64 -w0 < \"$RECORD\"; printf '{WID}\\n'")
+    format!("printf 't\\tshard#7\\t{ver}\\t'; base64 -w0 < \"$RECORD\"; printf '{WID}\\n'")
 }
 
 const STAND_IN: &str = "#!/bin/bash\nprintf 'arg %s\\n' \"$@\" >&2\n\
      [ \"$AWS_IGNORE_CONFIGURED_ENDPOINT_URLS\" = true ] || exit 99\n\
      [ \"$LC_ALL\" = C ] || exit 96\neval \"$REPLY_TEXT\"\n";
 
+/// The writer child alone holds `bin/<name>` open for writing and exits before `stand_in` returns.
 fn stand_in(dir: &Path, name: &str, script: &str) {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o700)
-        .open(dir.join("bin").join(name))
-        .unwrap();
-    file.write_all(script.as_bytes()).unwrap();
+    child_writer::written_by_a_child(&dir.join("bin").join(name), script, Command::output);
 }
 
 fn example_dir(name: &str) -> Scratch {
@@ -1061,7 +1072,8 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
     let record = shard_record().encode();
     let fields = text(&decode(&["shard#7"], &record).stdout);
     let decoded = |ver: &str| format!("ver: {ver}\n{fields}");
-    let wid = |wid: &str| format!("printf '5\\t'; base64 -w0 < \"$RECORD\"; printf '{wid}\\n'");
+    let keyed = "printf 't\\tshard#7";
+    let wid = |wid: &str| format!("{keyed}\\t5\\t'; base64 -w0 < \"$RECORD\"; printf '{wid}\\n'");
     let unreadable = |reply: &str| {
         (
             "",
@@ -1104,49 +1116,43 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
         (
             "",
             "shard#7",
-            format!("printf '5\\tAAAA{WID}\\n'"),
+            format!("{keyed}\\t5\\tAAAA{WID}\\n'"),
             1,
             "ver: 5\nval: AAAA\n".to_owned(),
         ),
         (
             "",
             "shard#7",
-            "echo None".to_owned(),
+            ABSENT.to_owned(),
             2,
             "no item: shard#7\n".to_owned(),
         ),
         (
             "",
             "replacement#7",
-            "echo None".to_owned(),
+            ABSENT.to_owned(),
             2,
             "no item: replacement#7\n".to_owned(),
         ),
         (
             "",
             "shard#07",
-            "echo None".to_owned(),
+            ABSENT.to_owned(),
             2,
             "key refused\n".to_owned(),
         ),
         (
             "",
             "replacement#07",
-            "echo None".to_owned(),
+            ABSENT.to_owned(),
             2,
             "key refused\n".to_owned(),
         ),
-        (
-            "",
-            "-h",
-            "echo None".to_owned(),
-            2,
-            "key refused\n".to_owned(),
-        ),
+        ("", "-h", ABSENT.to_owned(), 2, "key refused\n".to_owned()),
         (
             "",
             "shard#7'$(echo pasted >&2)'",
-            "echo None".to_owned(),
+            ABSENT.to_owned(),
             2,
             "key refused\n".to_owned(),
         ),
@@ -1210,29 +1216,51 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
     for reply in [
         format!("{VALID}; echo"),
         format!("{VALID}; echo 5"),
-        format!("printf '5\\t\\t'; base64 -w0 < \"$RECORD\"; printf '{WID}\\n'"),
-        format!("printf '\\t5\\t'; base64 -w0 < \"$RECORD\"; printf '{WID}\\n'"),
-        format!("printf '5\\t'; base64 -w0 < \"$RECORD\"; printf '{WID}'"),
-        format!("printf '5\\t'; base64 -w0 < \"$RECORD\"; printf '!!{WID}\\n'"),
-        format!("printf '5\\tA'; base64 -w0 < \"$RECORD\"; printf '{WID}\\n'"),
-        format!("printf '5\\t{WID}\\n'"),
-        format!("printf '5\\tNone{WID}\\n'"),
-        format!("printf '0\\tAAAA{WID}\\n'"),
-        format!("printf '05\\tAAAA{WID}\\n'"),
-        format!("printf '18446744073709551616\\tAAAA{WID}\\n'"),
-        format!("printf '100000000000000000000\\tAAAA{WID}\\n'"),
-        format!("printf '5\\t!!!!{WID}\\n'"),
-        format!("printf 'None\\tAAAA{WID}\\n'"),
-        "printf 'None\\tNone\\tNone\\n'".to_owned(),
-        format!("printf 'x5\\tAAAA{WID}\\n'"),
-        format!("printf '\u{661}\u{662}\\tAAAA{WID}\\n'"),
-        "printf '5\\t'; base64 -w0 < \"$RECORD\"; echo".to_owned(),
+        format!("{keyed}\\t5\\t\\t'; base64 -w0 < \"$RECORD\"; printf '{WID}\\n'"),
+        format!("{keyed}\\t\\t5\\t'; base64 -w0 < \"$RECORD\"; printf '{WID}\\n'"),
+        format!("{keyed}\\t5\\t'; base64 -w0 < \"$RECORD\"; printf '{WID}'"),
+        format!("{keyed}\\t5\\t'; base64 -w0 < \"$RECORD\"; printf '!!{WID}\\n'"),
+        format!("{keyed}\\t5\\tA'; base64 -w0 < \"$RECORD\"; printf '{WID}\\n'"),
+        format!("{keyed}\\t5\\t{WID}\\n'"),
+        format!("{keyed}\\t5\\tNone{WID}\\n'"),
+        format!("{keyed}\\t0\\tAAAA{WID}\\n'"),
+        format!("{keyed}\\t05\\tAAAA{WID}\\n'"),
+        format!("{keyed}\\t18446744073709551616\\tAAAA{WID}\\n'"),
+        format!("{keyed}\\t100000000000000000000\\tAAAA{WID}\\n'"),
+        format!("{keyed}\\t5\\t!!!!{WID}\\n'"),
+        format!("{keyed}\\tNone\\tAAAA{WID}\\n'"),
+        format!("{keyed}\\tNone\\tNone\\tNone\\n'"),
+        format!("{keyed}\\tNone\\tNone\\n'"),
+        format!("{keyed}\\tNone\\tNone\\tNone\\tNone\\n'"),
+        format!("{keyed}\\n'"),
+        "printf 't\\tNone\\tNone\\tNone\\n'".to_owned(),
+        "printf 't\\tNone\\tNone\\tNone\\tNone\\tNone\\n'".to_owned(),
+        VALID.replacen("shard#7", "shard#9", 1),
+        VALID.replacen("shard#7", "shard#77", 1),
+        VALID.replacen("shard#7", "shard#", 1),
+        VALID.replacen("shard#7", "None", 1),
+        VALID.replacen("shard#7\\t", "", 1),
+        format!("{keyed}\\tx5\\tAAAA{WID}\\n'"),
+        format!("{keyed}\\t\u{661}\u{662}\\tAAAA{WID}\\n'"),
+        format!("{keyed}\\t5\\t'; base64 -w0 < \"$RECORD\"; echo"),
         wid("\\tNone"),
         wid("\\t"),
         wid("\\tAAAAAAAAAAAAAAAAAAAA"),
         wid("\\tAAAAAAAAAAAAAAAAAAAAAAA="),
         wid("\\tAAAAAAAAAAAAAAAAAAAAAB=="),
         wid("\\tAAAAAAAAAAAAAAAAAAAAA=="),
+    ] {
+        cases.push(unreadable(&reply));
+    }
+    // The reader requires an exact `t` first field followed by item fields.
+    for reply in [
+        "printf 'None\\tNone\\tNone\\tNone\\tNone\\n'".to_owned(),
+        "echo None".to_owned(),
+        "true".to_owned(),
+        VALID.replacen("t\\t", "None\\t", 1),
+        VALID.replacen("t\\t", "u\\t", 1),
+        VALID.replacen("t\\t", "tt\\t", 1),
+        "echo t".to_owned(),
     ] {
         cases.push(unreadable(&reply));
     }
@@ -1250,7 +1278,7 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
         cases.push((
             prefix,
             "shard#7",
-            format!("printf '\u{661}\u{662}\\tAAAA{WID}\\n'"),
+            format!("{keyed}\\t\u{661}\u{662}\\tAAAA{WID}\\n'"),
             2,
             "item unreadable\n".to_owned(),
         ));
@@ -1371,6 +1399,116 @@ fn readme_s_store_read_is_the_help_s_example_under_the_operator_file_s_names() {
         .replace("<region>", "{region}")
         .replace("<table>", "{store_table}");
     assert_eq!(store_read_blocks(&readme), [expected.as_str()]);
+}
+
+/// The `aws` stand-in uses `$RECORD.body` as the reply when the file contains exactly one JSON object.
+const TABLE: &str = "#!/bin/bash\nprintf 'arg %s\\n' \"$@\" >&2\n\
+     [ \"$AWS_IGNORE_CONFIGURED_ENDPOINT_URLS\" = true ] || exit 99\n\
+     [ \"$LC_ALL\" = C ] || exit 96\n\
+     while [ $# -gt 1 ] && [ \"$1\" != --query ]; do shift; done\n\
+     filter=$(printf '%s' \"$2\" | sed -E 's/(^|[^.A-Za-z])([A-Za-z])/\\1.\\2/g; \
+     s/\\.\\[([^]]*)\\]/ | if . == null then null else [\\1] end/')\n\
+     reply=$(jq -cs 'if length == 1 and (.[0] | type == \"object\") then .[0] else {} end' \
+     \"$RECORD.body\" 2> /dev/null) || reply='{}'\n\
+     jq -rn --argjson reply \"$reply\" \"\\$reply | $filter | \
+     if type == \\\"array\\\" then map(. // \\\"None\\\") | join(\\\"\\\\t\\\") else . // \\\"None\\\" end\"\n";
+
+/// README's store read prints `no item:` for a reply that holds the table's name and no item. Malformed or
+/// unrecognized replies produce `item unreadable`.
+#[test]
+fn readme_s_store_read_prints_no_item_for_a_reply_of_the_table_alone() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/runbooks/failover/README.md");
+    let readme = fs::read_to_string(path).unwrap();
+    let [block] = <[&str; 1]>::try_from(store_read_blocks(&readme)).unwrap();
+    let block = block
+        .replace("{store_read_profile}", "read")
+        .replace("{region}", "r")
+        .replace("{store_table}", "t");
+    let dir = scratch("store-read");
+    let record = shard_record().encode();
+    fs::write(dir.join("record"), &record).unwrap();
+    fs::create_dir(dir.join("tmp")).unwrap();
+    fs::create_dir(dir.join("bin")).unwrap();
+    stand_in(&dir, "aws", TABLE);
+    let fields = text(&decode(&["shard#7"], &record).stdout);
+    let encoded = Command::new("base64")
+        .arg("-w0")
+        .arg(dir.join("record"))
+        .output()
+        .unwrap();
+    let item = format!(
+        "{{\"Item\":{{\"pk\":{{\"S\":\"shard#7\"}},\"ver\":{{\"N\":\"5\"}},\"val\":{{\"B\":\"{}\"}},\
+         \"wid\":{{\"B\":\"AAAAAAAAAAAAAAAAAAAAAA==\"}}}},{CAPACITY}}}",
+        text(&encoded.stdout)
+    );
+    let unreadable = (2, "item unreadable\n".to_owned());
+    let cases = [
+        ("the item", item.clone(), (0, format!("ver: 5\n{fields}"))),
+        (
+            "no item",
+            format!("{{{CAPACITY}}}"),
+            (2, "no item: shard#7\n".to_owned()),
+        ),
+        ("an empty body", String::new(), unreadable.clone()),
+        (
+            "an item with its key alone",
+            format!("{{\"Item\":{{\"pk\":{{\"S\":\"shard#7\"}}}},{CAPACITY}}}"),
+            unreadable.clone(),
+        ),
+        (
+            "an item whose three attributes carry another type",
+            item.replacen("\"N\"", "\"S\"", 1)
+                .replacen("\"B\"", "\"S\"", 2),
+            unreadable.clone(),
+        ),
+        (
+            "the item under another key",
+            item.replacen("shard#7", "shard#9", 1),
+            unreadable.clone(),
+        ),
+        (
+            "the item with no key",
+            item.replacen("\"pk\":{\"S\":\"shard#7\"},", "", 1),
+            unreadable.clone(),
+        ),
+        (
+            "the item's reply cut short",
+            item[..item.len() / 2].to_owned(),
+            unreadable.clone(),
+        ),
+        (
+            "an object of another form",
+            "{\"status\":\"ok\"}".to_owned(),
+            unreadable.clone(),
+        ),
+        (
+            "a page",
+            "<html><body>Sign in</body></html>".to_owned(),
+            unreadable,
+        ),
+    ];
+    let mut differing = Vec::new();
+    for (name, body, (status, outcome)) in cases {
+        fs::write(dir.join("record.body"), body).unwrap();
+        let output = run_script(&dir, "", &block, b"shard#7\n", "exit 97");
+        let stderr = text(&output.stderr);
+        let read = (
+            output.status.code(),
+            text(&output.stdout),
+            asked(&stderr),
+            decodes(&dir),
+        );
+        let wanted = (
+            Some(status),
+            format!("pk: shard#7\n{outcome}"),
+            request("shard#7"),
+            1 + usize::from(status == 0),
+        );
+        if read != wanted {
+            differing.push(format!("{name}: {read:?}, not {wanted:?}: {stderr}"));
+        }
+    }
+    assert!(differing.is_empty(), "{}", differing.join("\n"));
 }
 
 #[test]

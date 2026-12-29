@@ -1,18 +1,9 @@
 //! A fresh run whose `E` bump has an unknown outcome retains its refusal.
-//!
-//! `Fresh::run` over a store whose `E` bump returns `StoreError::Unknown`,
-//! once with the bump committed and once not, returns
-//! `Check::Bump(StoreError::Unknown)` with the flip naming the read
-//! `(g, owner, E)`, issues no device command, and calls
-//! `LocalRecords::retain_refusal` for the persisted record before it
-//! returns. `Refused::retirement` of that refusal is admitted at the read
-//! target and at `E + 1`. With a `retain_refusal` that fails, the refusal
-//! is `Check::Retention` over the bump refusal with the same flip, and its
-//! request is admitted at the exact target only.
 
 use super::admission::AdmissionError;
 use super::fresh::tests::{
-    Card, Log, Records, fresh_of, holder, plane, records, shard_record, store, volume_record,
+    Card, Log, Records, fresh_of, holder, lose_first_bump, plane, records, shard_record, store,
+    volume_record,
 };
 use super::fresh::{Check, LocalRecords, Refusals, Refused};
 use super::poll::Holder;
@@ -92,8 +83,10 @@ struct Outcome {
 /// record reads and the enrollment write before it pass.
 fn run(bump: Arm, retention_fails: bool) -> Outcome {
     let store: Shared = store(shard_record(0), volume_record());
-    for arm in [Arm::Pass, Arm::Pass, Arm::Pass, bump] {
-        store.schedule(arm);
+    (0..3).for_each(|_| store.schedule(Arm::Pass));
+    match bump {
+        Arm::Pass => store.schedule(bump),
+        lost => lose_first_bump(&store, lost),
     }
     let log = Log::default();
     let mut card = Card::new(&log);
@@ -133,13 +126,10 @@ fn read_target() -> Target {
     Target::of(&shard_record(0))
 }
 
-/// A bump whose outcome is unknown, committed or not, refuses `Check::Bump(Unknown)` with the flip
-/// naming the read `(g, owner, E)` and no device command, and `retain_refusal` has run for the persisted record
-/// by the time `run` returns: the double saw one retention of that record, a later fresh `persist` refuses
-/// `Retained` and a later restart reads `Local::Retained`. The request is recovering, so it is admitted at the
+/// The request is recovering, so it is admitted at the
 /// read target and at `E + 1`, whichever record the bump left, and at no later `E`.
 #[test]
-fn an_unknown_bump_retains_the_persisted_records_refusal_before_run_returns() {
+fn a_first_bump_still_unknown_behind_its_settlement_retains_the_persisted_records_refusal() {
     for commit in [false, true] {
         let outcome = run(Arm::Timeout { commit }, false);
         assert_eq!(
@@ -207,7 +197,7 @@ fn an_unknown_bump_retains_the_persisted_records_refusal_before_run_returns() {
 /// the refusal is `Check::Retention` over the bump refusal with the same flip, counted in the bump's phase.
 /// Its request is not recovering, so it is admitted at the exact read target and refused at `E + 1`.
 #[test]
-fn a_failed_retention_after_an_unknown_bump_is_reported_over_the_bump_refusal() {
+fn a_failed_retention_behind_a_first_bump_still_unknown_is_reported_over_the_bump_refusal() {
     for commit in [false, true] {
         let outcome = run(Arm::Timeout { commit }, true);
         let refused = outcome

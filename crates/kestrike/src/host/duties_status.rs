@@ -274,7 +274,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let observed = self.observed();
         let authority = owner.authority_report();
         let volume = owner.volume_report();
-        let retained = owner.report().retained;
+        let report = owner.report();
+        let retained = report.retained;
         let status = Status {
             tenure: Some(authority.tenure),
             target: self.target,
@@ -286,6 +287,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             // that Report beside the payload and metadata commands.
             pending: u64::from(retained.commands - retained.reservations)
                 + u64::from(owner.census().live()),
+            other_version_frames: report.other_version_frames(),
             entry: owner.report_entry_at(authority, now, &observed),
             ended: label,
             ..Status::idle(

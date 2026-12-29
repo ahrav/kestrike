@@ -496,7 +496,7 @@ fn a_hole_in_a_certified_block_of_a_record_with_one_lsn_left_drops_the_checkpoin
     assert_eq!(
         last.map(|suffix| (suffix.certified, suffix.end)),
         Some((LSN_LIMIT, LSN_LIMIT)),
-        "premise: the chain ends at the last LSN, which a successor's suffix still takes"
+        "premise: the chain ends at the last LSN, so the record leaves one LSN and is not spent"
     );
     flip_block(&media, LSN_LIMIT - 1);
     let settled = restart_settled((&store, &own_holds(), &media));
@@ -519,6 +519,14 @@ fn a_hole_in_a_certified_block_of_a_record_with_one_lsn_left_drops_the_checkpoin
         ..before
     };
     assert_eq!(shard_record(&store), cleared);
+    assert_eq!(
+        (
+            crate::storage::checkpoint::suffix_start(&before),
+            crate::storage::checkpoint::suffix_start(&cleared)
+        ),
+        (LSN_LIMIT, 0),
+        "the clear keeps no reserved end: the next suffix starts at LSN 0, where it started at the last LSN"
+    );
     assert_eq!(
         settled.handed, None,
         "a committed clear hands no status over"

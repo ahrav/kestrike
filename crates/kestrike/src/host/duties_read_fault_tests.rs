@@ -91,9 +91,9 @@ struct ReadFault {
     skip: u64,
 }
 
-/// [`Tap::observe`] attempts to inject `DeviceStatus::Kernel(-5)` into submitted reads and writes selected by `reads`
-/// and `writes` whose ranges meet the `span` units from `unit`. The injections that the device accepted share the
-/// limit `times`.
+/// [`Tap::observe`] attempts to inject `bad` into submitted commands of at least `least` units, selected by `reads` and
+/// `writes`, whose ranges overlap the `span` units starting at `unit`. Each device-accepted injection counts toward
+/// `times`.
 #[derive(Debug, Clone, Copy)]
 struct Defect {
     unit: u64,
@@ -101,6 +101,8 @@ struct Defect {
     reads: bool,
     writes: bool,
     times: u64,
+    bad: Bad,
+    least: u64,
 }
 
 #[derive(Default)]
@@ -140,10 +142,10 @@ impl Tap {
                     unit < defect.unit.saturating_add(defect.span) && defect.unit < unit + units
                 })
                 .filter(|defect| if write { defect.writes } else { defect.reads })
+                .filter(|defect| units >= defect.least)
                 .filter(|defect| self.failed[0] + self.failed[1] < defect.times);
-            let failed = Fault::Status(DeviceStatus::Kernel(-5));
-            if hit.is_some() {
-                match control.try_fault(token, failed) {
+            if let Some(defect) = hit {
+                match control.try_fault(token, defect.bad.fault()) {
                     Ok(()) => self.failed[usize::from(write)] += 1,
                     Err(_) => self.missed += 1,
                 }
@@ -229,7 +231,7 @@ enum Gets {
     Plain,
     Settled,
     Cut(Option<u8>),
-    Refill(u8),
+    Refill(u8, Option<u8>),
     Owed(u64),
 }
 
@@ -243,6 +245,7 @@ struct Plan {
     periodic: bool,
     step: u64,
     gets: Gets,
+    once: bool,
 }
 
 impl Plan {
@@ -256,6 +259,7 @@ impl Plan {
             periodic: true,
             step: 8,
             gets: Gets::Plain,
+            once: false,
         }
     }
 }
@@ -340,7 +344,7 @@ fn duties_of<'w>(
     )
     .capturing(policy_every(plan.period_us), EngineBudget::unlimited())
     .unwrap();
-    duties.period_only = plan.periodic;
+    (duties.period_only, duties.margin_only) = (plan.periodic, true);
     duties.linked(Linked {
         link,
         run: crate::host::link::tests::run(42),
@@ -488,6 +492,9 @@ fn live<'w>(
     (held, choices): (&mut Held, &mut Choices),
     plan: Plan,
 ) -> Ran {
+    if plan.once {
+        stage.rounds.write_once(&layout());
+    }
     let mut duties = duties_of(&stage, plan, identity, link);
     let storage = stage.storage;
     let store = stage.store.clone();
@@ -499,13 +506,26 @@ fn live<'w>(
     let (mut early, mut asked): (Vec<_>, Asked) = (Vec::new(), None);
     let cut = Cell::new(None);
     let (mut refill, mut refilling, mut owed) = (None, None, 0_u64);
+    let probing: Cell<bool> = Cell::new(false);
     let mut mutations = Mutations::new(held);
     let (mut entries, mut warm, mut log_end) = (Vec::new(), None, None);
     let (mut turn, mut serial, mut closing) = (0_u64, 0_u64, None);
     let (ending, _) = stage.serve_until(
         |rounds, _, stop| {
             let active = rounds.client.borrow().state() == SessionState::Active;
-            if waits.get() || asked.is_some() {
+            if let (true, Gets::Refill(filled, Some(other))) = (probing.get(), plan.gets) {
+                if active && asked.is_none() {
+                    let n = [other, filled][early.len()];
+                    asked = Some((n, rounds.get(n), Vec::new()));
+                }
+                if let Some((n, id, bytes)) = asked.as_mut()
+                    && let Some(outcome) = rounds.fetched(*id, bytes)
+                {
+                    early.push((*n, got(outcome, bytes)));
+                    asked = None;
+                    probing.set(early.len() < 2);
+                }
+            } else if waits.get() || asked.is_some() {
                 if waits.get() && active && asked.is_none() {
                     let turn = early.len() % keys.len();
                     let n = match turn % 2 {
@@ -522,7 +542,7 @@ fn live<'w>(
                     }
                     asked = None;
                 }
-            } else if !checks_done.get() && !matches!(plan.gets, Gets::Cut(_) | Gets::Refill(_)) {
+            } else if !checks_done.get() && !matches!(plan.gets, Gets::Cut(_) | Gets::Refill(..)) {
                 if active && pending.is_none() && served.len() + odd.len() < keys.len() {
                     let n = keys[served.len() + odd.len()];
                     pending = Some((n, rounds.get(n), Vec::new()));
@@ -564,7 +584,7 @@ fn live<'w>(
                 ended.set(owed > turns);
             }
             let live = owner.readiness() == crate::storage::Readiness::Live;
-            if let Gets::Refill(n) = plan.gets
+            if let Gets::Refill(n, probed) = plan.gets
                 && !ended.get()
                 && live
                 && duties.open == Open::Opened
@@ -585,8 +605,10 @@ fn live<'w>(
                             Err(refusal) => Some(Err(format!("{refusal:?}"))),
                         };
                         ended.set(filled.as_ref().is_some_and(Result::is_err));
+                        probing.set(matches!(filled, Some(Ok(()))) && probed.is_some());
                         refill = filled.map(|filled| (filled, false));
                     }
+                    Some((Ok(()), false)) if probing.get() => {}
                     Some((Ok(()), false)) => {
                         let mut budget = WorkBudget::new(1 << 20);
                         let removal = owner.invalidate(&key, 4, &mut budget);
@@ -916,7 +938,15 @@ impl Base {
         }
     }
 
-    fn located(&self, inc: &Inc, unit: u64, disputed: bool, what: &str) {
+    /// The held line of `inc`, whose one faulted read of `unit` ended `bad`: a completed read that lied or
+    /// returned another unit's bytes leaves the unit disputed with no read's end to name.
+    fn located(&self, inc: &Inc, unit: u64, bad: Bad, what: &str) {
+        let (disputed, ended) = match bad {
+            Bad::Failed => (false, "Kernel(-5)"),
+            Bad::Unreadable => (false, "Nvme(1282)"),
+            Bad::Short => (false, "Short(0)"),
+            Bad::Lying | Bad::Other(_) => (true, "-"),
+        };
         let warm = refusal_of(inc).warm;
         let place = self.place(unit);
         assert_eq!(
@@ -935,10 +965,14 @@ impl Base {
             true => (units, blocks),
             false => (0, 0),
         };
+        let (unit_read, lsn_read) = match place {
+            (Some(_), _) => (ended, "-"),
+            _ => ("-", ended),
+        };
         let line = format!(
             "LoadRefusal::Unreadable unread_units={units} first_unread_unit={unit} unread_blocks={blocks} \
              first_unread_lsn={lsn} disputed_units={disputed_units} disputed_blocks={disputed_blocks} \
-             second_reads={again}"
+             second_reads={again} first_unit_read={unit_read} first_lsn_read={lsn_read}"
         );
         assert_eq!(inc.end().reason.as_deref(), Some(&line[..]), "{what}");
     }
@@ -1118,11 +1152,19 @@ fn cold(held: &Held) -> Tally {
 const NONE: [(&str, usize); 0] = [];
 
 fn held_rows(end: &ShortEnd) -> Vec<(&'static str, usize)> {
-    let report = end.warm.as_ref();
-    let damaged = report.is_some_and(|report| report.warm.first_damage.is_some());
-    let rows = ["load-refused", "retention-damage"];
-    let fired = rows[..1 + usize::from(damaged)].iter();
-    fired.map(|id| (*id, 1)).collect()
+    let warm = end.warm.as_ref().map(|report| report.warm);
+    let (damaged, units, blocks) = warm.map_or((false, 0, 0), |warm| {
+        let damaged = warm.first_damage.is_some();
+        (damaged, warm.disputed_units, warm.disputed_blocks)
+    });
+    let rows = [
+        ("load-refused", true),
+        ("retention-damage", damaged),
+        ("unit-disputed", units != 0),
+        ("block-disputed", blocks != 0),
+    ];
+    let fired = rows.iter().filter(|(_, fired)| *fired);
+    fired.map(|(id, _)| (*id, 1)).collect()
 }
 
 const SEEDS: [u64; 3] = [1, 2, 3];
@@ -1223,7 +1265,7 @@ fn failed_once_holds(base: &Base, seed: u64) {
             (0, 0),
             "{what}"
         );
-        base.located(&incs[0], unit, false, &what);
+        base.located(&incs[0], unit, bad, &what);
         serves_warm(&incs[1], base, &what);
     }
 }
@@ -1416,8 +1458,15 @@ fn one_lying_read_of_a_block_or_of_a_unit_holds_the_start_and_the_next_start_ope
                 disputed,
                 "{what}"
             );
+            let row = match class_of(unit) {
+                Class::Unit => "unit-disputed",
+                _ => "block-disputed",
+            };
+            let fired = firing(&incs[0].end().entries);
+            let rows = fired.iter().filter(|(id, _)| id.ends_with("-disputed"));
+            assert_eq!(rows.collect::<Vec<_>>(), [&(row, 1)], "{what}");
             assert_eq!((warm.unread_units, warm.suffix_missed), disputed, "{what}");
-            base.located(&incs[0], unit, true, &what);
+            base.located(&incs[0], unit, bad, &what);
             assert!(
                 saved_state(&base.world.volume.1) == saved_state(&world.volume.1),
                 "{what}: the saved state stands"
@@ -1532,6 +1581,8 @@ fn a_unit_two_reads_fail_alike_beside_a_block_that_stays_unread_holds_with_the_c
         reads: true,
         writes: false,
         times: u64::MAX,
+        bad: Bad::Failed,
+        least: 1,
     };
     let mut control = base.world.fork();
     let twice = (base.slot[1], Form::Twice(Bad::Lying));
@@ -1620,8 +1671,161 @@ fn the_fault_sweeps_judge_an_entry_at_nine_tenths_of_its_largest_coverage_page()
     assert_eq!(firing(&[entry]), [("coverage-page-near-cap", 1)]);
 }
 
+struct Beside {
+    ahead: (bool, Got),
+    later: Vec<(u8, Got, usize)>,
+    failed: u64,
+    entry: VolumeEntry,
+    exit: Exit,
+}
+
+fn beside_failing_reads(world: &World, first: u8, later: &[u8]) -> Beside {
+    let every_read = Defect {
+        unit: 0,
+        span: u64::MAX,
+        reads: true,
+        writes: false,
+        times: u64::MAX,
+        bad: Bad::Failed,
+        least: 1,
+    };
+    let tap = Rc::new(RefCell::new(Tap::default()));
+    let link: &'static Link = Box::leak(Box::default());
+    let volume = (world.volume.0.clone(), world.volume.1.clone());
+    let identity = Identity::owner();
+    let opened = tapped(&tap, || {
+        inline(|| {
+            staged_unsettled_as(identity, (volume, world.registry.clone()), link, |staged| {
+                let Ok(mut stage) = staged else {
+                    panic!("the owner's start reached no live stage");
+                };
+                let mut duties = duties_of(&stage, VERIFY, identity, link);
+                let storage = stage.storage;
+                let entries = RefCell::new(Vec::new());
+                let (mut asked, mut sent): (Asked, usize) = (None, 0);
+                let (mut began, mut ahead, mut answers) = (false, None, Vec::new());
+                let mut sealed = None;
+                let (ending, _) = stage.serve_until(
+                    |rounds, _, stop| {
+                        if let Some((n, id, bytes)) = asked.as_mut()
+                            && let Some(outcome) = rounds.fetched(*id, bytes)
+                        {
+                            let reads = tap.borrow().spans.len() - sent;
+                            match ahead {
+                                None => ahead = Some((began, got(outcome, bytes))),
+                                Some(_) => answers.push((*n, got(outcome, bytes), reads)),
+                            }
+                            asked = None;
+                        }
+                        let payload = |span: &(u64, u64)| class_of(span.0) == Class::Payload;
+                        let read = tap.borrow().spans[sent..].iter().any(payload);
+                        if asked.is_some() && !began && read {
+                            tap.borrow_mut().defect = Some(every_read);
+                            began = true;
+                        }
+                        let next = match ahead {
+                            None => Some(first),
+                            Some(_) => later.get(answers.len()).copied(),
+                        };
+                        let active = rounds.client.borrow().state() == SessionState::Active;
+                        match next {
+                            Some(n) if active && asked.is_none() => {
+                                sent = tap.borrow().spans.len();
+                                asked = Some((n, rounds.get(n), Vec::new()));
+                            }
+                            Some(_) => {}
+                            None => {
+                                let behind = *sealed.get_or_insert(entries.borrow().len());
+                                if entries.borrow().len() > behind {
+                                    stop.store(true, Ordering::Release);
+                                }
+                            }
+                        }
+                    },
+                    |owner, now| {
+                        let exit = duties.turn(owner, now);
+                        tick_fills(storage, now);
+                        if let Some(status) = link.status.take() {
+                            entries.borrow_mut().extend(status.entry);
+                        }
+                        exit
+                    },
+                );
+                let behind = sealed.expect("the owner answered each GET");
+                let entry = entries.borrow()[behind];
+                (
+                    ahead.expect("the first GET's answer"),
+                    answers,
+                    entry,
+                    ending.exit,
+                )
+            })
+        })
+    });
+    let (ahead, later, entry, exit) = opened;
+    let tap = tap.borrow();
+    assert!(!tap.overflow, "the capture held every command");
+    Beside {
+        ahead,
+        later,
+        failed: tap.failed[0],
+        entry,
+        exit,
+    }
+}
+
+#[test]
+fn a_live_owner_beside_reads_that_all_fail_answers_the_hit_read_ahead_and_a_miss_of_its_index_and_stays_serving()
+ {
+    let world = World::seeded(1);
+    let (first, second, absent) = (1, 2, 5);
+    let held = |n: u8| world.held.get(&n).cloned();
+    assert!(
+        held(first).is_some() && held(second).is_some() && held(absent).is_none(),
+        "premise: the ledger holds objects 1 and 2 and no object 5"
+    );
+    let beside = beside_failing_reads(&world, first, &[first, second, absent]);
+    assert_eq!(
+        beside.ahead,
+        (true, Ok(held(first))),
+        "every read fails once the device has taken the payload read of the first GET, which is unanswered \
+         then; its answer carries the ledger's bytes"
+    );
+    let refused = || {
+        Err(format!(
+            "{:?}",
+            Fetched::Failed(crate::net::Status::DeviceError)
+        ))
+    };
+    assert_eq!(
+        beside.later,
+        [
+            (first, refused(), 1),
+            (second, refused(), 1),
+            (absent, Ok(None), 0)
+        ],
+        "each later GET with the reads the device took for it: a GET of a held object takes one read and ends \
+         as a device error with no byte handed out, the object read ahead included, and a GET of an object \
+         the index lacks is answered missing with no read"
+    );
+    assert_eq!(
+        beside.failed, 2,
+        "the device failed one read for each later GET of a held object"
+    );
+    assert_eq!(
+        (beside.entry.serving, beside.entry.readiness, beside.exit),
+        (
+            Some(crate::failover::serving::State::Serving),
+            Some(crate::storage::Readiness::Live),
+            Exit::Stopped
+        ),
+        "the first entry sealed behind the last answer reads serving and live, and the case's stop ends the \
+         tenure"
+    );
+}
+
 #[path = "duties_read_span_tests.rs"]
-mod span;
+pub(super) mod span;
 
 #[path = "duties_unreadable_tail_tests.rs"]
 mod unreadable_tail;

@@ -40,9 +40,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kestrike::bind::HeldDirectory;
 use kestrike::failover::reconcile::Reconciler;
+use kestrike::failover::records::Namespace;
 use kestrike::failover::report::status::{StatusWriter, StoreAlarm};
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::ZoneLoop;
+use kestrike::failover::zone_loop::config::CapBelowShards;
 use kestrike::failover::zone_loop::directory::{Directory, ReconcilerProjection};
 use kestrike::failover::zone_loop::evidence::{LISTING_GAP_TICKS, gap_origin};
 use kestrike::failover::zone_loop::observe::RefusedReports;
@@ -160,6 +162,32 @@ fn name_admitted(
     }
 }
 
+fn name_cap(
+    held: &mut Option<CapBelowShards>,
+    next: Option<CapBelowShards>,
+    capped: bool,
+    tick: u64,
+) {
+    if *held == next {
+        return;
+    }
+    match next {
+        Some(CapBelowShards { cap, shards }) if capped => cli::report(format_args!(
+            "tick {tick}: the directory lists {shards} shards, above the configuration's `population_cap` of {cap}: \
+             the census adds no shard once it lists {cap}"
+        )),
+        Some(CapBelowShards { cap, shards }) => cli::report(format_args!(
+            "tick {tick}: the directory lists {shards} shards and the census cap stays {cap}, the shard count of the \
+             directory this run loaded at its start: the configuration holds no `population_cap`, and the next \
+             start takes the directory's count"
+        )),
+        None => cli::report(format_args!(
+            "tick {tick}: the directory's shard count is at or below the census cap again"
+        )),
+    }
+    *held = next;
+}
+
 /// `READ_US` bounds the deadline, in microseconds, for a single zone listing or store read within a tick.
 const READ_US: u64 = {
     let listing = kestrike_aws::EC2.deadline.as_micros();
@@ -172,6 +200,18 @@ const READ_US: u64 = {
 /// Clock readings count as tick progress when their interval is at most two read deadlines and one tick period.
 fn late_us(tick_us: u64) -> u64 {
     READ_US.saturating_mul(2).saturating_add(tick_us)
+}
+
+fn table_id(instance: Namespace) -> String {
+    let id = u128::from_be_bytes(instance.bytes());
+    format!(
+        "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
+        id >> 96,
+        (id >> 80) & 0xffff,
+        (id >> 64) & 0xffff,
+        (id >> 48) & 0xffff,
+        id & 0xffff_ffff_ffff
+    )
 }
 
 /// Microseconds on `clock` since `origin`.
@@ -283,6 +323,7 @@ where
 {
     let marks = Rc::clone(&sources.marks);
     let mut clock = || marks.mark();
+    let instance = exchange.namespace();
     let client = match Client::open(Dynamo(exchange), Timed::new(log, &marks)) {
         Ok(client) => client,
         Err(error) => return Exit::State(StateError::log(error)),
@@ -305,7 +346,14 @@ where
     };
     let mut previous: Option<u64> = None;
     let mut admitted: Option<Keyed> = None;
+    let mut below: Option<CapBelowShards> = None;
     cli::report(format_args!("{}", service.opening()));
+    cli::report(format_args!(
+        "store table {:?} at {}: opened, TableId {}",
+        service.table,
+        service.dynamodb.host(),
+        table_id(instance)
+    ));
     let (last_us, mut unstamped) =
         match status::sealed_stamp(state, service.writer, service.status_key) {
             Ok(last_us) => (Some(last_us), None),
@@ -365,9 +413,6 @@ where
                     )),
                     None => cli::report(format_args!("tick {number}: {failed}")),
                 }
-            }
-            if let Some(lost) = lost {
-                cli::report(format_args!("tick {number}: {lost}"));
             }
         };
         let report_refused = || {
@@ -457,6 +502,13 @@ where
         if let (Ok(view), Some(keys)) = (&tick.survey.observation().zone, keys) {
             name_admitted(&mut admitted, &view.directory, keys, &directory_path);
         }
+        let cap_below = tick.survey.status().cap_below;
+        name_cap(
+            &mut below,
+            cap_below,
+            service.capped,
+            tick.survey.status().tick,
+        );
         for change in refused.changes(tick.survey.observation()) {
             cli::report(format_args!("tick {}: {change}", tick.survey.status().tick));
         }
@@ -466,7 +518,7 @@ where
         if context.overran() {
             cli::report(format_args!(
                 "tick {} took {} us, longer than tick_us ({tick_us} us): instances {} us, volumes {} us, store {} us in \
-                 {} reads, watermark {} us in {} raises{}",
+                 {} reads, watermark {} us in {} raises{}, store calls: {}",
                 tick.survey.status().tick,
                 context.duration_us(),
                 spans.instances_us,
@@ -475,7 +527,8 @@ where
                 spans.store_reads,
                 spans.watermark_us,
                 spans.watermark_raises,
-                SecondSends(tick.resent)
+                SecondSends(tick.resent),
+                spans.store_calls
             ));
         }
         let number = tick.survey.status().tick;

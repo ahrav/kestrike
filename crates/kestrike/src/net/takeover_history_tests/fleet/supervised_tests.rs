@@ -1479,3 +1479,46 @@ fn a_run_s_starting_status_reaches_the_agent_ahead_of_the_status_the_fleet_makes
     let expected = [None, None, None, held_label, held_label, held_label];
     assert_eq!(labels, expected, "{order:?}");
 }
+
+/// The volume's cell is the sole handoff point for the held status.
+#[test]
+fn a_composition_s_hold_reaches_the_agent_as_the_status_its_incarnation_handed_over() {
+    use crate::failover::report::{Gauge, RecoveryKind, RecoveryStatus};
+    let config = Config::supervised_kill(1);
+    for handed in [true, false] {
+        let mut fleet = hosted(&config);
+        let placement = fleet.cells[KILLED].placement;
+        let of = fleet.topology.members[0];
+        let (_, run, _, wire) = fleet.start(0, KILLED);
+        let held = held_at_an_unknown_bump(&fleet);
+        let target = crate::failover::retire::Target::of(&fleet.record_now(KILLED));
+        let exit = crate::host::Exit::Held { recovery: target };
+        let now = fleet.detector_now();
+        let mut marked = RecoveryStatus::NO_ATTEMPT;
+        marked.start(RecoveryKind::Restart, now);
+        marked.refuse(held.refusal.expect("the hold's refusal"));
+        fleet.cells[KILLED].mark(of.host, marked);
+        let holder =
+            crate::failover::takeover::tests::holder_on(placement.volume, of.host, of.instance);
+        let key = (&holder, placement.shard, run);
+        let last = crate::host::held_status(key, &exit, &marked, now);
+        let last = last.expect("the final status of a restart held at an unknown bump");
+        if handed {
+            assert!(wire.link.status.publish(last), "the cell takes the status");
+        }
+        drop(wire);
+        fleet.held_as_marked(KILLED, 0, held, target);
+        let first = match handed {
+            true => vec![(run, Phase::Held)],
+            false => Vec::new(),
+        };
+        for (turn, expected) in [first, Vec::new()].into_iter().enumerate() {
+            fleet.round += 1;
+            let taken = taken(&mut fleet, 0, placement.volume);
+            assert_eq!(taken, expected, "handed {handed}, turn {turn}");
+            let live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+            let slot = fleet.headroom(&live, 0).recovery;
+            assert_eq!(slot, Gauge::known(1, 1), "handed {handed}, turn {turn}");
+        }
+    }
+}

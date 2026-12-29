@@ -104,8 +104,13 @@ pub(crate) struct Ran {
     admits: u32,
     requests: Vec<Request>,
     pub(crate) fetched: Vec<(Fetched, Vec<u8>)>,
-    served: Option<VolumeEntry>,
+    /// The first status with an entry that the owner published behind the device's failure.
+    served: Option<Status>,
+    /// The reads that the device delivered behind its failure, each with an error.
+    failed_reads: usize,
     writes_at_fetch: usize,
+    /// The device write count behind the incarnation's end.
+    writes: usize,
     /// `at_the_end` captures the device write count and shard record on the turn that stops or drops the tenure.
     pub(crate) at_the_end: Option<(usize, ShardRecord)>,
     pub(crate) custody: Option<&'static str>,
@@ -169,15 +174,15 @@ impl Drive {
         }
     }
 
-    fn capture(self) -> Option<(CaptureConfig, EngineBudget)> {
+    fn capture(self) -> Option<(CaptureConfig, EngineBudget, (u32, u32, u64))> {
         let names = self.steps().contains(&Step::Names);
         names.then(|| {
-            let (config, headroom) = super::capturing().capture.expect("a capture policy");
+            let (config, headroom, pass) = super::capturing().capture.expect("a capture policy");
             let config = CaptureConfig {
                 time_ceiling_ns: 1_000_000,
                 ..config
             };
-            (config, headroom)
+            (config, headroom, pass)
         })
     }
 
@@ -311,12 +316,13 @@ pub(crate) trait Rig<D> {
 
     fn stop(&self, disk: D) -> bool;
 
-    /// `reads` counts the reads the device has delivered.
+    /// `reads` counts the reads the device has delivered. [`Drive::Fails`] asks it, and the default panics.
     fn reads(&self) -> usize {
         unimplemented!("a rig under Drive::Fails counts the reads its device delivers")
     }
 
-    /// `fail` ends each command the device holds ready with an error.
+    /// `fail` marks each command the device holds ready, and the rig's next `tick` ends the marked commands with an
+    /// error. [`Drive::Fails`] asks it, and the default panics.
     fn fail(&self) {
         unimplemented!("a rig under Drive::Fails fails the commands its device holds ready")
     }
@@ -465,9 +471,12 @@ where
         patience_us: u64::MAX,
     };
     let (failing, served) = (Cell::new(false), Cell::new(None));
+    // The product contains a panic of its clock, so the bound is read once more behind the incarnation's end.
+    let unended = Cell::new(false);
     let now = || {
         let at = turn.get() * 100;
-        assert!(turn.get() < 40_000, "the incarnation never ended");
+        unended.set(unended.get() || turn.get() >= 40_000);
+        assert!(!unended.get(), "the incarnation never ended");
         net.borrow_mut().advance(turn.get());
         let _ = peer.borrow_mut().poll(at);
         if failing.get() {
@@ -483,6 +492,7 @@ where
     let (fetched, writes_at_fetch) = (RefCell::new(Vec::new()), Cell::new(0));
     let (first, read_ahead) = (Cell::new(None), Cell::new(0));
     let (mut getting, mut filling, mut at) = (Getting::default(), None, 0);
+    let mut dropped = false;
     let ends = Cell::new(None);
     let hook = as_hook::<D, _>(|owner, _, now| {
         let since = first.get().unwrap_or(now);
@@ -491,17 +501,25 @@ where
             return None;
         }
         let idle = (volume.with_suffix(|log| log.is_open() && log.idle())).unwrap_or(false);
+        let waits = volume.with_suffix(|log| log.is_open() && !log.idle());
+        let waits = waits.unwrap_or(false);
         let step = steps.get(at).copied();
         let done = match step {
             None => {
                 if failing.get() {
-                    served.set(link.status.take().and_then(|status| status.entry));
+                    let status = link.status.take();
+                    let behind = std::mem::replace(&mut dropped, true);
+                    served.set(status.filter(|status| behind && status.entry.is_some()));
                 }
-                let told = !failing.get() || served.get().is_some();
-                ends.set(Some((rig.writes(), shard_now(store))));
+                let drained = failing.get() || !waits;
+                let told = (!failing.get() || served.get().is_some()) && drained;
+                if told && ends.get().is_none() {
+                    ends.set(Some((rig.writes(), shard_now(store))));
+                }
                 stop.store(told, Ordering::Release);
                 false
             }
+            Some(Step::Drops) if waits => false,
             Some(Step::Drops) => {
                 ends.set(Some((rig.writes(), shard_now(store))));
                 std::panic::resume_unwind(Box::new("the owner is dropped"))
@@ -513,8 +531,9 @@ where
             },
             Some(Step::Invalidates(n)) => {
                 let mut work = crate::storage::WorkBudget::new(1 << 20);
-                let removed = owner.invalidate(&object_key(n), 4, &mut work);
-                removed.expect("an open owner removes the key");
+                let ended = owner.invalidate(&object_key(n), 4, &mut work);
+                let ended = ended.expect("an open owner invalidates the key");
+                assert!(ended.removed.is_some(), "premise: the key was present");
                 true
             }
             Some(Step::Names) => shard_now(store).checkpoint.is_some(),
@@ -530,6 +549,7 @@ where
                             "premise: the read ends ahead of the answer"
                         );
                         failing.set(true);
+                        read_ahead.set(rig.reads());
                     }
                     Some(_) => {}
                 }
@@ -570,6 +590,7 @@ where
     };
     let mut parks = 0;
     let park = |_: u64| {
+        assert!(parks < calls, "the park outlived its stop");
         watch();
         parks += 1;
         stop.store(parks == calls, Ordering::Release);
@@ -587,6 +608,7 @@ where
             park,
         )
     });
+    assert!(!unended.get(), "the incarnation never ended");
     assert_eq!(opened.into_inner().as_ref(), Some(&ending.open));
     let healthy = turns.borrow().iter().map(|turn| turn.healthy).collect();
     Ran {
@@ -598,7 +620,12 @@ where
         requests: recorder.take(),
         fetched: fetched.into_inner(),
         served: served.get(),
+        failed_reads: match failing.get() {
+            true => rig.reads() - read_ahead.get(),
+            false => 0,
+        },
         writes_at_fetch: writes_at_fetch.get(),
+        writes: rig.writes(),
         at_the_end: ends.get(),
         custody: custody.get(),
         told_ahead: told_ahead.get(),
@@ -606,7 +633,7 @@ where
         reported: sealed(&turns),
         fired: fired(&turns),
         took: turns.take().into_iter().map(|turn| turn.took).collect(),
-        last: link.status.take(),
+        last: std::iter::from_fn(|| link.status.take()).last(),
         recovery: status,
     }
 }
@@ -656,6 +683,101 @@ fn a_fresh_single_reach_incarnation_serves_and_its_restart_behind_a_clean_stop_o
             (2, reach, first.label),
             "{reach:?}"
         );
+    }
+}
+
+#[test]
+fn an_unavailable_confirm_reread_ends_the_incarnation_and_the_next_start_serves() {
+    use crate::storage::store::Write;
+    for reach in [instance(), attached()] {
+        for commit in [false, true] {
+            let (store, mut local) = fresh_at(reach);
+            let device = media(MEDIA);
+            let world = (&store, &device);
+            let handed = (Handed::Single(reach), false);
+            let key = Key::Shard(shard());
+            let initial_commits = store.0.borrow().commit_count(&key);
+            let case = format!("{reach:?}, confirming write commits: {commit}");
+            let first = incarnation_over(
+                world,
+                &mut local,
+                handed,
+                Drive::Stops,
+                |disk, own, connects| {
+                    let behind = store.clone();
+                    Admitted(move |_| {
+                        connects.set(connects.get() + 1);
+                        behind.schedule(Arm::Timeout { commit });
+                        behind.schedule(Arm::Unavailable);
+                        Ok((disk, own, compared()))
+                    })
+                },
+            );
+            let check = SingleReachCheck::Reread(StoreError::Unavailable);
+            assert_eq!(
+                first.open,
+                Opening::Refused(Cause::Open(OpenReason::SingleReach(check))),
+                "{case}"
+            );
+            assert_eq!(first.exit, Exit::Rerun(Rerun::Unactivated), "{case}");
+            assert_eq!(first.left, None, "{case}: the incarnation never parks");
+            assert_eq!(first.custody, Some("driver"), "{case}");
+            assert!(
+                matches!(first.requests.as_slice(), [.., Request::Write(written, Write::Exact { .. }), Request::Read(read)] if *written == key && *read == key),
+                "{case}"
+            );
+            let part = first.recovery.recovery(0);
+            assert_eq!(
+                (part.kind, part.check, part.store, part.next),
+                (
+                    Some(RecoveryKind::Fresh),
+                    Some(RecoveryCheck::Confirm),
+                    Some(StoreClass::Unavailable),
+                    Some(RecoveryNext::Restart)
+                ),
+                "{case}"
+            );
+            let bumped = shard_now(&store);
+            assert_eq!(bumped.attempts, 1, "{case}");
+            let before_restart = initial_commits + 1 + usize::from(commit);
+            assert_eq!(
+                store.0.borrow().commit_count(&key),
+                before_restart,
+                "{case}"
+            );
+            assert_eq!(
+                store.0.borrow().acknowledged(&key).last(),
+                Some(&(initial_commits + 1)),
+                "{case}: only the bump was acknowledged"
+            );
+            assert!(bumped.label.is_none() && local.stands(), "{case}");
+            assert_eq!(first.writes, 0, "{case}: no format before confirmation");
+
+            let drive = Drive::Gets(&[2]);
+            let next = incarnation(world, &mut local, handed, drive);
+            assert!(
+                matches!(&next.open, Opening::Cold(g, a) if *g == bumped.generation && a.get() == 4),
+                "{case}: {:?}",
+                next.open
+            );
+            assert_eq!(next.fetched, [(Fetched::Missing, Vec::new())], "{case}");
+            assert_eq!(next.exit, Exit::Stopped, "{case}");
+            assert!(!local.stands(), "{case}: the restart releases the hold");
+            assert!(
+                store
+                    .0
+                    .borrow()
+                    .acknowledged(&key)
+                    .contains(&(before_restart + 1)),
+                "{case}: the restart's bump is acknowledged"
+            );
+            let served = shard_now(&store);
+            assert_eq!(
+                (served.attempts, served.active, served.owner),
+                (2, bumped.active, bumped.owner),
+                "{case}"
+            );
+        }
     }
 }
 
@@ -816,7 +938,10 @@ fn alarms(kind: RecoveryKind, check: RecoveryCheck) -> BTreeMap<String, (&'stati
     let row = |name: &str, severity, at| (name.to_owned(), (severity, at));
     let fresh = (kind == RecoveryKind::Fresh).then(|| row("fresh-refused", "ticket", 3));
     let suffix = (check == RecoveryCheck::SuffixOnly).then(|| row("suffix-only", "page", 1));
-    fresh.into_iter().chain(suffix).collect()
+    let parked = matches!(check, RecoveryCheck::Named | RecoveryCheck::Coverage);
+    let record =
+        (kind == RecoveryKind::Restart && parked).then(|| row("record-uncompletable", "page", 1));
+    fresh.into_iter().chain(suffix).chain(record).collect()
 }
 
 fn reads_its_entry(
@@ -1194,10 +1319,11 @@ fn raced(store: &Shared) {
     crate::failover::takeover::tests::rewrite(store, naming(named_checkpoint()));
 }
 
-fn raced_and_unread(store: &Shared) {
-    raced(store);
-    store.schedule(Arm::Pass);
-    store.schedule(Arm::Unavailable);
+fn raced_page_cap(store: &Shared) {
+    crate::failover::takeover::tests::rewrite(store, |record| ShardRecord {
+        page_cap: record.page_cap.checked_add(1).unwrap(),
+        ..record
+    });
 }
 
 #[test]
@@ -1231,7 +1357,7 @@ fn each_parked_refusal_of_a_single_reach_sequence_reads_its_entry_in_the_host_s_
         version: 7,
         ..crate::failover::restart::tests::past_limit(3)
     };
-    let unread = StoreError::Unavailable;
+    let successor = StoreError::Successor(crate::failover::records::SuccessorRule::PageCap);
     let rows = [
         (
             restart_over(suffixed),
@@ -1289,9 +1415,9 @@ fn each_parked_refusal_of_a_single_reach_sequence_reads_its_entry_in_the_host_s_
         ),
         (
             fresh_at(instance()),
-            Meets::Behind(raced_and_unread),
-            (C::Reread(unread), 1),
-            (Fresh, RecoveryCheck::Confirm, Some(StoreClass::Unavailable)),
+            Meets::Behind(raced_page_cap),
+            (C::Reread(successor), 1),
+            (Fresh, RecoveryCheck::Confirm, Some(StoreClass::Successor)),
         ),
     ];
     for ((store, mut local), meets, (check, attempts), entry) in rows {
@@ -1809,12 +1935,19 @@ fn an_owner_beside_a_failed_volume_still_answers_so_the_volume_s_error_alone_is_
         ],
         "object 2 was read ahead of the error, and the index alone answers for object 3"
     );
-    assert!(
-        !matches!(ran.fetched[2].0, Fetched::Complete | Fetched::Missing),
-        "premise: a read behind the error fails: {:?}",
-        ran.fetched[2]
-    );
-    let entry = ran.served.expect("the serving owner's entry");
+    assert_eq!(ran.exit, Exit::Stopped, "the stop ends the tenure");
+    assert_eq!(ran.custody, Some("driver"));
+    let failed = Fetched::Failed(crate::net::Status::DeviceError);
+    assert_eq!(ran.fetched[2], (failed, Vec::new()));
+    assert!(ran.failed_reads > 0, "premise: the device failed a read");
+    let status = ran.served.expect("the serving owner's status");
+    assert_eq!((status.phase, status.ended), (Phase::Serving, None));
+    // The host's agent seals the entry with the status's phase and end.
+    let entry = VolumeEntry {
+        phase: Some(status.phase),
+        ended: status.ended,
+        ..status.entry.expect("the serving owner's entry")
+    };
     assert_eq!(
         entry.serving,
         Some(crate::failover::serving::State::Serving)
@@ -1872,10 +2005,8 @@ fn parks_on_the_device(
         (1, Some("driver"), false),
         "{arm}: the park holds no device, and its entry stands behind the release"
     );
-    assert!(
-        *device.borrow() == untouched,
-        "{arm}: no write to the device"
-    );
+    assert_eq!(ran.writes, 0, "{arm}: no write to the device");
+    assert!(*device.borrow() == untouched, "{arm}: the device's bytes");
     let parked = device_parked(outcome, tenure);
     assert_eq!(
         ran.took,
@@ -1931,6 +2062,11 @@ fn an_owner_over_another_or_a_blank_device_parks_at_one_attempt_and_the_recorded
             ran.open
         );
         assert_eq!(ran.fetched, [(Fetched::Complete, content(2, 0xee))]);
+        assert_eq!(
+            (ran.exit, ran.custody),
+            (Exit::Stopped, Some("driver")),
+            "{reach:?}"
+        );
 
         let (unlabeled, mut first) = fresh_at(reach);
         let arm = format!("{reach:?}: another device under no label");

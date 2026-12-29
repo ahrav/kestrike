@@ -10,18 +10,23 @@
 //! output and returns its exit code. It sends only `DescribeVolumes` and `DescribeVolumeStatus`, and it opens
 //! neither the state directory nor the store table. Cases run `process::verdict` over a volume listing of their
 //! own, in a process of its own; no case runs `fn verdict` here, whose listing calls the provider.
+//!
+//! `format-set` loads no configuration: it prints the format set this program's build declares through
+//! `kestrike::failover::rollout::print::word`, reads no file a configuration names, and sends no request.
 
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
 
 use kestrike::failover::report::status::SCHEMA;
-use kestrike::failover::rollout::{Family, Versions};
+use kestrike::failover::rollout::{Family, Versions, print};
+use kestrike::storage::store::{UnreadFormat, Watermark};
 use kestrike::version::{self, Access, Format};
 use kestrike_reconciler::aws;
 use kestrike_reconciler::check::{self, Refused, Words};
 use kestrike_reconciler::cli::{self, Command};
 use kestrike_reconciler::config::{self, GuardError, Service};
+use kestrike_reconciler::file;
 use kestrike_reconciler::install::{self, Order, Real, Stopped};
 use kestrike_reconciler::process;
 use kestrike_reconciler::run::{self, Exit};
@@ -57,6 +62,13 @@ fn main() -> ExitCode {
         cli::report(format_args!("signal handlers: {error}"));
         return ExitCode::from(cli::EXIT_OPEN);
     }
+    let bounded = match kestrike::soak::core_bounded() {
+        Ok(bounded) => bounded,
+        Err(error) => {
+            cli::report(format_args!("core limit: {error}"));
+            return ExitCode::from(cli::EXIT_OPEN);
+        }
+    };
     let words: Vec<OsString> = std::env::args_os().skip(1).collect();
     if version::asked(&words) || words.first().is_some_and(|word| word == "version") {
         return ExitCode::from(version::answer("kestrike-reconciler", REVISION, &FORMATS));
@@ -72,6 +84,9 @@ fn main() -> ExitCode {
             return ExitCode::from(cli::EXIT_CONFIG);
         }
     };
+    if !bounded && matches!(command, Command::Run { .. }) {
+        cli::report(format_args!("core limit: {}", kestrike::soak::CORE_AT_ZERO));
+    }
     type Load = fn(&Path) -> Result<Service, config::ConfigError>;
     let (config, load, serve): (_, Load, fn(&Service) -> u8) = match command {
         Command::Check {
@@ -97,9 +112,11 @@ fn main() -> ExitCode {
             };
             return ExitCode::from(install(&order));
         }
+        Command::FormatSet => return ExitCode::from(print::word("kestrike-reconciler")),
         Command::Init { config } => (config, config::load, init),
         Command::Run { config } => (config, config::load, run),
         Command::Verdict { config } => (config, config::load_unguarded, verdict),
+        Command::Marks { file } => return ExitCode::from(marks(&file)),
         Command::Help => return ExitCode::from(help()),
     };
     let service = match load(&config) {
@@ -123,6 +140,31 @@ fn help() -> u8 {
         Ok(()) => cli::EXIT_OK,
         Err(error) => {
             cli::report(format_args!("the help text: {error}"));
+            cli::EXIT_OPEN
+        }
+    }
+}
+
+fn marks(file: &Path) -> u8 {
+    let shown = file.display();
+    let read = file::read(file, Watermark::FILE_MAX, file::Access::Readable);
+    let listed = read.map_err(|error| error.to_string()).and_then(|bytes| {
+        Watermark::listed(&bytes).map_err(|error| match UnreadFormat::of(&error) {
+            Some(cause) => format!("{cause}; run the binary that wrote it"),
+            None => "does not decode as a watermark".to_owned(),
+        })
+    });
+    let lines = match listed {
+        Ok(lines) => lines,
+        Err(refused) => {
+            cli::report(format_args!("file {shown}: {refused}"));
+            return cli::EXIT_CONFIG;
+        }
+    };
+    match cli::print((lines.join("\n") + "\n").as_bytes()) {
+        Ok(()) => cli::EXIT_OK,
+        Err(error) => {
+            cli::report(format_args!("file {shown}: the marks: {error}"));
             cli::EXIT_OPEN
         }
     }

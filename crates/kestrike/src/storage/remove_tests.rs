@@ -334,7 +334,13 @@ fn generated_mixed_histories_agree_with_the_oracle_at_every_prefix() {
                     let total: usize = limits.iter().sum();
                     // Room for every ended identity to stay retired and anchored.
                     let slot_count = total * 12 + 8;
-                    let config = index_config(limits, overflow, depth);
+                    let enabled = limits.iter().filter(|&&limit| limit != 0).count();
+                    let room = crate::index::shard_room(slot_count, enabled);
+                    let limits: Vec<usize> = match enabled {
+                        0 | 1 => limits.to_vec(),
+                        _ => vec![room; limits.len()],
+                    };
+                    let config = index_config(&limits, overflow, depth);
                     let mut storage = storage(slot_count, &config);
                     install_seam(&mut storage, seam);
                     let index = storage.index.as_ref().unwrap().geometry.clone();
@@ -1866,7 +1872,7 @@ const ROUTED_TO_ONE: u8 = 0x91;
 /// Two enabled shards under a seam that routes keys by their first byte,
 /// with one object published in shard 1.
 fn two_shards() -> (Storage<TestPlatform>, Key, AllocationId) {
-    let limits = [4usize, 4];
+    let limits = [12usize, 12];
     let config = index_config(&limits, (1, 1), 1);
     let mut storage = storage(12, &config);
     install_seam(&mut storage, by_first_byte);

@@ -2,8 +2,8 @@
 //! directory for `kestrike-bind --move-kept`.
 //!
 //! [`staging_names`] lists staging names for the owner lock's records, a hosted client's `ready` and `end`,
-//! and an owner's `host.key` and `assignment` in the state directory, plus store records and the watermark in
-//! `soak-store`.
+//! and an owner's `host.key` and `assignment` in the state directory, plus the keyed records, the label record
+//! and the watermark in `soak-store`.
 //!
 //! - HELD-FROM-READ-TO-SYNC: a run acquires the state directory's owner lock before its first listing and
 //!   holds it through its last directory sync, with the store directory's lock beside it where `soak-store`
@@ -36,7 +36,7 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest as _, Sha256};
 
-use super::binder::{BindError, StateDirFault, StateDirRefusal, Trusted};
+use super::binder::{BindError, StateDirFault, StateDirRefusal, Trusted, escaped_path};
 use super::canonical_number;
 use super::held_directory::{HeldDirectory, Misplaced, reopened};
 use super::lock::{OwnerLock, owner_record};
@@ -176,7 +176,8 @@ impl std::fmt::Display for Moved {
         } = self;
         write!(
             f,
-            "moved the staging entry {name:?} to {to:?} in {directory:?}: {read}"
+            "moved the staging entry {name:?} to {to:?} in {}: {read}",
+            quoted(directory)
         )
     }
 }
@@ -201,6 +202,7 @@ struct Listed<'d> {
 type Swept = dyn Fn(&HeldDirectory, &OsStr, &File, &Metadata) -> Result<bool, String>;
 
 const WATERMARK: &str = "watermark";
+const EMPTY_STORE: &str = "the store holds neither a watermark nor a shard record, so the store's next open would start a new watermark";
 
 fn log_sweeps(
     store: &HeldDirectory,
@@ -223,6 +225,21 @@ fn log_sweeps(
             "a staged watermark of user {owner}, which the store's sweep judges as that user; run the command as user {owner}"
         ));
     }
+    // The log reads a stage at the mode of its writer alone, so the marks of a stage at another mode are unknown.
+    if meta.mode() & 0o7777 != 0o600 {
+        let absent = |name: &str| match store.link_metadata(OsStr::new(name)) {
+            Ok(_) => Ok(false),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+            Err(error) => Err(unread(error)),
+        };
+        return match absent(WATERMARK)? && absent(&shard_record())? {
+            true => Err(format!(
+                "it stands at mode {:04o}, so its marks go unread, and {EMPTY_STORE}",
+                meta.mode() & 0o7777
+            )),
+            false => Ok(false),
+        };
+    }
     let judged = reopened(name, pin, false)
         .and_then(|file| FileLog::staged_bytes(&file, |_| true))
         .and_then(|bytes| {
@@ -233,10 +250,9 @@ fn log_sweeps(
         Err(error) if Misplaced::of(&error).is_some() => Err(unread(error)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             match store.link_metadata(OsStr::new(&shard_record())) {
-                Err(absent) if absent.kind() == io::ErrorKind::NotFound => Err(
-                    "it holds marks, and the store holds neither a watermark nor a shard record, so the store's next open would start a new watermark"
-                        .to_owned(),
-                ),
+                Err(absent) if absent.kind() == io::ErrorKind::NotFound => {
+                    Err(format!("it holds marks, and {EMPTY_STORE}"))
+                }
                 Err(error) => Err(unread(error)),
                 Ok(_) => Ok(false),
             }
@@ -260,8 +276,15 @@ enum Renamed {
     Unconfirmed(String),
 }
 
+fn quoted(directory: &Path) -> String {
+    format!("\"{}\"", escaped_path(directory))
+}
+
 fn left(name: &OsStr, shown: &Path, cause: impl std::fmt::Display) -> String {
-    format!("left the staging entry {name:?} in {shown:?}: {cause}; {ESCALATE}")
+    format!(
+        "left the staging entry {name:?} in {}: {cause}; {ESCALATE}",
+        quoted(shown)
+    )
 }
 
 fn state_name(record: &[u8]) -> bool {
@@ -272,7 +295,7 @@ fn state_name(record: &[u8]) -> bool {
 }
 
 fn admitted(state_dir: &Path) -> Result<(), String> {
-    let unread = |error: io::Error| format!("the state directory {state_dir:?}: {error}");
+    let unread = |error: io::Error| format!("the state directory {}: {error}", quoted(state_dir));
     let owner = std::fs::metadata(state_dir).map_err(unread)?.uid();
     let trusted = Trusted::read(owner).map_err(unread)?;
     trusted.canonical(state_dir).map(drop).map_err(|refused| {
@@ -289,18 +312,23 @@ fn unlocked(state_dir: &Path, error: io::Error) -> Vec<String> {
     };
     let act = match kind {
         io::ErrorKind::WouldBlock => format!(
-            "a bind, a release, a client, a soak or an owner holds the lock of {state_dir:?}; run the command again once that process has ended"
+            "a bind, a release, a client, a soak or an owner holds the lock of {}; run the command again once that process has ended",
+            quoted(state_dir)
         ),
         io::ErrorKind::NotFound => format!(
-            "the lock of {state_dir:?} was not taken; give --state-dir the directory that a kept line names, and where this is that directory, {ESCALATE}"
+            "the lock of {} was not taken; give --state-dir the directory that a kept line names, and where this is that directory, {ESCALATE}",
+            quoted(state_dir)
         ),
-        _ => format!("the lock of {state_dir:?} was not taken; {ESCALATE}"),
+        _ => format!(
+            "the lock of {} was not taken; {ESCALATE}",
+            quoted(state_dir)
+        ),
     };
     vec![code, act]
 }
 
 fn held_admitted(state_dir: &Path, lock: &OwnerLock) -> Result<(), String> {
-    let unread = |error: io::Error| format!("the state directory {state_dir:?}: {error}");
+    let unread = |error: io::Error| format!("the state directory {}: {error}", quoted(state_dir));
     let held = lock.directory();
     let trusted = Trusted::read(held.metadata().map_err(unread)?.uid()).map_err(unread)?;
     let canonical = trusted.canonical(state_dir).map_err(|refused| {
@@ -310,7 +338,8 @@ fn held_admitted(state_dir: &Path, lock: &OwnerLock) -> Result<(), String> {
     match std::fs::metadata(&canonical).and_then(|named| held.is(&named)) {
         Ok(true) => Ok(()),
         Ok(false) => Err(format!(
-            "the state directory {state_dir:?} names another directory than the one its lock holds; {ESCALATE}"
+            "the state directory {} names another directory than the one its lock holds; {ESCALATE}",
+            quoted(state_dir)
         )),
         Err(error) => Err(unread(error)),
     }
@@ -361,7 +390,8 @@ impl<'d> Listed<'d> {
             Ok(names) => names,
             Err(error) => {
                 causes.push(format!(
-                    "the listing of {shown:?} failed: {error}; {ESCALATE}"
+                    "the listing of {} failed: {error}; {ESCALATE}",
+                    quoted(shown)
                 ));
                 return Vec::new();
             }
@@ -392,7 +422,8 @@ impl<'d> Listed<'d> {
                 Ok(false) => {}
                 Ok(true) => {
                     awaited.push(format!(
-                        "left the staging entry {name:?} in {shown:?} for the store's next open, whose sweep writes the log beside it back and removes the entry"
+                        "left the staging entry {name:?} in {} for the store's next open, whose sweep writes the log beside it back and removes the entry",
+                        quoted(shown)
                     ));
                     continue;
                 }
@@ -423,7 +454,8 @@ impl Listed<'_> {
             Ok(names) => names,
             Err(error) => {
                 causes.push(format!(
-                    "the listing of {shown:?} failed: {error}; {ESCALATE}"
+                    "the listing of {} failed: {error}; {ESCALATE}",
+                    quoted(shown)
                 ));
                 return;
             }
@@ -433,11 +465,14 @@ impl Listed<'_> {
             match led_to(directory, &name, planned) {
                 Ok(None) => {}
                 Ok(Some(entry)) => causes.push(format!(
-                    "the symbolic link {name:?} in {shown:?} leads to the staging entry {:?} in {:?}, and a move of that entry leaves the link with no target; {ESCALATE}",
-                    entry.name, entry.shown
+                    "the symbolic link {name:?} in {} leads to the staging entry {:?} in {}, and a move of that entry leaves the link with no target; {ESCALATE}",
+                    quoted(shown),
+                    entry.name,
+                    quoted(entry.shown)
                 )),
                 Err(error) => causes.push(format!(
-                    "the read of the entry {name:?} in {shown:?} ahead of the first rename failed: {error}; {ESCALATE}"
+                    "the read of the entry {name:?} in {} ahead of the first rename failed: {error}; {ESCALATE}",
+                    quoted(shown)
                 )),
             }
         }
@@ -604,7 +639,8 @@ impl Pinned<'_> {
         let vacated = step(RecordStep::Probe, || directory.link_metadata(name));
         let unconfirmed = |what: std::fmt::Arguments<'_>| {
             Renamed::Unconfirmed(format!(
-                "renamed the staging entry {name:?} to {to:?} in {shown:?}, and the read behind the rename did not confirm it: {what}; {ESCALATE}"
+                "renamed the staging entry {name:?} to {to:?} in {}, and the read behind the rename did not confirm it: {what}; {ESCALATE}",
+                quoted(shown)
             ))
         };
         match (placed, vacated) {
@@ -642,7 +678,8 @@ pub fn move_kept(state_dir: &Path, told: &mut dyn FnMut(String)) -> Result<usize
     let store_shown = state_dir.join(STORE_DIR);
     let unread = |error: io::Error| {
         Unmoved::Refused(vec![format!(
-            "the store directory {store_shown:?}: {error}; {ESCALATE}"
+            "the store directory {}: {error}; {ESCALATE}",
+            quoted(&store_shown)
         )])
     };
     let store = store_of(state).map_err(unread)?;
@@ -650,7 +687,8 @@ pub fn move_kept(state_dir: &Path, told: &mut dyn FnMut(String)) -> Result<usize
         && let Some(misplaced) = store_placed(state, store).map_err(unread)?
     {
         return Err(Unmoved::Refused(vec![format!(
-            "the store directory {store_shown:?}: {misplaced}; {ESCALATE}"
+            "the store directory {}: {misplaced}; {ESCALATE}",
+            quoted(&store_shown)
         )]));
     }
     let _store_lock = match &store {
@@ -712,7 +750,8 @@ pub fn move_kept(state_dir: &Path, told: &mut dyn FnMut(String)) -> Result<usize
     {
         Mappings::sync_in(directory).map_err(|error| {
             let unsynced = format!(
-                "the sync of {shown:?} failed: {error}; {ESCALATE}: a later run that ends at 0 shows nothing of the renames this sync covered"
+                "the sync of {} failed: {error}; {ESCALATE}: a later run that ends at 0 shows nothing of the renames this sync covered",
+                quoted(shown)
             );
             Unmoved::Stopped(moved, unsynced)
         })?;

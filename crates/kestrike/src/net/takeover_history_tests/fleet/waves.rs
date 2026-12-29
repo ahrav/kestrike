@@ -244,6 +244,8 @@ struct Controller {
     attempts: Vec<(usize, u32)>,
     /// The planned restart the controller sent for [`PARTNER`] outside the gate, on the wide wave.
     injected: bool,
+    /// The attempt count the restart request to [`APART`] binds.
+    bound: Option<u32>,
     /// Whether the gate admitted the controller's `Handoff` command, in the planned handoff.
     handed: bool,
     /// Whether a fault cell's controller abandoned the resumed handoff.
@@ -672,7 +674,9 @@ impl<'c> Fleet<'c> {
         if !self.config.scenario.plans() {
             return;
         }
-        let now_ns = (self.round * ROUND_US).saturating_mul(1_000);
+        let now_ns = (self.round * ROUND_US)
+            .saturating_mul(1_000)
+            .saturating_add(self.clock_ahead_ns);
         for serving in live.iter().flatten() {
             crate::storage::owner_fixture::set_clock(serving.storage, &[Some(now_ns)]);
         }
@@ -729,7 +733,7 @@ impl<'c> Fleet<'c> {
                 let unarmed = self.config.planted(super::Plant::FaultUnarmed);
                 match scenario.handoff_fault() {
                     Some(super::handoff_faults::HandoffFault::Deadline) if !unarmed => (1, 1),
-                    _ => (1, DEADLINE_US),
+                    _ => (1, super::handoff_deadline::deadline_us()),
                 }
             }
             (None, Some((hosts, _))) => (hosts, DEADLINE_US),
@@ -833,13 +837,16 @@ impl<'c> Fleet<'c> {
             });
         let risen = !self.rising_at(APART) && swept;
         if apart && first_done && !self.controller(zone).injected && risen {
-            self.inject(APART);
-            self.waves.controllers.entry(zone.0).or_default().injected = true;
+            let bound = self.inject(APART);
+            let controller = self.waves.controllers.entry(zone.0).or_default();
+            (controller.injected, controller.bound) = (true, Some(bound));
         }
         let apart_host = self.topology.members[self.cells[APART].holder].host.get();
         let exiting_now =
             (self.waves.exiting_now.get(&zone.0)).is_some_and(|hosts| hosts.contains(&apart_host));
-        let ready = !apart || (self.controller(zone).injected && exiting_now);
+        let behind = (self.controller(zone).bound)
+            .is_some_and(|bound| self.record_now(APART).attempts > bound);
+        let ready = !apart || (self.controller(zone).injected && (exiting_now || behind));
         let attempts: Vec<(usize, u32)> = (self.zone_cells(zone).into_iter())
             .map(|at| (at, self.record_now(at).attempts))
             .collect();
@@ -906,8 +913,8 @@ impl<'c> Fleet<'c> {
         if schema == crate::failover::report::READS.1 {
             let writer = (host, &super::hosts::host_key(host), report.writer.boot);
             let slot = (report.sequence, report.sealed_at_us);
-            use crate::failover::report::{ENTRY_10, form_tests::sealed_as};
-            return sealed_as::<ENTRY_10>(10, writer, &report.host, &report.entries, slot);
+            use crate::failover::report::{ENTRY_LEN, form_tests::sealed_as};
+            return sealed_as::<ENTRY_LEN>(schema, writer, &report.host, &report.entries, slot);
         }
         bytes[4..6].copy_from_slice(&schema.to_be_bytes());
         bytes
@@ -1109,6 +1116,9 @@ impl<'c> Fleet<'c> {
             if super::handoff_faults::down_open(&self.waves.fault) {
                 return false;
             }
+            if !super::handoff_deadline::settled(self) {
+                return false;
+            }
             return (self.reconcilers.iter()).all(|actor| {
                 let handed = (self.waves.controllers.get(&actor.zone.0)).is_some_and(|c| c.handed);
                 let state = (actor.zone_loop.as_ref())
@@ -1145,8 +1155,9 @@ impl<'c> Fleet<'c> {
     }
 
     /// Sends the owner of cell `at` a planned restart that no gate admitted, sealed under its host's request key and
-    /// bound to its record's tenure, with a sequence below every sequence the zone's deploy phase sends.
-    fn inject(&self, at: usize) {
+    /// bound to its record's tenure, with a sequence below every sequence the zone's deploy phase sends. Returns the
+    /// attempt count the request binds.
+    fn inject(&self, at: usize) -> u32 {
         use crate::failover::planned::{Kind, PlannedRequest, Sequence, encode};
         let sweeping = (self.flights.iter())
             .any(|flight| flight.at == at && matches!(flight.purpose, super::Purpose::Sweep));
@@ -1175,6 +1186,7 @@ impl<'c> Fleet<'c> {
             Delivery::Delivered,
             "the partner's restart reaches it"
         );
+        record.attempts
     }
 
     /// Reads what reconciler `r`'s last deploy phase did over `survey`, the tick it actuated: each admission, with the
