@@ -1,15 +1,19 @@
-//! Both cases exercise the hosted client's containment by holding during a stalled port stop through [`contained_behind_a_stalled_stop`]: one uses the client host's ENA port, the other a detached port.
+//! Two cases use [`contained_behind_a_stalled_stop`] to check that a containment during a stalled port stop wakes the client's callers and retains the client's memory: one uses the client host's ENA port, the other a detached port. A third case uses a scripted function to check that, when a bring-up stage fails, [`raised_or_held`] proves the function has stopped or parks the case thread indefinitely.
 //!
-//! The device case is ignored by default. Run it as root on the lab pair's client host. It needs a dataplane ENI bound by `kestrike-bind`, a recorded next hop for the pair's owner, and reserved 2 MiB hugepages. `KESTRIKE_MAPPINGS` names the ENI's record, and its value is the supervisor's endpoint id. The hardware lane makes the controller's FIFOs and names them in `KESTRIKE_CONTROLLER_REQUESTS` and `KESTRIKE_CONTROLLER_ACKS`. The case's process exits with the registration retained and the arena mapped. The controller restores the fenced endpoint, and `kestrike-bind --release` then restores the device.
+//! The device case is ignored by default. Run it as root on the lab pair's client host. It needs a dataplane ENI bound by `kestrike-bind`, a recorded next hop for the pair's owner, and reserved 2 MiB hugepages. `KESTRIKE_MAPPINGS` names the ENI's record, and its value is the supervisor's endpoint id. The hardware lane makes the controller's FIFOs and names them in `KESTRIKE_CONTROLLER_REQUESTS` and `KESTRIKE_CONTROLLER_ACKS`. The lane's controller may answer the request at any time after it is written. The case's process exits with the registration retained and the arena mapped. The controller restores the fenced endpoint, and `kestrike-bind --release` then restores the device.
+//!
+//! The device case supports hosts without an IOMMU, and it brings the dataplane up by hand, so THE DIRECT CALLER'S RULE of the bring-up is the case's to keep. As the direct caller of bring-up, the case claims the recorded network function before native initialization enables bus mastering. From initialization until the port starts, [`raised_or_held`] requires proof that the function has stopped if a stage fails or unwinds. If an environment port establishes that the case controls the function, the claim clears bus mastering and verifies the clear by reading the command register. Otherwise, the claim reads the register once and requires the bus-master bit to be clear. Both paths then require the function to report zero pending requests. If the proof fails, the case thread parks indefinitely so the process retains its memory. After the port starts, an unwind drops the port, whose destructor runs the stop before the guard aborts.
 //!
 //! [`contained_behind_a_stalled_stop`] brings the client's dataplane up by hand and runs the runtime's serving loop on the case's thread while callers wait on queued gets. It then stops the port. The stop stalls after it clears bus mastering and before it reads the clear back. A 100 ms watchdog over the shell's supervisor starts at the stall's entry, and the stall lasts until the controller's request is written. The function checks two invariants:
 //!
-//! - WAKE FIRST, THEN HOLD: while the controller's acknowledgement is pending, every waiting caller returns `Contained` and a later get is refused `Contained`. The detached-port case plays the controller and acknowledges only after the function has checked that the registration is retained and the arena's release is refused.
-//! - A CONTAINED CLIENT HOLDS ITS MEMORY: the stop produces its proof after the stall, and the registration takes that proof as the release's path hands it over. The undo then refuses at the expired watchdog, ahead of its first native step, so the registration keeps its undo, and the arena refuses its release with one registration hold. On the device, the free 2 MiB hugepage count behind the refused undo and release matches the count read where the stop proved, and both are below the count read before the arena.
+//! - WAKE FIRST, THEN HOLD: the serving loop's hook keeps every get queued so each caller has a parked waiter before the stop. After the controller's request, each caller returns `Contained` within `WOKEN`, and a later get is refused `Contained`. In the detached-port case, the controller acknowledges after `Held`, the checkpoint following the caller returns and the undo and release refusals. The device case reads the controller's acknowledgement from the lane's FIFO.
+//! - A CONTAINED CLIENT HOLDS ITS MEMORY: after the stall, the stop produces the proof. The pools release on that proof; the registration takes the proof last. The expired watchdog blocks undo before its first native step. The registration retains its undo, and its single hold blocks arena release. At `Held`, the detached-port case checks the registration's `Fake` call log; the device case checks each page's translation and the host's free 2 MiB hugepage count. The count falls by at least the arena's pages from the first read to the read ahead of the stop and to the read at `Held`, and the read at `Held` equals the read where the stop proved. The device case does not hold that nothing rose between the read ahead of the stop and the stop's proof: the driver's stop frees the memory of its queues, and with dynamic memory whole pages can return to the host.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::convert::Infallible;
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,33 +21,37 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::super::bringup::DataplaneConfig;
+use super::super::bringup::{Custody, DataplaneConfig, StartError};
 use super::super::burst::{Burst, Port};
 use super::super::containment::ControllerSupervisor;
-use super::super::dataplane::{allowed_devices, attach_port, start_port, stations, stop_port};
-use super::super::dataplane_tests::mappings;
+use super::super::dataplane::{
+    allowed_devices, attach_port, claim, start_port, stations, stop_port,
+};
+use super::super::dataplane_tests::{self, mappings};
+use super::super::dma::{DmaPort, NativeDma};
 use super::super::ena::{EnaPort, PortReading};
 use super::super::env::{EnvConfig, Environment};
-use super::super::mempool::{PacketMempool, Role};
+use super::super::ignore_write_signals;
+use super::super::mempool::{MempoolError, PacketMempool, Role};
 use super::super::mock;
-use super::super::pci::Function;
+use super::super::pci::{Command, Function};
 use super::super::pci_tests::Dir;
 use super::super::recovery::RecoveryWatch;
-use super::super::registration::{ArenaRegistration, RegistrationStep};
-use super::super::registration_tests;
+use super::super::registration::{ArenaRegistration, DeviceStopped, RegistrationStep};
+use super::super::registration_tests::{self, Call, Fake};
 use super::super::watchdog::{Supervisor, Watchdog};
 use super::super::wire::Wire;
-use super::super::{BUS_MASTER, ignore_write_signals};
 use super::config::{Config, Dataplane};
 use super::config_tests;
 use super::contained;
 use super::handle::{Outcome, Refusal, Shell, Taken};
 use super::runtime::{self, OnLoan, Parts, Silent, serve};
 use super::{HUGEPAGES, free_hugepages, kilobytes};
-use crate::bind::{Host, Mappings};
+use crate::bind::{Host, Mappings, VFIO};
 use crate::net::driver_tests::heap_arena;
 use crate::net::ena_hardware_tests::{self, CLIENT_PORT, OWNER_PORT};
 use crate::net::{PacketPool, Releases};
+use crate::storage::device::connect::{HELD, hold};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{BufferArena, EngineBudget, HugepageSize, PoolKind};
 
@@ -51,20 +59,24 @@ use crate::storage::{BufferArena, EngineBudget, HugepageSize, PoolKind};
 const TESTS: &str = "native::hosted::hardware_tests";
 /// The stalled stop's watchdog measures `STALL` from the stall's entry.
 const STALL: Duration = Duration::from_millis(100);
-/// The longest the stall waits for the controller's request, and the longest the serving loop's hook waits for a caller's ticket.
+/// The longest a case waits for a step its own threads owe: a caller's ticket, a caller's park, the controller's request behind the stall, and the end of the refused stage's thread.
 const PATIENCE: Duration = Duration::from_secs(10);
 /// Each caller waits on one queued get.
 const WAITERS: usize = 3;
-/// Each get's deadline is `WAIT_US` microseconds after its submit. Both cases expect the containment to wake the caller before the deadline; `Expired` indicates a timeout.
+/// Each get's deadline falls `WAIT_US` microseconds after submission.
 const WAIT_US: u64 = 60_000_000;
 /// Callers submit after this turn of the serving loop.
 const TURNS: u32 = 3;
 const CHILD_DEADLINE: Duration = Duration::from_secs(120);
-/// The 5-second timeout keeps the detached-port controller's wait for the held checks below the 120-second child deadline.
-const ANSWER: Duration = Duration::from_secs(5);
+/// The detached-port case's played controller answers when the held checks signal or when `ANSWER` elapses after the request, whichever comes first. `ANSWER` stays below `WOKEN`.
+const ANSWER: Duration = Duration::from_secs(20);
+/// Both cases use `WOKEN`, half of `WAIT_US`, as the bound for each caller's return.
+const WOKEN: Duration = Duration::from_secs(30);
 const ENDPOINT: &str = "detached-port";
 /// `PROBED` enables memory decoding and bus mastering and sets the PCI command register's Interrupt Disable bit.
 const PROBED: u16 = 0x0406;
+/// `PROBED` with bus-master enable, bit 2 of the command register, clear.
+const STOPPED: u16 = 0x0402;
 
 /// `AbortOnUnwind` aborts the process when dropped during unwinding to prevent reuse of buffers the device or the controller may still access.
 struct AbortOnUnwind;
@@ -77,20 +89,44 @@ impl Drop for AbortOnUnwind {
     }
 }
 
+/// A successful release passes the device's stop proof to the next holder; a refusal returns both the pool and the proof.
+type PoolRelease<'a> = fn(
+    PacketMempool<'a>,
+    DeviceStopped,
+) -> Result<DeviceStopped, (PacketMempool<'a>, DeviceStopped)>;
+
 struct Raised<'a> {
     registration: ArenaRegistration<'a>,
     port: EnaPort<'a>,
     view: &'a PacketPool<'a>,
     /// The header, payload and receive pools, in the order `Burst::over` takes them.
-    pools: [&'a PacketMempool<'a>; 3],
+    pools: [PacketMempool<'a>; 3],
+    /// `PacketMempool::release` for native pools and [`mock_released`] for mock pools.
+    release: PoolRelease<'a>,
 }
 
-/// Where [`contained_behind_a_stalled_stop`] calls its case's hook. The device case reads the host's free hugepage count at `Proven` and `Held`. The detached-port case reads its function's command register at `Held`.
+fn mock_released<'a>(
+    pool: PacketMempool<'a>,
+    stopped: DeviceStopped,
+) -> Result<DeviceStopped, (PacketMempool<'a>, DeviceStopped)> {
+    let state = pool.ops();
+    if stopped.device() != pool.device() || state.outstanding() != 0 {
+        return Err((pool, stopped));
+    }
+    if state.role() != Role::Payload {
+        state.pool().end_served();
+    }
+    Ok(stopped)
+}
+
+/// [`contained_behind_a_stalled_stop`] invokes the case hook at these checkpoints. The detached-port case's played controller acknowledges behind `Held`, so in that case the callers return while the acknowledgement is pending. The device case's controller may answer at any time behind the request.
 #[derive(Clone, Copy)]
 enum At {
+    /// `Ahead` marks the interval after the serving loop returns and before the stop.
+    Ahead,
     /// Behind the stop's proof and the watchdog's expiry, ahead of the undo.
     Proven,
-    /// Behind the refused undo and the refused release, while the controller's acknowledgement is pending.
+    /// At `Held`, the registration retains its undo and blocks `arena.release()`.
     Held,
 }
 
@@ -101,7 +137,27 @@ fn free_pages() -> u64 {
     *pages.expect("the host has a pool of 2 MiB pages")
 }
 
-/// The case requires the client to reach `Contained` before the controller acknowledges the stalled stop.
+type Refused = StartError<Infallible>;
+
+const HELD_IN_REACH: &str = "the client-role case's network function may still reach memory: its bring-up ended ahead of its port's stop, and the function is not shown stopped, its bus mastering off and no request of its own pending";
+
+/// If `raise` returns `Err` or unwinds, `raised_or_held` requires proof that the claimed function has stopped before propagating the failure. If `custody.borrow().stop()` returns `Err`, `hold` parks the thread with [`HELD_IN_REACH`].
+fn raised_or_held<T, E: std::fmt::Debug>(
+    custody: &RefCell<Custody>,
+    raise: impl FnOnce() -> Result<T, E>,
+) -> T {
+    let raised = catch_unwind(AssertUnwindSafe(raise));
+    if !matches!(raised, Ok(Ok(_))) && custody.borrow().stop().is_err() {
+        hold(HELD_IN_REACH);
+    }
+    match raised {
+        Ok(Ok(raised)) => raised,
+        Ok(Err(refused)) => panic!("the bring-up refused at {refused:?}"),
+        Err(unwound) => resume_unwind(unwound),
+    }
+}
+
+/// The `at` hook observes `At::Held` while the registration retains its undo and blocks `arena.release()`.
 fn contained_behind_a_stalled_stop<B, W, R>(
     controller: &Arc<ControllerSupervisor<W, R>>,
     config: Config,
@@ -139,6 +195,7 @@ fn contained_behind_a_stalled_stop<B, W, R>(
         port,
         view,
         pools,
+        release,
     } = attach(
         &bound,
         &arena,
@@ -146,17 +203,27 @@ fn contained_behind_a_stalled_stop<B, W, R>(
         Arc::clone(&supervisor),
         &mut budget,
     );
-    // Declared after the registration, the port and the arena, so an unwind aborts before any of them drops.
+    // The registration, the pools and the arena are declared ahead of the guard, so an unwind aborts before any of them drops.
     let guard = AbortOnUnwind;
+    // Rebinding `port` after `guard` lets the port's destructor run its stop before `guard` aborts on unwind, including when `burst` owns the port.
+    let port = port;
     // Declared after the guard, so an unwind joins a begun watchdog before the guard aborts.
     let begun = Arc::new(Mutex::new(None));
     let (local, peers) = stations(mappings, dataplane.port, dataplane.peers)
         .expect("the mappings record a next hop for the peer");
     let wire = Wire::new(local, &peers, &mut budget).expect("the wire stands over the stations");
     let watch = RecoveryWatch::new(dataplane.recovery, Arc::clone(&supervisor));
-    let batch = dataplane.batch;
-    let mut burst = Burst::over(port, wire, pools, &registration, watch, batch, &mut budget)
-        .expect("the burst stands over the port and its pools");
+    let (batch, lent_pools) = (dataplane.batch, pools.each_ref());
+    let burst = Burst::over(
+        port,
+        wire,
+        lent_pools,
+        &registration,
+        watch,
+        batch,
+        &mut budget,
+    );
+    let mut burst = burst.expect("the burst stands over the port and its pools");
     let slots = charged.config.request_slots();
     let releases = [Releases::new(slots, &mut budget).expect("the release board")];
     let parts = Parts {
@@ -164,30 +231,32 @@ fn contained_behind_a_stalled_stop<B, W, R>(
         releases: &releases,
         arena: &arena,
     };
-    let (mut turns, mut waiters) = (0, Vec::new());
+    let (mut turns, mut callers, mut tickets) = (0, Vec::new(), Vec::new());
     let between = |_: u64| {
         turns += 1;
         if turns != TURNS {
             return;
         }
-        let (told, tickets) = mpsc::channel();
+        let (told, ticketed) = mpsc::channel();
         for caller in 0..WAITERS {
-            let (handle, told) = (handle.clone(), told.clone());
-            waiters.push(thread::spawn(move || {
+            let (handle, told, (ends, ended)) = (handle.clone(), told.clone(), mpsc::channel());
+            thread::spawn(move || {
                 let deadline_us = handle.now_us() + WAIT_US;
                 let submitted = handle.get([caller as u8; 32], 0, deadline_us);
                 let ticket = submitted.expect("the table takes the caller's get").ticket;
-                told.send(()).expect("the hook waits for each ticket");
-                match handle.wait(ticket) {
+                told.send(ticket).expect("the hook waits for each ticket");
+                let outcome = match handle.wait(ticket) {
                     Taken::Done(completion) => completion.outcome(),
                     other => panic!("a wait returns its request's completion: {other:?}"),
-                }
-            }));
+                };
+                let _ = ends.send(outcome);
+            });
+            callers.push(ended);
         }
         drop(told);
         for _ in 0..WAITERS {
-            let ticketed = tickets.recv_timeout(PATIENCE);
-            ticketed.expect("each caller has its ticket");
+            let ticket = ticketed.recv_timeout(PATIENCE);
+            tickets.push(ticket.expect("each caller has its ticket"));
         }
         // The polling thread stands in this hook, so each get is still queued when admission closes.
         shell.lock.close();
@@ -223,13 +292,27 @@ fn contained_behind_a_stalled_stop<B, W, R>(
         }
     };
     assert_eq!(served, Ok(()), "the loop served to the close of admission");
-    assert_eq!(waiters.len(), WAITERS, "the hook started each caller");
+    assert_eq!(callers.len(), WAITERS, "the hook started each caller");
     let contained = handle.contained();
     assert!(
         !contained,
         "the runtime is open to a containment at the stop"
     );
     let mut port = burst.into_port();
+    at(At::Ahead, &bound);
+    // The test requires a parked waiter on every caller's entry before it stalls the port, so containment can exercise the wake path.
+    let began = Instant::now();
+    let parked = loop {
+        let parked = tickets
+            .iter()
+            .filter(|ticket| handle.parked_on(ticket.entry) > 0);
+        let parked = parked.count();
+        if parked == WAITERS || began.elapsed() >= PATIENCE {
+            break parked;
+        }
+        thread::yield_now();
+    };
+    assert_eq!(parked, WAITERS, "each caller parks in its wait");
     let (waited, handed) = (Arc::clone(controller), Arc::clone(&begun));
     let stalled = Arc::new(AtomicBool::new(false));
     let stalling = Arc::clone(&stalled);
@@ -246,8 +329,7 @@ fn contained_behind_a_stalled_stop<B, W, R>(
     });
     // The hardware lane's runner reads a containment's census from the lines of this output that hold the word, and fails a case whose request came with none.
     eprintln!(
-        "census before stall: {} callers wait on queued gets, admission is closed",
-        waiters.len()
+        "census before stall: {parked} callers wait parked on queued gets, admission is closed"
     );
     let stopped = stop_port(&mut port);
     let watchdog: Watchdog = begun
@@ -268,15 +350,34 @@ fn contained_behind_a_stalled_stop<B, W, R>(
     eprintln!("stalled until the request");
     assert_eq!(controller.calls(), 1, "one containment was asked");
     eprintln!("containment requests {}", controller.calls());
-    // Checking the later get before joining the waiters exposes its refusal even if a waiter remains blocked.
+    // Checking the later get before reading the callers' returns exposes its refusal even if a caller remains in its wait.
     let later = handle.get([WAITERS as u8; 32], 0, handle.now_us() + WAIT_US);
     let refused = later.expect_err("a contained runtime takes no get");
     assert_eq!(refused.cause, Refusal::Contained);
     eprintln!("later get refused {:?}", refused.cause);
-    let returned = waiters.into_iter().map(|waiter| waiter.join());
-    let outcomes: Vec<Outcome> = returned.map(|outcome| outcome.unwrap()).collect();
+    // A shared `WOKEN` deadline bounds the total wait across all callers.
+    let until = Instant::now() + WOKEN;
+    let returned = callers.iter().enumerate().map(|(caller, ended)| {
+        let left = until.saturating_duration_since(Instant::now());
+        ended.recv_timeout(left).unwrap_or_else(|error| {
+            panic!("caller {caller} gave no outcome of its wait within {WOKEN:?}: {error}")
+        })
+    });
+    let outcomes: Vec<Outcome> = returned.collect();
     assert_eq!(outcomes, [Outcome::Contained; WAITERS]);
     eprintln!("waiters contained {}", outcomes.len());
+    // Releasing all three pools on the port's proof isolates the retained registration as the blocker for arena release.
+    let (header, payload, receive) = pools.into();
+    let mut proof = proof;
+    for (name, pool) in [
+        ("receive", receive),
+        ("header", header),
+        ("payload", payload),
+    ] {
+        proof = release(pool, proof).unwrap_or_else(|(pool, _)| {
+            panic!("the {name} pool refused its release: {:?}", pool.report())
+        });
+    }
     // Watchdog expiry blocks unregister after the registration accepts the stop proof.
     let taken = registration.device_stopped(proof);
     taken.expect("the registration takes its own port's proof");
@@ -288,11 +389,19 @@ fn contained_behind_a_stalled_stop<B, W, R>(
     drop(port);
     let released = arena.release();
     let blocked = released.expect_err("the retained registration blocks the release");
-    let registrations = blocked.registrations;
+    let (registrations, held, serving) = (blocked.registrations, blocked.held, blocked.served);
     // Forgetting `blocked` preserves the refused-release state for the hook's call at `At::Held`.
     std::mem::forget(blocked);
     assert_eq!(registrations, 1);
-    eprintln!("release blocked registrations {registrations}");
+    assert!(
+        held.iter().all(|(_, held)| *held == 0),
+        "a buffer is held behind the pools' release: {held:?}"
+    );
+    assert!(
+        serving.iter().all(|(_, served)| !served),
+        "a kind is served behind the pools' release: {serving:?}"
+    );
+    eprintln!("release blocked registrations {registrations}, held buffers 0, served kinds 0");
     at(At::Held, &bound);
     drop(watchdog);
     eprintln!("controller acknowledged {}", controller.acknowledged());
@@ -303,7 +412,7 @@ fn contained_behind_a_stalled_stop<B, W, R>(
 #[test]
 #[ignore = "needs a dataplane ENI bound by kestrike-bind, named by KESTRIKE_MAPPINGS, and the containment controller's FIFOs"]
 fn a_port_stop_stalled_before_its_proof_contains_the_client_and_holds_its_memory() {
-    // Ignoring the write signals lets the process continue after a write error.
+    // With the write signals ignored, a refused write is an error that `eprintln!` panics on. The case then ends on the unwind's path, which behind the guard ends in the guard's abort, in place of the signal's own end of the process.
     ignore_write_signals().expect("the write signals accept the ignore action");
     let first = free_pages();
     // Opening the requests FIFO for writing requires a reader. Opening the acks FIFO read-write lets the case proceed independently of the controller's writer.
@@ -346,7 +455,12 @@ fn a_port_stop_stalled_before_its_proof_contains_the_client_and_holds_its_memory
         mappings: PathBuf::from(endpoint),
         ..config_tests::config()
     };
-    let second = Cell::new(None);
+    let custody = RefCell::new(Custody::default());
+    let claimed = claim(&Host::system(), &mappings, Command::open);
+    let claimed = claimed.expect("the recorded function is claimed ahead of the environment");
+    custody.borrow_mut().claim(claimed);
+    let (arena_pages, translated) = (Cell::new(0), Cell::new(None));
+    let (mut ahead, mut proven) = (None, None);
     contained_behind_a_stalled_stop(
         &controller,
         config,
@@ -356,6 +470,8 @@ fn a_port_stop_stalled_before_its_proof_contains_the_client_and_holds_its_memory
             let validated = dataplane.arena.validate().expect("the fixture's pools");
             let arena = BufferArena::initialize(&validated, TestPlatform::linux(), budget);
             let arena = arena.expect("the arena maps its hugepages");
+            let backing = arena.backing();
+            arena_pages.set((backing.extent() / backing.hugepage().bytes()) as u64);
             let core = crate::soak::current_cpu().expect("the case's thread reads its core");
             let allowed = allowed_devices(&mappings);
             let environment = EnvConfig {
@@ -363,61 +479,95 @@ fn a_port_stop_stalled_before_its_proof_contains_the_client_and_holds_its_memory
                 hugepage_dir: dataplane.hugepage_dir,
                 allowed: &allowed,
             };
-            let env = Environment::initialize(&environment).expect("the environment starts");
+            let env = raised_or_held(&custody, || Environment::initialize(&environment));
+            custody.borrow_mut().shown(|bdf| EnaPort::read(&env, bdf));
             (env, arena)
         },
         |env, arena, dataplane, supervisor, budget| {
-            let host = Host::system();
-            let registration = ArenaRegistration::register(env, arena, dataplane.dma);
-            let mut registration = registration.expect("the arena registers");
-            let (receive, mut read) = (dataplane.receive, PortReading::Failed);
-            let port = attach_port(
-                env,
-                &mut registration,
-                &host,
-                &mappings,
-                receive,
-                supervisor,
-                &mut read,
-            );
-            let mut port = port.expect("the recorded port attaches");
-            registration.map().expect("the registration maps");
-            registration.verify().expect("every page verifies");
-            let view = PacketPool::new(arena, PoolKind::PacketReceive, dataplane.reserve);
-            let view = &*Box::leak(Box::new(view.expect("the receive view")));
-            let device = port
-                .device_lease()
-                .expect("an attached port holds its lease");
-            let header =
-                PacketMempool::header(arena, &registration, device, c"kestrike-hdr", budget);
-            let count = dataplane.descriptors;
-            let name = c"kestrike-pay";
-            let payload = PacketMempool::payload(arena, &registration, device, name, count, budget);
-            let receive =
-                PacketMempool::receive(view, &registration, device, c"kestrike-rx", budget);
-            let pools = [header, payload, receive];
-            let pools = pools.map(|pool| &*Box::leak(Box::new(pool.expect("a packet pool"))));
-            let started = start_port(&mut port, pools[2], &registration, &host, &mappings);
-            eprintln!("startup report:\n{}", started.expect("the port starts"));
-            Raised {
-                registration,
-                port,
-                view,
-                pools,
-            }
+            raised_or_held(&custody, || -> Result<_, Refused> {
+                let host = Host::system();
+                let registration = ArenaRegistration::register(env, arena, dataplane.dma);
+                let mut registration = registration.map_err(Refused::Registration)?;
+                custody.borrow_mut().shown(|bdf| EnaPort::read(env, bdf));
+                let (receive, mut read) = (dataplane.receive, PortReading::Failed);
+                let port = attach_port(
+                    env,
+                    &mut registration,
+                    &host,
+                    &mappings,
+                    receive,
+                    supervisor,
+                    &mut read,
+                );
+                custody.borrow_mut().record(read);
+                let mut port = port.map_err(Refused::PortAttach)?;
+                registration.map().map_err(Refused::Map)?;
+                registration.verify().map_err(Refused::Verify)?;
+                let ((base, extent), page) =
+                    (registration.range(), registration.report().page_size);
+                let iovas = (0..extent / page).map(|at| registration.iova(base + at * page, page));
+                translated.set(Some((base, page, iovas.collect::<Vec<_>>())));
+                let view = PacketPool::new(arena, PoolKind::PacketReceive, dataplane.reserve);
+                let view = &*Box::leak(Box::new(view.map_err(Refused::View)?));
+                let device = port.device_lease();
+                let device = device.ok_or(Refused::HeaderPool(MempoolError::Device))?;
+                let header =
+                    PacketMempool::header(arena, &registration, device, c"kestrike-hdr", budget);
+                let header = header.map_err(Refused::HeaderPool)?;
+                let (count, name) = (dataplane.descriptors, c"kestrike-pay");
+                let payload =
+                    PacketMempool::payload(arena, &registration, device, name, count, budget);
+                let payload = payload.map_err(Refused::PayloadPool)?;
+                let receive =
+                    PacketMempool::receive(view, &registration, device, c"kestrike-rx", budget);
+                let receive = receive.map_err(Refused::ReceivePool)?;
+                let started = start_port(&mut port, &receive, &registration, &host, &mappings);
+                eprintln!("startup report:\n{}", started.map_err(Refused::PortStart)?);
+                Ok(Raised {
+                    registration,
+                    port,
+                    view,
+                    pools: [header, payload, receive],
+                    release: PacketMempool::release,
+                })
+            })
         },
         |at, _| match at {
-            // The driver's stop may return a heap page. The free 2 MiB hugepage count must match the post-stop baseline through both the refused undo and the refused release.
-            At::Proven => second.set(Some(free_pages())),
-            At::Held => {
-                let second = second.get().expect("the proven stop read the second count");
-                let third = free_pages();
+            At::Ahead => {
+                let (free, own) = (free_pages(), arena_pages.get());
                 assert!(
-                    second < first,
-                    "{second} free where the stop proved, {first} before the arena"
+                    first.checked_sub(free).is_some_and(|fall| fall >= own),
+                    "{free} free ahead of the stop, {first} before the arena of {own} pages"
                 );
-                assert_eq!(third, second, "the held client gave a hugepage back");
-                eprintln!("hugepages unchanged while held: {third} free, {first} before the arena");
+                ahead = Some(free);
+            }
+            // The driver's stop may return pages of its own heap to the host, so the count where the stop proved may stand above the count ahead of the stop.
+            At::Proven => proven = Some(free_pages()),
+            At::Held => {
+                let (base, page, iovas) = translated.take().expect("the bring-up read each page");
+                let mut listed = vec![None; iovas.len()];
+                NativeDma.dpdk_translations(base, page, &mut listed);
+                for (index, iova) in iovas.iter().enumerate() {
+                    let whole = NativeDma.spdk_translate(base + index * page, page);
+                    let whole = whole.and_then(|(iova, len)| (len == page).then_some(iova));
+                    assert!(
+                        iova.is_some() && whole == *iova && listed[index] == *iova,
+                        "page {index} verified at {iova:?} and translates to {whole:?} by SPDK and {:?} by DPDK behind the refused undo",
+                        listed[index]
+                    );
+                }
+                eprintln!("pages verified behind the refused undo: {}", iovas.len());
+                let ahead = ahead.expect("the count ahead of the stop was read");
+                let proven = proven.expect("the proven stop read its count");
+                let (free, own) = (free_pages(), arena_pages.get());
+                assert_eq!(free, proven, "the held client gave a hugepage back");
+                assert!(
+                    first.checked_sub(free).is_some_and(|fall| fall >= own),
+                    "{free} free while held, {first} before the arena of {own} pages"
+                );
+                eprintln!(
+                    "hugepages unchanged while held: {free} free, {proven} where the stop proved, {ahead} ahead of the stop, {first} before the arena of {own} pages"
+                );
             }
         },
     );
@@ -442,6 +592,7 @@ fn a_detached_port_s_stalled_stop_contains_the_client_before_the_controller_answ
             requests.read_to_string(&mut further).unwrap();
             (request, checked, further)
         });
+        let fake = Fake::iommu();
         contained_behind_a_stalled_stop(
             &controller,
             config_tests::config(),
@@ -457,7 +608,13 @@ fn a_detached_port_s_stalled_stop_contains_the_client_before_the_controller_answ
                 )
             },
             |(env, function), arena, dataplane, supervisor, _| {
-                let mut registration = registration_tests::ready(env, arena);
+                let policy = registration_tests::IOMMU;
+                let registration = registration_tests::register(env, arena, &fake, policy);
+                let mut registration = registration.expect("the fake registers the arena");
+                registration.map().expect("the fake maps the arena");
+                registration
+                    .verify()
+                    .expect("the fake translates every page");
                 let lease = registration.device_attached();
                 let device = lease.device();
                 let function = Function::file_backed(function.path()).unwrap();
@@ -467,7 +624,7 @@ fn a_detached_port_s_stalled_stop_contains_the_client_before_the_controller_answ
                     EnaPort::detached(function, receive, registration.id(), false, supervisor);
                 let port = port.leased(lease);
                 let (header, receive) = (PoolKind::PacketHeader, PoolKind::PacketReceive);
-                // SAFETY: `arena` is the one the bind closure just made, so every buffer of both kinds is free and no reference into their bytes is live. `contained_behind_a_stalled_stop` reads the pools until its burst ends, and its refused release leaves the arena mapped after that.
+                // SAFETY: The bind closure created `arena` with all buffers of both kinds free and their bytes unborrowed. Refusal of registration teardown keeps `arena` mapped through pool use and release.
                 let (header, receive) = unsafe {
                     (
                         mock::unarmed_pool_over(arena, header, Role::Header),
@@ -478,23 +635,30 @@ fn a_detached_port_s_stalled_stop_contains_the_client_before_the_controller_answ
                 receive.arm();
                 let view = PacketPool::new(arena, PoolKind::PacketReceive, dataplane.reserve);
                 let view = &*Box::leak(Box::new(view.expect("the receive view")));
-                // SAFETY: The arena stays mapped while the burst reads the payload pool's state.
+                // SAFETY: The arena stays mapped while the burst and the pool's release read the payload pool's state.
                 let payload = unsafe { mock::payload_pool_over(arena, dataplane.descriptors) };
                 let pools = [header, payload, receive].map(|mock| {
                     let served = mock.state.role() == Role::Payload;
                     assert!(served || mock.state.pool().claim_served());
-                    &*Box::leak(Box::new(PacketMempool::mocked(mock.mp, mock.state, device)))
+                    PacketMempool::mocked(mock.mp, mock.state, device)
                 });
                 Raised {
                     registration,
                     port,
                     view,
                     pools,
+                    release: mock_released,
                 }
             },
             |at, (_, function)| {
                 if let At::Held = at {
-                    assert_eq!(function.command(), PROBED & !BUS_MASTER);
+                    assert_eq!(function.command(), STOPPED);
+                    let calls = fake.calls();
+                    let undo = [Call::SpdkUnregister, Call::Unmap, Call::ExtmemUnregister];
+                    assert!(
+                        !calls.iter().any(|call| undo.contains(call)),
+                        "the refused undo made a native call: {calls:?}"
+                    );
                     checked.send(()).unwrap();
                 }
             },
@@ -505,4 +669,62 @@ fn a_detached_port_s_stalled_stop_contains_the_client_before_the_controller_answ
         assert_eq!(further, "", "the controller took one request");
         assert!(checked, "the controller answered after the held checks");
     });
+}
+
+/// The recorded ENA port establishes control of the claimed function. `raised_or_held` propagates the registration refusal only after bus mastering reads clear. If the clear fails, `raised_or_held` parks the thread.
+#[test]
+fn a_refused_stage_of_the_bring_up_ends_behind_the_function_s_stop_or_parks_its_thread() {
+    let (host, root) = dataplane_tests::host();
+    let inventory = mappings(false);
+    let recorded = inventory.eni.as_ref().map(|binding| &binding.eni);
+    let eni = recorded.expect("the fixture records an interface");
+    let (bdf, mac) = (eni.bdf.clone(), eni.mac);
+    dataplane_tests::bound(&host, &bdf, VFIO);
+    for writable in [true, false] {
+        let function = Dir::new(PROBED, Some(false));
+        let (told, heard) = mpsc::channel();
+        let (host, inventory) = (host.clone(), inventory.clone());
+        let path = function.path().to_owned();
+        let stage = thread::spawn(move || {
+            let parks = told.clone();
+            HELD.set(Some(Box::new(move |why: &str| {
+                let _ = parks.send(Err(why.to_owned()));
+            })));
+            let open = |_: &Host, _: &str| match writable {
+                true => Command::file_backed(&path),
+                false => Command::read_only(&path),
+            };
+            let claimed = claim(&host, &inventory, open);
+            let custody = RefCell::new(Custody::default());
+            (custody.borrow_mut()).claim(claimed.expect("the scripted function is claimed"));
+            let port = PortReading::Port(c"net_ena".to_owned(), mac);
+            custody.borrow_mut().record(port);
+            let left = catch_unwind(AssertUnwindSafe(|| {
+                raised_or_held(&custody, || {
+                    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+                    Err::<(), _>(registration_tests::refused(&env, &arena, false).step)
+                })
+            }));
+            let panic = left.err();
+            let text = panic.and_then(|panic| panic.downcast_ref::<String>().cloned());
+            let _ = told.send(Ok(text.unwrap_or_default()));
+        });
+        let ended = heard.recv_timeout(PATIENCE);
+        let ended = ended.expect("the stage's thread tells its end");
+        let expected = match writable {
+            true => (
+                Ok("the bring-up refused at SpdkRegister".to_owned()),
+                STOPPED,
+            ),
+            false => (Err(HELD_IN_REACH.to_owned()), PROBED),
+        };
+        assert_eq!(
+            (ended, function.command()),
+            expected,
+            "a command register that takes a write: {writable}"
+        );
+        // Joining `stage` would block when the failed clear parks the thread.
+        std::mem::forget(stage);
+    }
+    std::fs::remove_dir_all(root).unwrap();
 }
