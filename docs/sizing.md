@@ -693,6 +693,13 @@ since the plan builds it from the units of the largest object. So fewer
 objects rest on the volume than the table above gives, and the plan refuses a
 volume whose units do not hold the mark and one largest object beside it.
 
+Bodies that step up in size meet that wait. In another session's runs on a
+simulated device, an `nvme` volume near full whose bodies stepped from one
+unit to four, alone or by turns with bodies of one unit, published 45 to 69
+in 100 of the offered load for 160 to 270 s behind the step. No PUT was
+refused: each waited at its place for a free run. While bodies of one unit
+still come, the low-unit mark does not mend it.
+
 Where the driver keeps 48 commands, the same owner attaches once and serves
 over the same arena with a table of 48: 36 reads and 11 writes, 36 gets and
 11 puts. Where it keeps 24, the table is 24: 16 reads and 7 writes, 16 gets
