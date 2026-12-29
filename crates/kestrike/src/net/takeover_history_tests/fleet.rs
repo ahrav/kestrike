@@ -8208,6 +8208,10 @@ impl Store for DutyCounted {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 impl crate::storage::store::sim::Armed for DutyCounted {
@@ -8274,6 +8278,10 @@ impl<S: Store> Store for HostOut<S> {
 
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
     }
 }
 

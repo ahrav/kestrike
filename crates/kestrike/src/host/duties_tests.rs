@@ -1781,6 +1781,10 @@ impl Store for Gated {
     fn namespace(&self) -> Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 /// STORE-OFF-POLL: the owner completes six GETs while the lane thread waits for release on its first store request.

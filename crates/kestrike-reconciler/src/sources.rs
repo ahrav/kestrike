@@ -341,6 +341,10 @@ impl<X: Exchange, C: FnMut() -> io::Result<u64>> Exchange for Noted<X, C> {
     fn namespace(&self) -> Namespace {
         self.exchange.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.exchange.request_us()
+    }
 }
 
 pub struct Timed<L, C> {

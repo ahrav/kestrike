@@ -2222,6 +2222,10 @@ impl Store for Unreachable {
     fn namespace(&self) -> Namespace {
         Namespace::new([7; 16]).expect("a namespace")
     }
+
+    fn request_us(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// A watermark log that holds an empty watermark and takes every record.

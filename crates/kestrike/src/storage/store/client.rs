@@ -1063,6 +1063,10 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.store.call_times()
     }
 
+    pub(crate) fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
+    }
+
     /// During `step`, the client uses ASK-GIVES-WAY for each exact-version write. The scope ends when `step`
     /// returns or unwinds.
     pub(crate) fn asking<T>(&mut self, step: impl FnOnce(&mut Self) -> T) -> T {

@@ -533,6 +533,10 @@ impl crate::storage::store::Store for Answering {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 /// What one requested tenure did and left.
@@ -4234,6 +4238,10 @@ impl crate::storage::store::Store for Parking {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 fn end_again(store: &crate::storage::store::sim::Shared) {
@@ -5115,6 +5123,10 @@ impl crate::storage::store::Store for Releasing {
 
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
     }
 }
 

@@ -438,6 +438,10 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
     fn call_bytes(&self) -> usize {
         CALL_BYTES
     }
+
+    fn request_us(&self) -> Option<u64> {
+        Some(micros(self.client.deadline()))
+    }
 }
 
 impl<W: Wire, C: Clock> Table<W, C> {

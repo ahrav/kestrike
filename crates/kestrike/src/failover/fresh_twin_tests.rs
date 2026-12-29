@@ -163,6 +163,10 @@ impl Store for Seam<Shared> {
     fn namespace(&self) -> Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 impl ControlPlane for Seam<Plane> {

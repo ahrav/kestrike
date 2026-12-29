@@ -2793,6 +2793,10 @@ impl crate::storage::store::Store for AtShardWrites {
         }
         self.inner.write(key, write)
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 struct Enrolled {

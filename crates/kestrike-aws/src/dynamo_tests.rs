@@ -2170,6 +2170,10 @@ impl<X: Exchange> Exchange for Compared<X> {
     fn namespace(&self) -> Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 /// VOLUME-MEMO over the production table: a volume record that names its shard, stored through the production
@@ -2881,6 +2885,79 @@ fn a_short_ask_ends_at_250_ms_and_its_second_ask_takes_the_rest_of_the_second_fo
     }
     assert_ne!(sent[0]["Item"]["wid"], sent[1]["Item"]["wid"]);
     assert_eq!(fake.commits().len(), 2, "the seeded item and one commit");
+}
+
+/// The modeled store replies at send time + `after` if that time is at or before the deadline; otherwise the request
+/// ends silently. `took` records the modeled duration of each call.
+struct AnswersAfter {
+    table: FakeTable,
+    after: Duration,
+    took: Arc<Mutex<Vec<Duration>>>,
+}
+
+impl Wire for AnswersAfter {
+    fn send(&self, request: &Request<'_>, deadline: Instant) -> Result<Reply, Lost> {
+        let left = deadline.saturating_duration_since(Instant::now());
+        self.took.lock().unwrap().push(self.after.min(left));
+        if self.after <= left {
+            return self.table.send(request, deadline);
+        }
+        Err(Lost {
+            at: LostAt::Exchange,
+            step: None,
+            kind: std::io::ErrorKind::TimedOut,
+        })
+    }
+}
+
+#[test]
+fn a_store_that_answers_in_900_ms_passes_a_stated_500_ms_only_where_the_class_keeps_its_own_second()
+{
+    use kestrike::storage::store::{Ask, Pace};
+    let stated = Duration::from_millis(500);
+    let owned = DYNAMODB.within(500_000).expect("a second ask has 250 ms");
+    let called = |deadline: Duration, asks: &[Ask]| {
+        let fake = FakeTable::new();
+        fake.seed("shard#7", 4, b"old", [9; 16]);
+        let took = Arc::new(Mutex::new(Vec::new()));
+        let wire = AnswersAfter {
+            table: fake,
+            after: Duration::from_millis(900),
+            took: Arc::clone(&took),
+        };
+        let mut table = table_at(wire, "fake", deadline);
+        let write = step();
+        let asked = [("shard#7".to_owned(), &write)];
+        let ends: Vec<_> = (asks.iter())
+            .map(|ask| table.write_asked(&asked, *ask))
+            .collect();
+        let took = took.lock().unwrap().clone();
+        (
+            ends,
+            took,
+            kestrike::storage::store::dynamo::Exchange::request_us(&table),
+        )
+    };
+    let (ends, took, states) = called(DYNAMODB.deadline, &[Ask::Full]);
+    assert_eq!(ends[0].0, [Ok(Version::new(5).unwrap())]);
+    assert!(took[0] > stated, "the call passes the 500 ms: {took:?}");
+    assert_eq!(states, Some(1_000_000));
+    let (ends, took, states) = called(owned.deadline, &[Ask::Full]);
+    assert_eq!(ends[0].0, [Err(Fault::Transport)], "unknown");
+    assert!(took[0] <= stated, "{took:?}");
+    assert_eq!(states, Some(500_000));
+    let (ends, took, _) = called(owned.deadline, &[Ask::Short, Ask::Rest]);
+    assert_eq!(
+        ends,
+        [
+            (vec![Err(Fault::Transport)], Pace::Silent),
+            (vec![Err(Fault::Transport)], Pace::Slow)
+        ]
+    );
+    assert!(
+        took[0] <= crate::ASK && took[1] <= stated,
+        "both asks end inside the stated 500 ms of the first one's start: {took:?}"
+    );
 }
 
 #[test]

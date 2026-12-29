@@ -11477,6 +11477,10 @@ impl crate::storage::store::Store for Partition {
         }
         self.store.write(key, write)
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
+    }
 }
 
 /// With the store double partitioned, an owner turn keeps serving: a hit returns the published bytes and a FILL

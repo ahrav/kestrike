@@ -92,6 +92,10 @@ impl Store for Held {
     fn namespace(&self) -> Namespace {
         Namespace::new([1; 16]).unwrap()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        None
+    }
 }
 
 struct Unmarked;

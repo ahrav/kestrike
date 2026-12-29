@@ -8043,6 +8043,10 @@ impl crate::storage::store::Store for Outrun {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.0.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.0.request_us()
+    }
 }
 
 #[test]
@@ -8136,6 +8140,10 @@ fn a_create_whose_hold_barrier_fails_at_its_read_reports_no_store_write() {
 
         fn namespace(&self) -> crate::failover::records::Namespace {
             self.0.namespace()
+        }
+
+        fn request_us(&self) -> Option<u64> {
+            self.0.request_us()
         }
     }
     for unread in [false, true] {
@@ -17003,6 +17011,10 @@ fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_o
 
         fn namespace(&self) -> crate::failover::records::Namespace {
             self.0.namespace()
+        }
+
+        fn request_us(&self) -> Option<u64> {
+            self.0.request_us()
         }
     }
     let gate = &StandbyGate::qualified();

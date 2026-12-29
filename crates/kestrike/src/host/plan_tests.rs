@@ -2813,6 +2813,10 @@ impl Store for Slow {
     fn namespace(&self) -> Namespace {
         self.store.lock().unwrap().namespace
     }
+
+    fn request_us(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// Waits until [`ROUND_US`] of real time have passed since `last`, the start of the previous round. Returns the

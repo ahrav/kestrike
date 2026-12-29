@@ -18,6 +18,13 @@ pub struct Service {
     pub body_cap: usize,
 }
 
+impl Service {
+    pub fn within(self, deadline_us: u64) -> Option<Self> {
+        let deadline = Duration::from_micros(deadline_us).min(self.deadline);
+        (deadline > ASK).then_some(Self { deadline, ..self })
+    }
+}
+
 pub const DYNAMODB: Service = Service {
     name: "dynamodb",
     deadline: Duration::from_secs(1),

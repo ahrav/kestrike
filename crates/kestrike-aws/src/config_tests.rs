@@ -84,3 +84,29 @@ fn the_shipped_services_carry_their_deadlines_and_reply_caps() {
         }
     );
 }
+
+#[test]
+fn a_service_within_a_store_deadline_ends_its_calls_there_and_keeps_time_for_a_second_ask() {
+    let within = |us| {
+        DYNAMODB
+            .within(us)
+            .map(|service| service.deadline.as_micros())
+    };
+    assert_eq!(
+        [833_333, 1_000_000, 2_000_000].map(within),
+        [Some(833_333), Some(1_000_000), Some(1_000_000)],
+        "an owner's file shortens the class's deadline and never lengthens it"
+    );
+    assert_eq!(
+        [0, 5_000, 250_000, 250_001].map(within),
+        [None, None, None, Some(250_001)],
+        "a short ask takes 250 ms of the deadline"
+    );
+    assert_eq!(
+        DYNAMODB.within(500_000),
+        Some(Service {
+            deadline: Duration::from_millis(500),
+            ..DYNAMODB
+        })
+    );
+}

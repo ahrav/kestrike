@@ -1175,6 +1175,10 @@ impl Store for LocalStore {
             }
         }
     }
+
+    fn request_us(&self) -> Option<u64> {
+        None
+    }
 }
 
 const SHARD: u32 = 1;
@@ -2065,6 +2069,10 @@ impl Store for Shared {
 
     fn instance(&self) -> Instance {
         self.with(|held| held.store.instance())
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        None
     }
 }
 

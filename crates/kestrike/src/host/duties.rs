@@ -377,8 +377,7 @@ pub enum PeriodRefusal {
 }
 
 impl Periods {
-    /// `store_deadline_us` bounds one store call of the lane: one [`Client`](crate::storage::store::Client) call
-    /// with its one store request and the watermark-log write that follows a raised mark. `listing_deadline_us`
+    /// `listing_deadline_us`
     /// bounds one [`ControlPlane::attachments`](crate::failover::attachments::ControlPlane::attachments) call. The
     /// refusals keep POLL-WITHIN-WINDOW, and the upper bound on the listing period keeps the span a poll holds a
     /// listing below [`LISTING_HOLD_US`]: a poll's volume read follows the request of the listing it judges by at

@@ -1128,6 +1128,10 @@ impl Store for Throttling {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 const BILLED: u64 = 40;

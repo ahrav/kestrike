@@ -140,6 +140,10 @@ impl Store for Locked {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.store.lock().unwrap().namespace
     }
+
+    fn request_us(&self) -> Option<u64> {
+        None
+    }
 }
 
 #[derive(Clone, Default)]

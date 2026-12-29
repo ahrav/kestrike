@@ -3192,6 +3192,10 @@ impl Store for Unwinding {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.0.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.0.request_us()
+    }
 }
 
 /// A restart that unwinds fails the run. `host::recover` contains the unwind of the first cell's owner, whose store

@@ -601,6 +601,10 @@ impl Store for Calls {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.0.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.0.request_us()
+    }
 }
 
 /// A batch of two page writes reaches the store as one `write_all` call of two writes. Page 0's write is stale and
@@ -661,6 +665,10 @@ impl Store for Short {
 
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.0.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.0.request_us()
     }
 }
 
@@ -748,6 +756,10 @@ impl Exchange for Replies {
 
     fn namespace(&self) -> crate::failover::records::Namespace {
         super::sim::NAMESPACE
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        None
     }
 }
 

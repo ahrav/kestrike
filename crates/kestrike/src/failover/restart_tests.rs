@@ -2000,6 +2000,10 @@ impl crate::storage::store::Store for Skewed {
             (outcome, _) => outcome,
         }
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.0.request_us()
+    }
 }
 
 #[test]

@@ -375,6 +375,10 @@ impl Store for Parking {
     fn namespace(&self) -> Namespace {
         self.double.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.double.request_us()
+    }
 }
 
 /// What the driver acts on: it takes each part from here at each call and holds a borrow of none.

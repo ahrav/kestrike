@@ -881,6 +881,10 @@ impl Store for MovedBehindWrite {
     fn namespace(&self) -> Namespace {
         AsReconciler(self.store.clone()).namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        AsReconciler(self.store.clone()).request_us()
+    }
 }
 
 #[test]
