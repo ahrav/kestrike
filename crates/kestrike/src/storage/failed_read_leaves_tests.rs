@@ -184,6 +184,46 @@ fn an_object_whose_command_fails_twice_on_a_one_copy_kind_leaves_and_its_units_a
     }
 }
 
+#[test]
+fn a_place_whose_reads_failed_twice_is_free_again_behind_a_full_hold_set_and_stops_no_fill() {
+    use super::extent::HOLD_LIMIT;
+    use super::owner_fixture::fill_holds;
+    let storage = storage();
+    let buffers = arena();
+    let _kind = held(DeviceKind::Nvme);
+    let mut dev = Device::new(&storage, &buffers);
+    let free = storage
+        .domain_report()
+        .expect("a watched storage")
+        .free_units;
+    let lease = published(&storage, &mut dev, &key(1), 0, &bytes(PAYLOAD, 1));
+    let extent = held_units(&storage, lease.id());
+    fill_holds(&storage, HOLD_LIMIT);
+    let from = reads(&dev.control).len();
+    dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
+    let ends = run(&mut dev, from, |at| {
+        (at < 2).then_some(Fault::Status(UNRECOVERED))
+    });
+    assert_eq!(ends, [ReadStatus::DeviceError], "premise");
+    drop(lease);
+    for _ in 0..8 {
+        maintain(&storage);
+        settle(&mut dev.volume, &dev.control);
+    }
+    assert!(missing(&storage, 1), "premise: the object left");
+    let report = storage.pool_report().expect("a live storage");
+    assert_eq!((report.holds_refused, report.kept_units), (0, 0));
+    let read = storage.domain_report().expect("a watched storage");
+    assert_eq!(read.free_units, free, "the place is free again");
+    let next = published(&storage, &mut dev, &key(2), 0, &bytes(PAYLOAD, 2));
+    assert_eq!(
+        held_units(&storage, next.id()),
+        extent,
+        "the next fill takes the place"
+    );
+    assert_eq!(dev.read(&next), bytes(PAYLOAD, 2));
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Wrong {
     Chunk,
@@ -1184,4 +1224,55 @@ fn ten_least_calls_run_each_stage_while_a_read_fails_twice_ahead_of_each_call() 
     assert_eq!(evicted, 10);
     assert!((1..=10).all(|n| missing(&storage, n)));
     settle(&mut dev.volume, &dev.control);
+}
+
+#[test]
+fn a_second_failure_that_finds_one_entry_free_is_counted_and_the_object_leaves_at_its_next() {
+    use super::extent::ExtentLocator;
+    use super::failed_writes::FAILED_WRITE_LIMIT;
+    let storage = storage();
+    let buffers = arena();
+    let _kind = held(DeviceKind::Nvme);
+    let mut dev = Device::new(&storage, &buffers);
+    let lease = published(&storage, &mut dev, &key(1), 0, &bytes(PAYLOAD, 1));
+    let extent = held_units(&storage, lease.id());
+    let table = &storage.live_pool().unwrap().failed_writes;
+    let far = |n: u64| ExtentLocator::new((1 << 20) + n, 1).unwrap();
+    for n in 1..FAILED_WRITE_LIMIT as u64 {
+        assert!(table.record(far(n)), "premise: entry {n}");
+    }
+    for (refused, room) in [(1, false), (1, true)] {
+        if room {
+            assert!(table.take(far(0)) && table.take(far(1)));
+        }
+        let from = reads(&dev.control).len();
+        dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
+        let ends = run(&mut dev, from, |_| Some(Fault::Status(UNRECOVERED)));
+        assert_eq!(ends, [ReadStatus::DeviceError], "{room}");
+        assert_eq!(dev.volume.report().pairs_refused, refused, "{room}");
+        assert_eq!(table.leaving(0).is_some(), room, "{room}");
+        if !room {
+            assert!(
+                table.record(far(0)),
+                "the free entry takes a failed write's range: a table that keeps the read's range alone drops it"
+            );
+            assert_eq!(maintain(&storage).evicted, 0);
+            assert!(!missing(&storage, 1), "the object stays");
+        }
+    }
+    drop(lease);
+    assert_eq!(maintain(&storage).evicted, 1);
+    assert!(missing(&storage, 1));
+    settle(&mut dev.volume, &dev.control);
+    for _ in 0..8 {
+        maintain(&storage);
+    }
+    let (holds, units) = write_holds(&storage);
+    assert_eq!(holds.len(), 1);
+    let (start, len) = holds[0];
+    assert!(
+        extent.0 <= start && start + len <= extent.0 + u64::from(extent.1),
+        "the hold {holds:?} lies in the extent {extent:?}"
+    );
+    assert_eq!(units, len);
 }

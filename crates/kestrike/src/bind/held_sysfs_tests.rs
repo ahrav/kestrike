@@ -480,14 +480,17 @@ fn a_planted_host_at_the_root_directory_runs_the_mount_ties() {
 const ENI_MAC: [u8; 6] = [0x0a, 0x11, 0x22, 0x33, 0x44, 0x55];
 const UNLISTED: i32 = 13;
 const ELSEWHERE: i32 = 14;
+const UNREAD: i32 = 15;
 
 fn listed_past_covered_aliases(fixture: &Fixture) -> i32 {
     if let Err(refused) = own_user_namespace(libc::CLONE_NEWNS) {
         return refused;
     }
-    let listed = || (fixture.host.netdevs_with_mac(ENI_MAC)).is_ok_and(|found| found == ["ens6"]);
-    if !listed() {
-        return UNLISTED;
+    let listed = || (fixture.host.netdevs_with_mac(ENI_MAC)).map(|found| found == ["ens6"]);
+    match listed() {
+        Ok(true) => {}
+        Ok(false) => return UNLISTED,
+        Err(_) => return UNREAD,
     }
     // SAFETY: any thread may call `gettid`, which reads its own thread ID.
     let descriptors = format!("/proc/self/task/{}/fd", unsafe { libc::gettid() });
@@ -500,8 +503,9 @@ fn listed_past_covered_aliases(fixture: &Fixture) -> i32 {
         symlink(&decoy, descriptors.join(descriptor.to_string())).unwrap();
     }
     match listed() {
-        true => 0,
-        false => ELSEWHERE,
+        Ok(true) => 0,
+        Ok(false) => ELSEWHERE,
+        Err(_) => UNREAD,
     }
 }
 
@@ -525,6 +529,10 @@ fn a_class_listing_reads_the_held_directory_where_each_descriptor_alias_reaches_
                 ELSEWHERE => panic!(
                     "each alias of a descriptor reaches an empty decoy, and the listing no longer \
                      names the device of the held class directory"
+                ),
+                UNREAD => panic!(
+                    "a listing of the class ended in an error, ahead of the cover or behind it: \
+                     the copy read no list, which shows neither the device nor its absence"
                 ),
                 code => panic!("the copy exited {code}"),
             }

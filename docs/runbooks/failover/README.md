@@ -560,7 +560,7 @@ every tick, replaces `status.sealed` or removes it when the tick's seal failed,
 and prints one status line, as
 [the reconciler guide](../../agents/reconciler.md#status-output) states. The
 document holds the zone's fields, among them `tick`, `observed_us`,
-`observed_at_us`, `run`, `directory_version`, `directory_read`, `client`,
+`observed_at_us`, `run`, `directory_version`, `directory_read`, `directory_held`, `client`,
 `store_alarm`, `census`, `cap`, `cap_below`, `inflight`, `unit_holders`, `owed`, `holds`, `verdicts`,
 `complete`, `unnamed_volumes`, `gate` and `part`, and one row per shard under `shards`
 (`shard`, `state` and its fields, `blocker`, `limit`, `closed`, `target`,
@@ -585,7 +585,11 @@ the two bounds as the loop uses them. `directory_read` states what became of the
 with the `kind` of the failed open or read
 ([the reconciler guide](../../agents/reconciler.md#status-output) states both). A document carries `run` and
 `directory_read` from `"format": 8` on; a document below it prints `null` for both, and `null` counts for
-nothing. A row's `limit` names
+nothing. `directory_held` states the directory that the run's loop holds behind the tick's read: the `version`
+that it last admitted and the `sha256` of the bytes of that file, or `null` where the run has admitted none. A
+`refused` `directory_read` holds `sha256` as well, the SHA-256 of the bytes that the tick refused, or `null`
+where a check of the file itself refused it ahead of the read. A document carries `directory_held` and that
+`sha256` from `"format": 14` on. A row's `limit` names
 the limit of the configuration that its shard's start or attach step waits
 behind, `AttachStartsPerWindow` or `EnrollInflightMax`, and reads `null` for
 every other row. A shard whose named standby the loop reads silent and whose
@@ -1371,7 +1375,7 @@ step that needs one stops.
 | `{takeover_wait}` | The wait for a standby's takeover: the whole Timeout of step H1 of [RB-blocker](RB-blocker.md), and the time added to `RESTART_GRACE_US` behind a stop in its steps T2 and V2 and in step K2 of [RB-attach-slots](RB-attach-slots.md). | site |
 | `{store_poll}`, `{zone_hold_review}` | Two intervals: between the reads of RB-store-degraded's step 2, and between the reviews of a zone hold. | site |
 | `{handoff_deadline}`, `{stall_window}` | The deadline of a handoff request, and the stall row's window for a zone: six times the zone's configured `report_period_us`, and with another span step 5 of [RB-activation](RB-activation.md) keeps the gate closed. | site |
-| `{wave_hosts}`, `{wave_handoffs}`, `{wave_window_us}`, `{wave_progress_us}`, `{wave_hold_alarm_us}`, `{wave_retry_us}`, `{wave_spacing_us}`, `{wave_authorization_us}` | The wave values of [RB-wave](RB-wave.md): the two caps, the observation window, the progress bound, the bounds of the hold alarm, the retry and the spacing, and the longest life of an authorization. `rollout::Bounds::new` refuses a zero for each but `{wave_spacing_us}`, and a `{wave_progress_us}` at or below `{wave_window_us}`. | site |
+| `{wave_hosts}`, `{wave_handoffs}`, `{wave_window_us}`, `{wave_progress_us}`, `{wave_hold_alarm_us}`, `{wave_retry_us}`, `{wave_spacing_us}`, `{wave_authorization_us}` | The wave values of [RB-wave](RB-wave.md): the two caps, the observation window, the progress bound, the bounds of the hold alarm, the retry and the spacing, and the longest life of an authorization. `rollout::Bounds::new` refuses a zero for each but `{wave_spacing_us}`, a `{wave_progress_us}` at or below `{wave_window_us}` and a `{wave_hold_alarm_us}` below it. | site |
 | `{stall_stop_max}`, `{return_batch}` | Counts: the most other shards of a host that a stop of its owner process may list, and the hosts a zone return starts at a time. | site |
 | `{origin_load_budget}` | The origin request rate a returning zone may add above `{origin_baseline}`. | site |
 | `{security_owner}` | The person who decides that a principal's key is revoked in [RB-client-key](RB-client-key.md), and who holds the principal's new key. | site |
@@ -1676,6 +1680,28 @@ file. Go on from part 4 only behind exit 0 and a first line that names the path 
 and whose phrases are the version from the kept one to the new one, as `version 4 -> 6`, and what the calling step's
 restore names. Then take the repair to its own end, by the baseline of its own part 5.
 
+Parts 4 and 5 hold `$kept` to the running loop. Each reads `{state_dir}/status.json` once and takes `$kept` only where
+that document is of format 14, was written at most three tick periods before the part's read, reads `refused`
+for the very bytes that stand at `{directory_file}`, and states as `directory_held` the SHA-256 of `$kept`. Each also
+refuses a `.version` at or below the refused file's. Every other state ends the part at exit 2 with a `candidate` count
+of 1, and the line in `$refusal` says which, behind
+``refused: `--prior` takes the copy of the directory that the running loop holds while it refuses its directory file, and``:
+
+- ``reads `refused` and its loop holds version <n>, SHA-256 <digest>; the bytes of <path> have SHA-256 <digest>``: `$kept`
+  is another content than the loop holds, as an older kept copy and the copy of a refused file are. The copy to name is
+  the kept copy whose recorded digest is the first of the two, at the version that the line names. With no such copy,
+  escalate, and name no other.
+- ``reads `admitted` and its loop holds ...``: the loop admits the file on disk, and no repair by this rule is due. Take
+  the reading again: a document that counts and reads `admitted` with the version on disk is the edit's first end.
+- `is absent`, or `is late` with both times: no run published there inside three tick periods. Take the reply again,
+  as at the head of this section, and run the part once more only behind `active` under the baseline's `InvocationID`.
+- `refused bytes of SHA-256 <digest>, and {directory_file} holds bytes of SHA-256 <digest>`: the document's tick read an
+  earlier file than the one that stands. Run the part once more behind the next tick's document.
+- `is of format <n>, and this build reads format 14 to 14`: the unit's build writes another format than the installed
+  executable reads, as between an upgrade and the unit's next start. No repair has a base under it: escalate.
+
+The parts read no unit: the reply under the baseline's `InvocationID` stays the operator's own reading.
+
 While the refused file stands at `{directory_file}`, `$kept` is the only file that holds the content the loop last
 admitted. So a stop of a repair, whatever rule calls for it, removes the candidate of the repair's own part 3 alone,
 and `$kept` goes only behind an admission of the repaired version. The repair's `installed` line names a copy of the
@@ -1728,9 +1754,18 @@ The parts change so:
   `uncompared: it passes the directory file's checks, and directory file ... fails one: ...`. Only where that line
   names `{directory_file}` and the error that the journal names, run part 4 again and then part 5, each with
   `--uncompared` and with `--retire <host>` for each host that the candidate lists `retired`, and with no `--lost`:
-  the candidate is compared with no earlier directory, so no file lists a host's earlier state. Go on from part 4 behind
+  the candidate is compared with no earlier directory, so the retirement rule reads no host's earlier state. Go on from part 4 behind
   exit 0, a first line that opens with `zone <number>; ` for `{zone_name}`'s number, and a listing that is the
   approved file's, value by value.
+- Where the failing file's values read, as under an error that opens `refused: ` and names a host or a shard, both
+  parts hold the candidate to that file's hosts. Every host that it lists stays listed, a host that it lists twice once.
+  Every host but the one that the error names keeps its row and both its keys, and the candidate lists no further host.
+  Its `version` lies above the failing file's. A candidate that differs ends at exit 2 with a `candidate` count of 1 and
+  a line that names each host, as `it changes the instance of host 11` or `it leaves out host 13`, and one whose version
+  is not above reads `a repair takes a version above <n>`. Behind either stop, and make the candidate again from the
+  file as found, with the one change that the error names. Where that change belongs to another host than the error
+  names, as where the lower-numbered host of two that share an instance holds the wrong one, this rule gives no repair:
+  keep the unit stopped and escalate.
 - The repair ends at the `installed` line, exit 0 and the digest on disk, as a first file does.
 
 ### The zone's first file
