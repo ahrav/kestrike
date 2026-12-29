@@ -37,11 +37,11 @@ fn rated_lab(keys_max: u64) -> Config {
 /// holds 64 GET places and 24 PUTs, 88, and a session as many; the index holds 48 fill records; the storage
 /// holds 2 x 176 + 16 = 368 lease credits and 177 rights an object; an object of the largest size charges 63
 /// units, so 177 x 63 = 11,151 units stand apart, 2 x 48 x 63 + 1 = 6,049 may stand retired and the low-unit
-/// mark is 1 + 48 x 63 + 6,049 = 9,074; the receive pool holds a window of 16 for each PUT beside its
-/// reserve, 600 + 768 = 1,368; the arena holds 58 pages of 2 MiB; and a turn's maintenance is funded with four
+/// mark is 1 + 48 x 63 + 6,049 = 9,074; the receive pool holds 32 packets for each PUT beside its
+/// reserve, 600 + 1,536 = 2,136; the arena holds 64 pages of 2 MiB; each turn budgets maintenance work equal to four
 /// times the storage's least work. A volume of 98,303 slots keeps 95 free and takes 47 PUTs with 49 writes in
-/// a table of 180. The lab's 1,088 slots keep 64 free and take 32 PUTs in a table of 192, with the receive
-/// pool of 1,112 and the arena of 56 pages that plan held before. With no rate stated the volume of 98,304
+/// a table of 180. The lab's 1,088 slots keep 64 free and take 32 PUTs in a table of 192, with a receive
+/// pool of 1,624 and an arena of 60 pages. With no rate stated the volume of 98,304
 /// slots holds the `ebs` shape of 16 commands with 4 PUTs and the least maintenance work. The layout is the
 /// same with the rate and without it.
 ///
@@ -103,9 +103,9 @@ fn a_rated_plan_takes_48_puts_over_98_304_slots_47_over_one_slot_fewer_and_32_ov
     let pool = |kind| (arena.pool(kind).count, arena.pool(kind).buffer_len);
     assert_eq!(pool(PoolKind::ReadResponse), (256, 262_144));
     assert_eq!(pool(PoolKind::ReceiveWrite), (96, 262_144));
-    assert_eq!(pool(PoolKind::PacketReceive), (1_368, 16_384));
-    assert_eq!((dataplane.receive, dataplane.reserve), (1_368, 600));
-    assert_eq!(plan.backing(), Ok(58 << 21));
+    assert_eq!(pool(PoolKind::PacketReceive), (2_136, 16_384));
+    assert_eq!((dataplane.receive, dataplane.reserve), (2_136, 600));
+    assert_eq!(plan.backing(), Ok(64 << 21));
 
     let fewer = planned(&rated_lab(KEYS - 1)).expect("98,303 slots plan");
     let shaped = fewer.shaped();
@@ -115,7 +115,7 @@ fn a_rated_plan_takes_48_puts_over_98_304_slots_47_over_one_slot_fewer_and_32_ov
         (47, 49, 180)
     );
     assert_eq!(fewer.index.fills(), [47]);
-    assert_eq!(fewer.dataplane().receive, 600 + 47 * 16);
+    assert_eq!(fewer.dataplane().receive, 600 + 47 * 32);
 
     let lab = planned(&rated_lab(1_024)).expect("the lab's keys plan");
     let shaped = lab.shaped();
@@ -126,7 +126,7 @@ fn a_rated_plan_takes_48_puts_over_98_304_slots_47_over_one_slot_fewer_and_32_ov
     );
     assert_eq!(
         (lab.dataplane().receive, lab.backing()),
-        (1_112, Ok(56 << 21))
+        (1_624, Ok(60 << 21))
     );
     let storage = lab
         .storage(TestPlatform::heap(4096))

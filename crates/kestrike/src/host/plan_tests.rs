@@ -314,16 +314,6 @@ fn the_plan_s_inputs_state_its_storage_s_limits_on_ebs_and_none_where_the_unit_s
     }
 }
 
-/// The lab configuration over an io2 volume of 64,000 operations a second takes every count from the one shape:
-/// a queue of 192 commands leaves 128 reads and 61 writes, 128 GETs and 32 PUTs, whose 32 writes are the most
-/// that stand open. Each figure
-/// is worked by hand from those two. The table holds 128 + 32 = 160 request slots; each of two clients holds
-/// 64 GET places and 16 PUTs, 80, and a session gets as many; the index holds a fill record for each PUT; the
-/// storage holds 2 x 160 + 16 = 336 lease credits and 161 rights an object; an object of the largest size
-/// charges 63 units, so 161 x 63 = 10,143 units stand apart and 2 x 32 x 63 + 1 = 4,033 may stand retired; the
-/// arena holds 64 MiB of read buffers, 256, and 24 MiB of write buffers, 96; and the receive pool holds a
-/// window of 16 for each PUT beside its reserve, 600 + 512. The plan asks the driver for its table. A plan
-/// that kept one of its constants beside the raised table fails at that member.
 #[test]
 fn a_rated_plan_takes_its_slots_shares_fill_records_rights_leases_marks_and_pools_from_the_one_shape()
  {
@@ -383,12 +373,12 @@ fn a_rated_plan_takes_its_slots_shares_fill_records_rights_leases_marks_and_pool
     let pool = |kind| (arena.pool(kind).count, arena.pool(kind).buffer_len);
     assert_eq!(pool(PoolKind::ReadResponse), (256, 262_144));
     assert_eq!(pool(PoolKind::ReceiveWrite), (96, 262_144));
-    assert_eq!(pool(PoolKind::PacketReceive), (1_112, 16_384));
-    assert_eq!((dataplane.receive, dataplane.reserve), (1_112, 600));
+    assert_eq!(pool(PoolKind::PacketReceive), (1_624, 16_384));
+    assert_eq!((dataplane.receive, dataplane.reserve), (1_624, 600));
     assert_eq!(
         dataplane.receive - dataplane.reserve,
-        32 * 16,
-        "an ebs volume joins its writes, so each upload stages its window of 16 packets and lends none"
+        32 * 32,
+        "each of the 32 uploads lends a packet for each of the 32 fragments of the largest record"
     );
     // One client holds every GET place and half the PUTs.
     let mut alone = config.clone();
@@ -571,7 +561,8 @@ fn the_plan_of_a_rotating_disk_holds_a_window_of_data_buffers_for_each_put_and_l
     };
     assert!(joining.shape.write_join > 0, "the volume joins its writes");
     let pool = |kind, plan: &Plan, shaped: &Shaped| {
-        receive(shaped, &plan.grant(), AttachShape::facts(kind).puts)
+        let row = AttachShape::facts(kind);
+        receive(shaped, &plan.grant(), row.puts, row.lends_large)
     };
     let joined = pool(DeviceKind::Hdd, &rotating, &joining);
     assert_eq!(
@@ -600,6 +591,45 @@ fn the_plan_of_a_rotating_disk_holds_a_window_of_data_buffers_for_each_put_and_l
         ),
         (0, 1_624),
         "the lending share of data buffers for 32 PUTs beside the reserve"
+    );
+}
+
+/// With only large PUTs, the EBS receive pool holds max(1,024, 600 + 32 * PUT count) buffers: 600 for the reserve and 32 per PUT for lending.
+#[test]
+fn the_plan_of_an_ebs_volume_holds_the_data_buffers_its_large_puts_lend_from() {
+    let plan = planned_on(&configured(), DeviceKind::Ebs).expect("the configuration plans");
+    assert!(
+        plan.shaped().shape.write_join > 0,
+        "the volume joins its writes"
+    );
+    let dataplane = plan.dataplane();
+    let data = dataplane.receive - dataplane.reserve;
+    let put = plan.owner.put;
+    let large = u64::from(put.puts - put.small_puts);
+    assert!(
+        32 * large + 2 * u64::from(put.small_puts) <= u64::from(data)
+            && put.lends(data, 8192)
+            && plan.lends(),
+        "{data} data buffers for {large} large PUTs and {} small ones",
+        put.small_puts
+    );
+    let row = AttachShape::facts(DeviceKind::Ebs);
+    let counts = [4, 23, 32, 48].map(|puts| {
+        let shaped = Shaped {
+            write_buffers: 2 * puts,
+            small_puts: 0,
+            ..plan.shaped()
+        };
+        let grant = crate::storage::HostGrant {
+            free_slots: Some(2 * puts),
+            ..plan.grant()
+        };
+        receive(&shaped, &grant, row.puts, row.lends_large)
+    });
+    assert_eq!(
+        counts,
+        [1_024, 1_336, 1_624, 2_136],
+        "the pool where the write buffers and the free slots back 4, 23, 32 and 48 large PUTs"
     );
 }
 
@@ -5969,7 +5999,7 @@ fn an_ebs_plan_holds_its_small_puts_beside_4_large_ones_with_no_stated_rate_and_
     assert_eq!(pool(PoolKind::ReceiveSmall), (252, 16_384));
     assert_eq!(
         pool(PoolKind::PacketReceive),
-        (600 + 4 * 16 + 252 * 2, 16_384)
+        (600 + 4 * 32 + 252 * 2, 16_384)
     );
     let marks = plan.storage.volume().maintenance;
     let marks = marks.expect("the plan's watermarks");
@@ -5997,7 +6027,7 @@ fn an_ebs_plan_holds_its_small_puts_beside_4_large_ones_with_no_stated_rate_and_
     assert_eq!(pool(PoolKind::ReceiveSmall), (208, 16_384));
     assert_eq!(
         pool(PoolKind::PacketReceive),
-        (600 + 48 * 16 + 208 * 2, 16_384)
+        (600 + 48 * 32 + 208 * 2, 16_384)
     );
     let rows = [
         (Classed::Ebs, 1_024, (4, 0)),
@@ -9985,7 +10015,7 @@ fn the_plan_admits_a_sizing_at_an_engine_bytes_of_its_charge_and_refuses_it_one_
         "needs more than one owner or a larger `engine_bytes`, which the host's memory bounds";
     assert!(past.refusal.contains(lifted), "{}", past.refusal);
     let most = keyed(1_834_944, ENGINE_BYTES).expect("the default's most keys");
-    assert_eq!(most.budgets(), 3_061_870_620);
+    assert_eq!(most.budgets(), 3_061_871_940);
     let plan = keyed(1_835_008, 303_971_664).expect("the sizing plans at its charge");
     assert_eq!(plan.storage.engine_budget().limit(), 303_971_664);
     let start = plan.allowance() as u64;
@@ -10027,7 +10057,7 @@ fn the_capture_s_headroom_stands_at_one_gib_under_the_absent_key_the_start_s_all
     // share beside the entries' terms.
     assert_eq!(
         found,
-        [1_719_587_740, 1_713_543_201, 1_709_054_521, 1_709_054_521]
+        [1_719_589_060, 1_713_543_201, 1_709_054_521, 1_709_054_521]
     );
     let small = sized(1 << 30, KIB, 100_000).expect("the sizing plans");
     let flat = (small.allowance(), small.headroom(), small.budgets());

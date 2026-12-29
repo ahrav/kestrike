@@ -276,13 +276,13 @@ start the records of 1,027 blocks a suffix and no coverage, and its
 allowance stood at 1,073,741,824 bytes for every sizing the absent
 `engine_bytes` admits.
 On a volume of 64 GiB with objects of 1,024 bytes the allowance is
-1,073,741,824 bytes at 4,096 keys and at 93,000, 1,418,055,589 at 1,000,000
+1,073,741,824 bytes at 4,096 keys and at 93,000, 1,418,056,909 at 1,000,000
 and 1,713,291,864 at 1,817,612, the most keys the absent `engine_bytes`
 admits there.
 An owner of 93,000 keys or fewer asks what it asked under the earlier
 charge.
-28 owners of 1,000,000 keys ask 9,640,785,420 bytes more for their starts
-than under that charge, and 219 such owners 75,404,714,535.
+28 owners of 1,000,000 keys ask 9,640,822,380 bytes more for their starts
+than under that charge, and 219 such owners 75,405,003,615.
 
 An owner's process allocates a pass's memory and writes each page of it ahead
 of its read of its role, and a tenure keeps it from pass to pass: the copy in
@@ -465,8 +465,8 @@ each takes:
   bound a role's charges at 2,415,919,104 bytes together, and the hugepages
   stand beside that sum. Near the most keys of the first table a warm
   start's charges pass the start budget: at 1,834,944 keys of 1,024 bytes
-  on 1 GiB the start's allowance is 1,719,587,740 bytes and the three
-  budgets hold 3,061,765,020 bytes. A larger owner's three budgets are larger, and so
+  on 1 GiB the start's allowance is 1,719,589,060 bytes and the three
+  budgets hold 3,061,766,340 bytes. A larger owner's three budgets are larger, and so
   is the start budget of an owner whose entries, beside a full delta region
   and the coverage's share, lift a warm start's charges
   past that size ([A larger owner](#a-larger-owner)). An owner's coverage stands beside both: at most
@@ -664,7 +664,7 @@ of 192 commands: 128 for reads, 61 for writes, 1 for the metadata command and
 slots, and gives each of two clients a share of 80 and a session 80 slots.
 At most 32 writes stand open at the device at once, one for each put. Its
 arena holds 256 read buffers and 96 write buffers of 262,144 bytes, 16
-maintenance buffers and 1,112 receive buffers: 117,440,512 bytes, 56 pages of
+maintenance buffers and 1,624 receive buffers: 125,829,120 bytes, 60 pages of
 2 MiB.
 
 It keeps free what its stated bytes fill in 80 ms, the time in which a removed
@@ -696,8 +696,8 @@ since its 48 puts take 48 of the 96 write buffers and leave the write
 commands the other 48. It holds 176 request slots, gives each of two
 clients a share of 88, 24 of them for the client's puts, and a session 88
 slots, and at most 48 writes stand open at the device at once. Its arena
-holds 1,368 receive buffers where the smaller volume's holds 1,112:
-121,634,816 bytes, 58 pages of 2 MiB. From 67,584 slots on a volume keeps
+holds 2,136 receive buffers where the smaller volume's holds 1,624:
+134,217,728 bytes, 64 pages of 2 MiB. From 67,584 slots on a volume keeps
 more than its 64 spare slots free, and the count rises with them, a put for
 each 2,048 slots, to the 48 of 98,304 slots. A volume's layout is the same
 under each count: every layout holds its 64 spare slots. Where the table
@@ -915,7 +915,7 @@ device at once, under the 39 write slots and the metadata slot. Its arena holds 
 of 2 MiB. With one client, 1,024 keys and an `object_bytes` of 253,888 on a
 volume of 1 GiB, an owner on `hdd` charges 82,825,392 bytes inside its
 start's allowance for the arena, a cold attach, the endpoint, the native
-stages and the capture's side list, where one on `ebs` charges 58,984,880;
+stages and the capture's side list, where one on `ebs` charges 59,005,848;
 the charge grows with `keys_max`.
 
 Each of the 32 puts on `hdd` has a waiting place for a free run of units and
@@ -928,7 +928,7 @@ for each of two clients. Its arena then holds a small buffer of 16,384
 bytes for each small put and 1,560 receive buffers in all, and its low-unit
 mark is 19,284 units.
 An owner on `ebs` holds small puts by the same rule beside its 4: 252 of them from 581,568 keys on, where
-its arena holds 1,168 receive buffers and takes 50,331,648 bytes, 24 pages
+its arena holds 1,232 receive buffers and takes 50,331,648 bytes, 24 pages
 of 2 MiB. A plan that states its rates holds them beside its puts, one for
 each two free slots past the 64 spare ones and past those its puts take, up
 to 256 puts in all. Beside the 48 puts of the driver's whole queue that is

@@ -992,7 +992,8 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         let (segment, chunk) = (volume.segment_len(), layout.chunk_len() as usize);
         let lends = self.object.geometry.extents() == 1
             && segment >= 2 * chunk
-            && segment.is_multiple_of(chunk);
+            && segment.is_multiple_of(chunk)
+            && volume.takes_pieces(self.object.units());
         let first = layout.chunk(0).filter(|_| lends)?;
         Some((first.end - first.start) as usize)
     }
@@ -1316,7 +1317,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         let unit = IO_UNIT as u32;
         let (offset, span) = piece.span();
         let layout = self.extent.layout;
-        let joins = volume.joins_writes();
+        let joins = volume.joins_writes() && !volume.lists(self.object.units());
         let fronts = self.received == 0
             && !joins
             && layout.chunk_count() > 1
