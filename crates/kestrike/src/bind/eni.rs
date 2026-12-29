@@ -2400,7 +2400,7 @@ fn answers_on(entry: &listing::Neighbor<'_>, netdev: &str) -> bool {
 /// every one that no such entry stands. One run of `ip IP_LOOKUPS` makes
 /// one request for each hop, by the hop's address and the device
 /// (`RTM_GETNEIGH` with `NTF_PROXY`, no dump), which the kernel answers
-/// from one walk of the address's bucket under the table's lock: with the
+/// from one walk of the address's bucket, with no reply to resume: with the
 /// entry of the device or of none, and with `ENOENT` where neither stands,
 /// so an entry of another device alone reads as not found. The tool
 /// resolves the device's name once in a run and asks for each hop of the
