@@ -257,6 +257,7 @@ fn a_state_is_one_known_word_or_no_member_and_a_proxy_member_refuses() {
         );
         assert!(kernel.solicits.borrow().is_empty(), "{proxy}");
         assert_eq!(kernel.runs.borrow()[runs..], READ, "{proxy}");
+        assert!(kernel.lookups.borrow().is_empty(), "{proxy}");
     }
 }
 
@@ -413,6 +414,7 @@ fn an_entry_outside_its_row_refuses_the_read() {
         fixture.host.next_hops(&kernel, &eni, &[HOP]),
         Err(EniError::Neighbor(HOP))
     );
+    assert!(kernel.lookups.borrow().is_empty());
 }
 
 /// An output outside the closed form refuses the read with `neighbors` and
@@ -613,13 +615,17 @@ fn an_entry_of_the_proxy_listing_without_the_proxy_member_refuses_the_read() {
         fixture.host.next_hops(&kernel, &eni, &[HOP]),
         Err(EniError::Neighbor(HOP))
     );
+    assert!(kernel.lookups.borrow().is_empty());
 }
 
 /// A proxy entry refuses its hop whether or not the hop already holds a
 /// MAC: a hop that the first read of a resolution resolved is refused by
 /// the proxy entry a later read lists for it, in the proxy listing and,
 /// with the member on the hop's own entry, in the ordinary one. The later
-/// read runs for the second hop, which the resolution solicits.
+/// read runs for the second hop, which the resolution solicits. An entry
+/// of the proxy listing refuses ahead of that read's lookup, so the first
+/// read's run of lookups is the one made; the member on the ordinary
+/// entry refuses behind the later read's lookup, the second run.
 #[test]
 fn a_proxy_entry_refuses_a_hop_that_an_earlier_read_resolved() {
     let own = table(&[reachable()]);
@@ -652,6 +658,8 @@ fn a_proxy_entry_refuses_a_hop_that_an_earlier_read_resolved() {
             "{line}"
         );
         assert_eq!(*kernel.solicits.borrow(), ["10.0.1.1 dev ens6"], "{line}");
+        let lookups = if line == READ[0] { 1 } else { 2 };
+        assert_eq!(kernel.lookups.borrow().len(), lookups, "{line}");
     }
 }
 
@@ -700,6 +708,7 @@ fn an_address_twice_in_one_listing_refuses_the_read() {
         fixture.host.next_hops(&kernel, &eni, &[HOP]),
         Err(EniError::Neighbor(HOP))
     );
+    assert!(kernel.lookups.borrow().is_empty());
     assert_eq!(resolved(&pair(&own, &elsewhere)), (Ok(vec![(HOP, MAC)]), 0));
 }
 
@@ -737,6 +746,7 @@ fn a_proxy_entry_refuses_its_hop_where_it_names_the_eni_s_device_or_none() {
         );
         assert!(kernel.solicits.borrow().is_empty(), "{proxies}");
         assert_eq!(kernel.runs.borrow()[runs..], READ, "{proxies}");
+        assert!(kernel.lookups.borrow().is_empty(), "{proxies}");
     }
     for proxies in [String::new(), of("ens7"), of("ens60") + &of("ens7")] {
         let (fixture, kernel, eni) = listed(&json(&proxies), &own);

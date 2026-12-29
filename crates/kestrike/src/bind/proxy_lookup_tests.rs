@@ -79,9 +79,12 @@ fn lookup(hops: &[Ipv4Addr]) -> String {
 /// inside or behind the not-found, a part of the not-found alone, the
 /// not-found of another command or of the ordinary table, a success that
 /// printed no entry of the hop, and a run that was stopped or never
-/// started. Each refuses the read with `neighbors`, with nothing
-/// solicited. The two controls are the not-found, which leaves the hop its
-/// MAC, and the entry itself, which refuses the hop by name.
+/// started. The text of the not-found is the tool's answer only as the
+/// text of a failed exit: under an error of another kind, as one of the
+/// runner's own, it shows nothing. Each refuses the read with `neighbors`,
+/// with nothing solicited. The two controls are the not-found, which
+/// leaves the hop its MAC, and the entry itself, which refuses the hop by
+/// name.
 #[test]
 fn a_lookup_that_ends_in_anything_but_the_hop_s_not_found_or_its_entry_refuses_the_read() {
     let [hop, ..] = HOPS;
@@ -116,6 +119,7 @@ fn a_lookup_that_ends_in_anything_but_the_hop_s_not_found_or_its_entry_refuses_t
         format!("{words}\nMessage truncated\n{number}"),
         format!("{absent}Message truncated\n"),
         format!("{absent}{}", not_found(2)),
+        format!("{absent}{absent}"),
     ];
     let printed = [
         String::new(),
@@ -134,9 +138,12 @@ fn a_lookup_that_ends_in_anything_but_the_hop_s_not_found_or_its_entry_refuses_t
         io::ErrorKind::InvalidData,
         io::ErrorKind::NotFound,
     ];
+    let told = [io::ErrorKind::InvalidData, io::ErrorKind::TimedOut]
+        .map(|kind| Err(io::Error::new(kind, absent.clone())));
     let ends = (said.iter().map(|said| failed(said)))
         .chain(printed.map(Ok))
-        .chain(kinds.map(|kind| Err(kind.into())));
+        .chain(kinds.map(|kind| Err(kind.into())))
+        .chain(told);
     for end in ends {
         let shown = format!("{end:?}");
         assert_eq!(
@@ -161,7 +168,11 @@ fn a_lookup_that_ends_in_anything_but_the_hop_s_not_found_or_its_entry_refuses_t
 /// whose every command succeeded and whose output is not one array for
 /// each hop with that hop's own entry: an array too few, the entries in
 /// another order, an array of no entry, and an entry of another device.
-/// Each refuses with `neighbors` on that one run.
+/// Each refuses with `neighbors` on that one run. So do the three rows of
+/// a failed run whose text holds the not-found pairs in another order, or
+/// one pair twice, in the place of a pair or beside all three: a read that
+/// took the pairs as a set of numbers would resolve the three hops of the
+/// first, and ask once more behind the second.
 #[test]
 fn a_lookup_of_several_hops_names_the_first_hop_with_an_entry() {
     let [_, second, third] = HOPS;
@@ -176,6 +187,11 @@ fn a_lookup_of_several_hops_names_the_first_hop_with_an_entry() {
             .collect::<String>())
     };
     let unreadable = || Err(EniError::Unverifiable("neighbors"));
+    let said = |numbers: &[usize]| {
+        Err(io::Error::other(
+            numbers.iter().map(|&at| not_found(at)).collect::<String>(),
+        ))
+    };
     let rows = [
         (
             vec![second],
@@ -202,6 +218,9 @@ fn a_lookup_of_several_hops_names_the_first_hop_with_an_entry() {
             &twice[..1],
         ),
         (vec![], Some(gone), unreadable(), &twice[..]),
+        (vec![], Some(said(&[2, 1, 3])), unreadable(), &twice[..1]),
+        (vec![], Some(said(&[1, 1, 3])), unreadable(), &twice[..1]),
+        (vec![], Some(said(&[1, 1, 2, 3])), unreadable(), &twice[..1]),
         (
             vec![],
             Some(Ok(found(HOPS[0], "ens6") + &found(second, "ens6"))),
@@ -277,6 +296,47 @@ fn a_later_read_s_lookup_refuses_a_hop_that_an_earlier_read_resolved() {
         );
         assert_eq!(kernel.lookups.borrow()[..], *lookups, "{arrives}");
         assert_eq!(*kernel.solicits.borrow(), ["10.0.1.1 dev ens6"]);
+    }
+}
+
+/// The lookup stands behind both listings. The hop's proxy entry arrives
+/// while `ip` lists the ordinary entries, behind the proxy listing, which
+/// printed none: the lookup alone can show it, and the read refuses the
+/// hop by name, with nothing solicited. A read that looked the hop up
+/// ahead of the ordinary listing and took that answer behind it would
+/// resolve the hop from its reachable entry, as the control does, in
+/// which no entry arrives. The device does not change in either row.
+#[test]
+fn a_proxy_entry_that_arrives_between_the_listings_and_the_lookup_refuses_its_hop() {
+    let [hop, ..] = HOPS;
+    for (arrives, answer) in [
+        (true, Err(EniError::Neighbor(hop))),
+        (false, Ok(vec![(hop, mac(hop).0)])),
+    ] {
+        let (fixture, kernel, eni) = unlisted(&[hop]);
+        let root = fixture.root.clone();
+        let arrive = Box::new(move || {
+            if arrives {
+                proxied(&root, &[hop]);
+            }
+        });
+        (kernel.during_run).replace(Some((READ[1].to_owned(), arrive)));
+        assert_eq!(
+            fixture.host.next_hops(&kernel, &eni, &[hop]),
+            answer,
+            "an entry arrives: {arrives}"
+        );
+        assert!(
+            kernel.during_run.borrow().is_none(),
+            "premise: the ordinary listing ran: {arrives}"
+        );
+        assert!(kernel.solicits.borrow().is_empty(), "{arrives}");
+        assert_eq!(*kernel.lookups.borrow(), [lookup(&[hop])], "{arrives}");
+        assert_eq!(
+            fixture.host.netdev_index_on(ENI_NETDEV, ENI_BDF),
+            Some(6),
+            "premise: the device is the one the read began with: {arrives}"
+        );
     }
 }
 

@@ -1119,7 +1119,8 @@ fn a_release_whose_listings_print_nothing_on_standard_error_restores_as_one_with
 /// What one bind showed: its answer, whether it wrote a driver attribute,
 /// whether its record stands, the ENI's driver behind it and each stand-in
 /// that no listing run took.
-/// `ended` holds the [`Ended`] of each stand-in's run.
+/// `ended` holds the [`Ended`] of each stand-in's run, and `lookups` the
+/// count of the runs of keyed proxy lookups the bind fed.
 struct Bound {
     answer: Result<(), String>,
     wrote: bool,
@@ -1127,6 +1128,7 @@ struct Bound {
     driver: Option<String>,
     unused: Vec<Read>,
     ended: Vec<(Read, Ended)>,
+    lookups: usize,
 }
 
 /// Binds the fixture's ENI over the fake kernel with a stand-in for each of
@@ -1186,6 +1188,7 @@ fn bound_on(
         driver: observed(fixture, ENI_BDF).0,
         unused: binder.kernel.unused(),
         ended: binder.kernel.ended.take(),
+        lookups: binder.kernel.inner.lookups.borrow().len(),
     };
     (bound, ran)
 }
@@ -2343,7 +2346,8 @@ const NONE_LISTED: &str = "[]";
 /// that stood throughout. The host holds a proxy entry of the first
 /// peer's next hop from the start, beside that hop's reachable entry. The
 /// lookup of the two hops shows each absent, as where the entry left
-/// ahead of it, so the listing alone can refuse the bind here.
+/// ahead of it, so the listing alone can refuse the bind here, and no row
+/// feeds a run of lookups: a listed entry refuses ahead of the lookup.
 ///
 /// In the first row the first run of the proxy listing prints the entry
 /// of another address, which then left, and lacks the hop's: what `ip`
@@ -2453,6 +2457,7 @@ fn a_bind_whose_proxy_listing_s_first_run_lacks_the_hop_s_entry_reads_again_and_
                 seen.driver,
                 taken,
                 seen.ended,
+                seen.lookups,
             ));
             expected.push((
                 runs,
@@ -2463,6 +2468,7 @@ fn a_bind_whose_proxy_listing_s_first_run_lacks_the_hop_s_entry_reads_again_and_
                 Some("ena".to_owned()),
                 ran,
                 ends,
+                0,
             ));
         }
         assert_eq!(
@@ -2473,7 +2479,7 @@ fn a_bind_whose_proxy_listing_s_first_run_lacks_the_hop_s_entry_reads_again_and_
                 &ended,
                 "for each row: (the runs that print the other array, that array, the answer, a \
                  driver write, a record, the ENI's driver, the stand-in's runs for each neighbor \
-                 listing run, how each such listing run ended)"
+                 listing run, how each such listing run ended, the runs of lookups)"
             )
         );
     });
@@ -2551,38 +2557,44 @@ fn a_bind_whose_proxy_listing_s_agreeing_runs_both_lack_the_hop_s_entry_is_refus
         // A row: the file of the host's one proxy entry, the entry as the listing prints it, the
         // array every run prints in the place of the one that holds it, and the bind's answer.
         // The last row is the one whose lookup asks another device under the ENI's name.
+        // Behind the answer stands the count of the bind's runs of lookups: a run with a hop
+        // found and a hop absent is followed by a second run for the found hop.
         let renamed = BindError::Eni(EniError::Unverifiable("neighbors"));
         let rows = [
-            ("proxy/ens6", PROXIED, NONE_LISTED, Err(hop.clone())),
+            ("proxy/ens6", PROXIED, NONE_LISTED, Err(hop.clone()), 2),
             (
                 PROXIES_OF_NO_DEVICE,
                 "{\"dst\":\"10.0.1.9\",\"proxy\":null}",
                 NONE_LISTED,
                 Err(hop.clone()),
+                2,
             ),
             (
                 "proxy/ens7",
                 "{\"dst\":\"10.0.1.9\",\"dev\":\"ens7\",\"proxy\":null}",
                 NONE_LISTED,
                 Ok(()),
+                1,
             ),
-            ("no-proxy-entry", PROXIED, NONE_LISTED, Ok(())),
+            ("no-proxy-entry", PROXIED, NONE_LISTED, Ok(()), 1),
             (
                 "proxy/ens6",
                 PROXIED,
                 "[{\"dst\":\"10.0.1.9\",\"dev\":\"ens9\",\"proxy\":null}]",
                 Err(hop),
+                2,
             ),
             (
                 "proxy/ens6",
                 PROXIED,
                 NONE_LISTED,
                 Err(format!("{renamed:?}")),
+                1,
             ),
         ];
         let mut ended = Vec::new();
         let (mut shown, mut expected) = (Vec::new(), Vec::new());
-        for (row, (file, listed, other, answer)) in rows.into_iter().enumerate() {
+        for (row, (file, listed, other, answer, lookups)) in rows.into_iter().enumerate() {
             let (seen, taken) = bound_beside(Vec::new(), |fixture, kernel| {
                 fs::create_dir_all(fixture.root.join("proxy"))
                     .expect("premise: the directory of the proxy entries is made");
@@ -2609,9 +2621,17 @@ fn a_bind_whose_proxy_listing_s_agreeing_runs_both_lack_the_hop_s_entry_is_refus
                 seen.recorded,
                 seen.driver,
                 taken,
+                seen.ended,
+                seen.lookups,
             ));
             let bound = answer.is_ok();
             let driver = if bound { "vfio-pci" } else { "ena" };
+            // The proxy listing hands the binder the other array where the host holds an entry
+            // for it to stand in for, and the ordinary listing is the fake's own.
+            let proxies = match file {
+                "no-proxy-entry" => Ended::Listed,
+                _ => Ended::Other(format!("{:?}", format!("{other}\n"))),
+            };
             expected.push((
                 file,
                 other,
@@ -2620,6 +2640,8 @@ fn a_bind_whose_proxy_listing_s_agreeing_runs_both_lack_the_hop_s_entry_is_refus
                 bound,
                 Some(driver.to_owned()),
                 vec![2, 1],
+                vec![(Read::Neighbors, proxies), (Read::Neighbors, Ended::Listed)],
+                lookups,
             ));
         }
         assert_eq!(
@@ -2630,7 +2652,7 @@ fn a_bind_whose_proxy_listing_s_agreeing_runs_both_lack_the_hop_s_entry_is_refus
                 &ended,
                 "for each row: (the file of the proxy entry, the array each proxy run prints, the \
                  answer, a driver write, a record, the ENI's driver, the stand-in's runs for each \
-                 neighbor listing run)"
+                 neighbor listing run, how each such listing run ended, the runs of lookups)"
             )
         );
     });

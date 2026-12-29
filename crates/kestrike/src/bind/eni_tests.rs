@@ -2178,6 +2178,11 @@ fn a_proxy_entry_that_arrives_during_a_read_s_wait_refuses_its_hop() {
             ["10.0.1.9 dev ens6"],
             "with a proxy entry: {proxied}"
         );
+        assert_eq!(
+            kernel.lookups.borrow().len(),
+            if proxied { 3 } else { 4 },
+            "a read looks its hop up, but for the one that a listed entry refuses: {proxied}"
+        );
     }
 }
 
@@ -2433,6 +2438,10 @@ fn a_proxy_entry_refuses_its_hop_beside_or_without_an_ordinary_entry() {
             "{beside:?}"
         );
         assert!(kernel.solicits.borrow().is_empty(), "{beside:?}");
+        assert!(
+            kernel.lookups.borrow().is_empty(),
+            "a listed entry refuses ahead of the lookup: {beside:?}"
+        );
         assert_eq!(
             fs::read_to_string(fixture.root.join("neigh/ens6")).unwrap(),
             beside,
@@ -2478,6 +2487,10 @@ fn a_proxy_entry_of_no_device_refuses_its_hop_and_one_of_another_device_does_not
         );
         assert!(kernel.solicits.borrow().is_empty(), "{table}");
         assert_eq!(kernel.runs.borrow()[runs..], READ, "{table}");
+        assert!(
+            kernel.lookups.borrow().is_empty(),
+            "a listed entry refuses ahead of the lookup: {table}"
+        );
     }
     let (fixture, kernel, eni) = resolving(&entries);
     fs::create_dir_all(fixture.root.join("proxy")).unwrap();
@@ -2485,6 +2498,11 @@ fn a_proxy_entry_of_no_device_refuses_its_hop_and_one_of_another_device_does_not
     assert_eq!(
         fixture.host.next_hops(&kernel, &eni, &[hop]),
         Ok(vec![(hop, [0x0a, 0, 0, 0, 1, 9])])
+    );
+    assert_eq!(
+        kernel.lookups.borrow().len(),
+        1,
+        "an entry of another device alone goes on to the lookup"
     );
 }
 
