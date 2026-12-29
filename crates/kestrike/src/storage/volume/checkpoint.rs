@@ -445,12 +445,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         // A staged command leaves its cell with its buffer; one whose submit unwound gave its buffer to the driver.
         let staged = |command: &Command<'_>| command.buffer.is_some();
-        let block = self.metadata.commands[JOURNAL].take_if(|command| staged(command));
+        let block = (self.metadata.commands).take_if(JOURNAL, |command| staged(command));
         self.metadata.staged -= u32::from(block.is_some());
         let unit = |command: &Command<'_>| super::metadata::unit_failed(command.target).is_some();
         for cell in UNITS {
-            let ended = self.metadata.commands[cell]
-                .take_if(|command| unit(command) && (unwound == Some(cell) || staged(command)));
+            let ended = (self.metadata.commands).take_if(cell, |command| {
+                unit(command) && (unwound == Some(cell) || staged(command))
+            });
             if let Some(ended) = ended {
                 self.metadata.staged -= u32::from(staged(&ended));
                 self.metadata.unit[cell - UNITS[0]] = super::metadata::unit_failed(ended.target);

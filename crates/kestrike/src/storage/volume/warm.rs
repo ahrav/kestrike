@@ -1852,12 +1852,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let window = reading.window;
         reading.reader.expire(self.recovery.now());
         resume_windows(&mut reading.reader, helpers, window);
-        for cell in self
-            .metadata
-            .commands
-            .iter_mut()
-            .filter(|cell| cell.is_none())
-        {
+        for cell in 0..self.metadata.commands.len() {
+            if self.metadata.commands[cell].is_some() {
+                continue;
+            }
             if !helpers.reserve(window) {
                 break;
             }
@@ -1870,9 +1868,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 break;
             };
             let unit = range.start() / IO_UNIT as u64;
-            // The loop borrows the cells, so the read writes the staged command into its cell in place and counts it in
-            // `staged`, as `Metadata::stage` does.
-            *cell = Some(Command::unit(Target::Slot, unit, range, buffer));
+            let command = Command::unit(Target::Slot, unit, range, buffer);
+            self.metadata.commands.put(cell, command);
             self.metadata.staged += 1;
         }
         if !reading.reader.done() {
