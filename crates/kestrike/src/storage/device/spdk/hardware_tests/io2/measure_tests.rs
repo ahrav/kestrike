@@ -3437,7 +3437,7 @@ fn a_state_path_led_elsewhere_behind_the_input_check_leaves_the_other_directory_
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
     let (root, outside) = (Dir::new(), Dir::new());
     let private = |path: &Path| {
-        std::fs::create_dir_all(path).unwrap();
+        crate::bind::fixture::owner_dir(path).unwrap();
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
     };
     let (first, second) = (root.path().join("first"), root.path().join("second"));
@@ -3511,7 +3511,7 @@ fn an_input_in_the_directory_the_state_path_is_led_to_ahead_of_the_entry_stays_t
     device_dir_listed();
     let root = Dir::new();
     let private = |path: &Path| {
-        std::fs::create_dir_all(path).unwrap();
+        crate::bind::fixture::owner_dir(path).unwrap();
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
     };
     let (first, second) = (root.path().join("first"), root.path().join("second"));
@@ -6836,7 +6836,7 @@ fn a_directory_at_the_given_state_path_behind_the_admission_is_neither_bound_nor
     use std::os::unix::fs::{PermissionsExt, symlink};
     let (root, sys) = (Dir::new(), Dir::new());
     let private = |path: &Path| {
-        std::fs::create_dir_all(path).unwrap();
+        crate::bind::fixture::owner_dir(path).unwrap();
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
     };
     let (first, second) = (root.path().join("first"), root.path().join("second"));
