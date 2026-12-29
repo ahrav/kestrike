@@ -306,7 +306,9 @@ where
             ));
             return unserved(Ended::Fault);
         }
-        let serve = |port: &mut Q::Up<'t>, registration: &mut ArenaRegistration<'t>| {
+        let serve = |port: &mut Q::Up<'t>,
+                     registration: &mut ArenaRegistration<'t>,
+                     budget: &mut EngineBudget| {
             self.parts.serves.serve(Frame {
                 owner,
                 config: &planned.config,
@@ -320,14 +322,22 @@ where
                 registration,
                 seat,
                 port,
-                budget: &mut budget,
+                budget,
                 stop,
                 report,
             })
         };
         let (ports, serial) = (self.parts.ports, &self.serial);
         self.port_out(owner, true);
-        let ported = ported(ports, owner, arena, registration, serial, serve);
+        let ported = ported(
+            ports,
+            owner,
+            arena,
+            registration,
+            &mut budget,
+            serial,
+            serve,
+        );
         let out = match &ported {
             Ok(ported) => !ported.proven,
             Err(_) => registration.port_counted(),

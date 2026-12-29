@@ -1080,6 +1080,8 @@ tree take for each owner of one `nvme` drive:
   28 for a range of eight and 35 for a whole drive whose name has 15 digits. A
   restart makes those reads only where the local records in the drive's root
   directory and in each `owner.<k>` below it do not show its own layout alone.
+  It does not see an owner of another layout that kept its state under another
+  root directory; that owner's own first start read this layout's records.
 
 The instance types bound the count twice, by interfaces and by processors.
 The last column is the lesser of the interfaces less one and of the

@@ -1221,6 +1221,7 @@ impl crate::host::several::Ports<TestPlatform> for Leased {
         _: usize,
         _: &'t BufferArena<TestPlatform>,
         registration: &mut ArenaRegistration<'t>,
+        _: &mut crate::storage::EngineBudget,
     ) -> Result<crate::native::DeviceLease, String> {
         self.ups.fetch_add(1, Ordering::AcqRel);
         Ok(registration.device_attached())
