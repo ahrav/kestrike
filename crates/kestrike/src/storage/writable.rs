@@ -1099,6 +1099,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             }
         }
         staging.index = index;
+        self.kept.take(at, piece.bytes());
         if let Err(piece) = volume.lend(set, kind, piece, backs) {
             return self.copy_lent(volume, piece, checksum, budget);
         }

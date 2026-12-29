@@ -3180,7 +3180,7 @@ fn lend_framed<'s, 'a>(
 }
 
 /// Lends `payload` as its PUT DATA frames lay it: the first fragment of several behind a pad of the record's header length, every other from its packet's second unit on.
-fn lend_frames<'s, 'a>(
+pub(super) fn lend_frames<'s, 'a>(
     dev: &mut Device<'s, 'a>,
     buffers: &'a super::device::BufferArena<TestPlatform>,
     fill: &mut WritableFill<'s, 'a, TestPlatform>,

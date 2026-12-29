@@ -121,6 +121,8 @@ pub(crate) struct KeptTail {
     /// The record offset of the first kept byte.
     start: u64,
     len: u8,
+    /// `taken` tracks the length of the contiguous prefix that `take` has recorded from `start`.
+    taken: u8,
     bytes: [u8; KEPT_MAX],
 }
 
@@ -130,6 +132,7 @@ impl KeptTail {
         Self {
             start: record_len - u64::from(len),
             len,
+            taken: 0,
             bytes: [0; KEPT_MAX],
         }
     }
@@ -143,11 +146,18 @@ impl KeptTail {
         let from = self.start.max(at);
         let part = &bytes[(from - at) as usize..];
         let to = (from - self.start) as usize;
-        let count = part.len().min(usize::from(self.len) - to);
+        let Some(room) = usize::from(self.len).checked_sub(to) else {
+            return;
+        };
+        let count = part.len().min(room);
         self.bytes[to..to + count].copy_from_slice(&part[..count]);
+        if to <= usize::from(self.taken) {
+            self.taken = self.taken.max((to + count) as u8);
+        }
     }
 
+    /// `bytes` returns the tail only after `take` has recorded all `len` bytes.
     pub(crate) fn bytes(&self) -> Option<&[u8]> {
-        (self.len != 0).then(|| &self.bytes[..usize::from(self.len)])
+        (self.len != 0 && self.taken == self.len).then(|| &self.bytes[..usize::from(self.len)])
     }
 }

@@ -14,11 +14,11 @@ use super::owner::Storage;
 use super::publish_tests::{RETRIES, TRIES, budget, key};
 use super::test_platform::TestPlatform;
 use super::volume_fixture::{
-    BUFFER, DEPTH, Delivered, Device, arena, arena_sized, drive, extent, place, read_back,
-    receive_all, step,
+    BUFFER, DEPTH, Delivered, Device, arena, arena_sized, arena_with, drive, extent, place,
+    read_back, receive_all, settle, step,
 };
-use super::writable_tests::{bytes, reserve, wide_config, wide_from};
-use super::{AllocationId, ConfigError, ReadEvent, ReadStatus};
+use super::writable_tests::{bytes, lend_frames, reserve, wide_config, wide_from};
+use super::{AllocationId, ConfigError, EngineBudget, HitTaker, ReadEvent, ReadStatus};
 
 const UNIT: usize = IO_UNIT;
 const HEADER: usize = 116;
@@ -58,6 +58,33 @@ fn units_of(payload: usize) -> usize {
     (HEADER + payload).div_ceil(UNIT)
 }
 
+/// `taker` drives chunk checks between volume steps so the test can count check jobs independently of device reads.
+fn hit_apart<'s>(
+    dev: &mut Device<'s, '_>,
+    taker: &mut HitTaker,
+    lease: &ExtentLease<'s, TestPlatform>,
+) -> (ReadStatus, Vec<u8>, Vec<usize>, u32) {
+    let from = dev.control.events().len();
+    dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
+    let mut out = Vec::with_capacity(8);
+    let (mut bytes, mut jobs) = (Vec::new(), 0);
+    for _ in 0..64 {
+        step(&mut dev.volume, &dev.control, &mut out);
+        for event in out.drain(..) {
+            match event {
+                ReadEvent::Chunk { chunk, .. } => bytes.extend_from_slice(chunk.bytes()),
+                ReadEvent::Done { status, .. } => {
+                    return (status, bytes, read_lens(&dev.control, from), jobs);
+                }
+            }
+        }
+        while taker.take_one() {
+            jobs += 1;
+        }
+    }
+    panic!("no Done");
+}
+
 #[test]
 fn the_kept_length_follows_the_record_s_last_unit() {
     assert_eq!(kept_len(4_212, 2), Some(116));
@@ -92,6 +119,62 @@ fn a_fill_s_pieces_gather_the_record_s_last_bytes_whatever_their_cuts() {
         assert_eq!(tail.bytes(), Some(&record[4_096..]), "cut at {cut}");
     }
     assert_eq!(KeptTail::of(4_225, 2).bytes(), None);
+}
+
+#[test]
+fn a_tail_with_a_byte_of_its_range_left_out_answers_no_bytes() {
+    let record: Vec<u8> = (0..4_212u32).map(|at| (at % 251) as u8).collect();
+    let mut tail = KeptTail::of(4_212, 2);
+    assert_eq!(tail.bytes(), None, "no byte taken");
+    tail.take(HEADER as u64, &record[HEADER..4_096]);
+    assert_eq!(tail.bytes(), None, "the bytes ahead of the range");
+    tail.take(4_096, &record[4_096..4_211]);
+    assert_eq!(tail.bytes(), None, "the range without its last byte");
+    tail.take(4_211, &record[4_211..]);
+    assert_eq!(tail.bytes(), Some(&record[4_096..]));
+    let mut holed = KeptTail::of(4_212, 2);
+    holed.take(4_096, &record[4_096..4_100]);
+    holed.take(4_101, &record[4_101..]);
+    assert_eq!(holed.bytes(), None, "the range without its fifth byte");
+    let mut twice = KeptTail::of(4_212, 2);
+    twice.take(4_096, &record[4_096..4_154]);
+    twice.take(4_096, &record[4_096..4_154]);
+    assert_eq!(twice.bytes(), None, "the range's first half, taken twice");
+    twice.take(4_154, &record[4_154..]);
+    assert_eq!(twice.bytes(), Some(&record[4_096..]));
+}
+
+#[test]
+fn a_lent_fill_s_first_hit_reads_the_units_ahead_of_its_last_unit() {
+    for (len, fragments) in [(4_096usize, 1), (8_192, 2)] {
+        let storage = storage_keeping(8);
+        let buffers = arena_with(8, 4);
+        let mut dev = Device::new(&storage, &buffers);
+        let payload = bytes(len, 21);
+        let mut fill = reserve(&storage, &key(1), 0, len).unwrap();
+        let packets = lend_frames(&mut dev, &buffers, &mut fill, &payload, 0xEE);
+        assert_eq!(
+            packets.len(),
+            fragments,
+            "{len}: premise: the fill copies a lone fragment and reads each of several in place, the last of them the record's last 116 bytes"
+        );
+        settle(&mut dev.volume, &dev.control);
+        let lease = fill
+            .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+            .unwrap();
+        drop(packets);
+        let kept = storage.live_pool().unwrap().kept();
+        assert_eq!(kept.len(lease.id()), Some(116), "{len}");
+        let (delivered, lens) = hit(&mut dev, &lease);
+        assert_eq!(delivered.status, ReadStatus::Complete, "{len}");
+        assert_eq!(
+            (delivered.bytes == payload, lens),
+            (true, vec![(units_of(len) - 1) * UNIT]),
+            "{len}"
+        );
+        let report = dev.volume.report();
+        assert_eq!((report.reads_kept, report.kept_refused), (1, 0), "{len}");
+    }
 }
 
 #[test]
@@ -215,6 +298,41 @@ fn a_slot_past_the_table_s_places_reads_every_unit() {
         seen[0] >= 3 && seen[1] >= 3,
         "seven of eight slots: {seen:?}"
     );
+}
+
+#[test]
+fn a_hit_whose_chunk_the_checking_thread_sums_answers_over_its_kept_bytes_and_refuses_a_flipped_place()
+ {
+    let storage = storage_keeping(8);
+    let buffers = arena();
+    let mut dev = Device::new(&storage, &buffers);
+    let mut taker = (dev.volume)
+        .check_hits_apart(&mut EngineBudget::new(1 << 24))
+        .unwrap();
+    let payload = bytes(4_096, 31);
+    let lease = published(&storage, &mut dev, &key(1), 0, &payload);
+    let (status, answered, lens, jobs) = hit_apart(&mut dev, &mut taker, &lease);
+    assert_eq!(status, ReadStatus::Complete);
+    assert_eq!(
+        (answered == payload, lens, jobs),
+        (true, vec![UNIT], 1),
+        "one unit from the device, and the chunk's one sum from the checking thread"
+    );
+    let slot = lease.id().slot_index();
+    let kept = storage.live_pool().unwrap().kept();
+    kept.0[slot * PLACE_WORDS + 3].fetch_xor(1 << 9, Ordering::Relaxed);
+    let (status, answered, lens, jobs) = hit_apart(&mut dev, &mut taker, &lease);
+    assert_eq!(status, ReadStatus::Complete);
+    assert_eq!(
+        (answered == payload, lens, jobs),
+        (true, vec![UNIT, UNIT + 512], 2),
+        "the unit ahead, then every unit once, each command's chunk summed apart"
+    );
+    let report = dev.volume.report();
+    let counted = (report.kept_refused, report.chunk_mismatch, report.complete);
+    assert_eq!(counted, (1, 0, 2));
+    assert_eq!(kept.len(lease.id()), None, "the place is refused");
+    assert_eq!(dev.volume.hit_jobs_out(), 0);
 }
 
 #[test]
