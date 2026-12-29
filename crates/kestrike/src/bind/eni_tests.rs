@@ -2394,6 +2394,11 @@ fn a_wait_that_ends_ahead_of_a_read_s_instant_refuses_the_read_with_no_listing_s
             "the programs the resolution started beside a wait that ends {progress:?} on"
         );
         assert_eq!(kernel.lookups.borrow().len(), 1, "{progress:?}");
+        assert_eq!(
+            *kernel.lookup_starts.borrow(),
+            ["ip -4 -json -N -force -batch -"],
+            "the first read's run of lookups alone: the read whose wait ends {progress:?} on starts none"
+        );
     }
 }
 

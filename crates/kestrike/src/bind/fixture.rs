@@ -1724,10 +1724,14 @@ pub(super) struct FakeKernel {
     /// order: the place of its process in `processes` and the bound.
     pub(super) wide: RefCell<Vec<(usize, usize)>>,
     /// The commands of each run of keyed proxy lookups a neighbor read
-    /// started, one a line, in order. Such a run stands here alone, in none of `starts`,
-    /// `processes` and `runs`, and takes no `run_cost`: those tell of a
-    /// read's two listings.
+    /// started, one a line, in order. Such a run stands here and, by its
+    /// start, in `lookup_starts`, in none of `starts`, `processes` and
+    /// `runs`, and takes no `run_cost`: those tell of a read's two listings.
     pub(super) lookups: RefCell<Vec<String>>,
+    /// Each run of keyed proxy lookups the binder started, as its program
+    /// and arguments, in order. A run that was started and never fed stands
+    /// here and not in `lookups`.
+    pub(super) lookup_starts: RefCell<Vec<String>>,
     /// What the next runs of keyed proxy lookups end with, one per run in
     /// order, before the fixture's proxy entries answer one again
     /// ([`looked_up`](Self::looked_up)).
@@ -1764,6 +1768,7 @@ pub(super) struct FakeKernel {
     pub(super) after_write: RefCell<Option<(&'static str, Action)>>,
     /// An action run once, when the command line next runs and before its
     /// answer, modelling a change another actor makes while the command runs.
+    /// A run of keyed proxy lookups is named by its first command.
     pub(super) during_run: RefCell<Option<(String, Action)>>,
     /// Whether a program [`Kernel::start`] starts runs at its finish, through
     /// [`run_once_finished`], where it otherwise runs whole at its feed. A
@@ -1920,6 +1925,7 @@ impl FakeKernel {
             processes: RefCell::new(Vec::new()),
             wide: RefCell::new(Vec::new()),
             lookups: RefCell::new(Vec::new()),
+            lookup_starts: RefCell::new(Vec::new()),
             lookup_ends: RefCell::new(VecDeque::new()),
             solicits: RefCell::new(Vec::new()),
             answers: RefCell::new(HashMap::new()),
@@ -2022,10 +2028,18 @@ impl FakeKernel {
     /// over the entry of another device. `ip` prints one array for each
     /// entry found and [`fake_neighbors::not_found`] for each lookup with
     /// none, runs every line, and ends with a failure where one line failed:
-    /// the runner then answers with the standard error alone.
+    /// the runner then answers with the standard error alone. A change that
+    /// [`during_run`](Self::during_run) holds for the run's first command
+    /// falls ahead of either answer.
     fn looked_up(&self, input: &str) -> io::Result<String> {
         let commands = input.lines().map(|line| format!("{}\n", line.trim_end()));
         self.lookups.borrow_mut().push(commands.collect());
+        let first = input.lines().next().map(str::trim_end);
+        let due = (self.during_run.borrow().as_ref())
+            .is_some_and(|(during, _)| Some(during.as_str()) == first);
+        if due && let Some((_, action)) = self.during_run.take() {
+            action();
+        }
         if let Some(end) = self.lookup_ends.borrow_mut().pop_front() {
             return end;
         }
@@ -2244,10 +2258,12 @@ impl Fed for CountedAnswer<'_> {
 #[cfg(test)]
 impl Kernel for FakeKernel {
     fn start<'k>(&'k self, program: &str, args: &[&str]) -> io::Result<Box<dyn Started + 'k>> {
-        if !args.contains(&"-force") {
-            let started = std::iter::once(program).chain(args.iter().copied());
-            (self.starts.borrow_mut()).push(started.collect::<Vec<_>>().join(" "));
-        }
+        let started = std::iter::once(program).chain(args.iter().copied());
+        let trace = match args.contains(&"-force") {
+            true => &self.lookup_starts,
+            false => &self.starts,
+        };
+        (trace.borrow_mut()).push(started.collect::<Vec<_>>().join(" "));
         if self.at_finish.get() {
             return Ok(run_once_finished(self, program, args, None));
         }

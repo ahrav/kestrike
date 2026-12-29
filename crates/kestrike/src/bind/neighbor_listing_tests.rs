@@ -97,7 +97,9 @@ fn a_drained_reply_queue_hands_a_listing_back_to_the_fixture_s_table() {
 /// the `lladdr` member of its entry. The listings are those a build of
 /// iproute2 6.1.0 and one of 6.10.0 printed. A read that fed both
 /// listings to one process would run them as one plain listing run, and
-/// a proxy listing the kernel answered in parts would be read once.
+/// a proxy listing the kernel answered in parts would be read once. The
+/// read's third program is its run of keyed proxy lookups, whose options
+/// are those of the listings and `-force`.
 #[test]
 fn a_neighbor_read_of_iproute2_6_1_0_and_6_10_0_is_one_json_array_from_each_of_two_processes() {
     let gateway = Ipv4Addr::new(10, 0, 1, 1);
@@ -113,6 +115,10 @@ fn a_neighbor_read_of_iproute2_6_1_0_and_6_10_0_is_one_json_array_from_each_of_t
         ["ip -4 -json -N -batch -"; 2]
     );
     assert_eq!(kernel.runs.borrow()[runs..], READ);
+    assert_eq!(
+        *kernel.lookup_starts.borrow(),
+        ["ip -4 -json -N -force -batch -"]
+    );
     assert_eq!(
         kernel.processes.borrow()[processes..],
         [runs, runs + 1],

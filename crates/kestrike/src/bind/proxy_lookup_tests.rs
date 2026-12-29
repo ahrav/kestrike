@@ -248,12 +248,14 @@ fn a_later_read_s_lookup_refuses_a_hop_that_an_earlier_read_resolved() {
 /// the name has to stand for the ENI across them: the read takes the
 /// device's interface index, on the ENI's PCI function, ahead of the
 /// ordinary listing and again behind the lookup. In each row the name
-/// passes to another device while `ip` lists the ordinary entries: it gets
-/// another index, moves to another function or leaves. The lookup then
-/// asked another device, whose not-found tells nothing of the ENI, and the
-/// read refuses with `neighbors`. A read that took the index once, on
-/// either side, would resolve the hop in one of the first two rows. The
-/// control changes nothing and resolves the hop. A name that sysfs does
+/// passes to another device, once while `ip` lists the ordinary entries
+/// and once while it looks the hop up: it gets another index, moves to
+/// another function or leaves. A lookup behind the change asked another
+/// device, whose not-found tells nothing of the ENI, and the read refuses
+/// with `neighbors`. A read that took the index once, on either side,
+/// would resolve the hop in one of the first two rows, and one that took
+/// its second index ahead of the lookup in each row of a change inside it.
+/// The control changes nothing and resolves the hop. A name that sysfs does
 /// not show as a device when the read starts, as one the device holds as
 /// an alternative name alone, gives no index at the first reading: the
 /// read refuses behind its proxy listing, with no ordinary listing and no
@@ -276,7 +278,9 @@ fn a_device_that_changes_between_the_listing_and_the_lookup_s_end_refuses_the_re
             fs::rename(device, device.with_file_name("ens9")).unwrap();
         }),
     ];
-    for (what, change) in changes {
+    let runs = [READ[1].to_owned(), lookup(&[hop]).trim_end().to_owned()];
+    let rows = (changes.iter()).flat_map(|row| runs.iter().map(move |run| (*row, run)));
+    for ((what, change), during) in rows {
         let (fixture, kernel, eni) = unlisted(&[hop]);
         let device = fixture.host.sys.join("class/net").join(ENI_NETDEV);
         assert_eq!(
@@ -285,9 +289,7 @@ fn a_device_that_changes_between_the_listing_and_the_lookup_s_end_refuses_the_re
             "premise: the ENI's device stands at its index"
         );
         let changed = Box::new(move || change(&device));
-        kernel
-            .during_run
-            .replace(Some((READ[1].to_owned(), changed)));
+        kernel.during_run.replace(Some((during.clone(), changed)));
         let answer = match what {
             "no change" => Ok(vec![(hop, mac(hop).0)]),
             _ => Err(EniError::Unverifiable("neighbors")),
@@ -295,11 +297,11 @@ fn a_device_that_changes_between_the_listing_and_the_lookup_s_end_refuses_the_re
         assert_eq!(
             fixture.host.next_hops(&kernel, &eni, &[hop]),
             answer,
-            "{what}"
+            "{what}, during {during}"
         );
         assert!(
             kernel.during_run.borrow().is_none(),
-            "premise: the change fell into the ordinary listing: {what}"
+            "premise: the change fell into the run of {during}: {what}"
         );
         assert_eq!(*kernel.lookups.borrow(), [lookup(&[hop])], "{what}");
     }
@@ -313,6 +315,10 @@ fn a_device_that_changes_between_the_listing_and_the_lookup_s_end_refuses_the_re
     );
     assert_eq!(kernel.runs.borrow()[runs..], READ[..1]);
     assert!(kernel.lookups.borrow().is_empty());
+    assert!(
+        kernel.lookup_starts.borrow().is_empty(),
+        "no run of lookups was started and dropped"
+    );
 }
 
 /// The lookup itself, through the system kernel and the host's own `ip`,
