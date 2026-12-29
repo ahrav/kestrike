@@ -47,6 +47,9 @@ struct Reading {
     /// An entry holds `end` and no `summary`, as the lane leaves the entry of a case whose
     /// transcript it could not read: no summary line says whether that case's test failed.
     unread: bool,
+    /// The first negative `exit` among the entries, a death by a signal. The lane's own declared
+    /// kill of a case whose result was not read is none: its `-SIGKILL` stands beside the
+    /// `killed` event of the case, and the scan passes it.
     died: Option<Integer>,
     first_failure: Option<Value>,
     manifest_sha256: Option<Value>,
@@ -457,6 +460,7 @@ fn read_receipt(
         }
     }
     let zero = Integer::from(0u64);
+    let killed = whole(-i64::from(libc::SIGKILL));
     let mut died = None;
     for entry in cases {
         let Value::Object(entry) = entry else {
@@ -464,15 +468,15 @@ fn read_receipt(
         };
         if let Some(Value::Integer(exit)) = entry.get("exit")
             && *exit < zero
+            && !(*exit == killed && unread(entry) && kill_recorded(entry))
         {
             died = Some(exit.clone());
             break;
         }
     }
-    let unread = cases.iter().any(|entry| {
-        matches!(entry, Value::Object(entry)
-            if entry.get("end").is_some() && entry.get("summary").is_none())
-    });
+    let unread = cases
+        .iter()
+        .any(|entry| matches!(entry, Value::Object(entry) if unread(entry)));
     let first_failure = hardware.remove("first_failure");
     let manifest_sha256 = hardware.remove("manifest_sha256");
     Some(Reading {
@@ -484,6 +488,27 @@ fn read_receipt(
         first_failure,
         manifest_sha256,
     })
+}
+
+/// Whether `entry` is of a case whose result the lane did not read, as [`Reading::unread`]
+/// states it.
+fn unread(entry: &Object) -> bool {
+    entry.get("end").is_some() && entry.get("summary").is_none()
+}
+
+/// Whether `entry` holds the `killed` event the lane's observer appended for the entry's case
+/// when the lane sent the kill its role declares. An exit of `-SIGKILL` beside that event is the
+/// lane's own act, and where the case's result was not read it shows no death the test caused.
+/// A `killed` member the lane wrote without that event, for a kill it could not record, is
+/// none.
+fn kill_recorded(entry: &Object) -> bool {
+    let named = |event: &Object| {
+        entry
+            .get("id")
+            .is_some_and(|id| event.get("case") == Some(id))
+    };
+    matches!(entry.get("killed"), Some(Value::Object(event))
+        if event.get("kind") == Some(&string("killed")) && named(event))
 }
 
 /// `regular_closed` opens `path` with `O_NONBLOCK | O_NOCTTY`, so the FIFO open returns without

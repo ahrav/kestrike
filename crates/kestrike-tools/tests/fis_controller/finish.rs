@@ -462,6 +462,99 @@ fn a_case_whose_transcript_the_lane_did_not_read_is_inconclusive_and_not_called_
     told.uncredited(0);
 }
 
+/// A death by a signal stands ahead of an unread result, and the lane's own declared kill is no
+/// such death. Each receipt holds an entry with its exit event `end` and no `summary`, as the
+/// lane leaves a case whose transcript it could not read, under a supervisor that exited 1. An
+/// exit of -6 is DISPROVEN by signal 6, with the lane's `killed` event beside it as well: a
+/// controller that reads the unread mark ahead of the exit calls it INCONCLUSIVE. An exit of -9
+/// beside the lane's `killed` event of the case is INCONCLUSIVE with the unread result's words:
+/// the lane sent that signal at the point its role declares, and a controller that reads every
+/// negative exit as a death calls the declared kill DISPROVEN. The same exit with no `killed`
+/// member, with the member the lane writes for a kill it could not record, and with a `killed`
+/// event of another case is DISPROVEN by signal 9. A death by signal 6 in an entry behind the
+/// declared kill is still found, and a failed summary line in one entry stands ahead of an
+/// unread second entry.
+#[test]
+fn a_death_by_a_signal_goes_ahead_of_an_unread_result_and_the_lane_s_declared_kill_is_none() {
+    let unread = "the case's lane receipt is uncredited and its test's result was not read: case \
+                  has a transcript at '/run/case.stderr' that cannot be read";
+    let died = |signal: u8| {
+        format!("the case's lane receipt is uncredited and its case died by signal {signal}")
+    };
+    let failed = "the case's lane receipt is uncredited and its test failed";
+    let rows: [(&str, &'static str, &str, String); 8] = [
+        (
+            "a death by signal 6",
+            r#"[{"id": "case", "exit": -6, "end": {"kind": "exit", "status": -6}}]"#,
+            "DISPROVEN",
+            died(6),
+        ),
+        (
+            "the declared kill",
+            r#"[{"id": "case", "exit": -9, "killed": {"kind": "killed", "case": "case"},
+            "end": {"kind": "exit", "status": -9}}]"#,
+            "INCONCLUSIVE",
+            unread.to_owned(),
+        ),
+        (
+            "no killed event",
+            r#"[{"id": "case", "exit": -9, "end": {"kind": "exit", "status": -9}}]"#,
+            "DISPROVEN",
+            died(9),
+        ),
+        (
+            "a kill the lane could not record",
+            r#"[{"id": "case", "exit": -9, "killed": {"unrecorded": "no room"},
+            "end": {"kind": "exit", "status": -9}}]"#,
+            "DISPROVEN",
+            died(9),
+        ),
+        (
+            "a killed event of another case",
+            r#"[{"id": "case", "exit": -9, "killed": {"kind": "killed", "case": "other"},
+            "end": {"kind": "exit", "status": -9}}]"#,
+            "DISPROVEN",
+            died(9),
+        ),
+        (
+            "another signal beside the killed event",
+            r#"[{"id": "case", "exit": -6, "killed": {"kind": "killed", "case": "case"},
+            "end": {"kind": "exit", "status": -6}}]"#,
+            "DISPROVEN",
+            died(6),
+        ),
+        (
+            "a death behind the declared kill",
+            r#"[{"id": "case", "exit": -9, "killed": {"kind": "killed", "case": "case"},
+            "end": {"kind": "exit", "status": -9}},
+            {"id": "next", "exit": -6, "end": {"kind": "exit", "status": -6}}]"#,
+            "DISPROVEN",
+            died(6),
+        ),
+        (
+            "a failed line ahead of an unread entry",
+            r#"[{"id": "first", "exit": 101, "summary": ["test result: FAILED. 0 passed"]},
+            {"id": "case", "exit": 101, "end": {"kind": "exit", "status": 101}}]"#,
+            "DISPROVEN",
+            failed.to_owned(),
+        ),
+    ];
+    for (what, cases, verdict, reason) in rows {
+        let close = |closing: &mut Closing| {
+            closing.credited = "false";
+            closing.first_failure =
+                r#""case has a transcript at '/run/case.stderr' that cannot be read""#;
+            closing.cases = Some(cases);
+            closing.exit = 1;
+        };
+        let lane = LanePlan::default();
+        let plan = Plan::default();
+        let told = told("end-killed", LATENCY, &[], plan, lane, close, vec![]);
+        assert_eq!(told.ended.verdict(), verdict, "{what}");
+        assert_eq!(told.ended.failure(), reason.as_str(), "{what}");
+    }
+}
+
 #[test]
 fn a_lane_receipt_with_malformed_cases_is_inconclusive_and_still_written() {
     for cases in ["[null]", r#"[{"id": "case", "summary": [7]}]"#] {
