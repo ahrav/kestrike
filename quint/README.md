@@ -10573,6 +10573,67 @@ without W0:
 | 1 | 3 | wide | 1 | 1,349,166,564 |
 | 2 | 2 | `{2}` and `{2}` | 2 | 407,926,706 |
 
+## Overtaken generation model
+
+[overtaken.qnt](overtaken.qnt) gives one generation a second owner. The host
+that the generation's flip named owns it first. Its standby takes the shard
+over within the generation, beside the step that seals coverage page 0 for the
+next one ([the unfenced generation model](#unfenced-generation-model)). That
+model holds one owner a generation. The seal stands above every session of the
+generation, so an owner that took the shard over ahead of it, or takes it over
+behind it, fences no page and serves nothing.
+
+The state is the shard record (its owner, its attempt `E` and whether it names
+the standby), page 0's fence, one process for each host, two reconcilers and
+one designation. A designation reads the record, then page 0, then writes the
+record. The step reads page 0, then the record, then writes page 0, as
+`Reconciler::seal` does. A write is refused where its record moved behind its
+read, a write can commit with its reply lost, and a host can end ahead of any
+request. Three attempts bound `E`. The state holds whether each read still
+stands and no version number, so each search covers the instance's whole state
+graph.
+
+`OwnerAboveSeal` is the statement: no seal stands over the generation of an
+owner that took the shard over within it. The frame of a case chooses the
+instance by three constants. `GUARD`: the step ends at a record that names a
+standby. `RULE`: a designation requires a session's fence of page 0. `NAMED`:
+the record names the standby at the start.
+
+| Case | `GUARD` | `RULE` | `NAMED` | Outcome | Distinct states |
+|---|---|---|---|---|---|
+| `safety-named` | true | true | true | holds | 4,227 |
+| `safety-designated` | true | true | false | holds | 13,314 |
+| `safety-designated-unguarded` | false | true | false | holds | 13,082 |
+| `mutant-seal-over-a-standby` | false | true | true | broken | |
+| `mutant-name-over-an-unfenced-page` | true | false | false | broken | |
+| `mutant-seal-ignores-version` | true | true | false | broken | |
+
+The first control is the step without the guard: the seal commits, the standby
+takes the shard over, and the statement breaks. The second writes the name with
+no look at page 0: a name that lands between the step's read of the record and
+its write of page 0 passes the guard, so the guard rests on the designation's
+rule. The third writes the seal whatever page 0's version, over the fence that
+let the standby be named.
+
+Five witnesses are reached: a seal commits, the step ends at a named standby,
+the owner's fence refuses a seal behind which the record names a standby, the
+seal refuses a designation, and the standby takes the shard over and serves.
+
+[The loss family](../crates/kestrike-tools/src/quint_check/loss_overtaken.rs)
+lists the module's 12 cases behind those of `succession.qnt`. They took 47 case-seconds in
+one run at eight workers, one case at a time, on a 32-vCPU Graviton4 (Neoverse
+V2) host, under Quint 0.33.0 and Apalache 0.62.1 with that host's aarch64
+builds of Node.js v24.22.3 and Temurin 21.0.12.1. The module
+imports nothing: over `unfenced.qnt` a case with that model's prefix hands
+Apalache 20.4 million characters, above the bound of 20,000,000 that the loss
+model's section states.
+
+These are finite checks of a hand-written model. The flip, the spare, the
+receipt, the fence mark that a takeover needs and the volumes are absent. That
+a standby serves once the step stands back is held by the cases of the
+production loop in
+`crates/kestrike/src/failover/zone_loop_tests/unfenced_exit.rs`.
+
 ## Lookup model
 
 [lookup.qnt](lookup.qnt) models the lookups of two keys on a live indexed

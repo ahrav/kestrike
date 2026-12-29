@@ -20,6 +20,8 @@ use crate::fixtures::{
 };
 use crate::json::{Integer, Object, Value};
 
+#[path = "loss_overtaken.rs"]
+mod overtaken;
 #[path = "loss_replay_recipes.rs"]
 mod replay_recipes;
 #[path = "loss_succession.rs"]
@@ -53,6 +55,7 @@ fn listed() -> Result<Vec<Case>, Refusal> {
     let mut cases = generate(&roots(), &checkpoints())?;
     cases.extend(unfenced::cases()?);
     cases.extend(succession::cases()?);
+    cases.extend(overtaken::cases()?);
     Ok(cases)
 }
 
@@ -1590,6 +1593,11 @@ fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
             model_text(path, super::traces::bounded)
         });
     }
+    if overtaken::owns(case) {
+        return overtaken::inputs(case, source, |path| {
+            model_text(path, super::traces::bounded)
+        });
+    }
     let bindings = forms::bindings(CONSTANTS, case);
     forms::framed_with(case, source, "loss", &bindings, turned, |path| {
         model_text(path, super::traces::bounded)
@@ -1626,6 +1634,8 @@ fn argv(
                 unfenced::MODEL
             } else if succession::owns(case) {
                 succession::MODEL
+            } else if overtaken::owns(case) {
+                overtaken::MODEL
             } else {
                 "loss.qnt"
             };
