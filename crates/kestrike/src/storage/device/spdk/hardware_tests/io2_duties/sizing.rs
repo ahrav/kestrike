@@ -24,7 +24,7 @@ use super::super::gated::owner::BOUNDS;
 use super::host_form;
 use crate::failover::records::{Layout, MAX_ROOT_UNIT, MIN_SLOTS, prefix_floor, slot_units};
 use crate::index::{IndexConfig, Ratio, ShardLimits};
-use crate::net::{BUFFERS_PER_READ, MAX_REQUEST_SLOTS, OwnerConfig};
+use crate::net::OwnerConfig;
 use crate::storage::layout::ObjectGeometry;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::portable::scripted::ScriptedClock;
@@ -106,6 +106,15 @@ pub(super) struct Asked {
     pub(super) limits: ReservationLimits,
 }
 
+/// An owner's places for live PUTs, which its two classes hold apart, and the one client's share of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Places {
+    pub(super) large: u32,
+    pub(super) small: u32,
+    pub(super) client_large: u32,
+    pub(super) client_small: u32,
+}
+
 /// The host's side of a plan: what the owner that the module's tree deploys for the kind gives a shape.
 #[derive(Debug, Clone)]
 pub(super) struct Host {
@@ -113,6 +122,15 @@ pub(super) struct Host {
     pub(super) shape: Shape,
     /// The pools of this owner's arena, on the node of the shape's owner CPU.
     pub(super) arena: ValidatedBufferConfig,
+    /// This owner's endpoint for one client. Its places for live PUTs are the host's, and what a caller keeps in flight is
+    /// the shape's concurrency, which is no member of it.
+    pub(super) owner: OwnerConfig,
+    /// The endpoint's places for live PUTs.
+    pub(super) places: Places,
+    /// The packets of the arena's receive pool that the endpoint keeps from data use.
+    pub(super) reserve: u32,
+    /// The live requests that the storage holds leases and object rights for.
+    pub(super) requests: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -120,7 +138,8 @@ pub(super) struct Plan {
     pub(super) host: Host,
     /// The volume record's layout. Its entries are the pool's slots.
     pub(super) layout: Layout,
-    /// The units of retired objects at which the storage refuses a fill: one largest object for each PUT in flight.
+    /// The units of retired objects at which the storage refuses a fill: one largest object for each PUT that the owner
+    /// admits at once, a small one's place among them.
     retired_units: u64,
 }
 
@@ -171,7 +190,7 @@ impl Plan {
             ));
         }
         let host = host_form::host(shape, asked)?;
-        let puts = u64::from(shape.concurrency);
+        let puts = u64::from(host.owner.put.puts);
         let retired_units = puts * charges.capped;
         let entries = (shape.keys)
             .checked_add(puts + retired_units / charges.least + 1)
@@ -359,15 +378,18 @@ impl Plan {
         volume.read_commands = values.read_commands;
         volume.read_ahead = values.read_ahead;
         volume.metadata_commands = values.metadata_commands;
-        let concurrency = shape.concurrency as usize;
+        let (puts, requests) = (
+            self.host.owner.put.puts as usize,
+            self.host.requests as usize,
+        );
         let (metadata_cap, body_cap) = caps(&shape.classes);
         let config = StorageConfig {
             page_size: 4096,
             engine_budget: ENGINE_BUDGET,
             body_cap,
             metadata_cap: Some(metadata_cap),
-            lease_limit: 2 * concurrency + 16,
-            object_rights: (concurrency + 1).max(8),
+            lease_limit: 2 * requests + 16,
+            object_rights: (requests + 1).max(8),
             reader_limit: 2,
             volume,
         };
@@ -375,7 +397,7 @@ impl Plan {
             .validate()
             .map_err(|error| format!("storage config: {error:?}"))?;
         let limits = [slots; SHARDS];
-        let fills = [concurrency; SHARDS];
+        let fills = [puts; SHARDS];
         let index = IndexConfig {
             shards: ShardLimits::Explicit(&limits),
             load: Ratio {
@@ -421,44 +443,5 @@ impl Plan {
         let now_ns = now_us.saturating_mul(1_000);
         CapturePolicy::new(config, now_ns, &mut EngineBudget::unlimited())
             .map_err(|error| format!("capture policy: {error:?}"))
-    }
-
-    /// The owner's endpoint for one client with as many flights as the shape's concurrency, each a GET or a PUT, over an
-    /// arena of `buffers` response buffers. Every request slot is backed by a read's record and buffers, which the start
-    /// commit's owner asks of all its slots, and the slots beside the PUTs are the reserve for GETs. The slots stay
-    /// within the request table's bound, which is the wire's as well. The reply ring holds at least one entry for each
-    /// slot, which suffices since the floor of the owner's start counts no more than the PUTs, the parked GETs and the GETs
-    /// waiting on reads of one peer, each of which holds one of that peer's request slots.
-    ///
-    /// # Errors
-    ///
-    /// `read_ops` with the counts, where the lesser of the reads that the shape and the arena back and of the request
-    /// table's bound leaves no slot beside the PUTs, or `buffer_bytes`, where one write of the record's buffers passes
-    /// the bytes that the endpoint submits in a turn, which the owner's start refuses.
-    pub(super) fn endpoint(&self, buffers: u32) -> Result<OwnerConfig, String> {
-        let (values, puts) = (self.host.shape.values(), self.host.shape.concurrency);
-        let held = BUFFERS_PER_READ + u32::from(values.read_ahead);
-        let backed = values.read_ops.min(buffers / held);
-        let slots = backed.min(MAX_REQUEST_SLOTS);
-        if slots <= puts {
-            return Err(format!(
-                "read_ops: {backed} read-backed request slots under a table of {MAX_REQUEST_SLOTS} leave none for a GET beside {puts} PUTs"
-            ));
-        }
-        let mut config = crate::net::owner_tests::OWNER;
-        let turn = config.put.command_bytes;
-        if values.buffer_bytes as usize > turn {
-            return Err(format!(
-                "buffer_bytes: a write of {} bytes passes the endpoint's {turn} a turn",
-                values.buffer_bytes
-            ));
-        }
-        (config.request_slots, config.peer_requests) = (slots, slots);
-        (config.get_reserve, config.peer_get_reserve) = (slots - puts, slots - puts);
-        (config.caps.slots, config.serve.slots) = (slots, slots);
-        config.serve.replies = config.serve.replies.max(slots);
-        (config.put.puts, config.put.peer_puts) = (puts, puts);
-        config.put.run_waiters = puts;
-        Ok(config)
     }
 }

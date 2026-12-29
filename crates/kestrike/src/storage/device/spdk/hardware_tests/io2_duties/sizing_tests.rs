@@ -12,7 +12,6 @@ use super::tenure::{capturing, timed};
 use super::tenure_tests::limits;
 use crate::failover::records::delta_blocks;
 use crate::host::{HostGate, Lane};
-use crate::net::MAX_REQUEST_SLOTS;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::Client;
 use crate::storage::store::sim::{MemLog, Shared};
@@ -80,12 +79,12 @@ pub(super) fn hosted(shape: &Shape, residents: &[u64]) -> Shape {
 /// holds no file of that workload. It plans the misses' fills twice, for a second span.
 ///
 /// The plan holds a journal block for each fill beside the suffix bounds' margins, a checkpoint slot for each of 128
-/// passes, and payload for every object, a quarter of the keys in each class. Its storage carries the record's 16 read
-/// operations over 4 commands, which back the endpoint's slots, admits an object of each class, holds a pool slot for
+/// passes, and payload for every object, a quarter of the keys in each class. Its storage carries the record's read
+/// operations and commands, admits an object of each class, holds a pool slot for
 /// each key, for each PUT in flight and for each object that the retired allowance can hold, carries no sequence arena,
 /// and runs the maintenance that the owner's turn asks of it. The duties take its policy, which admits a full pool.
-/// Over the 20 response buffers of the shape's arena its endpoint grants a client ten slots: eight PUTs or eight GETs
-/// at once, over a reply ring of ten entries, one for each slot, where the wire fixture's ring holds eight.
+/// The one client's share of the endpoint's places holds the workload's eight as large PUTs, with a slot beside them for a
+/// GET.
 #[test]
 fn the_workload_s_population_is_planned_with_no_sequence_arena_under_a_policy_the_duties_admit() {
     const POPULATION: u64 = 600_000;
@@ -114,22 +113,17 @@ fn the_workload_s_population_is_planned_with_no_sequence_arena_under_a_policy_th
     // The classes' mean of 68,291.5 bytes, and two units an object for its header and its last unit's rest.
     let payload = shape.payload(&plan.layout).unwrap() as u64;
     assert!(payload / shape.keys >= 68_292 + 2 * IO_UNIT as u64);
-    let config = plan.endpoint(20).unwrap();
-    assert_eq!((config.put.puts, config.put.peer_puts), (8, 8));
-    assert_eq!(config.put.run_waiters, 8);
-    assert_eq!((config.request_slots, config.peer_requests), (10, 10));
-    assert_eq!((config.get_reserve, config.peer_get_reserve), (2, 2));
-    assert_eq!((config.caps.slots, config.serve.slots), (10, 10));
-    assert_eq!(config.serve.replies, 10, "one reply for each slot");
+    let config = plan.host.owner;
+    let places = plan.host.places;
+    assert!(places.client_large >= shape.concurrency, "{places:?}");
+    assert!(config.caps.slots > config.put.peer_puts, "{config:?}");
 
     let storage = plan.storage().unwrap();
-    // The fixture's volume has 2 read operations over 2 commands, which would back 2 of the endpoint's 10 slots.
     let (reads, values) = (
         (storage.read_ops, storage.read_commands),
         plan.shape().values(),
     );
     assert_eq!(reads, (values.read_ops, values.read_commands));
-    assert!(values.read_ops >= 10, "{values:?}");
     for class in &shape.classes {
         let decision = storage.decide_admission(Some(class.metadata), Some(class.body));
         assert!(
@@ -139,9 +133,10 @@ fn the_workload_s_population_is_planned_with_no_sequence_arena_under_a_policy_th
     }
     // The largest object charges 59 units and the smallest 2, and the allowance holds a largest one for each PUT.
     let slots = storage.pool().records().len();
-    let retired = 8 * 59 / 2;
+    let puts = u64::from(config.put.puts);
+    let retired = puts * 59 / 2;
     assert!(
-        slots as u64 > shape.keys + 8 + retired,
+        slots as u64 > shape.keys + puts + retired,
         "{slots} pool slots"
     );
     let policy = plan.policy(0).unwrap();
@@ -223,7 +218,10 @@ fn a_shape_with_a_cpu_pair_has_its_storage_where_the_thread_s_affinity_does_not_
     assert_eq!(recovery(None), Ok(CpuSet::current().unwrap()));
 }
 
-/// A plan names each count that its layout or its endpoint cannot hold, on a volume of 64 MiB, 16,384 units.
+/// A plan names each count that its layout cannot hold, on a volume of 64 MiB, 16,384 units.
+///
+/// The case states a volume of 6,000 operations and 1,500 MiB a second, for which the host plans 8 PUTs, as many as the start
+/// commit's form has. So its figures are one set for both trees.
 ///
 /// - One extent takes 253,952 bytes of an object, metadata and body together, and one byte more is refused.
 /// - Resident counts that do not sum to the shape's keys, or are not one for each class, are refused.
@@ -231,8 +229,6 @@ fn a_shape_with_a_cpu_pair_has_its_storage_where_the_thread_s_affinity_does_not_
 ///   more. 260 of them charge 15,340, and the journal takes 516: a block for each of the 260 fills and margins of 256.
 ///   Those fit. The low watermark, one unit and twice the 8 PUTs' 472, takes 945 beside them and passes the volume.
 /// - The prefix of the largest pass count passes the volume.
-/// - 16 response buffers back 8 reads at two buffers a read, and the 8 PUTs leave a GET none of those slots. The class
-///   of one whole extent comes this far.
 /// - Two classes take 59 units and 2 an object, and the watermark stands at 945 as above. The prefix takes the slots'
 ///   161 units, a block for each fill and margins of 256, rounded up to four: 892 of the volume's 16,384 at 475 keys,
 ///   which leave 15,492, and 888 at 470, which leave 15,496. At 475 keys, 237 large and 238 small objects charge 14,459
@@ -248,23 +244,26 @@ fn a_shape_with_a_cpu_pair_has_its_storage_where_the_thread_s_affinity_does_not_
 /// retired objects beside the 24 keys, the 8 PUTs and the spare.
 #[test]
 fn a_plan_refuses_what_it_cannot_hold_and_its_watermarks_count_an_object_of_both_caps_whole() {
-    let planned = |keys, class, passes, record: &str| {
-        let shape = small(keys, &[class], record)?;
-        let plan = Plan::new(&shape, &[keys], keys, passes)?;
-        plan.endpoint(16).map(drop)
+    let asked = Asked {
+        rates: (6_000, 1_500 << 20),
+        ..asked()
     };
+    let planned = |keys, class, passes| {
+        let shape = small(keys, &[class], RECORD)?;
+        Plan::over(&shape, &[keys], keys, passes, &asked).map(|plan| plan.host.owner.put.puts)
+    };
+    assert_eq!(planned(24, (64, 253_888), 8), Ok(8), "premise: 8 PUTs");
     for (refused, named) in [
-        (planned(24, (64, 253_889), 8, RECORD), "classes: "),
-        (planned(260, (48, 241_011), 8, RECORD), "keys: "),
-        (planned(24, (48, 241_011), u32::MAX, RECORD), "bytes: "),
-        (planned(24, (64, 253_888), 8, RECORD), "read_ops: 8 "),
+        (planned(24, (64, 253_889), 8), "classes: "),
+        (planned(260, (48, 241_011), 8), "keys: "),
+        (planned(24, (48, 241_011), u32::MAX), "bytes: "),
     ] {
         let why = refused.expect_err(named);
         assert!(why.contains(named), "{why}");
     }
     let mixed = |keys, residents: &[u64]| {
         let shape = small(keys, &[(48, 241_011), (0, 8076)], RECORD)?;
-        Plan::new(&shape, residents, keys, 8).map(drop)
+        Plan::over(&shape, residents, keys, 8, &asked).map(drop)
     };
     let filled = |resident, payload, placeable| {
         Err(format!(
@@ -281,7 +280,7 @@ fn a_plan_refuses_what_it_cannot_hold_and_its_watermarks_count_an_object_of_both
     }
 
     let shape = small(24, &[(0, 253_888), (100, 48)], RECORD).unwrap();
-    let plan = Plan::new(&shape, &[12, 12], 24, 8).unwrap();
+    let plan = Plan::over(&shape, &[12, 12], 24, 8, &asked).unwrap();
     let storage = plan.storage().unwrap();
     assert_eq!(storage.pool().records().len(), 24 + 8 + 512 + 1);
     let terms = storage.floor_terms().unwrap();
@@ -289,15 +288,10 @@ fn a_plan_refuses_what_it_cannot_hold_and_its_watermarks_count_an_object_of_both
     assert_eq!(terms.floor(8), Ok(1025));
 }
 
-/// A plan takes the members of its record that the fixture's volume and the rows above hold at one value:
-///
-/// - A record of one read-ahead buffer and two metadata commands, over zero passes. The storage holds both, a read takes
-///   three buffers, so 36 back 12 slots, 4 of them for GETs beside 8 PUTs, and the layout holds the least three slots.
-/// - A record of 70,000 reads over as many buffers as its plan asks for backs more slots than the request table and the
-///   wire take. The endpoint holds the table's 65,536 in each of its slot counts and 65,528 of them for GETs.
-/// - A record of 2 MiB buffers would write twice the 1 MiB that the endpoint submits in a turn, and is refused.
+/// A plan's storage takes the members of its record that the fixture's volume and the rows above hold at one value, here
+/// one read-ahead buffer and two metadata commands. A plan of zero passes holds the least three checkpoint slots.
 #[test]
-fn a_plan_takes_its_record_s_members_and_holds_its_endpoint_to_the_request_table() {
+fn a_plan_s_storage_takes_its_record_s_members_and_its_layout_the_least_slots() {
     let shape = small(24, &[(48, 241_011)], RECORD).unwrap();
     let planned = Plan::new(&shape, &[24], 24, 0).unwrap();
     assert_eq!(planned.layout.slots, 3);
@@ -305,26 +299,6 @@ fn a_plan_takes_its_record_s_members_and_holds_its_endpoint_to_the_request_table
     let plan = plan.restated("metadata_commands", 2);
     let storage = plan.storage().unwrap();
     assert_eq!((storage.read_ahead, storage.metadata_commands), (1, 2));
-    let config = plan.endpoint(36).unwrap();
-    assert_eq!((config.request_slots, config.get_reserve), (12, 4));
-
-    let plan = planned.restated("read_ops", 70_000);
-    let config = plan.endpoint(u32::MAX).unwrap();
-    assert_eq!(MAX_REQUEST_SLOTS, 65_536);
-    let slots = [
-        config.request_slots,
-        config.peer_requests,
-        config.caps.slots,
-        config.serve.slots,
-    ];
-    assert_eq!(slots, [65_536; 4]);
-    let reserves = (config.get_reserve, config.peer_get_reserve);
-    assert_eq!(reserves, (65_528, 65_528));
-
-    let plan = planned.restated("buffer_bytes", 2 << 20);
-    let why = plan.endpoint(20).expect_err("a write past a turn's bytes");
-    let named = "buffer_bytes: a write of 2097152 bytes passes the endpoint's 1048576 a turn";
-    assert_eq!(why, named);
 }
 
 /// A rig is held to the plan in each figure by itself, ahead of any store or driver. A plan of 4 reads and 1 metadata

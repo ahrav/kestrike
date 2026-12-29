@@ -11,7 +11,7 @@ use super::super::cell::binding::Rated;
 use super::super::cell::ops::Outcome;
 use super::super::cell::owner::Shape;
 use super::super::cell::shape::{Record, Values};
-use super::sizing::{Asked, Host};
+use super::sizing::{Asked, Host, Places};
 use crate::bind::DeviceKind;
 use crate::failover::poll::Holder;
 use crate::failover::report::RecoveryStatus;
@@ -126,8 +126,10 @@ mod deployed {
 /// record's length: over the kind's join a record of more than half of it leaves from its packets, and a shorter one is
 /// copied and joined with others.
 ///
-/// The tenure's owner is not yet the plan's in two counts. It keeps a batch of the pool's packets from data use where the
-/// plan keeps 600, and its two windows are 4 fragments where the plan's are 16.
+/// The endpoint is the one that the plan gives its owner: the windows, the budgets of a turn, each count of requests and of
+/// live PUTs, the client's share of them, the waits, and the packets kept from data use. `Plan::owner` asks for a storage
+/// that the same plan initialized, for its watermarks and the least work of its maintenance, so the form makes one for the
+/// call and drops it. The batch alone is not the plan's yet.
 pub(super) fn host(shape: &Shape, asked: &Asked) -> Result<Host, String> {
     let plan = deployed::plan(shape, asked)?;
     let rated = Rated {
@@ -135,8 +137,23 @@ pub(super) fn host(shape: &Shape, asked: &Asked) -> Result<Host, String> {
         limits: asked.limits,
     };
     let record = Record::selected(KIND.name(), Some(&rated))?;
-    let arena = plan.dataplane().arena.validate();
+    let (data, storage) = (plan.dataplane(), plan.storage(TestPlatform::heap(4096))?);
+    let owner = OwnerConfig {
+        // The client's cases rest on this batch, so the plan's comes in a change of its own.
+        batch: crate::net::owner_tests::OWNER.batch,
+        ..plan.owner(&storage)?
+    };
+    let (arena, put) = (data.arena.validate(), owner.put);
     Ok(Host {
+        places: Places {
+            large: put.puts - put.small_puts,
+            small: put.small_puts,
+            client_large: put.peer_puts - put.peer_small_puts,
+            client_small: put.peer_small_puts,
+        },
+        owner,
+        reserve: data.reserve,
+        requests: owner.request_slots,
         shape: Shape {
             record,
             ..shape.clone()
@@ -288,9 +305,12 @@ pub(super) fn stray(storage: &Storage<TestPlatform>) {
 }
 
 mod deployed_tests {
+    use super::super::super::cell::owner::Shape;
     use super::super::sizing::{Plan, RECORD};
     use super::super::sizing_tests::{asked, small};
+    use crate::net::OwnerConfig;
     use crate::storage::AttachShape;
+    use crate::storage::owner_fixture::TestPlatform;
 
     /// A plan runs the attach that the host plans at the same rates: the rig's shape and storage poll, the pools of its
     /// arena, and the join of its storage. The case takes each value from the host's own plan and states none, so a form
@@ -315,6 +335,38 @@ mod deployed_tests {
         assert_eq!(plan.shape().tick(), host.tick());
         assert_eq!(Ok(plan.host.arena), host.dataplane().arena.validate());
         assert_eq!(plan.storage().unwrap().write_join, ran.write_join);
+    }
+
+    /// The endpoint that a tenure starts and the packets that it keeps from data use are the host's own, member by member and
+    /// at two sizings: the small rig's, which has no small place, and the kind's workload, which has some. The case takes
+    /// each value from the host's plan and states none, so a form that states one of them itself fails here.
+    #[test]
+    fn a_plan_s_endpoint_is_the_host_s_own_at_the_small_rig_and_at_the_workload_s_sizes() {
+        let small = small(24, &[(48, 241_011)], RECORD).unwrap();
+        let workload = Shape {
+            bytes: 64 << 30,
+            keys: 600_000,
+            ..small.clone()
+        };
+        for (shape, classed) in [(small, false), (workload, true)] {
+            let host = super::deployed::plan(&shape, &asked()).unwrap();
+            let storage = host.storage(TestPlatform::heap(4096)).unwrap();
+            let owner = host.owner(&storage).unwrap();
+            let formed = super::host(&shape, &asked()).unwrap();
+            let batch = formed.owner.batch;
+            assert_eq!(formed.owner, OwnerConfig { batch, ..owner });
+            assert_eq!(formed.reserve, host.dataplane().reserve);
+            assert!(host.lends(), "the plan's pool backs its lending");
+            let (shaped, places) = (host.shaped(), formed.places);
+            assert_eq!(
+                (places.large, places.small),
+                (shaped.puts, shaped.small_puts)
+            );
+            assert_eq!(places.small > 0, classed, "{places:?}");
+            let share = places.client_large + places.client_small;
+            assert_eq!(share, owner.put.peer_puts);
+            assert!(places.client_large >= shape.concurrency, "{places:?}");
+        }
     }
 }
 

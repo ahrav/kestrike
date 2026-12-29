@@ -9,7 +9,7 @@ use super::super::cell::ops::Outcome;
 use super::super::cell::owner::Shape;
 use super::super::cell::shape::Values;
 use super::client::PACKET_LEN;
-use super::sizing::{Asked, Host};
+use super::sizing::{Asked, Host, Places};
 use crate::failover::poll::Holder;
 use crate::failover::report::RecoveryStatus;
 use crate::host::link::{Run, StatusCell};
@@ -17,7 +17,10 @@ use crate::host::serve::{Attachment, Endpoint, Handover};
 use crate::host::{Duties, HostGate, Lane};
 use crate::net::owner_tests::OWNER;
 use crate::net::ownership::Shard;
-use crate::net::{Datagrams, FragmentGeometry, Keys, Kind, OwnerConfig, PacketPool, RequestId};
+use crate::net::{
+    BUFFERS_PER_READ, Datagrams, FragmentGeometry, Keys, Kind, MAX_REQUEST_SLOTS, OwnerConfig,
+    PacketPool, RequestId,
+};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::{Client, Store, WatermarkLog};
 use crate::storage::{
@@ -42,15 +45,50 @@ where
     Lane::start(gate, scope, client, storage, cpus)
 }
 
-/// The host's side of a plan for `shape`: the shape under its own record, and the pools of that record beside a packet
-/// pool of a window for each PUT and a batch, which this owner copies out of the packets. This tree has no owner that
+/// The host's side of a plan for `shape`: the shape under its own record, the pools of that record beside a packet pool of a
+/// window for each PUT and a batch, which this owner copies out of the packets, and an endpoint. This tree has no owner that
 /// starts, so nothing here plans from a rate, and `asked` is unused.
+///
+/// The endpoint is the fixture's for one client with a place for each request that the shape keeps in flight, a GET or a
+/// PUT. Every request slot is backed by a read's record and buffers, which this owner asks of all its slots, and the slots
+/// beside the PUTs are the reserve for GETs. The slots stay within the request table's bound, which is the wire's as well.
+/// The reply ring holds at least one entry for each slot, which suffices since the floor of the owner's start counts no
+/// more than the PUTs, the parked GETs and the GETs waiting on reads of one peer, each of which holds one of that peer's
+/// request slots.
+///
+/// # Errors
+///
+/// `read_ops` with the counts, where the lesser of the reads that the shape and its pool back and of the request table's
+/// bound leaves no slot beside the PUTs, or `buffer_bytes`, where one write of the record's buffers passes the bytes that
+/// the endpoint submits in a turn, which the owner's start refuses.
 pub(super) fn host(shape: &Shape, asked: &Asked) -> Result<Host, String> {
     let _ = asked;
-    let recorded = shape.pools()?;
+    let (recorded, values, puts) = (shape.pools()?, shape.values(), shape.concurrency);
+    let buffers = recorded.pool(PoolKind::ReadResponse).count;
+    let backed = (values.read_ops).min(buffers / (BUFFERS_PER_READ + u32::from(values.read_ahead)));
+    let slots = backed.min(MAX_REQUEST_SLOTS);
+    if slots <= puts {
+        return Err(format!(
+            "read_ops: {backed} read-backed request slots under a table of {MAX_REQUEST_SLOTS} leave none for a GET beside {puts} PUTs"
+        ));
+    }
+    let mut owner = OWNER;
+    let turn = owner.put.command_bytes;
+    if values.buffer_bytes as usize > turn {
+        return Err(format!(
+            "buffer_bytes: a write of {} bytes passes the endpoint's {turn} a turn",
+            values.buffer_bytes
+        ));
+    }
+    (owner.request_slots, owner.peer_requests) = (slots, slots);
+    (owner.get_reserve, owner.peer_get_reserve) = (slots - puts, slots - puts);
+    (owner.caps.slots, owner.serve.slots) = (slots, slots);
+    owner.serve.replies = owner.serve.replies.max(slots);
+    (owner.put.puts, owner.put.peer_puts) = (puts, puts);
+    owner.put.run_waiters = puts;
     let packets = PoolSpec {
         kind: PoolKind::PacketReceive,
-        count: shape.concurrency * OWNER.put.window + OWNER.batch,
+        count: puts * owner.put.window + owner.batch,
         buffer_len: PACKET_LEN,
     };
     let pools = PoolKind::ALL.map(|kind| recorded.pool(kind)).into_iter();
@@ -62,6 +100,15 @@ pub(super) fn host(shape: &Shape, asked: &Asked) -> Result<Host, String> {
     };
     let arena = config.validate();
     Ok(Host {
+        owner,
+        places: Places {
+            large: puts,
+            small: 0,
+            client_large: puts,
+            client_small: 0,
+        },
+        reserve: owner.batch,
+        requests: puts,
         shape: shape.clone(),
         arena: arena.map_err(|error| format!("arena config: {error:?}"))?,
     })
@@ -213,4 +260,61 @@ pub(super) fn mismatched() -> Outcome {
 /// to end.
 pub(super) fn stray(storage: &Storage<TestPlatform>) {
     let _ = storage;
+}
+
+mod endpoint_tests {
+    use super::super::sizing::RECORD;
+    use super::super::sizing_tests::{asked, small};
+    use crate::net::{MAX_REQUEST_SLOTS, OwnerConfig};
+
+    /// The endpoint of a shape under `RECORD` with `members` in the place of its own.
+    fn endpoint(members: &[(&str, u32)]) -> Result<OwnerConfig, String> {
+        let mut record: serde_json::Value = serde_json::from_str(RECORD).unwrap();
+        for &(name, value) in members {
+            record[name] = value.into();
+        }
+        let shape = small(24, &[(48, 241_011)], &record.to_string())?;
+        super::host(&shape, &asked()).map(|host| host.owner)
+    }
+
+    /// The endpoint's slots by the reads that back them, over the pool of `read_ops` and four more response buffers:
+    ///
+    /// - The 16 reads of `RECORD` take 20 buffers, two a read, and back ten slots: eight PUTs or eight GETs at once, over a
+    ///   reply ring of ten entries, one for each slot, where the wire fixture's ring holds eight.
+    /// - 12 reads take 16 buffers and back 8, and the 8 PUTs leave a GET none of those.
+    /// - One read-ahead buffer makes 36 buffers of three a read, which back 12 slots, 4 of them for GETs.
+    /// - 140,000 reads back more slots than the request table and the wire take. The endpoint holds the table's 65,536 in
+    ///   each of its slot counts and 65,528 of them for GETs.
+    /// - Buffers of 2 MiB would write twice the 1 MiB that the endpoint submits in a turn, and are refused.
+    #[test]
+    fn the_fixture_s_endpoint_backs_each_slot_by_a_read_and_stays_in_the_request_table() {
+        let config = endpoint(&[]).unwrap();
+        assert_eq!((config.put.puts, config.put.peer_puts), (8, 8));
+        assert_eq!(config.put.run_waiters, 8);
+        assert_eq!((config.request_slots, config.peer_requests), (10, 10));
+        assert_eq!((config.get_reserve, config.peer_get_reserve), (2, 2));
+        assert_eq!((config.caps.slots, config.serve.slots), (10, 10));
+        assert_eq!(config.serve.replies, 10, "one reply for each slot");
+
+        let why = endpoint(&[("read_ops", 12)]).expect_err("no slot for a GET");
+        assert!(why.starts_with("read_ops: 8 "), "{why}");
+        let config = endpoint(&[("read_ahead", 1)]).unwrap();
+        assert_eq!((config.request_slots, config.get_reserve), (12, 4));
+
+        let config = endpoint(&[("read_ops", 140_000)]).unwrap();
+        assert_eq!(MAX_REQUEST_SLOTS, 65_536);
+        let slots = [
+            config.request_slots,
+            config.peer_requests,
+            config.caps.slots,
+            config.serve.slots,
+        ];
+        assert_eq!(slots, [65_536; 4]);
+        let reserves = (config.get_reserve, config.peer_get_reserve);
+        assert_eq!(reserves, (65_528, 65_528));
+
+        let why = endpoint(&[("buffer_bytes", 2 << 20)]).expect_err("a write past a turn");
+        let named = "buffer_bytes: a write of 2097152 bytes passes the endpoint's 1048576 a turn";
+        assert_eq!(why, named);
+    }
 }

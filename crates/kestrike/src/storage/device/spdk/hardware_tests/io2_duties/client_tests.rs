@@ -104,29 +104,31 @@ pub(super) fn frames(net: &RefCell<Net<'_>>, side: usize) -> Vec<Header> {
 }
 
 /// A request whose deadline passes with no answer ends failed in the first turn behind it, one that the owner was asked
-/// for as well as one that the client's ten slots had no room for, and each slot frees. Twelve requests are started at
-/// once, and the client's clock steps past their deadline behind the turn that sends a batch of eight: fills first, whose
-/// end the client does not know, and then gets, twice. A turn with no request stands between two waves, for the last of
-/// the ten cancels that the gets ahead of it owe. Ten of each wave hold a slot in the wave's first turn, so the wave ahead
-/// of it left none taken.
+/// for as well as one that the client's slots had no room for, and each slot frees. Two requests more than the client has
+/// slots are started at once, and the client's clock steps past their deadline behind the turn that sends a batch: fills
+/// first, whose end the client does not know, and then gets, twice. Turns with no request stand between two waves, as many
+/// as send the cancels that the gets ahead owe behind the first batch of them. The requests of each wave take every slot in
+/// the wave's first turn, so the wave ahead of it left none taken.
 ///
-/// The deadline is the longest that the owner's endpoint keeps a request, as the plan of the tenure states it. The ten
-/// slots are the client's own, whatever an owner of as many PUTs has beside them.
+/// The deadline is the longest that the owner's endpoint keeps a request, as the plan of the tenure states it. The slots
+/// are the client's own, whatever an owner of as many PUTs has beside them.
 #[test]
 fn a_request_past_its_deadline_ends_failed_and_frees_its_slot() {
-    let sized = mixed(12);
-    let plan = Plan::new(&sized.0, &sized.1, 24, 32).unwrap();
-    let endpoint = plan.endpoint(20).unwrap();
+    let sized = mixed(32);
+    let plan = Plan::new(&sized.0, &sized.1, 64, 32).unwrap();
+    let endpoint = plan.host.owner;
     assert_eq!(endpoint.serve.max_wait_us, WAIT_US);
-    let slots = 65_536;
     let wide = OwnerConfig {
         caps: Caps {
-            slots,
+            slots: 65_536,
             ..endpoint.caps
         },
         ..endpoint
     };
-    assert_eq!(config(&wide).caps.slots, 10);
+    let slots = config(&endpoint).caps.slots;
+    assert_eq!(config(&wide).caps.slots, slots);
+    let (count, batch) = (slots as usize + 2, endpoint.batch as usize);
+    let cancelled = slots.div_ceil(endpoint.batch);
     let objects = Objects {
         seed: SEED,
         classes: &sized.0.classes,
@@ -138,13 +140,13 @@ fn a_request_past_its_deadline_ends_failed_and_frees_its_slot() {
         let mut client = turn.client.borrow_mut();
         let now = now_us() + ahead_us;
         idle += u32::from(client.ready() && client.in_flight() == 0);
-        let wave = match idle == 2 {
+        let wave = match idle == cancelled {
             true => waves.next(),
             false => None,
         };
         if let Some((op, _)) = wave {
             idle = 0;
-            for key in 0..12 {
+            for key in 0..count as u64 {
                 client.start((now, now), request(op, key), objects).unwrap();
             }
         }
@@ -155,16 +157,16 @@ fn a_request_past_its_deadline_ends_failed_and_frees_its_slot() {
         client.turn(&mut || Some(now), end).unwrap();
         let Some((op, kind)) = wave else {
             assert_eq!(client.in_flight(), 0, "a flight past its deadline");
-            return ends.len() == 36;
+            return ends.len() == 3 * count;
         };
         let sent = frames(&client.net, 1).into_iter();
         let sent = sent.filter(|frame| frame.kind == kind).count();
         let stands = (client.in_flight(), client.admitted(), sent);
-        assert_eq!(stands, (12, 10, 8), "{op:?}");
+        assert_eq!(stands, (count, slots as usize, batch), "{op:?}");
         ahead_us += WAIT_US;
         false
     });
-    let failed = |op| std::iter::repeat_n((op, Outcome::Error), 12);
+    let failed = |op| std::iter::repeat_n((op, Outcome::Error), count);
     let failed = [Op::Fill, Op::Get, Op::Get].into_iter().flat_map(failed);
     assert_eq!(ends, failed.collect::<Vec<_>>());
 }
@@ -257,7 +259,7 @@ fn a_fill_outlasts_a_silent_owner_and_an_acknowledgment_read_past_its_deadline_i
     assert_eq!(ends, [(0, Outcome::Acked), (1, Outcome::Error)]);
 }
 
-/// Eight fills of the largest class, 30 fragments each, all send the four fragments of their first grant while the client
+/// Eight fills of the largest class, 30 fragments each, all send the fragments of their first grant, a window, while the client
 /// hears of no receipt: each receipt is dropped, so no buffer of a fill comes free, and no fill can wait for another one's.
 /// The buffers rest on the bound of one extent, so a list with a longer class is refused, also for a request of another
 /// class, and so is one with a class of no body. The client then holds no flight.
@@ -274,6 +276,8 @@ fn eight_largest_fills_each_send_data_with_no_receipt_heard() {
     let extent = EXTENT_PAYLOAD as usize;
     let unfit = [(1, extent), (48, 0)].map(|(metadata, body)| Class { metadata, body });
     let unfit = unfit.map(|class| [objects.classes[0], class]);
+    let plan = Plan::new(&sized.0, &sized.1, 64, 32).unwrap();
+    let granted = 8 * plan.host.owner.put.window as usize;
     let mut started = None;
     let mut sending = std::collections::BTreeSet::new();
     watched(&sized, &mut |turn| {
@@ -301,7 +305,7 @@ fn eight_largest_fills_each_send_data_with_no_receipt_heard() {
         let sent = frames(&client.net, 1).into_iter();
         let data = sent.filter(|frame| frame.kind == Kind::PutData);
         sending.extend(data.map(|frame| (frame.request, frame.index)));
-        sending.len() == 8 * 4
+        sending.len() == granted
     });
 }
 
