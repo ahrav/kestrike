@@ -2542,7 +2542,8 @@ fn a_use_with_no_restore_joins_the_excused_end_of_another_label() {
 /// an end of B by expiry and an eviction of A. Where T1 restores nothing,
 /// the eviction is the recovery's refusal: one order lands versions one and
 /// two and the cover, the end reports the cover, and T1 refuses version one.
-/// The history passes.
+/// The history passes, also where an end of A by a grace follows and reports
+/// the refusal.
 ///
 /// Behind T1's restore of C the eviction selects a member. Version one is
 /// the live-only A's, and version three needs the cover refused, which
@@ -2555,13 +2556,14 @@ fn a_use_with_no_restore_joins_the_excused_end_of_another_label() {
 /// nothing of it: the history fails at the restore.
 #[test]
 fn a_refusal_of_a_label_that_owes_nothing_is_no_use_of_it() {
-    use super::outcome::VisibilityCause::Expiry;
+    use super::outcome::VisibilityCause::{Expiry, GraceEnd};
     use super::preservation::preserved;
     use super::tenure_golden::{CUT, T1};
     // The history where the eviction of A stands behind T1's restore of C
     // (`behind`), which T1 serves, or in a tenure that restores nothing but A
-    // behind the eviction (`restored`).
-    let history = |cover: Cover, behind: bool, restored: bool| {
+    // behind the eviction. `then` is what follows the eviction: a restore of
+    // A, or an end of A by a grace.
+    let history = |cover: Cover, behind: bool, then: Option<ActionKind>| {
         let mut s = Script::new();
         witnessed_attempt(&mut s, None);
         attempt(&mut s, 3, None);
@@ -2584,8 +2586,12 @@ fn a_refusal_of_a_label_that_owes_nothing_is_no_use_of_it() {
         s.close_custody(invalidation, TIMED_OUT);
         s.ended(K, B, Expiry);
         s.evict(K, A);
-        if restored {
-            s.restore(K, A, CUT);
+        match then {
+            Some(ActionKind::Restore) => {
+                s.restore(K, A, CUT);
+            }
+            Some(_) => s.ended(K, A, GraceEnd),
+            None => {}
         }
         s.finish()
     };
@@ -2604,10 +2610,15 @@ fn a_refusal_of_a_label_that_owes_nothing_is_no_use_of_it() {
     let both = Cover::Range { lo: 2, hi: 3 };
     let of_b = Cover::Range { lo: 2, hi: 2 };
     let passes = [
-        ("refused", history(both, false, false), (0, 0)),
+        ("refused", history(both, false, None), (0, 0)),
+        (
+            "refused, then ended by a grace",
+            history(both, false, Some(ActionKind::VisibilityEnded)),
+            (0, 0),
+        ),
         (
             "held, a cover of version two alone",
-            history(of_b, true, false),
+            history(of_b, true, None),
             (1, 1),
         ),
     ];
@@ -2616,10 +2627,10 @@ fn a_refusal_of_a_label_that_owes_nothing_is_no_use_of_it() {
         assert_eq!(account(&history), Ok(vec![counts]), "{case}, the account");
     }
     let fails = [
-        ("held", history(both, true, false), ActionKind::Evict),
+        ("held", history(both, true, None), ActionKind::Evict),
         (
             "refused, then restored",
-            history(both, false, true),
+            history(both, false, Some(ActionKind::Restore)),
             ActionKind::Restore,
         ),
     ];
@@ -4227,6 +4238,21 @@ fn a_search_that_stops_at_its_bound_leaves_the_entry_undecided() {
     let none_kept = witnessed_beside(&[2, 3], both_removable, OMITS);
     assert_eq!(judged(&none_kept, &[2]), Ok(None));
     assert_eq!(judged(&none_kept, &[]), Ok(Some(reason)));
+    // The scan of a captured label that owes nothing: a cover of version one
+    // and an end by a grace, which a search that lands version one would
+    // judge. Nothing reads its answer for a restored label, or for the one
+    // captured label of its key, so no stop is kept.
+    let ended = |s: &mut Script| {
+        invalidate_version(s, 1, TIMED_OUT);
+        s.ended(K, A, super::outcome::VisibilityCause::GraceEnd);
+    };
+    let restored = witnessed_beside(&[2], OMITS, |s| {
+        RESTORES(s);
+        ended(s);
+    });
+    assert_eq!(judged(&restored, &[2]), Ok(None));
+    let unpaired = witnessed_beside(&[2, 3], both_removable, ended);
+    assert_eq!(judged(&unpaired, &[2]), Ok(None));
 }
 
 /// A cut record is no capture. A cold start after a cut record alone

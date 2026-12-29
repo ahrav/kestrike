@@ -3234,9 +3234,24 @@ fn judge_live_only(
     };
     // The other captured labels that a witnessed publication of the cut can
     // stand for. Where it stands, the label is live-only, so its refusals and
-    // its ends in the tenure are read as a live-only label's are.
+    // its ends in the tenure are read as a live-only label's are. The joint
+    // question alone reads them. It takes no excusing order for a label that
+    // the tenure restores, and it asks nothing where no row of the tenure
+    // names another captured label of the key, so those labels are left out
+    // and no search is asked for them.
     let mut either: Vec<&Row> = Vec::new();
     for &(entry, _) in owed {
+        let restored = restores.iter().any(|restore| names(restore, entry));
+        let paired = owed.iter().any(|&(other, _)| {
+            other.key() == entry.key()
+                && other.label != entry.label
+                && live
+                    .iter()
+                    .any(|row| names(row, other) && names_label(row, other.key(), other.label))
+        });
+        if restored || !paired {
+            continue;
+        }
         let captures = owed.iter().map(|&(other, _)| other);
         let latest = (captures.filter(|other| alike(other, entry))).max_by_key(|e| e.responded);
         let latest = latest.is_some_and(|latest| std::ptr::eq(latest, entry));
@@ -3432,10 +3447,8 @@ fn judge_live_only(
             }
             let mut by = landings_of(live, log, &by);
             // Where every row of the tenure that names the label is a
-            // refusal or an excused end, and none restores it, the witnessed
-            // publication may stand.
-            let known = |known: &&Row| std::ptr::eq(*known, entry);
-            let place = either.iter().position(known).filter(|_| !restored);
+            // refusal or an excused end, the witnessed publication may stand.
+            let place = either.iter().position(|known| std::ptr::eq(*known, entry));
             if let Some((_, orders)) = place.and_then(|place| standing[place].take()) {
                 by.extend(orders);
             }
