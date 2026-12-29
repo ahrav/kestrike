@@ -734,6 +734,42 @@ impl super::Storage<TestPlatform> {
     }
 }
 
+/// The first holes that a start's replay finds at or above LSN `from` in `medium`, a volume's bytes, by the shard
+/// record `record` over `layout`: the LSNs of those that end a suffix as its unflushed tail, and of those that are
+/// damage.
+#[cfg(test)]
+pub(crate) fn journal_holes(
+    medium: &[u8],
+    record: &crate::failover::records::ShardRecord,
+    layout: &crate::failover::records::Layout,
+    from: u64,
+) -> (Vec<u64>, Vec<u64>) {
+    use super::recovery::{delta_replay::replay, delta_replay_tests::limits, delta_tests::SESSION};
+    let j = super::recovery::delta::blocks(layout);
+    let first = layout.units - j;
+    let ancestry = record.ancestry.as_slice();
+    let reader = (ancestry.iter().map(|suffix| suffix.session))
+        .fold(SESSION, u64::max)
+        .saturating_add(1);
+    let load = replay(
+        (super::Crc32c::detect(), record.shard, reader),
+        (layout, &limits()),
+        Vec::new(),
+        from.max(record.cut),
+        ancestry,
+        |lsn, unit| {
+            let at = (first + lsn % j) as usize * super::IO_UNIT;
+            unit.copy_from_slice(&medium[at..at + super::IO_UNIT]);
+            true
+        },
+    )
+    .expect("the fixture's limits are valid");
+    let lsns = |holes: &[super::recovery::delta_replay::Hole]| {
+        holes.iter().map(|hole| hole.lsn).collect::<Vec<u64>>()
+    };
+    (lsns(&load.report.tails), lsns(&load.report.damage))
+}
+
 impl TestPlatform {
     /// Records the base of the mapping just logged.
     fn note_mapped(

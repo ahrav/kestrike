@@ -402,6 +402,11 @@ impl HostGrant {
     /// The commands of at most `buffer` bytes the volume is stated to complete in a second: the lesser of the
     /// stated operations and of the stated bytes over one command's, or `None` where neither is stated. Both
     /// count, since a volume ends a command no sooner than either rate admits.
+    /// Whether both rates of the owner's volume are stated.
+    pub(crate) const fn states_rates(&self) -> bool {
+        self.operations.is_some() && self.bytes.is_some()
+    }
+
     fn commands_a_second(&self, buffer: u32) -> Option<u64> {
         let by_bytes = self.bytes.map(|bytes| bytes / u64::from(buffer.max(1)));
         match (self.operations, by_bytes) {
@@ -940,6 +945,24 @@ impl AttachShape {
         }
     }
 
+    /// [`suffix_run`](Self::suffix_run) of an owner on a device of `kind`, `stated` where its configuration states both
+    /// rates of its volume. A volume with a rate left out keeps one block a command: longer commands carry more blocks
+    /// than a pass over a full table gives back.
+    pub(crate) const fn suffix_run_of(kind: DeviceKind, stated: bool) -> u64 {
+        match (kind, stated) {
+            (DeviceKind::Ebs, false) => 1,
+            _ => Self::suffix_run(kind),
+        }
+    }
+
+    /// [`suffix_queue`](Self::suffix_queue) by the same rule as [`suffix_run_of`](Self::suffix_run_of).
+    pub(crate) const fn suffix_queue_of(kind: DeviceKind, stated: bool) -> usize {
+        match (kind, stated) {
+            (DeviceKind::Ebs, false) => 8,
+            _ => Self::suffix_queue(kind),
+        }
+    }
+
     /// The blocks that a tenure's sealed blocks wait to gather for one write command on a device of `kind`: the
     /// kind's run where a sealed block waits [`suffix_wait_ns`](Self::suffix_wait_ns) for more blocks, and one
     /// block where a command goes at once with the blocks that are sealed then.
@@ -951,11 +974,12 @@ impl AttachShape {
     }
 
     /// The journal blocks whose room a checkpoint-unit command on a device of `kind` asks of the recovery share beside
-    /// its own: a whole journal command on a volume, and none on the other kinds.
-    pub(crate) const fn unit_beside(kind: DeviceKind) -> u64 {
+    /// its own, where a journal command carries up to `run` blocks: the kind's run on a volume, and none on the other
+    /// kinds and where each command carries one block.
+    pub(crate) const fn unit_beside(kind: DeviceKind, run: u32) -> u64 {
         match kind {
-            DeviceKind::Ebs => Self::suffix_run(kind),
-            DeviceKind::Nvme | DeviceKind::Hdd => 0,
+            DeviceKind::Ebs if run > 1 => Self::suffix_run(kind),
+            DeviceKind::Ebs | DeviceKind::Nvme | DeviceKind::Hdd => 0,
         }
     }
 

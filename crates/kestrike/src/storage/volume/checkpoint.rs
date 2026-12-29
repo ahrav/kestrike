@@ -162,8 +162,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let bytes = u64::from(units) * UNIT_LEN as u64;
         let bytes = super::metadata::priced(self.metadata.unit_price, bytes);
         let retried = self.metadata.delta_retry.1 > 0 && !self.metadata.delta_shut;
-        let kind = self.table.attach_facts().map(|facts| facts.kind);
-        let room = super::metadata::unit_room(kind, &self.recovery_io, bytes);
+        let facts = self.table.attach_facts();
+        let blocks = facts.map_or(0, |facts| {
+            AttachShape::unit_beside(facts.kind, self.journal_run)
+        });
+        let room = super::metadata::unit_room(blocks, &self.recovery_io, bytes);
         !retried && (self.recovery_io).holds(self.recovery.now(), room, IoClass::Bulk)
     }
 
