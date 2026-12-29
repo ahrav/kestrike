@@ -1390,10 +1390,13 @@ fn a_final_status_a_run_published_itself_reaches_the_agent_behind_a_start_that_p
 /// in the cell, and the status the turn builds under that child's run stands for the run's first publication,
 /// behind which the product's cell holds no untaken status of an earlier incarnation ([`Fleet::announced`]).
 /// The agent's turn reads that status and none of the ended run's, and the take
-/// emptied the cell. A turn that handed on each status a cell holds would read the ended run's status ahead of
-/// it.
+/// emptied the cell. The status it reads is the hold's own: its entry reads the shape of a restart held at its
+/// bump under an unknown reply, where the ended run's status carries no entry. A turn that handed on each
+/// status a cell holds would read the ended run's status ahead of it, and one that handed on the ended run's
+/// status under the newer run would read no entry.
 #[test]
 fn a_final_status_a_run_published_itself_gives_way_to_a_status_built_under_a_newer_run() {
+    use crate::failover::report::HeldShape;
     let legal = Config::supervised_kill(1);
     let mut fleet = hosted(&legal);
     let placement = fleet.cells[KILLED].placement;
@@ -1408,13 +1411,22 @@ fn a_final_status_a_run_published_itself_gives_way_to_a_status_built_under_a_new
     fleet.note_waited(0, KILLED, &Exit::Held { recovery: target });
     let held = held_at_an_unknown_bump(&fleet);
     fleet.held(KILLED, 0, held);
-    let of = taken(&mut fleet, 0, placement.volume);
+    let live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+    let now = fleet.detector_now();
+    let statuses = fleet.statuses(&live, 0, now);
+    let of: Vec<(Run, Phase, Option<HeldShape>)> = (statuses.iter())
+        .filter(|status| status.volume == placement.volume)
+        .map(|status| {
+            let shape = status.entry.and_then(|entry| entry.held_shape());
+            (status.run(), status.phase, shape)
+        })
+        .collect();
     let next = fleet.run_or_start(0, KILLED);
     assert!(next.1 > first.1, "{next:?} follows {first:?}");
     assert_eq!(
         of,
-        [(next, Phase::Held)],
-        "the status built under the newer run is the volume's later publication"
+        [(next, Phase::Held, Some(HeldShape::BumpUnknown))],
+        "the hold's own status, with its entry, under the newer run"
     );
     assert!(
         !fleet.wire(0, KILLED).link.status.waiting(),
