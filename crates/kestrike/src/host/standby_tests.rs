@@ -23,7 +23,9 @@ use crate::failover::fresh::tests::store as store_with_spare;
 use crate::failover::identity::Key as ReservationKey;
 use crate::failover::reconcile::{Binding, Reconciler, StandbyGate};
 use crate::failover::record::LocalRecord;
-use crate::failover::records::{ERA, Host, Reach, ShardRecord, VolumeId, VolumeRecord};
+use crate::failover::records::{
+    ERA, Host, Reach, ShardRecord, StatedLimits, VolumeId, VolumeRecord,
+};
 use crate::failover::report::{Phase, Recovery, RecoveryCheck, RecoveryNext};
 use crate::failover::restart;
 use crate::failover::restart::tests::{host as owner_host, own, shard_now, store, volume_id};
@@ -192,6 +194,7 @@ struct Standby<'t> {
     on_local: Option<&'t dyn Fn()>,
     listed: Option<&'t dyn Fn() -> Result<Vec<String>, Unlisted>>,
     vet: &'t dyn Fn(&VolumeRecord, &ShardRecord) -> Result<(), String>,
+    stated: Option<StatedLimits>,
 }
 
 struct Asked<'t> {
@@ -277,6 +280,7 @@ fn standby<'t>(
         on_local: None,
         listed: None,
         vet: &|_, _| Ok(()),
+        stated: None,
     }
 }
 
@@ -364,6 +368,7 @@ fn stood(
         (run.sees)(periods.get())
     };
     let inputs = Inputs::new(shard(), holder, bounds_of(limits()), limits(), 4).unwrap();
+    let inputs = run.stated.map_or(inputs, |limits| inputs.stating(limits));
     let mut settling = run
         .settling
         .map_or(super::Settling::new(run.unsettled), Cell::get);
@@ -5443,6 +5448,194 @@ fn a_waiting_role_calls_the_vetting_step_in_no_view_period_that_neither_enrolls_
         (Some(fault), vec![2]),
         "the first row's host under the same step, once it sees its device, makes its one call"
     );
+}
+
+fn limits_of(largest: u32) -> StatedLimits {
+    use core::num::{NonZeroU32, NonZeroU64};
+    StatedLimits {
+        slots: NonZeroU64::new(64).unwrap(),
+        payload_units: NonZeroU64::new(4096).unwrap(),
+        reserve_units: NonZeroU64::new(1).unwrap(),
+        chunk_len: NonZeroU32::new(65536).unwrap(),
+        encoding: crate::storage::device::BlockWrite::Atomic,
+        largest_units: NonZeroU32::new(largest).unwrap(),
+        admitted: false,
+    }
+}
+
+fn admitted(limits: StatedLimits) -> StatedLimits {
+    StatedLimits {
+        admitted: true,
+        ..limits
+    }
+}
+
+fn state_b(store: &Shared, limits: Option<StatedLimits>) {
+    rewrite_volume(store, |volume| {
+        let own = |pair: &&mut crate::failover::records::RecordedPair| pair.host == b_host();
+        volume.pairs.iter_mut().find(own).unwrap().limits = limits;
+    });
+}
+
+fn persist_b(key: ReservationKey) -> Result<LocalRecord, AdmissionError> {
+    assert_eq!(key, stored_b().0.unwrap().pair().key, "the key of B's pair");
+    Ok(stored_b().0.unwrap())
+}
+
+fn renewal() -> Vec<(bool, Key)> {
+    [
+        two_reads().as_slice(),
+        &precondition(),
+        &[(true, Key::Volume(volume_id()))],
+        &written_back(),
+    ]
+    .concat()
+}
+
+#[test]
+fn an_enrolled_standby_whose_pair_states_other_limits_writes_those_of_its_process_once() {
+    let (small, large) = (limits_of(17), limits_of(62));
+    for (what, recorded, stated) in [
+        ("a pair enrolled with no limits", None, small),
+        (
+            "a process started with a lower largest record",
+            Some(large),
+            small,
+        ),
+        ("a process started with a larger one", Some(small), large),
+    ] {
+        for named in [false, true] {
+            let store = store(shard_record(), with_c_and_b());
+            fence_page_zero(&store);
+            state_b(&store, recorded.map(admitted));
+            if named {
+                designate(&store, Some(b_host()));
+            }
+            let (registry, now) = (own_holds(), Cell::new(0));
+            let stood = stood(
+                &store,
+                &Standby {
+                    stated: Some(stated),
+                    ..standby(b_host(), stored_b().0.unwrap(), &registry, &now)
+                },
+                &mut |period, stop| {
+                    stop.store(period == 4, Ordering::Release);
+                    None
+                },
+                &persist_b,
+            );
+            assert_eq!(stood.exit, Some(Exit::Stopped), "{what}, named {named}");
+            let now_stated = volume_now(&store).stated(b_host());
+            assert_eq!(now_stated, Some(admitted(stated)), "{what}, named {named}");
+            assert_eq!(stood.period(1), renewal(), "{what}, named {named}");
+            for period in 2..=3 {
+                assert_eq!(
+                    stood.period(period),
+                    two_reads(),
+                    "{what}, {named}, {period}"
+                );
+            }
+            assert_eq!(stood.persists.len(), 1, "{what}, named {named}");
+            assert!(stood.device == "unconnected" && commands(&registry).is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_standby_whose_pair_states_its_process_s_limits_or_whose_process_states_none_writes_nothing() {
+    let small = limits_of(17);
+    for (what, recorded, stated) in [
+        ("equal limits", Some(admitted(small)), Some(small)),
+        ("a process that states none", Some(admitted(small)), None),
+    ] {
+        let store = store(shard_record(), with_c_and_b());
+        fence_page_zero(&store);
+        state_b(&store, recorded);
+        let (registry, now) = (own_holds(), Cell::new(0));
+        let stood = stood(
+            &store,
+            &Standby {
+                stated,
+                ..standby(b_host(), stored_b().0.unwrap(), &registry, &now)
+            },
+            &mut |period, stop| {
+                stop.store(period == 4, Ordering::Release);
+                None
+            },
+            &no_persist,
+        );
+        assert_eq!(stood.exit, Some(Exit::Stopped), "{what}");
+        assert_eq!(stood.calls, two_reads().repeat(3), "{what}");
+        assert_eq!(volume_now(&store).stated(b_host()), recorded, "{what}");
+    }
+}
+
+#[test]
+fn a_renewal_that_loses_its_version_condition_is_written_at_the_next_role_read_beside_the_other_write()
+ {
+    let small = limits_of(17);
+    let store = store(shard_record(), with_c_and_b());
+    fence_page_zero(&store);
+    let (registry, now) = (own_holds(), Cell::new(0));
+    let (raced, persisted) = (store.clone(), Cell::new(0));
+    let stood = stood(
+        &store,
+        &Standby {
+            stated: Some(small),
+            ..standby(b_host(), stored_b().0.unwrap(), &registry, &now)
+        },
+        &mut |period, stop| {
+            stop.store(period == 4, Ordering::Release);
+            None
+        },
+        &|key| {
+            if persisted.replace(persisted.get() + 1) == 0 {
+                rewrite_volume(&raced, |volume| {
+                    let attach = crate::failover::records::EventKind::Attach;
+                    volume.push(attach, d_host(), ERA).unwrap();
+                });
+            }
+            persist_b(key)
+        },
+    );
+    assert_eq!(stood.exit, Some(Exit::Stopped));
+    let lost = [
+        two_reads().as_slice(),
+        &precondition(),
+        &[(true, Key::Volume(volume_id()))],
+    ]
+    .concat();
+    assert_eq!(stood.period(1), lost, "the refused write ends the call");
+    assert_eq!(stood.period(2), renewal(), "the next role read's renewal");
+    assert_eq!(stood.period(3), two_reads());
+    let record = volume_now(&store);
+    assert_eq!(record.stated(b_host()), Some(admitted(small)));
+    assert!(record.live(d_host()).is_some(), "{record:?}");
+}
+
+#[test]
+fn a_witness_in_the_period_of_a_renewal_starts_its_takeover_and_the_period_writes_no_limits() {
+    let store = store(shard_record(), with_c());
+    let registry = own_holds();
+    let witness = witness_of(&store);
+    let now = Cell::new(999);
+    let stood = stood(
+        &store,
+        &Standby {
+            stated: Some(limits_of(17)),
+            ..standby(c_host(), c_record(), &registry, &now)
+        },
+        &mut |period, _| {
+            assert_eq!(period, 1, "the takeover ends the wait in its first period");
+            fence_owner(&store);
+            Some(witness)
+        },
+        &no_persist,
+    );
+    assert_eq!(stood.exit, None);
+    assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
+    assert_eq!(stood.tenure, Some(Target::of(&shard_now(&store))));
+    assert_eq!(volume_now(&store).stated(c_host()), None);
 }
 
 #[path = "standby_listing_tests.rs"]

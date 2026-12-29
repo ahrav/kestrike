@@ -106,8 +106,10 @@ impl<P: Platform> std::fmt::Debug for Builder<'_, P> {
 }
 
 impl<P: Platform> Storage<P> {
-    /// A live pool run bound below `units` proves every free run is shorter
-    /// than `units` units.
+    /// A live pool run bound below `units` proves that every free run a
+    /// reservation can take is shorter than `units` units. A bound at or above
+    /// `units` proves no fit: behind an index drop on a volume of several parts
+    /// it can count a stretch across a part's edge.
     #[inline]
     pub(crate) fn proves_no_run(&self, units: u64) -> bool {
         self.live_pool()
@@ -354,11 +356,11 @@ impl<'s, P: Platform> Builder<'s, P> {
                 return Err(refused(refusal));
             }
             let mut tables = access.tables();
-            // The root summary holds the longest free run, so a first pass whose
-            // extent exceeds it refuses before the sequence opens or a search
-            // starts.
+            // No free run that a reservation can take exceeds the allocator's run
+            // bound, so a first pass whose extent exceeds it refuses before the
+            // sequence opens or a search starts.
             let next = self.geometry.extent(self.placed).units;
-            let longest = tables.extents().longest_free_run();
+            let longest = tables.extents().run_bound();
             if longest < next {
                 budget
                     .debit(WorkKind::Visit)

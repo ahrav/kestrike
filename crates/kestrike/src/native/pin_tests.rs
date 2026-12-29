@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use spdk_sys as sys;
 
-use super::dma::{DmaPort, IovaMode, NativeDma};
+use super::dma::{DmaPort, IovaMode, NativeDma, PosturePort};
 use super::env::{EnvConfig, Environment};
 use super::pin::{self, Hold, KernelRing, PIECE, PinError, PinStep, Pins, Release, Ring, SLOTS};
 use crate::exact_child;
