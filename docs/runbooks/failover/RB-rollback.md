@@ -639,6 +639,14 @@ A gate that took an admitted restart from a record or a log counts each pair of 
 
 Where hosts of two colors run a build that takes out the owners its hosts stand by for, the first host back can lose its own owner to its standby's host, which still runs the build. The rollback then halts `progress-unverified` at every host cap, and the act is by hand ([an owner that no rollback restarts](RB-blocker.md#an-owner-that-no-rollback-restarts)).
 
+### An owner whose roll stands past its time
+
+An owner can serve with `entries.roll_active` true at one `entries.tenure` for longer than the longest roll of the host's plan (`ROLL_US`) and one report period. Under a wave that a `Rollback` installed, such a roll in a fresh report makes the owner's host neither `busy` nor a place under `{wave_hosts}`, and the gate restarts that owner in its turn (`Gate::outlasted`). Under a `Start` it does both. The gate counts the time from its own first tick that reads the roll.
+
+Name first in the rollback's color order the color whose hosts show such a roll. The pair rule reads that host in flight and refuses the restart of the host that stands by for its owner (`room`), so with the other color first the wave can wait `owner-in-flight` or `standby-in-flight` for good. A person reads the roll in two reports of the host, `entries.roll_active` beside `entries.tenure` ([RB-wave](RB-wave.md#step-3-watch-the-wave) step 3).
+
+Two owners stay, and each goes by hand ([an owner that no rollback restarts](RB-blocker.md#an-owner-that-no-rollback-restarts)). The first refuses the request, as an owner that is really held up in its roll does, and the rollback halts `progress-unverified` on it. The second belongs to a pair whose two hosts both show such a roll, and no color order frees it.
+
 ### The code at step 3
 
 - **Action:** A `HostMove` that the gate accepts ahead of that `Done`, as one decided on the tick of the `Rollback` or on the tick a host finishes, takes one place in the flight, and where that place was the last one the wave's next restart waits `host-cap` until a place is free again, as the move's `HostMoved` frees its host's.
