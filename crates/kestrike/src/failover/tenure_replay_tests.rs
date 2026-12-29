@@ -1,6 +1,7 @@
 //! The replay tests run the committed traces of the tenure model `quint/tenure.qnt` against the `Fencer` sequences
 //! of a first acquisition (`Fresh::run`), a same-host restart (`Restart::run`) and a takeover (`Takeover::run`),
-//! and against `ServingAuthority::admit`, over the shared driver of `replay_driver`.
+//! against `ServingAuthority::admit`, and against the planned transfer's job (`Job::Transfer`), over the shared driver
+//! of `replay_driver`.
 //!
 //! # Attempts
 //!
@@ -9,6 +10,15 @@
 //! step answers them, so each request and each device call falls on the step that names it. Hosts `h1`, `h2` and
 //! `h3` are the fixtures' hosts A, C and B. A trace from the model's `reclaimInit` starts with A serving at
 //! `E = 1`, a tenure the replay builds from A's own acknowledged bump and a Report of A's pair holding.
+//!
+//! # Transfer
+//!
+//! The transfer is an operation of the serving attempt, on a thread of its own: the lane's job over a client whose
+//! requests cross the attempt's proxy. The model's `planDrain` leaves the attempt serving. There the replay writes
+//! into the stored records what the job reads and the model has no part for: a checkpoint of the attempt's tenure, no
+//! spare, and one value of the stated limits for the owner and its standby. `transferStart` withdraws the attempt and
+//! starts the job, whose one read is answered and whose shard write is the model's request. The job's completion is the
+//! phase behind `transferReply` or `transferTimeout`.
 //!
 //! # Device
 //!
@@ -23,8 +33,9 @@
 //! request or device call its phase names or ended with the result its phase names, the device events of each
 //! attempt are the ones the steps so far name, the attempts whose fencer connected are the model's `deviceActs`,
 //! the attempts that issued a Register, an Acquire or a preempt are the ones the model's `fencing` holds, and
-//! `ServingAuthority::admit` answers `Ok` for exactly the attempts the model has `active` past their fencing
-//! boundary. A first acquisition is compared from its first `freshWrite`, the step at which `Fresh::run` returns
+//! `ServingAuthority::admit` answers `Ok` for exactly the attempts the model has `active` or `draining` past their
+//! fencing boundary: the model gives a draining attempt no command, and the code admits until the withdrawal. A first
+//! acquisition is compared from its first `freshWrite`, the step at which `Fresh::run` returns
 //! its boundary value; the model's boundary is `freshReport`. A restart on the lineage arm stands, after its
 //! bump's reply, at its Register where the model's process holds `registered` false and at its volume reread
 //! where it holds it true: the model and `Restart::run` both register only where Report #1 listed no registration
@@ -54,7 +65,7 @@ use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::fresh::{self, Activated, Refusals};
 use crate::failover::identity::Exhid;
 use crate::failover::reconcile::{Listing, Reconciler, Settle, StandbyGate};
-use crate::failover::records::{EventKind, Record, ShardRecord};
+use crate::failover::records::{EventKind, NamedCheckpoint, Record, ShardRecord, StatedLimits};
 use crate::failover::restart::tests::{self as restart_tests, Plant, Stored};
 use crate::failover::restart::{self, Check, Driver as DriverRefusal, Failed, Lineage, Restarted};
 use crate::failover::retire::Target;
@@ -64,13 +75,18 @@ use crate::failover::takeover::{self};
 use crate::host::HostGate;
 use crate::host::fencer::{Fencer, KEEPS_COMMAND, Release};
 use crate::host::fencer_tests::{Driving, LOOK_READS};
+use crate::host::lane::{Done, Job, Lane};
 use crate::storage::activation::RECORD_LEN;
+use crate::storage::device::BlockWrite;
 use crate::storage::device::connect::ConnectError;
 use crate::storage::gate_fixture::{
     Control, arena, bounds_of, cross, deliver, encode_report, limits, registry, reserving_as,
 };
+use crate::storage::owner_fixture::storage;
 use crate::storage::store::sim::{AsReconciler, MemLog, Shared};
-use crate::storage::store::{Client, Key, Outcome, Store, Unavailable, Write};
+use crate::storage::store::{
+    Client, Key, Outcome, Outgoing, Read, Store, StoreError, Unavailable, Write,
+};
 use crate::storage::store_tests::{client, shard};
 use crate::storage::volume_fixture::{BUFFER, device_with};
 use crate::storage::{
@@ -86,7 +102,7 @@ macro_rules! fixtures {
 }
 
 /// The replay consumes traces that `tenure_fixtures` regenerates.
-const FIXTURES: [(&str, &str); 23] = fixtures![
+const FIXTURES: [(&str, &str); 30] = fixtures![
     "arm_preempt_fails",
     "arm_register_fails",
     "fresh_activates",
@@ -94,6 +110,13 @@ const FIXTURES: [(&str, &str); 23] = fixtures![
     "fresh_settles_ahead_of_the_late_copy",
     "fresh_settles_behind_the_late_copy",
     "fresh_timeout_then_commit",
+    "handoff_refused_restart_commands",
+    "handoff_refused_then_restart",
+    "handoff_target_commands",
+    "handoff_target_reaches_fb",
+    "handoff_target_report2_refused",
+    "handoff_target_reread_refused",
+    "handoff_unknown_then_restart",
     "restart_preempt_fails_then_rerun",
     "restart_reaches_fb",
     "restart_ready_fails_then_rerun",
@@ -113,7 +136,7 @@ const FIXTURES: [(&str, &str); 23] = fixtures![
 ];
 
 /// Action vocabulary for recipes from `tenure_fixtures`.
-const ACTIONS: [&str; 27] = [
+const ACTIONS: [&str; 31] = [
     "start",
     "decideAny",
     "decideOf",
@@ -141,11 +164,15 @@ const ACTIONS: [&str; 27] = [
     "nameStandby",
     "fenceEnd",
     "fenceMark",
+    "planDrain",
+    "transferStart",
+    "transferReply",
+    "transferTimeout",
 ];
 
 /// The events the committed traces must reach, by the name the model's `ev.act` gives each: every event a recipe
 /// action records.
-const EVENTS: [&str; 27] = [
+const EVENTS: [&str; 31] = [
     "start",
     "nameStandby",
     "restartLineagePreemptFailed",
@@ -173,6 +200,10 @@ const EVENTS: [&str; 27] = [
     "takeoverCrash",
     "fenceEnd",
     "fenceMark",
+    "planDrain",
+    "transferStart",
+    "transferReply",
+    "transferTimeout",
 ];
 
 /// Whether the recipe action `action` records the event `act`: both decisions record `decide`, a failed device
@@ -618,7 +649,7 @@ enum Driver {
     RereadsShardBeforeVolume,
     /// The fencer's release submits a Report it does not wait for (`KEEPS_COMMAND`).
     KeepsCommand,
-    /// The replay delivers no withdrawal at an observation.
+    /// The replay delivers no withdrawal at an observation or ahead of a transfer's job.
     KeepsServing,
     /// The replay delivers an attempt's own-holder Report ahead of its last check that the authority is closed.
     OpensEarly,
@@ -759,6 +790,37 @@ fn attempt(
     }
 }
 
+/// The withdrawn owner's transfer of `read` to `target` as the inline lane's job. The result string opens with the
+/// model phase that [`Client::transfer`]'s result stands for; a refusal ahead of the shard write names none.
+fn transfer(
+    read: Read<ShardRecord>,
+    outgoing: Outgoing,
+    target: crate::failover::records::Host,
+) -> impl FnOnce(Proxy) -> String + Send + 'static {
+    move |proxy| {
+        let storage = storage(8);
+        let client = Client::open(proxy, MemLog::default()).unwrap();
+        let mut lane = Lane::inline(client, &storage);
+        let job = Job::Transfer {
+            gate: StandbyGate::qualified(),
+            read,
+            outgoing,
+            target,
+            own: storage.stated_limits(BlockWrite::Atomic),
+        };
+        lane.submit(job).expect("an idle lane takes the job");
+        let Some(Done::Transfer { transferred, .. }) = lane.poll() else {
+            return "no completion".into();
+        };
+        match transferred {
+            Ok(_) => "transferred".into(),
+            Err(StoreError::Refused(_)) => "transferRefused".into(),
+            Err(StoreError::Unknown) => "transferUnknown".into(),
+            Err(other) => format!("{other:?}"),
+        }
+    }
+}
+
 /// A serving clock that reads the turn of the trace state the replay stands at.
 struct Turn(Rc<Cell<u64>>);
 
@@ -772,8 +834,8 @@ impl ServingClock for Turn {
 struct Attempt {
     kind: Kind,
     host: usize,
-    /// The running sequence; `None` for the serving attempt a trace from `reclaimInit` starts with, and once the
-    /// sequence ended or its process stopped.
+    /// The running sequence, or the attempt's transfer; `None` for the serving attempt a trace from `reclaimInit`
+    /// starts with, and once the operation ended or its process stopped.
     op: Option<Op>,
     fb: Receiver<Fb>,
     /// The device events the steps so far name, and the events the attempt's driver double sent last.
@@ -1171,8 +1233,13 @@ impl Replay {
                 let commits = decided.and_then(Value::as_bool).ok_or("no decision")?;
                 self.decide(id, commits)
             }
-            "reply" => self.reply(id, false),
-            "timeout" => self.reply(id, true),
+            "reply" | "transferReply" => self.reply(id, false),
+            "timeout" | "transferTimeout" => self.reply(id, true),
+            "planDrain" => self.drain(id),
+            "transferStart" => {
+                self.observe(id, after)?;
+                self.hand_over(id)
+            }
             "settle" => {
                 let next = procs(after)?.keys().max().copied();
                 self.settle_bump(id, next.ok_or("the model holds no process")?)
@@ -1297,6 +1364,59 @@ impl Replay {
         Ok(())
     }
 
+    /// Attempt `id` drains and goes on serving. The stored records take what the transfer's job reads: a checkpoint
+    /// of the attempt's session and no spare in the shard record, and one value of the limits, with the start
+    /// admitted, for the owner's pair and its standby's.
+    fn drain(&mut self, id: u64) -> Result<(), String> {
+        let attempt = self.attempts.get(&id).ok_or("no such attempt")?;
+        let (authority, _) = attempt.authority.as_ref().ok_or("no boundary value")?;
+        let checkpoint = Some(NamedCheckpoint {
+            slot: 1,
+            session: authority.session().get(),
+            capture: 1,
+            units: 1,
+        });
+        takeover_tests::rewrite(&self.store, |record| ShardRecord {
+            checkpoint,
+            spare: None,
+            ..record
+        });
+        let own = storage(8).stated_limits(BlockWrite::Atomic);
+        let own = own.ok_or("the storage states no limits")?;
+        let limits = Some(StatedLimits {
+            admitted: true,
+            ..own
+        });
+        let record = self.stored()?;
+        let named = [Some(record.owner), record.standby];
+        takeover_tests::rewrite_volume(&self.store, |volume| {
+            let pairs = volume.pairs.iter_mut();
+            for pair in pairs.filter(|pair| named.contains(&Some(pair.host))) {
+                pair.limits = limits;
+            }
+        });
+        Ok(())
+    }
+
+    /// Starts attempt `id`'s transfer to the standby the stored record names, answers the job's read of the active
+    /// volume's record, its one request ahead of the shard write, and takes that write as the model's request.
+    fn hand_over(&mut self, id: u64) -> Result<(), String> {
+        let read = client(&self.store)
+            .read::<ShardRecord>(Key::Shard(shard()))
+            .map_err(|error| format!("the transfer's shard read: {error:?}"))?;
+        let target = read.value().standby;
+        let target = target.ok_or("the stored record names no standby")?;
+        let volume = Key::Volume(read.value().active);
+        let attempt = self.attempts.get_mut(&id).ok_or("no such attempt")?;
+        let (authority, _) = attempt.authority.as_ref().ok_or("no boundary value")?;
+        let outgoing = Outgoing::of(authority.session());
+        let mut op = Op::start(transfer(read, outgoing, target))?;
+        op.read_of(&volume)?;
+        op.answer(Reply::Read(self.store.clone().read(&volume)))?;
+        attempt.op = Some(op);
+        self.submit(id)
+    }
+
     /// `fence` replays the model's `fenceEnd` and `fenceMark` of host `h`, the record-named owner or another host
     /// of the set, through the reconciler: the witness of that host's events (`Reconciler::deposition`), then its
     /// end (`Reconciler::end_deposed`) or, over two settled listings that omit its instance, its mark
@@ -1362,11 +1482,11 @@ impl Replay {
         let running = attempt.op.is_some();
         Ok(match (attempt.kind, q.phase.as_str()) {
             (_, "reread") | (Kind::Takeover, "reported") => &["lineage"],
-            (_, "sent" | "reported" | "reportedHolder") => &["write"],
+            (_, "sent" | "reported" | "reportedHolder" | "transferring") => &["write"],
             (_, "ended") => &["stopped"],
             (_, "active") if fb && running => &["write"],
             (_, "active") if fb => &["fb", "serving"],
-            (_, "withdrawn") => &["fb", "serving"],
+            (_, "withdrawn" | "draining") => &["fb", "serving"],
             (Kind::Fresh, "active") | (Kind::Takeover, "bumped") | (_, "records") => &["start"],
             (_, "ready" | "preempted") => &["report"],
             (Kind::Restart, "bumped") if attempt.arm && q.registered => &["read"],
@@ -1378,6 +1498,9 @@ impl Replay {
             (_, "refusedUnheld") => &["refusedUnheld"],
             (_, "refusedRecorded") => &["refusedRecorded"],
             (_, "refusedForeign") => &["refusedForeign"],
+            (_, "transferred") => &["transferred"],
+            (_, "transferRefused") => &["transferRefused"],
+            (_, "transferUnknown") => &["transferUnknown"],
             (kind, phase) => return Err(format!("the replay maps no stand to {kind:?} {phase}")),
         })
     }
@@ -1443,7 +1566,8 @@ impl Replay {
                     "attempt {id}'s device events are {seen:?}, the steps name {expect:?}"
                 ));
             }
-            let serving = attempt.authority.is_some() && attempt.ended.is_none();
+            // The root's attempt runs no device sequence, so its double logged no event.
+            let serving = attempt.authority.is_some() && attempt.seen.is_empty();
             let connected = serving || attempt.seen.first().is_some_and(|event| event == "connect");
             if connected != holds(var(st, "deviceActs"), *id, "deviceActs")? {
                 return Err(format!(
@@ -1465,8 +1589,8 @@ impl Replay {
                 }
                 _ => {}
             }
-            let enabled =
-                q.phase == "active" && fb && !(attempt.kind == Kind::Fresh && attempt.op.is_some());
+            let first = attempt.kind == Kind::Fresh && attempt.op.is_some();
+            let enabled = matches!(q.phase.as_str(), "active" | "draining") && fb && !first;
             match (self.admits(*id)?, enabled) {
                 (Ok(()), true) | (Err(_), false) => {}
                 (Ok(()), false) => {
@@ -1519,12 +1643,14 @@ fn closed(answers: &Answers) -> Result<(), String> {
     }
 }
 
-/// What one replayed trace reached: its root, the event of each step and the action its recipe names for it.
+/// What one replayed trace reached: its root, the event of each step, the action its recipe names for it, and what
+/// the sequence of the last step's attempt returned, empty while it runs.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Replayed {
     root: String,
     acts: Vec<String>,
     recipe: Vec<String>,
+    result: String,
 }
 
 /// Replays the trace `json` under `driver`. A step that is not one the recipe's entry for it records, by its event
@@ -1564,6 +1690,9 @@ fn replay(json: &str, driver: Driver) -> Result<Replayed, String> {
     if recipe.len() != replayed.recipe.len() {
         return Err("fixture recipe".into());
     }
+    let last = states.last().and_then(|st| var(st, "ev")["id"].as_u64());
+    let ended = last.and_then(|id| replay.attempts.get(&id)?.ended.as_ref());
+    replayed.result = ended.map_or(String::new(), |ended| ended.0.clone());
     Ok(replayed)
 }
 
@@ -1620,6 +1749,35 @@ fn generated_tenure_traces_replay() {
         "core replay: traces={} actions={actions} agreement=all",
         FIXTURES.len()
     );
+}
+
+/// Each handoff trace ends at the step that reaches its witness: the target's restart and the outgoing owner's own at
+/// the fencing boundary, each again behind an effect of the new tenure, and the target's arm refused over its own ended
+/// entry, at its volume reread and behind its second Report.
+#[test]
+fn each_handoff_trace_ends_at_the_step_that_reaches_its_witness() {
+    let (reread, confirm) = (
+        "refused hold Local(Ended)",
+        "refused hold Lineage(Confirm(Local(Ended)))",
+    );
+    let ends = [
+        ("handoff_target_reaches_fb", "restartReport2", "fb"),
+        ("handoff_target_commands", "command", "fb"),
+        ("handoff_unknown_then_restart", "restartReport2", "fb"),
+        ("handoff_refused_then_restart", "restartReport2", "fb"),
+        ("handoff_refused_restart_commands", "command", "fb"),
+        ("handoff_target_reread_refused", "restartReread", reread),
+        ("handoff_target_report2_refused", "restartReport2", confirm),
+    ];
+    for (name, act, result) in ends {
+        let replayed = replay(fixture(name), Driver::Faithful).unwrap();
+        let last = replayed.acts.last().map(String::as_str);
+        assert_eq!(
+            (last, replayed.result.as_str()),
+            (Some(act), result),
+            "{name}"
+        );
+    }
 }
 
 #[test]
@@ -1722,7 +1880,8 @@ fn negative_control_a_trace_with_a_step_dropped_fails_the_tenure_replay() {
 /// the action, the process, the host and the cause the recipe names for a step, a fence step's host among them. The table a Report shows and the holder the boundary's Report shows are compared at no state
 /// of their own: the step that starts from the altered state shows them to its Report, and the replay fails at
 /// that step. The recipe's length, the root and the digest fail the trace as a whole. A restart's preempt whose
-/// recipe flag differs from what the registrants show fails at the preempt.
+/// recipe flag differs from what the registrants show fails at the preempt. On a handoff trace, a transfer's start
+/// whose recipe entry names another process fails at the start, and another model's digest fails the trace.
 #[test]
 fn negative_control_an_altered_tenure_trace_fails_at_the_altered_state() {
     type Edit = fn(&mut Value);
@@ -1875,13 +2034,62 @@ fn negative_control_an_altered_tenure_trace_fails_at_the_altered_state() {
         let error = altered("takeover_reaches_fb", edit).unwrap_err();
         assert!(error.starts_with(expected), "{name}: {error}");
     }
-    let flag = altered("restart_reaches_fb", |t| {
+    let flag: Edit = |t| {
         t["#meta"]["tenure"]["recipe"][7] = "restartPreempt(2, true)".into();
-    });
+    };
+    let process: Edit = |t| t["#meta"]["tenure"]["recipe"][1] = "transferStart(2)".into();
+    let digest: Edit = |t| t["#meta"]["tenure"]["model_sha256"] = "0".into();
+    let others = [
+        (
+            "restart_reaches_fb",
+            flag,
+            "restartPreempt at 8: the recipe names restartPreempt(2, true)",
+        ),
+        (
+            "handoff_target_reaches_fb",
+            process,
+            "transferStart at 2: the recipe names transferStart(2)",
+        ),
+        ("handoff_target_reaches_fb", digest, "fixture model digest"),
+    ];
+    for (trace, edit, expected) in others {
+        assert_eq!(altered(trace, edit).unwrap_err(), expected, "{trace}");
+    }
+}
+
+/// The transfer's steps are compared at the step that takes them. With the store's decision dropped the reply finds no
+/// outcome, and with the reply dropped the next step finds the job at its write. The record's owner at the commit, the
+/// decision and the phase of the acknowledged transfer, each altered alone, fail at the altered state.
+#[test]
+fn negative_control_a_handoff_trace_with_a_step_dropped_or_altered_fails_the_tenure_replay() {
+    let name = "handoff_target_reaches_fb";
     assert_eq!(
-        flag.unwrap_err(),
-        "restartPreempt at 8: the recipe names restartPreempt(2, true)"
+        dropped(name, 3).unwrap_err(),
+        "transferReply at 3: the reply precedes the decision"
     );
+    assert_eq!(
+        dropped(name, 4).unwrap_err(),
+        "restartRecords at 4: attempt 1 stands at write, the model's transferred at [\"transferred\"]"
+    );
+    type Edit = fn(&mut Value);
+    let cases: [(Edit, &str); 3] = [
+        (
+            |t| state(t, 3, "rec")["owner"] = "h1".into(),
+            "decide at 3: the store holds ",
+        ),
+        (
+            |t| *row(state(t, 3, "decided"), 1) = false.into(),
+            "decide at 3: the store's write commits true, the model commits false",
+        ),
+        (
+            |t| row(state(t, 4, "procs"), 1)["phase"] = "transferRefused".into(),
+            "transferReply at 4: attempt 1 stands at transferred, the model's transferRefused at [\"transferRefused\"]",
+        ),
+    ];
+    for (edit, expected) in cases {
+        let error = altered(name, edit).unwrap_err();
+        assert!(error.starts_with(expected), "{error}");
+    }
 }
 
 /// The arm's Register falls where the model's `restartRegister` issues it, and nowhere else. On the trace whose
@@ -1997,6 +2205,17 @@ fn negative_control_an_observation_that_withdraws_nothing_fails_at_the_observati
     assert_eq!(
         serving,
         "observe at 13: attempt 1 is admitted, the model has it withdrawn, fb true"
+    );
+}
+
+/// A transfer's job that starts over an authority still serving fails at the start: the attempt is admitted where the
+/// model has it transferring.
+#[test]
+fn negative_control_a_transfer_started_with_no_withdrawal_fails_at_its_start() {
+    let serving = replay(fixture("handoff_target_reaches_fb"), Driver::KeepsServing);
+    assert_eq!(
+        serving.unwrap_err(),
+        "transferStart at 2: attempt 1 is admitted, the model has it transferring, fb true"
     );
 }
 
