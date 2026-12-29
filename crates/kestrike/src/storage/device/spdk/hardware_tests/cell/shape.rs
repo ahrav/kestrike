@@ -143,7 +143,15 @@ impl Values {
         let pools = [
             pool(PoolKind::ReadResponse, slots, self.buffer_bytes),
             pool(PoolKind::ReceiveWrite, receive, self.buffer_bytes),
-            pool(PoolKind::Maintenance, maintenance, self.buffer_bytes),
+            pool(
+                PoolKind::Maintenance,
+                maintenance,
+                if self.write_join > 0 {
+                    4 * self.buffer_bytes
+                } else {
+                    self.buffer_bytes
+                },
+            ),
             pool(PoolKind::Reservation, 2, IO_UNIT as u32),
             pool(PoolKind::ReceiveSmall, SMALL, crate::storage::SMALL_EXTENT),
         ];

@@ -1105,7 +1105,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         if device.end() > self.geometry.capacity() {
             return Err(Refusal::OutOfCapacity);
         }
-        if device.byte_len() > self.geometry.max_transfer() {
+        if device.byte_len() > 4 * self.geometry.max_transfer() {
             return Err(Refusal::TooLong);
         }
         if device.byte_len() as usize > buffer.capacity() {

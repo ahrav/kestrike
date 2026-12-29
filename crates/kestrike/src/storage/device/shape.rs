@@ -416,6 +416,17 @@ impl ShapeHeld {
     }
 }
 
+/// TRIAL: the blocks of one log command on `hdd`, from a file of the trial host, 64 without it.
+fn trial_run() -> u64 {
+    static RUN: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *RUN.get_or_init(|| {
+        let word = std::fs::read_to_string("/var/lib/n-o9p/trial-run").unwrap_or_default();
+        let run = word.trim().parse().unwrap_or(64);
+        eprintln!("TRIAL: a log command carries at most {run} blocks");
+        run
+    })
+}
+
 impl AttachShape {
     /// The `ebs` shape supports eight concurrent whole-object reads of single-extent objects.
     ///
@@ -656,9 +667,9 @@ impl AttachShape {
     }
 
     /// The most blocks of a tenure's suffix log that one write command carries on a device of `kind`.
-    pub(crate) const fn suffix_run(kind: DeviceKind) -> u64 {
+    pub(crate) fn suffix_run(kind: DeviceKind) -> u64 {
         match kind {
-            DeviceKind::Hdd => 64,
+            DeviceKind::Hdd => trial_run(),
             DeviceKind::Nvme | DeviceKind::Ebs => 1,
         }
     }
@@ -672,7 +683,7 @@ impl AttachShape {
 
     pub(crate) const fn suffix_queue(kind: DeviceKind) -> usize {
         match kind {
-            DeviceKind::Hdd => 144,
+            DeviceKind::Hdd => 1_100,
             DeviceKind::Nvme | DeviceKind::Ebs => 8,
         }
     }

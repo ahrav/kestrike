@@ -55,7 +55,7 @@ const COMMAND_AT: usize = 9;
 
 /// The most blocks one write command of a suffix log carries: a block's distance from its command's first LSN is
 /// below it.
-pub const COMMAND_BLOCKS: u64 = 64;
+pub const COMMAND_BLOCKS: u64 = 256;
 
 const KEY_PREFIX: [u8; 8] = *b"IMGCKDL1";
 const SECTORED_KEY_PREFIX: [u8; 8] = *b"IMGCKDS1";
