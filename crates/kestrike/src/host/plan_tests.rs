@@ -410,9 +410,9 @@ fn a_rated_plan_takes_its_slots_shares_fill_records_rights_leases_marks_and_pool
     assert_eq!(pool(PoolKind::ReadResponse), (256, 262_144));
     assert_eq!(pool(PoolKind::ReceiveWrite), (96, 262_144));
     assert_eq!(pool(PoolKind::PacketReceive), (1_624, 16_384));
-    assert_eq!((dataplane.receive, dataplane.reserve), (1_624, 600));
+    assert_eq!((plan.receive(), dataplane.reserve), (1_624, 600));
     assert_eq!(
-        dataplane.receive - dataplane.reserve,
+        plan.receive() - dataplane.reserve,
         32 * 32,
         "each of the 32 uploads lends a packet for each of the 32 fragments of the largest record"
     );
@@ -583,7 +583,7 @@ fn planned_on(config: &Config, kind: DeviceKind) -> Result<Plan, Refused> {
 fn the_plan_of_a_local_nvme_disk_holds_the_data_buffers_its_puts_lend_from() {
     let plan = planned_on(&configured(), DeviceKind::Nvme).expect("the configuration plans");
     let dataplane = plan.dataplane();
-    let data = dataplane.receive - dataplane.reserve;
+    let data = plan.receive() - dataplane.reserve;
     let put = plan.owner.put;
     assert!(
         put.lent_packets() <= u64::from(data) && put.lends(data, 8192),
@@ -643,7 +643,7 @@ fn the_plan_of_an_ebs_volume_holds_the_data_buffers_its_large_puts_lend_from() {
         "the volume joins its writes"
     );
     let dataplane = plan.dataplane();
-    let data = dataplane.receive - dataplane.reserve;
+    let data = plan.receive() - dataplane.reserve;
     let put = plan.owner.put;
     let large = u64::from(put.puts - put.small_puts);
     assert!(
@@ -3668,11 +3668,7 @@ fn lent_on_an_nvme_plan(len: u32) -> (usize, usize) {
     };
     let plan = planned_on(&config, DeviceKind::Nvme).expect("the configuration plans");
     assert!(plan.lends(), "the plan's owner lends");
-    assert_eq!(
-        plan.dataplane().receive,
-        1_336,
-        "the plan's receive buffers"
-    );
+    assert_eq!(plan.receive(), 1_336, "the plan's receive buffers");
     let record = VolumeRecord {
         layout: plan.layout(),
         ..volume_record()
@@ -6783,14 +6779,14 @@ fn every_fill_of_the_nvme_plan_s_own_puts_lends_over_the_plan_s_data_buffers_and
  {
     let plan = planned_on(&lab().0, DeviceKind::Nvme).expect("the configuration plans");
     let dataplane = plan.dataplane();
-    let planned = dataplane.receive - dataplane.reserve;
+    let planned = plan.receive() - dataplane.reserve;
     assert_eq!(
         (plan.owner.put.puts, planned),
         (23, 736),
         "the plan's PUT places and the data buffers of its receive pool"
     );
     for data in [planned, planned - 1] {
-        KEPT.set(Some(dataplane.receive - data));
+        KEPT.set(Some(plan.receive() - data));
         let stream = puts_alone(DeviceKind::Nvme, 1_024, 20_000);
         KEPT.set(None);
         let (lends, checked) = stream.lent;
