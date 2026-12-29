@@ -448,7 +448,6 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) clock: Clock,
     pub(super) closed: bool,
     pub(super) ahead: bool,
-    /// Units that the warm load left out remain to return, one hold of the pool gate a tick.
     pub(super) returning: bool,
     /// Sticky once the table's admission was seen `Lost` or a driver call unwound; each tick and each `close` latch it first, because a proven stop moves the table's admission from `Lost` to `Stopped`.
     pub(super) lost: bool,

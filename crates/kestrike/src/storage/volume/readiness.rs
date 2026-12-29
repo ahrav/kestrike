@@ -50,6 +50,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.return_left();
     }
 
+    pub(crate) fn returning(&self) -> bool {
+        self.returning
+    }
+
     pub(crate) fn lend_ahead(&mut self, ahead: bool) {
         self.ahead = ahead;
     }

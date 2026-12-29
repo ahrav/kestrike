@@ -3395,15 +3395,22 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// Each turn permits at most one storage maintenance call with a budget of `maintain_work` steps. When the call finds no more work, the owner waits [`MAINTAIN_REST_US`] microseconds before the next call. `DrainStage::Mutations` pauses expiry and headroom eviction to preserve membership until a successful [`Owner::resume`], a volume loss or [`Owner::close`]; a withdrawal keeps the pause. The pause also covers fill service, certification and slot service.
     ///
     /// During a rest with deadline `u64::MAX`, the owner checks [`Storage::maintain_due`](crate::storage::Storage::maintain_due) each maintenance turn. On `Settled { more_work: true }` the owner checks again next turn; on `Settled { more_work: false }` it starts a rest of [`MAINTAIN_REST_US`] microseconds.
+    ///
+    /// While [`Volume::returning`](crate::storage::Volume::returning) is set, the owner calls [`Volume::return_left`](crate::storage::Volume::return_left) once per turn when `maintain_work` is zero or `DrainStage::Mutations` is active. Otherwise, the owner makes that call after [`Self::maintenance_waits`] returns false and before checking the rest deadline.
     fn maintain(&mut self, now_us: u64) {
         #[cfg(test)]
         {
             self.maintain_spent = (0, false);
         }
-        if self.config.maintain_work == 0 || self.draining() == Some(DrainStage::Mutations) {
+        let paused =
+            self.config.maintain_work == 0 || self.draining() == Some(DrainStage::Mutations);
+        if !paused && self.maintenance_waits(now_us) {
             return;
         }
-        if self.maintenance_waits(now_us) {
+        if self.volume.returning() {
+            self.volume.return_left();
+        }
+        if paused {
             return;
         }
         if let Some(until) = self.maintain_rest_until_us {
@@ -6570,6 +6577,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     pub(crate) fn replaced(&mut self) {
         self.volume.replaced();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lay_left(&mut self, count: u32, piece: usize) {
+        self.volume.lay_left(count, piece);
     }
 
     #[cfg(test)]
