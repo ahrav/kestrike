@@ -150,16 +150,19 @@ pub(crate) fn recorded_owners(root: &OwnerLock) -> io::Result<Vec<u32>> {
 ///
 /// # Errors
 ///
-/// `Marked` with the refusal of a mark that is not stale or does not read, and with `Step` for a directory above
-/// `owner.<k>` that does not open or list.
+/// `Marked` with [`BootMarkRefusal::Above`], which holds the directory above `owner.<k>` and the refusal of a mark
+/// there that is not stale or does not read, or `Step` where that directory does not open or list.
 pub(super) fn unmarked(lock: &OwnerLock, boot: Option<&str>) -> Result<(), BindError> {
-    if owner_index(lock.state_dir()).is_none() {
+    let own = lock.state_dir();
+    let Some((above, _)) = own.parent().zip(owner_index(own)) else {
         return Ok(());
-    }
+    };
     let unopened = |error| BootMarkRefusal::Step("the directory above", error);
     let root = lock.directory().parent().map_err(unopened);
     root.and_then(|root| judged_marks(&root, boot).map(drop))
-        .map_err(BindError::Marked)
+        .map_err(|refusal| {
+            BindError::Marked(BootMarkRefusal::Above(above.to_owned(), Box::new(refusal)))
+        })
 }
 
 /// # Errors
