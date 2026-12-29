@@ -546,6 +546,9 @@ fn unread(entry: &Object) -> bool {
 /// an error; and null, where the lane runs with no observer log. That exit
 /// is the lane's own act and no death the test caused, whether or not the lane read the case's
 /// result. An entry with no `killed` member is none: the lane withheld its kill, or sent none.
+/// Nor is a `killed` that holds the member `ended`, the status of a leader that had ended at
+/// the lane's last read ahead of its send: that leader did not end by the lane's kill. A lane
+/// with no observer log stores a null and so no such word, and this reading does not reach it.
 fn killed_as_declared(entry: &Object) -> bool {
     let named = |event: &Object| {
         entry
@@ -555,7 +558,7 @@ fn killed_as_declared(entry: &Object) -> bool {
     let sent = Value::Integer(whole(-i64::from(libc::SIGKILL)));
     let stored = match entry.get("killed") {
         Some(Value::Null) => true,
-        Some(Value::Object(killed)) => {
+        Some(Value::Object(killed)) if killed.get("ended").is_none() => {
             let event = killed.get("kind") == Some(&string("killed")) && named(killed);
             event || killed.get("unrecorded").is_some()
         }

@@ -515,8 +515,11 @@ fn a_case_whose_exit_event_the_lane_could_not_append_is_not_called_passing() {
 /// controller that takes the `killed` event alone for the lane's kill calls each DISPROVEN by
 /// signal 9. The same exit with no `killed`
 /// member and with a `killed`
-/// event of another case is DISPROVEN by signal 9, and an exit of -6 beside a kill the lane
-/// could not record by signal 6. A death by signal 6 in an entry behind the
+/// event of another case is DISPROVEN by signal 9, and so is the lane's `killed` event that
+/// holds `ended`, the status of a leader that had ended ahead of the lane's send: that leader
+/// died by a signal of its own, and a controller that takes every `killed` event of the case
+/// calls it INCONCLUSIVE. An exit of -6 beside a kill the lane
+/// could not record is DISPROVEN by signal 6. A death by signal 6 in an entry behind the
 /// declared kill is still found, and a failed summary line in one entry stands ahead of an
 /// unread second entry. The declared kill is the lane's act whether or not it read the case's
 /// transcripts: with an empty `summary` in the entry, as a killed case that printed no result
@@ -532,7 +535,7 @@ fn a_death_by_a_signal_goes_ahead_of_an_unread_result_and_the_lane_s_declared_ki
         format!("the case's lane receipt is uncredited and its case died by signal {signal}")
     };
     let failed = "the case's lane receipt is uncredited and its test failed";
-    let rows: [(&str, &'static str, &str, String); 11] = [
+    let rows: [(&str, &'static str, &str, String); 12] = [
         (
             "a death by signal 6",
             r#"[{"id": "case", "exit": -6, "end": {"kind": "exit", "status": -6}}]"#,
@@ -581,6 +584,14 @@ fn a_death_by_a_signal_goes_ahead_of_an_unread_result_and_the_lane_s_declared_ki
         (
             "a killed event of another case",
             r#"[{"id": "case", "exit": -9, "killed": {"kind": "killed", "case": "other"},
+            "end": {"kind": "exit", "status": -9}}]"#,
+            "DISPROVEN",
+            died(9),
+        ),
+        (
+            "a kill behind a leader that had ended by a signal of its own",
+            r#"[{"id": "case", "exit": -9,
+            "killed": {"kind": "killed", "case": "case", "ended": -9},
             "end": {"kind": "exit", "status": -9}}]"#,
             "DISPROVEN",
             died(9),
