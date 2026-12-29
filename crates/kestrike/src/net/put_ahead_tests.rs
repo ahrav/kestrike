@@ -14,9 +14,10 @@ use super::owner::{DropReason, OwnerConfig};
 use super::owner_tests::{OWNER, PRINCIPALS, key, payload};
 use super::put::{PutConfig, PutReport};
 use super::put_tests::{
-    Scene, error, fenced_coverage, fragmentable_storage, pin_holes, prepare, request, scene_over,
-    scene_with, three_extents, versions,
+    Scene, error, fenced_coverage, fragmentable_storage, lending_storage, pin_holes, prepare,
+    request, scene_over, scene_roomy_over, scene_with, three_extents, versions,
 };
+use super::put_turn_tests::THREE;
 use super::upload::UploadOutcome;
 
 const PEER: usize = 1;
@@ -883,4 +884,60 @@ fn a_flagged_set_replayed_in_every_order_at_a_live_upload_begins_no_second_one()
             });
         }
     }
+}
+
+#[test]
+fn a_whole_upload_whose_write_waits_for_a_later_turn_draws_one_ack() {
+    let narrow = OwnerConfig {
+        put: PutConfig {
+            ahead: 1,
+            commands: 1,
+            ..THREE.put
+        },
+        ..THREE
+    };
+    scene_roomy_over(
+        lending_storage(6, 4, 6),
+        narrow,
+        &PRINCIPALS,
+        |mut scene| {
+            let object = payload(FRAGMENT_LEN as usize, 72);
+            let sets = [(0, 0, 5), (0, 1, 6), (1, 0, 7), (1, 1, 8)];
+            for (peer, slot, name) in sets {
+                let at = request(slot, 1);
+                let begin = scene.frame(peer, Kind::PutBegin, at, name, |_| {});
+                let lengths = scene.frame(peer, Kind::PutPrepare, at, name, |header| {
+                    prepare(0, FRAGMENT_LEN, 60_000)(header);
+                    header.flags = PUT_AHEAD;
+                    header.grant = 1;
+                });
+                let (data, body) = scene.fragment_from(peer, at, 0, name, &object, 0);
+                let data = Header {
+                    flags: PUT_AHEAD,
+                    ..data
+                };
+                scene.inject(peer, &begin);
+                scene.inject(peer, &lengths);
+                scene.inject_edited(peer, &data, &body, |_| {});
+            }
+            scene.turns(20);
+            let put = scene.owner.put_report();
+            assert_eq!(put.published, 4);
+            assert!(
+                put.command_waits > 0,
+                "a checked fragment waited for a command"
+            );
+            let mut acks = Vec::new();
+            for peer in [0, 1] {
+                let replies = scene.replies(peer);
+                for slot in [0, 1] {
+                    let named = |reply: &&Header| {
+                        reply.request == request(slot, 1) && reply.kind == Kind::PutAck
+                    };
+                    acks.push(replies.iter().filter(named).count());
+                }
+            }
+            assert_eq!(acks, [1; 4]);
+        },
+    );
 }
