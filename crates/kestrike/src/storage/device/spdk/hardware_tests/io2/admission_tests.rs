@@ -91,7 +91,7 @@ fn the_kind_s_steps_answer_as_the_binder_s_own() {
     assert_eq!(kind_s, unreleased);
 }
 
-/// Under the cell's mark of an unproven stop the measure case of the kind is refused at its admission and binds nothing. The case `characterize` of this module leaves that mark, the entry `cell-unstopped` with the boot's id, where the end of its writer is not proven. With it in the state directory, the entry of the measure case, by the kind's steps and the cell's probe as the case's driver calls them, is refused in the cell's words on an unproven stop: the mark stays, and no record of a binding is written. The probe is handed no admitted serial, so the mark alone refuses the run.
+/// Under the cell's mark of an unproven stop the measure case of the kind is refused at its admission and binds nothing. The case `characterize` of this module leaves that mark, the entry `cell-unstopped` with the boot's id, where the end of its writer is not proven. With it in the state directory, the entry over the kind's steps and the form's `device` is refused by that probe's own read of the mark, in the cell's words on an unproven stop: the mark stays, and no record of a binding is written. The probe is handed no admitted serial, and it reads the mark ahead of any comparison of one. The driver of the measure case reads the mark ahead of its probe as well, by `unmarked`, which a case of its own holds.
 #[test]
 fn a_mark_of_an_unproven_stop_refuses_the_kind_s_measure_at_its_admission() {
     use std::os::unix::fs::MetadataExt;

@@ -520,7 +520,7 @@ fn the_start_form_names_the_type_that_its_cell_s_rig_answers_for_its_device_dire
     assert_eq!(types, ["pub(super) type AdmittedDevice<'d> = &'d Path;"]);
 }
 
-/// The five functions of the forms that build a value of the cell are the same text in both, but for the members that the start commit's cell lacks, each with the one value this tree's form states, and for the line by which the start form drops the numbers that its `tenures` has no member for. No build of this tree compiles the start form, so a member changed in one form alone would give the baseline another tenure, rig, bench, plan or record than this tree's. Where the module is laid over the start commit both texts are the start form, which names none of those members. The case reads text: it shows no build of the start form.
+/// The five functions of the forms that build a value of the cell are the same text in both, but for the members that the start commit's cell lacks, each with the one value this tree's form states, and for the line by which the start form drops the numbers that its `tenures` has no member for. No build of this tree compiles the start form, so a member changed in one form alone would give the baseline another tenure, rig, bench, plan or record than this tree's. Where the module is laid over the start commit both texts are the start form, which names none of those members. The case reads text: it shows no build of the start form. It finds each function by parse and by its whole name, with or without an attribute ahead of it, so an old copy in a comment and a longer name are passed over, which a text of the case's own shows.
 #[test]
 fn both_forms_build_the_cell_s_values_alike_but_for_the_members_the_start_commit_s_cell_lacks() {
     let hidden = "/*\npub(super) fn plan() {\n    0\n}\n*/\npub(super) fn planned() {\n    1\n}\npub(super) fn plan() {\n    2\n}\n";
@@ -562,7 +562,7 @@ fn both_forms_build_the_cell_s_values_alike_but_for_the_members_the_start_commit
     }
 }
 
-/// A rig that the stand builds by the form attaches with the start commit's constants for the tick and the engine budget, over either cell: it is asked by its `planner`, which each cell's attach takes the two from. The bench names them by the same text in the same file, which the case on the forms' shared text holds.
+/// A rig that the stand builds by the form attaches with the start commit's constants for the tick and the engine budget, over either cell. The case asks the rig's `planner` and attaches nothing. This tree's attach takes the two from `planner`, so a form that states another value fails here. The start commit's attach names the constants itself, as its `planner` does, so over that cell the case holds the constants alone. This tree's bench names them by the same text in the same file, which the case on the forms' shared text holds.
 #[test]
 fn a_rig_of_the_stand_plans_with_the_start_commit_s_tick_and_engine_budget() {
     let (plan, dir) = (plan(), Dir::new());

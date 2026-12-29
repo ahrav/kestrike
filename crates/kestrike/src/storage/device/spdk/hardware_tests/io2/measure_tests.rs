@@ -969,7 +969,7 @@ fn the_five_phases_run_unchanged_behind_the_capture_tenure_on_one_device() {
     assert_eq!(arms.last_session(), None);
 }
 
-/// The record states the plan's count of gets in flight, which each run of the five phases carries, one that was cut ahead of its first get as well, and a null member where the run's end is handed no run of them. The count is the plan's setting and shows no get that ran. The start commit's cell states it in neither the run nor the record: over it the form answers none, and no record has the member.
+/// The record states the plan's count of gets in flight, which each whole run of the five phases carries, and a null member where the run's end is handed no run of them. The count is the plan's setting and shows no get that ran. The start commit's cell states it in neither the run nor the record: over it the form answers none, and no record has the member.
 #[test]
 fn the_record_states_the_plan_s_count_of_gets_in_flight() {
     let start_form = include_str!("cell_form.rs") == include_str!("cell_form.start.rs");
@@ -3615,7 +3615,7 @@ pub(super) fn node_shown(host: &Host) {
     written(node, &format!("{SHOWN}\n"));
 }
 
-/// The entry of the measure case holds the volume at the device's name to the serial its caller admitted, inside the admission's probe: another serial refuses the run by the device's variable, with the lock files as the state directory's only entries, so ahead of the identity record and of the bind. The volume's own serial and an unset variable admit it, and the admission then writes the identity record.
+/// The entry of the measure case holds the volume at the device's name to the serial its caller admitted, inside the admission's probe: another serial refuses the run by the device's variable, with the two lock files as the state directory's only entries, so ahead of the identity record and of the bind. The volume's own serial and an unset variable admit it: the admission answers the volume's serial, writes the identity record as the one further entry and leaves nothing of it unsynced.
 #[test]
 fn the_measure_entry_refuses_a_volume_of_another_serial_and_admits_one_where_none_is_named() {
     use super::super::cell::record::IDENTITY;
@@ -3707,7 +3707,7 @@ fn the_probe_goes_by_the_serial_it_is_handed_and_by_no_other_word_of_the_caller(
     }
 }
 
-/// Both entries read the admitted serial once, by its variable, ahead of the cell's input check and so of the state directory, its locks and the probe. A value of another form is refused there by the variable's name in the words of this tree's cell, an empty value and a serial with a space ahead of it or behind it among them, and an unset variable names no serial. Each driver ends its run on that refusal, the measure case by its usage text and the characterization by its admission's error: over the start commit's cell nothing else refuses the value, so a driver that went on with no serial would compare nothing and write the volume at the device's name. A run of a driver needs root, so the place of its read and what it does with a refusal are held by its text.
+/// Both entries read the admitted serial once, by its variable, ahead of the cell's input check and so of the state directory, its locks and the probe. A value of another form is refused there by the variable's name in the words of this tree's cell, an empty value and a serial with a space ahead of it or behind it among them, and an unset variable names no serial. This tree's input check asks for the variable again, so each entry serves it the one value that it read, its absence included, and the check and the probe go by one serial whatever the caller would answer a second time. Each driver ends its run on a refusal of the form, the measure case by its usage text and the characterization by its admission's error: over the start commit's cell nothing else refuses the value, so a driver that went on with no serial would compare nothing and write whatever volume its probe answers. Each driver is private to its own file, so the place of its read, what it does with a refusal and what it serves the input check are held by the statements of its body.
 #[test]
 fn the_admitted_serial_is_read_once_ahead_of_the_input_check_and_held_to_its_form() {
     use super::tenure_tests::function_text;
