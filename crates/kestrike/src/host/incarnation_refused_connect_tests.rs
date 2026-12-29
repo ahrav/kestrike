@@ -38,6 +38,29 @@ fn unwinding<'d>(kept: &Rc<Cell<u32>>, base: Drive<'d>) -> Drive<'d> {
     }
 }
 
+/// Holds `asked`, the store requests ahead of a stop, to the six that a fresh role issues up to its bump, each
+/// by its kind and its key: the role read and the sequence's first step each read the volume's record and the
+/// shard's, the sequence enrolls its host in the volume's record, and the bump writes the shard's. A fresh role
+/// connects behind its bump, so the list ends at that write where no request stands between the refused
+/// connect and the stop. A list with one write more, or with a read behind the bump, fails here.
+fn asked_up_to_the_bump(asked: &[Request]) {
+    let volume = Some(Key::Volume(fresh_tests::volume_record().volume));
+    let shard = Some(Key::Shard(shard()));
+    let keyed = |request: &Request| match request {
+        Request::Read(key) => ("read", Some(*key)),
+        Request::Write(key, _) => ("write", Some(*key)),
+        Request::Device(command) => (*command, None),
+    };
+    let asked: Vec<_> = asked.iter().map(keyed).collect();
+    let reads = [("read", volume), ("read", shard)];
+    let writes = [("write", volume), ("write", shard)];
+    assert_eq!(
+        asked,
+        [reads, reads, writes].concat(),
+        "the store requests ahead of the stop end at the bump's write"
+    );
+}
+
 /// A fresh acquisition whose connect kept a controller and returned an attach error retires behind its bump,
 /// and its exit parks. The caller's stop runs once, ahead of the park, and is handed the custody that says the
 /// connect ran and refused, so the stop knows that a controller is its to settle. The process then parks until
@@ -60,15 +83,7 @@ fn a_fresh_role_whose_connect_kept_a_controller_hands_its_stop_a_custody_that_sa
         ),
         "one stop, ahead of the park"
     );
-    assert!(
-        matches!(
-            ran.before_stop.last(),
-            Some(Request::Write(Key::Shard(_), _))
-        ),
-        "a fresh role connects behind its bump, so that write is the last store request ahead of the stop, \
-         and no role read stands between the refused connect and the stop: {:?}",
-        ran.before_stop
-    );
+    asked_up_to_the_bump(&ran.before_stop);
 }
 
 /// A stop that fails for the custody of a refused connect is followed by no park: the incarnation ends on its
@@ -90,14 +105,7 @@ fn a_stop_that_fails_for_the_custody_of_a_refused_connect_is_followed_by_no_park
         (&["told", "stop"][..], Stopped::Custody(Err(())), None),
         "no park behind the stop that failed"
     );
-    assert!(
-        matches!(
-            ran.before_stop.last(),
-            Some(Request::Write(Key::Shard(_), _))
-        ),
-        "the bump's write is the last store request ahead of the stop: {:?}",
-        ran.before_stop
-    );
+    asked_up_to_the_bump(&ran.before_stop);
     assert!(
         ran.recorder.take().is_empty(),
         "no role read behind the stop"
