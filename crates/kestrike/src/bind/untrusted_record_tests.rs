@@ -170,7 +170,12 @@ fn refused_release(
 /// with the record's fault.
 #[test]
 fn a_release_refuses_its_own_mappings_file_that_group_or_others_can_write_with_no_write() {
-    for (mode, garbled) in [(0o666, false), (0o664, false), (0o602, false), (0o666, true)] {
+    for (mode, garbled) in [
+        (0o666, false),
+        (0o664, false),
+        (0o602, false),
+        (0o666, true),
+    ] {
         let fixture = fixture();
         let binder = bound(&fixture);
         let own = mappings_path(&fixture.state_dir());
@@ -196,7 +201,12 @@ fn a_release_refuses_its_own_mappings_file_that_group_or_others_can_write_with_n
 /// holds no record refuses by its mode as well.
 #[test]
 fn a_bind_and_a_release_refuse_beside_another_owner_s_inventory_that_group_or_others_can_write() {
-    for (mode, garbled) in [(0o666, false), (0o664, false), (0o602, false), (0o666, true)] {
+    for (mode, garbled) in [
+        (0o666, false),
+        (0o664, false),
+        (0o602, false),
+        (0o666, true),
+    ] {
         let fixture = fixture();
         let other = other_owner(&fixture, "owner-2");
         let inventory = mappings_path(&other);

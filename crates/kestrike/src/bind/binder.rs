@@ -57,9 +57,7 @@ use super::eni::{
     NetState, Sighting, link_index, parse_mac, replay_order,
 };
 use super::group::GroupError;
-use super::held_directory::{
-    Alias, HeldDirectory, entry_of, link_target, opened_path, parent_of,
-};
+use super::held_directory::{Alias, HeldDirectory, entry_of, link_target, opened_path, parent_of};
 use super::host::{Host, Kernel, batch, rereads_name_after_number, serial_of, volume_id_of};
 use super::identity::{Controller, IdentityError, LINKS_FOLLOWED, Mounts};
 use super::kind::DeviceRequest;
