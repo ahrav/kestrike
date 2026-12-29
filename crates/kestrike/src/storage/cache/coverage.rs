@@ -2627,7 +2627,8 @@ impl Fencing {
     /// the tenure's session as its fence, in format 2, by an exact-version compare-and-swap on its read version. Where
     /// a page read in this call is stored in format 1 and a page of the shard is neither fenced nor read in this
     /// call, it writes nothing (PLACEMENT). The returned [`Passed`] counts page writes and remaining unfenced input
-    /// pages for this call.
+    /// pages for this call. `pages` names each page once, in ascending order: the hold counts the call's reads
+    /// against the shard's pages, so a page named twice would stand in for one that was not read.
     ///
     /// The fence step alone takes a page under a fence below the tenure's session, so the test of that fence stands
     /// here: a re-read answers every such fence as a store regression ([`Fencing::reread`]) before it calls
@@ -2641,6 +2642,10 @@ impl Fencing {
         client: &mut Client<S, L>,
         pages: &[u16],
     ) -> Result<Passed, Withdraw> {
+        debug_assert!(
+            pages.is_sorted_by(|page, next| page < next),
+            "a fence names each page once, in ascending order"
+        );
         let unfenced: Vec<u16> = pages
             .iter()
             .copied()
