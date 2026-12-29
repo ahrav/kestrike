@@ -1959,18 +1959,24 @@ pub(crate) fn row_fired_on_parts(
     fired_in(row, "zones", &steps)
 }
 
+/// The contract view of a report that holds `entry` alone, sealed as one report of host 1 and accepted; `who` names
+/// the judged row or case in the failure.
+pub(crate) fn view_of_entry(who: &str, entry: crate::failover::report::VolumeEntry) -> Value {
+    let inputs = accepted(who, &[report(entry)]);
+    let Input::Record { view, .. } = &inputs[0] else {
+        panic!("{who}: a report")
+    };
+    view.clone()
+}
+
 /// The value the shipped report row `id` reads from `entry`, sealed as one report of host 1 and accepted: the
 /// contract view's field at the row's signal, an entry signal, which the entry must hold.
 pub(crate) fn signal_on_entry(id: &str, entry: crate::failover::report::VolumeEntry) -> Value {
     let row = record_row(id, "report");
     in_scope(&row, "entries");
-    let (inputs, refused) = controls::sealed(&[report(entry)]);
-    assert_eq!(refused, [], "{id}: the report is accepted");
-    let Input::Record { view, .. } = &inputs[0] else {
-        panic!("{id}: a report")
-    };
+    let view = view_of_entry(id, entry);
     let entry = view["entries"].get(0).expect("the sealed entry");
-    field(view, entry, row["signal"].as_str().unwrap())
+    field(&view, entry, row["signal"].as_str().unwrap())
         .expect("the entry holds the signal")
         .clone()
 }
@@ -2048,7 +2054,7 @@ fn the_part_count_refuses_an_empty_slice() {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 105);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 107);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }
@@ -2265,6 +2271,19 @@ const QUIET_LABELS: &[(&str, &str, &[&str])] = &[
     ("report", "entries.recovery.outcome", &["completed"]),
     ("report", "entries.recovery.next", &["restart"]),
     ("report", "entries.load_refusal", &[]),
+    (
+        "report",
+        "entries.refusal",
+        &[
+            "foreign-lower",
+            "foreign-equal",
+            "foreign-higher",
+            "conflict",
+            "preempt-aborted",
+            "own-host-id",
+            "boundary",
+        ],
+    ),
     ("report", "entries.load_cause", &["saved", "limit"]),
     ("report", "entries.retention.first_damage", &[]),
     (
@@ -2391,6 +2410,11 @@ fn filter_twins() -> Vec<(&'static str, &'static str, Value)> {
         ("hold-store", "entries.recovery.next", "stop".into()),
         ("handoff-due", "entries.role", "standby".into()),
         ("owner-report-stale", "entries.serving", "withdrawn".into()),
+        (
+            "serving-window-closed",
+            "entries.serving",
+            "withdrawn".into(),
+        ),
         ("registrant-ended", "entries.serving", "withdrawn".into()),
         (
             "recovery-stuck",
@@ -2705,7 +2729,7 @@ fn each_planted_row_fails_validation() {
         ),
         ("head", "record or version", &|c| c["version"] = 2.into()),
         ("head", "report contract schema", &|c| {
-            c["contracts"]["report"]["schema"] = 14.into()
+            c["contracts"]["report"]["schema"] = 15.into()
         }),
         (first_row, "no history nothing", &|c| {
             c["rows"][0]["control"] = "nothing".into();
@@ -3022,10 +3046,10 @@ fn each_planted_row_fails_validation() {
         ),
         (
             "read-failed-byte",
-            "label 14 outside the table of schema",
+            "label 15 outside the table of schema",
             &|c| {
                 let at = row_at(c, "read-failed-byte");
-                c["rows"][at]["guard"][0]["in"] = json!([14]);
+                c["rows"][at]["guard"][0]["in"] = json!([15]);
             },
         ),
         (
@@ -3520,35 +3544,58 @@ fn a_failed_row_fires_at_the_step_to_254_and_on_each_report_behind_it() {
     );
 }
 
+/// The byte rows stay silent on a report that states the wide counts, of schema 13 as of schema 14: one history,
+/// sealed at each. A guard that lists one of the two schemas alone fires both byte rows at the other.
 #[test]
-fn a_report_of_schema_13_fires_the_wide_row_once_a_rise_past_254_and_no_byte_row() {
+fn a_report_of_schema_13_or_14_fires_the_wide_row_once_a_rise_past_254_and_no_byte_row() {
     use crate::failover::report::command_errors;
-    let failed = |read: u32, write: u32| {
-        report(VolumeEntry {
-            read_failed: Some(read),
-            write_failed: Some(write),
-            read_errors: Some(command_errors(read.into())),
-            write_errors: Some(command_errors(write.into())),
-            ..controls::owner()
-        })
+    let entry = |read: u32, write: u32| VolumeEntry {
+        read_failed: Some(read),
+        write_failed: Some(write),
+        read_errors: Some(command_errors(read.into())),
+        write_errors: Some(command_errors(write.into())),
+        ..controls::owner()
     };
     let catalog = catalog();
     let times = |id: &str, steps: &[controls::Step]| firing_times(&row(&catalog, id), steps).0;
-    let past = [
-        failed(253, 7),
-        failed(254, 7),
-        failed(254, 7),
-        failed(300, 7),
-        failed(300, 8),
-    ];
-    let received = firing_times(&row(&catalog, "read-failed"), &past).1;
-    assert_eq!(times("read-failed", &past), [received[1], received[3]]);
-    assert_eq!(times("write-failed", &past), received[4..]);
-    assert_eq!(times("read-failed-byte", &past), [0; 0]);
-    assert_eq!(times("write-failed-byte", &past), [0; 0]);
-    let mut unguarded = row(&catalog, "read-failed-byte");
-    unguarded["guard"] = Value::Array(Vec::new());
-    assert_eq!(firing_times(&unguarded, &past).0, received[1..]);
+    for schema in [13_u64, 14] {
+        let failed = |read: u32, write: u32| match schema {
+            13 => controls::Step::Thirteenth {
+                host: 1,
+                state: Box::new(controls::host_state()),
+                entries: vec![entry(read, write)],
+            },
+            _ => report(entry(read, write)),
+        };
+        let past = [
+            failed(253, 7),
+            failed(254, 7),
+            failed(254, 7),
+            failed(300, 7),
+            failed(300, 8),
+        ];
+        let sealed: Vec<Value> = (controls::sealed(&past).0.iter())
+            .map(|input| match input {
+                Input::Record { view, .. } => view["schema"].clone(),
+                Input::Tick { .. } => Value::Null,
+            })
+            .collect();
+        assert_eq!(sealed, vec![Value::from(schema); 5]);
+        let received = firing_times(&row(&catalog, "read-failed"), &past).1;
+        let wide = [received[1], received[3]];
+        assert_eq!(times("read-failed", &past), wide, "schema {schema}");
+        assert_eq!(
+            times("write-failed", &past),
+            received[4..],
+            "schema {schema}"
+        );
+        assert_eq!(times("read-failed-byte", &past), [0; 0], "schema {schema}");
+        assert_eq!(times("write-failed-byte", &past), [0; 0], "schema {schema}");
+        let mut unguarded = row(&catalog, "read-failed-byte");
+        unguarded["guard"] = Value::Array(Vec::new());
+        let byte = firing_times(&unguarded, &past).0;
+        assert_eq!(byte, received[1..], "schema {schema}");
+    }
 }
 
 /// A count of 5 in tenure A, then 0 and 3 in tenure B, fires a `delta >= 3` row: tenure B's series is its own, its
@@ -4832,7 +4879,7 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
         assert_eq!(fired(&unguarded, &steps).len(), 2, "{signal} unguarded");
         covered.push(row["id"].as_str().unwrap());
     }
-    assert_eq!(covered.len(), 20, "{covered:?}");
+    assert_eq!(covered.len(), 21, "{covered:?}");
     for signal in unguarded {
         let rows = catalog["rows"].as_array().unwrap();
         let row = rows.iter().find(|row| row["signal"] == signal).unwrap();
@@ -4864,7 +4911,7 @@ fn each_completeness_guard_of_a_multi_guard_row_holds_a_gap_alone() {
             other => panic!("no gap for {other}"),
         }
     };
-    let table: [(&str, &[&str]); 4] = [
+    let table: [(&str, &[&str]); 5] = [
         (
             "quorum-unreachable",
             &[
@@ -4883,6 +4930,10 @@ fn each_completeness_guard_of_a_multi_guard_row_holds_a_gap_alone() {
         ),
         (
             "volume-unnamed",
+            &["zones.flags.store", "zones.flags.volumes"],
+        ),
+        (
+            "shard-blocked",
             &["zones.flags.store", "zones.flags.volumes"],
         ),
         (
@@ -5117,7 +5168,7 @@ fn an_ended_firing_fires_again_only_behind_its_row_s_count_of_clear_reports() {
         part.flags.volumes = true;
     };
     let rows: [(&str, u64, Set, Set); 3] = [
-        ("shard-blocked", 30, blocked, |_| {}),
+        ("shard-blocked", 30, blocked, listed),
         ("store-unread", 30, unread, |_| {}),
         ("owner-lost-unfenced", 36, unfenced, listed),
     ];

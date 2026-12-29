@@ -48,7 +48,7 @@
 {"enum":"net::client::ClientError","variant":"Config","sites":[["net/client.rs","Client::initialize_with_nonce","value"]],"state":"unmeasured"},
 {"enum":"net::client::ClientError","variant":"Batch","sites":[["net/client.rs","Client::initialize_with_nonce","path"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:client-start"},
 {"enum":"net::client::ClientError","variant":"Caps","sites":[["net/client.rs","Client::initialize_with_nonce","path"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:client-start"},
-{"enum":"net::client::ClientError","variant":"Pool","sites":[["net/client.rs","Client::initialize_with_nonce","path"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:client-start"},
+{"enum":"net::client::ClientError","variant":"Pool","sites":[["net/client.rs","Client::initialize_with_nonce","struct"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:client-start"},
 {"enum":"net::client::GetRefused","variant":"NoSession","sites":[["net/client.rs","Client::admit","eager"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:client-request-unrouted"},
 {"enum":"net::client::GetRefused","variant":"ReceivePressure","sites":[["net/client.rs","Client::admit","path"]],"state":"reached","count":327},
 {"enum":"net::client::GetRefused","variant":"RequestPressure","sites":[["net/client.rs","Client::admit","path"]],"state":"reached","count":7073},
@@ -183,7 +183,7 @@
 {"enum":"net::upload::SupplyRefused","variant":"NotReady","sites":[["net/upload.rs","UploadCore::supply","eager"],["net/upload.rs","UploadCore::supply","eager"]],"state":"reached","count":323366},
 {"enum":"net::upload::SupplyRefused","variant":"Index","sites":[["net/upload.rs","UploadCore::supply","path"],["net/upload.rs","UploadCore::supply","path"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:upload-shape"},
 {"enum":"net::upload::SupplyRefused","variant":"Length","sites":[["net/upload.rs","UploadCore::supply","path"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:upload-shape"},
-{"enum":"net::upload::SupplyRefused","variant":"Slots","sites":[["net/upload.rs","UploadCore::supply","eager"],["net/upload.rs","UploadCore::fill","eager"]],"state":"reached","count":108},
+{"enum":"net::upload::SupplyRefused","variant":"Slots","sites":[["net/upload.rs","UploadCore::supply","eager"],["net/upload.rs","UploadCore::supply","path"],["net/upload.rs","UploadCore::fill","eager"]],"state":"reached","count":108},
 {"enum":"net::upload::SupplyRefused","variant":"Prefix","sites":[["net/upload.rs","UploadCore::supply","call"]],"state":"reached","count":118}
 ]
 }

@@ -445,6 +445,7 @@ where
         execution: execution_bytes(),
         client,
         local,
+        state: std::path::Path::new("/srv/state"),
         plane: &mut plane,
         refusals: &mut refusals,
         device: Device {
