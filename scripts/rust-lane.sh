@@ -1309,7 +1309,7 @@ workspace() {
   pins
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
   step fmt deadline 1m "${STABLE_CARGO[@]}" fmt --all -- --check
-  step check deadline 3m "${STABLE_CARGO[@]}" check --locked --workspace
+  step check deadline 4m "${STABLE_CARGO[@]}" check --locked --workspace
   # The `kestrike-measure` target requires the `measure` feature. Any Clippy warning, including an unfulfilled
   # `expect`, fails the `measure` step. In posix mode bash refuses to import a function under the name of a
   # special builtin such as `unset`, and `unset -f` clears an inherited function `cargo`.
@@ -1323,7 +1323,7 @@ workspace() {
   echo "classify-atomics build took $((SECONDS - began)) s of its 1m deadline"
   [ "$status" -eq 0 ] \
     || fail "the classify-atomics tool did not build; see classify-atomics-build.txt in the evidence"
-  step clippy deadline 31m "${STABLE_CARGO[@]}" clippy --locked --workspace --all-targets --jobs 1 -- -D warnings
+  step clippy deadline 36m "${STABLE_CARGO[@]}" clippy --locked --workspace --all-targets --jobs 1 -- -D warnings
   # The launcher built the tools' binary at the lane's first start of it, the check of the evidence directory at
   # the lane's opening, under no limit of the lane, so this step finds the binary built. Exit 0 says that the tool
   # `peak-rss` is registered and started and that its child `true` ended with 0.
@@ -1392,23 +1392,23 @@ workspace() {
   rm -f "$EVIDENCE/build-worker-peak.txt" "$EVIDENCE/build-net-peak.txt" "$EVIDENCE/build-failover-peak.txt" \
     "$EVIDENCE/build-storage-peak.txt" "$EVIDENCE/build-cell-peak.txt" "$EVIDENCE/build-library-peak.txt" \
     "$EVIDENCE/build-tools-library-peak.txt" "$EVIDENCE/build-peak.txt"
-  step build-worker deadline 9m env PEAK_RSS_RECORD="$EVIDENCE/build-worker-peak.txt" "${built[@]}" --test sim_worker
+  step build-worker deadline 12m env PEAK_RSS_RECORD="$EVIDENCE/build-worker-peak.txt" "${built[@]}" --test sim_worker
   compiler_bound build-worker
-  step build-net deadline 15m env PEAK_RSS_RECORD="$EVIDENCE/build-net-peak.txt" "${built[@]}" --test net_unit
+  step build-net deadline 18m env PEAK_RSS_RECORD="$EVIDENCE/build-net-peak.txt" "${built[@]}" --test net_unit
   compiler_bound build-net
-  step build-failover deadline 15m env PEAK_RSS_RECORD="$EVIDENCE/build-failover-peak.txt" "${built[@]}" --test failover_unit
+  step build-failover deadline 24m env PEAK_RSS_RECORD="$EVIDENCE/build-failover-peak.txt" "${built[@]}" --test failover_unit
   compiler_bound build-failover
-  step build-storage deadline 12m env PEAK_RSS_RECORD="$EVIDENCE/build-storage-peak.txt" "${built[@]}" --test storage_unit
+  step build-storage deadline 15m env PEAK_RSS_RECORD="$EVIDENCE/build-storage-peak.txt" "${built[@]}" --test storage_unit
   compiler_bound build-storage
-  step build-cell deadline 13m env PEAK_RSS_RECORD="$EVIDENCE/build-cell-peak.txt" "${built[@]}" --test cell_unit
+  step build-cell deadline 18m env PEAK_RSS_RECORD="$EVIDENCE/build-cell-peak.txt" "${built[@]}" --test cell_unit
   compiler_bound build-cell
-  step build-library deadline 18m env PEAK_RSS_RECORD="$EVIDENCE/build-library-peak.txt" "${built[@]}" --lib \
+  step build-library deadline 24m env PEAK_RSS_RECORD="$EVIDENCE/build-library-peak.txt" "${built[@]}" --lib \
     "${library[@]}"
   compiler_bound build-library
-  step build-tools-library deadline 20m env PEAK_RSS_RECORD="$EVIDENCE/build-tools-library-peak.txt" "${built[@]}" \
+  step build-tools-library deadline 24m env PEAK_RSS_RECORD="$EVIDENCE/build-tools-library-peak.txt" "${built[@]}" \
     --lib "${tools_library[@]}"
   compiler_bound build-tools-library
-  step build deadline 20m env PEAK_RSS_RECORD="$EVIDENCE/build-peak.txt" "${built[@]}" --message-format=json-render-diagnostics
+  step build deadline 25m env PEAK_RSS_RECORD="$EVIDENCE/build-peak.txt" "${built[@]}" --message-format=json-render-diagnostics
   compiler_bound build
   record=$(bash scripts/tool.sh lane-read build-record "$EVIDENCE/build.txt") \
     || fail "the build step names no build record for the suite: $record; see build.txt in the evidence"
