@@ -641,13 +641,21 @@ fn main() -> ExitCode {
     }
     let mut args = words.into_iter().peekable();
     // The word `format-set` stands as the first argument and is no key of a store record.
-    if args.peek().is_some_and(|first| first == "format-set") {
-        args.next();
-        return match args.next() {
-            None => ExitCode::from(kestrike::failover::rollout::print::word("kestrike-record")),
-            Some(_) => usage("format-set takes no argument"),
-        };
+    match args.peek().and_then(|first| first.to_str()) {
+        Some("format-set") => {
+            args.next();
+            match args.next() {
+                None => ExitCode::from(kestrike::failover::rollout::print::word("kestrike-record")),
+                Some(_) => usage("format-set takes no argument"),
+            }
+        }
+        _ => keyed(args),
     }
+}
+
+/// Reads `args`, the command line behind the program's name, as one key, and prints the record that standard
+/// input holds under it; `--help` and `-h` in the key's place print the help text.
+fn keyed(mut args: impl Iterator<Item = OsString>) -> ExitCode {
     let (Some(first), None) = (args.next(), args.next()) else {
         return usage("give one key");
     };
