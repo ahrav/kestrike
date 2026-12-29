@@ -92,7 +92,7 @@ use std::os::unix::fs::{FileExt, PermissionsExt};
 
 use super::binder::formed_boot_id;
 use super::canonical_number;
-use super::held_directory::HeldDirectory;
+use super::held_directory::{HeldDirectory, Misplaced};
 use super::lock::OwnerLock;
 use super::mappings::Mappings;
 use super::record_step::{RecordStep, StepWriter, step};
@@ -249,6 +249,14 @@ fn links(directory: &HeldDirectory, name: &OsStr, file: &File) -> io::Result<Opt
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         looked => looked.map(Some),
     }
+}
+
+/// Whether `refusal` is a look that found the entry on another mount than its directory.
+fn on_another_mount(refusal: &BootMarkRefusal) -> bool {
+    let BootMarkRefusal::Step(_, error) = refusal else {
+        return false;
+    };
+    matches!(Misplaced::of(error), Some(Misplaced::OtherMount { .. }))
 }
 
 /// The first [`READ_BYTES`] bytes of `file`, read from its start whatever its offset.
@@ -419,16 +427,18 @@ impl OwnerLock {
     /// name or is gone with its removal not synced, and a mark at either name refuses the boot's later
     /// starts. Behind the directory's sync the lay looks at the name once more and answers with the mark only
     /// where the directory's own entry at the name, on the directory's mount, is the file it laid:
-    /// [`BootMarkRefusal::Displaced`] where the name links another file on that mount, which stays, and `Step`
-    /// where it links nothing or the look fails, behind which the lay removes its own mark where that still
-    /// stands. The look fails, with an error of invalid data that names the entry, for an entry that the
-    /// directory's mount does not hold: one on another mount, as a file mounted over the name is, also where
-    /// that file is the one the lay laid; one whose mount ID the kernel does not give; and one whose mount
-    /// does not read. The lay's cleanup is a removal: it looks at the name by device and inode and renames the
-    /// entry to the process's name. The kernel refuses the rename of a mount point, so under a file mounted
-    /// over the name the cleanup removes nothing, and the mounted file and the entry under it stay. Behind a
-    /// return of its that failed, the entry at the process's name can be another writer's mark, which the
-    /// mark's name no longer links.
+    /// [`BootMarkRefusal::Displaced`] where the name links another file on that mount, which stays, and where
+    /// the file the lay laid has no link left at the comparison; and `Step` where the name links nothing or
+    /// the look fails. The look fails, with an error of invalid data that names the entry, for an entry that
+    /// the directory's mount does not hold: one on another mount, as a file mounted over the name is, also
+    /// where that file is the one the lay laid; one whose mount ID the kernel does not give; and one whose
+    /// mount does not read. Behind a look that found the entry on another mount the lay makes no removal, and
+    /// the name stays as it stands, with the mounted file and the entry under it. Behind every other refusal
+    /// of the look, as behind the failed directory sync, the lay removes its own mark where that still
+    /// stands. That cleanup is a removal: it looks at the name by device and inode, through a mount, and
+    /// renames the entry to the process's name, and the kernel refuses the rename of a mount point only in
+    /// the calling thread's mount namespace. Behind a return of its that failed, the entry at the process's
+    /// name can be another writer's mark, which the mark's name no longer links.
     pub fn lay_boot_mark(&self, boot: &str) -> Result<BootMark, BootMarkRefusal> {
         if !formed_boot_id(boot) {
             return Err(BootMarkRefusal::Unformed);
@@ -461,7 +471,12 @@ impl OwnerLock {
         match stood {
             Ok(()) => Ok(BootMark(file)),
             Err(refusal) => {
-                let _ = removed(directory, &file, None);
+                // Where the look saw the entry on another mount, the lay makes no removal and the name stays
+                // as it stands: a removal looks by device and inode, and the kernel refuses a rename of a
+                // mount point only in the calling thread's mount namespace.
+                if !on_another_mount(&refusal) {
+                    let _ = removed(directory, &file, None);
+                }
                 Err(refusal)
             }
         }
