@@ -1,13 +1,52 @@
 //! The client case of the end-to-end benchmark's comparison, the one case of the hardware
-//! profile `end-to-end`: the cases of its run over stand-in children. The run itself refuses
-//! every input.
+//! profile `end-to-end`.
+//!
+//! The case starts three children in turn, each under its share of the case's deadline: the
+//! benchmark's program, `kestrike-end-to-end measure`, whose owner the lab started ahead of
+//! the role; the pair program, `measure-pair lines`, on the program's samples file with the
+//! digest the program printed; and the comparison, `measure-compare rows`, on the pair
+//! program's lines. It relays each line of a child's standard output to its own standard
+//! error: the harness writes the case's name and its `ok` on standard output, and the lane
+//! reads a witness in either stream. It fails, and starts no later child, where a child ends
+//! at another status than 0, prints no line it owes or outlives its share. A row of the
+//! targets file that the pair program printed no line for fails the case behind the
+//! comparison, which names the row.
+//!
+//! The inputs are the variables `KESTRIKE_END_TO_END_` with the names of [`INPUTS`]: the
+//! built program; its settings file, which holds the credential and which the case never
+//! opens; the path that the settings file gives for the samples file; `OWNER`, the two
+//! digests of the owner's patch set as the run's order states them, with one space between,
+//! or `none`; the tools binary; the kind's sealed workload and targets files; the client
+//! class's sustained rate; the record; and a directory for the case's files, which the case
+//! also names as the top level that the tools binary takes and that neither tool reads.
+//!
+//! Invariants owned by this module:
+//!
+//! - WORKLOAD HELD: ahead of its first child the case reads the SHA-256 of the workload file
+//!   and the record's `workload_sha256`, and fails with both where they differ. No input of
+//!   the comparison states the run's workload, so a run of another workload would otherwise
+//!   be compared without a word.
+//! - NO ERROR STREAM RELAYED: a child's standard error goes to a new file of mode 0600 in
+//!   the case's directory and to neither stream of the case: the lane counts the case's
+//!   streams, and the sentence of a start that the program was refused can hold a path of
+//!   the settings file. A failure names the child, its status and that file.
+//! - NO SIGNAL TO THE PROGRAM: the program holds a device, parks for good behind a contained
+//!   start or stop, and is ended by a signal with no stop of its port. Where it outlives its
+//!   share the case fails with its process number and leaves it standing. The two tools hold
+//!   no device, and a tool past its share is killed and reaped.
 
-use std::fs;
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Child;
-use std::time::Duration;
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::bind::fixture::{executable_beside, temp_base};
+use sha2::{Digest, Sha256};
+
+use crate::bind::fixture::{executable_beside, spawn_quiet, temp_base};
+use crate::net::ena_hardware_tests::hex;
 
 /// The case's inputs, each the name behind `KESTRIKE_END_TO_END_`, in the manifest's order.
 const INPUTS: &str =
@@ -24,16 +63,232 @@ struct Failed {
     standing: Option<Child>,
 }
 
-/// Refuses every run.
+impl From<String> for Failed {
+    fn from(said: String) -> Self {
+        let standing = None;
+        Failed { said, standing }
+    }
+}
+
+/// The path of a new entry of `directory`, named for `stem`, this process and the wall clock.
+fn named(directory: &Path, stem: &str) -> PathBuf {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    let nanos = since.map_or(0, |since| since.as_nanos());
+    directory.join(format!("{stem}.{}.{nanos}", std::process::id()))
+}
+
+/// Creates the file `path` new, with mode 0600.
+fn created(path: &Path) -> Result<File, String> {
+    let mut options = OpenOptions::new();
+    let created = options.write(true).create_new(true).mode(0o600).open(path);
+    created.map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Starts `command` as the child `name` under the spawn guard, with its standard output on a
+/// pipe and its standard error in a new file of `directory`, hands each line of its standard
+/// output to `relay` as the line arrives, and returns the lines once the child ended at
+/// status 0 inside `share`, which counts from the child's start. A thread reads the pipe,
+/// since a parked program never closes it, and ends its read at a line that is no UTF-8 text.
+///
+/// # Errors
+///
+/// A child that does not start, that ends at another status or that is not seen to end inside
+/// `share`: a child that is `kept` is then handed back as it stands, and every other is
+/// killed and reaped.
+fn child(
+    (name, kept): (&str, bool),
+    command: &mut Command,
+    directory: &Path,
+    share: Duration,
+    relay: &mut dyn FnMut(&str),
+) -> Result<Vec<String>, Failed> {
+    let errors = named(directory, name);
+    let (stream, file) = (created(&errors)?, errors.display());
+    command.stdin(Stdio::null()).stdout(Stdio::piped());
+    let quiet = spawn_quiet();
+    let spawned = command.stderr(stream).spawn();
+    drop(quiet);
+    let mut child = spawned.map_err(|error| format!("{name} did not start: {error}"))?;
+    let end = Instant::now() + share;
+    let out = child
+        .stdout
+        .take()
+        .expect("the child's standard output is a pipe");
+    let (lines, arrived) = channel();
+    std::thread::spawn(move || {
+        let mut read = BufReader::new(out).lines().map_while(Result::ok);
+        read.all(|line| lines.send(line).is_ok())
+    });
+    let mut printed = Vec::new();
+    let status = loop {
+        let left = end.saturating_duration_since(Instant::now());
+        match arrived.recv_timeout(left) {
+            Ok(line) => {
+                relay(&line);
+                printed.push(line);
+            }
+            Err(RecvTimeoutError::Timeout) => break None,
+            // The pipe has ended: the child's exit is looked for until the share's end.
+            Err(RecvTimeoutError::Disconnected) => match child.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) if !left.is_zero() => std::thread::sleep(Duration::from_millis(5)),
+                Ok(None) | Err(_) => break None,
+            },
+        }
+    };
+    let late = format!(
+        "{name}, process {}, did not end inside its share",
+        child.id()
+    );
+    let said = match status {
+        Some(status) if status.success() => return Ok(printed),
+        Some(status) => format!("{name} ended at {status}"),
+        None if kept => format!("{late} of {share:?} and is left standing"),
+        None => {
+            let reaped = child.kill().and_then(|()| child.wait());
+            format!("{late} of {share:?} and was killed, {reaped:?}")
+        }
+    };
+    let said = format!("{said}; its error stream is {file}");
+    let standing = (kept && status.is_none()).then_some(child);
+    Err(Failed { said, standing })
+}
+
+/// One run of the case over `inputs`, the values of [`INPUTS`] in their order, with `shares`
+/// as the three children's shares; `relay` takes each line of a child's standard output.
+///
+/// # Errors
+///
+/// The sentence of each failure that the module's text states, with the program where it
+/// outlived its share.
 fn held(
-    _inputs: &[String; 10],
-    _shares: [Duration; 3],
-    _relay: &mut dyn FnMut(&str),
+    inputs: &[String; 10],
+    shares: [Duration; 3],
+    relay: &mut dyn FnMut(&str),
 ) -> Result<(), Failed> {
-    Err(Failed {
-        said: "the case is not written".to_owned(),
-        standing: None,
-    })
+    let [
+        program,
+        settings,
+        samples,
+        owner,
+        tools,
+        workload,
+        targets,
+        rate,
+        record,
+        dir,
+    ] = inputs.each_ref().map(String::as_str);
+    let dir = Path::new(dir);
+    let read = |path: &str| fs::read(path).map_err(|error| format!("{path}: {error}"));
+    let json = |path: &str| -> Result<serde_json::Value, String> {
+        serde_json::from_slice(&read(path)?).map_err(|error| format!("{path}: {error}"))
+    };
+    // WORKLOAD HELD: both reads stand ahead of the first child.
+    let (played, stated) = (hex(&Sha256::digest(read(workload)?)), json(record)?);
+    let stated = stated["workload_sha256"].as_str().unwrap_or("no text");
+    if played != stated {
+        let played = format!("the workload file's SHA-256 is {played}");
+        return Err(format!("{played}, and the record states {stated}").into());
+    }
+    let sealed = json(targets)?;
+    let rows = sealed["targets"].as_array().into_iter().flatten();
+    let ids: Vec<&str> = rows.filter_map(|row| row["id"].as_str()).collect();
+    if ids.is_empty() {
+        return Err(format!("{targets}: the targets file holds no row").into());
+    }
+
+    let (mut measure, name) = (Command::new(program), "kestrike-end-to-end");
+    let owner = owner.split(' ').filter(|_| owner != "none");
+    measure.args(["measure", settings]).args(owner);
+    let printed = child((name, true), &mut measure, dir, shares[0], relay)?;
+    let statuses = printed.iter().filter(|line| line.starts_with("statuses "));
+    let digests = printed
+        .iter()
+        .filter_map(|line| line.strip_prefix("samples_sha256 "));
+    let (statuses, digests) = (statuses.count(), digests.collect::<Vec<&str>>());
+    let (3, &[digest]) = (statuses, &digests[..]) else {
+        let lines = format!(
+            "{statuses} statuses lines and {} digest lines",
+            digests.len()
+        );
+        return Err(format!("{name} printed {lines}, where it owes three and one").into());
+    };
+
+    let (kept, lines) = (
+        named(dir, "measure-pair-record"),
+        named(dir, "measure-lines"),
+    );
+    let mut pair = Command::new(tools);
+    let words = [
+        "measure-pair",
+        "lines",
+        "--workload",
+        workload,
+        "--samples",
+        samples,
+    ];
+    pair.arg(dir).args(words).args(["--samples-sha256", digest]);
+    pair.args([
+        "--sustained-bits-per-second",
+        rate,
+        "--targets",
+        targets,
+        "--record",
+    ]);
+    let printed = child(
+        ("measure-pair", false),
+        pair.arg(kept),
+        dir,
+        shares[1],
+        relay,
+    )?;
+    let text: String = printed.iter().map(|line| format!("{line}\n")).collect();
+    let written = created(&lines)?.write_all(text.as_bytes());
+    written.map_err(|error| format!("{}: {error}", lines.display()))?;
+    let opens = |id: &&str| format!("MEASURE {{\"target\": \"{id}\", ");
+    let shown = |id: &&str| printed.iter().any(|line| line.starts_with(&opens(id)));
+    let left_out: Vec<&str> = ids.into_iter().filter(|id| !shown(id)).collect();
+
+    let mut compare = Command::new(tools);
+    compare
+        .arg(dir)
+        .args(["measure-compare", "rows", "--lines"]);
+    compare
+        .arg(&lines)
+        .args(["--baseline", record, "--targets", targets]);
+    let compared = child(
+        ("measure-compare", false),
+        &mut compare,
+        dir,
+        shares[2],
+        relay,
+    );
+    if !left_out.is_empty() {
+        let ended = compared.map_or_else(|failed| failed.said, |_| "the comparison passed".into());
+        return Err(format!("measure-pair printed no line for {left_out:?}; {ended}").into());
+    }
+    match compared?.iter().any(|line| line.starts_with("COMPARED {")) {
+        true => Ok(()),
+        false => Err("measure-compare printed no closing line".to_owned().into()),
+    }
+}
+
+/// The client role of the profile `end-to-end`: one measured run of the benchmark, held
+/// against the recorded baseline. The lane's witnesses are the harness's `ok` line for this
+/// case and the comparison's closing line among the lines the case relays.
+#[test]
+#[ignore = "needs the host pair with a supervised owner serving, the built program kestrike-end-to-end with its settings file, the tools binary, the recorded baseline and the KESTRIKE_END_TO_END_* inputs"]
+fn the_client_holds_a_measured_run_against_the_baseline() {
+    let inputs = INPUTS.split(' ').map(|name| {
+        let name = format!("KESTRIKE_END_TO_END_{name}");
+        std::env::var(&name).unwrap_or_else(|_| panic!("{name} is not set"))
+    });
+    let inputs: Vec<String> = inputs.collect();
+    let inputs = inputs.try_into().expect("the case reads ten inputs");
+    let shares = SHARES.map(Duration::from_secs);
+    if let Err(failed) = held(&inputs, shares, &mut |line| eprintln!("{line}")) {
+        panic!("{}", failed.said);
+    }
 }
 
 /// The lines of a program that closed its samples file: one line for each measured phase and
