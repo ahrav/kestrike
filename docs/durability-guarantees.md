@@ -721,11 +721,12 @@ The places differ on three more points.
   "roll.volume_read && *view > views", "Step::StopFills if !self.capture_runs()" and
   "Step::StopFills if transfers(&planned) && !roll.standby_enrolled"; `capture_runs`:
   "(self.capture.as_ref()).is_some_and(|capture| capture.start_at != u64::MAX)" "&& self.open != Open::Stopped"
-  (before using the first view, `roll_start` performs `Step::Resume(Resume::Deadline)` if the turn has reached
-  the capped deadline from receipt: "if now >= received_us.saturating_add(deadline_us)"; for the running
+  (before using the first view, `roll_start` reads the clock at that step and performs
+  `Step::Resume(Resume::Deadline)` if the reading has reached the capped deadline from receipt; for the running
   drain's deadline see `crates/kestrike/src/failover/planned/machine.rs`, `Planned::draining`:
-  "self.now_us >= self.deadline_at_us"); `crates/kestrike/src/host/duties_roll.rs`, `roll_turn`:
-  "0 => Some(Input::Clock(now)),"; `perform`:
+  "self.now_us >= self.deadline_at_us"); `crates/kestrike/src/host/duties_roll.rs`, `roll_turn`, which reads the
+  clock once at its step and gives the machine that reading as `Input::Clock` (the two readings are later than
+  the commit above and are named with no quotation); `perform`:
   "Step::StopFills => owner.drain(DrainStage::Fills, now)," "Step::Capture =>").
   The fills stage refuses a fresh PUT BEGIN at fill admission; when the drain leaves open admission after the
   volume-loss check, it ends each live upload not already draining and leaves an already queued PUT RESULT in

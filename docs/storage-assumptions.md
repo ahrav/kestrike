@@ -507,12 +507,12 @@ listings, since the loop names a volume lost only behind that run; the decision 
 takes the volume ID and health that its caller hands it as its evidence of loss, beside the shard record and
 its caller's count of other impaired or lost volumes. The zone loop counts the judged cache volumes with that
 health and records short of retired, excluding the shard's active volume and, on `Reach::Shared`, any created
-replacement in its later-generation receipt. For a shard of `Reach::Attached` the code also adds each other judged
-volume that reads no health while the loop holds failed views of it, which is none: the loop holds such views of a
-volume in state `error` alone, and that state has a health under every status
+replacement in its later-generation receipt. A volume in state `error` is among them under every status, since
+that state alone gives it a health, and a volume with no health adds nothing to the count on any reach
 (`crates/kestrike/src/failover/zone_loop/observe.rs`, `judge` and
-`look_up`; `crates/kestrike/src/failover/zone_loop/evidence.rs`, `judge_each`:
-"others: impaired_total - own_impaired + beside,"; for the decision, `crates/kestrike/src/failover/loss.rs`, the
+`look_up`; `crates/kestrike/src/failover/zone_loop/evidence.rs`, `volume_health` and `judge_each`, which stand so
+in the tree that holds this paragraph, behind the commit the other places were read at, and are named with no
+quotation; for the decision, `crates/kestrike/src/failover/loss.rs`, the
 module's documentation:
 "inputs of the takeover and restart paths, and this decision reads only volume health."; `decide`:
 "The decision for `record`'s active volume given `evidence`, the health the control plane reports for one volume,"
