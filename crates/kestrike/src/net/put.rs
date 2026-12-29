@@ -6,9 +6,10 @@
 //! - GET backlog: the request table counts active and draining GETs. The backlog check rejects a BEGIN with `RequestPressure` when the total reaches [`PutConfig::get_backlog`] and `2 * peers` times the issuing peer's count of them reaches `get_backlog` too. Rejection precedes allocation of a request slot, lane, or fill record. Existing PUTs continue, and a peer whose own count falls short passes this check whatever GETs the other peers hold.
 //! - Reserves: [`OwnerConfig`](super::owner::OwnerConfig) bounds `puts` by `request_slots - get_reserve` and `peer_puts` by `peer_requests - peer_get_reserve`. These caps include draining PUTs to preserve GET headroom; each retired request slot reduces that headroom by one.
 //! - Write commands: each peer's share is the volume's write share divided among the peers, rounded down. A turn lends: a PUT takes any write command the volume admits (WRITE-ROOM), so a peer's uploads use the commands other peers leave idle. A turn in which a PUT with a write to submit or an object to prime, of a peer holding fewer commands than its share, finds no command it may take, because the volume admits none, the turn's budget is spent, the device refuses its submit, the volume's READ-ORDER holds its write back, the pool gate its locator is read under is busy or its receive is refused for want of a receive-write buffer or takes part of its bytes and stops for want of one with no command submitted, is followed by a turn that lends nothing, in which a PUT takes a command only while its peer holds fewer than its share. A PUT whose every unit is submitted waits for its terminals and asks for no command. So from the turn after such a peer first finds none, and while a PUT of a peer below its share ends each turn with a write to submit and no command for it, every command goes to a peer below its share. Such a peer waits for a command for at most the terminals of the commands held beyond the other peers' shares and for the budget that earlier admissions of peers below their shares take; a wait for a buffer, the device or the pool gate lasts until the buffer frees, the device accepts or the gate quiets, or until the waiting PUT ends, and that PUT keeps from lending only the turn after each turn in which it found none. One such turn follows even a wait that ends in the turn it began: under [`PutConfig::commands`] of two or more, a turn in which the device refuses a submit can retry it with a command the turn has left, and when the device accepts the retry or the retry ends the PUT, the next turn lends nothing and that wait keeps no later turn from lending. At a nonzero `write_join`, the owner flushes the runs a turn's fills open behind that turn's progress pass, and a PUT takes a command only within [`Volume::turn_write_room`], so every write command a turn submits, by a flush or a fill, counts against that turn's [`PutConfig::commands`].
+//! - Suffix log: a PUT's first PREPARE, the one that gives the PUT its shape, reads the tenure's suffix log once, ahead of any claim of the storage, under one try of the capture mutex ([`Storage::admits_prepare`](crate::storage::Storage::admits_prepare)). The read first holds the one verdict of the log on the widest record for the PUT's count of extents, a REPLACE, that no store step and no wait of the tenure clears, the tenure's bound: a record that would end at or past it ends the PUT in that turn `ObjectPressure`, before its READY and before any payload write. A required log that never opened, the capacity the log holds and a reserved or certified end below it refuse nothing there: the log's open clears the first and a store step raises the others, and the journal's room, below, reads each of them as short and waits for it. The read then gives that room. A placement of several extents asks the storage again ahead of its shard hold, which grants the upload ([`Storage::admits_fill_record`](crate::storage::Storage::admits_fill_record)): there each of those states refuses as the bound does, a required log that never opened and a reserved or certified end below the capacity `Contended` and the capacity `ObjectPressure`, and the refused placement returns what it placed. The record asked about is the widest for the count of extents, so a PUT whose narrower record would fit can be refused. Neither question reads anything else of the log: a full queue, a stalled block, a membership whose projected replay bound exceeds the log's entry cap and a record whose body the log refuses stay with the publication, which refuses such a PUT behind its payload write, also where the cause stood at the PREPARE. A log closed behind its open leaves the journal short of room at a PREPARE, as one that never opened does, and the shard hold asks nothing of it: a placement whose log closed behind its PREPARE is granted and refused at its publication. The answer reserves nothing: a log that becomes unable to record behind it refuses the publication, which ends `ObjectPressure`. A PUT of one extent whose claim waits is asked for the journal's room again at each claim of a progress pass and for the bound no more, so a log that reached its bound meanwhile refuses its publication. A volume that is closed, withdrawn or still coming up is not asked for the bound: where the journal has room, the claim or the hold behind the read refuses the PUT under the volume's own cause, so those causes outrank the bound. A pressure cause does not: the claim alone reads it, so at the bound the PUT ends under the log's cause whatever the claim would have found. The read is one try of the capture mutex at that first PREPARE, each claim of a progress pass takes one and each shard hold takes one, and a PREPARE sent again asks nothing; each try is a fixed allowance beside the reservation's work bound, which it does not debit, and a lost try refuses nothing.
 //! - Order: each PUT slot retains its rank from admission until record release. Ranks increase in BEGIN admission order. Each progress pass reads only waiting PUTs' ranks and visits those PUTs in rank order. Among PUTs admitted by the write-command rule, earlier admissions receive write commands, the turn's copy and command-byte budgets, and free runs first, so a later admission copies a held fragment from what the earlier admissions' held fragments leave of those budgets. PREPARE reserves and primes a one-extent PUT or starts placement of a larger PUT. A one-extent PREPARE that arrives while `report.run_waiters` is at least one and below `config.run_waiters` registers as a run waiter instead, and claims on later progress passes. A DATA resend incurs its comparison cost at receipt, before the turn's progress pass.
 //! - Wire bindings: a PUT ERROR that tells the client its upload ended names the record's table handle, so the PUT's wire binding frees once that ERROR enters the sent prefix: the ERROR the end queues, and, while the ended record still holds the binding, the replay of its retained terminal or the `UnknownOutcome` that answers a frame after the row expired. An ended PUT whose writes are still outstanding then drains unbound, keeping its table slot, lane, peer share and write custody until `release`. A PUT whose client was sent no such ERROR keeps its binding until release. A PUT RESULT names no record: the call that queues it releases the record and its binding, before the reply can be sent.
-//! - Journal room: At PREPARE and at each claim in a progress pass, [`journal_admits`] checks for one widest-body suffix record per grant-holding PUT plus one for the requesting PUT. The pass counts grant holders at its first claim and increments the count for each grant. After a journal refusal, a single-extent PUT waits for a pass that admits it and claims a free run. A multi-extent PUT ends at PREPARE; a single-extent waiter ends at its deadline if its latest check reported a shortage. Both refusals precede the grant and return `Contended` if the tenure requires a log that has never opened, or `ObjectPressure` otherwise. BEGIN grants zero bytes; clients send DATA only after a byte grant.
+//! - Journal room: At PREPARE, the read of the suffix log above, and at each claim in a progress pass, [`journal_admits`], check for one widest-body suffix record per grant-holding PUT plus one for the requesting PUT. The pass counts grant holders at its first claim and increments the count for each grant. After a journal refusal, a single-extent PUT waits for a pass that admits it and claims a free run. A multi-extent PUT ends at PREPARE; a single-extent waiter ends at its deadline if its latest check reported a shortage. Both refusals precede the grant and return `Contended` if the tenure requires a log that has never opened, or `ObjectPressure` otherwise. BEGIN grants zero bytes; clients send DATA only after a byte grant.
 //! - Run waiters: `report.run_waiters` counts the PUTs whose claim or builder waits for a free run. `start_run_wait` admits a waiter only while the count is below `config.run_waiters`, and otherwise ends the PUT in the same turn. A waiter's retry that clears the wait and `end` on an admitted waiter each lower the count once.
 
 use subtle::ConstantTimeEq;
@@ -499,6 +500,10 @@ pub struct PutReport {
     pub reserve_refused_retired: u64,
     /// PUT reservations return [`FillReserveError::Bootstrapping`] while the volume's readiness is below `Live`.
     pub reserve_refused_bootstrapping: u64,
+    /// Reservations refused with [`FillReserveError::HistoryUnready`], ahead of any payload write, at the shard hold of a placement of several extents alone: the tenure's suffix log was required and unopened, or the widest record for the fill's count of extents would have ended at or past a reserved or certified end below the capacity, which a store step raises while the tenure's open reads opened. A PREPARE counts none here: it reads each of those states as the journal's room. They end `Contended` and count in no part of ordinary contention. A volume that is closed, withdrawn or below `Live` is not asked for the log: its refusal counts under its own cause.
+    pub reserve_refused_history_unready: u64,
+    /// Reservations refused with [`FillReserveError::HistoryFull`], ahead of any payload write: the widest record for the fill's count of extents would have ended at or past the bound of the tenure's suffix log, at a PREPARE or at the shard hold of several extents, or, at such a shard hold alone, at or past the capacity the log holds. They end `ObjectPressure` and count apart from a full index, which has no part.
+    pub reserve_refused_history_full: u64,
     pub published: u64,
     /// Receives the volume refused with a terminal error, on any stage's path; each such PUT also ends through `fail` and counts once more below.
     pub failed_receive: u64,
@@ -1609,7 +1614,17 @@ impl<'m> PutCore<'m> {
             let Some(Stage::Placing(placing)) = put.stage.take() else {
                 return;
             };
-            match placing.reserve_storage(tries, &mut budget) {
+            // The suffix log can move while a placement takes its turns, so the reservation asks it again ahead of
+            // the shard hold, which grants the upload; a refused placement returns what it placed. The question
+            // debits nothing of this turn's work: its one try of the capture mutex is a fixed allowance beside it.
+            let held = match volume.storage().admits_fill_record(placing.extents()) {
+                Ok(()) => placing.reserve_storage(tries, &mut budget),
+                Err(error) => {
+                    placing.abort();
+                    Err(error)
+                }
+            };
+            match held {
                 Ok(fill) => {
                     put.stage = Some(Stage::Priming(fill));
                     self.prime(requests, serve, volume, table, now_us);
@@ -2756,7 +2771,7 @@ impl<'m> PutCore<'m> {
         receive_status(error)
     }
 
-    /// Tallies the refusal in `reserve_refused` and in its pressure or bootstrap part, if any, and returns its status; the caller ends the PUT with that status in the same turn. This method is the only writer of the six counters.
+    /// Tallies the refusal in `reserve_refused` and in its pressure, bootstrap or history part, if any, and returns its status; the caller ends the PUT with that status in the same turn. This method is the only writer of the eight counters.
     pub(super) fn reserve_status(&mut self, refusal: ReserveRefusal) -> Status {
         self.report.reserve_refused += 1;
         match refusal {
@@ -2774,6 +2789,12 @@ impl<'m> PutCore<'m> {
             }
             ReserveRefusal::Fill(FillReserveError::Bootstrapping) => {
                 self.report.reserve_refused_bootstrapping += 1;
+            }
+            ReserveRefusal::Fill(FillReserveError::HistoryUnready) => {
+                self.report.reserve_refused_history_unready += 1;
+            }
+            ReserveRefusal::Fill(FillReserveError::HistoryFull) => {
+                self.report.reserve_refused_history_full += 1;
             }
             ReserveRefusal::Journal(_) => self.report.refused_journal += 1,
             ReserveRefusal::Class => self.report.refused_class += 1,
@@ -3135,18 +3156,28 @@ fn reserve<'s, 'a, P: Platform, D: Disk>(
     if expired(ticks, expires_s) {
         return Err(before(Status::Expired));
     }
-    // A claim of one extent waits for the journal's room. A placement of several extents starts at the PREPARE and holds no claim back, so that PUT ends here.
-    let short = journal_admits(storage, asking).err();
-    if let Some(short) = short
-        && admitted.extents() != 1
-    {
-        return Err(ReserveRefusal::Journal(short));
-    }
     let Some(Stage::Authority(attempt)) = put.stage.take() else {
         return Err(before(Status::InvalidRequest));
     };
+    let extents = admitted.extents();
+    // Asked ahead of any claim of the storage, under one try of the capture mutex: a FILL whose widest record
+    // would end at or past the tenure's bound ends here, before a payload write. The refused attempt departs its
+    // record as it drops. The claim alone reads the pool's pressure, so at the bound the PUT ends under the log's
+    // cause whatever the claim would have found. The read debits nothing of `work`: its one try is a fixed
+    // allowance beside the reservation's work bound. Its answer is the journal's room for the PUTs that hold a
+    // grant and this one, short for want of room or under a required log that never opened.
+    let short = storage
+        .admits_prepare(extents, asking)
+        .map_err(ReserveRefusal::Fill)?
+        .err();
+    // A claim of one extent waits for the journal's room. A placement of several extents starts at the PREPARE and holds no claim back, so that PUT ends here.
+    if let Some(short) = short
+        && extents != 1
+    {
+        return Err(ReserveRefusal::Journal(short));
+    }
     let mut budget = WorkBudget::new(work);
-    let stage = if admitted.extents() == 1 {
+    let stage = if extents == 1 {
         // A queued PREPARE defers its claim to give waiting PUTs priority, and one short of journal room until the room comes.
         let claimed = if queued || short.is_some() {
             Err((FillReserveError::PayloadFull, Some(attempt)))
@@ -3186,7 +3217,7 @@ fn reserve<'s, 'a, P: Platform, D: Disk>(
     Ok(())
 }
 
-/// `puts` counts the grant-holding PUTs plus the requesting PUT. At PREPARE and at each claim of a progress pass, [`journal_admits`] checks for one widest-body record per counted PUT via [`Storage::suffix_admits`](crate::storage::Storage::suffix_admits). If the capture mutex is busy, [`journal_admits`] returns `Ok`. The answer is a reading: an INVALIDATE and a REMOVE record without asking it, and a PUT whose record the log then refuses fails at its publication.
+/// `puts` counts the grant-holding PUTs plus the requesting PUT. At each claim of a progress pass, [`journal_admits`] checks for one widest-body record per counted PUT via [`Storage::suffix_admits`](crate::storage::Storage::suffix_admits); the PREPARE reads the same room through [`Storage::admits_prepare`](crate::storage::Storage::admits_prepare). If the capture mutex is busy, [`journal_admits`] returns `Ok`. The answer is a reading: an INVALIDATE and a REMOVE record without asking it, and a PUT whose record the log then refuses fails at its publication.
 fn journal_admits<P: Platform>(
     storage: &crate::storage::Storage<P>,
     puts: u32,
@@ -3280,14 +3311,15 @@ fn reserve_status(error: FillReserveError) -> Status {
         FillReserveError::BudgetExhausted
         | FillReserveError::Contended
         | FillReserveError::Superseded
-        | FillReserveError::Bootstrapping => Status::Contended,
+        | FillReserveError::Bootstrapping
+        | FillReserveError::HistoryUnready => Status::Contended,
         FillReserveError::ObjectSlotsFull
         | FillReserveError::PayloadFull
         | FillReserveError::CleanReserve
         | FillReserveError::RetiredPressure => Status::StoragePressure,
         FillReserveError::TornDown | FillReserveError::Corrupt => Status::OwnerUnavailable,
         FillReserveError::LeaseLimit => Status::LeasePressure,
-        FillReserveError::IndexFull => Status::ObjectPressure,
+        FillReserveError::IndexFull | FillReserveError::HistoryFull => Status::ObjectPressure,
     }
 }
 
