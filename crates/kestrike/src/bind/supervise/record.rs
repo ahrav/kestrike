@@ -32,7 +32,9 @@
 //!   descriptor returned it, and `label=`, the exit label by its word of [`LABELS`].
 //! - `line`: `text=`, a line of the child's standard output that does not begin with the open line's tag, to
 //!   the line's end, as the shell took it: the line's first 4,096 bytes, with each carriage return written
-//!   as a space. The record does not tell a line that was cut there from one of that length.
+//!   as a space. The record does not tell a line that was cut there from one of that length. A `run` that a
+//!   supervisor started prints, as the last line of its standard output, the copy of the line that names
+//!   its end, under the reader's tag `ended ` (LAST-LINE-OF-THE-NEWEST-END of `reader`).
 //! - `cut`: `bound=`, the bound in bytes of the shell's take of the standard output a child left behind its
 //!   end: the shell stopped reading there and had not read the stream's end. It is the take's bound and no
 //!   count of bytes. What stood in the stream behind it is in neither file, and that is nothing where the

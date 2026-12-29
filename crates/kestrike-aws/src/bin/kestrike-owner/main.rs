@@ -50,7 +50,8 @@
 //! cell, reads each end through the child's process descriptor and starts the next behind it, after a
 //! backoff or, behind a planned end of a run of 50 s or longer, with no wait, until it is asked to stop or a child ends with a status that waits for an operator. It opens no
 //! device. `status` reads the supervisor's record, prints its newest start with that start's latest phase,
-//! its newest end and the lines that start's child left in it, and opens no device. `launch` reads three
+//! its newest end, the copy of its last line that this end's child left in it, and the lines that start's
+//! child left in it, and opens no device. `launch` reads three
 //! digests and writes nothing but its three lines, to its standard output: the executable that answers it,
 //! from its own image; the digest that the newest complete start in the part of the record it examines
 //! states for the file that start's child executed when its supervisor opened it; and the file at the path

@@ -59,7 +59,7 @@ use kestrike::storage::{BufferConfigError, CpuSet, OsCode, Region, RetainedMappi
 
 use super::exits::{ENDS, End, LABELS, usage, word};
 use super::hold::{Parked, Unproven, in_reach};
-use super::lines::{Lines, kept_panic, panicked, quiet_panics, tell};
+use super::lines::{Lines, ended_copy, kept_panic, panicked, quiet_panics, tell};
 use super::start::{
     Seated, Start, Words, cleaned, closed, finished, guarded, left, mapped, on, permits_format,
 };
@@ -298,12 +298,15 @@ impl Metadata for Unread {
 }
 
 /// What one run left: its status, the lines of its standard error (those written ahead of the handoffs, then
-/// those the handoff's drain thread wrote), the lines of its standard output, the CPUs its thread was
-/// permitted ahead of the run and behind it, and the CPUs the thread that wrote its last line was permitted.
+/// those the handoff's drain thread wrote), the lines of its standard output that its handoff's drain thread
+/// wrote, the copy of its last line that it wrote to standard output ahead of the handoffs, the CPUs its
+/// thread was permitted ahead of the run and behind it, and the CPUs the thread that wrote its last line was
+/// permitted.
 struct Ran {
     status: u8,
     err: String,
     out: String,
+    copy: String,
     cpus: [CpuSet; 2],
     writer_cpus: Option<CpuSet>,
 }
@@ -334,6 +337,7 @@ fn ran_in(line: &[&str], boot: Option<&str>) -> Ran {
     let run = || {
         let before = CpuSet::current().expect("the thread's affinity mask");
         let (host, mut direct) = (Host::system(), Vec::new());
+        let mut copied = Vec::new();
         let (out, err) = (Kept::default(), Kept::default());
         let identity = || boot.map(|boot| ("i-0123456789abcdef0".to_owned(), boot.to_owned()));
         let handoffs = || patient(out.clone(), err.clone());
@@ -346,6 +350,7 @@ fn ran_in(line: &[&str], boot: Option<&str>) -> Ran {
             memory: &|| Ok(BUDGETS),
             entered: &|_, _, _, sample| seated(sample),
             err: &mut direct,
+            out: Some(&mut copied),
             lines: &handoffs,
         };
         let status = start.run(&words(line));
@@ -355,6 +360,7 @@ fn ran_in(line: &[&str], boot: Option<&str>) -> Ran {
             status,
             err: format!("{direct}{}", err.text()),
             out: out.text(),
+            copy: String::from_utf8(copied).expect("the copy is text"),
             cpus: [before, behind],
             writer_cpus: err.writer_cpus(),
         }
@@ -488,6 +494,40 @@ fn a_status_descriptor_that_is_no_status_pipe_s_write_end_ends_the_run_with_stat
             }
         }
     }
+}
+
+/// The line of an end ahead of the handoffs reaches a supervisor's record. A run whose command line names a
+/// status descriptor writes the line's copy to its standard output: the tag `ended ` and the line as
+/// standard error took it. A run that names none writes nothing there. A run that wrote the copy for every
+/// command line would print each such end twice to a starter by hand, and one that wrote another text than
+/// the journal's line would give `status` a line that the runbooks' tables do not hold.
+#[test]
+fn an_end_ahead_of_the_handoffs_writes_its_line_s_copy_to_standard_output_for_a_supervised_run_alone()
+ {
+    let config = Path::new("/nonexistent/owner.conf");
+    let one = line(config, "1", "none");
+    let by_hand = ran_in(&one, Some(BOOT));
+    assert_eq!(by_hand.status, 2, "{}", by_hand.err);
+    assert_eq!((by_hand.copy.as_str(), by_hand.out.as_str()), ("", ""));
+
+    let unnamed = ran_in(&[&one[..], &["--status-fd", "0"][..]].concat(), Some(BOOT));
+    let refused = "kestrike-owner: run: the status descriptor is refused: a status descriptor stands above \
+                   the standard streams\n";
+    assert_eq!((unnamed.status, unnamed.err.as_str()), (2, refused));
+    assert_eq!(unnamed.copy, format!("ended {refused}"));
+
+    let (_read, theirs) = frames::pipe().expect("a status pipe");
+    let number = theirs.as_raw_fd().to_string();
+    let supervised = ran_in(
+        &[&one[..], &["--status-fd", &number][..]].concat(),
+        Some(BOOT),
+    );
+    assert_eq!(supervised.status, 2, "{}", supervised.err);
+    let unloaded = "kestrike-owner: run: the configuration is refused: ";
+    assert!(supervised.err.starts_with(unloaded), "{}", supervised.err);
+    assert_eq!(supervised.err.matches('\n').count(), 1, "one line");
+    assert_eq!(supervised.copy, format!("ended {}", supervised.err));
+    assert_eq!(supervised.out, "", "no handoff stood");
 }
 
 /// The lab host of one case with a key file for both of its configuration's clients: its files' directory,
@@ -652,6 +692,7 @@ fn a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted() {
             memory: &|| Ok(BUDGETS),
             entered: &|_, _, _, sample| seated(sample),
             err: &mut direct,
+            out: None,
             lines: &handoffs,
         };
         let status = start.run(&words(&line(&config, "1", "none")));
@@ -721,6 +762,7 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
                 memory: &memory,
                 entered: &|_, _, _, sample| seated(sample),
                 err: &mut direct,
+                out: None,
                 lines: &handoffs,
             };
             let status = start.run(&words(&line(config, "1", "none")));
@@ -914,6 +956,7 @@ fn planned_run(config: &Path, stub: Option<NvmeBinding>, available: u64) -> (u8,
             memory: &memory,
             entered: &|_, _, _, sample| seated(sample),
             err: &mut direct,
+            out: None,
             lines: &handoffs,
         };
         let status = start.run(&words(&line(config, "1", "none")));
@@ -944,6 +987,7 @@ fn a_start_plans_the_pairs_and_the_depth_of_the_kind_its_mappings_file_records()
                 memory: &|| Ok(BUDGETS),
                 entered: &|_, _, _, sample| seated(sample),
                 err: &mut direct,
+                out: None,
                 lines: &|| Err(io::Error::other("no handoff")),
             };
             start.plan(&loaded, recovery)
@@ -2393,6 +2437,54 @@ fn a_run_s_end_returns_behind_the_write_of_each_line_its_handoffs_took() {
     assert_eq!(err.text(), own);
 }
 
+/// DRAINED, the copy for a supervisor's record. The last line of a run that a supervisor started goes to both
+/// handoffs: to standard error as the run's line, and to standard output under the tag `ended `, behind the
+/// open's line, so the supervisor's record holds it as a line of that child and `status` prints it beside
+/// the end's status. The status is the end's own, for an end that keeps its status and for one that the
+/// tallies can change. A run that no supervisor started writes the open's line alone to its standard
+/// output: a copy there would stand on the terminal of a starter by hand beside the same line.
+#[test]
+fn the_last_line_of_a_supervised_run_stands_on_standard_output_behind_its_tag() {
+    let lifted = "cell-unstopped held this boot's id, and the proof of a quiet controller lifted it: this \
+                  start took its memory ahead of the proof and ends here; the next start goes on";
+    let open = "open volume=vol-0123456789abcdef0 incarnation=3 refused Exit::Stopped\n";
+    for (end, status) in [(End::Marked, 10), (End::Rerun, 3)] {
+        for supervised in [true, false] {
+            let (out, err) = (Kept::default(), Kept::default());
+            let mut lines = patient(out.clone(), err.clone()).expect("the handoffs");
+            lines.supervised = supervised;
+            let took = (&lines.out).write(open.as_bytes());
+            assert_eq!(took.ok(), Some(open.len()), "the handoff takes the line");
+            assert_eq!(finished(end, lifted, lines), status, "{supervised}");
+            assert_eq!(err.text(), format!("kestrike-owner: run: {lifted}\n"));
+            let copy = match supervised {
+                true => format!("ended kestrike-owner: run: {lifted}\n"),
+                false => String::new(),
+            };
+            assert_eq!(out.text(), format!("{open}{copy}"), "{supervised}");
+        }
+    }
+}
+
+/// The copy is a line that a handoff takes and a pipe takes whole. Of a last line that passes the bound it is
+/// the tag and the line's first bytes, cut at a character's boundary, with its line feed 4,096 bytes at the
+/// most. A copy one byte longer is refused by the handoff, which would end a supervised run with the status
+/// of an unwritten line where the same run by hand ends with its own.
+#[test]
+fn the_copy_of_a_long_last_line_is_cut_inside_the_bound_a_handoff_takes() {
+    let short = ended_copy("kestrike-owner: run: ended stopped: Stopped");
+    assert_eq!(short, "ended kestrike-owner: run: ended stopped: Stopped\n");
+    // Behind the tag's 6 bytes 4,089 stand ahead of the line feed: 2,044 characters of two bytes fill 4,088.
+    let wide = ended_copy(&"\u{e9}".repeat(3000));
+    assert_eq!(wide, format!("ended {}\n", "\u{e9}".repeat(2044)));
+    let narrow = ended_copy(&"a".repeat(5000));
+    assert_eq!(narrow, format!("ended {}\n", "a".repeat(4089)));
+    assert_eq!(narrow.len(), 4096);
+    let lines = patient(io::sink(), io::sink()).expect("the handoffs");
+    let took = (&lines.out).write(narrow.as_bytes());
+    assert_eq!(took.ok(), Some(4096), "the handoff takes the longest copy");
+}
+
 /// DRAINED, the line that names an unwritten line. Standard output's handoff took the open's line, and its
 /// write fails in the drain thread once the run's last line stands written on standard error. The end still
 /// says so on standard error: behind the run's own line stands one line that names standard output's last
@@ -3125,6 +3217,7 @@ fn termed() {
         memory: &|| Ok(BUDGETS),
         entered: &|_, _, _, sample| seated(sample),
         err: &mut direct,
+        out: None,
         lines: &handoffs,
     };
     let status = start.run(&words(&line(&config, "1", "none")));
@@ -3294,7 +3387,7 @@ fn an_end_with_an_unproven_stop_leaves_its_files_and_the_mark_on_a_listed_host()
     }
     let lines = patient(io::sink(), io::sink()).expect("the handoffs");
     for files in [true, false] {
-        let supervisor = Parked(Unproven::of(files, &lines.err));
+        let supervisor = Parked(Unproven::of(files, &lines.err, false));
         assert_eq!(
             supervisor.leaves(),
             files,
@@ -3335,7 +3428,7 @@ fn leaving() {
     let up = |lock: &mut OwnerLock| -> Custody<()> {
         let files = lock.held_memory(&pool).expect("the start's directory");
         std::fs::write(files.path().join("arena"), [7; 16]).expect("a file of the start");
-        let unproven = Unproven::of(true, &lines.err);
+        let unproven = Unproven::of(true, &lines.err, row == "supervised");
         if row == "unread" {
             let (unread, full) = io::pipe().expect("a pipe");
             filled(&full);
@@ -3373,6 +3466,7 @@ fn a_stop_that_is_not_proven_ends_the_process_with_its_files_and_the_mark_on_a_l
         ("card", Some(card)),
         ("twice", Some(card)),
         ("controller", Some("the controller's stop stayed unproven")),
+        ("supervised", Some(card)),
         ("unread", None),
     ];
     for (row, why) in rows {
@@ -3384,10 +3478,30 @@ fn a_stop_that_is_not_proven_ends_the_process_with_its_files_and_the_mark_on_a_l
         ];
         let started = ExactChild::spawn_through(alone, LEFT_CASE, &env).expect("the child");
         let outcome = started.finish(Instant::now() + Duration::from_secs(60));
-        let child::Outcome::Failed { status, stderr, .. } = &outcome else {
+        let child::Outcome::Failed {
+            status,
+            stdout,
+            stderr,
+        } = &outcome
+        else {
             panic!("{row}: {outcome:?}");
         };
         assert_eq!(status.code(), Some(13), "{row}: {outcome:?}");
+        // The copy of the last line stands on standard output for the run a supervisor started, and for no
+        // other: an end that wrote it for every run would print each such end twice to a starter by hand.
+        // The child is a case of this test executable, whose harness has written the case's name on the
+        // same line ahead of it.
+        let tagged = "ended kestrike-owner: run: ";
+        let copies: Vec<&str> = (stdout.iter())
+            .filter_map(|line| line.find(tagged).map(|at| &line[at..]))
+            .collect();
+        match row {
+            "supervised" => {
+                let copy = format!("{tagged}{card}; {LEFT_WORDS}");
+                assert_eq!(copies, [copy.as_str()], "{row}: {stdout:#?}");
+            }
+            _ => assert!(copies.is_empty(), "{row}: {stdout:#?}"),
+        }
         if let Some(why) = why {
             let last = [
                 "kestrike-owner: run: the library's line".to_owned(),

@@ -57,6 +57,16 @@
 //! - The library writes each open's line, once, to the handoff in front of standard output; the binary formats
 //!   no open. A refused open's line stands ahead of the stop, and the run's end drains the handoff, so the
 //!   journal of the process's standard output holds one line for each open.
+//! - A run that a supervisor started, which its command line shows by the status descriptor it names,
+//!   writes its last line twice: to standard error, as every run does, and its copy to standard output,
+//!   under the reader's tag `ended ` (`lines::ended_copy`). Standard output is that supervisor's pipe, so
+//!   the copy stands in the supervisor's record as a line of that child, and `status` prints the line that
+//!   names an end beside the end's status. The copy is written where the line is: by an end ahead of the
+//!   handoffs to the process's standard output itself, in one write that a pipe takes whole; by an end
+//!   behind them through standard output's handoff, where it counts in that handoff's tally as an open's
+//!   line does; and by a process that ends with a stop unproven, behind its line on standard error and
+//!   inside the same bounded wait. A run by hand names no status descriptor and writes no copy. The usage
+//!   text has no copy either: a supervisor starts no command line that `run` refuses.
 //! - This build runs no standby's wait. A host the records name standby ends its run at the wait's first view
 //!   period, ahead of its first role read, with the status of a waiting role and one line on standard error
 //!   that says so; a host in no role the incarnation function runs ends with the same status.

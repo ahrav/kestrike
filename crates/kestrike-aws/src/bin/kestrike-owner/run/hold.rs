@@ -7,7 +7,7 @@ use kestrike::native::{
 };
 
 use super::exits::End;
-use super::lines::{DRAIN, kept_panic};
+use super::lines::{DRAIN, ended_copy, kept_panic};
 
 /// Whether a start that ended `ended` left a device that may still write memory: its bring-up reached the
 /// environment's stage, whose probe turns a function's bus mastering on, and its release shows no proven
@@ -43,13 +43,15 @@ pub(crate) fn in_reach<R, E>(ended: &Ended<R, E>) -> bool {
 #[derive(Clone)]
 pub(crate) enum Unproven {
     Parks,
-    Ends(Drained),
+    /// The process ends, behind the drain of standard error's handoff and its line; where a supervisor
+    /// started the run (`true`), the line's copy goes to standard output behind it (`lines::ended_copy`).
+    Ends(Drained, bool),
 }
 
 impl Unproven {
-    pub(crate) fn of(files: bool, err: &Handoff) -> Self {
+    pub(crate) fn of(files: bool, err: &Handoff, supervised: bool) -> Self {
         match files {
-            true => Self::Ends(err.drained()),
+            true => Self::Ends(err.drained(), supervised),
             false => Self::Parks,
         }
     }
@@ -58,7 +60,7 @@ impl Unproven {
         let panicked = kept_panic().map(|panicked| format!("; {panicked}"));
         let panicked = panicked.unwrap_or_default();
         let head = format!("kestrike-owner: run: {why}{panicked}");
-        let Self::Ends(lines) = self else {
+        let Self::Ends(lines, supervised) = self else {
             let line = format!("{head}; {KEPT}");
             let _ = writeln!(std::io::stderr().lock(), "{line}");
             let _ = std::io::stdout()
@@ -69,10 +71,17 @@ impl Unproven {
             }
         };
         lines.within(DRAIN);
+        let supervised = *supervised;
         let (writing, written) = mpsc::channel::<()>();
         let line = std::thread::Builder::new().spawn(move || {
             let _writing = writing;
-            let _ = writeln!(std::io::stderr().lock(), "{head}; {LEFT}");
+            let line = format!("{head}; {LEFT}");
+            let _ = writeln!(std::io::stderr().lock(), "{line}");
+            if supervised {
+                let _ = std::io::stdout()
+                    .lock()
+                    .write_all(ended_copy(&line).as_bytes());
+            }
         });
         if line.is_ok() {
             let _ = written.recv_timeout(DRAIN);
@@ -95,6 +104,6 @@ impl Supervisor for Parked {
     }
 
     fn leaves(&self) -> bool {
-        matches!(self.0, Unproven::Ends(_))
+        matches!(self.0, Unproven::Ends(..))
     }
 }

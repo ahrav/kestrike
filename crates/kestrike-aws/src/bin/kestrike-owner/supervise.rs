@@ -24,7 +24,10 @@
 //! - `status --config FILE`: it loads the configuration as `supervise` does and prints, from the
 //!   supervisor's record, the newest start with its latest phase, the newest end with the withdrawal label
 //!   of the last tenure that withdrew ahead of it, and the lines of another tag that the newest start's
-//!   child printed, the newest sixteen. It takes no lock, so it reads while a supervisor runs and
+//!   child printed, the newest sixteen. A `run` this supervisor started prints the copy of its last line
+//!   among them, under the tag `ended `: the line that names its end, as the unit's journal holds it. Where
+//!   a later start stands behind the newest end, `status` prints that end's copy behind the `end` line,
+//!   under the end's incarnation. It takes no lock, so it reads while a supervisor runs and
 //!   while an owner is parked.
 //! - `launch --config FILE`: it loads the configuration as `status` does and prints three lines on standard
 //!   output, each with a SHA-256 as 64 lowercase hexadecimal digits behind `executable-sha256=`, or with
@@ -123,7 +126,8 @@
 //!
 //! What an operator reads of such a child: `status` shows the newest start with the phase of its last
 //! status, no later end, and the lines that child printed, a parked restart's request among them; a line
-//! of an earlier start is not shown behind a later one. A restart's refusal that recurs on every start
+//! of an earlier start is not shown behind a later one, but for the copy of the last line of the newest
+//! end's child. A restart's refusal that recurs on every start
 //! parks every child the same way. On this tree a child killed inside a fresh first acquisition leaves such
 //! records: one killed between its acknowledged bump and its Acquire leaves a reservation nobody holds,
 //! over which each later restart refuses with no flip (NO-HOLDER-HOLD of the restart sequence), and one

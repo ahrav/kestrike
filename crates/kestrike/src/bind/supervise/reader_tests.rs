@@ -49,6 +49,7 @@ fn reading(start: Option<Started>, end: Option<Finished>) -> Reading {
         end,
         withdrawal: None,
         served: false,
+        said: None,
     }
 }
 
@@ -365,6 +366,75 @@ fn a_volume_with_no_owner_shows_the_checkpoint_line_of_its_ended_start_and_none_
     );
     let opened = format!("{slot} opened, none published yet");
     assert_eq!(printed(&format!("{ended}{started}{again}")), [opened]);
+}
+
+/// LAST-LINE-OF-THE-NEWEST-END. A killed owner's next start proved its devices quiet, lifted the mark of the
+/// boot and ended with status 10, and the start behind it goes on: the reading holds the copy of that end's
+/// last line, and prints it behind the `end` line under the end's incarnation, since the kept lines are
+/// the later start's. The same record without the later start prints the line once, among the kept lines.
+/// A reader that kept the lines of the newest start alone would print status 10 with no line here, which
+/// reads the same as the status 10 of a start whose proofs were refused. The line of an earlier child is
+/// not the line of a later end: behind the kill, whose child printed none, the reading holds none, and a
+/// reader that carried the last tagged line across a start would print the first child's short end beside
+/// the kill.
+#[test]
+fn the_reader_returns_the_last_line_of_the_newest_end_s_child_and_prints_it_behind_a_later_start() {
+    let kept = |at_us: u64, text: &str| Kept {
+        at_us,
+        text: text.as_bytes().to_vec(),
+    };
+    let short = "ended kestrike-owner: run: the bound claim: DeviceLock(Held)";
+    let lifted = "ended kestrike-owner: run: cell-unstopped held this boot's id, and the proof of a quiet \
+                  controller lifted it: this start took its memory ahead of the proof and ends here; the \
+                  next start goes on";
+    let first = format!(
+        "start volume=vol-0a incarnation=6 at_us=100 pid=40 started=8 command=run\n\
+         line volume=vol-0a incarnation=6 at_us=101 text={short}\n\
+         end volume=vol-0a incarnation=6 at_us=102 exit=1 label=none\n"
+    );
+    let read_first = read(first.as_bytes());
+    assert_eq!(read_first.said, Some(kept(101, short)));
+    let killed = "start volume=vol-0a incarnation=7 at_us=110 pid=41 started=9 command=run\n\
+                  line volume=vol-0a incarnation=7 at_us=111 text=checkpoint: none\n\
+                  end volume=vol-0a incarnation=7 at_us=120 signal=9 label=none\n";
+    let behind_kill = read(format!("{first}{killed}").as_bytes());
+    assert_eq!(
+        behind_kill.said, None,
+        "the killed child printed no last line"
+    );
+    assert!(!behind_kill.to_string().contains(short));
+
+    let proved = format!(
+        "start volume=vol-0a incarnation=8 at_us=130 pid=42 started=10 command=run\n\
+         line volume=vol-0a incarnation=8 at_us=131 text={lifted}\n\
+         end volume=vol-0a incarnation=8 at_us=132 exit=10 label=none\n"
+    );
+    let ended = read(format!("{first}{killed}{proved}").as_bytes());
+    assert_eq!(ended.said, Some(kept(131, lifted)));
+    assert_eq!(
+        ended.to_string(),
+        format!(
+            "start volume=vol-0a incarnation=8 at_us=130 pid=42 phase=none\n\
+             end volume=vol-0a incarnation=8 at_us=132 exit=10 label=none withdrawal=none\n\
+             line volume=vol-0a incarnation=8 at_us=131 text={lifted}\n"
+        ),
+        "the line stands once, among the kept lines of the start that ended"
+    );
+    let next = "start volume=vol-0a incarnation=9 at_us=140 pid=43 started=11 command=run\n\
+                status volume=vol-0a incarnation=9 at_us=141 phase=Starting\n\
+                line volume=vol-0a incarnation=9 at_us=142 text=checkpoint: none\n";
+    let serving = read(format!("{first}{killed}{proved}{next}").as_bytes());
+    assert_eq!(serving.said, Some(kept(131, lifted)));
+    assert_eq!(serving.lines, [kept(142, "checkpoint: none")]);
+    assert_eq!(
+        serving.to_string(),
+        format!(
+            "start volume=vol-0a incarnation=9 at_us=140 pid=43 phase=Starting\n\
+             end volume=vol-0a incarnation=8 at_us=132 exit=10 label=none withdrawal=none\n\
+             line volume=vol-0a incarnation=8 at_us=131 text={lifted}\n\
+             line volume=vol-0a incarnation=9 at_us=142 text=checkpoint: none\n"
+        )
+    );
 }
 
 /// Over a record that holds an end and no start, as the tail of a long record can, the reader returns that

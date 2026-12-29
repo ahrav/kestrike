@@ -37,7 +37,7 @@ mod tests;
 
 pub use child::file_sha256;
 pub use reader::{
-    CUSTODY, EndLabel, Finished, KEPT_LINES, Kept, Reading, Started, Unlisted, newest, read,
+    CUSTODY, ENDED, EndLabel, Finished, KEPT_LINES, Kept, Reading, Started, Unlisted, newest, read,
 };
 pub use record::{LABELS, OPEN_NAME, RECORD_NAME, TAKEOVERS, Waited, takeover_word, word};
 pub(crate) use record::{emptied_in_place, reset_files};

@@ -29,7 +29,13 @@
 //!   with the build that wrote it or a later one.
 //! - KEPT-LINES-OF-THE-NEWEST-START: the kept lines a reading returns are `line` lines that stand behind the
 //!   newest start and name its volume and its incarnation, the newest [`KEPT_LINES`] of them. A line of an
-//!   earlier start, and one that names another volume, is never returned.
+//!   earlier start, and one that names another volume, is never returned among them.
+//! - LAST-LINE-OF-THE-NEWEST-END: the line a reading returns beside the newest end ([`Reading::said`]) is
+//!   the last `line` line under [`ENDED`] that stands between the `start` line of that end's child and its
+//!   `end` line and names that child. So it is the line of that end and of no earlier one: a child that
+//!   printed none, as one that a signal ended and one of a build before the copy, has none, whatever an
+//!   earlier child printed. The reading prints it behind the `end` line where a later start stands, since
+//!   the kept lines are then that later start's.
 //! - IMAGE-BY-PLACE: a start's digest is the one its own line states in the field's one place, the word
 //!   behind `started=`, as 64 lowercase hexadecimal digits. A line with `unread` there, with another text
 //!   there, or with no such field, as an earlier build wrote it, is a start with no digest. The command
@@ -56,6 +62,9 @@ const TAIL_BYTES: u64 = 1 << 24;
 pub const KEPT_LINES: usize = 16;
 /// A line with this prefix makes the reading report `KeepsCustody` for the rest of the start.
 pub const CUSTODY: &str = "custody ";
+/// The tag of the copy of its last line that a supervised `run` writes to its standard output: the line that
+/// names its end, as its standard error took it (LAST-LINE-OF-THE-NEWEST-END).
+pub const ENDED: &str = "ended ";
 
 /// A `start` line: the child the shell started as `incarnation`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,6 +149,9 @@ pub struct Reading {
     /// Whether a start behind the newest end reached the phase `Serving`: a `status` line of that phase
     /// stands behind that start and names it. A record with no end reads the same of its starts.
     pub served: bool,
+    /// The copy of its last line that the newest end's child printed (LAST-LINE-OF-THE-NEWEST-END), and
+    /// `None` where that child printed none and for a record with no end.
+    pub said: Option<Kept>,
 }
 
 /// The three fields every line carries, behind its kind.
@@ -184,8 +196,11 @@ pub fn read(record: &[u8]) -> Reading {
         end: None,
         withdrawal: None,
         served: false,
+        said: None,
     };
     let mut kept = VecDeque::with_capacity(KEPT_LINES);
+    // The copy of its last line that the newest start's child has printed so far.
+    let mut last = None;
     // The label of the last tenure that withdrew so far, and whether a start stands behind the last end.
     let (mut withdrew, mut restarted) = (None, true);
     let mut lines: Vec<&[u8]> = record.split(|byte| *byte == b'\n').collect();
@@ -213,6 +228,7 @@ pub fn read(record: &[u8]) -> Reading {
                     reading.start = Some(start);
                     (reading.phase, reading.custody) = (None, false);
                     kept.clear();
+                    last = None;
                     restarted = true;
                 }
             }
@@ -228,13 +244,17 @@ pub fn read(record: &[u8]) -> Reading {
             Some(b"line") if names_start => {
                 if let Some(text) = own.strip_prefix(b"text=") {
                     reading.custody |= text.starts_with(CUSTODY.as_bytes());
+                    let line = Kept {
+                        at_us: head.at_us,
+                        text: text.to_vec(),
+                    };
+                    if text.starts_with(ENDED.as_bytes()) {
+                        last = Some(line.clone());
+                    }
                     if kept.len() == KEPT_LINES {
                         kept.pop_front();
                     }
-                    kept.push_back(Kept {
-                        at_us: head.at_us,
-                        text: text.to_vec(),
-                    });
+                    kept.push_back(line);
                 }
             }
             Some(b"end") => {
@@ -242,6 +262,8 @@ pub fn read(record: &[u8]) -> Reading {
                     reading.custody &= !names_start;
                     reading.end = Some(end);
                     reading.withdrawal = withdrew;
+                    // An end that names another child than the newest start's has no line of its own here.
+                    reading.said = last.take().filter(|_| names_start);
                     (reading.served, restarted) = (false, false);
                 }
             }
@@ -306,9 +328,10 @@ fn finished(head: &Head, own: &[u8]) -> Option<Finished> {
 
 impl fmt::Display for Reading {
     /// The newest start with its latest phase, or `no start`; the newest end with the withdrawal label of
-    /// the last tenure that withdrew ahead of it, or `no end`; and the kept lines of the newest start. Each
-    /// is one line with its line feed and the fields of the record's lines by their names; a phase and a
-    /// label that the record does not state read `none`.
+    /// the last tenure that withdrew ahead of it, or `no end`; behind an end whose child is not the newest
+    /// start's, the copy of its last line that this child printed, where it printed one; and the kept lines
+    /// of the newest start. Each is one line with its line feed and the fields of the record's lines by
+    /// their names; a phase and a label that the record does not state read `none`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let spelled = |label: Option<&dyn fmt::Debug>| match label {
             Some(label) => format!("{label:?}"),
@@ -349,6 +372,17 @@ impl fmt::Display for Reading {
                     "end volume={volume} incarnation={incarnation} at_us={at_us} {waited} label={label} \
                      withdrawal={withdrawal}"
                 )?;
+                // Behind a later start the kept lines are that start's, so the end's own line stands here.
+                let later = (self.start).is_none_or(|start| {
+                    start.volume != end.volume || start.incarnation != end.incarnation
+                });
+                if let Some(said) = self.said.as_ref().filter(|_| later) {
+                    let (at_us, text) = (said.at_us, String::from_utf8_lossy(&said.text));
+                    writeln!(
+                        f,
+                        "line volume={volume} incarnation={incarnation} at_us={at_us} text={text}"
+                    )?;
+                }
             }
         }
         let Some(start) = &self.start else {

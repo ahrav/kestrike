@@ -96,7 +96,7 @@ use kestrike::storage::{CpuSet, EngineBudget, LinuxPlatform, Storage};
 
 use super::exits::{End, LABELS, TAKEOVERS, takeover_word, usage, word};
 use super::hold::{Parked, Unproven, in_reach};
-use super::lines::{Lines, kept_panic, quiet_panics, written};
+use super::lines::{Lines, ended_copy, kept_panic, quiet_panics, written};
 use super::stage::Stage;
 use super::tenure::{Cycle, Outcome, Parts, incarnation};
 
@@ -208,6 +208,10 @@ pub(crate) struct Start<'a> {
     /// budgets, or returns the refusal message.
     pub(crate) entered: &'a Entered<'a>,
     pub(crate) err: &'a mut dyn Write,
+    /// The stream that takes, for a run a supervisor started, the copy of the line of an end ahead of the
+    /// handoffs (`lines::ended_copy`): the process's standard output, which is that supervisor's pipe. `None`
+    /// writes no copy, and a run whose command line names no status descriptor writes none.
+    pub(crate) out: Option<&'a mut dyn Write>,
     pub(crate) lines: &'a dyn Fn() -> io::Result<Lines>,
 }
 
@@ -273,6 +277,7 @@ pub(crate) fn on(
     lines: &dyn Fn() -> io::Result<Lines>,
 ) -> u8 {
     let entry = OnceCell::new();
+    let mut out = io::stdout();
     let start = Start {
         host,
         identity: &|| host.shown_instance_and_boot(),
@@ -302,6 +307,7 @@ pub(crate) fn on(
             Ok(seated)
         },
         err,
+        out: Some(&mut out),
         lines,
     };
     start.run(words)
@@ -444,7 +450,8 @@ pub(crate) fn guarded<T>(
 }
 
 /// Ends a run behind its handoffs (DRAINED): offers the text of a panic the process kept, where one stands,
-/// and then `line` as the run's last line, ends standard output's handoff and then standard error's behind
+/// and then `line` as the run's last line (`Lines::end`: to standard error, and for a run a supervisor
+/// started its copy to standard output), ends standard output's handoff and then standard error's behind
 /// their bounded waits, with one more line on standard error where a line was not written whole
 /// (`Lines::finish`), and returns the status of the end as the one rule for an unwritten line reads it from
 /// the end and the tallies (`lines::written`).
@@ -452,7 +459,7 @@ pub(crate) fn finished(end: End, line: impl Display, lines: Lines) -> u8 {
     if let Some(panicked) = kept_panic() {
         lines.say(panicked);
     }
-    lines.say(line);
+    lines.end(line);
     written(end, lines.finish()).status()
 }
 
@@ -479,9 +486,15 @@ struct Planned<'p> {
 
 impl Start<'_> {
     /// Prints `line` for a run that ended ahead of its handoffs and returns the status of `end`. A stream that
-    /// refuses the line changes no status.
+    /// refuses the line changes no status. A run a supervisor started writes the line's copy to its standard
+    /// output as well, in one write: no line stands in that pipe ahead of the handoffs, and the copy is no
+    /// longer than a pipe takes whole, so the write does not wait on the supervisor.
     fn ended(&mut self, end: End, line: impl Display) -> u8 {
-        let _ = writeln!(self.err, "kestrike-owner: run: {line}");
+        let line = format!("kestrike-owner: run: {line}");
+        let _ = writeln!(self.err, "{line}");
+        if let Some(out) = self.out.as_mut() {
+            let _ = out.write_all(ended_copy(&line).as_bytes());
+        }
         end.status()
     }
 
@@ -518,6 +531,12 @@ impl Start<'_> {
             let _ = writeln!(self.err, "kestrike-owner: {}", usage());
             return End::Refused.status();
         };
+        // A run that names no status descriptor was started by no supervisor: its standard output is no
+        // supervisor's pipe, and it writes no copy of its last line there.
+        let supervised = status.is_some();
+        if !supervised {
+            self.out = None;
+        }
         // The status descriptor is the supervisor's word, as the command line is: a number that names no
         // write end of a status pipe refuses the run.
         let status = match status.map(frames::sink).transpose() {
@@ -613,7 +632,10 @@ impl Start<'_> {
             .apply_current()
             .and_then(|()| (self.lines)())
         {
-            Ok(lines) => lines,
+            Ok(lines) => Lines {
+                supervised,
+                ..lines
+            },
             Err(error) => return self.ended(End::Failed, format!("the output streams: {error}")),
         };
         if let Err(error) = bound(seated.processor) {
@@ -776,7 +798,7 @@ impl Start<'_> {
             }
             let starved = OnceCell::new();
             let ran = Cell::new(false);
-            let unproven = Unproven::of(files.is_some(), &lines.err);
+            let unproven = Unproven::of(files.is_some(), &lines.err, lines.supervised);
             let custody = left(files.is_some(), || {
                 keys.with_view(|keys| {
                     let parts = Parts {

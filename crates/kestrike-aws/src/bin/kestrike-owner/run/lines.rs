@@ -23,6 +23,7 @@ use std::os::fd::AsFd;
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use kestrike::bind::supervise::ENDED;
 use kestrike::host::duties::NamedVersion;
 use kestrike::native::{Handoff, Tally};
 
@@ -36,6 +37,22 @@ const LINE_BYTES: usize = 4096;
 /// How long a run's end waits for the two drain threads to write what they hold.
 pub(crate) const DRAIN: Duration = Duration::from_secs(2);
 
+/// The copy of `line`, a run's last line as standard error takes it, that a supervised run writes to its
+/// standard output, so that its supervisor's record keeps the line beside the end's status and `status`
+/// prints it: the reader's tag ([`ENDED`]), the line and a line feed. A copy longer than [`LINE_BYTES`] is
+/// cut at the last character's boundary inside them, so a handoff takes it and a pipe takes it whole, and
+/// the supervisor's record holds a line's first [`LINE_BYTES`] bytes in any case.
+pub(crate) fn ended_copy(line: &str) -> String {
+    let mut copy = format!("{ENDED}{line}");
+    let mut end = copy.len().min(LINE_BYTES - 1);
+    while !copy.is_char_boundary(end) {
+        end -= 1;
+    }
+    copy.truncate(end);
+    copy.push('\n');
+    copy
+}
+
 /// The two handoffs of one run.
 pub(crate) struct Lines {
     /// The standard-output handoff takes the open lines and the checkpoint lines.
@@ -46,6 +63,9 @@ pub(crate) struct Lines {
     /// How long the run's end waits for each of the two drain threads to write what it holds: [`DRAIN`] of
     /// every run of the process's own.
     pub(crate) drain: Duration,
+    /// Whether a supervisor started the run: the run's last line then goes to standard output's handoff as
+    /// well, under [`ENDED`]. `false` of every handoff pair until the run sets it.
+    pub(crate) supervised: bool,
 }
 
 impl Lines {
@@ -62,6 +82,7 @@ impl Lines {
             out: Handoff::over(out, "owner-open-lines", LINES, LINE_BYTES)?,
             err: Handoff::over(err, "owner-lines", LINES, LINE_BYTES)?,
             drain: DRAIN,
+            supervised: false,
         })
     }
 
@@ -86,13 +107,29 @@ impl Lines {
         said(&self.err, line);
     }
 
+    /// Offers `line` as the run's last line: to the handoff in front of standard error, as [`say`](Self::say)
+    /// does, and, for a run a supervisor started, its copy ([`ended_copy`]) to the handoff in front of standard
+    /// output, which is that supervisor's pipe. The supervisor keeps the copy in its record as a line of
+    /// the child, so `status` prints the line that names an end beside the end's status. The copy is a
+    /// line of the run as an open's line is: one the handoff refuses or its drain fails counts in standard
+    /// output's tally.
+    pub(crate) fn end(&self, line: impl std::fmt::Display) {
+        let line = format!("kestrike-owner: run: {line}");
+        let _ = (&self.err).write(format!("{line}\n").as_bytes());
+        if self.supervised {
+            let _ = (&self.out).write(ended_copy(&line).as_bytes());
+        }
+    }
+
     /// Ends both handoffs, standard output's first, each behind a wait of at most `drain` for its drain
     /// thread, and returns the tallies of standard output and of standard error. Standard output's tally is
     /// its last, read behind its drain's end or its bound. Where it is not whole, or standard error's handoff
     /// has refused or failed a line so far, one line that says so is offered to standard error's handoff ahead
     /// of that handoff's end: it names standard output's last tally, then standard error's as it stood.
     pub(crate) fn finish(self) -> (Tally, Tally) {
-        let Self { out, err, drain } = self;
+        let Self {
+            out, err, drain, ..
+        } = self;
         let out = out.finish(drain);
         let so_far = err.tally();
         if !out.whole() || so_far.refused + so_far.failed > 0 {
