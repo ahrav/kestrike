@@ -88,6 +88,7 @@ type Told = (Answer, String);
 enum Stands {
     Kernel,
     Bound,
+    Unreleased,
     Unheld,
     Unknown(u32),
 }
@@ -226,7 +227,7 @@ impl Started {
 
     fn log(&self) -> Result<String, String> {
         let log = input::file(Path::new(&pinned(&self.err)), RECORD_MAX_BYTES)?;
-        Ok(String::from_utf8_lossy(&log).trim().replace('\n', "; "))
+        Ok(String::from_utf8_lossy(&log).trim().to_owned())
     }
 }
 
@@ -311,7 +312,7 @@ impl Seat {
             Ok(Some(status)) if status.success() => return Ok(()),
             Ok(Some(status)) => {
                 let said = binder.log().unwrap_or_else(|unread| unread);
-                let own = said.split("; ").find(|line| !opens(line, &NOTICES));
+                let own = said.lines().find(|line| !opens(line, &NOTICES));
                 let own = own.filter(|line| !line.ends_with("unreadable"));
                 let own = own.unwrap_or_default();
                 let answer = match status.code() {
@@ -319,6 +320,7 @@ impl Seat {
                     Some(1) if opens(own, &REFUSALS) => Answer::Refused,
                     _ => Answer::Silent,
                 };
+                let said = said.replace('\n', "; ");
                 return Err((answer, format!("{status}: {said}")));
             }
             Ok(None) => format!("it did not end in {within:?}"),
@@ -363,7 +365,7 @@ impl Seat {
     fn text(&self) -> String {
         let (stands, binder) = match self.stands {
             Stands::Kernel => ("kernel", None),
-            Stands::Bound => ("bound", None),
+            Stands::Bound | Stands::Unreleased => ("bound", None),
             Stands::Unheld => ("unheld", None),
             Stands::Unknown(id) => ("unknown", Some(id)),
         };
@@ -553,7 +555,10 @@ impl<'c> Seats<'c> {
         let elapsed = (self.host.clock)(begun, own_s(jobs).unwrap_or_default());
         let log = run.log();
         let line = match &log {
-            Ok(log) => UNSTOPPED.into_iter().find(|line| log.contains(line)),
+            Ok(log) => {
+                let unproven = |line: &&str| UNSTOPPED.iter().any(|text| line.contains(text));
+                log.lines().find(unproven)
+            }
             Err(unread) => Some(unread.as_str()),
         };
         if let Some(line) = line.filter(|_| !self.unproven()) {
@@ -566,7 +571,7 @@ impl<'c> Seats<'c> {
         }
         let status = ended?;
         if !status.success() {
-            let log = log.unwrap_or_default();
+            let log = log.unwrap_or_default().replace('\n', "; ");
             return Err(Stop::Failed(format!("fio ended with {status}: {log}")));
         }
         if stamp(&self.plugin).ok() != Some(self.plugin_stamp) {
@@ -673,7 +678,7 @@ impl<'c> Seats<'c> {
                         "{state:?} may hold a bind of the drive of serial {serial:?}, and the \
                          command cannot hold it again: {absent}"
                     ));
-                    Stands::Bound
+                    Stands::Unreleased
                 }
             };
         }

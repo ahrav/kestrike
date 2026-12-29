@@ -954,7 +954,7 @@ fn an_fio_whose_exit_does_not_show_the_drive_stopped_leaves_it_bound() {
     };
     let row = |line: &str, status| {
         let (behavior, cause) = says(line, status);
-        (behavior, cause, line.to_owned())
+        (behavior, cause, format!("x: {line} y"))
     };
     let stopped = "trap 'echo \"did not shutdown within 10000 milliseconds\" >&2; exit 128' INT\n\
                    sleep 20 & wait; wait\n";
@@ -974,7 +974,7 @@ fn an_fio_whose_exit_does_not_show_the_drive_stopped_leaves_it_bound() {
         (
             stopped.to_owned(),
             "the command reached its 2 s, and SIGINT ended fio".to_owned(),
-            "did not shutdown within".to_owned(),
+            "did not shutdown within 10000 milliseconds".to_owned(),
         ),
     ] {
         let cell = seated("measure-raw-unstopped");
@@ -993,6 +993,60 @@ fn an_fio_whose_exit_does_not_show_the_drive_stopped_leaves_it_bound() {
         assert_eq!(*of(&record, "spdk.fio_unstopped"), text(&line));
         assert_eq!(state_dirs(&cell), 1);
     }
+}
+
+#[test]
+fn a_drive_in_use_behind_the_binder_s_notice_of_a_kept_staging_entry_is_asked_for_again() {
+    let cell = seated("measure-raw-kept-notice");
+    let said = "kestrike-bind: owner lock: kept the staging entry \"mappings.tmp\" in /run/kb: bytes \
+                its record's proof refuses; see RB-bind-volume step 3\n\
+                kestrike-bind: identity: in-use device=drive0\n";
+    cell.write("said", said);
+    let moment = "[ $(wc -l < \"$dir/binds\") -lt 3 ] && { cat \"$dir/said\" >&2; exit 1; }\n";
+    cell.write("binder-behavior", moment);
+    let line = format!("{} {COMMON} {POINT}", cell.drive(0));
+    ran(&cell, Word::Point, "spdk", &line).expect("the drive is bound behind the notice");
+    let bind = "bind wc-manifest";
+    let order = [bind, bind, bind, "fio spdk", "bind release"];
+    assert_eq!(lines(&cell, "order"), order);
+    let asks = of(&cell.record(), "drives.0.spdk.bind_asks").clone();
+    assert_eq!(asks, Value::Integer(3));
+}
+
+#[test]
+fn a_run_behind_a_release_that_failed_starts_no_bind_and_no_fio() {
+    let cell = seated("measure-raw-unreleased");
+    cell.write("binder-behavior", "lost=refused\n");
+    let line = format!("{} --cpus 0 --limit-s 600 {POINT}", cell.drive(0));
+    let asked = asked(&cell, Word::Point, "spdk", &line);
+    let end = Instant::now() + Duration::from_secs(600);
+    let command = admitted(&cell.host, Word::Point, &asked, end).expect("admission");
+    let point = asked.point.expect("a point");
+    let jobs = command.jobs(Road::Spdk, point, RUNG_S).expect("the jobs");
+    drop(command);
+    let drive = cell.at("drive0").display().to_string();
+    let mut drives =
+        [Drive::marked(&cell.host, &drive, "SERIAL0", (end, "the limit")).expect("the drive")];
+    let interrupt = Interrupt::new();
+    let spdk = asked.spdk.as_ref().expect("the road through SPDK");
+    let mut seats = Seats::admitted(&cell.host, spdk, &drives, &interrupt).expect("the seat");
+    let bound = || Ok((Duration::from_secs(60), "the bound".to_owned()));
+    let first = seats.run(&mut drives, &asked.fio, &jobs, 8192, bound);
+    first.expect("the first run");
+    let unreleased = seats
+        .release(&mut drives)
+        .expect_err("a release that fails");
+    assert!(unreleased.contains("VfioInUse"), "{unreleased}");
+    let (ran, state) = (lines(&cell, "order"), seats.drive_text(0));
+    assert!(state.contains("\"stands\": \"bound\""), "{state}");
+    let second = seats.run(&mut drives, &asked.fio, &jobs, 8192, bound);
+    let second = String::from(second.expect_err("no further run"));
+    assert!(
+        second.starts_with("an earlier act left a drive"),
+        "{second}"
+    );
+    assert_eq!(lines(&cell, "order"), ran);
+    assert_eq!(seats.drive_text(0), state);
 }
 
 #[test]
