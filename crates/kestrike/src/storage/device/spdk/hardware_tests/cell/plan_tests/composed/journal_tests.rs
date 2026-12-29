@@ -57,6 +57,11 @@ fn ruled(word: Word) -> u64 {
 
 /// A run of five phases with the load's phase of fills, under the planned turn and a clock that ticks, of the full workload's mix at `population`.
 fn ran(word: Word, population: u64) -> (Plan, Ran) {
+    ran_with(word, population, FILLS)
+}
+
+/// [`ran`] with the phases of fills that `fills` names.
+fn ran_with(word: Word, population: u64, fills: Fills) -> (Plan, Ran) {
     let text = full_workload(population, 531, 8);
     let (mut composed, _) = full_plan(population, 531, 8);
     composed.spared(FILLS, 8).unwrap();
@@ -72,7 +77,7 @@ fn ran(word: Word, population: u64) -> (Plan, Ran) {
         tape: &tape,
         turn: Some(TURN),
         member: Some(composed.member),
-        fills: FILLS,
+        fills,
         end: End::Refill,
         pool: None,
         clocks: Some(&clocks),
@@ -165,6 +170,38 @@ fn a_composed_run_of_fills_under_the_plan_s_journal_keeps_it_open_to_its_end_and
     let found = new("restart");
     assert!(!found.is_empty(), "the restart reads new keys of steady");
     assert!(found.iter().all(|(_, outcome)| outcome == "hit"), "{found:?}");
+}
+
+#[test]
+fn each_phase_that_ran_under_an_open_journal_is_drained_once_ahead_of_its_successor() {
+    let population = ruled(Word::Plan);
+    let with_fills = [
+        "load",
+        "fills-load",
+        "fills-back",
+        "steady",
+        "saturation",
+        "restart",
+        "refill",
+    ];
+    let without = ["load", "steady", "saturation", "restart", "refill"];
+    for (fills, ran_phases) in [(FILLS, &with_fills[..]), (Fills::default(), &without[..])] {
+        let (_, ran) = ran_with(Word::Plan, population, fills);
+        assert_eq!(ran.cell.cut, None);
+        let read = &ran.cell.journal;
+        let drains: Vec<&str> = read.drains.iter().map(|(phase, _)| *phase).collect();
+        assert_eq!(drains, ran_phases, "one drain a phase, in the order they ran");
+        let phased = read.phased();
+        for phase in ran_phases {
+            assert_eq!(phased[*phase]["drain"], "whole", "{phase}");
+        }
+        let left = |phase: &str| count(&phased[phase]["drain_blocks"]);
+        assert!(left("load") > 0, "premise: the load ends with a block unwritten");
+        if fills.load {
+            let unwritten = left("fills-load");
+            assert!(unwritten > 0, "premise: fills-load ends with a block unwritten");
+        }
+    }
 }
 
 /// The same run with the journal closed holds no journal reading, and its restart refuses each fill and each replace for the history, as a warm tenure with no suffix open does. Under the plan's journal the restart acknowledges them.

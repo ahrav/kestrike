@@ -779,6 +779,12 @@ impl Journals {
         mut tenure: Tenure<'s, 'a, R::Disk>,
         (plan, clock): (&Plan, &mut impl FnMut() -> Option<u64>),
     ) -> Result<Tenure<'s, 'a, R::Disk>, Cut> {
+        let last = self.stated.phases.last().map(|&(phase, _)| phase);
+        let again = |phase: &&str| self.stated.drains.iter().any(|(name, _)| name == phase);
+        if let Some(phase) = last.filter(again).filter(|_| self.open.is_some()) {
+            let cut = Cut::new(format!("{phase}: drained a second time"));
+            return Err(halt(rig, tenure, cut));
+        }
         let Some(journal) = self.open.as_mut() else {
             return Ok(tenure);
         };

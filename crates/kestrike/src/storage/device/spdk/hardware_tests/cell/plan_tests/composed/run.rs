@@ -735,18 +735,19 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         let tenure = match self.fills.load {
             true => {
                 let tenure = self.stepped(rig, tenure, "fills-load")?;
-                self.filled(rig, tenure, "fills-load")?
+                let tenure = self.filled(rig, tenure, "fills-load")?;
+                (self.journals).drained(rig, tenure, (plan, &mut self.clock))?
             }
             false => tenure,
         };
         let tenure = match self.fills.load && self.backed() {
             true => {
                 let tenure = self.stepped(rig, tenure, "fills-back")?;
-                self.returned(rig, tenure)?
+                let tenure = self.returned(rig, tenure)?;
+                (self.journals).drained(rig, tenure, (plan, &mut self.clock))?
             }
             false => tenure,
         };
-        let tenure = (self.journals).drained(rig, tenure, (plan, &mut self.clock))?;
 
         let tenure = self.stepped(rig, tenure, "steady")?;
         let (tenure, begin_us) = self.begin(rig, tenure, "steady")?;
@@ -766,10 +767,12 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         let tenure = self.timed(rig, tenure, rows, Span::of("saturation"))?;
         let tenure = (self.journals).drained(rig, tenure, (plan, &mut self.clock))?;
         let tenure = match self.fills.reads {
-            true => self.filled(rig, tenure, "fills-reads")?,
+            true => {
+                let tenure = self.filled(rig, tenure, "fills-reads")?;
+                (self.journals).drained(rig, tenure, (plan, &mut self.clock))?
+            }
             false => tenure,
         };
-        let tenure = (self.journals).drained(rig, tenure, (plan, &mut self.clock))?;
         let stored = (self.journals).stopped(rig, tenure, (plan, &mut self.clock))?;
         drop(storages);
         if self.end == End::Saturation {

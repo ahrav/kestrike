@@ -678,6 +678,36 @@ pub(crate) fn run_of(plan: &super::phases::Plan, tape: &str) -> (super::phases::
 }
 
 #[test]
+fn a_second_drain_of_one_phase_cuts_the_run_by_the_phase_s_name() {
+    use super::phases::Journals;
+    let plan = journaled_plan();
+    let scratch = Scratch::new();
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &plan.shape);
+    zero(&mut sim, scratch.path(), &plan.shape).unwrap();
+    let (tick, clocks) = clocks();
+    clocks.draw(1).unwrap();
+    let mut rig = Clocked::over(&mut sim, &clocks);
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &plan.shape, &storages, &mut || Ok(()));
+    let tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let mut clock = || Some(tick.get());
+    let mut journals = Journals::default();
+    let begun = journals.begun(&mut rig, tenure, (&plan, &mut clock), None);
+    let mut tenure = begun.unwrap_or_else(|cut| panic!("{}", cut.what));
+    for phase in ["load", "steady"] {
+        journals.read(phase, tenure.volume().storage());
+        let drained = journals.drained(&mut rig, tenure, (&plan, &mut clock));
+        tenure = drained.unwrap_or_else(|cut| panic!("{phase}: {}", cut.what));
+    }
+    let again = journals.drained(&mut rig, tenure, (&plan, &mut clock));
+    let cut = again.err().map(|cut| cut.what);
+    assert_eq!(cut.as_deref(), Some("steady: drained a second time"));
+    let drains: Vec<&str> = (journals.stated.drains.iter()).map(|(phase, _)| *phase).collect();
+    assert_eq!(drains, ["load", "steady"], "the second drain states no reading");
+}
+
+#[test]
 fn a_run_under_the_plan_s_journal_ends_whole_and_its_restart_opens_warm_from_the_store_s_record() {
     let plan = journaled_plan();
     let layout = plan.shape.admitted().unwrap();
