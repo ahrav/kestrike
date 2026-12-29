@@ -2768,6 +2768,7 @@ thread_local! {
     /// The commands the cases' driver keeps accepted at once, where a case sets it under the queue its plan
     /// asks.
     static QUEUE: Cell<Option<u32>> = const { Cell::new(None) };
+    static OWNERS: Cell<Option<u16>> = const { Cell::new(None) };
     /// The reservation limits the cases' driver states, where a case sets them in place of the fixture's.
     static LIMITS: Cell<Option<ReservationLimits>> = const { Cell::new(None) };
     /// While `STORE_STOPPED` is true, the inline lane keeps deferred jobs pending.
@@ -2880,7 +2881,10 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
         storage,
         clock: ScriptedClock::trusted(),
         depth: plan.depth(),
-        grant: plan.grant(),
+        grant: crate::storage::HostGrant {
+            owners: OWNERS.get().unwrap_or(plan.grant().owners),
+            ..plan.grant()
+        },
         tick: plan.tick(),
     };
     let bootstrap = || {
@@ -3495,6 +3499,35 @@ fn an_owner_from_an_nvme_plan_holds_168_reads_and_7_300_000_bytes_of_their_recor
         (nvme_owner(Some(48)).1, nvme_owner(Some(24)).1),
         ((36, 7_300_000, 288), (16, 7_300_000, 288)),
         "a driver of 48 commands holds 36 read commands and one of 24 holds 16, with a GET for each"
+    );
+}
+
+#[test]
+fn each_of_three_owners_of_one_drive_holds_168_reads_and_a_third_of_its_bytes_out_from_its_start_on()
+ {
+    let started = |owners| {
+        OWNERS.set(Some(owners));
+        let seats = nvme_owner(None).1;
+        OWNERS.set(None);
+        seats
+    };
+    let (reads, bytes, buffers) = started(3);
+    assert_eq!(
+        (reads, bytes, buffers),
+        (168, 2_433_333, 288),
+        "a start whose grant states three owners of its drive: the count is each owner's own and the \
+         drive's 7,300,000 bytes are divided; a rule that divided the count would leave 56"
+    );
+    assert!(
+        u64::from(reads) * 8_192 <= bytes && 3 * bytes <= 7_300_000,
+        "168 hits of 4,096 bytes, each a record of at most 8,192, are 1,376,256 bytes out, so their \
+         count binds them and the third does not; the three thirds are 7,299,999"
+    );
+    assert_eq!(
+        started(2),
+        (168, 3_650_000, 288),
+        "the share is the one its start's grant states: an owner that starts once one of the three has \
+         ended, under a grant of two, holds half"
     );
 }
 
