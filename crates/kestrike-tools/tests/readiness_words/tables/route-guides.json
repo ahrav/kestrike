@@ -5022,7 +5022,7 @@
    "in": ["[`ReconcileError::Conflict`] for a shard record of another shard, generation,", "active volume, owner, `B`, `C_page`, namespace or reach"]},
   {"case": "the_committed_store_guide_reads_a_shard_s_coverage_room_as_spent_once_and_names_no_step_that_returns_a_saturated_page",
    "document": "crates/kestrike/src/net/put.rs",
-   "region": [{"after": "fn begin<"}, {"before": "let attempt = volume"}],
+   "region": [{"after": "fn begin<"}, {"before": "let begin = || {"}],
    "count": {"true => Status::AttemptExhausted,": 1, "false => fenced(fencing, &header.key, version),": 1, "match fencing.known_saturated(&header.key) {": 1}},
   {"case": "the_committed_client_guide_bounds_how_soon_an_object_ends_in_its_tenure_and_behind_a_load",
    "document": "docs/agents/hosted-client.md",
