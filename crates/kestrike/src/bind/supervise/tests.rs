@@ -3633,9 +3633,11 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
             let note = fs::read_to_string(stage.state.join(KILL_NAME)).unwrap();
             assert_eq!(note, format!("{sent}\n"));
             // A state directory with no kill file holds no note, one that does not stand is an error, and a
-            // kill file of other bytes is refused. So is one that reads as a note but for its length: the
-            // note's last number padded with zeros to the reader's bound reads as the note, and padded to one
-            // byte above the bound, the line feed last, it is refused.
+            // kill file of other bytes is refused. So is one longer than the reader's bound, in two forms. The
+            // note's last number padded with zeros to the bound reads as the note. Padded to one byte above the
+            // bound, the line feed last, it reads as a note but for its length, and a reader with no bound
+            // would answer it. Padded to the bound with one byte behind it, its first bytes are the note, and a
+            // reader that cut at the bound would answer it.
             assert_eq!(super::killed(&other).unwrap(), None);
             let absent = super::killed(&other.join("absent"));
             let absent = absent.expect_err("a state directory that does not stand");
@@ -3654,9 +3656,13 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
                 (longer.len(), longer.ends_with('\n')),
                 ((1 << 16) + 1, true)
             );
-            fs::write(other.join(KILL_NAME), longer).unwrap();
-            let cut = super::killed(&other).expect_err("a kill file longer than the bound");
-            assert_eq!(cut.kind(), io::ErrorKind::InvalidData);
+            for oversized in [longer, format!("{}x", padded(1 << 16))] {
+                let feed_last = oversized.ends_with('\n');
+                fs::write(other.join(KILL_NAME), oversized).unwrap();
+                let cut = super::killed(&other).map_err(|cut| cut.kind());
+                let refused = Err(io::ErrorKind::InvalidData);
+                assert_eq!(cut, refused, "the line feed last: {feed_last}");
+            }
         },
     );
 }
