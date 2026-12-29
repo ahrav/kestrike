@@ -1349,3 +1349,76 @@ fn a_drive_dropped_ahead_of_its_proven_stop_tells_every_owner_the_controller_s_l
         );
     }
 }
+
+#[test]
+fn the_loop_lends_each_range_once_and_returns_behind_the_controller_s_proven_stop() {
+    use std::cell::Cell;
+    use std::sync::atomic::AtomicUsize;
+
+    use crate::host::owners::{Ending, Over, Owned, Owners, Start, run};
+    use crate::host::supervise::{BACKOFF_CAP_US, BACKOFF_US, PUBLISH_TRIES, Policy, Terms};
+    use crate::host::time_namespace::Source;
+
+    let drive = lender("loop");
+    let (readings, clock) = (Cell::new(0_u32), Cell::new(0_u64));
+    let reading = || {
+        readings.set(readings.get() + 1);
+        HeadSlots::Zeros
+    };
+    let (began, stop) = (AtomicUsize::new(0), AtomicBool::new(false));
+    let words = [AtomicBool::new(false), AtomicBool::new(false)];
+    let cells = [0, 1].map(|_| crate::host::link::StatusCell::default());
+    let ranges = [0, 1].map(|owner| Owned {
+        stop: &words[owner],
+        cell: &cells[owner],
+    });
+    let body = |start: Start<'_, Seat<Scripted>, ()>| {
+        start.pulse.seated();
+        began.fetch_add(1, Ordering::AcqRel);
+        while !start.stop.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+        drop(start.seat);
+        Ending {
+            label: None,
+            planned: true,
+            unpublished: None,
+            entry: None,
+            last: false,
+        }
+    };
+    let terms = Terms {
+        backoff_us: BACKOFF_US,
+        cap_us: BACKOFF_CAP_US,
+        run_behind_us: 42_000_000,
+        start_us: 10_000_000,
+        tries: PUBLISH_TRIES,
+    };
+    let mut now_us = || {
+        clock.set(clock.get() + 100_000);
+        clock.get()
+    };
+    let mut park = || {
+        stop.store(began.load(Ordering::Acquire) == 2, Ordering::Release);
+        std::thread::yield_now();
+    };
+    let owners = Owners {
+        holder: (drive, reading),
+        ranges: &ranges,
+        policy: Policy::new(terms, None).unwrap(),
+        time: &Source::INITIAL,
+        stop: &stop,
+        now_us: &mut now_us,
+        park: &mut park,
+    };
+    let (over, (mut drive, _)) = run(owners, &body).unwrap();
+    assert_eq!(over, Over::Requested);
+    assert_eq!(
+        (began.load(Ordering::Acquire), readings.get()),
+        (2, 2),
+        "each range is lent once, behind one reading of the head's slots"
+    );
+    assert_eq!(count(Call::Free), 4, "the stop frees every pair");
+    assert_eq!(drive.turn(clock.get()), Turn::Stopped);
+    assert!(drive.detach(&Unregistered::scripted()).is_ok());
+}
