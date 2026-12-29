@@ -3981,11 +3981,10 @@ fn one_command(session: u64, records: &[(u64, Record)]) -> Medium {
 }
 
 #[test]
-fn this_build_s_writer_carries_one_suffix_block_a_command_on_every_kind_and_a_command_holds_at_most_64()
- {
+fn the_kinds_other_than_hdd_carry_one_suffix_block_a_command_and_hdd_64() {
     use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
     use crate::storage::device::AttachShape;
-    assert_eq!([Ebs, Nvme, Hdd].map(AttachShape::suffix_run), [1, 1, 1]);
+    assert_eq!([Ebs, Nvme, Hdd].map(AttachShape::suffix_run), [1, 1, 64]);
     assert_eq!(COMMAND_BLOCKS, 64);
 }
 

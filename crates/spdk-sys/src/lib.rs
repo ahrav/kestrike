@@ -62,7 +62,7 @@
 //! The configuration targets the build host's CPU (`-march=native`); the
 //! shims compile with the install's own pkg-config flags.
 //!
-//! The build checks the install for eight of the ten patches of
+//! The build checks the install for eight of the eleven patches of
 //! `native/patches`, using `nm --format=posix` for archive symbols and
 //! `objdump --disassemble --no-show-raw-insn` for archive code:
 //!
@@ -94,6 +94,12 @@
 //! statistics reads and `0009-ena-reset-before-freeing-admin-queues.patch`
 //! on its failed probe, and refuses no install for either:
 //! [`ENA_STATISTICS_MARKED`] and [`ENA_PROBE_MARKED`] state what it found.
+//!
+//! It reads nothing for `0011-eal-hold-each-page-ahead-of-its-frame-read.patch`
+//! and refuses no install for it. The shim reaches the setter that patch
+//! adds to the EAL through a weak reference, so an install without the
+//! patch links, and [`spdk_sys_page_hold_set`] answers `-ENOSYS` there. The
+//! main crate's start refuses on that answer on a host with no IOMMU.
 //!
 //! The build accepts a mismatch between `INSTALL_PATCHES` and
 //! `COMMIT_PATCHES` when all eight patch checks pass.
@@ -325,6 +331,8 @@ mod bindings {
 
 pub use bindings::*;
 
+use core::ffi::{c_int, c_void};
+
 unsafe extern "C" {
     pub safe fn spdk_nvme_kept_ctrlr_count() -> u64;
 
@@ -355,6 +363,11 @@ unsafe extern "C" {
     ///
     /// The caller must keep `dev` valid for the duration of the call.
     pub fn spdk_pci_device_is_removed(dev: *mut spdk_pci_device) -> bool;
+
+    pub fn spdk_sys_page_hold_set(
+        hold: Option<unsafe extern "C" fn(addr: *mut c_void, len: usize) -> c_int>,
+        release: Option<unsafe extern "C" fn(addr: *mut c_void, len: usize)>,
+    ) -> c_int;
 }
 
 /// The native build this crate links: the SPDK and bundled DPDK versions

@@ -941,7 +941,8 @@ fn counts(
     (write, unit): (BlockWrite, u64),
     clears: u64,
 ) -> Result<(u64, u64), String> {
-    let format = clears + RESETS + RETRIES;
+    let surveys = 2 * clears;
+    let format = surveys + RESETS + RETRIES;
     match (kind, write) {
         (DeviceKind::Nvme, BlockWrite::Atomic) => Err(format!("an atomic area of {unit} bytes")),
         (_, BlockWrite::Sealed) => {
@@ -956,7 +957,7 @@ fn counts(
                 .count() as u64;
             Ok((
                 2 * (PROBES + blank) + format,
-                PROBES + planted + once + clears + RESETS,
+                PROBES + planted + once + surveys + RESETS,
             ))
         }
         (_, BlockWrite::Atomic) => {
@@ -966,7 +967,7 @@ fn counts(
             } else {
                 area
             };
-            Ok((2 * roots + format, 2 * roots - PROBES + clears + RESETS))
+            Ok((2 * roots + format, 2 * roots - PROBES + surveys + RESETS))
         }
     }
 }

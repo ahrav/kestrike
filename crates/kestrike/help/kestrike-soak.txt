@@ -202,6 +202,15 @@ session tokens (IMDSv2) and a response hop limit that reaches this process
 (HttpPutResponseHopLimit). An attach refused behind a metadata read names no
 answer, a refused session token and another instance apart.
 
+A run claims the recorded device ahead of its environment. Where the
+record states a mark, the function at its address has the recorded PCI
+pair, and that function shows another mark or none that can be read, the
+claim refuses and the run ends
+`kestrike-soak: attach: SpdkAttachError::Identity part=instance` and exits
+2. A second line, which starts `kestrike-soak: attach: `, gives the act:
+keep the record as it is, release nothing by address, and compare the
+attachment with the record by `kestrike-inspect bind-record`.
+
 One host and one state directory serve a volume: a second start's Register
 can end the first soak. The store stays with the volume for its whole life:
 copy `soak-store` with `cp -a` behind each run, and restore only the last

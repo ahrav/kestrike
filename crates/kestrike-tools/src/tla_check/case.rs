@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::{Error, device, identity, lifecycle, loss_fence, recovery};
+use super::{Error, device, identity, lifecycle, loss_fence, recovery, reopen};
 use crate::classes;
 use crate::python;
 use crate::text::Text;
@@ -113,9 +113,10 @@ impl Case {
 }
 
 /// Whether the runner and the judge credit `case` only behind TLC's back-to-state line
-/// ([`super::ends_in_lasso`]): the loss fence's temporal controls, each of whose counterexamples is a lasso.
+/// ([`super::ends_in_lasso`]): a temporal violation of the loss fence or the reopen model.
 pub fn needs_lasso(case: &Case) -> bool {
-    case.target == loss_fence::TARGET && case.expected.starts_with("Error: Temporal property ")
+    matches!(case.target.as_str(), loss_fence::TARGET | reopen::TARGET)
+        && case.expected.starts_with("Error: Temporal property ")
 }
 
 static ACTION: LazyLock<Regex> =
@@ -265,7 +266,9 @@ pub fn cases() -> Vec<Case> {
     all.extend(identity::cases());
     all.extend(recovery::cases());
     all.extend(device::cases());
+    all.extend(device::loss_cases());
     all.extend(loss_fence::cases());
+    all.extend(reopen::cases());
     all
 }
 

@@ -71,6 +71,7 @@ pub(in crate::storage::volume) const SUFFIX_LIMITS: SuffixLimits = SuffixLimits 
     queue_blocks: 8,
     oldest_ns: 1 << 40,
     uncertified: 16,
+    rest_ns: 50_000_000,
 };
 
 /// A cold tenure of the predecessor's session over fresh media whose suffix never opened, attached under an
@@ -217,6 +218,19 @@ pub(crate) fn storage_of(slots: usize, shards: [usize; 2]) -> Storage<TestPlatfo
     })
 }
 
+/// [`storage_of`] with maintenance under `maintenance`'s watermarks.
+pub(crate) fn storage_of_under(
+    slots: usize,
+    shards: [usize; 2],
+    maintenance: super::super::config::VolumeWatermarks,
+) -> Storage<TestPlatform> {
+    let fills = shards.map(|limit| 4 * usize::from(limit != 0));
+    storage_built(1, Some(maintenance), None, (65, shards, fills), |config| {
+        config.volume.slot_count = slots;
+        config.volume.alloc_search_words = super::super::super::extent::work_bound(65, slots, 1);
+    })
+}
+
 /// `change` edits the [`storage`] configuration before construction. The default metadata command count is one.
 pub(crate) fn storage_changed(
     change: impl FnOnce(&mut super::super::super::config::StorageConfig),
@@ -358,7 +372,11 @@ pub(crate) fn never_maintained() -> bool {
 }
 
 /// Each case that holds [`caller_never_maintains`], by its file under `src/` and its name.
-const HOLDERS: [(&str, &str); 15] = [
+const HOLDERS: [(&str, &str); 16] = [
+    (
+        "host/duties_capture_tests.rs",
+        "a_late_tail_block_is_read_by_no_load_behind_a_publication_over_a_full_region",
+    ),
     (
         "host/duties_capture_tests.rs",
         "a_present_pair_in_an_unflushed_tail_opens_under_a_refused_clock_and_stays_lost",
@@ -439,7 +457,7 @@ fn holders_in(text: &str) -> Vec<&str> {
 }
 
 #[test]
-fn the_guard_of_an_unmaintained_owner_has_its_fifteen_holders_and_no_other() {
+fn the_guard_of_an_unmaintained_owner_has_its_sixteen_holders_and_no_other() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut sources = Vec::new();
     crate::oracle::guard_tests::sources(&root, &root, &mut sources);
@@ -1098,6 +1116,7 @@ pub(crate) fn append_suffix_to(
         queue_blocks: 8,
         oldest_ns: 1 << 40,
         uncertified: 1 << 40,
+        rest_ns: 50_000_000,
     };
     let mut log = SuffixLog::default();
     log.seals(write);

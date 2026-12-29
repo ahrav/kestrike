@@ -199,6 +199,8 @@ pub(super) struct Metadata<'a> {
     /// block. The `Target::Delta(lsn)` refusal branch records `Some((lsn, false))` and leaves the block queued for
     /// retry.
     pub(super) delta: Option<(u64, bool)>,
+    /// Delta completions preserve `delta_shut` once set.
+    pub(super) delta_shut: bool,
     /// The earliest time the delta writer tries a sealed block it could not stage for want of a maintenance buffer
     /// or of the serving table's admission, and the failed writes of the block at the head of the queue. The count
     /// is a `u64`, so it holds `retries + 1` for every `u32` value of `retries`.
@@ -207,6 +209,15 @@ pub(super) struct Metadata<'a> {
     /// journal cell.
     pub(super) turn: Turn,
     pub(super) unit_price: Option<(u64, u64)>,
+}
+
+/// `Again` classifies the outcome of a suffix-block write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Again {
+    Persisted,
+    Queued,
+    Shut,
+    Lost,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -242,6 +253,8 @@ pub(super) struct Copies {
     pub(super) marked: Vec<u64>,
     /// The bootstrap finished clearing the marked units.
     pub(super) zeroed: bool,
+    /// `again` identifies the second delta survey after the first marks no unit.
+    pub(super) again: bool,
 }
 
 impl Copies {
@@ -648,9 +661,11 @@ impl<'a> Metadata<'a> {
                 torn: false,
                 marked,
                 zeroed: false,
+                again: false,
             }),
             unit_unwound: false,
             delta: None,
+            delta_shut: false,
             delta_retry: (0, 0),
             turn: Turn::Journal,
             unit_price: None,
@@ -1409,7 +1424,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
-    /// `surveyed` waits until survey reads complete for `start..end`. The first survey enters `Phase::Clear` if any unit is marked and `Phase::Reset` otherwise. The verification survey ends bootstrap with `MetadataFailed` if any mark remains; otherwise it sets `Copies::zeroed` and calls `hold_bootstrap`.
+    /// `surveyed` waits until survey reads complete for `start..end`. A first survey that marks no unit starts a second survey of `start..end`. A mark in either survey enters `Phase::Clear`; two surveys with no mark enter `Phase::Reset`. The verification survey ends bootstrap with `MetadataFailed` if any mark remains; otherwise it sets `Copies::zeroed` and calls `hold_bootstrap`.
     fn surveyed(&mut self) {
         let Phase::Survey {
             start,
@@ -1428,7 +1443,20 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return;
         }
         let marked = self.metadata.copies.marked.iter().any(|word| *word != 0);
+        let again = std::mem::take(&mut self.metadata.copies.again);
         match (marked, checks) {
+            (false, false) if !again => {
+                self.metadata.copies.again = true;
+                self.metadata.phase = Phase::Survey {
+                    start,
+                    next: start,
+                    end,
+                    checks,
+                    first,
+                    format,
+                    session,
+                };
+            }
             (false, false) => {
                 self.metadata.phase = Phase::Reset {
                     slot: first,
@@ -1572,11 +1600,30 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         match (terminal, target) {
             (ended, Target::Delta(lsn)) => {
                 // Under the persistence profile a `Written` terminal of the qualified range is the block's
-                // persistence; every other ending leaves the block queued for another attempt.
-                let written = matches!(ended, Terminal::Written { .. });
+                // persistence.
+                let again = match &ended {
+                    Terminal::Written { .. } => Again::Persisted,
+                    Terminal::Failed {
+                        failure: Failure::Device | Failure::Short { .. },
+                        ..
+                    } => Again::Queued,
+                    Terminal::Failed {
+                        failure: Failure::Deposed,
+                        ..
+                    }
+                    | Terminal::Quiesced { .. } => Again::Shut,
+                    Terminal::Abandoned { .. }
+                    | Terminal::Read { .. }
+                    | Terminal::Reservation { .. } => Again::Lost,
+                };
                 metadata.commands[cell] = None;
                 drop(ended);
-                metadata.delta = Some((lsn, written));
+                metadata.delta = Some((lsn, again == Again::Persisted));
+                metadata.delta_shut |= matches!(again, Again::Shut | Again::Lost);
+                if again == Again::Lost {
+                    self.lost = true;
+                    self.halt_metadata();
+                }
             }
             (Terminal::Read { done, .. }, Target::Probe { slot, .. })
                 if unmoved(
@@ -1739,12 +1786,18 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     self.authority.session().get(),
                 );
                 let (units, _) = read.as_chunks::<{ UNIT_BYTES as usize }>();
+                let mut marks = false;
                 for (unit, bytes) in (recorded.block..).zip(units) {
                     if super::super::recovery::delta::claims(bytes, shard, own)
                         || unmoved(bytes, UNIT_BYTES as usize, turn)
                     {
                         metadata.copies.mark(unit);
+                        marks = true;
                     }
+                }
+                // The first survey marked no unit, so a second-survey read that marks one counts as a read error.
+                if marks && metadata.copies.again {
+                    self.report.read_errors += 1;
                 }
                 metadata.commands[cell] = None;
                 drop(done);
@@ -2149,7 +2202,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             )
         });
         let read = (&read[..to], self.metadata.copies.root_read);
-        match elsewhere(self.crc, &self.metadata.area, read, from, framed, committed) {
+        match elsewhere(self.crc, &self.metadata.area, read, from, framed, label) {
             Elsewhere::Clear => None,
             Elsewhere::Found(_, Ok(format)) if Some(format) == own => {
                 Some(MetadataOutcome::FormatMismatch)

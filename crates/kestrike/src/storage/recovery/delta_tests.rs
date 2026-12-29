@@ -583,7 +583,7 @@ fn the_sealed_opener_reads_a_slice_of_another_length_than_one_unit_as_unread() {
     );
 }
 
-fn earlier_parts(payload: &[u8]) -> Result<usize, BlockHole> {
+pub(crate) fn earlier_parts(payload: &[u8]) -> Result<usize, BlockHole> {
     let u16_at = |at: usize| u16::from_le_bytes([payload[at], payload[at + 1]]);
     let u64_at = |at: usize| u64::from_le_bytes(payload[at..at + 8].try_into().unwrap());
     let (total, mut at, mut open) = (usize::from(u16_at(8)), 10, false);
