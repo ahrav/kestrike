@@ -1,14 +1,16 @@
-//! `Sampled` and `Relayed` share a loss cell for the gated owner's driver.
+//! `Sampled` and `Relayed` share a loss cell for the gated owner's driver. `Sampled` also hands the count of a
+//! restart's replayed records ([`Replayed`]) the bytes that the recovery's reads of the journal returned.
 
 use std::cell::Cell;
 use std::rc::Rc;
 
 use super::super::cell::cap::Capped;
 use super::cut::ring::{Kind, Ring, now_ns};
+use super::replayed::Replayed;
 use crate::storage::{
-    AttachFacts, CommandToken, Completion, CompletionSink, DeviceGeometry, DeviceRange, Disk,
-    DmaRange, Fenced, LossLatch, LossWord, QuiesceStatus, ReportError, ReservationCommand,
-    ReservationLimits, SingleReach, SubmitRefusal,
+    AttachFacts, Classification, CommandToken, Completion, CompletionSink, DeviceGeometry,
+    DeviceRange, Disk, DmaRange, Fenced, LossLatch, LossWord, QuiesceStatus, ReportError,
+    ReservationCommand, ReservationLimits, SingleReach, SubmitRefusal,
 };
 
 /// `Sampled` updates its loss cell after each `&mut self` call to the inner driver returns, and at each `geometry` and `drained` call.
@@ -18,12 +20,20 @@ pub(crate) struct Sampled<D> {
     /// A configured `tap` receives every reservation report, including reports the inner driver rejects.
     tap: Option<Tap>,
     unwound: Rc<Cell<bool>>,
-    /// Polls reuse the buffer so the armed cut's ring can observe completions before the caller receives them.
-    ring: Option<(Rc<Ring>, Vec<Completion>)>,
+    /// Polls reuse the buffer so the armed cut's ring, and the count of the replayed records while a read it takes
+    /// is outstanding, can observe completions before the caller receives them.
+    picked: Vec<Completion>,
+    ring: Option<Rc<Ring>>,
+    replayed: Rc<Replayed>,
+    /// The outstanding reads whose bytes `replayed` takes.
+    reads: Vec<Read>,
     hold: Option<Rc<super::cut::Hold>>,
 }
 
 pub(crate) type Tap = Rc<dyn Fn(&[u8])>;
+
+/// An outstanding read: its token, its range of the device and its memory.
+type Read = (CommandToken, DeviceRange, DmaRange);
 
 impl<D: Disk> Sampled<D> {
     pub(super) fn new(disk: D) -> Self {
@@ -33,16 +43,37 @@ impl<D: Disk> Sampled<D> {
             lost: Rc::new(Cell::new(false)),
             tap: None,
             unwound: Rc::new(Cell::new(false)),
-            ring: (armed.as_ref().and_then(|armed| armed.ring.clone()))
-                .map(|ring| (ring, Vec::with_capacity(256))),
+            picked: Vec::new(),
+            ring: armed.as_ref().and_then(|armed| armed.ring.clone()),
+            replayed: Rc::default(),
+            reads: Vec::new(),
             hold: armed.and_then(|armed| armed.hold),
         }
     }
 
     fn counted(&self, token: CommandToken, kind: Kind, submitted: &Result<(), SubmitRefusal>) {
-        if let (Some((ring, _)), Ok(())) = (&self.ring, submitted) {
+        if let (Some(ring), Ok(())) = (&self.ring, submitted) {
             ring.submitted(token.raw(), kind);
         }
+    }
+
+    /// `landed` hands `replayed` the bytes of a read of `reads` whose completion states the whole transfer.
+    fn landed(&self, reads: &mut Vec<Read>, completion: &Completion) {
+        let Some(at) = (reads.iter()).position(|(token, ..)| *token == completion.token) else {
+            return;
+        };
+        let (_, device, memory) = reads.swap_remove(at);
+        if completion.status.classify(memory.byte_len()) != Classification::Success {
+            return;
+        }
+        // SAFETY: `memory` is the prefix of one arena buffer that the submit handed the driver, so `byte_len`
+        // mapped, initialized bytes stand at its address. The driver reported the read's end, so the device has
+        // finished writing the buffer, and the submit's caller takes the buffer back only when this completion
+        // reaches its sink, behind this call. The slice ends with the call.
+        let bytes = unsafe {
+            std::slice::from_raw_parts(memory.addr().as_ptr(), memory.byte_len() as usize)
+        };
+        self.replayed.read(device, bytes);
     }
 
     /// `sample` stores `true` when the inner driver reports a loss or its loss query unwinds. A stored `true` stays.
@@ -54,7 +85,8 @@ impl<D: Disk> Sampled<D> {
 }
 
 // SAFETY: `Sampled<D>` passes each unsafe submission's arguments unchanged to `D`, so the caller's `Disk` obligations
-// cover the inner call.
+// cover the inner call. `landed` reads a read's memory at that read's completion, ahead of the completion's push to
+// the caller's sink.
 unsafe impl<D: Disk> Disk for Sampled<D> {
     fn geometry(&self) -> DeviceGeometry {
         self.sample();
@@ -69,9 +101,12 @@ unsafe impl<D: Disk> Disk for Sampled<D> {
     ) -> Result<(), SubmitRefusal> {
         // SAFETY: The caller must satisfy the inner driver's `submit_read` preconditions for the unchanged `token`, `device`, and `memory`.
         let submitted = unsafe { self.disk.submit_read(token, device, memory) };
-        let kind = (self.ring.as_ref())
-            .map_or(Kind::Read, |(ring, _)| ring.at(device.start(), Kind::Read));
+        let kind =
+            (self.ring.as_ref()).map_or(Kind::Read, |ring| ring.at(device.start(), Kind::Read));
         self.counted(token, kind, &submitted);
+        if submitted.is_ok() && self.replayed.takes(device) {
+            self.reads.push((token, device, memory));
+        }
         self.sample();
         submitted
     }
@@ -84,9 +119,8 @@ unsafe impl<D: Disk> Disk for Sampled<D> {
     ) -> Result<(), SubmitRefusal> {
         // SAFETY: The caller must satisfy the inner driver's `submit_write` preconditions for the unchanged `token`, `device`, and `memory`.
         let submitted = unsafe { self.disk.submit_write(token, device, memory) };
-        let kind = (self.ring.as_ref()).map_or(Kind::Write, |(ring, _)| {
-            ring.at(device.start(), Kind::Write)
-        });
+        let kind =
+            (self.ring.as_ref()).map_or(Kind::Write, |ring| ring.at(device.start(), Kind::Write));
         self.counted(token, kind, &submitted);
         self.sample();
         submitted
@@ -136,21 +170,29 @@ unsafe impl<D: Disk> Disk for Sampled<D> {
     }
 
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
-        let Some((ring, mut picked)) = self.ring.take() else {
+        if self.ring.is_none() && self.reads.is_empty() {
             self.disk.pick_completions(sink);
             self.sample();
             return;
-        };
+        }
+        // An inner pick that unwinds leaves no ring and none of the outstanding reads: the ring looks at no later
+        // poll of the driver, and no later completion under a token of theirs is taken as one of them.
+        let (ring, mut reads) = (self.ring.take(), std::mem::take(&mut self.reads));
+        let mut picked = std::mem::take(&mut self.picked);
         picked.clear();
+        picked.reserve(256);
         (self.disk).pick_completions(&mut CompletionSink::new(&mut picked, sink.remaining()));
         let at_ns = now_ns();
         self.sample();
-        ring.looked(at_ns, &picked, self.lost.get());
+        if let Some(ring) = &ring {
+            ring.looked(at_ns, &picked, self.lost.get());
+        }
         // The inner sink took at most `sink.remaining()` completions, so each push lands.
         for completion in picked.drain(..) {
+            self.landed(&mut reads, &completion);
             let _ = sink.push(completion);
         }
-        self.ring = Some((ring, picked));
+        (self.ring, self.reads, self.picked) = (ring, reads, picked);
     }
 
     fn drained(&self) -> bool {
@@ -205,13 +247,14 @@ pub(crate) struct Relayed<D> {
 
 impl<D: Disk> Relayed<D> {
     pub(crate) fn over(capped: Capped<D>) -> Self {
-        Self::tapped(capped, None)
+        Self::tapped(capped, None, Rc::default())
     }
 
-    pub(crate) fn tapped(capped: Capped<D>, tap: Option<Tap>) -> Self {
+    pub(crate) fn tapped(capped: Capped<D>, tap: Option<Tap>, replayed: Rc<Replayed>) -> Self {
         let bytes = capped.geometry().capacity;
         let sampled = Sampled {
             tap,
+            replayed,
             ..Sampled::new(capped.into_inner())
         };
         let (lost, unwound) = (Rc::clone(&sampled.lost), Rc::clone(&sampled.unwound));

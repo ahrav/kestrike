@@ -22815,6 +22815,8 @@ fn gated_start(cell: &Cell, named: bool) -> Value {
         "seed": cell.exercise.seed,
         "keys": cell.exercise.keys,
         "queue": null,
+        "ceiling_ns": 1_000_000,
+        "recovery": null,
     })
 }
 
@@ -23003,6 +23005,8 @@ fn check_of_a_gated_open_exits_2_unless_the_start_s_record_stands_whole_and_name
         "seed",
         "keys",
         "queue",
+        "ceiling_ns",
+        "recovery",
     ];
     let ceiling = |turn_us: Value| serde_json::json!({"cause": "time-ceiling", "turn_us": turn_us});
     let grant =
@@ -23016,7 +23020,18 @@ fn check_of_a_gated_open_exits_2_unless_the_start_s_record_stands_whole_and_name
         }
         queue
     };
-    let changed: [(&str, Value); 32] = [
+    let changed: [(&str, Value); 37] = [
+        ("ceiling_ns", Value::Null),
+        ("ceiling_ns", "plan".into()),
+        ("recovery", 17.into()),
+        (
+            "recovery",
+            serde_json::json!({"installed": 7, "replayed": 17}),
+        ),
+        (
+            "recovery",
+            serde_json::json!({"installed": 7, "omitted": 0, "replayed": null}),
+        ),
         ("queue", 2.into()),
         ("queue", serde_json::json!([2, 1, 128, 96])),
         ("queue", serde_json::json!({})),

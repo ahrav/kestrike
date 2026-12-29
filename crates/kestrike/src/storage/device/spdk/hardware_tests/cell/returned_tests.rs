@@ -317,6 +317,8 @@ impl Cycle {
             "seed": SEED,
             "keys": KEYS,
             "queue": null,
+            "ceiling_ns": 1_000_000,
+            "recovery": null,
         });
         let name = record_name("gated", ordinal);
         publish(&self.held(), &name, &format!("{noted}\n"));

@@ -479,6 +479,7 @@ fn the_word_record_arms_the_record_and_reaches_the_unit_only_where_set_and_anoth
         "KESTRIKE_CELL_STREAM_PACE_MS",
         "KESTRIKE_CELL_POINT",
         "KESTRIKE_CELL_ENDINGS",
+        "KESTRIKE_CELL_CEILING",
         "KESTRIKE_CELL_ARM",
         "KESTRIKE_CELL_CLOCK",
     ];

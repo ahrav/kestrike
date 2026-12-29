@@ -105,6 +105,8 @@ impl Former {
             "seed": seed,
             "keys": KEYS,
             "queue": null,
+            "ceiling_ns": 1_000_000,
+            "recovery": null,
         });
         publish(&record_name("gated", 1), format!("{gated}\n"));
         Self {

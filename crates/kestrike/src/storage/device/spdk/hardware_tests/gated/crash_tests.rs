@@ -202,6 +202,11 @@ fn tenure<T: Send>(
             requested: Some(&requested),
             stops_at_open: false,
             patience_us: if ordinal == 1 { 200_000 } else { 10_000_000 },
+            ceiling_ns: super::commands::ceiling(
+                super::hold::Armed::Nothing,
+                given.ceiling_ns,
+                cycle.base().limit_s,
+            ),
             serving_clock: &Paced::open,
             ticks_ns: &|| turns.read(),
             ..Run::of(ordinal)
@@ -14353,4 +14358,5 @@ fn kill_exits_1_behind_a_release_whose_settle_step_admitted_another_directory_th
     );
 }
 
+mod ceiling;
 mod point;

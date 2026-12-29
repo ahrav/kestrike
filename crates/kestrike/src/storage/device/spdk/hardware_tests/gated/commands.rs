@@ -356,6 +356,7 @@ impl<B: Cast> Owner for Cased<B> {
         let mut names = Owner::read_names(&self.0);
         names.extend(Given::names());
         names.push(Reader::name(instants::ENDINGS));
+        names.push(Reader::name(super::ceiling::CEILING));
         names
     }
 
@@ -1161,12 +1162,15 @@ pub(super) fn handed(shape: &Shape, (pattern, width): (Pattern, u32)) -> (Wide<'
     (Wide { shape, width, cut }, pattern)
 }
 
-pub(super) fn ceiling(armed: hold::Armed, limit_s: u64) -> u64 {
+/// `ceiling` is the capture policy's time ceiling of a tenure of `armed`, in nanoseconds of the turn clock: a
+/// sixteenth of the limit at an armed checkpoint's write, else `planned`, the plan's where the start's word names it,
+/// and [`TIME_CEILING_NS`] where the word is unset.
+pub(super) fn ceiling(armed: hold::Armed, planned: Option<u64>, limit_s: u64) -> u64 {
     match armed {
         hold::Armed::Pointed(Instant::CheckpointWrite | Instant::CheckpointLanded) => {
             limit_s.saturating_mul(1_000_000_000 / 16)
         }
-        _ => TIME_CEILING_NS,
+        _ => planned.unwrap_or(TIME_CEILING_NS),
     }
 }
 
@@ -1315,7 +1319,7 @@ fn tenure(
         stop_asked: &Serving::requested,
         limit_s: base.limit_s,
         patience_us: u64::try_from(super::super::PATIENCE.as_micros()).unwrap_or(u64::MAX),
-        ceiling_ns: ceiling(armed, base.limit_s),
+        ceiling_ns: ceiling(armed, crash.ceiling_ns, base.limit_s),
         opened: &opened,
         intake: &intake,
         ticks_ns: &ticks,
@@ -1742,6 +1746,14 @@ pub(super) fn hosted_over<U>(
 /// the reading through the kernel's node ([`worded`]) are one value, whatever `var` gives for the name later.
 /// It observes the arm's word once in the same place: the cell's start reads it for its exercise and
 /// [`worded`] for what the start arms of the writes record, and both take the one value.
+/// Under the word of the capture ceiling ([`super::ceiling`]) the owner it launches captures on the ceiling of the
+/// product's plan, 60 seconds. Each start reads the word for its own tenure. The owner opens its channel, and its
+/// ready record stands, only behind its tenure's first committed Publish. A tenure that opens cold owes that Publish
+/// from its open, whatever the ceiling. A restart that opens warm owes none, and its first pass starts at the first
+/// of two: one ceiling behind its open, or as soon as the predecessor's journal behind the named cut takes more than
+/// the margin of [`BOUNDS`] from the bound of its own. A gated tenure reserves its journal past that margin when it
+/// opens it, so the restart behind it waits about two view periods, 50 ms each, and not the ceiling. A restart
+/// behind a tenure that opened no journal waits the 60 seconds, inside the start's limit.
 /// Its owner object is
 /// [`worded`]'s, which reads the start's words of the writes record and hands the owner's unit what `var` names.
 /// Behind the launch it exits as [`behind_launch`] does.

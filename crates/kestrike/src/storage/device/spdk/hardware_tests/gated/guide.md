@@ -391,6 +391,52 @@ A check that ends with no `RESULT` ends the cycle's evidence: a refill can stand
 A run counts as one through the shipped reader with the daemon at work only where the record's reason is
 `UnorderedWriter` or its reading is `trusted`.
 
+## The capture ceiling's word
+
+| Variable | Value |
+| --- | --- |
+| `KESTRIKE_CELL_CEILING` | unset: the tenure's capture policy has the time ceiling of 1 ms, or at the point `checkpoint-write` or `checkpoint-landed` the one that [The point of a crash exercise's kill](#the-point-of-a-crash-exercises-kill) states. `plan`: it has the ceiling that the product's plan gives an owner's start, 60 seconds. Another value, an empty one included, exits 2 at the `start` and at the owner, ahead of the launch and of every write, and so does `plan` beside either of those two points. |
+
+Each start reads the word for its own tenure and hands it to its owner's unit; the unit of every other start
+unsets the name. An order can set it on the start whose tenure is interrupted alone, or on both starts of a
+cycle. `returned_start` and `returned_owner` read no such word and keep 1 ms. The ceiling is the capture policy's
+time trigger alone: a pass that the journal's bound asks for still starts ahead of it.
+
+Under 1 ms a tenure captures between the acts of a `fill`, so its last checkpoint can hold most of them and the
+restart replays the few behind it. Under `plan` the tenure's one capture ahead of 60 seconds is the one at its
+open, which holds no act, and a restart behind its kill takes each act from the journal's replay.
+
+**What a start waits for.** The owner opens its channel, and the ready record stands, behind its tenure's first
+committed Publish. A tenure that opens cold owes that Publish from its open, under either ceiling. A restart that
+opens warm owes none. Its first pass starts at its open where its predecessor's journal, from the named
+checkpoint's cut to its reserved end, is longer than 32 blocks, since that history takes room from the bound of
+the restart's own journal. A gated tenure reserves 64 blocks when it opens its journal and keeps more than 32
+reserved ahead of its last block, so a restart behind it listens about two view periods, 50 ms each, behind its
+open under either ceiling. Behind a tenure that was ended ahead of its journal's opening, or ahead of the store
+write that extends its reserve, a restart under `plan` waits 60 seconds before it listens.
+`KESTRIKE_CELL_LIMIT_S` has to hold that wait beside the open.
+
+**What the start's record states.** `ceiling_ns` is the ceiling the tenure ran under, in nanoseconds: 1000000 with
+the word unset, 60000000000 under `plan`. `recovery` is null ahead of the first Publish, beside a cold or refused
+open and on a start that is no restart of its own host's owner, a successor's takeover among them. Behind a
+restart's warm open it is an object of three counts:
+
+- `installed`, the entries that the warm load installed;
+- `omitted`, the entries that its conversion left out, as the cache's recovery report counts them: those with no
+  stored deadline, and those that an acknowledged invalidation in the store's coverage page covers;
+- `replayed`, the records of the predecessor's journal that the recovery replayed: each fill, refill, removal and
+  eviction behind the named checkpoint's cut whose record decodes whole ahead of its journal's first hole.
+
+`replayed` at or above the count of the interrupted tenure's acts says that the journal carried them, and a small
+count beside that many acts says that the checkpoint did. The owner counts `replayed` itself, from the journal
+blocks that the recovery's own reads returned, since the cache's report holds no such count; it adds no read and
+no command.
+
+A `check` that passes does not show that the replay applied a removal. An invalidation is acknowledged behind the
+store's write of its coverage entry, so an entry whose removal the replay dropped is left out at the conversion
+and answers a miss. `omitted` shows it: with every fill's deadline stored it is 0 where the replay applied each
+removal, and counts each entry that only the coverage page kept out.
+
 ## The writes record
 
 `cell-writes` stands in the state directory, on a local filesystem whose data sync makes an append durable, whose
@@ -1875,7 +1921,7 @@ and volume, and its connector compares the locked entry with the one the fencer 
 plays in the cache's place on these kinds is the attachment listing, the gate, which is the fixture's, and
 the store, which is the soak store of the state directory.
 
-**What a start states.** The record of a start, `cell-gated.<ordinal>`, keeps its thirteen members and
+**What a start states.** The record of a start, `cell-gated.<ordinal>`, keeps its fifteen members and
 states under `played` what the harness played in the cache's place. An adapter whose restart took its
 driver from the rig's own bind adds `restart-attach` there, at the write behind its accepted open. On a
 device the restart connects through the cache, so the record of a restart whose open was accepted states
@@ -1892,6 +1938,9 @@ connect states the grant of the tenure's latest driver, so the record of an acce
 behind it and of a clean stop states it. A start that is granted one pair of the two it asks attaches,
 serves over that one pair and states `"pairs_requested":2,"pairs":1`; it refuses nothing for the grant,
 as the owner's own start does, and the measuring cell alone refuses such a grant, under `queue-pairs`.
+
+The last two members are `ceiling_ns` and `recovery`, which
+[The capture ceiling's word](#the-capture-ceilings-word) states.
 
 Ahead of its tenure the owner of such a disk writes one line to its unit's error stream, `cell: CONNECT`
 and a JSON object: the run, the cycle, the ordinal, `"connector":"product"`, the kind, the PCI pair and the

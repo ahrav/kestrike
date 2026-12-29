@@ -1331,12 +1331,15 @@ pub(crate) fn opening(
     Ok(Some((opening, line)))
 }
 
-/// A gated start's record holds thirteen members: `form`, `run`, `cycle`, `ordinal`, `owner`, `why`,
-/// `checkpoint_named`, `seeded`, `played`, `first_publish`, `seed`, `keys` and `queue`.
-const GATED_MEMBERS: usize = 13;
+/// A gated start's record holds fifteen members: `form`, `run`, `cycle`, `ordinal`, `owner`, `why`,
+/// `checkpoint_named`, `seeded`, `played`, `first_publish`, `seed`, `keys`, `queue`, `ceiling_ns` and `recovery`.
+const GATED_MEMBERS: usize = 15;
 
 /// A start record's `queue` object holds exactly these keys, each with a `u64` value.
 const QUEUE_MEMBERS: [&str; 4] = ["pairs_requested", "pairs", "entries", "commands"];
+
+/// A start record's `recovery` object holds exactly these keys, each with a `u64` value.
+const RECOVERY_MEMBERS: [&str; 3] = ["installed", "omitted", "replayed"];
 
 /// `Gated` is what a whole gated start's record states: the owner it names, whether the store named a checkpoint
 /// as the start began, whether the record names the turn of a committed first Publish, and the seed and key
@@ -1355,12 +1358,13 @@ struct Gated {
 ///
 /// `gated` returns `held`'s error for the record. It returns an error for a record that holds another count of
 /// members than `GATED_MEMBERS`; whose `owner` is no string; whose `why` is no nonempty string; whose
-/// `checkpoint_named` is no boolean; whose `seeded` or `played` is no array of strings; whose `seed` or `keys` is
-/// no `u64`; or whose `first_publish` is neither null nor an object of two members, `cause` with the string
-/// `time-ceiling` or `cold-open` and `turn_us` with null or a `u64`. It returns an error for such a record whose
-/// `owner` is another word than the cache's own.
+/// `checkpoint_named` is no boolean; whose `seeded` or `played` is no array of strings; whose `seed`, `keys` or
+/// `ceiling_ns` is no `u64`; or whose `first_publish` is neither null nor an object of two members, `cause` with the
+/// string `time-ceiling` or `cold-open` and `turn_us` with null or a `u64`. It returns an error for such a record
+/// whose `owner` is another word than the cache's own.
 ///
-/// `queue` must be null or an object with exactly the keys in `QUEUE_MEMBERS` and a `u64` value for each key.
+/// `queue` must be null or an object with exactly the keys in `QUEUE_MEMBERS` and a `u64` value for each key, and
+/// `recovery` null or such an object of `RECOVERY_MEMBERS`.
 fn gated(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<Gated>, String> {
     let name = record_name("gated", ordinal);
     let Some(value) = held(dir, "gated", ordinal, base)? else {
@@ -1386,16 +1390,18 @@ fn gated(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<Gated>, String>
         }
         _ => None,
     };
-    let queue = match value.get("queue") {
+    let counts = |member: &str, keys: &[&str]| match value.get(member) {
         Some(Value::Null) => true,
-        Some(Value::Object(queue)) => {
-            let stated = |member: &&str| queue.get(*member).is_some_and(Value::is_u64);
-            queue.len() == QUEUE_MEMBERS.len() && QUEUE_MEMBERS.iter().all(stated)
+        Some(Value::Object(stated)) => {
+            let counted = |key: &&str| stated.get(*key).is_some_and(Value::is_u64);
+            stated.len() == keys.len() && keys.iter().all(counted)
         }
         _ => false,
     };
     let whole = (value.as_object()).is_some_and(|members| members.len() == GATED_MEMBERS)
-        && queue
+        && counts("queue", &QUEUE_MEMBERS)
+        && counts("recovery", &RECOVERY_MEMBERS)
+        && value["ceiling_ns"].is_u64()
         && value["why"].as_str().is_some_and(|why| !why.is_empty())
         && strings("seeded")
         && strings("played");

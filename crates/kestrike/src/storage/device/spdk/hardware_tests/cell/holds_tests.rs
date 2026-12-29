@@ -1236,6 +1236,8 @@ fn gated_noted(stood: &Stood, ordinal: u64) {
         "seed": SEED,
         "keys": KEYS,
         "queue": null,
+        "ceiling_ns": 1_000_000,
+        "recovery": null,
     });
     stood.put("gated", ordinal, &format!("{noted}\n"));
 }
