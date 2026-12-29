@@ -164,6 +164,8 @@ pub(crate) fn graded(
         && standby_of(fact, record, observation).is_ok()
         && beside == Pairs::Whole
         && windowed;
+    #[cfg(test)]
+    let basic = basic && !nu::withheld(action, entry);
     let grade = match basic {
         true => Grade::Healthy {
             full: tenure(record).is_some_and(|session| {
@@ -540,5 +542,111 @@ pub(crate) fn target(action: &Action) -> Option<Host> {
     match action.kind {
         ActionKind::Restart { .. } => None,
         ActionKind::Transfer { target } => Some(target),
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod nu {
+    use std::cell::{Cell, RefCell};
+    use std::collections::BTreeMap;
+
+    use super::{
+        Action, ActionKind, Host, Observation, Shard, ShardRecord, VolumeEntry, owner_entry,
+    };
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) struct Rule {
+        pub(crate) share: Option<(u64, u64)>,
+        pub(crate) on_rollback: bool,
+        pub(crate) ended: bool,
+        pub(crate) latch: bool,
+    }
+
+    type Tenure = (Shard, u64, u32);
+
+    thread_local! {
+        pub(crate) static RULE: Cell<Option<Rule>> = const { Cell::new(None) };
+        pub(crate) static AHEAD: RefCell<BTreeMap<Tenure, (u64, u64, bool)>> =
+            const { RefCell::new(BTreeMap::new()) };
+        pub(crate) static HELD: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+        pub(crate) static FIRST: RefCell<BTreeMap<Tenure, bool>> = const { RefCell::new(BTreeMap::new()) };
+    }
+
+    pub(crate) fn reset(rule: Option<Rule>) {
+        RULE.with(|cell| cell.set(rule));
+        AHEAD.with(|ahead| ahead.borrow_mut().clear());
+        FIRST.with(|first| first.borrow_mut().clear());
+        HELD.with(|cell| cell.set((0, 0)));
+    }
+
+    pub(crate) fn note(
+        observation: &Observation<'_>,
+        host: Host,
+        record: &ShardRecord,
+        rollback: bool,
+    ) {
+        if RULE.with(Cell::get).is_none() {
+            return;
+        }
+        let entry = (observation.report(host)).and_then(|report| owner_entry(report, record));
+        let Some((Some(served), Some(missed))) = entry.map(|entry| (entry.served, entry.missed))
+        else {
+            return;
+        };
+        let tenure = (record.shard, record.generation.get(), record.attempts);
+        AHEAD.with(|ahead| {
+            ahead
+                .borrow_mut()
+                .insert(tenure, (served, missed, rollback))
+        });
+    }
+
+    pub(crate) fn withheld(action: &Action, entry: &VolumeEntry) -> bool {
+        let Some(rule) = RULE.with(Cell::get) else {
+            return false;
+        };
+        if !matches!(action.kind, ActionKind::Restart { .. }) {
+            return false;
+        }
+        let ended = rule.ended
+            && (entry.retention).is_some_and(|kept| {
+                let rest = (kept.installed.unwrap_or(0)).saturating_add(kept.omitted.unwrap_or(0));
+                kept.expired.is_some_and(|expired| expired > rest)
+            });
+        let (shard, generation, attempts) = action.shard;
+        let ahead = AHEAD.with(|ahead| {
+            ahead
+                .borrow()
+                .get(&(shard, generation.get(), attempts))
+                .copied()
+        });
+        let share = match (rule.share, ahead, entry.served, entry.missed) {
+            (
+                Some((quarters, floor)),
+                Some((served0, missed0, rollback)),
+                Some(served),
+                Some(missed),
+            ) if !rollback || rule.on_rollback => {
+                let (gets0, gets) = (
+                    served0.saturating_add(missed0),
+                    served.saturating_add(missed),
+                );
+                let now = 4 * u128::from(served) * u128::from(gets0);
+                let then = u128::from(quarters) * u128::from(served0) * u128::from(gets);
+                let below = gets >= floor && gets0 > 0 && now < then;
+                let tenure = (shard, generation.get(), attempts);
+                match rule.latch {
+                    false => below,
+                    true if gets < floor => false,
+                    true => FIRST.with(|first| *first.borrow_mut().entry(tenure).or_insert(below)),
+                }
+            }
+            _ => false,
+        };
+        HELD.with(|cell| {
+            let (by_share, by_ended) = cell.get();
+            cell.set((by_share + u64::from(share), by_ended + u64::from(ended)));
+        });
+        share || ended
     }
 }

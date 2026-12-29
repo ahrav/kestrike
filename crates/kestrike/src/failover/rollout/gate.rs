@@ -4977,6 +4977,8 @@ impl Gate {
             let next = (observation.owned(fact.host))
                 .filter(|record| self.verified(release.id, fact.host, record).is_none())
                 .map(|record| {
+                    #[cfg(test)]
+                    super::grade::nu::note(observation, fact.host, record, started.rollback);
                     let shard = (record.shard, record.generation, record.attempts);
                     (shard, record.active, saved(record))
                 })

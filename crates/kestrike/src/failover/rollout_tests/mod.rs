@@ -43,6 +43,7 @@ mod moved;
 mod moves;
 mod names;
 mod no_use;
+mod no_use_share;
 mod operator_hold;
 mod order;
 mod outrun;

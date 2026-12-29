@@ -1090,9 +1090,19 @@ fn no_use_clock(ahead_ns: u64) -> ClockReading {
 
 fn no_use_print(name: &str, waved: &Waved, logged: &[(VolumeEntry, ShardRecord)]) {
     use crate::failover::report::alarm_tests::{entry_rows, fired_on_entries};
-    let gets: Vec<String> = (waved.second.gets.iter())
+    let mut gets: Vec<String> = (waved.second.gets.iter())
         .map(|(n, outcome, bytes)| format!("{n}:{outcome:?}:{}", bytes.len()))
         .collect();
+    if gets.len() > 16 {
+        let whole = (waved.second.gets.iter()).filter(|get| get.1 == Fetched::Complete);
+        let missing = (waved.second.gets.iter()).filter(|get| get.1 == Fetched::Missing);
+        gets = vec![format!(
+            "{} GETs: {} complete, {} missing",
+            gets.len(),
+            whole.count(),
+            missing.count()
+        )];
+    }
     println!(
         "PROW {name} installed={} gets=[{}] filled={:?} ahead={:?} next={:?} last={:?} reports={}",
         waved.second.installed,
@@ -1369,4 +1379,104 @@ fn a_restart_whose_load_ends_six_of_ten_saved_objects_holds_the_wave_at_its_cana
         [],
         "the wave admits the next host behind a restart that answered six of ten saved objects as missing"
     );
+}
+
+fn no_use_list(parts: &[(&[u8], usize)]) -> &'static [u8] {
+    let mut list = Vec::new();
+    for (keys, times) in parts {
+        for _ in 0..*times {
+            list.extend_from_slice(keys);
+        }
+    }
+    Box::leak(list.into_boxed_slice())
+}
+
+fn no_use_ruled(rule_name: &str, share: Option<(u64, u64)>, ended: bool, row: NoUse) {
+    use crate::failover::rollout::grade::nu;
+    let rule = nu::Rule {
+        share,
+        on_rollback: false,
+        ended,
+        latch: rule_name.starts_with("L-"),
+    };
+    nu::reset((share.is_some() || ended).then_some(rule));
+    let name: &'static str = Box::leak(format!("{}/{rule_name}", row.name).into_boxed_str());
+    no_use_row(NoUse { name, ..row });
+    let (by_share, by_ended) = nu::HELD.with(Cell::get);
+    println!("PHELD {name} held_by_share={by_share} held_by_ended={by_ended}");
+    nu::reset(None);
+}
+
+type NoUseRule = (&'static str, Option<(u64, u64)>, bool);
+
+const NO_USE_RULES: [NoUseRule; 8] = [
+    ("none", None, false),
+    ("R-half-100", Some((2, 100)), false),
+    ("R-half-1000", Some((2, 1_000)), false),
+    ("R-3q-100", Some((3, 100)), false),
+    ("R-3q-1000", Some((3, 1_000)), false),
+    ("L-half-100", Some((2, 100)), false),
+    ("L-3q-100", Some((3, 100)), false),
+    ("E", None, true),
+];
+
+#[test]
+fn no_use_r_short_rows() {
+    for (rule_name, share, ended) in NO_USE_RULES {
+        let rows = [
+            no_use("p-s0", &SAVED, 1, 1),
+            no_use("p-a1", &ABSENT_THEN_ONE, 0, 0),
+            no_use("p-a2", &ABSENT, 2, 1),
+            NoUse {
+                life: HOUR_NS,
+                ahead_ns: 2 * HOUR_NS,
+                ..no_use("p-a4", &SAVED, 2, 1)
+            },
+            NoUse {
+                life: HOUR_NS,
+                ..no_use("p-a4c", &SAVED, 2, 1)
+            },
+        ];
+        for row in rows {
+            let linger = PAST_THE_BOUND;
+            no_use_ruled(rule_name, share, ended, NoUse { linger, ..row });
+        }
+    }
+    for (rule_name, share) in [("R-half-8", Some((2, 8))), ("R-3q-8", Some((3, 8)))] {
+        let row = NoUse {
+            life: HOUR_NS,
+            ahead_ns: 2 * HOUR_NS,
+            linger: PAST_THE_BOUND,
+            ..no_use("p-a4", &SAVED, 2, 1)
+        };
+        no_use_ruled(rule_name, share, false, row);
+    }
+}
+
+#[test]
+fn no_use_r_long_rows() {
+    let hits = no_use_list(&[(&SAVED, 11)]);
+    let lost = no_use_list(&[(&ABSENT, 10)]);
+    let scan_1x = no_use_list(&[(&ABSENT, 10), (&SAVED, 10)]);
+    let scan_3x = no_use_list(&[(&ABSENT, 30), (&SAVED, 10)]);
+    for (rule_name, share, ended) in NO_USE_RULES {
+        if rule_name == "R-half-1000" || rule_name == "R-3q-1000" {
+            continue;
+        }
+        let rows = [
+            no_use("pl-s0", hits, 1, 1),
+            no_use("pl-a2", lost, 2, 5),
+            no_use("pl-scan-1x", scan_1x, 0, 0),
+            no_use("pl-scan-3x", scan_3x, 0, 0),
+            NoUse {
+                life: HOUR_NS,
+                ahead_ns: 2 * HOUR_NS,
+                ..no_use("pl-a4", hits, 2, 5)
+            },
+        ];
+        for row in rows {
+            let linger = PAST_THE_BOUND;
+            no_use_ruled(rule_name, share, ended, NoUse { linger, ..row });
+        }
+    }
 }
