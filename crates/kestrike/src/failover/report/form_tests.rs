@@ -25,6 +25,7 @@ fn state() -> HostState {
         entries_refused: None,
         other_version_frames: None,
         other_version_statuses: None,
+        unstarted_owners: None,
     }
 }
 
@@ -210,6 +211,45 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
         other[4..6].copy_from_slice(&found.to_be_bytes());
         let refused = Reader::default().accept(&other, key);
         assert_eq!(refused, Err(ReportError::Length), "schema {found}");
+    }
+}
+
+#[test]
+fn a_schema_15_report_states_the_unstarted_owners_in_the_last_9_bytes_of_its_host_part() {
+    let entry = bare("vol-0a", RecordedRole::Owner);
+    let id = (host(1), &KEY, [9; 16]);
+    let count = 48 + 274..48 + 283;
+    let read = |bytes: &[u8]| {
+        let report = Reader::default().accept(bytes, key)?;
+        Ok::<_, ReportError>((report.schema, report.host.unstarted_owners, report.entries))
+    };
+    for (stated, bytes) in [
+        (None, [0; 9]),
+        (Some(0), [1, 0, 0, 0, 0, 0, 0, 0, 0]),
+        (Some(0x0203), [1, 0, 0, 0, 0, 0, 0, 2, 3]),
+        (Some(u64::MAX), [1, 255, 255, 255, 255, 255, 255, 255, 255]),
+    ] {
+        let state = HostState {
+            other_version_statuses: Some(7),
+            unstarted_owners: stated,
+            ..state()
+        };
+        let sealed = sealed_as::<ENTRY_13>(15, id, &state, &[entry], (1, 0));
+        assert_eq!(sealed[count.clone()], bytes, "{stated:?}");
+        let report = Reader::default().accept(&sealed, key).unwrap();
+        assert_eq!((report.host, report.entries), (state, vec![entry]));
+        for schema in [13, 14] {
+            let sealed = sealed_as::<ENTRY_13>(schema, id, &state, &[entry], (1, 0));
+            assert_eq!(read(&sealed), Ok((schema, None, vec![entry])));
+        }
+    }
+    let sealed = sealed_as::<ENTRY_13>(15, id, &state(), &[entry], (1, 0));
+    for (at, value) in [(0, 2), (8, 1)] {
+        let mut body = sealed[..sealed.len() - TAG_LEN].to_vec();
+        body[count.start + at] = value;
+        let tag = sha256::tag(&ReportKey::derive(&KEY).0, DOMAIN, &body);
+        body.extend_from_slice(&tag);
+        assert_eq!(read(&body), Err(ReportError::Flag), "byte {at} at {value}");
     }
 }
 
