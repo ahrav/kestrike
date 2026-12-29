@@ -233,7 +233,7 @@ fn operator_serving(
     })
 }
 
-pub(super) const SHAPE: AttachShape = AttachShape::expected(crate::bind::DeviceKind::Ebs, CHUNK);
+pub(super) const SHAPE: AttachShape = AttachShape::expected(AttachShape::UNMAPPED, CHUNK);
 
 pub(super) const CHUNK: u32 = 8192;
 
