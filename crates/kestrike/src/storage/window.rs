@@ -136,6 +136,17 @@ impl Window {
         matches!(self.phase, Phase::Commit | Phase::Wait)
     }
 
+    pub(super) fn resting(&self) -> bool {
+        self.phase == Phase::Rest
+    }
+
+    pub(super) fn rested(&mut self) {
+        self.rest = self.rest.saturating_sub(1);
+        if self.rest == 0 {
+            self.end();
+        }
+    }
+
     pub(super) fn end(&mut self) {
         self.phase = Phase::Idle;
         self.tried = 0;
@@ -340,17 +351,18 @@ impl Window {
         let (records, steps) = (live.records(), live.steps());
         let free = tables.extents().free_in(self.start, self.len);
         let (mut evictable, mut in_flight, mut read) = (0u128, 0u128, 0u128);
-        let (mut newest, mut spared) = (0u128, false);
+        let (mut young, mut spared) = ([0u64; SPAN], false);
         for (index, holder) in self.holders[..self.count].iter().enumerate() {
             let slot = holder.slot as usize;
             let record = &records[slot];
             let current = record.ident.load(Ordering::Relaxed);
+            let step = steps[slot].load(Ordering::Relaxed);
             match standing(current, holder.incarnation) {
                 Standing::Evictable if barred(record.fingerprint()) => {}
-                Standing::Evictable if steps[slot].load(Ordering::Relaxed) > old => {
+                Standing::Evictable if step > old => {
                     if self.yielding {
                         evictable |= 1 << index;
-                        newest |= 1 << index;
+                        young[index] = step;
                     } else {
                         spared = true;
                     }
@@ -365,7 +377,7 @@ impl Window {
         }
         self.spared |= spared;
         let wide = self.units as usize;
-        let mut best: Option<((u32, u32, u32, usize), u128)> = None;
+        let mut best: Option<((u64, u32, u32, usize), u128)> = None;
         for position in 0..=self.len as usize - wide {
             let mut holders = 0u128;
             let fixed = (position..position + wide).any(|unit| {
@@ -383,8 +395,13 @@ impl Window {
                 continue;
             }
             let victims = holders & evictable;
+            let youngest = (0..self.count)
+                .filter(|index| victims >> index & 1 == 1)
+                .map(|index| young[index])
+                .max()
+                .unwrap_or(0);
             let cost = (
-                (victims & newest).count_ones(),
+                youngest,
                 victims.count_ones(),
                 (victims & read).count_ones(),
                 position,
@@ -506,10 +523,7 @@ impl Window {
                     }
                 }
                 Phase::Rest => {
-                    self.rest = self.rest.saturating_sub(1);
-                    if self.rest == 0 {
-                        self.end();
-                    }
+                    self.rested();
                     return (Stepped::Resting, scanned, None);
                 }
             }

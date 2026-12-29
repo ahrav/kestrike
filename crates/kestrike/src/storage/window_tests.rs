@@ -612,6 +612,69 @@ fn an_object_published_while_expiry_defers_the_stage_s_first_reading_is_spared()
     );
 }
 
+#[test]
+fn a_round_that_found_no_position_gives_up_the_older_of_its_new_residents() {
+    let storage = filled(&[11, 12, 13, 14, 15, 16, 21, 26]);
+    assert_eq!(runs(&storage), (9, 6, 0), "units 10 to 15, 20, 25 and 31");
+    let single = |n: u8| publish(&storage, key(n), u64::MAX, &[n; 100]);
+    let double = |n: u8| publish(&storage, key(n), u64::MAX, &resident(2));
+    let laid = [
+        single(52),
+        single(53),
+        single(54),
+        double(60),
+        single(70),
+        single(71),
+        single(50),
+    ];
+    assert_eq!(
+        laid.map(|id| held_units(&storage, id)),
+        [
+            (20, 1),
+            (25, 1),
+            (31, 1),
+            (10, 2),
+            (12, 1),
+            (13, 1),
+            (14, 1)
+        ]
+    );
+    free(&storage, &[54]);
+    assert_eq!(held_units(&storage, single(51)), (15, 1));
+    free(&storage, &[60]);
+    let newest = double(40);
+    assert_eq!(
+        held_units(&storage, newest),
+        (10, 2),
+        "the newest object lies on one side of units 12 and 13, and two residents of one unit, bound ahead of \
+         it, on the other"
+    );
+    free(&storage, &[70, 71, 52, 53]);
+    assert_eq!(runs(&storage), (5, 2, 0), "units 12 and 13, 20, 25 and 31");
+    let mut reader = storage.register().unwrap();
+    let leases: Vec<_> = (1..=31u8)
+        .filter(|n| ![11, 12, 13, 14, 15, 16, 21, 26].contains(n))
+        .map(|n| lookup(&mut reader, &key(n), RETRIES).unwrap())
+        .collect();
+    refuse_four(&storage);
+    assert_eq!(
+        evicted_by(&storage, 60),
+        2,
+        "every position of the round's four spans holds a lease or a new resident, so the span around the free \
+         run gives one up: the window at unit 12 holds the two residents of one unit, whose younger was bound \
+         ahead of the object of two units. The wrong form counts the new residents of a position, so it takes \
+         the window at unit 10, which holds the newest object alone"
+    );
+    drop(leases);
+    assert_eq!(
+        missing(&storage, 40..=40),
+        [0u8; 0],
+        "the newest object is found"
+    );
+    assert_eq!(missing(&storage, 50..=51), [50, 51]);
+    assert_eq!(runs(&storage), (7, 4, 0), "units 12 to 15 are one run");
+}
+
 /// A volume of 26 members whose object of two units at unit 8 has `later` binds that left again, and two that stay,
 /// behind it.
 fn object_behind(later: u8) -> Storage<TestPlatform> {
@@ -1020,6 +1083,20 @@ fn joining_volume(units: usize, keys: usize, write_join: u32) -> Storage<TestPla
 }
 
 fn shaped_volume(units: usize, keys: usize, write_join: u32, parts: u32) -> Storage<TestPlatform> {
+    built_volume(units, keys, (write_join, parts), 1)
+}
+
+/// A volume whose low-unit mark is `marks` times its floor.
+fn marked_volume(units: usize, keys: usize, write_join: u32, marks: u64) -> Storage<TestPlatform> {
+    built_volume(units, keys, (write_join, 1), marks)
+}
+
+fn built_volume(
+    units: usize,
+    keys: usize,
+    (write_join, parts): (u32, u32),
+    marks: u64,
+) -> Storage<TestPlatform> {
     let slots = keys + 64;
     let mut volume = super::test_volume(units * IO_UNIT, slots);
     volume.alloc_search_words = super::work_bound(units as u64, slots, 63);
@@ -1035,9 +1112,11 @@ fn shaped_volume(units: usize, keys: usize, write_join: u32, parts: u32) -> Stor
     let largest = largest_charge(&config);
     assert_eq!(largest, 63);
     let retired = 2 * u64::from(OPEN_FILLS) * largest + 1;
+    let floor = floor_marks(&config, OPEN_FILLS, retired);
     config.volume.maintenance = Some(VolumeWatermarks {
         min_free_slots: slots - keys,
-        ..floor_marks(&config, OPEN_FILLS, retired)
+        low_units: marks * floor.low_units,
+        ..floor
     });
     let limits = [slots];
     let index = IndexConfig {
@@ -1419,7 +1498,7 @@ fn a_volume_of_one_place_makes_its_runs_from_the_queue_s_tail_and_opens_no_windo
     let _ = storage.certify(&mut work()).unwrap();
     storage.service(&mut work()).unwrap();
     refuse_the_largest(&storage);
-    evicted_by(&storage, 60);
+    evicted_by(&storage, 400);
     let (rested, totals) = (storage.domain_report().unwrap(), storage.maintain_totals());
     assert_eq!(totals.placed, 0, "{totals:?}");
     assert!(
