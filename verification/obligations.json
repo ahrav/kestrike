@@ -23632,7 +23632,28 @@
         "failover::report::status::tests::the_gate_state_seals_only_beside_a_reason_it_can_carry",
         "failover::rollout::tests::landed::the_checkpoint_unit_s_break_ends_at_the_reader_s_row_and_this_build_reads_what_it_wrote"
       ],
-      "controls": [],
+      "controls": [
+        {
+          "test": "failover::report::status::tests::negative_control_a_status_at_the_length_bound_reaches_the_key_lookup",
+          "violation": "the length check runs before the key lookup"
+        },
+        {
+          "test": "failover::report::status::tests::negative_control_a_status_sealed_under_the_host_report_key_verifies_under_it",
+          "violation": "a host report key verifies no status"
+        },
+        {
+          "test": "failover::report::status::tests::each_fixture_reads_its_view_through_the_wire_tables",
+          "violation": "a swapped wire entry fails"
+        },
+        {
+          "test": "failover::report::tests::no_production_source_outside_the_status_module_reads_a_status",
+          "violation": "control: {reader}"
+        },
+        {
+          "test": "failover::rollout::tests::landed::a_refused_step_with_no_recorded_break_is_reported",
+          "violation": "is refused with no break that holds its two rows"
+        }
+      ],
       "reference": "failover/report/status_contract.json and failover/report/contract.json; the reconciler binary builds each tick's part with ZoneLoop::tick and seals it with StatusWriter::seal, and production code reads the seal stamp of a status alone (StatusKey::sealed_at), so this record credits the codec and no reader of a status's parts"
     },
     {

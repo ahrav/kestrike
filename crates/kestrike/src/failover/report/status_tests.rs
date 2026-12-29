@@ -877,6 +877,25 @@ fn a_status_at_sixteen_zones_of_thirty_two_rows_round_trips_within_17_kib() {
     assert_eq!(writer().seal(&long, SEALED, 0), Err(SealError::Entries));
 }
 
+/// Asserts that a reader whose key is the host report key of the reconciler's secret refuses `status` at its tag.
+fn refuses_under_the_host_report_key(status: &[u8]) {
+    let host_key = |_: Host| Some(StatusKey(ReportKey::derive(&KEY).0));
+    assert_eq!(
+        StatusReader::default().accept(status, host_key),
+        Err(ReportError::Tag),
+        "a host report key verifies no status"
+    );
+}
+
+/// The planted writer seals under the host report key, as one whose key derivation had no domain of its own would.
+#[test]
+#[should_panic(expected = "a host report key verifies no status")]
+fn negative_control_a_status_sealed_under_the_host_report_key_verifies_under_it() {
+    let key = StatusKey(ReportKey::derive(&KEY).0);
+    let mut planted = fixed(host(IDENTITY), BOOT, key, PERIOD);
+    refuses_under_the_host_report_key(&planted.seal(&[sample(1, 3)], SEALED, 0).unwrap());
+}
+
 /// STATUS-AUTHENTICATED: a flipped bit refuses with `Magic` or `Schema` in the bytes those checks read and with
 /// `Tag` in every other byte, the bytes whose decoder rules the flip breaks included, so the tag verifies before the
 /// decoder reads a field.
@@ -957,11 +976,7 @@ fn label_bytes_past_their_tables_and_unknown_schemas_refuse() {
             "offset {at}"
         );
     }
-    let host_key = |_: Host| Some(StatusKey(ReportKey::derive(&KEY).0));
-    assert_eq!(
-        StatusReader::default().accept(&bytes, host_key),
-        Err(ReportError::Tag)
-    );
+    refuses_under_the_host_report_key(&bytes);
     let mut reader = StatusReader::default();
     reader.accept(&bytes, key_of).unwrap();
     assert_eq!(reader.accept(&bytes, key_of), Err(ReportError::Duplicate));
@@ -1721,6 +1736,28 @@ fn each_gauge_bound_is_inclusive() {
     );
 }
 
+/// Asserts that a reader refuses `bytes` for its length and looks up no key.
+fn refuses_its_length_ahead_of_the_key(bytes: &[u8]) {
+    let no_key =
+        |_: Host| -> Option<StatusKey> { panic!("the length check runs before the key lookup") };
+    assert_eq!(
+        StatusReader::default().accept(bytes, no_key),
+        Err(ReportError::Length),
+        "{} bytes",
+        bytes.len()
+    );
+}
+
+/// The planted input is as long as the bound, as an input one byte past it is under a bound one byte longer: its length
+/// passes and the reader looks up the key.
+#[test]
+#[should_panic(expected = "the length check runs before the key lookup")]
+fn negative_control_a_status_at_the_length_bound_reaches_the_key_lookup() {
+    let mut bytes = sealed(&[]);
+    bytes.resize(MAX_LEN, 0);
+    refuses_its_length_ahead_of_the_key(&bytes);
+}
+
 /// A status shorter than its header and tag, or longer than [`MAX_LEN`], refuses as a length before the reader looks
 /// up a key: each prefix of a sealed empty status from 6 bytes up to one byte short, and an input one byte past the
 /// bound with a valid writer header.
@@ -1728,22 +1765,12 @@ fn each_gauge_bound_is_inclusive() {
 fn a_status_outside_its_length_bounds_refuses_before_the_key() {
     let bytes = sealed(&[]);
     assert_eq!(bytes.len(), 80, "an empty status is its header and tag");
-    let no_key =
-        |_: Host| -> Option<StatusKey> { panic!("the length check runs before the key lookup") };
     for len in 6..bytes.len() {
-        assert_eq!(
-            StatusReader::default().accept(&bytes[..len], no_key),
-            Err(ReportError::Length),
-            "a {len}-byte prefix"
-        );
+        refuses_its_length_ahead_of_the_key(&bytes[..len]);
     }
     let mut long = bytes.clone();
     long.resize(MAX_LEN + 1, 0);
-    assert_eq!(
-        StatusReader::default().accept(&long, no_key),
-        Err(ReportError::Length),
-        "one byte past MAX_LEN"
-    );
+    refuses_its_length_ahead_of_the_key(&long);
     assert!(StatusReader::default().accept(&bytes, key_of).is_ok());
 }
 

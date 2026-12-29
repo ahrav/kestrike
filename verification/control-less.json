@@ -128,7 +128,6 @@
   "q1-connect-replay-agrees",
   "read-predicate-verified",
   "readiness-machine-opens-fills-only-at-live",
-  "reconciler-status-codec-bounded-labelled-and-authenticated",
   "record-generation-column-names-every-record-s-writer",
   "recovery-ancestry-codec-verified",
   "recovery-arms-the-watchdog-before-every-blocking-stage",

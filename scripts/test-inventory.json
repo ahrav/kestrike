@@ -527,6 +527,8 @@
             "host::link::tests::the_version_11_writer_s_status_frame_decodes_to_the_status_that_writer_encoded",
             "host::link::tests::the_link_s_label_tables_and_status_length_change_only_with_its_version",
             "failover::report::tests::the_label_tables_and_the_wire_table_change_only_with_the_schema",
+            "failover::report::status::tests::negative_control_a_status_at_the_length_bound_reaches_the_key_lookup",
+            "failover::report::status::tests::negative_control_a_status_sealed_under_the_host_report_key_verifies_under_it",
             "failover::report::status::tests::the_status_s_label_tables_and_wire_table_change_only_with_its_schema",
             "failover::report::tests::each_label_table_holds_its_pinned_labels_at_each_schema_and_link_version_this_build_reads",
             "failover::rollout::tests::sweep::the_gate_releases_a_handoff_over_sealed_reports_only_where_the_transfer_moved_the_shard",
