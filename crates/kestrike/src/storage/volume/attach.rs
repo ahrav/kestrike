@@ -34,7 +34,9 @@ use super::clock::Clock;
 use super::composed::{Composed, Counts, Driven, Pooled};
 use super::config::{AttachError, TickConfig};
 use super::helpers::contain;
-use super::metadata::{Metadata, Reading, cells, mark_words, readings_len, root_area_len};
+use super::metadata::{
+    Metadata, Reading, cells, mark_words, readings_len, root_area_len, survey_reads,
+};
 use super::read::{
     Ahead, Aheads, Command, ControlRefusal, Extent, Grant, Holder, JoinedRefusal, KeyRead,
     KeyReadError, MAX_READ_AHEAD, Noted, Places, RawRead, ReadOp, ReadRecord, ReadRefusal,
@@ -1073,11 +1075,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             let mut trial = charged;
             trial.charge(table.saturating_add(later)).map(|()| charged)
         };
-        let cold = cells(composed.metadata_commands, None);
+        let buffers = pooled.pool(PoolKind::Maintenance).count;
+        let survey = survey_reads(read_commands, composed.metadata_commands, buffers);
+        let cold = cells(composed.metadata_commands, survey, None);
         let (warm, cells, charged) = match warm {
             None => (None, cold, charge(cold, 0, 0)),
             Some(plan) => {
-                let read = cells(composed.metadata_commands, warm_buffers);
+                let read = cells(composed.metadata_commands, survey, warm_buffers);
                 let envelope = plan.envelope.saturating_sub(plan.shared());
                 match (charge(read, envelope, later), charge(cold, 0, later)) {
                     (Ok(charged), _) => (Some(plan), read, Ok(charged)),
