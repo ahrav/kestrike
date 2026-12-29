@@ -51,8 +51,12 @@ KESTRIKE_CELL_BODIES and KESTRIKE_CELL_ARRIVAL_US among them: under fragments ea
 its body in fragments, a replace and a fill of a phase of fills among them, the owner's turn checks them and
 hands them to the storage as that text states, and RECORD states bodies and fragments as that command's RECORD
 does, each phase of fills under its own name. A fill that starts again is offered again with the same body and
-its fragments are checked again. Under fragments an unset KESTRIKE_CELL_FILLS_IN_FLIGHT and an unset
-KESTRIKE_CELL_GETS_IN_FLIGHT read plan. It reads KESTRIKE_CELL_FILLS_IN_FLIGHT and
+its fragments are checked again. A fill's attempt begins behind the check of its last fragment, where the
+owner reserves at PREPARE and hands fragments on as they come: the measure begins a fill's writes later than
+the owner does, never earlier, and it holds the fill's units for a shorter time, by the time of its checks.
+An invalidation revokes a fill of its key whose fragments still arrive, and the measure holds no further
+rule of the owner's for that path: no row with invalidations is read from this measure. Under fragments an
+unset KESTRIKE_CELL_FILLS_IN_FLIGHT and an unset KESTRIKE_CELL_GETS_IN_FLIGHT read plan. It reads KESTRIKE_CELL_FILLS_IN_FLIGHT and
 KESTRIKE_CELL_GETS_IN_FLIGHT as that
 text states them, with three differences. With both unset every phase holds rates.concurrency requests in
 flight and each tenure's storage is planned for that many fills. A set variable is refused where
