@@ -9,7 +9,7 @@ use crate::storage::page_coverage::{
 };
 use crate::storage::seeded::SplitMix64;
 use crate::storage::store::sim::{Arm, MemLog, Shared};
-use crate::storage::store::{Client, Key};
+use crate::storage::store::{Client, Key, Store, Write};
 use crate::storage::store_tests::{client, page, record, seeded, shard};
 use crate::storage::{CacheVersion, Session, session_at};
 
@@ -298,7 +298,11 @@ fn run(seed: u64, mutant: Mutant, reached: &mut Reached) -> Option<&'static str>
                             entries: Vec::new(),
                             ..known.value().clone()
                         };
-                        let _ = first.replace(&known, emptied);
+                        let write = Write::Exact {
+                            expect: known.version(),
+                            value: emptied.encode(),
+                        };
+                        let _ = store.clone().write(&Key::Page(shard(), at), &write);
                     }
                 }
                 Ok(Progress::Unresolved) => {

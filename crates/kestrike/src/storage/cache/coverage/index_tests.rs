@@ -57,7 +57,7 @@ fn mark(key: &[u8; 32]) -> u32 {
 
 fn fenced(client: &mut Client<Shared, MemLog>, record: &ShardRecord, intervals: usize) -> Fencing {
     let mut fencing = Fencing::new(record, &session_at(3, 0), intervals).unwrap();
-    fencing.coverage.seeds = SEEDS;
+    std::sync::Arc::make_mut(&mut fencing.coverage).seeds = SEEDS;
     for _ in 0..4 {
         if fencing.fence_all(client) == Ok(Progress::Done) {
             return fencing;
@@ -182,6 +182,7 @@ fn outcome(result: &Result<Cover, Withdraw>) -> String {
     match result {
         Ok(Cover::Done) => "done".to_owned(),
         Ok(Cover::Unresolved) => "unresolved".to_owned(),
+        Ok(Cover::Throttled) => "throttled".to_owned(),
         Ok(Cover::Rebased) => "rebased".to_owned(),
         Ok(Cover::Next(_)) => "next".to_owned(),
         Err(withdraw) => format!("{withdraw:?}"),
@@ -210,9 +211,7 @@ impl Replay {
         request.run(&mut self.client)
     }
 
-    /// Applies `reply`, traces its outcome and returns the request the step continues with. `batch` is the batch the
-    /// fencing awaits: its entries enter `done` only where `reply` ends `Cover::Done`, which under the fencing's
-    /// pairing of a reply with its request is the batch's own reply.
+    /// The caller supplies the `batch` belonging to the request that produced `reply`.
     fn end(&mut self, reply: PageReply, batch: &[Entry]) -> Option<PageRequest> {
         let result = self.fencing.cover_end(reply);
         self.trace.push(outcome(&result));
@@ -312,7 +311,7 @@ fn replay(history: &History, plant: IndexPlant) -> Replayed {
                 if let Some(late) = late {
                     let reply = replay.run(late);
                     if let Some(early) = early {
-                        replay.end(early, second);
+                        replay.end(early, first);
                     }
                     if let Some(next) = replay.end(reply, second) {
                         replay.finish(next, second);
@@ -936,4 +935,39 @@ fn a_write_whose_index_answers_nothing_takes_its_chunks_from_the_page() {
             (other, interval(1, 2))
         ]
     );
+}
+
+#[test]
+fn an_index_miss_ends_the_acknowledged_answer_for_its_key() {
+    let store = seeded();
+    let mut client = Client::open(store.clone(), MemLog::default()).unwrap();
+    let mut fencing = fenced(&mut client, &record(), 4);
+    let [key, other, beside] = [0, 1, 2].map(|nth| super::key_on(1, record().pages, nth));
+    assert_ne!(mark(&key), mark(&beside));
+
+    let planted = Planted::new(IndexPlant::Restamped);
+    for entry in [(beside, interval(1, 1)), (key, interval(5, 6))] {
+        assert_eq!(
+            fencing.cover_page(&mut client, &[entry]),
+            Ok(Progress::Done)
+        );
+    }
+    assert_eq!(
+        decode_entries(&page(&store, 1).entries).unwrap(),
+        [(beside, interval(1, 1)), (key, interval(5, 6))],
+        "premise: the page holds both entries, and the planted index lists the first alone"
+    );
+    assert!(fencing.acknowledged_blocks((beside, interval(1, 1))));
+    assert!(
+        !fencing.acknowledged_blocks((key, interval(5, 6))),
+        "a miss of the index that names the known value answers false, with no pass over the page"
+    );
+    drop(planted);
+
+    assert_eq!(
+        fencing.cover_page(&mut client, &[(other, interval(1, 2))]),
+        Ok(Progress::Done)
+    );
+    assert!(fencing.acknowledged_blocks((key, interval(5, 6))));
+    assert!(!fencing.acknowledged_blocks((key, interval(5, 7))));
 }

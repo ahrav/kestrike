@@ -272,7 +272,12 @@ fn header_only_groups_run_one_tail_pass_each() {
         &mut with_body,
     )
     .unwrap();
-    let covered = mac_input_for(&with_body, [&body, &[]], ENDPOINT, direction).unwrap();
+    let covered = MacInput {
+        endpoint: ENDPOINT,
+        direction,
+        header: with_body.first_chunk().unwrap(),
+        body: [&body, &[]],
+    };
     let peer = PeerId(0);
     let other = control(1, 1);
     let other_input = header_only(&other, direction);
@@ -327,7 +332,7 @@ const KINDS: [Kind; 6] = [
     Kind::Get,
     Kind::Ack,
     Kind::Cancel,
-    Kind::Complete,
+    Kind::Data,
     Kind::PutData,
     Kind::Heartbeat,
 ];
@@ -435,7 +440,12 @@ fn drawn_frames(
             let (header, body) = if len == 0 {
                 (base, Vec::new())
             } else {
+                let kind = match direction {
+                    Direction::ClientToOwner => Kind::PutData,
+                    Direction::OwnerToClient => Kind::Data,
+                };
                 let header = Header {
+                    kind,
                     total: len as u64,
                     body_len: len as u32,
                     datagram_len: len as u32,
@@ -445,11 +455,19 @@ fn drawn_frames(
             };
             let mut out = [0; HEADER_LEN];
             encode(crc(), &header, [&body, &[]], &mut out).unwrap();
-            let input = mac_input_for(&out, [&body, &[]], endpoint, direction).unwrap();
+            let mut digest = [0; 16];
+            let input = oracle
+                .mac_input(
+                    PeerId(peer as u16),
+                    &out,
+                    [&body, &[]],
+                    (endpoint, direction),
+                    &mut digest,
+                )
+                .unwrap();
             let tag = oracle.tag(PeerId(peer as u16), &input).unwrap();
             seal(&mut out, tag);
-            let mut datagram = out.to_vec();
-            datagram.extend_from_slice(&body);
+            let datagram = oracle.datagram(PeerId(peer as u16), (endpoint, direction), &out, &body);
             (peer, datagram)
         })
         .collect()
@@ -602,16 +620,16 @@ fn drawn_groups_match(shard: usize) {
 fn a_get_an_ack_and_a_cancel_tag_as_three_literal_tags() {
     const TAGS: [[u8; 16]; 3] = [
         [
-            0xd1, 0x81, 0x41, 0xdb, 0xdd, 0xc1, 0xee, 0x94, 0xc7, 0x9d, 0x07, 0x15, 0x09, 0xf2,
-            0xe5, 0x60,
+            0x28, 0xe3, 0x57, 0x46, 0xf4, 0xf6, 0x3d, 0x96, 0x1b, 0x47, 0xa8, 0x8a, 0x22, 0xb0,
+            0x3e, 0x55,
         ],
         [
-            0xef, 0x8f, 0x50, 0x45, 0x68, 0x96, 0x65, 0x14, 0x9c, 0x4c, 0x1d, 0x32, 0xee, 0x91,
-            0x11, 0x01,
+            0x9e, 0x1c, 0xdd, 0x20, 0x43, 0xd4, 0x00, 0xa0, 0xee, 0xdb, 0x66, 0xb2, 0xff, 0xfd,
+            0x91, 0xd9,
         ],
         [
-            0x4e, 0x0d, 0x09, 0xa2, 0x1b, 0xfc, 0x9f, 0x4e, 0xc4, 0x7b, 0xa0, 0x3e, 0x36, 0x74,
-            0xeb, 0x83,
+            0xfe, 0xf5, 0x72, 0xc5, 0xb3, 0x9a, 0x47, 0x23, 0xfc, 0x28, 0xf9, 0x6c, 0xcd, 0xcc,
+            0x15, 0xcf,
         ],
     ];
     let ring = ring_over(&fixed_keys(1));

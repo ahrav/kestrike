@@ -5,7 +5,7 @@ use campaign_supervisor::record::{
     FindingKind, Finished, Kernel, Summarized, Text, Worker,
 };
 use campaign_supervisor::store::{Name, Store};
-use std::{fs, process::Command};
+use std::{fs, process::Command, time::Duration};
 
 #[path = "findings/words.rs"]
 mod words;
@@ -26,6 +26,8 @@ fn run(state: &std::path::Path, command: &str, args: &[&str]) -> std::process::O
         .unwrap()
 }
 
+// Each caller seeds and runs the CLI in its own test process: a sibling's
+// fork can keep the store's lock alive after the seeding code drops it.
 fn state_with(
     label: &str,
     kinds: &[FindingKind],
@@ -222,6 +224,12 @@ fn state_with(
 
 #[test]
 fn binary_findings_lists_every_kind_and_dispose_preserves_history() {
+    if !kept_threads::child::enters(
+        "binary_findings_lists_every_kind_and_dispose_preserves_history",
+        Duration::from_secs(60),
+    ) {
+        return;
+    }
     let (root, state, admission, ids) = state_with(
         "findings-cli",
         &[
@@ -459,6 +467,12 @@ fn binary_findings_lists_every_kind_and_dispose_preserves_history() {
 
 #[test]
 fn dispose_takes_the_call_of_sim_host_retire_and_lists_the_finding_resolved() {
+    if !kept_threads::child::enters(
+        "dispose_takes_the_call_of_sim_host_retire_and_lists_the_finding_resolved",
+        Duration::from_secs(60),
+    ) {
+        return;
+    }
     let (root, state, _, ids) = state_with("retire-call", &[FindingKind::Violation]);
     let listed = |wrong: &str| -> serde_json::Value {
         let listing = run(&state, "findings", &[]);

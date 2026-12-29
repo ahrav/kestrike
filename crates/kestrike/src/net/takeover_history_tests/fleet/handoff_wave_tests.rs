@@ -3,7 +3,6 @@
 use super::reconcile::TICK_ROUNDS;
 use super::waves::{BEHIND_ROUNDS, COLORS};
 use super::*;
-use crate::failover::report::ExitStatus;
 use crate::failover::rollout::State;
 
 const H0: u64 = 1001;
@@ -29,7 +28,6 @@ fn whole_wave(report: &Report, name: &str) {
 fn a_wave_behind_a_released_handoff_reaches_its_last_done_where_a_status_goes_stale_in_three_rounds()
  {
     for root in 1..=3 {
-        let mut released = 0;
         for round in ROUNDS {
             let name = format!("root {root}, round {round}");
             let config = Config::handoff_wave(root, round);
@@ -37,15 +35,22 @@ fn a_wave_behind_a_released_handoff_reaches_its_last_done_where_a_status_goes_st
             let log = &report.waves;
             let (held, sent) = (u64::from(round), log.admitted[0].0);
             assert!((held..held + TICK_ROUNDS).contains(&sent), "{name}: {sent}");
-            let read = |status| log.exits.iter().any(|&(.., of)| of == status);
-            if log.released.is_empty() {
-                assert!(!read(ExitStatus::Withdrawn), "{name}: {:?}", log.exits);
-                continue;
-            }
+            let due = match sent {
+                ..=24 => 80,
+                _ => 90,
+            };
+            let released: Vec<u64> = log.released.iter().map(|first| first.round).collect();
+            assert_eq!(
+                released,
+                [due],
+                "{name}: the handoff sent at round {sent} is released where the report of round {due} \
+                 carries the former owner's exit, in its own entry or as the ended exit of the entry \
+                 behind it. A gate that reads the present exit alone releases the handoffs sent at \
+                 rounds 20 and 28 to 30 and halts the others at the progress bound: {:?}",
+                log.exits
+            );
             assert_eq!(report.credit(), Verdict::Pass, "{name}");
             whole_wave(&report, &name);
-            released += 1;
         }
-        assert!(released > 0, "{root}");
     }
 }

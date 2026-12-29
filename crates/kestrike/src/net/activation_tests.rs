@@ -113,10 +113,7 @@ fn an_exact_envelope_builds_the_stack_and_one_byte_short_names_its_category() {
             transport,
             &receive,
             budget,
-            |bytes| {
-                *bytes = [7; 16];
-                Ok(())
-            },
+            crate::entropy::fixed_draws([7; 16]),
         )
     };
     let mut short = EngineBudget::new(owner_total(owner) - 1);
@@ -128,8 +125,8 @@ fn an_exact_envelope_builds_the_stack_and_one_byte_short_names_its_category() {
         volume,
     };
     let mux = || {
-        let (_, end0, _) = network(64, 8384, 11, [Faults::default(); 2]);
-        let (_, end1, _) = network(64, 8384, 12, [Faults::default(); 2]);
+        let (_, end0, _) = network(64, 8400, 11, [Faults::default(); 2]);
+        let (_, end1, _) = network(64, 8400, 12, [Faults::default(); 2]);
         Mux::new(vec![end0, end1])
     };
     let refused = started(&mut short, bundle, mux()).map(|_| ()).unwrap_err();
@@ -286,6 +283,7 @@ fn each_part_lands_in_its_own_category() {
         wire_slots: 10,
         serve: 11,
         put: 12,
+        hit_checks: 0,
     };
     let envelope = Envelope::new(charges, &config, 6, owner);
     let expected = [1, 2, 3, 4, config.charge(), 6, 7, 8, 9, 10, 11, 12];
@@ -310,6 +308,7 @@ fn negative_control_a_resident_only_subtotal_misses_the_fill_rows() {
         wire_slots: 0,
         serve: 0,
         put: 0,
+        hit_checks: 0,
     };
     let planted = Envelope::new(resident, &config, 0, none);
     let funded = resident.total().unwrap();

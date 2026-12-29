@@ -1012,13 +1012,19 @@ fn a_record_that_turns_local_behind_the_template_s_creation_is_refused_ahead_of_
     assert_eq!(ran.requested_ns, None, "no start was requested");
 }
 
-/// The case starts with the lane's words, the five variables, the reservation and its output in
+/// The case starts with the lane's words, the six variables, the reservation and its output in
 /// `fis-<episode>.case.log`, truncated at the start; the launch identity names the lane profile and
 /// role, the episode, the checkout's revision and the mappings file's facts; the run's deadline is
-/// set once the case stands.
+/// set once the case stands. The sixth variable hands the case the contract's volume: the
+/// controller's own environment names another volume under that variable, and the start carries
+/// the contract's.
 #[test]
 fn the_case_starts_with_the_lane_s_words_variables_log_and_reservation() {
     let mut scene = Scene::new("launch", "fis-read-latency");
+    scene.environ.push((
+        OsString::from("KESTRIKE_FIS_EXPECTED_VOLUME"),
+        OsString::from("vol-0fedcba9876543210"),
+    ));
     scene.plane.starts.takes = std::time::Duration::from_millis(500);
     fs::create_dir(scene.path("artifacts")).expect("the artifacts directory is made");
     fs::create_dir(scene.path("custody")).expect("the custody directory is made");
@@ -1059,6 +1065,14 @@ fn the_case_starts_with_the_lane_s_words_variables_log_and_reservation() {
     assert!(
         scene.plane.starts.log[0].reserved,
         "the case holds the reservation"
+    );
+    assert_eq!(
+        scene.plane.starts.log[0].environment.get(5),
+        Some(&(
+            OsString::from("KESTRIKE_FIS_EXPECTED_VOLUME"),
+            OsString::from("vol-0123456789abcdef0")
+        )),
+        "the sixth variable is the contract's volume, not the one the controller's environment names"
     );
     assert_eq!(ran.case_log.as_deref(), Some(log.as_path()));
     handle

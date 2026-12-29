@@ -148,14 +148,27 @@ struct Run {
     retired: u64,
     payload: u64,
     slots: u64,
+    waited: u64,
 }
 
 fn run(sizes: Sizes, population: usize, fills: u32, len: impl Fn(u32) -> usize) -> Run {
+    let turnover = (TWO_VOLUMES / population) as u32;
+    run_over(sizes, turnover, |_| population, fills, len)
+}
+
+const TWO_VOLUMES: usize = 2 * 1008 * 4096;
+
+fn run_over(
+    sizes: Sizes,
+    turnover: u32,
+    population: impl Fn(u32) -> usize,
+    fills: u32,
+    len: impl Fn(u32) -> usize,
+) -> Run {
     let mut outcome = None;
     scene_sized(0x5EED_F011, slot_zero, &[], sizes, |mut scene| {
         scene.open(1);
-        let turnover = (2 * 1008 * 4096 / population) as u32;
-        fill(&mut scene, 0..turnover, |_| population);
+        fill(&mut scene, 0..turnover, population);
         let report = |scene: &Scene<'_, '_>| -> PutReport {
             scene.owner.as_ref().expect("an owner stands").put_report()
         };
@@ -169,6 +182,7 @@ fn run(sizes: Sizes, population: usize, fills: u32, len: impl Fn(u32) -> usize) 
             retired: after.reserve_refused_retired - before.reserve_refused_retired,
             payload: after.reserve_refused_payload - before.reserve_refused_payload,
             slots: after.reserve_refused_slots - before.reserve_refused_slots,
+            waited: after.room_waits - before.room_waits,
         });
         scene.drain();
     });
@@ -228,21 +242,38 @@ fn nine_small_fills_to_one_large_over_small_objects_refuse_no_large_fill() {
     );
 }
 
+fn nine_to_one(n: u32) -> usize {
+    if n % 10 == 9 { LARGE } else { SMALL }
+}
+
 #[test]
-fn largest_objects_meet_retired_pressure_under_one_charge_and_none_under_two() {
+fn nine_small_fills_to_one_large_over_a_volume_of_small_and_large_objects_all_publish() {
+    let turnover = (TWO_VOLUMES * 10 / (9 * SMALL + LARGE)) as u32;
+    let ran = run_over(FULL, turnover, nine_to_one, 400, nine_to_one);
+    assert_eq!(
+        (ran.ended.published, refused(&ran)),
+        (400, (0, 0, 0, 0)),
+        "{ran:?}"
+    );
+}
+
+#[test]
+fn largest_objects_meet_retired_pressure_under_one_charge_and_none_under_two_charges_and_one_unit()
+{
     let one = Sizes {
         retired: (1, 0),
         ..FULL
     };
     let ran = run(one, LARGE, 48, |_| LARGE);
     assert!(
-        ran.retired > 0 && ran.ended.unpublished.len() as u64 == ran.retired,
-        "under one charge a retired victim is the whole allowance: {ran:?}"
+        ran.waited > 0 && (ran.ended.published, refused(&ran)) == (48, (0, 0, 0, 0)),
+        "under one charge a retired victim is the whole allowance, so fills wait for its return and \
+         publish behind it: {ran:?}"
     );
     let ran = run(FULL, LARGE, 48, |_| LARGE);
     assert_eq!(
-        (ran.ended.published, refused(&ran)),
-        (48, (0, 0, 0, 0)),
+        (ran.ended.published, refused(&ran), ran.waited),
+        (48, (0, 0, 0, 0), 0),
         "{ran:?}"
     );
 }

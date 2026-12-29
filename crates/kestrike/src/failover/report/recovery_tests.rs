@@ -515,6 +515,8 @@ fn the_status_counts_attempts_and_keeps_the_last_outcome() {
         last: None,
         fell_back: None,
         dropped: None,
+        refusals: 0,
+        barrier: None,
     };
     full.start(RecoveryKind::Takeover, 0);
     let saturated = full.recovery(0);
@@ -571,7 +573,7 @@ fn each_check_variant_reads_the_label_of_its_name() {
                 &mut labels,
             ),
         ];
-        assert_eq!(carriers, [3, 3, 6], "rows carrying a store error");
+        assert_eq!(carriers, [4, 3, 6], "rows carrying a store error");
     }
     for (check, _) in crate::failover::single_reach::tests::single_exit_samples() {
         let refused = crate::failover::single_reach::Refused {
@@ -631,6 +633,15 @@ fn each_check_variant_reads_the_label_of_its_name() {
             "a record past the last LSN reads records and stops"
         );
     }
+    let unvetted = RecoveryRefusal::from(&takeover::Refused {
+        check: takeover::Check::Unvetted("the caller's reason".to_owned()),
+        recovery: None,
+    });
+    assert_eq!(
+        (unvetted.check, unvetted.next, unvetted.store),
+        (RecoveryCheck::Records, RecoveryNext::Stop, None),
+        "a takeover whose vetting step refused its records reads as a record of another reach does"
+    );
 }
 
 fn census<C: core::fmt::Debug>(
@@ -703,6 +714,7 @@ fn restart_checks(
             restart::Check::NotSole(crate::failover::evidence::NotSole::Excess),
             None,
         ),
+        (restart::Check::Confirm(store), Some(class)),
         (
             restart::Check::Coverage(FenceRefused::Fence(Withdraw::Store(fence))),
             Some(fenced),
@@ -988,6 +1000,7 @@ fn each_single_reach_check_reports_its_label_and_store_class() {
             C::Records(_) => (RecoveryCheck::Records, Some(StoreClass::Unavailable)),
             C::Deposed => (RecoveryCheck::Deposed, None),
             C::Reach(_) | C::PastLimit(_) => (RecoveryCheck::Records, None),
+            C::Window(_) => (RecoveryCheck::Window, None),
             C::Fresh => (RecoveryCheck::Fresh, None),
             C::Restart => (RecoveryCheck::Restart, None),
             C::Volume(_) | C::AttachPending => (RecoveryCheck::Volume, None),

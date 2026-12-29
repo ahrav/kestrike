@@ -9,7 +9,7 @@
 //! The terminals of the poll that returns the fence's terminal are taken at one reading, the fence's end, so a
 //! success of that poll or of a later one never reads ahead of the end.
 
-use super::issue::{Fence, close, watch};
+use super::issue::{Fence, close, confirmed, released};
 use super::reading::{Trial, Word};
 use super::reserve::STEP;
 use super::session::{Side, held, write_until};
@@ -225,7 +225,7 @@ fn fenced<'a, D: Disk>(
     trial: &mut Trial,
     writer: &mut Writer,
 ) -> Result<Fenced, String> {
-    let (own, bounds, pace) = (side.steps.own, side.steps.bounds, side.steps.pace);
+    let pace = side.steps.pace;
     let (ended, overdue) = match met(side, (&mut *table, arena), trial, writer) {
         Ok(fence) => sent(side, table, trial, writer, fence),
         Err(fault) => (Err(fault), None),
@@ -247,14 +247,7 @@ fn fenced<'a, D: Disk>(
         writer.fenced(*end);
     }
     ended.and(collected)?;
-    let confirming = side.report(table, trial, "confirming")?;
-    let fenced = confirming.fenced(own, &bounds);
-    if let (Some(fence), Some(_)) = (&mut trial.fence, &fenced) {
-        fence.sole_registrant = Some(confirming.others(own).is_empty());
-    }
-    fenced.ok_or_else(|| {
-        "the confirming Report does not show the own pair as the one holder".to_owned()
-    })
+    confirmed(side, table, trial, "the own pair")
 }
 
 /// One trial of the own key's form over `disk`: its writes and its fence through a table of its own, `writes`
@@ -265,7 +258,7 @@ fn fenced<'a, D: Disk>(
 ///
 /// # Safety
 ///
-/// As for [`watch`].
+/// As for [`watch`](super::issue::watch).
 pub(super) unsafe fn trial<'a, D: Disk>(
     side: &mut Side<'_>,
     disk: D,
@@ -291,23 +284,8 @@ pub(super) unsafe fn trial<'a, D: Disk>(
     let mut writer = side.writer(number, writes);
     let fenced = fenced(side, (&mut table, arena), &mut trial, &mut writer);
     trial.writes = Some(writer);
-    let released = match (table.release_idle(), fenced) {
-        (Ok(mut disk), Ok(fenced)) => {
-            // SAFETY: the caller's contract is this function's; the released table left the driver no command.
-            unsafe { watch(side, &mut disk, arena, &mut trial, &fenced) };
-            Release::Driver(disk)
-        }
-        (Ok(disk), Err(fault)) => {
-            trial.fault = Some(fault);
-            Release::Driver(disk)
-        }
-        (Err(mut table), fenced) => {
-            table.close();
-            let owned = || "the own key's table still owns a command".to_owned();
-            trial.fault = Some(fenced.err().unwrap_or_else(owned));
-            Release::Outstanding(table)
-        }
-    };
+    // SAFETY: the caller's contract is this function's.
+    let released = unsafe { released(side, table, arena, &mut trial, (fenced, "the own key's")) };
     (released, trial)
 }
 
@@ -331,11 +309,11 @@ pub(super) fn recorded(side: &mut Side<'_>, trial: &mut Trial) -> Word {
 ///
 /// # Safety
 ///
-/// As for [`watch`], over every trial and the closing scans: `disk` holds no outstanding command, on an unwind
-/// out of this call the caller aborts the process or, for a simulated device alone, never again lets a call of
-/// the driver or of a control of that device run a command of it, and it ends the returned driver through a
-/// proven stop before the arena unmaps or, for a simulated device, never again calls the driver or a control
-/// of it behind a failed read.
+/// As for [`watch`](super::issue::watch), over every trial and the closing scans: `disk` holds no outstanding
+/// command, on an unwind out of this call the caller aborts the process or, for a simulated device alone,
+/// never again lets a call of the driver or of a control of that device run a command of it, and it ends the
+/// returned driver through a proven stop before the arena unmaps or, for a simulated device, never again calls
+/// the driver or a control of it behind a failed read.
 pub(super) unsafe fn fencing<'a, D: Disk>(
     side: &mut Side<'_>,
     disk: D,

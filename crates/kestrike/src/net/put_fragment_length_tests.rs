@@ -17,10 +17,8 @@
 //! values.
 
 use super::auth::KeyRing;
-use super::datagram::{HEADER_LEN, PeerId};
-use super::frame::{
-    AUTHENTICATED_LEN, Direction, Field, FrameError, Header, Kind, MacInput, parse,
-};
+use super::datagram::{HEADER_LEN, HEADER_TAG_LEN, PeerId};
+use super::frame::{AUTHENTICATED_LEN, Direction, Field, FrameError, Header, Kind, parse};
 use super::frame_tests::{bitwise_crc32c, crc, reseal};
 use super::geometry::FRAGMENT_LEN;
 use super::owner_tests::{OWNER, PRINCIPALS, payload};
@@ -30,6 +28,8 @@ use super::put_tests::{Scene, ready_upload, scene};
 const DATAGRAM_LEN_AT: usize = 112;
 /// The header offset of the body's crc32c, a big-endian `u32`.
 const BODY_CRC_AT: usize = 164;
+/// A PUT DATA body starts at `BODY_AT`.
+const BODY_AT: usize = HEADER_LEN + HEADER_TAG_LEN;
 /// The bytes the scenario cuts from the fragment: the smallest disagreement with the manifest.
 const CUT: usize = 1;
 /// The peer that uploads; `Scene::fragment` builds its frames.
@@ -37,26 +37,25 @@ const PEER: usize = 1;
 /// The key the upload publishes, the one `ready_upload` prepares.
 const NAME: u8 = 5;
 
-/// `datagram`, a PUT DATA datagram toward the owner tagged under `ring`, with its last `cut` body bytes
-/// removed and every field derived from the body recomputed: the datagram length, the body crc, the
-/// header crc and the tag. With `cut` 0 the result equals `datagram`.
+/// `resized` removes `cut` trailing body bytes and recomputes the datagram length, body CRC, header CRC, tag, and header tag.
+/// With `cut` set to 0, `resized` preserves the body and recomputes the same fields.
 fn resized(ring: &KeyRing, datagram: &[u8], cut: usize) -> Vec<u8> {
     let mut bytes = datagram[..datagram.len() - cut].to_vec();
-    let len = (bytes.len() - HEADER_LEN) as u32;
+    let len = (bytes.len() - BODY_AT) as u32;
     bytes[DATAGRAM_LEN_AT..DATAGRAM_LEN_AT + 4].copy_from_slice(&len.to_be_bytes());
-    let body_crc = bitwise_crc32c(&bytes[HEADER_LEN..]);
+    let body_crc = bitwise_crc32c(&bytes[BODY_AT..]);
     bytes[BODY_CRC_AT..BODY_CRC_AT + 4].copy_from_slice(&body_crc.to_be_bytes());
     reseal(&mut bytes);
-    let (head, body) = bytes.split_at(HEADER_LEN);
-    let input = MacInput {
-        endpoint: OWNER.endpoint,
-        direction: Direction::ClientToOwner,
-        header: head[..AUTHENTICATED_LEN].try_into().unwrap(),
-        body: [body, &[]],
-    };
+    let to_owner = (OWNER.endpoint, Direction::ClientToOwner);
+    let mut head: [u8; HEADER_LEN] = bytes[..HEADER_LEN].try_into().unwrap();
+    let body = &bytes[BODY_AT..];
+    let mut digest = [0; 16];
+    let input = ring
+        .mac_input(PeerId(0), &head, [body, &[]], to_owner, &mut digest)
+        .unwrap();
     let tag = ring.tag(PeerId(0), &input).unwrap();
-    bytes[AUTHENTICATED_LEN..HEADER_LEN].copy_from_slice(&tag);
-    bytes
+    head[AUTHENTICATED_LEN..].copy_from_slice(&tag);
+    ring.datagram(PeerId(0), to_owner, &head, body)
 }
 
 /// The object of the scenario's upload: three whole fragments, so fragment 0 is not the last.
@@ -97,7 +96,7 @@ fn a_put_data_fragment_one_byte_short_of_its_manifest_length_is_refused_at_the_p
     });
     let (same, cut_len, sent, cut) = seen.expect("the scene ran");
     assert!(same, "resizing by nothing changes no byte of the datagram");
-    assert_eq!(cut_len, HEADER_LEN + FRAGMENT_LEN as usize - CUT);
+    assert_eq!(cut_len, BODY_AT + FRAGMENT_LEN as usize - CUT);
     assert_eq!(
         sent,
         Ok((Kind::PutData, 0, FRAGMENT_LEN)),

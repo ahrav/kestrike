@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use super::super::coverage::release;
 use super::super::device::BlockWrite;
 use super::durable::{LSN_LIMIT, LSN_READ_LIMIT, LSN_SHIFT, NO_RECORD, RESERVED};
-use crate::failover::records::Layout;
+use crate::failover::records::{Layout, delta_blocks};
 use crate::net::ownership::Shard;
 
 /// The position word a parking thread stores for a retirement registered under epoch 0 or 1 before its park's exchange, which service reads from a slot word carrying `ANCHORED` and `ABANDONED` without `RETIRED`.
@@ -45,8 +45,12 @@ pub(crate) struct JournalWords {
     pub(crate) applied: AtomicU64,
     /// Set once the open volume's metadata halts; service then counts no retired slot as awaiting.
     pub(crate) halted: AtomicBool,
+    /// `returned` records that room came back to the pool.
+    pub(crate) returned: AtomicBool,
     /// Set by the claim of the words' one publication ([`JournalWords::claim`]) and never cleared.
     claimed: AtomicBool,
+    /// `strayed` stays true after the first metadata-area write whose terminal result differs from `Written`.
+    strayed: AtomicBool,
     /// The block-write verdict word: `ATOMIC` and `SEALED` encode the `BlockWrite` variants, and readers read every other value, zero included, as `None`.
     block_write: std::sync::atomic::AtomicU8,
     /// The shard of the attached authority; zero reads as absent.
@@ -57,6 +61,28 @@ pub(crate) struct JournalWords {
     layout_units: AtomicU64,
     /// That layout's slot count `K`, slot units `S` and entry cap `N_max`.
     layout_shape: [std::sync::atomic::AtomicU32; 3],
+    /// The suffix log's [`room_stamp`](super::suffix::SuffixLog::room_stamp), stored by `Pool::suffix_wake`.
+    pub(crate) room: std::sync::atomic::AtomicU16,
+}
+
+/// The words of the return rule, read without the gate. They stand in the pool outside every mapping, so the
+/// control mapping keeps its size, and they start all zero.
+#[derive(Debug, Default)]
+pub(crate) struct ReturnWords {
+    /// One past the LSN of the highest recorded removal whose slot service returned, raised with `fetch_max`.
+    pub(crate) freed: AtomicU64,
+    /// The certified end of the tenure's suffix that the store acknowledged, raised with `fetch_max` and release
+    /// from each adopted record. Service loads it with acquire and returns no slot whose removal's block lies at
+    /// or above it while admission is open.
+    pub(crate) certain: AtomicU64,
+    /// Whether the storage asks the store for a certified end. Service sets and clears it under the pool gate, and a
+    /// claim refused for room sets it there while a slot is retired.
+    pub(crate) asks: AtomicBool,
+    /// Whether a retired slot awaits its return: a retirement sets it under the pool gate, and service clears it
+    /// there once no slot is retired.
+    pub(crate) awaited: AtomicBool,
+    /// `fills` records whether an owner fill waits for room.
+    pub(crate) fills: AtomicBool,
 }
 
 const ATOMIC: u8 = 1;
@@ -96,6 +122,14 @@ impl JournalWords {
     #[cfg(test)]
     pub(crate) fn set_block_write(&self, write: BlockWrite) {
         self.store_block_write(write);
+    }
+
+    pub(crate) fn stray(&self) {
+        self.strayed.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn strayed(&self) -> bool {
+        self.strayed.load(Ordering::Relaxed)
     }
 
     pub(crate) fn block_write(&self) -> Option<BlockWrite> {
@@ -172,9 +206,19 @@ impl JournalWords {
         (self.bound()).is_some_and(|bound| bound.units == units && bound == *layout)
     }
 
-    /// Whether an attach published these words and bound no layout over `units` metadata units, the storage's own: it recorded none, or one over other units. [`admits`](Self::admits) then admits no layout, so the attached volume stages no checkpoint unit and no suffix opens over it. `false` until a verdict is stored, on a storage with no attached volume.
+    /// Returns `true` when an attach has published a block-write verdict and layout admission fails for a mutation suffix on a storage of `units` metadata units. Admission requires a bound layout that spans `units`, passes [`Layout::check_floor`] and holds at least one delta block. A pending verdict returns `false`.
     pub(crate) fn admits_none(&self, units: u64) -> bool {
-        self.block_write().is_some() && !self.bound().is_some_and(|bound| bound.units == units)
+        let opens = |bound: Layout| {
+            bound.units == units && bound.check_floor().is_ok() && delta_blocks(&bound) > 0
+        };
+        self.block_write().is_some() && !self.bound().is_some_and(opens)
+    }
+
+    /// The bound layout reserves its trailing `delta_blocks` units for delta blocks.
+    pub(crate) fn delta_region(&self, units: u64) -> Option<std::ops::Range<u64>> {
+        let bound = self.bound().filter(|bound| bound.units == units)?;
+        let blocks = delta_blocks(&bound);
+        (blocks > 0).then(|| units - blocks..units)
     }
 }
 

@@ -17,12 +17,14 @@
 //! A change that departs by intent from a rule these rows decide retires those rows in the same pull
 //! request and names them there with the reason. The retired rows stay in the repository's history.
 
+use std::path::Path;
 use std::sync::LazyLock;
 
-use super::POLL;
+use super::{POLL, RELEASED_RECORDS};
 use crate::hardware_lane::recorded::{fault_words, provenance};
 use crate::hardware_lane::{OBSERVER_SECONDS, passing_summary, recorded_defects};
 use crate::json::{self, Object, Value};
+use crate::rust_text::code_text;
 use crate::text::Text;
 
 static RECORDED: LazyLock<Object> = LazyLock::new(|| {
@@ -622,6 +624,28 @@ fn a_case_of_the_release_state_directory_alone_may_end_with_no_mappings_file() {
     assert_eq!(alone("pair", &both), format!("{A} {ENDED}"));
 }
 
+/// The file of the hardware release case, whose two `observe: ` lines the lane relays as the events
+/// the judge reads.
+const RELEASE_CASE: &str = include_str!("../../../kestrike/src/bind/group_hardware_tests.rs");
+
+/// The judge reads a release from two events, which the hardware release case prints: for each
+/// name of [`RELEASED_RECORDS`] the case's file holds, outside its comments, exactly one line that
+/// prints `observe: `, that name and one value behind it. A name changed in the case's file or in
+/// the judge's list alone, and a line printed twice, each fail here.
+#[test]
+fn the_release_case_prints_one_line_for_each_name_the_judge_reads() {
+    let path = "crates/kestrike/src/bind/group_hardware_tests.rs";
+    let code = code_text(RELEASE_CASE, Path::new(path)).expect("each comment of the file closes");
+    for name in RELEASED_RECORDS {
+        let opening = format!(r#"!("observe: {name} {{"#);
+        assert_eq!(
+            code.lines().filter(|line| line.contains(&opening)).count(),
+            1,
+            "{path} prints `observe: {name}` and a value on one line"
+        );
+    }
+}
+
 /// The lane gives a case the names of its role's `env` beside its own inputs, so a mappings file
 /// that the role's `env` alone pins selects the case's file as a declared input does, and the case
 /// comes under the end rule: with no path input declared by the case, the equal end digest is no
@@ -761,6 +785,61 @@ fn a_case_that_records_an_unproven_device_stop_is_the_defect() {
         [
             format!("{A} stopped by lane signal 15; its output is cut off"),
             format!("{A} records an unproven stop of its device functions"),
+        ]
+    );
+}
+
+/// The lane's close writes `close_requested` and `grace`, and its close, its containment of an
+/// exit with survivors and its hold write `stopped`: each says that the lane closed or stopped
+/// the case. A case whose entry holds one of the three is no pass, by the member's presence and
+/// whatever its value, and the sentence names each member the entry holds. The hold writes
+/// `stopped` into an entry that holds no `stop`, no `descendants` and no `containment`, so the
+/// three are read on their own. Beside a `stop`, and for `stopped` beside `descendants` and
+/// `containment`, the sentence comes last, so the first defect of such an entry stays the one
+/// it was.
+///
+/// The case rejects a judge that reads none of the three, which credits a receipt whose other
+/// members pass; one that reads them only behind a `stop`, or only in a role that holds no
+/// `kill`; and one that puts their sentence ahead of the stop's, the descendants' or the
+/// containment's.
+#[test]
+fn a_case_that_records_the_lane_s_close_or_stop_is_the_defect() {
+    assert_eq!(defects("pair", "[]"), Vec::<String>::new());
+    for member in ["close_requested", "grace", "stopped"] {
+        for value in [r#""exited within grace""#, "null"] {
+            let edits = format!(r#"[[["section", "cases", 0, "{member}"], {value}]]"#);
+            assert_eq!(
+                alone("pair", &edits),
+                format!("{A} records that the lane closed or stopped it: {member}"),
+                "{member} {value}"
+            );
+        }
+    }
+    // A role that holds `kill` reads its case's exit by another rule, and the check stands in it
+    // as well: a judge that reads the three only where it reads a summary credits this receipt.
+    assert_eq!(
+        alone("killed", r#"[[["section", "cases", 0, "stopped"], null]]"#),
+        format!("{K} records that the lane closed or stopped it: stopped")
+    );
+    let closed = r#"[[["section", "cases", 0, "stop"], "lane signal 15"],
+                     [["section", "cases", 0, "grace"], "exited within grace"],
+                     [["section", "cases", 0, "close_requested"], 1.57]]"#;
+    assert_eq!(
+        defects("pair", closed),
+        [
+            format!("{A} stopped by lane signal 15; its output is cut off"),
+            format!("{A} records that the lane closed or stopped it: close_requested, grace"),
+        ]
+    );
+    let contained = r#"[[["section", "cases", 0, "descendants"], "left running after the case exited"],
+                        [["section", "cases", 0, "stopped"], "every member stopped before the controller was asked"],
+                        [["section", "cases", 0, "containment"], {"acknowledged": true}]]"#;
+    assert_eq!(
+        defects("pair", contained),
+        [
+            format!("{A} left descendants running"),
+            format!("{A} asked for containment or holds custody"),
+            format!("{A} records that the lane closed or stopped it: stopped"),
         ]
     );
 }

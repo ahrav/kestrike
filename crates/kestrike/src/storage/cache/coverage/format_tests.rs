@@ -117,8 +117,9 @@ fn assert_as_planted(store: &Shared, pages: &[Vec<u8>], row: &str) {
 }
 
 /// An ordinary entry of a format-1 page names a key that format 2 places on another page. The fence refuses the
-/// shard at that page's read by the withdrawal of its own, reads no page behind it and writes none: both pages
-/// stand as stored. A fence that took the page would hold the entry on a page its key does not lie on.
+/// shard at that page's read by the withdrawal of its own and writes none: both pages stand as stored. A fence
+/// that took the page would hold the entry on a page its key does not lie on. The fence reads its pages a group at
+/// a time and a group holds sixteen pages or more, so page 1's read went out with page 0's.
 #[test]
 fn a_format_1_page_whose_entry_would_change_page_refuses_the_shard_ahead_of_any_write() {
     let pages = [
@@ -128,7 +129,7 @@ fn a_format_1_page_whose_entry_would_change_page_refuses_the_shard_ahead_of_any_
     let (store, record) = planted(&pages);
     let (fenced, sent) = fence(&store, &record);
     assert_eq!(fenced.err(), placement(0));
-    assert_eq!(sent, (1, 0), "the fence read page 0 and wrote nothing");
+    assert_eq!(sent, (2, 0), "the fence read one group and wrote nothing");
     assert_as_planted(&store, &pages, "an entry that would change page");
 }
 
@@ -165,7 +166,7 @@ fn a_saturated_format_1_page_refuses_the_shard_since_a_key_it_blocks_would_move(
     let (store, record) = planted(&pages);
     let (fenced, sent) = fence(&store, &record);
     assert_eq!(fenced.err(), placement(0));
-    assert_eq!(sent, (1, 0), "the fence read page 0 and wrote nothing");
+    assert_eq!(sent, (2, 0), "the fence read one group and wrote nothing");
     assert_as_planted(&store, &pages, "a saturated page");
 }
 

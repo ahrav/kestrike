@@ -227,17 +227,40 @@ impl std::error::Error for FactsError {}
 /// bytes as UTF-8, replacing each invalid sequence with U+FFFD. It converts `\r\n` and `\r` to `\n`
 /// and strips Python whitespace from both ends. The open follows links in nonblocking mode. `read`
 /// returns `None` for a non-regular target, a FIFO or a directory included, and when the open, the
-/// read or the close fails.
+/// read or the close fails. It is [`read_within`] with no bound on the file's length.
 pub fn read(path: &Path) -> Option<Text> {
+    read_within(path, usize::MAX).unwrap_or(None)
+}
+
+/// A file longer than the most bytes [`read_within`] may return.
+pub(crate) struct TooLong;
+
+/// `read_within` reads `path` as [`read`] does, through a read that stops one byte past `most`: it
+/// returns the text of a regular file of at most `most` bytes, and `Ok(None)` wherever `read`
+/// returns `None` for such a file.
+///
+/// # Errors
+///
+/// `read_within` returns [`TooLong`] where the read returns more than `most` bytes. It reads no
+/// byte behind the first past `most`, so a file whose read would fail only there is refused as
+/// too long, where `read` returns `None` for it.
+pub(crate) fn read_within(path: &Path, most: usize) -> Result<Option<Text>, TooLong> {
     let pure = paths::pure_bytes(path.as_os_str().as_bytes());
-    let Ok(Opened::File(mut file)) = open_regular(Path::new(OsStr::from_bytes(&pure))) else {
-        return None;
+    let Ok(Opened::File(file)) = open_regular(Path::new(OsStr::from_bytes(&pure))) else {
+        return Ok(None);
     };
+    let past = u64::try_from(most).unwrap_or(u64::MAX).saturating_add(1);
     let mut bytes = Vec::new();
-    let read = file.read_to_end(&mut bytes);
+    let read = (&file).take(past).read_to_end(&mut bytes);
     let closed = close(file);
-    read.and(closed).ok()?;
-    Some(Text::from(newlines(String::from_utf8_lossy(&bytes).into_owned())).strip())
+    if read.and(closed).is_err() {
+        return Ok(None);
+    }
+    if bytes.len() > most {
+        return Err(TooLong);
+    }
+    let text = newlines(String::from_utf8_lossy(&bytes).into_owned());
+    Ok(Some(Text::from(text).strip()))
 }
 
 /// An object from each of `names`, in order, to `<vendor>:<device>` read from the files `vendor` and

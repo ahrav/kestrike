@@ -1,8 +1,4 @@
-//! The MAC input is a 16-byte domain block (the owner endpoint identifier, the direction,
-//! eleven zero bytes), the canonical header bytes `[0, 176)`, then the covered body: the whole declared body
-//! of every kind except DATA, and for DATA the 16-byte digest of its body. A DATA frame whose tag does not
-//! cover its body's digest, so that a changed body byte still authenticates under the kept header and tag,
-//! breaks the property.
+//! The MAC input covers the 16-byte session-keyed digest of a DATA frame's body. The receiver rejects any single-bit body change when the header and tag remain unchanged.
 //!
 //! Each test seals one frame as its sender does, with the tag `KeyRing::tag` gives the input of
 //! `KeyRing::mac_input`, and records two things. The first is the input itself: its domain block, its header
@@ -13,7 +9,6 @@
 //!
 //! - DATA, owner to client: the covered body is the 16-byte `KeyRing::data_digest` of the body under the
 //!   session the header's nonces name, and it is not the body.
-//! - PUT DATA, client to owner, the control with a body covered whole: the covered body is the body.
 
 use crate::storage::{Crc32c, EngineBudget};
 
@@ -39,6 +34,9 @@ fn rings() -> (KeyRing, KeyRing) {
 /// A header of [`CLIENT`]'s session under key epoch 1; `kind` and the transfer fields are the caller's.
 fn session_header(kind: Kind) -> Header {
     Header {
+        flags: 0,
+        put_ahead: 0,
+        cut_ahead: 0,
         kind,
         principal: CLIENT,
         key_epoch: 1,
@@ -109,8 +107,7 @@ fn sealed_and_received(
         .tag(PeerId(0), &input)
         .expect("premise: peer 0 holds a key");
     seal(&mut encoded, tag);
-    let mut datagram = encoded.to_vec();
-    datagram.extend_from_slice(body);
+    let datagram = sender.datagram(PeerId(0), (ENDPOINT, direction), &encoded, body);
     let answer = |bytes: &[u8]| {
         parse(crc, bytes, false).ok().map(|frame| {
             receiver
@@ -119,11 +116,12 @@ fn sealed_and_received(
         })
     };
     let sent = answer(&datagram).expect("premise: the sealed datagram parses");
+    let body_at = datagram.len() - body.len();
     let (mut unparsed, mut admitted) = (0, Vec::new());
     for at in 0..body.len() {
         for bit in 0..8 {
             let mut changed = datagram.clone();
-            changed[HEADER_LEN + at] ^= 1 << bit;
+            changed[body_at + at] ^= 1 << bit;
             match answer(&changed) {
                 None => unparsed += 1,
                 Some(Err(AuthError::Tag)) => {}
@@ -141,11 +139,11 @@ fn sealed_and_received(
     }
 }
 
-/// The domain block of a frame travelling `direction`: the endpoint big-endian, the direction byte and
-/// eleven zero bytes.
-fn domain(direction: u8) -> [u8; 16] {
+/// The domain block encodes the owner endpoint identifier as four big-endian bytes, `direction` as one byte, and `epoch` as eight big-endian bytes, followed by three zero bytes.
+fn domain(direction: u8, epoch: u64) -> [u8; 16] {
     let mut block = [0; 16];
     block[..5].copy_from_slice(&[0x00, 0xE1, 0x00, 0x01, direction]);
+    block[5..13].copy_from_slice(&epoch.to_be_bytes());
     block
 }
 
@@ -193,7 +191,11 @@ fn a_data_tag_covers_the_session_keyed_digest_of_its_body() {
         digest, elsewhere,
         "premise: the digest is keyed by the session, {seen:?}"
     );
-    assert_eq!(seen.domain, domain(2), "the domain block, {seen:?}");
+    assert_eq!(
+        seen.domain,
+        domain(2, header.epoch),
+        "the domain block, {seen:?}"
+    );
     assert!(
         seen.header_covered,
         "the canonical header bytes [0, 176), {seen:?}"
@@ -209,13 +211,12 @@ fn a_data_tag_covers_the_session_keyed_digest_of_its_body() {
     );
 }
 
-/// The control whose body is covered whole: a client-to-owner PUT DATA frame's MAC input covers the domain
-/// block, the header bytes `[0, 176)` and the whole declared body, the owner authenticates the frame, and
-/// the same datagram with any one body bit changed is refused `Tag`.
 #[test]
-fn a_put_data_tag_covers_its_whole_declared_body() {
+fn a_put_data_tag_covers_the_session_keyed_digest_of_its_body() {
     let (owner, client) = rings();
     let (header, body) = put_frame(Kind::PutData, &session_header(Kind::Get));
+    let key = super::tag_reference::data_key(&KEY, ENDPOINT, OWNER_NONCE, CLIENT_NONCE);
+    let digest = super::tag_reference::polyval(key, &body);
     let seen = sealed_and_received(&client, &owner, &header, &body, Direction::ClientToOwner);
     assert_eq!(
         seen.sent,
@@ -231,18 +232,22 @@ fn a_put_data_tag_covers_its_whole_declared_body() {
         body.len(),
         "premise: the header declares the body"
     );
-    assert_eq!(seen.domain, domain(1), "the domain block, {seen:?}");
+    assert_eq!(
+        seen.domain,
+        domain(1, header.epoch),
+        "the domain block, {seen:?}"
+    );
     assert!(
         seen.header_covered,
         "the canonical header bytes [0, 176), {seen:?}"
     );
     assert_eq!(
-        seen.covered, body,
-        "the covered body is the whole declared body, {seen:?}"
+        seen.covered, digest,
+        "a PUT DATA frame's covered body is the 16-byte digest of its body, {seen:?}"
     );
     assert_eq!(
         seen.admitted,
         [],
-        "a body changed under the kept header and tag is refused, {seen:?}"
+        "a PUT DATA body changed under the kept header and tag is refused, {seen:?}"
     );
 }

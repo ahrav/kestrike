@@ -36,7 +36,9 @@ use super::files::{at, decoded, quoted, replace_file, sha256, unflushed};
 use super::judging::{JUDGE_WAIT, Judges, Places, RECEIPT_BYTES, Sources, result, tree_sources};
 use super::settings::{Judge, Settings};
 use super::stopper::{self, POLL, STOP_WAIT, Stopper};
-use super::sweep::{CHECKPOINT_BYTES, Fault, LINE_BYTES, OUTPUT_BYTES, Plan, Sweep, Swept};
+use super::sweep::{
+    CHECKPOINT_BYTES, Fault, LINE_BYTES, OUTPUT_BYTES, Plan, Sweep, Swept, relative,
+};
 
 /// The variables of its own environment the harness passes to each campaign command, beside
 /// `CAMPAIGN_CGROUP_ROOT`.
@@ -501,16 +503,23 @@ impl Recorded<'_> {
 /// it holds.
 fn placed(value: &Value, places: &[(Text, Text)]) -> Value {
     match value {
-        Value::String(text) => {
-            let replaced = |text: Text, (from, to): &(Text, Text)| text.replace(from, to);
-            Value::String(places.iter().fold(text.clone(), replaced))
-        }
+        Value::String(text) => Value::String(relative(text, places)),
         Value::Array(items) => {
             Value::Array(items.iter().map(|item| placed(item, places)).collect())
         }
         Value::Object(object) => Value::Object(members(object, places)),
         other => other.clone(),
     }
+}
+
+/// For the run record's `error`, `error_of` applies `places` to `shown`, replaces each host value
+/// by its word and keeps the first 2,000 code points of that text.
+fn error_of(shown: &Text, places: &[(Text, Text)]) -> Text {
+    let placed = relative(shown, places);
+    cut(
+        &Text::from(crate::hook::unhosted(&placed.to_string())),
+        2000,
+    )
 }
 
 fn members(object: &Object, places: &[(Text, Text)]) -> Object {
@@ -895,6 +904,7 @@ impl Run<'_> {
             environ: &child,
             cgroup: self.cgroup,
             counted: &mut counted,
+            places: &recorded.places,
         };
         let complete = sweep.run(&mut swept).and_then(|complete| {
             let (staged, source) = (sha256(&plan.staged())?, sha256(&plan.campaign)?);
@@ -915,9 +925,10 @@ impl Run<'_> {
             notes.push((2, text!("run_scenario: ", LOCK_HELD)));
         }
         let complete = complete.unwrap_or_else(|fault| {
-            let error = cut(&fault.shown(), 2000);
-            notes.push((2, text!("run_scenario: the run stopped early: ", error)));
-            end.error = Some(error);
+            let shown = fault.shown();
+            let early = cut(&shown, 2000);
+            notes.push((2, text!("run_scenario: the run stopped early: ", early)));
+            end.error = Some(error_of(&shown, &recorded.places));
             false
         });
         process::mask(libc::SIG_BLOCK, &handled).map_err(failed)?;

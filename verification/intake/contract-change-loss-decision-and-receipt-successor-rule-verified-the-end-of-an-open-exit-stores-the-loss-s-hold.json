@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-loss-decision-and-receipt-successor-rule-verified-the-end-of-an-open-exit-stores-the-loss-s-hold",
+  "kind": "contract-change",
+  "changed": "loss-decision-and-receipt-successor-rule-verified changes in one clause, the exception that lets an exit that ended leave its receipt as a loss's. Receipt::succeeds admitted that change of cause with neither receipt held, so the hold of the loss took a write of its own, and for a receipt that an operator had released no such write stood: the end wrote the loss's receipt unheld beside an impaired peer, and the loss was created with no release once the peer read healthy. The rule now admits the hold in the write that changes the cause at the same attempt over an open receipt, and in no other: the write at the next attempt over a created receipt stays unheld, and an issued receipt still takes no change of cause. The harness's restated rule and its assertion on an ended exit follow, with one more cover for the held end. It read: \"an unheld owner-lost receipt may be followed by an open loss receipt, unheld and unreleased, at the same attempt where it stands open and at the next attempt where it records a created volume, and by none where it stands issued,\" It reads: \"an unheld owner-lost receipt may be followed by an open loss receipt, unreleased, at the same attempt where it stands open, held or unheld there, and unheld at the next attempt where it records a created volume, and by none where it stands issued,\".",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "loss-decision-and-receipt-successor-rule-verified",
+    "reason": "The record's invariant states the widened exception. The write that ends an open exit is the one write a released receipt has ahead of the loss's create, so the loss's hold beside an impaired peer is stored there or nowhere."
+  }
+}

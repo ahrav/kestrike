@@ -173,7 +173,7 @@ impl Hook for Witness {
 
 const FOREIGN: Failure = Failure::Violation(
     Obligation::Bytes,
-    "a GET returned bytes no upload of its key wrote",
+    rule!("a GET returned bytes no upload of its key wrote"),
 );
 
 const LIMITS: (

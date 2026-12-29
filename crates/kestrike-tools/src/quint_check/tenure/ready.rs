@@ -123,3 +123,8 @@ pub fn offered(recipe: &[String], waiting: &str) -> Vec<String> {
 /// stale preempt, the Report that withdraws `h1`, the seven steps of `h1`'s restart through the arm's Register,
 /// and the landing.
 pub const SEARCH_TURNS: usize = 10;
+
+pub const UNDOCUMENTED: [&str; 2] = [
+    "tenure-reclaim-afterDecidedPreempt",
+    "tenure-reclaim-afterDecidedPreempt-mutant-no-wait-on-decided-preempt",
+];

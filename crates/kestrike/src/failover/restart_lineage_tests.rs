@@ -2,14 +2,16 @@
 //! record and preempts another host's recorded holder, then reaches its fencing boundary at the bumped tenure.
 
 use super::tests::{
-    ARM, Card, Fault, Plant, below_the_empty_page, fences, holder, host, named_later_at,
-    named_later_of, own, restart, sample, shard_now, shard_record, standby_host, standby_pair,
-    store as seeded, volume_id, volume_record, with_plant, with_standby,
+    ARM, Card, Fault, Plant, below_the_empty_page, ending_later_at, fences, holder, host,
+    named_later_at, named_later_of, own, past_limit, restart, sample, shard_now, shard_record,
+    standby_host, standby_pair, store as seeded, volume_id, volume_record, with_plant,
+    with_standby,
 };
 use super::*;
 use crate::failover::records::{RecordedPair, VolumeState};
 use crate::failover::takeover::tests::{lineage_on, rewrite};
-use crate::storage::store::sim::{Arm, MemLog, Recorder, Request, Shared};
+use crate::storage::store::Refusal;
+use crate::storage::store::sim::{Arm, MemLog, Point, Recorder, Request, Shared, hooked};
 use crate::storage::store_tests::{client, shard};
 
 /// The commands of the arm over a Report #1 that lists no record of the own pair.
@@ -133,7 +135,6 @@ fn a_handoff_target_bumps_registers_rereads_and_preempts_the_recorded_predecesso
 /// rerun over the record either outcome left takes the arm at the next `E` and reaches FB.
 #[test]
 fn a_refused_or_unknown_bump_issues_no_register_or_preempt_and_the_rerun_takes_the_arm() {
-    use crate::storage::store::Refusal;
     for (arm, error) in [
         (None, StoreError::Refused(Refusal::Condition)),
         (Some(Arm::Timeout { commit: false }), StoreError::Unknown),
@@ -296,31 +297,14 @@ fn an_end_of_the_own_attach_after_the_register_refuses_the_arm_with_no_preempt()
     }
 }
 
-/// HOLD-UNDER-NAMED-SHARD at the arm's volume read: another shard's name that lands on the volume record after Report
-/// #1's volume reread and before the arm's preempt, here right after the Register, refuses at that read with no
-/// preempt. The read stands behind the arm's bump, so the refusal holds as every refusal there but a deposition
-/// does (DEVICE-FAILURE-HOLD): `Lineage::Confirm` of `Check::Volume(Trigger::VolumeState)`, no flip, and the
-/// bumped target as the recovery hint. The write changes the name alone: the attach entries, the pairs
-/// and the shard record stay as they were. The same write of no name or of the shard's own name preempts the
-/// predecessor and reaches the fencing boundary.
 #[test]
 fn another_shard_s_name_on_the_volume_record_after_the_register_refuses_the_arm_with_no_preempt() {
     let another = Shard::new(shard().get() + 1).unwrap();
-    for (named, preempts) in [(None, true), (Some(shard()), true), (Some(another), false)] {
+    for (named, preempts) in [(None, false), (Some(shard()), true), (Some(another), false)] {
         let store = seeded(shard_record(5), handed());
         let mut card = predecessor_holds();
         let writes = store.clone();
-        card.after_register = Some(Box::new(move |_| {
-            let mut writer = client(&writes);
-            let read = writer
-                .read::<VolumeRecord>(Key::Volume(volume_id()))
-                .unwrap();
-            let next = VolumeRecord {
-                shard: named,
-                ..read.value().clone()
-            };
-            writer.replace(&read, next).unwrap();
-        }));
+        card.after_register = Some(Box::new(move |_| super::tests::rename(&writes, named)));
         let ran = restart().run(&mut client(&store), &sample(), &mut card);
         let stored = client(&store)
             .read::<VolumeRecord>(Key::Volume(volume_id()))
@@ -401,6 +385,7 @@ fn an_own_entry_that_left_after_the_register_refuses_the_arm_with_no_preempt() {
                         host: host(),
                         pair: own(),
                         attach,
+                        limits: None,
                     });
                 });
             } else {
@@ -504,11 +489,67 @@ fn a_takeover_during_the_preempt_refuses_the_arm_after_report_two() {
         .count();
     assert_eq!(writes, 1, "the bump alone: no coverage page write");
 
-    let (result, _, _) = run(Some(Plant::NoFinalReread));
-    assert!(
-        result.is_ok(),
-        "control: with no reread after Report #2 the superseded arm reaches FB"
+    let (result, trace, _) = run(Some(Plant::NoFinalReread));
+    assert_eq!(
+        result.unwrap_err().check,
+        Check::Confirm(StoreError::Refused(Refusal::Condition)),
+        "control: with no reread after Report #2 the close alone refuses the superseded arm"
     );
+    let pages = (trace.iter())
+        .filter(|request| matches!(request, Request::Write(Key::Page(..), _)))
+        .count();
+    assert_eq!(
+        pages,
+        usize::from(shard_record(5).pages.get()),
+        "control: the superseded arm fenced every coverage page ahead of its close"
+    );
+}
+
+#[test]
+fn a_lineage_restart_closes_behind_its_last_page_fence_and_carries_the_read_its_close_returned() {
+    let store = seeded(shard_record(5), handed());
+    let (result, trace) = traced(&store, &mut predecessor_holds());
+    let restarted = result.unwrap();
+    assert!(restarted.lineage());
+    let written: Vec<Key> = (trace.iter())
+        .filter_map(|request| match request {
+            Request::Write(key, _) => Some(*key),
+            _ => None,
+        })
+        .collect();
+    let record = Key::Shard(shard());
+    let mut expected = vec![record];
+    expected.extend((0..shard_record(5).pages.get()).map(|page| Key::Page(shard(), page)));
+    expected.push(record);
+    assert_eq!(written, expected, "the bump, each page fence, the close");
+    let stored = client(&store).read::<ShardRecord>(record).unwrap();
+    assert_eq!(stored.value(), &shard_record(6));
+    assert_eq!(restarted.read(), &stored);
+}
+
+#[test]
+fn a_commit_between_a_lineage_restart_s_bump_and_its_close_leaves_it_held_with_no_tenure() {
+    let last_page = Key::Page(shard(), shard_record(5).pages.get() - 1);
+    for behind in [Key::Shard(shard()), last_page] {
+        let store = seeded(shard_record(5), handed());
+        let other = store.clone();
+        let commits = hooked(&store, behind, Point::AfterWrite, move || {
+            rewrite(&other, |record| record);
+        });
+        let mut client = Client::open(commits, MemLog::default()).unwrap();
+        let mut card = predecessor_holds();
+        let refused = restart()
+            .run(&mut client, &sample(), &mut card)
+            .expect_err("the close asks for the version that the arm's own bump returned");
+        let held = Refused {
+            check: Check::Confirm(StoreError::Refused(Refusal::Condition)),
+            flip: None,
+            recovery: Some(Target::of(&shard_record(6))),
+        };
+        assert_eq!(refused, held, "a commit behind the write of {behind:?}");
+        assert_eq!(card.log, UNLISTED, "{behind:?}");
+        assert_eq!(shard_now(&store), shard_record(6), "{behind:?}");
+    }
 }
 
 /// The handoff target's record at `E = 5`, naming a checkpoint of an earlier session in the layout's slot 1.
@@ -621,6 +662,50 @@ fn control_the_same_lineage_restart_over_a_record_the_layout_holds_completes() {
     }
 }
 
+/// The lineage arm applies the writer's LSN bound to the record from its last shard read. Under `narrow_writer`
+/// it refuses the replacement, whose first suffix ends at `NARROW_LIMIT + 2`, with `Lineage::Confirm` of
+/// `PastLimit`, `flip` `None` and the bumped tenure as the recovery hint. The device log ends at Report #2 and
+/// every coverage page keeps its seeded fence. With the guard dropped the same restart completes over the same
+/// replacement with every page fenced under its session.
+#[test]
+fn a_lineage_restart_judges_the_final_records_lsn_bound_before_its_warm_source() {
+    use crate::storage::store_tests::{NARROW_LIMIT, narrow_writer};
+    let crossed: fn(ShardRecord) -> ShardRecord =
+        |record| ending_later_at(record, 1, NARROW_LIMIT + 2);
+    let unfenced = fences(&seeded(named(), handed()));
+
+    let narrow = narrow_writer();
+    let (result, card, store) = restarted_with(Some(crossed));
+    let refused = result.expect_err("the narrow writer refuses the last read's record");
+    let confirmed = Check::Lineage(Lineage::Confirm(Box::new(Check::PastLimit(past_limit(6)))));
+    let held = Refused {
+        check: confirmed,
+        flip: None,
+        recovery: Some(Target::of(&shard_record(6))),
+    };
+    assert_eq!(refused, held);
+    assert_eq!(card.log, UNLISTED, "no command after Report #2");
+    assert_eq!(fences(&store), unfenced, "no coverage page is fenced");
+    drop(narrow);
+
+    let (result, card, store) = restarted_with(Some(crossed));
+    let restarted = result.expect("this build's writer completes on the same record");
+    assert!(restarted.lineage());
+    assert_eq!(restarted.session().target(), Target::of(&shard_record(6)));
+    assert_eq!(card.log, UNLISTED);
+    let fenced = vec![restarted.session().get(); usize::from(named().pages.get())];
+    assert_eq!(fences(&store), fenced);
+    let read = *restarted.read().value();
+    assert_eq!(read, shard_now(&store), "the last read's record");
+    assert_eq!(
+        (read.cut, read.ancestry.as_slice()[0].end),
+        (NARROW_LIMIT - 14, NARROW_LIMIT + 2)
+    );
+    assert_eq!(read.checkpoint, crossed(named()).checkpoint);
+    let warm = restarted.warm().map(|source| source.named());
+    assert_eq!(warm, read.checkpoint, "the warm source");
+}
+
 /// A Register, a lineage preempt, a Report #2 command or a Report #2 whose bytes fail the parse in the arm holds
 /// with no flip, names the bumped target and issues no later command. Each rerun reaches FB from the next `E`: through
 /// the arm again while the predecessor holds, and through the self preempt once the failed Report #2 followed a preempt
@@ -714,6 +799,7 @@ fn only_a_recorded_holder_of_another_host_takes_the_arm() {
         host: host(),
         pair: own(),
         attach,
+        limits: None,
     });
     let rows: [(&str, VolumeRecord, Vec<Registrant>, Check, bool); 3] = [
         (

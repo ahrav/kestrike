@@ -115,6 +115,7 @@ fn the_full_volume_file_passes_the_input_check_at_its_budget_and_the_cell_s_budg
             entries: 978_469,
         },
         nonce: 0,
+        format: None,
     };
     let pools = Arena::Cell.pools(&plan.shape).unwrap();
     let layout = plan.shape.admitted().unwrap();
@@ -128,7 +129,7 @@ fn the_full_volume_file_passes_the_input_check_at_its_budget_and_the_cell_s_budg
         planned((planner, &pools), &disk, of, &file, session_at(1, 0))
     };
     let envelope = warm(room.unwrap()).unwrap();
-    assert!(dry < envelope && envelope + history <= 1 << 29);
+    assert!(dry == envelope && envelope + history <= 1 << 29);
     assert!(
         lesser_room.unwrap() < dry,
         "the cell's budget refuses the dry charge"
