@@ -1960,7 +1960,10 @@ impl World {
 
     /// The verdict of the history of `group` beside the rows that name no object ([`World::key_groups`]). It holds for
     /// the whole history where [`World::damage_outside_reads`] does, which [`World::judged_history`] asserts: a group
-    /// lacks a reply to a GET of another group's object that closed the window of a later damage row.
+    /// lacks a reply to a GET of another group's object that closed the window of a later damage row. One order of
+    /// events parts the two as well: a mark ([`mark_first_restore`]) that lies between another tenure's drop of the cut
+    /// and a cold start is a cut record to the retention rules and ends the cold start's admission in the group's
+    /// history, where the whole history holds the restore in its place and passes.
     fn judged_group(&self, group: &[u8]) -> Result<Vec<Preserved>, Verdict> {
         preserved(&self.history(Some(group)))
     }
@@ -2067,9 +2070,9 @@ impl World {
 }
 
 /// Records in a key group's history the place of `tenure`'s first restore from `cut`, of an object the group does not
-/// hold ([`World::first_restores`]): a cut record that carries the tenure, which the retention rules read as the
-/// restore's place and as no restore. It takes its ordinal from the group's own script, where the restore stands
-/// among the world's events.
+/// hold ([`World::first_restores`]): a cut record that carries the tenure. The retention rules read it as the
+/// restore's place and as the tenure's use of the cut, and it restores no entry. It takes its ordinal from the
+/// group's own script, where the restore stands among the world's events.
 fn mark_first_restore(script: &mut Script, tenure: Tenure, cut: CutId) {
     script.in_tenure(Some(tenure));
     script.cut_recorded(EVIDENCE, cut);
