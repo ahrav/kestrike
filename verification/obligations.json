@@ -10104,7 +10104,7 @@
       "id": "fault-scenarios-have-correlated-witnesses-os-entropy-writer",
       "property": "fault-scenarios-have-correlated-witnesses",
       "transition": "frozen startup syscall and receipt case inventories",
-      "invariant": "all 21 OS, 32 entropy and 68 writer stage/prior rows produce their ordered syscall, byte, descriptor or writer-stage witness within declared ten-second deadlines and finite script bounds",
+      "invariant": "all 23 OS, 32 entropy and 68 writer stage/prior rows produce their ordered syscall, byte, descriptor or writer-stage witness within declared ten-second deadlines and finite script bounds",
       "job": "workspace",
       "tests": [
         "storage::os::fault_tests::every_frozen_os_case_has_an_ordered_syscall_witness",

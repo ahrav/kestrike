@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-fault-scenarios-have-correlated-witnesses-os-entropy-writer",
+  "kind": "contract-change",
+  "changed": "The invariant of the record fault-scenarios-have-correlated-witnesses-os-entropy-writer of verification/obligations.json counts 23 rows of the operating system's inventory where it counted 21. The inventory REQUIRED of crates/kestrike/src/storage/os/fault_tests.rs gained two rows, dont-fork-success and dont-fork-refused, the scripted cases of LinuxPlatform::advise_dont_fork of crates/kestrike/src/storage/os.rs, and the record's case every_frozen_os_case_has_an_ordered_syscall_witness runs them beside the 21 rows it held. The counts of the entropy rows and of the writer's stage and prior rows, the ten-second deadline and the script bounds stand, and so do the record's tests, its job and its reference.",
+  "property_action": {
+    "action": "none",
+    "reason": "The record states the contract it stated, over an inventory that is two rows longer. Its case every_frozen_os_case_has_an_ordered_syscall_witness compares the names it witnessed with REQUIRED in both directions, so a row that stands in one of the two lists alone fails it, and the helper of the two rows fails a name it holds no script for. Each of the two rows gives its ordered syscall witness as the 21 do: one advice of MADV_DONTFORK over the caller's base and length, the code the script gave returned, and the scripted answer of the page-size control path left unconsumed, inside the ten-second deadline. The cases dont_fork_success_gives_one_advice_over_the_callers_range and dont_fork_refusal_returns_the_kernels_code_and_asks_no_control_path of crates/kestrike/src/storage/os/fault_tests.rs hold each row by its name."
+  }
+}
