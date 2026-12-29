@@ -1002,6 +1002,10 @@ impl<P: Platform> Storage<P> {
         takes(self.pool.telemetry().kept_run(), units)
     }
 
+    pub(crate) fn names_runs(&self, names: bool) {
+        self.maintain.window().names_runs(names);
+    }
+
     pub fn maintain_due(&self) -> MaintainDue {
         let Some(pool) = self.live_pool() else {
             return MaintainDue::Now;
