@@ -1,8 +1,10 @@
-//! The fourteen calls whose form differs between the two trees that the module is built in, in this tree's form.
+//! The sixteen calls whose form differs between the two trees that the module is built in, in this tree's form.
 //! `host_form.start.rs` holds the same functions in the start commit's form. This tree's form alone holds cases: of the
-//! literal outcome that `mismatched` answers here, and of what `classes` and `reported` give of this tree's owner.
+//! literal answers that `endpoint` and `mismatched` give here, of the owner's road that `data_packets` opens, and of what
+//! `classes` and `reported` give of this tree's owner.
 
 use std::io::Write;
+use std::ops::Range;
 use std::path::Path;
 use std::thread::Scope;
 
@@ -20,7 +22,9 @@ use crate::host::serve::{Attachment, Endpoint, Handover};
 use crate::host::time_namespace::Source;
 use crate::host::{Duties, HostGate, Lane};
 use crate::net::ownership::Shard;
-use crate::net::{Datagrams, Keys, Kind, Owner, OwnerConfig, PacketPool, PutConfig};
+use crate::net::{
+    Datagrams, FragmentGeometry, Keys, Kind, Owner, OwnerConfig, PacketPool, PutConfig, RequestId,
+};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::{Client, Store, WatermarkLog};
 use crate::storage::{
@@ -146,6 +150,13 @@ pub(super) fn tenures<'t>(
     }
 }
 
+/// The data packets of the owner's receive pool, beside its reserve: the count from which this tree's owner lends a fill's
+/// packets to the device. The product's host plan gives a deployed owner no fewer at the same PUTs. The start commit's
+/// owner copies each fill, and its [`PutConfig`] counts no such packets.
+pub(super) fn data_packets(put: &PutConfig) -> u32 {
+    u32::try_from(put.lent_packets()).unwrap_or(u32::MAX)
+}
+
 /// The network side of the owner. The start commit's [`Endpoint`] lacks the member `body_check_cpus`. The tenure names no
 /// CPU in it, so the owner checks each body on its own thread, as the start commit's does.
 pub(super) fn endpoint<'k, 'm, 'a, T>(
@@ -160,6 +171,21 @@ pub(super) fn endpoint<'k, 'm, 'a, T>(
         receive,
         body_check_cpus: Vec::new(),
     }
+}
+
+/// The bytes of fragment `index` of a fill of `len` bytes, none ahead of the owner's READY and none behind the last
+/// fragment. The READY names the length of the first fragment, which is short where the owner lends the fill's packets to
+/// the device, and the product's client takes a fragment under that cut alone.
+pub(super) fn fragment<'m, T: Datagrams<'m>>(
+    client: &crate::net::Client<'m, T>,
+    fill: RequestId,
+    index: u32,
+    len: usize,
+) -> Option<Range<usize>> {
+    let (first, total) = (client.put_first(fill)?, len as u64);
+    let held = u64::from(index) < FragmentGeometry::cut_fragments(first, total);
+    let range = held.then(|| FragmentGeometry::cut_fragment(first, index, total))?;
+    Some(range.start as usize..range.end as usize)
 }
 
 /// The kind of the frame that ends a get which hits, where it is the last of its request's frames of that kind. The
@@ -196,7 +222,9 @@ pub(super) fn classes(put: &mut PutConfig, small: u32) -> [Option<u64>; 3] {
 
 /// The figures of the owner's report that `RECORD` states, by name and each as [`PutReport`](crate::net::PutReport) holds
 /// it. All are counted from the owner's start but for `room_waiters` and `record_waiters`, the fills that wait now, and
-/// `lends`, whether a fill of one extent takes the device's buffers by reference. Both forms name the same ones.
+/// `lends`, which the owner sets once at its start: whether its receive pool holds the data packets that its put
+/// configuration asks for lending. It says nothing of what the device then does with a fill's packets. Both forms name the
+/// same ones.
 pub(super) const REPORTED: &[&str] = &[
     "failed_publish",
     "failed_receive",
@@ -316,8 +344,63 @@ mod classed_tests {
     }
 }
 
-mod mismatched_tests {
+mod lent_tests {
+    use super::super::super::cell::ops::Op;
+    use super::super::client::Objects;
+    use super::super::client_tests::{SEED, frames, mixed, now_us, request, watched};
+    use crate::net::Kind;
+
+    /// The owner writes a fill of the largest class from the packets that brought it. Its READY frame says so: it names a
+    /// first fragment shorter than the others, and none where the owner copies the fill. The owner lends only where its
+    /// receive pool holds data packets for each PUT that it admits, so a pool that is one packet short fails here.
+    #[test]
+    fn the_owner_lends_a_fill_s_packets_to_the_device() {
+        let sized = mixed(4);
+        let objects = Objects {
+            seed: SEED,
+            classes: &sized.0.classes,
+        };
+        watched(&sized, &mut |turn| {
+            let mut client = turn.client.borrow_mut();
+            let mut arrived = frames(&client.net, 0).into_iter();
+            if let Some(ready) = arrived.find(|frame| frame.kind == Kind::PutReady) {
+                assert!(ready.offset > 0, "a fill that the owner copies: {ready:?}");
+                return true;
+            }
+            let now = now_us();
+            if client.ready() && client.in_flight() == 0 {
+                let fill = request(Op::Fill, 2);
+                client.start((now, now), fill, objects).unwrap();
+            }
+            let end = &mut |_, outcome, _| panic!("no READY: {outcome:?}");
+            client.turn(&mut || Some(now), end).unwrap();
+            false
+        });
+    }
+}
+
+mod literal_tests {
     use super::super::super::cell::ops::Outcome;
+    use super::super::client::PACKET_LEN;
+    use crate::net::owner_tests::{OWNER, packet_arena};
+    use crate::net::{Keys, PacketPool};
+    use crate::storage::PoolKind;
+
+    /// The start commit's owner has no other thread for the checks of a body than its own. Under a form that named a CPU
+    /// here, this tree's owner would check bodies on that CPU, and the two trees would not run the same work.
+    #[test]
+    fn the_endpoint_names_no_cpu_for_the_checks_of_a_body() {
+        let packets = packet_arena(2, PACKET_LEN);
+        let receive = PacketPool::new(&packets, PoolKind::PacketReceive, 1).unwrap();
+        let keys = Keys {
+            principals: &[],
+            entries: &[],
+            epoch: 1,
+            put: &[],
+        };
+        let endpoint = super::endpoint((OWNER, keys), (), &receive);
+        assert!(endpoint.body_check_cpus.is_empty());
+    }
 
     /// This tree's cell names the outcome, and the judge of the samples refuses a file that holds one. The module's other
     /// cases take the outcome from the form, so this one alone fails where the form answers another failure.

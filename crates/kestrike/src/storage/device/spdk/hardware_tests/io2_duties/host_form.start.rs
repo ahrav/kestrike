@@ -1,7 +1,8 @@
-//! The fourteen calls whose form differs between the two trees that the module is built in, in the start commit's form.
+//! The sixteen calls whose form differs between the two trees that the module is built in, in the start commit's form.
 //! The lay copies this file over `host_form.rs`, which holds the same functions in the measured tree's form.
 
 use std::io::Write;
+use std::ops::Range;
 use std::path::Path;
 use std::thread::Scope;
 
@@ -17,7 +18,9 @@ use crate::host::link::{Run, StatusCell};
 use crate::host::serve::{Attachment, Endpoint, Handover};
 use crate::host::{Duties, HostGate, Lane};
 use crate::net::ownership::Shard;
-use crate::net::{Datagrams, Keys, Kind, Owner, OwnerConfig, PacketPool, PutConfig};
+use crate::net::{
+    Datagrams, FRAGMENT_LEN, Keys, Kind, Owner, OwnerConfig, PacketPool, PutConfig, RequestId,
+};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::{Client, Store, WatermarkLog};
 use crate::storage::{
@@ -157,6 +160,12 @@ pub(super) fn tenures<'t>(
     }
 }
 
+/// The data packets of the owner's receive pool, beside its reserve: a window for each PUT, which this owner copies out of
+/// the packets.
+pub(super) fn data_packets(put: &PutConfig) -> u32 {
+    put.puts * put.window
+}
+
 /// The network side of the owner. This [`Endpoint`] names no CPU for the checks of a body: the owner makes them on its own
 /// thread.
 pub(super) fn endpoint<'k, 'm, 'a, T>(
@@ -170,6 +179,19 @@ pub(super) fn endpoint<'k, 'm, 'a, T>(
         transport,
         receive,
     }
+}
+
+/// The bytes of fragment `index` of a fill of `len` bytes, none behind the last one: each fragment but the last is
+/// [`FRAGMENT_LEN`] long on this wire, so the client is not asked.
+pub(super) fn fragment<'m, T: Datagrams<'m>>(
+    client: &crate::net::Client<'m, T>,
+    fill: RequestId,
+    index: u32,
+    len: usize,
+) -> Option<Range<usize>> {
+    let _ = (client, fill);
+    let start = index as usize * FRAGMENT_LEN as usize;
+    (start < len).then(|| start..len.min(start + FRAGMENT_LEN as usize))
 }
 
 /// The kind of the frame that ends a get which hits: this owner sends it behind the object's last DATA frame.

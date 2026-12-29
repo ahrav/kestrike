@@ -11,7 +11,8 @@
 //! host's device double, and the production bring-up, one `host::serve::turn_up` per owner turn of the round loop;
 //! a bring-up whose turn ends short of `Live` goes through `host::incarnation::settle`, its one cold fallback and
 //! its release, and one whose setup is refused ahead of its first turn is the cell's blocker and reaches no
-//! `settle` (`Fleet::rise`). Each host holds one supervisor core a volume (`supervised`): every incarnation of an owner process takes
+//! `settle`, a limit `Fleet::rise` states with what it leaves unshown. Each host holds one supervisor core a
+//! volume (`supervised`): every incarnation of an owner process takes
 //! its start from that core, and each status the fleet builds for the process carries the run the start gave. A
 //! standby's takeover in a host scenario (`hosts`) runs
 //! one view period of the standby branch of `begin` (`owners::stand_by`, `host::incarnation::standby`), whose
@@ -1620,7 +1621,7 @@ pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
 pub(crate) const IDENTITY_TAG: &[u8] =
-    b"fleet-v124-a-paused-host-s-clock-runs-on-and-a-flip-request-for-a-tenure-its-record-left-counts-apart-and-each-get-no-watch-judges-counts";
+    b"fleet-v125-a-cold-tenure-of-the-drawn-cycles-takes-the-standing-policy-and-no-capture-pass-by-time";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -4107,6 +4108,16 @@ struct Short {
 /// release drains the device behind the cell's close, so the capture's overflow is sampled once more behind it,
 /// with a deposed tenure's last `Commands` step, as `Serving::tear_down` samples them behind its drain. Returns
 /// what the fallback came to.
+///
+/// `serve::ended_short` dates the recovery part of a held final status at the reading it is given. The product
+/// gives the last reading the rise's turns took of their clock (`host::serve::bring_up`): an earlier turn's, or
+/// zero on a first turn, where the short turn ended ahead of its read, as a turn that ends on a label with no
+/// enrolled record or on a held-back first format does. The fleet gives the reading of the tenure's clock at
+/// this call, which is the time of the last round that stepped the tenure or that its paused host's clock ran
+/// through (`Serving::pause`), so an entry's recovery age can read
+/// greater by the rounds between those two readings. A round that steps the tenure between its short turn and
+/// this call polls the owner as well (`Serving::turn_owner`), so the final status and the fallback's verdict
+/// are built from the owner as the last such round left it.
 ///
 /// Where the clock-clear script selects the bring-up's shard and the bring-up's verdict holds on its load's cause,
 /// the planted clear ([`clear_behind_hold`]) runs ahead of the fallback, while the custody holds the owner whose
@@ -6674,17 +6685,32 @@ impl<'c> Fleet<'c> {
     /// cell's bounds. The duties' storage samples one fixed clock reading, so a suffix step certifies no block.
     ///
     /// The duties are built as a deployed owner's are, through `Duties::capturing` and `Duties::rolling` under
-    /// [`roll_cap`]. The capture policy follows the tenure's source. A tenure that attached cold, over a record that
+    /// [`roll_cap`]. Three choices come ahead of the tenure's source, in this order. A cell of [`Fleet::plain`]
+    /// gets the duties with neither builder. A cell of [`Fleet::capturing`] takes [`open_policy`] for every
+    /// tenure, in the drawn cycles as well. In a scenario whose duties take planned requests,
+    /// [`Fleet::planned_duties`] chooses the policy by whether the zone's wave has started. In every other case
+    /// the capture policy follows the tenure's source. A tenure that attached cold, over a record that
     /// named no checkpoint, owes its first publication from its open under any capture policy (`Duties::settle`),
     /// so the record names a checkpoint of that tenure and a later restart or takeover of the shard loads warm; it
-    /// takes [`open_policy`], whose time ceiling places its later passes. A tenure that loaded a named checkpoint
-    /// takes [`standing_policy`], whose time ceiling exceeds every run's duration. A cell of [`Fleet::capturing`] takes
-    /// [`open_policy`] for every tenure. With
-    /// the roll cap, a tenure whose capture start finds no free checkpoint slot rolls: its duties end
-    /// `Rerun(Planned)` and its process's next incarnation restarts the shard in place. A cell of [`Fleet::plain`]
-    /// gets the duties with neither builder. In a scenario whose duties take planned requests,
-    /// [`Fleet::planned_duties`] adds the capture policy, the link, the request intake and the roll cap, and the
-    /// storage clock follows the round ([`Fleet::advance_clocks`]).
+    /// takes [`open_policy`], whose time ceiling places its later passes, in each such scenario but the drawn
+    /// cycles. In [`Scenario::Cycles`] such a cold tenure takes [`standing_policy`], so its first pass is due at
+    /// its open and no later pass is due by time: the ceiling of [`open_policy`] is the time the run had run at
+    /// the open, and a pass it places inside another zone's outage commits the tenure's shard record there,
+    /// which the zone check reads as a change of a healthy zone.
+    /// Where such a tenure's first pass wrote a unit and its Publish then did not commit, the retry waits for the
+    /// ceiling (`Duties::finish`), which no run reaches under the standing policy, so the record would name no
+    /// checkpoint of the tenure; the drawn cycles restart no host of a volume loss's zone behind the loss, so no
+    /// drawn run loads from that record. A tenure that loaded a named checkpoint takes [`standing_policy`], whose
+    /// time ceiling exceeds every run's duration. With the roll cap, a capture start that finds
+    /// no free checkpoint slot makes the tenure's roll due (`Duties::bound_refused`): a roll that starts and
+    /// runs to its end ends the duties `Rerun(Planned)`, and the process's next incarnation restarts the shard
+    /// in place. A tenure that owes a replacement checkpoint, one whose warm load holds every fill past the open
+    /// of its suffix log, or one whose record names no checkpoint, with no `Publish` unsettled, when no slot is
+    /// left, ends `Rerun(Withdrawn)` at that refusal instead (`Duties::unreplaced`), where the refused start is no
+    /// planned one and `closed_to_writes` does not hold of the owner: its authority is neither withdrawn nor
+    /// closed, its readiness is `Live`, and it is neither lost nor poisoned. In a scenario whose duties
+    /// take planned requests, [`Fleet::planned_duties`] adds the capture policy, the link, the request intake and
+    /// the roll cap, and the storage clock follows the round ([`Fleet::advance_clocks`]).
     fn duties_of<'w>(
         &self,
         at: usize,
@@ -6742,7 +6768,8 @@ impl<'c> Fleet<'c> {
             return self.planned_duties(at, serving, duties);
         }
         let now_us = serving.turn * ROUND_US;
-        let policy = match at_open || serving.restores.is_none() {
+        let cold = serving.restores.is_none() && self.config.scenario != Scenario::Cycles;
+        let policy = match at_open || cold {
             true => open_policy(now_us),
             false => standing_policy(now_us),
         };
@@ -7703,9 +7730,14 @@ fn capture_policy(ceiling_ns: u64, start_ns: u64) -> crate::storage::CapturePoli
 /// The capture policy of a tenure that opens at `now_us`: a time ceiling of `now_us` from a start of zero, due at
 /// the open, which places the first pass of a tenure that loaded a named checkpoint, and due again once the tenure
 /// has served as long as the run had run when it opened. A cold tenure's first pass is due at its open whatever the
-/// ceiling (`Duties::settle`), and the ceiling places its later passes. The volume's layout holds three checkpoint
-/// slots and a tenure writes each slot at most once, so the tenure's fourth start finds no free slot and makes its
-/// roll due.
+/// ceiling (`Duties::settle`), and the ceiling places its later passes. A cold tenure of the drawn cycles in a
+/// cell of neither [`Fleet::plain`] nor [`Fleet::capturing`] takes [`standing_policy`] in its place
+/// ([`Fleet::duties_of`]). The volume's layout holds three checkpoint slots. A capture start that is refused for
+/// no free slot (`PossiblyNamed::free_slot`) makes the tenure's roll due. A plain run of [`Scenario::LostAlone`]
+/// ends on the replacement's first tenure; the case
+/// `a_replacement_s_first_tenure_rolls_at_its_fourth_capture_start_and_restarts_warm` brings that tenure to the
+/// refusal at its fourth start under three controls of its own: it owes a publication at each due ceiling, fails
+/// one metadata write of the fresh tenure and holds the scenario's script open until the roll.
 fn open_policy(now_us: u64) -> crate::storage::CapturePolicy {
     capture_policy(now_us.saturating_mul(1_000).max(1), 0)
 }
@@ -7714,7 +7746,9 @@ fn open_policy(now_us: u64) -> crate::storage::CapturePolicy {
 const STANDING_CEILING_NS: u64 = 1 << 50;
 
 /// The capture policy of a tenure that opens at `now_us` over a checkpoint its load restored: a time ceiling of
-/// [`STANDING_CEILING_NS`] from its open, which exceeds every run's duration.
+/// [`STANDING_CEILING_NS`] from its open, which exceeds every run's duration. A cold tenure of the drawn cycles
+/// in a cell of neither [`Fleet::plain`] nor [`Fleet::capturing`] takes it as well ([`Fleet::duties_of`]): its
+/// open makes its first pass due, and no later pass is due by time.
 fn standing_policy(now_us: u64) -> crate::storage::CapturePolicy {
     capture_policy(STANDING_CEILING_NS, now_us.saturating_mul(1_000))
 }

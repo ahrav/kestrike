@@ -536,9 +536,9 @@ where
     let volume = VolumeId::new(&local.binding.volume).ok_or_else(|| Cut::new("binding: volume"))?;
     let instance =
         InstanceId::new(&local.binding.instance).ok_or_else(|| Cut::new("binding: instance"))?;
-    let windows = config.put.puts * config.put.window;
+    let data = host_form::data_packets(&config.put);
     // The fixture's arena panics where it does not map.
-    let packets = contain(|| owner_tests::packet_arena(windows + config.batch, PACKET_LEN));
+    let packets = contain(|| owner_tests::packet_arena(data + config.batch, PACKET_LEN));
     let packets = packets.map_err(|_| Cut::new("packets: the arena does not map"))?;
     let receive = PacketPool::new(&packets, PoolKind::PacketReceive, config.batch)
         .map_err(|error| Cut::new(format!("packets: {error:?}")))?;
