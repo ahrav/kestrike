@@ -2425,10 +2425,16 @@ A whole file follows, this guide's one example of it, with the paths of
 [Deployment](#deployment). It states the twelve fields that every file
 holds, and in `owner` its six: a file that lacks one of them is refused
 with `missing field` and the field's name. `region`, `table`, `writer`,
-`zone` and `name` are the site's, `report_period_us` is the sealing period
-that the zone's host report producers run with, and `owner` repeats the
-bounds that the zone's owner processes run with, so the example's values
-pass the checks and are no values of a deployment. Its `pages` is the
+`zone` and `name` are the site's and `report_period_us` is the sealing
+period that the zone's host report producers run with, so the example's
+values for them pass the checks and are no values of a deployment. `owner`
+repeats the bounds that the zone's owner processes run with, in the
+owners' microseconds: the example's four times are a window of 10 s, a
+Report period of 1 s, a Report deadline of 100 ms and a clock error of
+1 ms, a set that an owner serves under while its volume answers each
+Report inside 100 ms
+([The serving bounds of an owner](../sizing.md#the-serving-bounds-of-an-owner)
+states what each of them decides). Its `pages` is the
 table's rule for a
 zone of up to 800 volumes.
 
@@ -2448,10 +2454,10 @@ zone of up to 800 volumes.
   "owner": {
     "registrant_max": 8,
     "retry_max": 2,
-    "window": 36,
-    "report_deadline": 10,
-    "report_period": 20,
-    "clock_error": 5
+    "window": 10000000,
+    "report_deadline": 100000,
+    "report_period": 1000000,
+    "clock_error": 1000
   }
 }
 ```
