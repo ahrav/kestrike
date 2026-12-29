@@ -23,7 +23,7 @@ const FLAGS: &str = "--owners --run --cycle --workload --commit --executable --r
 const UNIT: &str = "--unit takes DIR=SERIAL, with a SERIAL of 1 to 20 printable ASCII characters \
                     with no space and no =, or a volume ID";
 
-const USAGE: &str = "\
+pub(super) const USAGE: &str = "\
 usage: measure-host judge --owners N --unit DIR=SERIAL [--unit DIR=SERIAL]... --run RUN --cycle CYCLE
          --workload FILE --commit COMMIT --executable SHA256 --record FILE [--generator-ppm PPM]
          [--burst-s N] [--burst-bytes N]

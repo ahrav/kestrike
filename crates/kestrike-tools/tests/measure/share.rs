@@ -232,13 +232,17 @@ impl Made {
             )
         });
         let rungs = rungs.collect::<Vec<_>>().join(", ");
+        let settled = self.settled(payload * self.drives);
+        let settled = match paced {
+            true => swapped(settled, "\"burst_s\": 20", "\"burst_s\": 0"),
+            false => settled,
+        };
         format!(
             "{{{}, \"condition\": {{\"name\": \"as-found\"}}, \
-             \"split\": {{\"workload_sha256\": \"{digest}\"}}, \"length\": {}, {}, \
+             \"split\": {{\"workload_sha256\": \"{digest}\"}}, \"length\": {}, {settled}, \
              \"rungs\": [{rungs}]}}",
             self.machine("point"),
-            self.length(),
-            self.settled(payload * self.drives)
+            self.length()
         )
     }
 
@@ -1678,6 +1682,15 @@ fn a_raw_side_is_held_to_what_fio_offered_and_to_a_condition_it_made_itself() {
     };
     let reasons = ["condition: fresh", "condition: preconditioned"];
     refused("unlike", &reasons, &edited("hit", "half", made));
+    let burst: Edit = |name, text| match name {
+        "raw-3" => swapped(text, "\"burst_s\": 0", "\"burst_s\": 20"),
+        _ => text,
+    };
+    let reasons = [
+        "the raw side of pair 4 left out a burst of 20 seconds, unstated bytes by raw-3",
+        "the cache side counts its whole steady",
+    ];
+    refused("unlike", &reasons, &edited("hit", "half", burst));
 }
 
 #[test]
@@ -1894,8 +1907,9 @@ fn two_pairs_at_the_cache_s_own_fault_give_no_verdict_and_two_at_another_s_do() 
             }
         };
     }
-    let own: [(&str, Edit); 5] = [
+    let own: [(&str, Edit); 6] = [
         ("missing", worded!("missing")),
+        ("serving", worded!("serving")),
         ("judge", worded!("judge")),
         ("idle", worded!("idle")),
         ("apart", worded!("apart")),
@@ -1924,10 +1938,11 @@ fn two_pairs_at_the_cache_s_own_fault_give_no_verdict_and_two_at_another_s_do() 
             ],
         );
     }
-    let others: [(&str, Edit); 4] = [
+    let others: [(&str, Edit); 5] = [
         ("generator", worded!("generator")),
         ("stale", worded!("stale")),
         ("doubled", worded!("doubled")),
+        ("another-drive", worded!("another-drive")),
         ("cut", |name, text| match name {
             "cache-state-3" | "cache-state-4" => swapped(text, "\"exit\": 0", "\"exit\": 1"),
             _ => text,

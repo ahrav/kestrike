@@ -12,7 +12,7 @@ const UNTRUSTED: &str = "segment-untrusted";
 const RAW_BAND: [f64; 2] = [0.85, 1.15];
 const MEAN_BAND: [f64; 2] = [0.97, 1.05];
 const OWN_VOIDS_MOST: usize = 1;
-const OWN_WORDS: [&str; 5] = ["missing", "judge", "queue", "idle", "apart"];
+const OWN_WORDS: [&str; 6] = ["missing", "serving", "judge", "queue", "idle", "apart"];
 const CALL_WORDS: [&str; 5] = ["doubled", "another-drive", "stale", "unlike", "generator"];
 
 pub(super) struct Void {
@@ -258,6 +258,24 @@ impl Series {
         clock(side) && sides.any(|side| matches!(cut(side), Ok(None)) && !clock(side))
     }
 
+    /// The figures of a paced load compare the raw side's whole run with the cache's whole phase.
+    fn whole_run(&self, of: &str, raw: &Side) -> Result<(), Refusal> {
+        let own = settings::left_out(&raw.record, "settled").map_err(unread)?;
+        let own = own.filter(|_| self.load != Load::Saturation);
+        let none = ["0", "unstated"].map(|seconds| settings::burst(seconds, "unstated"));
+        match own.filter(|(_, burst)| !none.contains(burst)) {
+            None => Ok(()),
+            Some((_, burst)) => {
+                let (name, phase) = (&raw.record.name, self.phase().1);
+                let why = format!(
+                    "{of} left out a burst of {burst} by {name}, and the cache side counts its \
+                     whole {phase}"
+                );
+                Err(refusal("unlike", why))
+            }
+        }
+    }
+
     fn compared(
         &self,
         (at, pair): (usize, &Pair),
@@ -271,6 +289,7 @@ impl Series {
             && whole(raw).map_err(unread)?
         {
             sides.push((raw, settings::raw(name("raw"), raw, self).map_err(unread)?));
+            self.whole_run(&name("raw"), raw)?;
         }
         if let Some(Cache { side: cache, .. }) = &pair.cache
             && whole(cache).map_err(unread)?
@@ -449,3 +468,7 @@ impl Series {
         }))
     }
 }
+
+#[cfg(test)]
+#[path = "pairs_tests.rs"]
+mod tests;

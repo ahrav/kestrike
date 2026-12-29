@@ -5184,7 +5184,8 @@ without words prints the rows, the states, the words of a void pair and of a ref
   behind a condition record of its own, with the series' `burst_s` left out and no drive under half of an even
   share. The point runs at the shape of the slowest drive's climb, and `climbed` lists each drive's own.
 - `half` and `ninety` hold the workload's rate to that share of the ceiling within 1 percent, and the mix at
-  `saturation` to 1.10 of it beside an unpaced raw side.
+  `saturation` to 1.10 of it beside an unpaced raw side. A raw side of `half` or `ninety` that left out a burst
+  of its own is refused as `unlike`: the cache side counts its whole phase.
 - Name the series of two builds in one call to see a change: each row then holds both, the first named ahead.
   The loads of one build also belong in one call, since a paced row takes its `limit` from the saturation's.
 - `ratio` compares the cache with the raw side of its own pair, and `share` with the ceiling. Read the states:
@@ -5196,7 +5197,7 @@ without words prints the rows, the states, the words of a void pair and of a ref
 - A fault of one run voids its pair, and a row under ten whole pairs reads `no verdict`. So does a row behind two
   pairs in which the cache's own side was at fault, whatever word names the pair: absent beside a raw side, but not
   where that side ran first and was cut; cut, late, failed or idle; short beside a raw side that ran whole; or
-  refused by `judge` as `missing`, `judge`, `queue`, `idle` or `apart`. Such a void has the cache's word and reason,
+  refused by `judge` as `missing`, `serving`, `judge`, `queue`, `idle` or `apart`. Such a void has the cache's word and reason,
   whatever the raw side did. A side that reads `segment-untrusted` counts among them where it failed, was idle or was
   short beside a whole raw side, and not for being late. A cache that fails its slow runs would else be judged by its
   fast ones. The other refusals of `judge` are faults of the call or of the harness.
