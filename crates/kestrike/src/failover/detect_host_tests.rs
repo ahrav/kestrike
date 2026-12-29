@@ -2327,14 +2327,11 @@ fn a_lapsed_dead_reply_leaves_a_gray_quorum_its_second_class() {
     );
 }
 
-/// SELF-SUSPICION through the census: with the threshold at two, two of three tracked peers suspected at one tick
-/// leave a self-suspicion deadline, so the census reports the dwell left at the last tick, the detector fields read
-/// it as positive, and no nomination is published. With the threshold at three the same history suspects no self:
-/// the dwell reads 0 and both targets publish. Reading the census changes no detector state.
-#[test]
-fn the_census_reports_self_suspicion_and_the_nominations_published() {
+/// Drives one history of two silent peers among three for each `(threshold, self_suspects)`: a detector that suspects
+/// itself at `threshold` suspected peers, judged as one that does so at two where `self_suspects`.
+fn two_silent_peers_of_three(detectors: &[(usize, bool)]) {
     let records = [record(1, 11, 2), record(2, 12, 2), record(3, 14, 2)];
-    for (threshold, self_suspects) in [(2, true), (3, false)] {
+    for &(threshold, self_suspects) in detectors {
         let mut b = bounds();
         b.self_suspect = threshold;
         let mut w = watch_with(&records, b);
@@ -2361,6 +2358,11 @@ fn the_census_reports_self_suspicion_and_the_nominations_published() {
         let before = w.snapshot();
         let census = w.census();
         assert_eq!(w.snapshot(), before, "reading the census changes nothing");
+        assert_eq!(
+            published,
+            if self_suspects { 0 } else { 2 },
+            "threshold {threshold}: a detector publishes both targets, and none while it suspects itself"
+        );
         let left = if self_suspects { 20 } else { 0 };
         assert_eq!(
             census,
@@ -2372,7 +2374,6 @@ fn the_census_reports_self_suspicion_and_the_nominations_published() {
             },
             "threshold {threshold}"
         );
-        assert_eq!(published, if self_suspects { 0 } else { 2 });
         tick(&mut w, last + H);
         assert!(w.published().is_empty(), "a later tick publishes nothing");
         if self_suspects {
@@ -2411,6 +2412,24 @@ fn the_census_reports_self_suspicion_and_the_nominations_published() {
             )
         );
     }
+}
+
+/// SELF-SUSPICION through the census: with the threshold at two, two of three tracked peers suspected at one tick
+/// leave a self-suspicion deadline, so the census reports the dwell left at the last tick, the detector fields read
+/// it as positive, and no nomination is published. With the threshold at three the same history suspects no self:
+/// the dwell reads 0 and both targets publish. Reading the census changes no detector state.
+#[test]
+fn the_census_reports_self_suspicion_and_the_nominations_published() {
+    two_silent_peers_of_three(&[(2, true), (3, false)]);
+}
+
+/// The planted detector does not suspect itself at the two silent peers, since its threshold stands at three.
+#[test]
+#[should_panic(
+    expected = "threshold 3: a detector publishes both targets, and none while it suspects itself"
+)]
+fn negative_control_a_detector_that_does_not_suspect_itself_publishes() {
+    two_silent_peers_of_three(&[(3, true)]);
 }
 
 pub(crate) const DECLARED: Reading = Reading::Dead(Failure::Declared);

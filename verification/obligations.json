@@ -15413,7 +15413,16 @@
         "failover::detect::tests::publishes_nomination_only",
         "failover::report::headroom::tests::an_occupied_attachment_slot_refuses_a_new_attach"
       ],
-      "controls": [],
+      "controls": [
+        {
+          "test": "failover::report::headroom::tests::a_full_or_missing_recovery_gauge_refuses_headroom",
+          "violation": "the planted source admits a host with unknown recovery headroom"
+        },
+        {
+          "test": "failover::detect::tests::negative_control_a_detector_that_does_not_suspect_itself_publishes",
+          "violation": "threshold 3: a detector publishes both targets, and none while it suspects itself"
+        }
+      ],
       "reference": "the standby census fixtures and the detector's scripted heartbeats and probe replies; the control runs inside its witness as an in-test computation: a source that reads a missing recovery input as a known zero admits the candidate; no production caller samples the headroom or reads the census on this revision"
     },
     {
