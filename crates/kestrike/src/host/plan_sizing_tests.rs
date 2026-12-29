@@ -888,6 +888,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
         work(DeviceKind::Hdd)
     ));
     page.states(&format!(
+        "An owner short of room, with fewer than half its floor of free slots or of free units left or no free \
+         run as long as the one it keeps, bounds that run at {} objects: past them each call evicts one marked \
+         object, which its next reader misses.",
+        grouped(crate::storage::HAND_SPREAD as u64)
+    ));
+    page.states(&format!(
         "On a simulated device, a full owner of 1,000,000 objects of 4,096 bytes that took 27,500 puts a \
          second while its gets read each object soon after its put met such a run each time the hand came \
          round. At the least work a turn it made no room for 178 ms at a turn of 20 microseconds, past the \

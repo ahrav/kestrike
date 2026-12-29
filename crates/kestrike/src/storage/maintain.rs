@@ -1394,6 +1394,7 @@ impl<P: Platform> Storage<P> {
                     }
                     admit => admit,
                 };
+                self.maintain.sweep.press(read.pressed());
                 report.domain = Some(read);
                 admit
             };

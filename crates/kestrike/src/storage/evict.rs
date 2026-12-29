@@ -25,6 +25,21 @@
 //!
 //! Retained members keep their visited bit and their place. A word with a
 //! reserved bit set panics under the gate and poisons it.
+//!
+//! Spread. At zero places the selection counts its visits since it last
+//! named a candidate whose visited bit was clear. From [`SPREAD`] such visits
+//! on, while the Headroom stage's last reading of the domain was a pressed
+//! one, each selection walks half the visits its allowance funds, and where
+//! that walk ends on its bound with no candidate the hand names the member
+//! it stands at, if that member is read, unflagged and at `refs == 1`: the
+//! visit clears the bit and the member is the candidate. Where that member
+//! is among the newest the hand turns at, the hand returns to the tail as it
+//! does at an unread one and the visit names nothing. The count returns to
+//! zero with the next candidate whose bit was clear, so the hand passes a
+//! shorter run of read members as SIEVE does, as it passes every run while
+//! the domain is not pressed, and past the spread the calls that cross a
+//! longer run under pressure each name a candidate.
+//!
 //! After the passes the call reports `blocked_by_readers_or_io`, as it does
 //! when the domain has no member, the volume's free units sit at or below
 //! the clean reserve `R` plus the escrow `U` of units promised to builders,
@@ -235,6 +250,9 @@ pub(crate) struct EvictReport {
     pub units: usize,
     pub scanned: usize,
     pub window: Option<Stepped>,
+    /// The chosen candidate is a read member the hand named past its [`SPREAD`]: the selection cleared its
+    /// visited bit and counted the clearing.
+    pub past_spread: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -715,6 +733,8 @@ impl Victim {
 /// If the hand's candidate tests fail, [`walk`] starts with the queue hand
 /// present on entry to `select`, and its counts add to the report values
 /// present then. A choice sets `ahead` to the member the hand then names.
+/// Past the [`SPREAD`] the walk takes half of `visits`, and [`name_read`]
+/// visits the member such a walk ends at.
 #[inline(always)]
 fn select(
     tables: &mut Tables<'_>,
@@ -741,6 +761,7 @@ fn select(
             tables.queue().set_hand(newer);
             prefetch_after_selection(tables, live, slot, newer);
             report.visited += 1;
+            newest.sweep.named();
             return Some(victim);
         }
         if current & VISITED != 0 && candidate(current & !VISITED) && visits >= 2 && others {
@@ -762,31 +783,80 @@ fn select(
                 prefetch_after_selection(tables, live, next as usize, rest);
                 report.visited += 2;
                 report.cleared += 1;
+                newest.sweep.named();
                 return Some(victim);
             }
         }
     }
-    let walked = walk(tables.queue(), live.records(), (visits, ordered), newest);
+    let past = newest.sweep.names_read() && !ordered;
+    let funded = if past { visits / 2 } else { visits };
+    let walked = walk(tables.queue(), live.records(), (funded, ordered), newest);
     let kept = walked.held + walked.unpublished + walked.detached_seen + walked.newest;
     report.visited += walked.visited;
     report.cleared += walked.visited - kept - usize::from(walked.found.is_some());
     report.held += walked.held;
     report.unpublished += walked.unpublished;
     report.detached_seen += walked.detached_seen;
-    report.budget_exhausted |= walked.budget_exhausted;
-    report.blocked_by_readers_or_io |= walked.passes_spent;
     if let Some((slot, incarnation, newer)) = walked.found {
         let victim = Victim::read(live, slot, incarnation);
         *ahead = newer;
         prefetch_after_selection(tables, live, slot, newer);
+        newest.sweep.named();
         return Some(victim);
     }
+    newest.sweep.pass(walked.visited);
+    if past && walked.budget_exhausted && funded < visits {
+        report.visited += 1;
+        if let Some(victim) = name_read(tables, live, newest, ahead) {
+            report.cleared += 1;
+            report.past_spread = true;
+            return Some(victim);
+        }
+    }
+    report.budget_exhausted |= walked.budget_exhausted;
+    report.blocked_by_readers_or_io |= walked.passes_spent;
     // No member, or every member detached on sighting: nothing to select.
     if tables.queue().members_len() == 0 {
         let claimable = super::reserve::claimable_units(tables, live);
         report.blocked_by_readers_or_io |= claimable == 0 && tables.domain.detached > 0;
     }
     None
+}
+
+/// Past the [`SPREAD`], the hand names the member it stands at where a read marked that member and nothing else
+/// keeps it: the visit clears the visited bit, moves the hand to the member's head-side neighbour and sets
+/// `ahead` to it, as a choice of [`select`] does. Where [`Newest::turns`] names that member, the hand returns to
+/// the tail, as [`walk`] returns it at an unread candidate there, and the visit names nothing: the members the
+/// round has cleared stand from the tail on. A member that a lease, an unpublished object or a parked retirement
+/// keeps, and one whose visited bit is clear, stays where it is for the next walk.
+#[inline(always)]
+fn name_read(
+    tables: &mut Tables<'_>,
+    live: &Pool,
+    newest: Newest<'_>,
+    ahead: &mut u32,
+) -> Option<Victim> {
+    let at = tables.queue().start();
+    if at == POLICY_NONE {
+        return None;
+    }
+    let slot = at as usize;
+    let record = &live.records()[slot];
+    let current = record.ident.load(Ordering::Relaxed);
+    if !clearable(current) {
+        return None;
+    }
+    if newest.turns(tables.domain, at) {
+        newest.restart(&mut tables.queue());
+        return None;
+    }
+    record.ident.fetch_and(!VISITED, Ordering::Relaxed);
+    let newer = record.prev();
+    let victim = Victim::read(live, slot, word::incarnation(current));
+    *ahead = newer;
+    tables.queue().set_hand(newer);
+    prefetch_after_selection(tables, live, slot, newer);
+    Some(victim)
 }
 
 /// [`select`] for a discretionary victim, whose whole charge fits the
@@ -1065,6 +1135,17 @@ const VICTIMS_A_MEMBER: u64 = 4;
 
 const PREVIEW_LINKS: usize = 64;
 
+/// The hand's spread: the visits a selection may spend, since the last candidate whose visited bit was clear,
+/// before the hand names a read member of a pressed domain. Up to the spread, and while the domain is not
+/// pressed, the selection is SIEVE's. Past it, under pressure, each selection walks half the visits its allowance
+/// funds and, where that walk ends on its bound with no candidate, names the member the hand then stands at
+/// though a read marked it, so the calls that cross a longer run of read members each make room and the time a
+/// fill waits for the hand is bounded by the spread and not by the domain's members.
+/// The two-handed clock bounds the same wait by the distance between its hands (Leffler, McKusick, Karels and
+/// Quarterman, *The Design and Implementation of the 4.3BSD UNIX Operating System*, 1989, the pageout daemon's
+/// page replacement).
+pub(crate) const SPREAD: usize = 1 << 14;
+
 #[derive(Clone, Copy)]
 struct Newest<'a> {
     steps: &'a [AtomicU64],
@@ -1144,6 +1225,12 @@ pub(super) struct SweepWords {
     start: AtomicU64,
     victims: std::sync::atomic::AtomicU32,
     loaded: AtomicU64,
+    /// Members the hand has visited since a selection last named a candidate whose visited bit was clear,
+    /// saturating. The selection hold writes it, so it has one writer at a time.
+    passed: std::sync::atomic::AtomicU32,
+    /// Whether the Headroom stage's last reading of the domain was a pressed one. The stage writes it under
+    /// the selection hold of the step that reads it.
+    pressed: std::sync::atomic::AtomicBool,
 }
 
 impl SweepWords {
@@ -1152,7 +1239,33 @@ impl SweepWords {
             start: AtomicU64::new(0),
             victims: std::sync::atomic::AtomicU32::new(0),
             loaded: AtomicU64::new(0),
+            passed: std::sync::atomic::AtomicU32::new(0),
+            pressed: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// Records whether the Headroom stage read the domain pressed.
+    pub(super) fn press(&self, pressed: bool) {
+        self.pressed.store(pressed, Ordering::Relaxed);
+    }
+
+    /// Whether a selection names a read member: the domain was read pressed, and the hand has visited
+    /// [`SPREAD`] members or more since a selection last named an unread candidate.
+    fn names_read(&self) -> bool {
+        self.pressed.load(Ordering::Relaxed)
+            && self.passed.load(Ordering::Relaxed) as usize >= SPREAD
+    }
+
+    /// Counts `visits` visits of a walk that named no candidate.
+    fn pass(&self, visits: usize) {
+        let visits = u32::try_from(visits).unwrap_or(u32::MAX);
+        let passed = self.passed.load(Ordering::Relaxed).saturating_add(visits);
+        self.passed.store(passed, Ordering::Relaxed);
+    }
+
+    /// A selection named a candidate whose visited bit was clear.
+    fn named(&self) {
+        self.passed.store(0, Ordering::Relaxed);
     }
 
     fn read(&self) -> Sweep {

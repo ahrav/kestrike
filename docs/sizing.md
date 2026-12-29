@@ -148,8 +148,11 @@ most 4 times the storage's least work on `nvme`, 6 times on `hdd` and the least 
 readers come back to most of what is stored. A get marks the object it
 reads. The eviction hand clears a mark and passes on, so an object that was
 read since the hand's last round stays for one more round, and the hand
-evicts nothing while it crosses a run of marked objects. On a simulated
-device, a full owner of 1,000,000 objects of 4,096 bytes that took 27,500
+evicts nothing while it crosses a run of marked objects. An owner short of
+room, with fewer than half its floor of free slots or of free units left or
+no free run as long as the one it keeps, bounds that run at 16,384 objects:
+past them each call evicts one marked object, which its next reader misses.
+On a simulated device, a full owner of 1,000,000 objects of 4,096 bytes that took 27,500
 puts a second while its gets read each object soon after its put met such a
 run each time the hand came round. At the least work a turn it made no room
 for 178 ms at a turn of 20 microseconds, past the 60 ms a put waits; at 4

@@ -28,7 +28,7 @@ use super::config::StorageConfig;
 use super::device::BufferArena;
 use super::evict::{
     COMMIT_TRIES, Commit, EvictError, EvictReport, INTERPOSE_BEFORE_COMMIT, SELECT_CONTROLS,
-    SELECT_MIN, SELECT_PER_VISIT,
+    SELECT_MIN, SELECT_PER_VISIT, SPREAD,
 };
 use super::gate::GateError;
 use super::lookup_tests::hit_key;
@@ -2320,4 +2320,160 @@ fn a_mark_the_commit_parked_applies_at_the_call_s_end_once_the_gate_is_free() {
     let (members, _, _, in_flight) = domain(storage);
     assert_eq!((members, in_flight), (vec![other], 1));
     assert_eq!(victim(&evict(storage)), Some(other));
+}
+
+/// `members` residents on a storage no step has walked, published in the order of the returned slots, so
+/// the hand starts at the first of them. Each was read once since, but for the members `unread` names by
+/// their place in that order.
+fn read_residents(members: usize, unread: &[usize]) -> (Storage<TestPlatform>, Vec<usize>) {
+    let storage = ready(members);
+    let mut reader = storage.register().unwrap();
+    let slots = (0..members)
+        .map(|member| {
+            let mut key = [0; 32];
+            key[..8].copy_from_slice(&(member as u64).to_le_bytes());
+            key[31] = 0x5a;
+            let id = super::lookup_tests::publish(&storage, key, DEADLINE, &body(0));
+            if !unread.contains(&member) {
+                drop(lookup(&mut reader, &key, RETRIES).unwrap());
+            }
+            id.slot_index()
+        })
+        .collect();
+    drop(reader);
+    (storage, slots)
+}
+
+/// One eviction step whose allowance funds `visits` visits above the selection controls and the commit
+/// bundle.
+fn step_of(storage: &Storage<TestPlatform>, visits: usize) -> EvictReport {
+    let steps = SELECT_CONTROLS + storage.commit_bundle() + visits * SELECT_PER_VISIT;
+    storage
+        .evict_step(&mut WorkBudget::new(steps), |_, _| true)
+        .unwrap()
+}
+
+/// The visits one step of the spread's cases funds.
+const STEP_VISITS: usize = 1_000;
+
+/// The residents of the spread's cases: the spread and 8,192 more, so the newest tenth, which the hand turns
+/// at, starts behind the 22,118th from the tail.
+const SPREAD_MEMBERS: usize = SPREAD + 8_192;
+
+/// Past its spread the hand names a read member of a pressed domain, and of no other. Every resident was
+/// read, so each visit clears a bit and no member is a candidate. The steps fund 1,000 visits each. Read as
+/// not pressed, the domain gives up nothing in eighteen steps, which take the hand's visits to 18,000, past
+/// the spread of 16,384. Read as pressed, the next step walks 500 members and names the member behind them,
+/// the 18,501st from the tail, with its bit cleared. A hand with no spread names nothing until it has come
+/// round to the first resident, one that names the first member it meets past the spread names the 18,001st,
+/// one that walks its whole allowance first has no visit left to name with, and one that needs no pressure
+/// names the 17,501st a step earlier.
+#[test]
+fn past_its_spread_the_hand_names_the_read_member_of_a_pressed_domain_behind_half_a_step_s_visits()
+{
+    let (storage, slots) = read_residents(SPREAD_MEMBERS, &[]);
+    let passing = SPREAD.div_ceil(STEP_VISITS) + 1;
+    assert_eq!(
+        passing, 18,
+        "premise: the eighteenth step starts past the spread"
+    );
+    for call in 0..passing {
+        let report = step_of(&storage, STEP_VISITS);
+        assert_eq!(
+            (report.commit, report.visited, report.cleared),
+            (None, STEP_VISITS, STEP_VISITS),
+            "step {call}: {report:?}"
+        );
+        assert!(
+            report.budget_exhausted && !report.past_spread,
+            "step {call}: {report:?}"
+        );
+    }
+    storage.maintain.sweep.press(true);
+    let report = step_of(&storage, STEP_VISITS);
+    assert_eq!(
+        victim(&report),
+        Some(slots[passing * STEP_VISITS + STEP_VISITS / 2]),
+        "{report:?}"
+    );
+    assert_eq!(
+        (report.visited, report.cleared, report.past_spread),
+        (STEP_VISITS / 2 + 1, STEP_VISITS / 2 + 1, true),
+        "{report:?}"
+    );
+    assert!(!report.budget_exhausted, "{report:?}");
+}
+
+/// A candidate whose bit was clear ends the hand's count. The residents are those of the case above, but the
+/// 18,001st from the tail was never read, and the domain reads pressed throughout. Past the spread the hand
+/// names the 17,501st. The next step walks 500 members, meets the unread one as the last of them and names it
+/// as SIEVE does. The step behind that spends its 1,000 visits on read members and names none: a count that
+/// the unread candidate left standing has that step name the 18,502nd.
+#[test]
+fn an_unread_candidate_ends_the_count_of_the_hand_s_spread() {
+    const UNREAD: usize = 18_000;
+    let (storage, slots) = read_residents(SPREAD_MEMBERS, &[UNREAD]);
+    storage.maintain.sweep.press(true);
+    for call in 0..SPREAD.div_ceil(STEP_VISITS) {
+        let report = step_of(&storage, STEP_VISITS);
+        assert_eq!(report.commit, None, "step {call}: {report:?}");
+    }
+    let read = step_of(&storage, STEP_VISITS);
+    assert_eq!(
+        (victim(&read), read.past_spread),
+        (Some(slots[17_500]), true),
+        "{read:?}"
+    );
+    let unread = step_of(&storage, STEP_VISITS);
+    assert_eq!(
+        (victim(&unread), unread.visited, unread.past_spread),
+        (Some(slots[UNREAD]), STEP_VISITS / 2, false),
+        "{unread:?}"
+    );
+    let behind = step_of(&storage, STEP_VISITS);
+    assert_eq!(
+        (behind.commit, behind.visited, behind.cleared),
+        (None, STEP_VISITS, STEP_VISITS),
+        "{behind:?}"
+    );
+    assert!(!behind.past_spread, "{behind:?}");
+}
+
+/// Past its spread the hand returns to the tail where the read member it stands at is among the newest it
+/// turns at. Every resident was read and the domain reads pressed. Behind the seventeen steps that take the
+/// hand's visits to 17,000, each step walks 500 members and names the next, so the tenth names the 22,010th
+/// from the tail. The eleventh walks 500 and stands at the 22,511th, which is among the newest tenth of the
+/// 24,566 members left: it names nothing and returns the hand to the tail, and the step behind it names the
+/// first resident, whose bit the round cleared, as SIEVE does. A hand that stays among the newest names
+/// nothing in that step: the member it stands at behind 500 more is among the newest too.
+#[test]
+fn past_its_spread_the_hand_returns_to_the_tail_at_a_read_member_among_the_newest() {
+    let (storage, slots) = read_residents(SPREAD_MEMBERS, &[]);
+    storage.maintain.sweep.press(true);
+    let passing = SPREAD.div_ceil(STEP_VISITS);
+    for call in 0..passing {
+        let report = step_of(&storage, STEP_VISITS);
+        assert_eq!(report.commit, None, "step {call}: {report:?}");
+    }
+    let named = STEP_VISITS / 2 + 1;
+    for call in 1..=10 {
+        let report = step_of(&storage, STEP_VISITS);
+        assert_eq!(
+            (victim(&report), report.past_spread),
+            (Some(slots[passing * STEP_VISITS + call * named - 1]), true),
+            "named step {call}: {report:?}"
+        );
+    }
+    let turned = step_of(&storage, STEP_VISITS);
+    assert_eq!(
+        (turned.commit, turned.visited, turned.cleared),
+        (None, named, STEP_VISITS / 2),
+        "{turned:?}"
+    );
+    let first = step_of(&storage, STEP_VISITS);
+    assert_eq!(
+        (victim(&first), first.visited, first.past_spread),
+        (Some(slots[0]), 1, false),
+        "{first:?}"
+    );
 }
