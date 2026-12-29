@@ -229,6 +229,14 @@ pub(super) fn reused(recipe: Recipe, learn: Learn) -> Vec<(&'static str, Rules)>
             },
         ),
         (
+            "versions far above, wait",
+            Rules {
+                wait: true,
+                above: Above::Far,
+                ..plain
+            },
+        ),
+        (
             "number in the version, wait",
             Rules {
                 wait: true,
