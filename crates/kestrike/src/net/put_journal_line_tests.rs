@@ -707,41 +707,56 @@ fn begun_at(scene: &mut Scene<'_, '_>, peer: usize, name: u8, version: u64) -> (
 }
 
 #[test]
-fn an_invalidate_the_full_journal_refuses_still_ends_an_upload_whose_body_is_written() {
-    run_wait_scene(fragmentable_storage(), OWNER, |mut scene| {
-        let _store = fenced(&mut scene);
-        let resident = begun_at(&mut scene, 0, 10, 2);
-        supplied(&mut scene, 0, 10, resident);
-        let put = begun_at(&mut scene, 1, 10, 8);
-        open_log(&scene, 0);
-        supplied(&mut scene, 1, 10, put);
-        let report = scene.owner.put_report();
-        assert_eq!(
-            (report.record_waiters, report.published, scene.visible(10)),
-            (1, 1, true),
-            "premise: version 2 is resident, and version 8 waits with its body written: {report:?}"
-        );
-        let _ = scene.replies(1);
-        let mut budget = WorkBudget::new(1 << 12);
-        let refused = scene
-            .owner
-            .invalidate_interval(&key(10), versions(1, 8), 4, &mut budget);
-        assert_eq!(
-            refused.map(drop),
-            Err(InvalidateError::History),
-            "premise: the journal takes no record of the removal"
-        );
-        log(&scene, |log| log.extend(16));
-        scene.turns(12);
-        assert_eq!(
-            (
-                answers(&mut scene, 1),
-                scene.owner.put_report().published,
-                scene.live(),
-                scene.visible(10)
-            ),
-            (vec![(Kind::PutError, Some(Status::Contended))], 1, 0, true),
-            "the journal's room comes and version 8 is never published, and version 2 stays"
-        );
-    });
+fn an_invalidate_the_full_journal_refuses_still_ends_an_upload_that_holds_a_run() {
+    let ends = |written: bool| {
+        run_wait_scene(fragmentable_storage(), OWNER, |mut scene| {
+            let _store = fenced(&mut scene);
+            let resident = begun_at(&mut scene, 0, 10, 2);
+            supplied(&mut scene, 0, 10, resident);
+            let put = begun_at(&mut scene, 1, 10, 8);
+            open_log(&scene, 0);
+            if written {
+                supplied(&mut scene, 1, 10, put);
+            }
+            let report = scene.owner.put_report();
+            assert_eq!(
+                (
+                    report.record_waiters,
+                    report.published,
+                    scene.visible(10),
+                    scene.live()
+                ),
+                (u32::from(written), 1, true, 1),
+                "premise: version 2 is resident, and version 8 holds its run, its body written: {written}, {report:?}"
+            );
+            let _ = scene.replies(1);
+            let mut budget = WorkBudget::new(1 << 12);
+            let refused = scene
+                .owner
+                .invalidate_interval(&key(10), versions(1, 8), 4, &mut budget);
+            assert_eq!(
+                refused.map(drop),
+                Err(InvalidateError::History),
+                "premise: the journal takes no record of the removal"
+            );
+            if !written {
+                supplied(&mut scene, 1, 10, put);
+            }
+            log(&scene, |log| log.extend(16));
+            scene.turns(12);
+            assert_eq!(
+                (
+                    answers(&mut scene, 1),
+                    scene.owner.put_report().published,
+                    scene.live(),
+                    scene.visible(10)
+                ),
+                (vec![(Kind::PutError, Some(Status::Contended))], 1, 0, true),
+                "the journal's room comes and version 8 is never published, and version 2 stays; written ahead of the \
+             refused copy: {written}"
+            );
+        })
+    };
+    ends(true);
+    ends(false);
 }
