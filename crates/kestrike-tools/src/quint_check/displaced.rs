@@ -51,16 +51,19 @@ const RECIPE_BOUNDS: Pairs = &[
 #[rustfmt::skip]
 const SLOT_ACROSS: Pairs = &[("TENURES", "3"), ("STAGES", "3")];
 const SLOT_WITHIN: Pairs = &[("STAGES", "4"), ("HIDDEN", "1")];
+const SLOT_BAD_END: Pairs = &[("STAGES", "3"), ("BAD_ENDS", "1"), ("RETRIES", "1")];
 #[rustfmt::skip]
 const BAD_END: Pairs = &[
     ("BLOCKS", "4"), ("FILLS", "2"), ("STAGES", "2"), ("BAD_ENDS", "1"), ("QUEUE", "2"), ("RETRIES", "1"),
 ];
 #[rustfmt::skip]
-const ATTEMPTS: Pairs = &[("BLOCKS", "3"), ("STAGES", "2"), ("BAD_ENDS", "1"), ("HIDDEN", "1"), ("RETRIES", "1")];
+const ATTEMPTS: Pairs = &[
+    ("BLOCKS", "3"), ("FILLS", "2"), ("STAGES", "2"), ("BAD_ENDS", "1"), ("HIDDEN", "1"), ("RETRIES", "1"),
+];
 #[rustfmt::skip]
-const PAYLOAD: Pairs = &[("FILLS", "2"), ("BAD_ENDS", "1"), ("HIDDEN", "1"), ("SPLIT", "true")];
+const PAYLOAD: Pairs = &[("BLOCKS", "2"), ("FILLS", "2"), ("BAD_ENDS", "1"), ("HIDDEN", "1"), ("SPLIT", "true")];
 #[rustfmt::skip]
-const FOUR_BLOCKS: Pairs = &[("BLOCKS", "4"), ("FILLS", "2"), ("STAGES", "2"), ("HIDDEN", "1")];
+const FOUR_BLOCKS: Pairs = &[("BLOCKS", "4"), ("FILLS", "2"), ("STAGES", "2"), ("INVALIDATES", "1"), ("HIDDEN", "1")];
 const LATE_RETURN: Pairs = &[("TENURES", "3"), ("FILLS", "2")];
 #[rustfmt::skip]
 const TWO_WRITES: Pairs = &[
@@ -73,6 +76,7 @@ const DAMAGED_SLOT: Pairs = &[
 ];
 const CLEARED: Pairs = &[
     ("TENURES", "5"),
+    ("FILLS", "2"),
     ("STAGES", "4"),
     ("ROADS", r#"Set("restart")"#),
 ];
@@ -97,6 +101,7 @@ const SEARCHES: &[(&str, &str, &[Pairs])] = &[
     ("slot-across-no-end", "checksHold", &[SLOT_ACROSS, NOTHING_ENDS]),
     ("slot-within", "safety", &[SLOT_WITHIN]),
     ("slot-within-no-end", "checksHold", &[SLOT_WITHIN, NOTHING_ENDS]),
+    ("slot-bad-end", "safety", &[SLOT_BAD_END]),
     ("bad-end", "safety", &[BAD_END]),
     ("attempts", "safety", &[ATTEMPTS]),
     ("attempts-no-end", "checksHold", &[ATTEMPTS, NOTHING_ENDS]),
@@ -116,6 +121,9 @@ const SEARCHES: &[(&str, &str, &[Pairs])] = &[
         &[("DETACH", "false"), ("ROADS", r#"Set("restart", "attached")"#)]]),
 ];
 
+/// `LARGER` overrides the runner's default deadline for the listed searches, in seconds.
+const LARGER: &[(&str, u64)] = &[("cleared-no-end", 5400)];
+
 const TAKEOVER: &str = r#"starts("takeover")"#;
 const RESTART: &str = r#"starts("restart")"#;
 const TAKEN_OVER: &[&str] = &["ends", TAKEOVER];
@@ -127,6 +135,7 @@ const POSTED: &str = r#"succeeds("payload", 1)"#;
 const DURABLE: &[&str] = &[r#"succeeds("block", 1)"#];
 const FILL_OUT: &[&str] = &["startFill(1, 1, 1)"];
 const FILL_1: &[&str] = &["startFill(1, 1, 1)", POSTED, "insert"];
+const FILL_1_KEY_2_OUT: &[&str] = &["startFill(1, 2, 1)"];
 const FILL_1_KEY_2: &[&str] = &["startFill(1, 2, 1)", POSTED, "insert"];
 const FILL_2: &[&str] = &["startFill(2, 2, 1)", POSTED, "insert"];
 const REMOVED_1: &[&str] = &["nondet e = work.live.filter(x => x.unit == 1).oneOf() remove(e)"];
@@ -134,6 +143,7 @@ const REMOVED_2: &[&str] = &["nondet e = work.live.filter(x => x.unit == 2).oneO
 const UNSEEN: &[&str] = &[r#"hides("block", 1)"#];
 const CERTIFIED: &[&str] = &["certify"];
 const PASS_OUT: &[&str] = &["startPass(2, log.top)"];
+const PASS_1_OUT: &[&str] = &["startPass(1, log.top)"];
 const UNITS: &[&str] = &[r#"succeeds("slot", 1)"#, r#"succeeds("slot", 2)"#];
 const PASS_1: &[&str] = &["startPass(1, log.top)", UNITS[0], UNITS[1], ANSWERED[0]];
 const PASS_2: &[&str] = &["startPass(2, log.top)", UNITS[0], UNITS[1], ANSWERED[0]];
@@ -141,6 +151,14 @@ const ANSWERED: &[&str] = &[r#"publish("answered")"#];
 const BLOCK_LANDS: &[&str] = &[r#"lands("block", 0, 1)"#];
 const UNIT_LANDS: &[&str] = &[r#"lands("slot", 2, 1)"#];
 const PAYLOAD_LANDS: &[&str] = &[r#"lands("payload", 1, 1)"#];
+const HEADER_ERROR: &[&str] = &[r#"fails("payload", 1, "error", false)"#];
+const SPLIT_FILL_1: &[&str] = &[
+    "startFill(1, 1, 1)",
+    POSTED,
+    r#"succeeds("payload", 2)"#,
+    "insert",
+];
+const INVALIDATED: &[&str] = &["nondet e = book.puts.oneOf() invalidate(e)"];
 const BLOCK_ERROR: &[&str] = &[r#"fails("block", 1, "error", true)"#];
 const RESENT: &[&str] = &["resends"];
 
@@ -156,6 +174,19 @@ const RUNS: &[(&str, &[Pairs], Recipe, &str)] = &[
      r#"store.named.n == 3 and owner.phase == "held""#),
     ("slot-within", &[SLOT_WITHIN], &[FILL_1, DURABLE, PASS_2, PASS_1, PASS_2, TAKEN_OVER],
      "store.named.n == 4 and book.load.kept and work.live != Set()"),
+    ("slot-behind-a-bad-end", &[SLOT_BAD_END],
+     &[FILL_1, PASS_2, PASS_1_OUT, UNITS, BLOCK_ERROR, &["all { not(reuses(work.pass.slot)), abandonPass }"]],
+     "store.named.slot == 2 and SLOTS.forall(s => not(freeSlot(s)))"),
+    ("block-again-beside-an-unseen-attempt", &[ATTEMPTS, NOTHING_ENDS],
+     &[FILL_1, UNSEEN, DURABLE, PASS_2, REMOVED_1, DURABLE, FILL_1_KEY_2],
+     "disk.out.exists(w => w.place == blockAt(0) and w.data.n == J)
+        and disk.flying.exists(a => a.of.place == blockAt(0) and a.of.data.n == 0 and a.n == 2)"),
+    ("payload-again-behind-a-durable-remove", &[PAYLOAD],
+     &[SPLIT_FILL_1, DURABLE, REMOVED_1, DURABLE, FILL_1_KEY_2_OUT],
+     "log.durable == 2 and disk.out.map(w => w.place) == PARTS.map(p => payloadAt(1, p))"),
+    ("invalidation-beside-a-second-use", &[FOUR_BLOCKS, NOTHING_ENDS],
+     &[FILL_1, UNSEEN, DURABLE, PASS_2, INVALIDATED, DURABLE, FILL_1_KEY_2, DURABLE, BLOCK_LANDS, RESTARTED],
+     "book.acked != Set() and book.load.whole and not(book.load.kept) and work.live == Set()"),
     ("queued-block-behind-a-bad-end", &[BAD_END],
      &[FILL_1, DURABLE, PASS_2, &["startFill(2, 2, 1)", POSTED], REMOVED_1, &["insert"], BLOCK_ERROR, RESENT, DURABLE,
        &["sendNext"]],
@@ -167,13 +198,12 @@ const RUNS: &[(&str, &[Pairs], Recipe, &str)] = &[
     ("stop-ahead-of-the-own-suffix", &[TWO_WRITES], &[FILL_1, DURABLE, TAKEN_OVER, &["raises"], RESTARTED],
      "store.chain.length() == 1 and store.chain[0].certified == 1 and book.load.kept and work.live != Set()"),
     ("late-return", &[LATE_RETURN, NOTHING_ENDS], &[FILL_1, TAKEN_OVER, BLOCK_LANDS, RESTARTED],
-     "book.load.returned and work.live.forall(e => answer(e) == e.bytes)"),
+     "work.live != Set() and work.live.forall(e => answer(e) == e.bytes)"),
     ("late-return-misses", &[LATE_RETURN, NOTHING_ENDS],
      &[FILL_1, TAKEN_OVER, &["startFill(1, 2, 1)", POSTED], BLOCK_LANDS, RESTARTED],
-     "book.load.returned and work.live.forall(e => answer(e) == 0)"),
+     "work.live != Set() and work.live.forall(e => answer(e) == 0)"),
     ("payload-refused-hit", &[PAYLOAD, FULL_POOL],
-     &[FILL_OUT, &[r#"fails("payload", 1, "error", false)"#, r#"succeeds("payload", 2)"#], FILL_OUT,
-       &[POSTED, r#"succeeds("payload", 2)"#, "insert"], PAYLOAD_LANDS],
+     &[FILL_OUT, HEADER_ERROR, &[r#"succeeds("payload", 2)"#], SPLIT_FILL_1, PAYLOAD_LANDS],
      "work.live != Set() and work.live.forall(e => answer(e) == 0)"),
     ("damaged-unit-left-out", &[DAMAGED_SLOT, NOTHING_ENDS],
      &[FILL_1, DURABLE, FILL_2, DURABLE, PASS_OUT, RESTARTED, PASS_2, UNIT_LANDS, RESTARTED],
@@ -207,6 +237,7 @@ const WRITES_END: &[&str] = &[
 const GATED: &str = "SecondUseIsGated";
 const OWN: &str = "LoadTakesItsOwn";
 const HIT: &str = "HitIsOwn";
+const TOLD: &str = "LossIsTold";
 
 #[rustfmt::skip]
 const OPEN_ROADS: &[(&str, Pairs, &[&str], &[&str])] = &[
@@ -244,7 +275,6 @@ const BROKEN: &[(&str, &str, Pairs, Recipe)] = &[
 ];
 
 const STOPS: &str = "pure def stopsReuse(end: str): bool = true";
-const BOUND: &str = " and (log.turns or lsn < owner.start + J)";
 const OPENS_RESEND: &str = r#"pure def opensResend(end: str): bool = end == "error""#;
 const HEADER: &str = "found.key == e.key and found.version == e.version and found.word == e.word and found.session == e.session";
 const MISTAKEN: &[&str] = &[
@@ -271,80 +301,95 @@ const UNANSWERED: &[&str] = &[
     r#"publish("taken")"#,
 ];
 const EARLY_CUT: &[&str] = &["startPass(2, 0)", UNITS[0], UNITS[1], ANSWERED[0]];
-const INVALIDATED: &[&str] = &["nondet e = book.puts.oneOf() invalidate(e)"];
 #[rustfmt::skip]
-const SENT_AGAIN: Recipe = &[
-    FILL_1, PASS_2, BLOCK_ERROR, RESENT, DURABLE, REMOVED_1, DURABLE, FILL_1_KEY_2,
-];
-const LATE_UNIT: Recipe = &[FILL_1, PASS_OUT, TAKEN_OVER, PASS_2, UNIT_LANDS, RESTARTED];
+const BEHIND_A_RESEND: Recipe = &[FILL_1, DURABLE, PASS_2, FILL_2, BLOCK_ERROR, RESENT, DURABLE, REMOVED_1];
 
+/// A mutant's history runs under the bounds and the switches of the search that its third field names.
 #[rustfmt::skip]
-const MUTANTS: &[(&str, &str, Pairs, &[Recipe], forms::Mutation)] = &[
-    ("slot-behind-a-made-up-completion", GATED, &[], &[&[MISTAKEN, PASS_OUT]],
+const MUTANTS: &[(&str, &str, &str, Recipe, forms::Mutation)] = &[
+    ("slot-behind-a-made-up-completion", GATED, "slot-bad-end", &[MISTAKEN, PASS_OUT],
      (STOPS, r#"pure def stopsReuse(end: str): bool = end != "made up""#)),
-    ("slot-behind-an-error-status", GATED, &[], &[&[FAILED, PASS_OUT]],
+    ("slot-behind-an-error-status", GATED, "slot-bad-end", &[FAILED, PASS_OUT],
      (STOPS, r#"pure def stopsReuse(end: str): bool = end != "error""#)),
-    ("slot-with-a-child-open", GATED, &[], &[&[ONE_CHILD, PASS_OUT]],
+    ("slot-past-the-bad-end-of-a-block", GATED, "slot-bad-end", &[FILL_1, BLOCK_ERROR, PASS_2, PASS_1_OUT],
+     ("log.turns or not(work.wrote.contains(s))", "log.turns or PARTS.forall(p => book.doubt.get(slotAt(s, p)) == 0)")),
+    ("slot-published-behind-a-bad-end", GATED, "slot-bad-end",
+     &[FILL_1, PASS_2, PASS_1_OUT, UNITS, BLOCK_ERROR, ANSWERED],
+     ("admits(cut), reuses(work.pass.slot), tick", "admits(cut), tick")),
+    ("slot-with-a-child-open", GATED, "slot-within", &[ONE_CHILD, PASS_OUT],
      (r#"log.turns and not(outOn("slot", work.pass.slot))"#, "log.turns")),
-    ("slot-of-an-unanswered-publication", GATED, &[], &[&[UNANSWERED, PASS_OUT]],
+    ("slot-of-an-unanswered-publication", GATED, "slot-within", &[UNANSWERED, PASS_OUT],
      ("else work.possible.union(Set(work.pass.slot))", "else work.possible")),
-    ("block-past-a-bad-end", GATED, &[], &[SENT_AGAIN], (BOUND, "")),
-    ("resend-clears-the-bad-end", GATED, &[], &[SENT_AGAIN],
+    ("block-past-the-bad-end-of-another", GATED, "bad-end", BEHIND_A_RESEND,
+     ("log.turns or lsn < owner.start + J", "log.turns or book.doubt.get(blockAt(lsn)) == 0")),
+    ("resend-clears-the-bad-end", GATED, "bad-end", BEHIND_A_RESEND,
      ("queue: log.queue.tail(), sent: 0 }", "queue: log.queue.tail(), sent: 0, turns: true }")),
-    ("block-ahead-of-the-cut", GATED, &[], &[&[FILL_1, DURABLE, REMOVED_1, DURABLE, FILL_1_KEY_2]],
+    ("room-over-a-block-still-out", GATED, "bad-end", &[FILL_1, PASS_2],
+     ("if (l.turns) l.durable else owner.start", "if (l.turns) l.cut else owner.start")),
+    ("block-ahead-of-the-cut", GATED, "bad-end", &[FILL_1, DURABLE, REMOVED_1, DURABLE, FILL_1_KEY_2],
      ("lsn < log.given and", "")),
-    ("unanswered-publication-gives-room", GATED, &[],
-     &[&[FILL_1, DURABLE, NEVER_TAKEN, REMOVED_1, DURABLE, FILL_1_KEY_2]],
-     ("log' = if (answered) { ...log, given: covered(cut) } else log", "log' = { ...log, given: covered(cut) }")),
-    ("payload-ahead-of-the-durable-remove", GATED, &[], &[&[FILL_1, DURABLE, REMOVED_1, &["startFill(1, 2, 1)"]]],
+    ("unanswered-publication-gives-room", GATED, "bad-end", &[FILL_1, DURABLE, NEVER_TAKEN],
+     ("if (answered) granted({ ...log, cut: cut }) else log", "granted({ ...log, cut: cut })")),
+    ("payload-ahead-of-the-durable-remove", GATED, "payload", &[SPLIT_FILL_1, DURABLE, REMOVED_1, FILL_1_KEY_2_OUT],
      ("log.queue[i].kind == \"ins\" or log.queue[i].entry.unit != u", "true")),
-    ("payload-over-a-live-entry", GATED, &[], &[&[FILL_1, DURABLE, &["startFill(1, 2, 1)"]]],
+    ("payload-over-a-live-entry", GATED, "payload", &[SPLIT_FILL_1, DURABLE, FILL_1_KEY_2_OUT],
      ("    work.live.forall(e => e.unit != u),\n", "")),
-    ("resend-behind-a-made-up-end", "ResendHoldsTheSameBytes", &[],
-     &[&[FILL_1, &[r#"fails("block", 1, "made up", true)"#], RESENT]],
+    ("payload-beside-an-open-command", GATED, "payload-no-end", &[FILL_OUT, HEADER_ERROR, FILL_OUT],
+     ("not(outOn(\"payload\", u)), ", "")),
+    ("resend-behind-a-made-up-end", "ResendHoldsTheSameBytes", "bad-end",
+     &[FILL_1, &[r#"fails("block", 1, "made up", true)"#], RESENT],
      (OPENS_RESEND, "pure def opensResend(end: str): bool = true")),
-    ("resend-of-other-bytes", "ResendHoldsTheSameBytes", &[], &[&[FILL_1, BLOCK_ERROR, RESENT]],
+    ("resend-of-other-bytes", "ResendHoldsTheSameBytes", "bad-end", &[FILL_1, BLOCK_ERROR, RESENT],
      ("pure def resent(r: Record): Record = r", r#"pure def resent(r: Record): Record = { ...r, kind: "rem" }"#)),
-    ("block-read-without-its-session", OWN, NOTHING_ENDS,
-     &[LATE_UNIT, &[&["clears(true)", RESTART], PASS_1, OPENED, FILL_2, DURABLE, BLOCK_LANDS, RESTARTED]],
+    ("block-read-without-its-session", OWN, "cleared-no-end",
+     &[FILL_1, PASS_OUT, RESTARTED, PASS_2, UNIT_LANDS, RESTARTED, &["clears(true)", RESTART], PASS_1, OPENED, FILL_2,
+       DURABLE, BLOCK_LANDS, RESTARTED],
      ("pure val CHECKS_SESSION = true", "pure val CHECKS_SESSION = false")),
-    ("block-read-without-its-place", OWN, &[],
-     &[&[FILL_1, DURABLE, PASS_2, REMOVED_1, DURABLE, FILL_1_KEY_2, TAKEN_OVER]],
+    ("block-read-without-its-place", OWN, "bad-end",
+     &[FILL_1, DURABLE, PASS_2, REMOVED_1, DURABLE, FILL_1_KEY_2, TAKEN_OVER],
      ("pure val CHECKS_LSN = true", "pure val CHECKS_LSN = false")),
-    ("unit-read-without-its-publication", OWN, NOTHING_ENDS, &[LATE_UNIT],
+    ("unit-read-without-its-publication", OWN, "slot-across-no-end",
+     &[FILL_1, PASS_OUT, TAKEN_OVER, PASS_2, UNIT_LANDS, RESTARTED],
      ("pure val CHECKS_PUBLICATION = true", "pure val CHECKS_PUBLICATION = false")),
-    ("payload-read-without-its-session", HIT, NOTHING_ENDS,
-     &[&[FILL_OUT, TAKEN_OVER, OPENED, FILL_1, PAYLOAD_LANDS]],
+    ("payload-read-without-its-session", HIT, "late-return-no-end",
+     &[FILL_OUT, TAKEN_OVER, OPENED, FILL_1, PAYLOAD_LANDS],
      (HEADER, "found.key == e.key and found.version == e.version and found.word == e.word")),
-    ("payload-read-without-its-key", HIT, NOTHING_ENDS,
-     &[&[FILL_OUT, TAKEN_OVER, OPENED, FILL_1_KEY_2, PAYLOAD_LANDS]],
+    ("payload-read-without-its-key", HIT, "late-return-no-end",
+     &[FILL_OUT, TAKEN_OVER, OPENED, FILL_1_KEY_2, PAYLOAD_LANDS],
      (HEADER, "found.version == e.version and found.word == e.word")),
-    ("chunk-read-without-its-checksum", HIT, &[("SPLIT", "true"), ("STAYS_LANDED", "false"), ("DETACH", "false"),
-        ("END_FOREIGN", "false")],
-     &[&[FILL_OUT, TAKEN_OVER, OPENED, &["startFill(1, 2, 1)", POSTED, r#"succeeds("payload", 2)"#, "insert",
-        r#"lands("payload", 1, 2)"#]]],
+    ("chunk-read-without-its-checksum", HIT, "payload-no-end",
+     &[FILL_OUT, TAKEN_OVER, OPENED, FILL_1_KEY_2_OUT, &[POSTED, r#"succeeds("payload", 2)"#, "insert",
+       r#"lands("payload", 1, 2)"#]],
      ("pure val CHECKS_CHUNK = true", "pure val CHECKS_CHUNK = false")),
-    ("page-unread-at-the-load", "InvalidationHolds", &[], &[&[FILL_1, DURABLE, INVALIDATED, TAKEN_OVER]],
+    ("page-unread-at-the-load", "InvalidationHolds", "two-writes", &[FILL_1, DURABLE, INVALIDATED, TAKEN_OVER],
      ("pure val READS_PAGES = true", "pure val READS_PAGES = false")),
-    ("acknowledged-ahead-of-the-page", "InvalidationHolds", &[], &[&[FILL_1, DURABLE, INVALIDATED, TAKEN_OVER]],
+    ("acknowledged-ahead-of-the-page", "InvalidationHolds", "two-writes", &[FILL_1, DURABLE, INVALIDATED, TAKEN_OVER],
      ("pages: store.pages.union(Set(name(e)))", "pages: store.pages")),
-    ("closed-journal-takes-a-fill", RECORDS, &[], &[&[TAKEN_OVER, FILL_1, DURABLE, RESTARTED]],
+    ("closed-journal-takes-a-fill", RECORDS, "two-writes", &[TAKEN_OVER, FILL_1, DURABLE, RESTARTED],
      (r#"def takesRecords: bool = owner.phase == "open""#, "def takesRecords: bool = running")),
-    ("last-suffix-read-to-its-certified-end", RECORDS, &[], &[&[FILL_1, DURABLE, TAKEN_OVER]],
+    ("last-suffix-read-to-its-certified-end", RECORDS, "two-writes", &[FILL_1, DURABLE, TAKEN_OVER],
      ("else suffixes[k - 1].end)", "else suffixes[k - 1].certified)")),
-    ("own-suffix-ahead-of-the-raised-end", RECORDS, &[], &[&[FILL_1, DURABLE, TAKEN_OVER, OPENED, RESTARTED]],
+    ("own-suffix-ahead-of-the-raised-end", RECORDS, "two-writes", &[FILL_1, DURABLE, TAKEN_OVER, OPENED, RESTARTED],
      ("store.named != NO_CHECKPOINT, endStands, log.top", "store.named != NO_CHECKPOINT, log.top")),
-    ("whole-block-behind-a-hole-unread", "LossIsTold", LANDS_LATER,
-     &[&[FILL_1, UNSEEN, DURABLE, FILL_2, DURABLE, PASS_2, REMOVED_1, DURABLE, REMOVED_2, DURABLE, BLOCK_LANDS,
-         RESTARTED]],
+    ("whole-block-behind-a-hole-unread", TOLD, "four-blocks-no-end",
+     &[FILL_1, UNSEEN, DURABLE, FILL_2, DURABLE, PASS_2, REMOVED_1, DURABLE, REMOVED_2, DURABLE, BLOCK_LANDS,
+       RESTARTED],
      ("\n      or firstHole(k).to(until(k) - 1).exists(l => good(k, l))", "")),
-    ("certified-end-unread", "LossIsTold", NOTHING_ENDS,
-     &[&[FILL_1, PASS_2, TAKEN_OVER, OPENED, FILL_2, DURABLE, REMOVED_1, DURABLE, CERTIFIED, BLOCK_LANDS, RESTARTED]],
+    ("certified-end-unread", TOLD, "four-blocks-no-end",
+     &[FILL_1, UNSEEN, DURABLE, PASS_2, FILL_2, DURABLE, REMOVED_1, DURABLE, CERTIFIED, BLOCK_LANDS, RESTARTED],
      ("firstHole(k) < suffixes[k - 1].certified\n      or ", "")),
-    ("earlier-suffix-read-past-its-end", "BarredStaysOut", NOTHING_ENDS,
-     &[&[FILL_1, TAKEN_OVER, OPENED, BLOCK_LANDS, RESTARTED]],
+    ("suffix-dropped-at-a-missed-tail", TOLD, "four-blocks-no-end",
+     &[FILL_1, DURABLE, FILL_2, UNSEEN, DURABLE, PASS_2, REMOVED_1, DURABLE, REMOVED_2, DURABLE,
+       &[r#"lands("block", 1, 1)"#], RESTARTED],
+     ("from(k).to(firstHole(k) - 1)\n", "from(k).to(if (firstHole(k) < until(k)) from(k) - 1 else firstHole(k) - 1)\n")),
+    ("journal-unread-beside-a-bad-unit", TOLD, "damaged-slot-no-end",
+     &[FILL_1, DURABLE, PASS_OUT, RESTARTED, PASS_2, OPENED, REMOVED_1, DURABLE, &[r#"lands("slot", 2, 2)"#],
+       RESTARTED],
+     ("without(rows.union(", "without(if (slotDamage) rows else rows.union(")),
+    ("earlier-suffix-read-past-its-end", "BarredStaysOut", "late-return-no-end",
+     &[FILL_1, TAKEN_OVER, OPENED, BLOCK_LANDS, RESTARTED],
      ("if (k < count) suffixes[k - 1].certified else ", "")),
-    ("publication-below-an-inherited-end", "PublicationDropsEarlier", &[], &[&[FILL_1, TAKEN_OVER, EARLY_CUT]],
+    ("publication-below-an-inherited-end", "PublicationDropsEarlier", "two-writes", &[FILL_1, TAKEN_OVER, EARLY_CUT],
      ("def admits(cut: int): bool = cut >= leastCut", "def admits(cut: int): bool = true")),
 ];
 
@@ -373,9 +418,11 @@ fn broken(name: String, invariant: &str, laid: &[Pairs], recipe: &[&[&'static st
 fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
     let mut cases = vec![forms::typecheck(FAMILY_NAME)?];
     for &(name, invariant, laid) in SEARCHES {
+        let larger = LARGER.iter().find(|search| search.0 == name);
         cases.push(Case::try_from(CaseFields {
             invariant: Some(invariant.into()),
             settings: settings(laid),
+            deadline: larger.map(|search| search.1.into()),
             ..forms::declaration(FAMILY_NAME, format!("{FAMILY_NAME}-{name}"))
         })?);
     }
@@ -402,9 +449,10 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
         let case = broken(name.into(), invariant, &[RECIPE_BOUNDS, held], recipe);
         cases.push(Case::try_from(case)?);
     }
-    for &(name, invariant, held, recipes, (old, new)) in MUTANTS {
-        let name = format!("mutant-{name}");
-        let mutant = broken(name, invariant, &[RECIPE_BOUNDS, held], &recipes.concat());
+    for &(name, invariant, root, recipe, (old, new)) in MUTANTS {
+        let laid = SEARCHES.iter().find(|search| search.0 == root);
+        let &(_, _, laid) = laid.ok_or_else(|| Refusal(format!("{name}: no search {root}")))?;
+        let mutant = broken(format!("mutant-{name}"), invariant, laid, recipe);
         cases.push(Case::try_from(CaseFields {
             mutations: vec![(old.into(), new.into())],
             ..mutant

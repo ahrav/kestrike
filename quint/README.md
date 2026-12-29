@@ -13866,7 +13866,8 @@ each load and each choice of a place reads that half alone. The other, `book`,
 is the history: the PUTs, the acknowledged INVALIDATEs, each record and each
 checkpoint as its owner wrote it, the entry sets that a load may give, and for
 each place the commands that lack a posted success. A rule compares the first
-half with the second, so a load that drops one of its checks breaks a rule.
+half with the second, so a load that drops one of its checks breaks a rule, the
+check of a slot unit's index aside.
 
 ### Writes, second uses and the resend
 
@@ -13879,30 +13880,42 @@ block lies below the cut of a publication that the owner saw settle, and a slot
 is one that the record names no more. And each command of each earlier write on
 the place ended in a success that the device posted.
 
+- **The room follows the success.** The journal gets room over a block only once
+  that block lies below a settled cut and ended with a posted success. A cut can
+  settle over a block that is still out, and it gives no room there until that
+  success. `SecondUseIsGated` reads both gates at that grant and again where the
+  later block goes out.
 - **A bad end** is an error status or an end that the driver made up. The first
-  one in the metadata area stops second uses: each new record needs an LSN in
-  the tenure's first region, and each slot is used once. The journal's capacity
-  keeps the room that earlier cuts gave, and no new record gets it. A block
-  that was sealed ahead of the bad end still goes out, over a unit whose
-  earlier write ended well. The tenure ends at its bound by its roll.
+  one in the metadata area stops every later second use of a block or a slot in
+  that tenure, whatever place it was on: each new record needs an LSN in the
+  tenure's first region, each slot is used once, and a slot in its second use is
+  not published. The journal keeps the room that it had, and no new record gets
+  it. A block that was sealed ahead of the bad end still goes out, over a unit
+  whose earlier write ended well. The tenure ends at its bound by its roll.
+- **The stop is the metadata area's.** A payload write that ends badly stops no
+  second use of a block, of a slot or of another payload unit, since a payload
+  place has a rule of its own, which the last point of this list states.
 - **The resend.** A block whose own write ended in a posted error goes out
   again at its LSN with the same bytes, `RETRIES` times at most. A block is one
   command here, so its end is the end of the whole attempt. No later block goes
-  out ahead of its posted success, and that success does not clear the bad end. Behind an end that the driver made up, a deadline or an abort among
-  them, the device can still take bytes from the command's buffer. The model
-  lets such an attempt land torn and sends nothing again. A reservation
-  conflict ends the tenure. A slot unit goes out once.
+  out ahead of its posted success, and that success does not clear the bad end.
+  Behind an end that the driver made up, a deadline or an abort among them, the
+  device can still take bytes from the command's buffer. The model lets such an
+  attempt land torn and sends nothing again. A reservation conflict ends the
+  tenure. A slot unit goes out once.
 - **A payload unit** is taken again within a tenure on every kind of volume,
   shared volumes too, once its object's REMOVE is durable and no command on it
-  is open. This is the code's rule today, and it needs no settled cut. A unit
-  whose write ended badly stays out of the pool until the attach ends. The pool
-  takes it back at once where one of four checks fails: the count of held runs,
-  the held units, the floor of free units and the floor of placeable units. So
-  a full volume can use such a unit again (`HOLDS_GRANTED`). A late landing
-  then ends in a refused hit: a GET compares the header's key, version,
-  allocation word and session with the entry ahead of any byte, and each chunk
-  with the checksum in that header. The word alone comes again behind a
-  restart. The word and the session together do not.
+  is open. This is the code's rule today, and it needs no settled cut. A second
+  command beside an open one serves no wrong byte, since the late chunk ends in
+  a miss, so `SecondUseIsGated` alone holds the last gate: no place has two
+  commands without a terminal. A unit whose write ended badly stays out of the
+  pool until the attach ends. The pool takes it back at once where one of four
+  checks fails: the count of held runs, the held units, the floor of free units
+  and the floor of placeable units. So a full volume can use such a unit again
+  (`HOLDS_GRANTED`). A late landing then ends in a refused hit: a GET compares
+  the header's key, version, allocation word and session with the entry ahead of
+  any byte, and each chunk with the checksum in that header. The word alone comes
+  again behind a restart. The word and the session together do not.
 
 The once-a-tenure rule of a shared volume covers journal blocks and checkpoint
 slots alone (`Duties::begin` of `crates/kestrike/src/host/duties.rs`). The
@@ -13980,11 +13993,11 @@ rules that hold with every switch off.
 
 | Rule of `checksHold` | What it says |
 |---|---|
-| `SecondUseIsGated` | Each block, slot and payload unit is taken behind its gates, as the history has them. |
+| `SecondUseIsGated` | Each block, slot and payload unit is taken behind its gates, as the history has them. The room over a block, each new record and each publication of a slot in its second use stand behind the same gates, a bad end anywhere in the metadata area among them. No place has two commands without a terminal. |
 | `ResendHoldsTheSameBytes` | A block that goes out again holds the bytes of each attempt of it that can still land. |
 | `HitIsOwn` | A GET answers with the bytes of the entry's own PUT, or it misses. |
 | `LoadTakesItsOwn` | Each record and each row that a load took is the one that its owner wrote for that place. |
-| `LossIsTold` | A load that gives another entry set than it owes reports damage, or it missed the tail of the last suffix with no whole block behind, or it took back an entry that the load ahead left out. |
+| `LossIsTold` | A load that does not end held gives an entry set that it owes, less two losses. The rows of a slot unit that it reports and that the medium lost can be out, and nothing else beside them. Where the last suffix misses its blocks from one above its certified end on, the set can be the one ahead of that block, so each block ahead of it counts. |
 | `InvalidationHolds` | No live entry has an acknowledged INVALIDATE. |
 | `BarredStaysOut` | An entry that a load left out stays out once that tenure's own suffix or a publication of it stands in the record. |
 | `PublicationDropsEarlier` | A publication that the store took leaves no earlier tenure's suffix in the record. |
@@ -14022,26 +14035,39 @@ publication's among them.
 |---|---|---|
 | `slot-across`, `slot-across-no-end` | 3, 1, 1, 3 | A tenure leaves a slot write open, the next one takes the slot, finishes and names it, and a third loads it. |
 | `slot-within`, `slot-within-no-end` | 2, 1, 1, 4 | A tenure takes each of its two slots again. One unseen attempt. |
+| `slot-bad-end` | 2, 1, 1, 3 | A slot in its second use ahead of a bad end and behind one, on the slot itself and on a block. One resend. |
 | `bad-end` | 2, 4, 2, 2 | One bad end, a queue of two blocks and one resend. |
-| `attempts`, `attempts-no-end` | 2, 3, 1, 2 | One unseen attempt, one bad end and one resend. |
-| `payload`, `payload-no-end` | 2, 1, 2, 1 | A payload of a header and a chunk with a command each, one bad end and one unseen attempt. In the second a unit whose write ended badly can go back into the pool. |
-| `four-blocks-no-end` | 2, 4, 2, 2 | A hole at the certified end, with a whole block behind it and with none. |
+| `attempts`, `attempts-no-end` | 2, 3, 2, 2 | One unseen attempt, one bad end and one resend, and a journal unit taken again in the same tenure. |
+| `payload`, `payload-no-end` | 2, 2, 2, 1 | A payload of a header and a chunk with a command each, taken again behind its object's durable REMOVE. One bad end and one unseen attempt. In the second a unit whose write ended badly can go back into the pool. |
+| `four-blocks-no-end` | 2, 4, 2, 2 | A hole at the certified end, with a whole block behind it and with none. An INVALIDATE beside the second use of a journal unit and of a payload unit. |
 | `late-return-no-end` | 3, 1, 2, 1 | A tail block that lands behind the load that missed it. |
 | `two-writes`, `two-writes-no-end` | 3, 2, 1, 2 | A stop between the two writes of an open, a pass that offers a cut below an inherited end, an INVALIDATE, one bad end and one resend. |
 | `damaged-slot-no-end` | 3, 2, 2, 3 | A checkpoint with an entry on each unit. Restarts alone. |
-| `cleared-no-end` | 5, 1, 1, 4 | Two held starts, a clear that the store refuses or takes, and a session behind it. Restarts alone. |
+| `cleared-no-end` | 5, 1, 2, 4 | Two held starts, a clear that the store refuses or takes, and a session behind it that writes LSN 0 again. Restarts alone. |
 | `restart-by-disable`, `takeover-by-detach`, `attached-by-end-foreign` | 2, 3, 1, 2 | `safety` with the end of that road alone, beside `DISABLE` for the starting host's own writes. One bad end and one resend. |
 | `restart-by-end-self` | 2, 3, 1, 2 | `safety` would hold with `END_SELF` in the place of `DISABLE`. |
 
+With eight workers on eight CPUs, every search but `cleared-no-end` took 733
+seconds together. A change of the model runs those searches and the directed
+cases, 536 seconds more, ahead of its push. `cleared-no-end` is left to the
+lane's scheduled run, which runs every case: over the bounds of its row it has
+54,914,131 states and took 1,994 seconds, past the 1,100 that the runner gives
+a case, so it sets a deadline of 5,400.
+
 Each `reach-` case is a run inside the bounds of a root: `turned`,
 `slot-across`, `slot-across-late-unit`, `slot-within`,
+`slot-behind-a-bad-end`, `block-again-beside-an-unseen-attempt`,
+`payload-again-behind-a-durable-remove`, `invalidation-beside-a-second-use`,
 `queued-block-behind-a-bad-end`, `bound-and-roll`,
-`stop-ahead-of-the-own-suffix`, `late-return`, `late-return-misses`, `payload-refused-hit`, `damaged-unit-left-out`,
+`stop-ahead-of-the-own-suffix`, `late-return`, `late-return-misses`,
+`payload-refused-hit`, `damaged-unit-left-out`,
 `clear-refused-then-taken`, `hole-ahead-of-a-whole-block` and
 `hole-at-the-tail`. In `bound-and-roll` a tenure meets a bad end, reaches the
 bound of its first region and rolls, and the next one takes unit 0 again.
 
-The controls break one rule each, at the last step of a run:
+The controls break one rule each, at the last step of a run. Those of the first
+two groups change a switch. They run under wider bounds than any root has, so
+the directed run alone holds each of them:
 
 - `takeover-ends-nothing-*` leaves the writes open on that road and breaks the
   six rules of `writesEnd`: `-place`, `-history`, `-lost-remove`,
@@ -14051,27 +14077,40 @@ The controls break one rule each, at the last step of a run:
 - `completed-lands-later-*` turns COMPLETED-LANDS-NO-LATER off with every road
   closed, and the same six fall inside one tenure.
 
-| Mutant | Breaks |
-|---|---|
-| `slot-behind-a-made-up-completion`, `slot-behind-an-error-status`, `slot-with-a-child-open`, `slot-of-an-unanswered-publication` | `SecondUseIsGated`: a slot is taken with one of its gates open. |
-| `block-past-a-bad-end` | `SecondUseIsGated`: a new record asks the capacity alone. A publication settled over a block that was still out, that block ended badly and went out again, and its unit is taken while the first attempt can land. |
-| `resend-clears-the-bad-end` | `SecondUseIsGated`: second uses go on behind the resend's success. |
-| `block-ahead-of-the-cut`, `unanswered-publication-gives-room` | `SecondUseIsGated`: the journal takes a block's unit at or above the settled cut. |
-| `payload-ahead-of-the-durable-remove`, `payload-over-a-live-entry` | `SecondUseIsGated`: a fill takes the unit of an entry that a load may give. |
-| `resend-behind-a-made-up-end`, `resend-of-other-bytes` | `ResendHoldsTheSameBytes` |
-| `block-read-without-its-session` | `LoadTakesItsOwn`: behind a clear, the load takes an older session's block at LSN 0. |
-| `block-read-without-its-place` | `LoadTakesItsOwn`: the load takes the block of the turn before, which has the same session. |
-| `unit-read-without-its-publication` | `LoadTakesItsOwn`: the load takes the rows of an earlier publication. |
-| `payload-read-without-its-session` | `HitIsOwn`: a PUT of the same key and version under the same allocation word serves another tenure's bytes. |
-| `payload-read-without-its-key` | `HitIsOwn`: a header judged by its version and word alone serves another key's bytes. The session is left out too, since the word and the session together name one PUT. |
-| `chunk-read-without-its-checksum` | `HitIsOwn`: a late chunk is served under the later header. |
-| `page-unread-at-the-load`, `acknowledged-ahead-of-the-page` | `InvalidationHolds` |
-| `closed-journal-takes-a-fill` | `LoadKeepsRecords`: a fill acknowledged ahead of the tenure's suffix is lost with its host. |
-| `last-suffix-read-to-its-certified-end` | `LoadKeepsRecords`: CLOSED-TAIL applied where no suffix follows drops durable records. |
-| `own-suffix-ahead-of-the-raised-end` | `LoadKeepsRecords`: a tenure that records its suffix first closes the earlier one at its old end. |
-| `whole-block-behind-a-hole-unread`, `certified-end-unread` | `LossIsTold`: the load takes a hole for the tail. |
-| `earlier-suffix-read-past-its-end` | `BarredStaysOut`: the late block comes back. |
-| `publication-below-an-inherited-end` | `PublicationDropsEarlier`: the record keeps the earlier suffix behind the new checkpoint. |
+Each mutant below runs under the bounds and the switches of the search that its
+row names, so its history lies in that root, and that search asks the rule that
+it breaks. For the check of the session the whole search was run as well,
+outside the cases: with that check off, the search of `cleared-no-end` ends in a
+violation of `LoadTakesItsOwn`.
+
+| Mutant | Root | Breaks |
+|---|---|---|
+| `slot-behind-a-made-up-completion`, `slot-behind-an-error-status` | `slot-bad-end` | `SecondUseIsGated`: a slot is taken again behind a bad end of its own write. |
+| `slot-past-the-bad-end-of-a-block` | `slot-bad-end` | `SecondUseIsGated`: a pass asks for a bad end of that slot alone, and a block of the tenure ended badly. |
+| `slot-published-behind-a-bad-end` | `slot-bad-end` | `SecondUseIsGated`: a slot in its second use is published once a block ended badly. |
+| `slot-with-a-child-open`, `slot-of-an-unanswered-publication` | `slot-within` | `SecondUseIsGated`: a slot is taken with one of its gates open. |
+| `block-past-the-bad-end-of-another` | `bad-end` | `SecondUseIsGated`: a new record asks for a bad end of that unit alone, and the block of the other unit ended badly. |
+| `resend-clears-the-bad-end` | `bad-end` | `SecondUseIsGated`: second uses go on behind the resend's success. |
+| `room-over-a-block-still-out` | `bad-end` | `SecondUseIsGated`: a settled cut alone gives the room over a block that is still out. |
+| `block-ahead-of-the-cut`, `unanswered-publication-gives-room` | `bad-end` | `SecondUseIsGated`: the journal takes a block's unit, or gets the room over it, at or above the settled cut. |
+| `payload-ahead-of-the-durable-remove`, `payload-over-a-live-entry` | `payload` | `SecondUseIsGated`: a fill takes the unit of an entry that a load may give. |
+| `payload-beside-an-open-command` | `payload-no-end` | `SecondUseIsGated`: the header's write ended in an error, the pool took the unit back, and a fill takes it while the chunk's command has no terminal. |
+| `resend-behind-a-made-up-end`, `resend-of-other-bytes` | `bad-end` | `ResendHoldsTheSameBytes` |
+| `block-read-without-its-session` | `cleared-no-end` | `LoadTakesItsOwn`: two sessions wrote LSN 0, one ahead of a clear and one behind it, and the load takes the older session's block. |
+| `block-read-without-its-place` | `bad-end` | `LoadTakesItsOwn`: the load takes the block of the turn before, which has the same session. |
+| `unit-read-without-its-publication` | `slot-across-no-end` | `LoadTakesItsOwn`: the load takes the rows of an earlier publication. |
+| `payload-read-without-its-session` | `late-return-no-end` | `HitIsOwn`: a PUT of the same key and version under the same allocation word serves another tenure's bytes. |
+| `payload-read-without-its-key` | `late-return-no-end` | `HitIsOwn`: a header judged by its version and word alone serves another key's bytes. The session is left out too, since the word and the session together name one PUT. |
+| `chunk-read-without-its-checksum` | `payload-no-end` | `HitIsOwn`: a late chunk is served under the later header. |
+| `page-unread-at-the-load`, `acknowledged-ahead-of-the-page` | `two-writes` | `InvalidationHolds` |
+| `closed-journal-takes-a-fill` | `two-writes` | `LoadKeepsRecords`: a fill acknowledged ahead of the tenure's suffix is lost with its host. |
+| `last-suffix-read-to-its-certified-end` | `two-writes` | `LoadKeepsRecords`: CLOSED-TAIL applied where no suffix follows drops durable records. |
+| `own-suffix-ahead-of-the-raised-end` | `two-writes` | `LoadKeepsRecords`: a tenure that records its suffix first closes the earlier one at its old end. |
+| `whole-block-behind-a-hole-unread`, `certified-end-unread` | `four-blocks-no-end` | `LossIsTold`: the load takes a hole for the tail. |
+| `suffix-dropped-at-a-missed-tail` | `four-blocks-no-end` | `LossIsTold`: the load misses the last block and drops the whole one ahead of it too. |
+| `journal-unread-beside-a-bad-unit` | `damaged-slot-no-end` | `LossIsTold`: the load reports one bad slot unit and skips the journal, so a removed entry of the other unit comes back. |
+| `earlier-suffix-read-past-its-end` | `late-return-no-end` | `BarredStaysOut`: the late block comes back. |
+| `publication-below-an-inherited-end` | `two-writes` | `PublicationDropsEarlier`: the record keeps the earlier suffix behind the new checkpoint. |
 
 ### Where the displaced writer model meets the code
 
@@ -14080,9 +14119,9 @@ the item that carries it, or says that none does.
 
 | Model | Code |
 |---|---|
-| `covered`, `roomFor` | `SuffixLog::covered` and the bound that `SuffixLog::record` asks (`SuffixLog::bound`), of `crates/kestrike/src/storage/recovery/suffix.rs` |
+| `granted`, `roomFor` | `SuffixLog::covered` and the bound that `SuffixLog::record` asks (`SuffixLog::bound`), of `crates/kestrike/src/storage/recovery/suffix.rs`. `covered` counts the room from the settled cut alone, over a block that is still out too: open. A record gets that room only behind the block's posted success, since `record` asks the queue's bound and, behind a bad end, `bound`. |
 | `QUEUE` | `SuffixLog::turns`, which takes second uses only where the region holds the whole queue |
-| `freeSlot`, `abandonPass` | `PossiblyNamed::reuses`, `PossiblyNamed::admits` and the release of a stage with a command out, of `crates/kestrike/src/storage/checkpoint.rs` |
+| `freeSlot`, `reuses`, `abandonPass` | `PossiblyNamed::reuses`, `PossiblyNamed::admits`, under which `publish` refuses a slot in its second use behind a bad end as `Superseded`, and the release of a stage with a command out, of `crates/kestrike/src/storage/checkpoint.rs` |
 | `fails`, `stopsReuse` | `SuffixLog::failed`, `SuffixLog::strayed` and `JournalWords::stray`, for a write of the metadata area |
 | `resends`, `RETRIES` | `SuffixLog::take_within`, which encodes each attempt from the block's kept payload, and `metadata_retries` of `crates/kestrike/src/storage/volume/config.rs`. The code sends a block again behind every end but a success, one that the driver made up among them: open. |
 | `freeUnit`, `HOLDS_GRANTED` | `reusable` of `crates/kestrike/src/storage/recovery/durable.rs`, and `ExtentAllocator::hold` with its four checks, of `crates/kestrike/src/storage/extent/allocator.rs` |
@@ -14102,16 +14141,26 @@ publication. A torn landing stands for journal blocks alone, since a torn slot
 unit or payload fails its check as a stale one does. The serving window's time,
 damage by a fault, the wait of a planned transfer, a third host and an entry's
 expiry are absent. No case says that an assumption of the roads' table is true.
+No write goes to a wrong slot unit, so no history breaks the check of a unit's
+index. The bound on resends binds in no search, since a root has one bad end at
+most, and the end of a tenure past that bound is absent. The end of a suffix is
+the exact head here and the reserved end in the code, so the code's load can
+read an older session's block past the head, behind a clear among others, and
+the check of its session refuses it. A guard keeps an INVALIDATE of the version
+that is being filled out of the model.
+The three searches of one road each take a journal unit again, and no slot and
+no payload unit.
 
-Three larger instances were searched outside the cases, each to its end:
+Two larger instances were searched outside the cases, each to its end:
 
 - `safety` over three tenures, three blocks, two PUTs and two stages, with an
   INVALIDATE, one bad end, one resend and a cut offered below an inherited end:
-  3,530,057 states.
+  3,110,555 states.
 - `safety` over three tenures, two blocks, two PUTs and three stages, with one bad
-  end, one resend and one unseen attempt: 42,772,583 states.
-- `checksHold` with no end over four tenures of restarts, two blocks, two PUTs
-  and three stages, with one unseen attempt: 85,975,177 states. It holds a
-  history that no root here has: a named slot's unit is damaged at one load and
-  whole again at a later one, by the unseen attempt of its own write. Its rows
-  then come back while the record names that checkpoint.
+  end, one resend and one unseen attempt: 42,777,350 states.
+
+One history lies in no root and in neither of these: a named slot's unit is
+damaged at one load and whole again at a later one, by the unseen attempt of its
+own write, so its rows come back while the record names that checkpoint. A
+directed run of it over four tenures, outside the cases, keeps every rule of
+`checksHold`. No search that holds it has ended.

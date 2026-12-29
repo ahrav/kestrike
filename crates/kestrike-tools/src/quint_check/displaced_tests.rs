@@ -36,6 +36,15 @@ fn each_rule_of_the_model_s_safety_has_a_case_that_breaks_it() {
     assert_eq!(later, ended);
     let broken: BTreeSet<String> = MUTANTS.iter().map(|row| row.1.to_owned()).collect();
     assert_eq!(&broken - &ended, checked);
+    for &(name, rule, root, ..) in MUTANTS {
+        let search = SEARCHES.iter().find(|search| search.0 == root);
+        let &(_, asked, _) = search.expect("a mutant names a search");
+        let asks = asked == "safety" || conjuncts(&model, asked).iter().any(|part| part == rule);
+        assert!(
+            asks,
+            "{name}: the search {root} asks {asked} and not {rule}"
+        );
+    }
 }
 
 #[test]
@@ -65,6 +74,12 @@ fn a_case_binds_each_switch_and_bound_that_its_row_states() {
         let line = texts[1].1.lines().find(|line| line.contains("import "));
         line.expect("the case imports the model").trim().to_owned()
     };
+    let deadline = |name: &str| {
+        let case = cases.iter().find(|case| case.fields().name == name);
+        case.expect(name).fields().deadline.clone()
+    };
+    assert_eq!(deadline("displaced-cleared-no-end"), Some(5400_u64.into()));
+    assert_eq!(deadline("displaced-attempts-no-end"), None);
     let roads = r#"ROADS = Set("restart", "takeover", "attached")"#;
     for (name, ends, bounds) in [
         (
@@ -76,8 +91,14 @@ fn a_case_binds_each_switch_and_bound_that_its_row_states() {
         (
             "displaced-payload-no-end",
             "END_FOREIGN = false, DETACH = false, DISABLE = false, STAYS_LANDED = false",
-            "TENURES = 2, BLOCKS = 1, FILLS = 2, STAGES = 1, INVALIDATES = 0, BAD_ENDS = 1, HIDDEN = 1, QUEUE = 1, \
+            "TENURES = 2, BLOCKS = 2, FILLS = 2, STAGES = 1, INVALIDATES = 0, BAD_ENDS = 1, HIDDEN = 1, QUEUE = 1, \
              RETRIES = 0, SPLIT = true, HOLDS_GRANTED = false, EARLY_CUTS = false, COUNTED = false",
+        ),
+        (
+            "displaced-mutant-block-past-the-bad-end-of-another",
+            "END_FOREIGN = true, DETACH = true, DISABLE = true, STAYS_LANDED = true",
+            "TENURES = 2, BLOCKS = 4, FILLS = 2, STAGES = 2, INVALIDATES = 0, BAD_ENDS = 1, HIDDEN = 0, QUEUE = 2, \
+             RETRIES = 1, SPLIT = false, HOLDS_GRANTED = true, EARLY_CUTS = false, COUNTED = true",
         ),
         (
             "displaced-reach-bound-and-roll",
