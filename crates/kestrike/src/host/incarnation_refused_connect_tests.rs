@@ -58,10 +58,20 @@ fn a_fresh_role_whose_connect_kept_a_controller_hands_its_stop_a_custody_that_sa
         ),
         "one stop, ahead of the park"
     );
+    assert!(
+        matches!(
+            ran.before_stop.last(),
+            Some(Request::Write(Key::Shard(_), _))
+        ),
+        "a fresh role connects behind its bump, so that write is the last store request ahead of the stop, \
+         and no role read stands between the refused connect and the stop: {:?}",
+        ran.before_stop
+    );
 }
 
 /// A stop that fails for the custody of a refused connect is followed by no park: the incarnation ends on its
-/// exit with the stop's error, no park period runs and no role is read behind the stop.
+/// exit with the stop's error, no park period runs and no role is read behind the stop or between the refused
+/// connect and the stop.
 #[test]
 fn a_stop_that_fails_for_the_custody_of_a_refused_connect_is_followed_by_no_park() {
     let (world, link, kept) = (World::fresh(), Link::default(), Rc::default());
@@ -77,6 +87,14 @@ fn a_stop_that_fails_for_the_custody_of_a_refused_connect_is_followed_by_no_park
         (&ran.events[..], ending.stopped, ending.left),
         (&["told", "stop"][..], Stopped::Custody(Err(())), None),
         "no park behind the stop that failed"
+    );
+    assert!(
+        matches!(
+            ran.before_stop.last(),
+            Some(Request::Write(Key::Shard(_), _))
+        ),
+        "the bump's write is the last store request ahead of the stop: {:?}",
+        ran.before_stop
     );
     assert!(
         ran.recorder.take().is_empty(),
