@@ -51,6 +51,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
+use kestrike_tools::genmc::configuration::shapes_as_variable;
+
 use crate::fis_support::process::{Running, spawn};
 use crate::pre_push_checks::push::{Run, signal, top};
 use crate::process_support::{Pinned, Stat, marker as read_marker};
@@ -113,7 +115,7 @@ case " $* " in
     } ;;&
   *" tree "*) echo "loom v$LOOM"; exit 0 ;;
   *" fuzz --version "*) echo "cargo-fuzz $CARGO_FUZZ"; exit 0 ;;
-  *" --doc "*) exit 0 ;;
+  *" --doc "* | *" fetch "*) exit 0 ;;
   *" miri setup "*) exit 0 ;;
   *" miri --version "*) echo "miri 0.1.0 (stub)"; exit 0 ;;
   *" --no-run --message-format=json-render-diagnostics "*) [ -z "${STUB_BUILD:-}" ] || { cat "$STUB_BUILD"; exit 0; } ;;
@@ -782,15 +784,13 @@ pub(crate) fn asked_over(lane: &Lane, metadata: &Path) {
         .unwrap_or_else(|error| panic!("{}: {error}", file.display()));
 }
 
-/// `removed` returns true for a name of the form `CARGO_TARGET_<TRIPLE>_RUNNER` with a triple of at
-/// least one byte, and for a name that starts with `STUB_`, `BASH_FUNC_` or `GIT_`.
+/// `removed` returns true for a name that [`shapes_as_variable`] matches, except `CARGO_TARGET_DIR`,
+/// and for a name that starts with `STUB_`, `BASH_FUNC_` or `GIT_`.
 fn removed(name: &OsStr) -> bool {
+    let shapes =
+        (name.to_str()).is_some_and(|name| name != "CARGO_TARGET_DIR" && shapes_as_variable(name));
     let name = name.as_encoded_bytes();
-    let runner = name
-        .strip_prefix(b"CARGO_TARGET_")
-        .and_then(|rest| rest.strip_suffix(b"_RUNNER"))
-        .is_some_and(|triple| !triple.is_empty());
-    runner
+    shapes
         || name.starts_with(b"STUB_")
         || name.starts_with(b"BASH_FUNC_")
         || name.starts_with(b"GIT_")

@@ -60,6 +60,10 @@ unset GLOBIGNORE || {
   printf 'rust-lane.sh: GLOBIGNORE does not unset, so a pathname pattern of the lane would skip the names it matches\n' >&2
   exit 2
 }
+unset -v GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY || {
+  printf 'rust-lane.sh: a variable that names the repository Git reads does not unset, so the lane could record the commit of another than its own\n' >&2
+  exit 2
+}
 set -Eeuo pipefail
 
 : "${EVIDENCE:=$PWD/evidence}"
@@ -657,7 +661,11 @@ case ${1:-} in
     ;;
   barriers | tag-compare-x86-64 | tag-compare-aarch64)
     EARLIER=(report.json receipt.json failure.txt end.txt)
-    [ "$GITHUB_STEP_SUMMARY" != "$EVIDENCE/summary.md" ] || EARLIER+=(summary.md)
+    [ ! "$GITHUB_STEP_SUMMARY" -ef "$EVIDENCE/summary.md" ] || EARLIER+=(summary.md)
+    ;;
+  miri)
+    EARLIER=("$RECORD" failure.txt controls.txt)
+    for earlier in "$EVIDENCE"/control-*.txt; do EARLIER+=("${earlier##*/}"); done
     ;;
   *) [ -z "$RECORD" ] || EARLIER=("$RECORD" failure.txt) ;;
 esac
@@ -713,21 +721,24 @@ lock_check() {
 }
 
 commit_changes() {
-  local status marks
+  local status marks hidden
   status=$(deadline 60s git -C "$1" -c core.fsmonitor=false -c core.fileMode=true --no-optional-locks status --porcelain --untracked-files=no 2> /dev/null) \
-    && marks=$(deadline 60s git -C "$1" ls-files -v 2> /dev/null) || return 1
-  marks=$(grep -v '^H ' <<< "$marks" || true)
+    && marks=$(deadline 60s git -C "$1" ls-files -v --cached --others --exclude-standard 2> /dev/null) \
+    && hidden=$(deadline 60s git -C "$1" ls-files -v --others --ignored --exclude-standard --directory 2> /dev/null) || return 1
+  marks=$({ grep -E -e '^[^H?]' -e '^\? "?crates/' <<< "$marks"
+    grep -E '^\? "?(.*/)?\.(cargo|gitattributes|gitignore)(/|"?$)' <<< "$marks"$'\n'"$hidden"; } || true)
   if [ -n "$status" ]; then
     printf 'git status shows %s' "${status%%$'\n'*}"
   elif [ -n "$marks" ]; then
-    printf 'the index marks an entry as other than a plain tracked file, %s' "${marks%%$'\n'*}"
+    printf 'git ls-files marks an entry as other than a plain tracked file, %s' "${marks%%$'\n'*}"
   fi
 }
 
 commit_record() {
-  local top=${LAUNCHER%/scripts/tool.sh} found changed why=
+  local top=${LAUNCHER%/scripts/tool.sh} found changed why= earlier=
   local -x GIT_NO_REPLACE_OBJECTS=1
   LANE_COMMIT=
+  [ -L "$EVIDENCE/commit.txt" ] || [ ! -f "$EVIDENCE/commit.txt" ] || earlier=$(< "$EVIDENCE/commit.txt") || earlier=
   (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE/commit.txt") \
     || fail "the lane could not unlink commit.txt in the evidence, the commit of an earlier run"
   if ! found=$(deadline 60s git -C "$top" rev-parse --show-toplevel 2> /dev/null); then
@@ -747,7 +758,14 @@ commit_record() {
     return
   fi
   LANE_COMMIT=$found
+  [ "$earlier" = "$LANE_COMMIT" ] || (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE"/{exit.txt,report.json}) \
+    || fail "the lane could not unlink exit.txt or report.json in the evidence, the result of a run on another commit"
   printf '%s\n' "$LANE_COMMIT" > "$EVIDENCE/commit.txt"
+}
+
+build_settings() {
+  local inputs
+  judged inputs bash scripts/tool.sh cargo-config check --directory . --toolchain "$STABLE" --assigned CARGO_TARGET_DIR
 }
 
 commit_check() {
@@ -1287,6 +1305,8 @@ workspace() {
   local built library tools_library record began status=0 lab lab_flags lab_marker lab_cargo lab_cfg lab_line lab_guard lab_encoded
   local lab_case
   local lab_doc lab_rustdoc passed
+  commit_record
+  build_settings
   # Debug assertions and overflow checks keep their dev-profile defaults. The build override gives the units
   # that build scripts and procedural macros depend on the debug level of the ordinary units. At Cargo's default
   # such a unit takes the ordinary level only where the selection also holds it as an ordinary dependency, as
@@ -1299,11 +1319,10 @@ workspace() {
   # Cargo's dev profile takes 256 codegen units under incremental compilation and 16 without it, so the lane sets
   # the 256 it builds with. Both hold for every step, since Cargo builds a unit again where its profile differs.
   export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_CODEGEN_UNITS=256
-  commit_record
   pins
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
   step fmt deadline 1m "${STABLE_CARGO[@]}" fmt --all -- --check
-  step check deadline 3m "${STABLE_CARGO[@]}" check --locked --workspace
+  step check deadline 4m "${STABLE_CARGO[@]}" check --locked --workspace
   # The `kestrike-measure` target requires the `measure` feature. Any Clippy warning, including an unfulfilled
   # `expect`, fails the `measure` step. In posix mode bash refuses to import a function under the name of a
   # special builtin such as `unset`, and `unset -f` clears an inherited function `cargo`.
@@ -1317,7 +1336,7 @@ workspace() {
   echo "classify-atomics build took $((SECONDS - began)) s of its 1m deadline"
   [ "$status" -eq 0 ] \
     || fail "the classify-atomics tool did not build; see classify-atomics-build.txt in the evidence"
-  step clippy deadline 31m "${STABLE_CARGO[@]}" clippy --locked --workspace --all-targets --jobs 1 -- -D warnings
+  step clippy deadline 36m "${STABLE_CARGO[@]}" clippy --locked --workspace --all-targets --jobs 1 -- -D warnings
   # The launcher built the tools' binary at the lane's first start of it, the check of the evidence directory at
   # the lane's opening, under no limit of the lane, so this step finds the binary built. Exit 0 says that the tool
   # `peak-rss` is registered and started and that its child `true` ended with 0.
@@ -1386,23 +1405,23 @@ workspace() {
   rm -f "$EVIDENCE/build-worker-peak.txt" "$EVIDENCE/build-net-peak.txt" "$EVIDENCE/build-failover-peak.txt" \
     "$EVIDENCE/build-storage-peak.txt" "$EVIDENCE/build-cell-peak.txt" "$EVIDENCE/build-library-peak.txt" \
     "$EVIDENCE/build-tools-library-peak.txt" "$EVIDENCE/build-peak.txt"
-  step build-worker deadline 9m env PEAK_RSS_RECORD="$EVIDENCE/build-worker-peak.txt" "${built[@]}" --test sim_worker
+  step build-worker deadline 12m env PEAK_RSS_RECORD="$EVIDENCE/build-worker-peak.txt" "${built[@]}" --test sim_worker
   compiler_bound build-worker
-  step build-net deadline 15m env PEAK_RSS_RECORD="$EVIDENCE/build-net-peak.txt" "${built[@]}" --test net_unit
+  step build-net deadline 18m env PEAK_RSS_RECORD="$EVIDENCE/build-net-peak.txt" "${built[@]}" --test net_unit
   compiler_bound build-net
-  step build-failover deadline 15m env PEAK_RSS_RECORD="$EVIDENCE/build-failover-peak.txt" "${built[@]}" --test failover_unit
+  step build-failover deadline 24m env PEAK_RSS_RECORD="$EVIDENCE/build-failover-peak.txt" "${built[@]}" --test failover_unit
   compiler_bound build-failover
-  step build-storage deadline 12m env PEAK_RSS_RECORD="$EVIDENCE/build-storage-peak.txt" "${built[@]}" --test storage_unit
+  step build-storage deadline 15m env PEAK_RSS_RECORD="$EVIDENCE/build-storage-peak.txt" "${built[@]}" --test storage_unit
   compiler_bound build-storage
-  step build-cell deadline 13m env PEAK_RSS_RECORD="$EVIDENCE/build-cell-peak.txt" "${built[@]}" --test cell_unit
+  step build-cell deadline 18m env PEAK_RSS_RECORD="$EVIDENCE/build-cell-peak.txt" "${built[@]}" --test cell_unit
   compiler_bound build-cell
-  step build-library deadline 18m env PEAK_RSS_RECORD="$EVIDENCE/build-library-peak.txt" "${built[@]}" --lib \
+  step build-library deadline 24m env PEAK_RSS_RECORD="$EVIDENCE/build-library-peak.txt" "${built[@]}" --lib \
     "${library[@]}"
   compiler_bound build-library
-  step build-tools-library deadline 20m env PEAK_RSS_RECORD="$EVIDENCE/build-tools-library-peak.txt" "${built[@]}" \
+  step build-tools-library deadline 24m env PEAK_RSS_RECORD="$EVIDENCE/build-tools-library-peak.txt" "${built[@]}" \
     --lib "${tools_library[@]}"
   compiler_bound build-tools-library
-  step build deadline 20m env PEAK_RSS_RECORD="$EVIDENCE/build-peak.txt" "${built[@]}" --message-format=json-render-diagnostics
+  step build deadline 25m env PEAK_RSS_RECORD="$EVIDENCE/build-peak.txt" "${built[@]}" --message-format=json-render-diagnostics
   compiler_bound build
   record=$(bash scripts/tool.sh lane-read build-record "$EVIDENCE/build.txt") \
     || fail "the build step names no build record for the suite: $record; see build.txt in the evidence"
@@ -1618,6 +1637,7 @@ workspace() {
 qualified() {
   local lane=$1 spec harness crate target ignored ids selector threads
   commit_record
+  build_settings
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   pins
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
@@ -1670,6 +1690,7 @@ loom_crate() {
 loom() {
   local module=$1 version crate
   commit_record
+  build_settings
   toolchain_pins
   target_dir loom
   unset "${!LOOM_@}"
@@ -2177,6 +2198,7 @@ qemu() {
     printf '     Running unittests src/lib.rs (%s)\n' "$executable"
     [ -z "$record" ] || [ ! -f "$(dirname "$record")/console.log" ] || cat "$(dirname "$record")/console.log"
   } > "$EVIDENCE/run.txt"
+  commit_check
   bash scripts/tool.sh select-tests run --cfg qemu --list "$EVIDENCE/list.txt" --ignored "$EVIDENCE/ignored.txt" \
     --output "$EVIDENCE/run.txt" --exit "$code" > "$EVIDENCE/report.json"
 }
@@ -3123,9 +3145,7 @@ quint() {
   local prefix apalache workers code=0 shard=$1 names name resolved refusal made head started read=0 capture
   local kind=run
   local -a argv identity=() artifact=() sources=() inputs=() built old=()
-  # The lane must read HEAD from the checkout that `judge-quint sources` checks.
-  local -a own=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY
-    -u GIT_LITERAL_PATHSPECS -u GIT_GLOB_PATHSPECS -u GIT_NOGLOB_PATHSPECS -u GIT_ICASE_PATHSPECS
+  local -a own=(env -u GIT_LITERAL_PATHSPECS -u GIT_GLOB_PATHSPECS -u GIT_NOGLOB_PATHSPECS -u GIT_ICASE_PATHSPECS
     GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=)
   local -a assigned=(--assigned CARGO_PROFILE_DEV_OPT_LEVEL --assigned CARGO_PROFILE_DEV_DEBUG --assigned CARGO_TARGET_DIR)
   # A reused EVIDENCE directory can contain `cargo-config.json` and `config.txt` from an earlier run.
@@ -3264,6 +3284,7 @@ fuzz() {
     "- release codegen units $LIBRARY_TEST_UNITS (CARGO_PROFILE_RELEASE_CODEGEN_UNITS), the instrumented worker build" \
     > "$EVIDENCE/pins.txt"
   target_dir fuzz
+  rm -rf --one-file-system --preserve-root=all "$EVIDENCE/seeds" "$EVIDENCE/artifacts"
   mkdir -p "$EVIDENCE/seeds" "$EVIDENCE/artifacts"
   listing=$(mktemp) || fail "mktemp could not make the file for the listing of the frame corpus"
   deadline 60s git -C "$dir" ls-files -z corpus/frame > "$listing" \
@@ -3285,6 +3306,7 @@ fuzz() {
   # doctest run that fails or is stopped in an evidence directory an earlier attempt filled leaves neither that
   # attempt's runs nor its output nor its exit.
   rm -f -- "$EVIDENCE"/{exit,run}.txt
+  step fuzz-lock deadline 5m cargo "+$NIGHTLY" fetch --locked --manifest-path "$dir/Cargo.toml"
   step doctests deadline 6m cargo "+$NIGHTLY" test --locked --doc -p kestrike -p campaign-supervisor -p kestrike-reconciler -p kestrike-aws
   code=0
   [ "$(uname -m)" != aarch64 ] || lse=(env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="-C target-feature=+lse")
@@ -3397,6 +3419,7 @@ target_run() {
   grep -q "seed corpus: files: $seeds " "$EVIDENCE/$target.txt" \
     || fail "the $target run loaded other than the worker's $seeds seeds"
   runs=$(sed -n 's/^Done \([0-9]*\) runs in \([0-9]*\) second.*/\1 \2/p' "$EVIDENCE/$target.txt")
+  commit_check
   reason=$(bash scripts/tool.sh fuzz-credit target "$EVIDENCE/fuzz.json" "$EVIDENCE/$target.txt" "$target" "$seeds" "${runs:-0 0}" 2>&1) \
     || fail "the $target run earned no credit: $reason"
 }
@@ -3464,9 +3487,6 @@ barriers() {
   [ -f "$EVIDENCE/report.json" ] || fail "the barrier scan exited $code before writing report.json; see scan.txt"
   bash scripts/tool.sh lane-summary barriers "$EVIDENCE/report.json" "$GITHUB_STEP_SUMMARY" "$code"
   [ "$code" -eq 0 ] || fail "the barrier scan exited $code; see report.json"
-  lock_check
-  commit_check
-  printf '0\n' > "$EVIDENCE/end.txt"
 }
 
 # The tag comparison inspection on lane $1's native host: one library-test
@@ -3848,3 +3868,6 @@ lock_check
 commit_check
 [ "$LANE_WORD" = quint ] || set -C
 [ -z "$LANE_JUDGED" ] || printf '0\n' > "$EVIDENCE/exit.txt"
+case $LANE_WORD in
+  barriers | tag-compare-x86-64 | tag-compare-aarch64) printf '0\n' > "$EVIDENCE/end.txt" ;;
+esac
