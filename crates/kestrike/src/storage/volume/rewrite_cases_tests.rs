@@ -16,7 +16,7 @@ use super::super::recovery::session_at;
 use super::super::store_tests::record;
 use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::{
-    Device, Unit, arena, arena_with, attach_under, bootstrap, receive_all, settle,
+    Device, Unit, ample_io, arena, arena_with, attach_under, bootstrap, receive_all, settle,
 };
 use super::super::writable_tests::{bytes, reserve, wide_config, wide_from};
 use super::ReadStatus;
@@ -642,4 +642,34 @@ fn an_object_whose_open_reads_take_3_000_ticks_each_time_is_not_rewritten_and_ea
     for _ in 0..4 {
         poll(&mut dev, 40_000, &mut ends);
     }
+}
+
+#[test]
+fn a_fill_that_found_no_write_room_and_went_away_does_not_stop_the_act() {
+    let storage = storage();
+    let buffers = arena();
+    let _kind = held(DeviceKind::Nvme);
+    let mut dev = Device::new(&storage, &buffers);
+    dev.volume.rewrite_in_place(true);
+    let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
+    primed(&mut dev, &lease);
+    dev.volume.bound_open_writes(0);
+    let payload = bytes(THREE_UNITS, 2);
+    let mut fill = reserve(&storage, &key(2), 0, payload.len()).unwrap();
+    let _ = fill.receive(&mut dev.volume, &payload, &mut ample_io());
+    assert!(
+        dev.volume.fill_waits,
+        "premise: the fill found no write room"
+    );
+    drop(fill);
+    dev.volume.bound_open_writes(u32::MAX);
+    let sent = writes(&dev);
+    read_times(&mut dev, &lease, 1);
+    assert_eq!(
+        (report(&dev).rewrites, writes(&dev)),
+        (2, sent + 1),
+        "no write is held, so no fill waits for one"
+    );
+    drop(lease);
+    settle(&mut dev.volume, &dev.control);
 }

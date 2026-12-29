@@ -2744,6 +2744,15 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(deletes * prices[2])
     ));
 
+    let pages_a_stretch = (1_u64 << 34) / 4_096;
+    page.states(&format!(
+        "fell to 0.89 of its rate near 118 million blocks touched (five falls lay at 107 to 130 million), and to \
+         0.71 near 2.2 times that. That first count is {} touches for each page of 4,096 bytes.",
+        118_000_000 / pages_a_stretch
+    ));
+    page.states(
+        "Every hit of a volume whose reads move under 7,500 bytes for each block they touch",
+    );
     let unheld: Vec<u64> = numbers(&page.raw)
         .filter(|number| *number >= 100 && !page.held.contains(number))
         .collect();
