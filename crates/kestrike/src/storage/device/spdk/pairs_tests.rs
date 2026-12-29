@@ -15,7 +15,7 @@ use crate::storage::{ControllerEvent, QueueGrant, ReservationLimits};
 
 const PAGE: usize = 4096;
 
-fn limits_of(entries: u32, requested: u32, pairs: u32) -> Limits {
+pub(super) fn limits_of(entries: u32, requested: u32, pairs: u32) -> Limits {
     let facts = NamespaceFacts {
         max_queue_size: entries,
         ..facts()
@@ -23,7 +23,7 @@ fn limits_of(entries: u32, requested: u32, pairs: u32) -> Limits {
     facts.limits(requested).unwrap().over(requested, pairs)
 }
 
-fn driver(
+pub(super) fn driver(
     address: &str,
     limits: Limits,
     pairs: u32,
@@ -46,7 +46,7 @@ fn submit(
     submit_at(disk, kind, (token, 0), pages)
 }
 
-fn submit_at(
+pub(super) fn submit_at(
     disk: &mut SpdkDisk<'_, Scripted>,
     kind: Kind,
     (token, unit): (u64, u64),
@@ -87,7 +87,7 @@ fn polled_from(call: usize) -> Vec<usize> {
     named_from(Call::Poll, call)
 }
 
-fn named_from(named: Call, call: usize) -> Vec<usize> {
+pub(super) fn named_from(named: Call, call: usize) -> Vec<usize> {
     let made = calls();
     SCRIPT.with_borrow(|script| {
         (made.iter().zip(&script.handles).skip(call))
@@ -97,7 +97,7 @@ fn named_from(named: Call, call: usize) -> Vec<usize> {
     })
 }
 
-fn pick(disk: &mut SpdkDisk<'_, Scripted>, room: usize) -> Vec<u64> {
+pub(super) fn pick(disk: &mut SpdkDisk<'_, Scripted>, room: usize) -> Vec<u64> {
     let mut out: Vec<Completion> = Vec::with_capacity(room);
     disk.pick_completions(&mut CompletionSink::new(&mut out, room));
     out.iter()
@@ -105,7 +105,10 @@ fn pick(disk: &mut SpdkDisk<'_, Scripted>, room: usize) -> Vec<u64> {
         .collect()
 }
 
-fn of_kind(mut disk: SpdkDisk<'static, Scripted>, kind: DeviceKind) -> SpdkDisk<'static, Scripted> {
+pub(super) fn of_kind(
+    mut disk: SpdkDisk<'static, Scripted>,
+    kind: DeviceKind,
+) -> SpdkDisk<'static, Scripted> {
     let facts = disk.attach_facts().cloned().unwrap();
     disk.set_facts_as(kind, facts);
     disk

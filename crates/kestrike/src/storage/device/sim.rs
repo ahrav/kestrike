@@ -2294,6 +2294,13 @@ unsafe impl Disk for SimDisk {
             }
         }
     }
+
+    fn ring(&mut self) -> u32 {
+        let kept = |command: &&Command| command.unrung;
+        let kept = self.0.borrow().pending.iter().filter(kept).count();
+        SimDisk::ring(self);
+        u32::try_from(kept).unwrap_or(u32::MAX)
+    }
 }
 
 impl SimDisk {

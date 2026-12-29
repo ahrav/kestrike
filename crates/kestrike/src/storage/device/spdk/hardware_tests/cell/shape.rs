@@ -421,6 +421,10 @@ unsafe impl Disk for Dry {
     fn attach_facts(&self) -> Option<&AttachFacts> {
         self.facts.as_ref()
     }
+
+    fn ring(&mut self) -> u32 {
+        0
+    }
 }
 
 pub(crate) struct Planner {
