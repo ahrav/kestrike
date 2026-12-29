@@ -2412,6 +2412,20 @@ pub(super) mod custody {
             Reader(&self.var()).base().unwrap()
         }
 
+        /// `reaching` replaces the cycle's workload with one whose classes each reach a segment state at the
+        /// default buffer of 16,384 bytes: payloads of 20,064 and 200,256 bytes, each a fill of more than one
+        /// write command inside one extent, whether the bound counts the payload alone or the record with its
+        /// header. The fixture's first class, of 4,160 bytes, is one write command, and a start under a segment
+        /// state refuses it. The cycle's words then state the digest of the bytes laid.
+        pub(in super::super) fn reaching(&mut self) {
+            let fixture = String::from_utf8(WORKLOAD.to_vec()).unwrap();
+            let reaching = fixture.replace("[4096,", "[20000,");
+            assert_ne!(reaching, fixture, "premise: the fixture's first object");
+            std::fs::write(self.root.join("workload.json"), &reaching).unwrap();
+            let digest = super::super::super::cell::tools::sha256_of(reaching.as_bytes());
+            self.vars.insert(Reader::name("WORKLOAD_SHA256"), digest);
+        }
+
         /// `manifested` writes a write-combining manifest a start admits at the cycle's `WC_MANIFEST` path.
         pub(in super::super) fn manifested(&self) {
             let manifest = format!(
@@ -5175,6 +5189,39 @@ fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure
         places.is_sorted(),
         "the start sizes with the stream and holds it to the earlier start's: {places:?}"
     );
+}
+
+/// A cycle's reaching workload passes both looks of a start ahead of its launch under each segment state, and
+/// the fixture's own passes the first and is refused at the second: the cases that run a start to its launch
+/// under a segment state lay the reaching one, and those cases run their start in the host's PID namespace
+/// alone.
+#[test]
+fn a_cycle_s_reaching_workload_passes_a_start_s_looks_under_a_segment_state_and_the_fixture_s_is_refused()
+ {
+    use super::super::cell::exercise::Exercise;
+    use super::super::cell::tools::sha256_of;
+    use super::instants::Given;
+    let rows = [
+        (false, "segment-write"),
+        (true, "segment-write"),
+        (true, "segment-landed"),
+    ];
+    for (reaches, word) in rows {
+        let mut cycle = custody::Cycle::new();
+        if reaches {
+            cycle.reaching();
+        }
+        let instant = "KESTRIKE_CELL_INSTANT".to_owned();
+        cycle.vars.insert(instant, word.to_owned());
+        let var = cycle.var();
+        let exercise = Exercise::read(&var).unwrap();
+        let workload = std::fs::read(cycle.root.join("workload.json")).unwrap();
+        let digest = sha256_of(&workload);
+        let carried = super::commands::ahead_of_launch(&exercise, &digest, &Given::default());
+        assert_eq!(carried, Ok(()), "{word}, reaching {reaches}");
+        let reached = super::commands::reached(&var, &exercise, &digest);
+        assert_eq!(reached.is_ok(), reaches, "{word}: {reached:?}");
+    }
 }
 
 /// A start refuses a segment state where a class of its workload gives a record that is no fill of more than

@@ -817,6 +817,8 @@ fn the_start_s_own_command_runs_through_to_a_recorded_tenure_that_returns_its_la
         assert_eq!(start.matches("&networked").count(), 1, "{start}");
     }
     let mut cycle = Cycle::new();
+    // The start refuses the fixture's first class under a segment state, so the cycle lays its reaching workload.
+    cycle.reaching();
     cycle.manifested();
     worded_as(&mut cycle, Some("event"), Some("segment-write"));
     let host = Host::system();
@@ -999,6 +1001,8 @@ fn a_gated_start_hands_its_owner_both_words_under_the_event_arm_and_neither_othe
         return;
     }
     let mut cycle = Cycle::new();
+    // The start refuses the fixture's first class under a segment state, so the cycle lays its reaching workload.
+    cycle.reaching();
     cycle.manifested();
     let mut names = Given::names();
     names.push(Reader::name(instants::ENDINGS));

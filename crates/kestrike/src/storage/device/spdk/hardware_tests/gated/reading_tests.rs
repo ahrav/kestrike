@@ -5766,6 +5766,8 @@ fn a_start_s_kind_reads_at_its_bind_step_only_beside_its_cycle_s_writes_record()
 #[test]
 fn the_start_reads_its_bytes_once_and_bounds_its_reading_by_the_count_it_admitted() {
     let mut cycle = Cycle::new();
+    // The start refuses the fixture's first class under a segment state, so the cycle lays its reaching workload.
+    cycle.reaching();
     cycle.manifested();
     cycle.started(1);
     let base = cycle.base();
