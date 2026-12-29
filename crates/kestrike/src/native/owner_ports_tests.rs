@@ -8,6 +8,7 @@ use std::time::Duration;
 use super::burst::Port;
 use super::dma::DmaPolicy;
 use super::ena::{Llq, PortClaim};
+use super::ena_reset::tests::Card;
 use super::ena_tests::restartable;
 use super::env::{Environment, Registrations};
 use super::pci_tests::Dir;
@@ -75,6 +76,51 @@ fn a_stop_and_a_reset_of_one_port_leave_the_other_port_s_function_driver_and_lea
         "the second port's lease holds its own registration"
     );
     assert_eq!(supervisor.requests(), 0);
+}
+
+#[test]
+fn a_port_that_stopped_and_shows_no_reset_keeps_its_registration_and_the_other_port_is_shown_quiet()
+{
+    let (env, arenas) = (Environment::detached(), [new_arena(), new_arena()]);
+    let [mut first, mut second] = [ready(&env, &arenas[0]), ready(&env, &arenas[1])];
+    let dirs = [Dir::new(ON, Some(true)), Dir::new(ON, Some(true))];
+    let supervisor = Arc::new(Recorder::new());
+    let stops = Rc::new(Cell::new(0));
+    let counted = Rc::clone(&stops);
+    let deaf = Rc::new(Card::default());
+    deaf.resets.set(false);
+    let mut stopped = restartable(&dirs[0], &mut first, false, Arc::clone(&supervisor))
+        .driver_stop(move |_| {
+            counted.set(counted.get() + 1);
+            0
+        })
+        .device(deaf);
+    let mut quiet = restartable(&dirs[1], &mut second, false, Arc::clone(&supervisor))
+        .device(Rc::new(Card::default()));
+
+    assert!(Port::stop(&mut stopped).is_err(), "no reset is shown");
+    assert_eq!(
+        (
+            dirs[0].command(),
+            stops.get(),
+            stopped.stop_proof().is_none()
+        ),
+        (OFF, 1, true),
+        "bus mastering reads clear and the driver stopped, and neither is a proof"
+    );
+    assert_eq!(supervisor.requests(), 1);
+    drop(stopped);
+    assert_eq!(
+        first.devices(),
+        1,
+        "the lease stays counted, so its owner ends held"
+    );
+    assert!(first.unregister(&watchdog()).is_err());
+
+    assert!(Port::stop(&mut quiet).is_ok());
+    let proof = quiet.stop_proof().expect("the reset is shown");
+    second.device_stopped(proof).unwrap();
+    let _undone = undone(second);
 }
 
 #[test]

@@ -275,6 +275,12 @@ fn an_owner_whose_port_s_stop_is_unproven_starts_no_more_and_is_named_while_the_
         beside > told,
         "the other owner served on: {told:?} to {beside:?}"
     );
+    let left = ports.port(0);
+    assert_eq!(
+        (left.stops, left.proven_stops),
+        (1, 0),
+        "the port stopped once and was not shown quiet"
+    );
     assert_eq!(ports.port(1).stages, [RecoveryStage::Stop]);
 }
 
