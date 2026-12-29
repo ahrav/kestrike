@@ -173,6 +173,31 @@ fn a_doubling_that_rises_over_the_one_ahead_of_it_ends_no_climb_on_both_halves()
 }
 
 #[test]
+fn a_doubling_that_adds_no_queue_over_the_one_ahead_of_it_ends_no_climb_on_both_halves() {
+    let map = [[0, 0, 1, 1, 1, 1, 1, 1], [2; 8]].concat();
+    let used = |count: u64| {
+        let used = map[..count as usize].iter().copied();
+        used.collect::<std::collections::BTreeSet<u64>>()
+    };
+    let adds = |from: u64, to: u64| used(to).len() > used(from).len();
+    let whole = |from: u64, to: u64| used(to).contains(&1) && adds(from, to);
+    let dips = |queues: u64| [1_000, 800, 1_000, 1_000, 1_000][u64::ilog2(queues) as usize];
+    let walk = |listed: u64| {
+        let mut rungs = Vec::new();
+        let bound = climbed(listed, whole, adds, |depth, queues| {
+            rungs.push((depth, queues));
+            Ok::<_, ()>(dips(queues))
+        });
+        (bound, rungs)
+    };
+    let tried = [(1, 1), (2, 1), (1, 2), (1, 4), (1, 8)];
+    let short = (Ok(Bound::Unsettled("processors")), tried.to_vec());
+    assert_eq!(walk(9), short, "queue 2 stands behind the last doubling");
+    let whole_list = [&tried[..], &[(1, 16), (1, 1)]].concat();
+    assert_eq!(walk(16), (Ok(Bound::Drive), whole_list));
+}
+
+#[test]
 fn a_list_of_one_half_tries_its_further_queue_ahead_of_its_end() {
     let mut rungs = Vec::new();
     let queue = |depth: u64, queues: u64| 9_500 * depth.min(2) * if queues > 4 { 2 } else { 1 };

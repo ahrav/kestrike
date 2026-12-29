@@ -4904,11 +4904,11 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
   prints the serial, which NVMe gives to a controller: the command refuses a serial that names no
   one namespace. It serves drives of one path, and it refuses a zoned drive, whose `queue/zoned`
   reads another word than `none`. On the kernel's road it needs read and write access to the
-  drive's node, and to read the record's directory, and no other right. Its `flock` lies on the
-  node that `--drive` named, so a program that takes its lock on another node of the same drive
-  does not see it. On that road fio inherits the command's exclusive open of each drive and its
-  lock, so a fio that a killed command left keeps the drive held to its own end: a mount and a
-  second command are refused until then.
+  drive's node, and to read, write and search the record's directory, in which it makes the
+  record, and no other right. Its `flock` lies on the node that `--drive` named, so a program that
+  takes its lock on another node of the same drive does not see it. On that road fio inherits the
+  command's exclusive open of each drive and its lock, so a fio that a killed command left keeps
+  the drive held to its own end: a mount and a second command are refused until then.
 - `--fio` names fio itself. A stop ends the one process that the command started, and no program
   that a launcher started behind it. The command holds that program open and starts it by the
   descriptor; a rewrite of the file in place is not covered. fio counts the processors online by
@@ -4931,9 +4931,11 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
   `drive` says that more depth and more queues raised nothing; a limit that the host sets on the
   drive reads the same.
 - A climb ends behind one flat doubling of the depth and one of the queues where the doubled count
-  stands on device queues of both parities and on a queue more. Else the count doubles again, and
-  the climb ends behind two flat doublings one after the other, once a further queue of the list
-  was tried or where the list has none. A list whose queues all have one parity can leave a further
+  stands on device queues of both parities and on a queue more than the doubling ahead of it. Else
+  the count doubles again. Two flat doublings one after the other end the climb too, once a further
+  queue of the list was tried or where no doubled count stands on one, but not where the whole list
+  stands on both parities and on a queue more than the climb: there it goes on until such a count is
+  tried or the processors run out. A list whose queues all have one parity can leave a further
   queue untried. A doubling of the queues is flat where it reads under 2 percent above the doubling
   ahead of it, and the first under 2 percent above the rung that it doubles.
 - With `--workload FILE` a sweep adds one climb for each load, of `size` `"workload"`, which draws

@@ -352,9 +352,10 @@ macro_rules! usage {
 LOST. Ahead of its first write the command refuses another serial or none, a serial that two
 controllers report or whose controller holds several namespaces, a partition, a path that is no
 block device, a drive that is read-only or takes no blocks of 4 KiB, a zoned drive, whose
-queue/zoned reads another word than none, and one whose queue/iostats is not 1. The count of
-controllers and namespaces holds at that moment and behind each run of fio: a
-namespace that has several paths is outside what the command serves.
+queue/zoned reads another word than none, one whose queue/iostats is not 1, and one that the command
+holds by a further descriptor, as where its caller left the drive open to it. The count of
+controllers and namespaces holds at that moment and behind each run of fio: a namespace that has
+several paths is outside what the command serves.
 The command opens the drive once, holds it with O_EXCL and a flock, and on the kernel's road, which
 makes each condition too, hands fio that open drive, so a path that moves meanwhile leads fio to no
 other. O_EXCL refuses a drive that is mounted or that another program opened with O_EXCL. It does not
@@ -419,7 +420,9 @@ It refuses one too for which the kernel has too few events of asynchronous I/O l
 on the kernel's road takes, a point of more jobs than fio runs, and one whose descriptors pass the
 limit of open files that fio inherits: each job opens its drive once, fio inherits its three
 standard streams, its program and three descriptors of each drive, and the command counts 32 more
-for what fio opens by itself. A higher ulimit -n helps there.
+for what fio opens by itself. The jobs and the three descriptors are those of the kernel's road; a
+point through SPDK is held to the same sum, though its fio takes none of them. A higher ulimit -n
+helps there.
 The record names each processor with the device queue that the kernel gives it, queue_entries, which
 are the entries of one device queue, and the most bytes that one device command carries. A drive
 that gives a processor several queues, as for reads and writes apart or for polling, is refused.
@@ -507,8 +510,9 @@ goes on at twice the queues.
 Some drives serve even and odd device queues from two halves, and the processor picks the queue.
 Where the doubled count's processors stand on queues of one parity, or on no queue more than ahead
 of it, the count is doubled again ahead of the climb's end: until they stand on both parities and on
-a queue more and read flat, or, where the list has no such count, behind two flat doublings one
-after the other, once a further queue of the list was tried or where the list has none. A doubling
+a queue more than the doubling ahead and read flat. Two flat doublings one after the other end the
+climb too, once a further queue of the list was tried or where no doubled count stands on one, but
+not where the whole list stands on both parities and on a queue more than the climb. A doubling
 of the queues is flat where it reads under 2 percent above the doubling ahead of it, and the first
 under 2 percent above its rung. A list whose queues all have one parity can leave a further queue
 untried, and it can still read drive at the rate of one half, so name processors on queues of both.
