@@ -541,6 +541,38 @@ fn untold(made: &crate::bind::HeldMemory) -> String {
     )
 }
 
+#[test]
+fn a_start_whose_directory_holds_no_file_of_the_native_library_attaches_nothing_and_ends_clean() {
+    let rig = Rig::new("0000:6a:1a.6");
+    let mut start = start(&rig);
+    start.build().unwrap();
+    let made = start.files().unwrap().made().unwrap().clone();
+    made.mapped("arena", 8192, |_| Ok(())).unwrap();
+    start.mark().unwrap();
+    let opened = std::cell::Cell::new(0);
+    let refused = start.attaching(&rig.nvme, || {
+        opened.set(opened.get() + 1);
+        Ok::<(), String>(())
+    });
+    let words = format!(
+        "held memory: the native library made no file in {}, whose files are [arena]: its hugepage \
+         memory stands outside the start's directory, and the run attaches nothing",
+        made.path().display()
+    );
+    assert_eq!(
+        (refused, opened.get(), rig.stands()),
+        (Err(words), 0, (Some(rig.boot.clone()), None)),
+        "(the attach; the times its open ran; the mark and the record). A start that records the arena \
+         alone attaches beside library memory that no file of its directory holds"
+    );
+    assert_eq!(start.ended(), Ok(()));
+    assert_eq!(
+        (rig.stands(), rig.held()),
+        ((None, None), Vec::new()),
+        "the refused start ends as one that attached nothing"
+    );
+}
+
 fn two_files() -> Listing {
     let files = vec![("arena".to_owned(), 8192), (LIBRARY.to_owned(), 4096)];
     vec![("0".to_owned(), files)]

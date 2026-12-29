@@ -7,6 +7,7 @@ use crate::bind::{
     NvmeBinding, OwnerLock,
 };
 use crate::native::DmaPolicy;
+use crate::storage::device::ARENA;
 
 pub(super) const POOL: &str = "/dev/hugepages";
 
@@ -297,6 +298,15 @@ impl Start<'_> {
             files.push((name, bytes));
         }
         files.sort();
+        if files.iter().all(|(name, _)| name == ARENA) {
+            let names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
+            return Err(format!(
+                "held memory: the native library made no file in {}, whose files are [{}]: its hugepage \
+                 memory stands outside the start's directory, and the run attaches nothing",
+                made.path().display(),
+                names.join(", ")
+            ));
+        }
         let mut entries = self.standing.clone();
         entries.push(HeldEntry {
             number,

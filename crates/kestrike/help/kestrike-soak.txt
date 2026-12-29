@@ -636,7 +636,15 @@ environment's start the program writes the mark of the boot, the file
 of each attach it writes the record `held-memory` of the state directory
 whole: for each start of this boot that holds memory, the start's number,
 the volume's PCI address and serial, and each file of its directory with
-its length in bytes.
+its length in bytes. Where that directory holds no file beside `arena` at
+an attach, no file of the start holds the native library's memory: the run
+attaches nothing and ends at exit status 2 with a line that begins
+`kestrike-soak: held memory: the native library made no file in`, and it
+removes its own files and the mark it wrote.
+
+The files keep the memory from being given out again. They do not keep
+its pages at their physical place: that rests on the kernel's two settings
+above, which a start with no IOMMU reads ahead of its arena.
 
 A run that concludes behind a proven stop and a teardown that ended removes
 its own files and directory and its entry of the record, and it removes
@@ -689,6 +697,14 @@ does not read, a short pool ends the run `kestrike-soak: arena:` at exit
 status 2; read the files that stand as above. Without
 KESTRIKE_ALLOW_NO_IOMMU the program writes no mark and keeps no file, and
 it reads the mark and the record by the same rule.
+
+The checks read names and lengths, and the native library opens its
+directory by its path. A process of the run's own user that holds no lock
+of the state directory is outside what they show: it can unlink a held
+file by its name, put another directory at a start's number or at the
+pool's path, and put a file of a recorded name and length in a recorded
+file's place. Let no other program write under
+`/dev/hugepages/kestrike-held-*` or change `held-memory`.
 
 The device acceptance mode:
 
