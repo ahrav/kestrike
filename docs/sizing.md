@@ -1696,7 +1696,8 @@ walk, or ten times as many on an NVMe device, or twenty times the time the
 batches of the tenure's last whole walk took where that is longer, and the publication's two store calls, and behind it the time the last
 pass measured beside its units, multiplied by the table's units over that
 pass's units where the table has grown, and by two at the most. Where the
-last measured pass ran while the storage evicted nothing and an eviction has
+last measured pass ran while the storage evicted nothing, or began so and met
+the first eviction on its way, and an eviction has
 come since, its time a run and its time beside its units count one and a half
 times: two passes of one lab run on an NVMe device, the second the first over
 a full table, took 1.22 times the time a unit of the pass before. The walk
