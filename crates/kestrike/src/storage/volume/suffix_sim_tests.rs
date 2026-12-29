@@ -5061,6 +5061,44 @@ fn a_headroom_eviction_the_suffix_refuses_ends_the_stage_with_no_more_work() {
     );
 }
 
+/// A maintenance call times the records of its evictions by the sample its expiry stage took. The clock moves a millisecond at each later reading. By hand: the block that the call's first eviction opens counts from `CALL`, so 10 ms past `CALL` it is 10 ms old, and it is due no later than one that counts from its record's own time. A removal that reads the clock for its record opens the block at `CALL` and 1 ms, and the block reads 9 ms.
+#[test]
+fn an_eviction_s_block_counts_its_age_from_its_call_s_sample() {
+    const CALL: u64 = 1_000_000_000;
+    const MILLISECOND: u64 = 1_000_000;
+    let marks = super::super::config::VolumeWatermarks {
+        low_units: 4,
+        min_free_slots: 63,
+        retired_units: u64::MAX,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
+    };
+    let storage = super::sim_tests::storage_with(1, Some(marks));
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    for n in 1..=3 {
+        drop(publish(&storage, &mut dev, &key(n), &[n; 40]).unwrap());
+    }
+    settle(&storage, &mut dev.volume, &dev.control);
+    serve(&storage);
+    let blocks = |storage: &Storage<TestPlatform>| storage.suffix_backlog().unwrap().blocks;
+    assert_eq!(blocks(&storage), 0, "premise: no record waits");
+    let readings: Vec<Option<u64>> = (0..8).map(|n| Some(CALL + n * MILLISECOND)).collect();
+    storage.platform.ticks(&readings);
+    let maintained = storage.maintain(&mut WorkBudget::new(1 << 20)).unwrap();
+    let super::super::super::Maintained::Open(report) = maintained else {
+        panic!("{maintained:?}")
+    };
+    assert_eq!(report.evicted, 2, "premise: {report:?}");
+    storage.platform.ticks(&[Some(CALL + 10 * MILLISECOND)]);
+    let backlog = storage.suffix_backlog().unwrap();
+    assert_eq!(
+        (backlog.blocks, backlog.age_ns),
+        (1, Some(10 * MILLISECOND))
+    );
+}
+
 /// After warm takeover, reads miss for every evicted key and return the published bytes for the surviving key.
 #[test]
 fn a_crash_behind_three_calls_that_evicted_five_members_revives_none_of_them() {
@@ -7873,8 +7911,8 @@ fn an_evicted_slot_a_reader_holds_leaves_flight_once_its_block_is_durable() {
 }
 
 /// Drives the delta writer to a sealed block it cannot stage for want of a buffer: one try at 40, then a
-/// try at 55 whose second sample is `second`. Returns the writer's capture-mutex tries at a third stage at 56.
-fn tries_after_a_stage_whose_clock_sample_was(second: Option<u64>) -> usize {
+/// try at 55, behind which the clock reads `behind`. Returns the writer's capture-mutex tries at a third stage at `third`.
+fn tries_after_a_stage_at_55(behind: u64, third: u64) -> usize {
     let storage = storage(1);
     let buffers = arena_with(4, 9);
     let mut dev = tenure(&storage, &buffers, 16);
@@ -7909,27 +7947,28 @@ fn tries_after_a_stage_whose_clock_sample_was(second: Option<u64>) -> usize {
     storage.platform.ticks(&[Some(45)]);
     dev.volume.stage_delta();
     assert_eq!(tries() - before, 1, "45 lies inside the flush interval");
-    storage.platform.ticks(&[Some(55), second]);
+    storage.platform.ticks(&[Some(55), Some(behind)]);
     dev.volume.stage_delta();
     assert_eq!(tries() - before, 2, "the second try at 55");
-    storage.platform.ticks(&[Some(56)]);
-    let at_56 = tries();
+    storage.platform.ticks(&[Some(third)]);
+    let earlier = tries();
     dev.volume.stage_delta();
     drop(taken);
-    tries() - at_56
+    tries() - earlier
 }
 
 /// With every clock sample served, the try at 55 sets the next try one flush interval later, so a stage at 56 returns ahead of the capture mutex's try.
 #[test]
 fn a_served_clock_keeps_the_flush_interval_between_unstaged_tries() {
-    assert_eq!(tries_after_a_stage_whose_clock_sample_was(Some(55)), 0);
+    assert_eq!(tries_after_a_stage_at_55(55, 56), 0);
 }
 
-/// When the try at 55 reads no second clock sample (`now_ticks` is `None`), stage_delta paces from the wake's sample,
-/// 55, so the stage at 56 still lies inside the flush interval and takes no capture-mutex try.
+/// The sample that woke the try at 55 also sets the next one. By hand: the flush interval is 10, so the block is due
+/// again at 65, whatever the clock reads behind the wake. A stage that reads the clock again, at 64, asks at 74.
 #[test]
-fn a_failed_clock_sample_keeps_the_flush_interval_between_unstaged_tries() {
-    assert_eq!(tries_after_a_stage_whose_clock_sample_was(None), 0);
+fn a_try_paces_the_next_one_from_the_sample_that_woke_it() {
+    assert_eq!(tries_after_a_stage_at_55(64, 64), 0);
+    assert_eq!(tries_after_a_stage_at_55(64, 65), 1);
 }
 
 /// Each of the 12 ticks records one change and offers one write for unit 0. The journal cell writes one block per

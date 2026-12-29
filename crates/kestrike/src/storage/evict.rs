@@ -333,7 +333,7 @@ impl<P: Platform> Storage<P> {
         budget: &mut WorkBudget,
         admit: impl FnOnce(&mut Tables<'_>, &mut WorkBudget) -> bool,
     ) -> Result<EvictReport, EvictError> {
-        self.removal_step(budget, HAND_PASS, |tables, budget| {
+        self.removal_step(budget, (HAND_PASS, None), |tables, budget| {
             match admit(tables, budget) {
                 true => Admit::Policy,
                 false => Admit::Rest,
@@ -351,7 +351,7 @@ impl<P: Platform> Storage<P> {
     pub(crate) fn removal_step(
         &self,
         budget: &mut WorkBudget,
-        most: usize,
+        (most, at): (usize, Option<u64>),
         admit: impl FnOnce(&mut Tables<'_>, &mut WorkBudget) -> Admit,
     ) -> Result<EvictReport, EvictError> {
         let live = self.live_pool().ok_or(EvictError::TornDown)?;
@@ -365,7 +365,7 @@ impl<P: Platform> Storage<P> {
         let mut counted = false;
         let mut row = usize::MAX;
         let refuse_replacing = true;
-        let framed = self.framed_step(live, refuse_replacing, budget, |tables, budget| {
+        let framed = self.framed_step(live, (refuse_replacing, at), budget, |tables, budget| {
             let place = match admit(tables, budget) {
                 Admit::Rest => return None,
                 Admit::Policy => None,
@@ -510,7 +510,7 @@ impl<P: Platform> Storage<P> {
         let live = self.live_pool().ok_or(EvictError::TornDown)?;
         budget.preflight(SELECT_MIN + self.commit_bundle())?;
         let refuse_replacing = true;
-        let framed = self.framed_step(live, refuse_replacing, budget, |tables, _| {
+        let framed = self.framed_step(live, (refuse_replacing, None), budget, |tables, _| {
             if slot >= live.records().len() {
                 return None;
             }
@@ -541,7 +541,7 @@ impl<P: Platform> Storage<P> {
     pub(super) fn framed_step(
         &self,
         live: &Pool,
-        refuse_replacing: bool,
+        (refuse_replacing, at): (bool, Option<u64>),
         budget: &mut WorkBudget,
         choose: impl FnOnce(&mut Tables<'_>, &mut WorkBudget) -> Option<Victim>,
     ) -> Result<Framed, EvictError> {
@@ -576,7 +576,7 @@ impl<P: Platform> Storage<P> {
             if let Some(interpose) = INTERPOSE_BEFORE_COMMIT.with(std::cell::Cell::take) {
                 interpose();
             }
-            let commit = self.commit(live, &victim, refuse_replacing, budget);
+            let commit = self.commit(live, &victim, (refuse_replacing, at), budget);
             #[cfg(test)]
             if let Some(observe) = OBSERVE_COMMIT.with(std::cell::Cell::get) {
                 observe(victim.id, Some(commit));
@@ -694,14 +694,15 @@ impl<P: Platform> Storage<P> {
         &self,
         live: &Pool,
         victim: &Victim,
-        refuse_replacing: bool,
+        (refuse_replacing, at): (bool, Option<u64>),
         budget: &mut WorkBudget,
     ) -> Commit {
         let Victim {
             id: victim,
             fingerprint,
         } = *victim;
-        match self.remove_exact(fingerprint, victim, refuse_replacing, COMMIT_TRIES, budget) {
+        let step = (refuse_replacing, at);
+        match self.remove_exact(fingerprint, victim, step, COMMIT_TRIES, budget) {
             Ok(retirement) => {
                 // `expire_step` passes `false` for `refuse_replacing`, and its commit records `Departure::Expired`.
                 let retirement = if refuse_replacing {

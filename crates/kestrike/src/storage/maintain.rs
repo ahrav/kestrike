@@ -848,6 +848,8 @@ impl<P: Platform> Storage<P> {
             self.leave_stage(budget, report, removed);
         }
         let mut pressed = false;
+        // Headroom removal steps reuse the expiry stage's last clock sample when available.
+        let mut sampled = None;
         let mut whole = true;
         for position in 0..MaintainStage::ALL.len() {
             #[cfg(test)]
@@ -890,7 +892,8 @@ impl<P: Platform> Storage<P> {
                 MaintainStage::Certify => self.certify_stage(budget, report),
                 MaintainStage::Reclaim => whole &= self.reclaim_stage(budget, report),
                 MaintainStage::Expiry => {
-                    pressed = self.expiry_stage(minima[stage as usize], budget, report, removed);
+                    (pressed, sampled) =
+                        self.expiry_stage(minima[stage as usize], budget, report, removed);
                 }
                 // Headroom evicts to preserve capacity for new fills only while the pool accepts them.
                 MaintainStage::Headroom if self.pool.fills_stopped() => {}
@@ -898,7 +901,8 @@ impl<P: Platform> Storage<P> {
                     report.more_work = true;
                 }
                 MaintainStage::Headroom => {
-                    self.headroom_stage(marks, minima[stage as usize], budget, report, removed);
+                    let minimum = minima[stage as usize];
+                    self.headroom_stage(marks, (minimum, sampled), budget, report, removed);
                 }
             }
             stage = stage.next();
@@ -1344,19 +1348,21 @@ impl<P: Platform> Storage<P> {
         budget: &mut WorkBudget,
         report: &mut MaintainReport,
         removed: &mut dyn FnMut(RemovedMember),
-    ) -> bool {
+    ) -> (bool, Option<u64>) {
         report.expiry.ran = true;
         let mut pressed = false;
+        let mut sampled = None;
         loop {
             let swept = match self.expire_step(budget) {
                 Ok(swept) => swept,
                 Err(error) => {
                     report.contended += 1;
                     report.more_work |= error == EvictError::Gate(GateError::Contended);
-                    return pressed;
+                    return (pressed, sampled);
                 }
             };
             pressed |= swept.pressed;
+            sampled = swept.sampled;
             report.expiry.visited += swept.visited;
             report.expiry.done = !swept.budget_exhausted
                 && !swept.clock_unavailable
@@ -1399,7 +1405,7 @@ impl<P: Platform> Storage<P> {
                 && self.queue_admits_repeat() == Ok(true)
                 && budget.remaining() >= minimum;
             if !again {
-                return pressed;
+                return (pressed, sampled);
             }
         }
     }
@@ -1409,7 +1415,7 @@ impl<P: Platform> Storage<P> {
     fn headroom_stage(
         &self,
         marks: VolumeWatermarks,
-        minimum: usize,
+        (minimum, sampled): (usize, Option<u64>),
         budget: &mut WorkBudget,
         report: &mut MaintainReport,
         removed: &mut dyn FnMut(RemovedMember),
@@ -1481,7 +1487,7 @@ impl<P: Platform> Storage<P> {
                 report.domain = Some(read);
                 admit
             };
-            let evicted = match self.removal_step(budget, hand_left, admit) {
+            let evicted = match self.removal_step(budget, (hand_left, sampled), admit) {
                 Ok(evicted) => evicted,
                 Err(EvictError::Gate(error)) => {
                     // A poisoned pool gate stays poisoned; only a busy one may
