@@ -36,7 +36,7 @@ const SIZES: Sizes = Sizes {
     engine_bytes: crate::host::config::ENGINE_BYTES,
 };
 
-fn entry(kind: DeviceKind) -> NvmeBinding {
+pub(super) fn entry(kind: DeviceKind) -> NvmeBinding {
     let sample = crate::bind::mappings_tests::sample(None).nvme.unwrap();
     let pci = match kind {
         DeviceKind::Nvme => (0x1d0f, 0xcd01),
@@ -61,7 +61,7 @@ fn facts(capacity: u64) -> Option<AttachFacts> {
     Some(facts)
 }
 
-fn bound(mapped: &NvmeBinding) -> Setup {
+pub(super) fn bound(mapped: &NvmeBinding) -> Setup {
     let setup = owner_setup();
     let mappings = crate::bind::Mappings {
         nvme: Some(mapped.clone()),
@@ -71,13 +71,13 @@ fn bound(mapped: &NvmeBinding) -> Setup {
     setup
 }
 
-struct Simulated<'a> {
-    sim: Sim<'a>,
-    lock: &'a OwnerLock,
-    mapped: NvmeBinding,
-    config: SpdkConfig,
-    platform: &'a TestPlatform,
-    connects: u32,
+pub(super) struct Simulated<'a> {
+    pub(super) sim: Sim<'a>,
+    pub(super) lock: &'a OwnerLock,
+    pub(super) mapped: NvmeBinding,
+    pub(super) config: SpdkConfig,
+    pub(super) platform: &'a TestPlatform,
+    pub(super) connects: u32,
 }
 
 impl<'a, 'x> Device<'a, TestPlatform> for Simulated<'x> {

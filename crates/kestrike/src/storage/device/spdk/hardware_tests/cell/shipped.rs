@@ -357,6 +357,7 @@ impl Plan {
 #[derive(Debug, Default)]
 pub(super) struct Control {
     pub live: AtomicBool,
+    pub kills: AtomicBool,
     pub stop: AtomicBool,
     /// While set, the stop ends the life with a fault.
     pub kill: AtomicBool,
@@ -380,7 +381,11 @@ impl Flags for Control {
     }
 
     fn stop(&self) {
-        self.stop.store(true, Ordering::Release);
+        let end = match self.kills.load(Ordering::Acquire) {
+            true => &self.kill,
+            false => &self.stop,
+        };
+        end.store(true, Ordering::Release);
     }
 }
 

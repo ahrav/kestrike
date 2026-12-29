@@ -29,6 +29,7 @@ binding::head_form! {
 pub(super) mod counted;
 pub(super) mod shipped;
 mod shipped_tests;
+mod shipped_hdd_tests;
 }
 #[cfg(test)]
 mod commands_tests;

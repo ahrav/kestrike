@@ -1079,7 +1079,12 @@ fn the_record_items_that_the_shared_files_name_are_items_of_the_start_commit() {
     let mut tree = Vec::new();
     crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
     let forms = ["binding.rs", "binding_start.rs"];
-    let head = ["counted.rs", "shipped.rs", "shipped_tests.rs"];
+    let head = [
+        "counted.rs",
+        "shipped.rs",
+        "shipped_tests.rs",
+        "shipped_hdd_tests.rs",
+    ];
     tree.retain(|(path, _)| {
         let alone = forms.contains(&path.as_str()) || head.contains(&path.as_str());
         !alone && !path.starts_with("binding/")
