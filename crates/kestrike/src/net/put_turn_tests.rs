@@ -9,9 +9,12 @@ use super::owner_tests::{OWNER, PRINCIPALS, payload};
 use super::put::{OFFERED_PIECES, PutConfig, take_fill_reads};
 use super::put_tests::{
     Scene, cancel, lending_storage, prepare, request, scene_roomy, scene_roomy_over,
+    scene_roomy_windowed,
 };
 use super::serve::ServeConfig;
-use crate::storage::owner_fixture::storage_filling_watched;
+use crate::storage::Operation;
+use crate::storage::device::sim::Event;
+use crate::storage::owner_fixture::{Shape, sequence_storage_for_puts, storage_filling_watched};
 
 const PEER: usize = 1;
 const OTHER: usize = 0;
@@ -247,6 +250,51 @@ fn both_answers_of_lends_ahead_publish_the_same_object_with_the_same_writes() {
     }
     assert_eq!(ends[0].0, 1, "the held road publishes once");
     assert_eq!(ends[0], ends[1], "both roads end alike");
+}
+
+#[test]
+fn an_owner_on_a_joining_ebs_volume_cuts_a_lending_fragment_for_a_record_over_half_the_join_alone()
+{
+    let join = 4 * crate::storage::IO_UNIT as u32;
+    let rows = [
+        (2_000, false, 1),
+        (7_000, false, 1),
+        (9_000, true, 1),
+        (45_000, true, 3),
+    ];
+    for (len, over_half, commands) in rows {
+        for ahead in [false, true] {
+            let storage = crate::storage::owner_fixture::storage_joining(join);
+            scene_roomy_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+                let what = format!("{len} bytes, lends ahead {ahead}");
+                scene.owner.lend_ahead(ahead);
+                let object = payload(len, 4300 + len as u64);
+                let (upload, count) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+                assert_eq!(
+                    upload.first < 8192,
+                    over_half,
+                    "{what}: the READY cuts a lending first fragment"
+                );
+                let before = scene.owner.volume_report().writes_submitted;
+                let mut published = 0;
+                for index in 0..count {
+                    let (header, body) = piece(&mut scene, upload, &object, index);
+                    scene.inject_edited(PEER, &header, &body, |_| {});
+                    scene.turns(4);
+                    published += results(&scene.replies(PEER));
+                }
+                scene.turns(10);
+                published += results(&scene.replies(PEER));
+                let writes = scene.owner.volume_report().writes_submitted - before;
+                assert_eq!(
+                    (published, writes),
+                    (1, commands),
+                    "{what}: the publications and the write commands"
+                );
+                assert_eq!(scene.fetch(5), object, "{what}");
+            });
+        }
+    }
 }
 
 #[test]
@@ -929,8 +977,8 @@ fn a_changed_frame_in_a_batch_of_three_or_four_ends_the_upload_whose_fill_took_i
             scene.turns(14);
             assert_eq!(
                 scene.owner.report().dropped - dropped,
-                u64::from(frames - 1),
-                "a batch of {frames}: the changed frame and each fragment behind it, which finds its upload ended"
+                2,
+                "a batch of {frames}: the changed frame and the first fragment, whose verdict follows it and finds its upload ended"
             );
             assert_eq!(unauthenticated(&scene) - refused, 1, "a batch of {frames}");
             let replies = scene.replies(PEER);
@@ -1379,6 +1427,96 @@ fn a_burst_s_offers_stand_ahead_of_its_one_hand_over() {
     });
 }
 
+/// Sends `pieces` with no owner turn between them.
+fn inject(scene: &mut Scene<'_, '_>, upload: Upload, object: &[u8], pieces: std::ops::Range<u32>) {
+    for index in pieces {
+        let (header, body) = piece(scene, upload, object, index);
+        scene.inject_edited(upload.peer, &header, &body, |_| {});
+    }
+}
+
+const SIXTEEN: OwnerConfig = OwnerConfig {
+    batch: 32,
+    caps: super::session::Caps {
+        window: 16,
+        ..THREE.caps
+    },
+    put: PutConfig {
+        window: 16,
+        copy_bytes: 33 * super::geometry::FRAGMENT_LEN as usize,
+        ..THREE.put
+    },
+    ..THREE
+};
+
+fn scene_of_sixteen(body: impl FnOnce(Scene<'_, '_>)) {
+    let shape = Shape {
+        units: 960,
+        slots: 8,
+    };
+    let largest = 33 * super::geometry::FRAGMENT_LEN as usize;
+    let storage = sequence_storage_for_puts(largest, shape, (6, SIXTEEN.put.puts, 6));
+    scene_roomy_windowed(storage, SIXTEEN, &PRINCIPALS, |mut scene| {
+        scene.owner.lend_ahead(true);
+        body(scene);
+    });
+}
+
+/// Lengths of the write commands submitted since `mark`, in order.
+fn write_lens(scene: &Scene<'_, '_>, mark: u64) -> Vec<u32> {
+    let events = scene.control.events();
+    let evicted = scene.control.logged() - events.len() as u64;
+    (events.iter().skip((mark - evicted) as usize))
+        .filter_map(|event| match *event {
+            Event::Submitted(token, Operation::Write) => scene.control.submitted_write_len(token),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_body_s_fragments_of_one_batch_are_lent_in_one_offer() {
+    scene_of_sixteen(|mut scene| {
+        let object = payload(253_888, 4315);
+        let (upload, count) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+        assert_eq!(count, 32, "premise: the body is two windows of sixteen");
+        for (batch, pieces) in [(0..10, 9), (10..16, 6), (16..32, 16)] {
+            OFFERED_PIECES.set(0);
+            inject(&mut scene, upload, &object, batch);
+            record();
+            scene.turns(1);
+            let steps = recorded();
+            let offers = steps.iter().filter(|step| **step == Step::Offered).count();
+            assert_eq!((offers, OFFERED_PIECES.get()), (1, pieces), "{steps:?}");
+            scene.turns(2);
+        }
+        scene.turns(10);
+        assert_eq!(scene.owner.put_report().published, 1);
+        scene.reopen(OTHER);
+        assert_eq!(scene.fetch(5), object);
+    });
+}
+
+#[test]
+fn a_body_of_one_fragment_leaves_ahead_of_a_longer_body_whose_fragments_surround_it() {
+    scene_of_sixteen(|mut scene| {
+        let (long, short) = (payload(45_000, 4316), payload(4_096, 4317));
+        let (one, count) = ready(&mut scene, OTHER, request(1, 1), 5, &long);
+        let (two, alone) = ready(&mut scene, OTHER, request(0, 1), 6, &short);
+        assert_eq!((count, alone), (6, 1));
+        let mark = scene.control.logged();
+        inject(&mut scene, one, &long, 0..2);
+        inject(&mut scene, two, &short, 0..1);
+        inject(&mut scene, one, &long, 2..6);
+        scene.turns(1);
+        assert_eq!(write_lens(&scene, mark), [8_192, 16_384, 16_384, 16_384]);
+        scene.turns(10);
+        assert_eq!(scene.owner.put_report().published, 2);
+        scene.reopen(OTHER);
+        assert_eq!((scene.fetch(5), scene.fetch(6)), (long, short));
+    });
+}
+
 struct CutAt;
 
 impl CutAt {
@@ -1433,4 +1571,46 @@ fn a_loop_that_keeps_more_than_the_array_holds_hands_over_at_the_cut_and_again_a
         assert_eq!(scene.fetch(5), object);
         assert_eq!(free(&scene), before, "every packet is back");
     });
+}
+
+fn settled(scene: &Scene<'_, '_>) -> Vec<u32> {
+    let (validations, overflow) = scene.owner.put_validated();
+    assert!(!overflow, "the record of validations holds every fragment");
+    validations.iter().map(|taken| taken.index).collect()
+}
+
+#[test]
+fn a_burst_s_last_fragment_is_checked_first_and_each_verdict_is_taken_once() {
+    for (cut, order) in [(usize::MAX, [3, 2, 1, 0]), (3, [2, 1, 0, 3])] {
+        scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+            scene.owner.track_put_validation();
+            let object = payload(45_000, 4315);
+            let before = free(&scene);
+            let (upload, count) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+            let dropped = scene.owner.report().dropped;
+            let kept = CutAt::kept(cut);
+            for index in 0..4 {
+                let (header, body) = piece(&mut scene, upload, &object, index);
+                scene.inject_edited(PEER, &header, &body, |_| {});
+            }
+            scene.turns(4);
+            assert_eq!(
+                settled(&scene),
+                order,
+                "with the array cut at {cut}, each hand-over's last fragment has the first verdict"
+            );
+            assert_eq!(acks(&scene.replies(PEER)).last(), Some(&4));
+            assert_eq!(scene.owner.report().dropped, dropped);
+            drop(kept);
+            for index in 4..count {
+                let (header, body) = piece(&mut scene, upload, &object, index);
+                scene.inject_edited(PEER, &header, &body, |_| {});
+                scene.turns(2);
+            }
+            scene.turns(10);
+            assert_eq!(scene.owner.put_report().published, 1);
+            assert_eq!(scene.fetch(5), object);
+            assert_eq!(free(&scene), before, "every packet is back");
+        });
+    }
 }

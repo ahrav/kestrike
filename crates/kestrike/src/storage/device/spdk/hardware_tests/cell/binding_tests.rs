@@ -4978,12 +4978,13 @@ fn tick_uses(warm: &str) -> Vec<String> {
 }
 
 #[test]
-fn the_warm_load_names_the_install_tick_in_its_two_definitions_and_its_five_uses_alone() {
+fn the_warm_load_names_the_install_tick_in_its_two_definitions_and_its_six_uses_alone() {
     let warm = include_str!("../../../../volume/warm.rs");
     let named = [
         "pub(super) const INSTALL_RUN: usize = 1 << 20;",
         "pub(super) const INSTALL_RUN: usize = match option_env!(\"KESTRIKE_MEASURE_INSTALL_RUN\") {",
         "_ => panic!(\"KESTRIKE_MEASURE_INSTALL_RUN takes one value, shipped\"),",
+        "pub(super) const ORDER_RUN: usize = match INSTALL_RUN {",
         "let run = |at: usize| (entries - at).min(INSTALL_RUN);",
         "let mut left = INSTALL_RUN;",
         "let run = (extents(lane) - marks.marked).min(INSTALL_RUN);",

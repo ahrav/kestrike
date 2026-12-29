@@ -392,7 +392,7 @@ impl FormatSet {
             },
             Family::SuffixRun => Versions {
                 reads: AttachShape::RUN_FORMS_READ,
-                writes: (AttachShape::RUN_FORM_WRITTEN, AttachShape::RUN_FORM_WRITTEN),
+                writes: (AttachShape::RUN_FORM_WRITTEN, AttachShape::RUN_FORM_LONG),
             },
             Family::SuffixBound => Versions {
                 reads: crate::storage::SUFFIX_BOUNDS_CHARGED,
