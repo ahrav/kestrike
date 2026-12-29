@@ -212,9 +212,15 @@ configuration, and no command ends by that signal.
   directory it last admitted, so every later tick is refused the same way
   until the file is one the loop admits. Raise
   `version` with every edit; a restart starts the chain again from the file
-  on disk: a new run admits, with no comparison, a file that the run before
-  it refused by succession, and stops with exit 2 on one that fails a
-  check. The run names each directory it admits on standard error. Its
+  on disk: a new run admits its first directory with no comparison, and
+  stops with exit 2 on a file that fails a check. It refuses one file as the
+  run before it did: where the state directory's `status.json` reads a
+  refusal by succession of the very bytes at the directory file, by the
+  document's `sha256`, the new run reads them refused under the same rule,
+  states that run's `directory_held` as its own, reads no store record and
+  prints `tick 1: directory file <path>: refused by succession (Version) in the run before this one, which held version 7, ...`,
+  until the file's bytes are others. A file of other bytes is then its first
+  directory. The run names each directory it admits on standard error. Its
   first reads
   `directory file <path>: admitted version 7 as this run's first directory, compared with no earlier directory`,
   and each later one that does not repeat the last reads
@@ -4065,7 +4071,8 @@ The files:
   `tick_us`), `observed_at_us` (the tick's start) on the wall clock,
   `directory_version` (the directory the tick admitted, `null` when it
   admitted none), `directory_held` (the directory that the run's loop
-  holds behind the tick's read, `null` while the run has admitted none),
+  holds behind the tick's read, `null` while the run has admitted none and
+  carries no refusal of the run before it),
   `census` (the census length, `null` when unread), `cap`,
   `cap_below`, `inflight` (the in-flight count, `null` when the census was
   unread), `unit_holders` (the shard and host of each unit the tick's
@@ -4366,6 +4373,8 @@ The files:
   admitting tick read. On a tick that reads `admitted` it is the tick's own
   file. On a tick that reads `refused` or `unread` it is what the last
   admitting tick held, and it reads `null` while the run has admitted no
+  directory. A run that carries the refusal of the run before it
+  ([Commands](#commands)) states what that run held, until it admits a
   directory. The digest is the one that `sha256sum` prints for a
   byte-for-byte copy of that file, as the copy that `install` keeps of the
   file it replaces, and `check` and `install` hold the copy that `--prior`

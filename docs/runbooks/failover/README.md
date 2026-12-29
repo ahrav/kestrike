@@ -1693,10 +1693,12 @@ version and the count alone; a run's first admission names the version alone.
 
 ### The repair of a refused edit
 
-Leave the unit running: a restart admits the file on disk with no comparison, or stops on one that fails a check. The
-repair restores the previous content at a higher version, under the same lock. Take one more reply first, and go on
-only where it reads `active` under the baseline's `InvocationID`. Under another value the loop has started again and
-`$kept` is no content that it holds: make no repair by this rule. A run that admitted the file on disk gives the edit
+Leave the unit running: a restart stops on a file that fails a check, and compares a repair with no earlier directory.
+The repair restores the previous content at a higher version, under the same lock. Take one more reply first, and go
+on only where it reads `active` under the baseline's `InvocationID`. Under another value the loop has started again,
+and `$kept` is a content that it states only where its document reads `refused` with a `succession` for the bytes at
+`{directory_file}`: such a run refuses what the run before it refused, and the repair goes on under the new
+`InvocationID`. Else make no repair by this rule. A run that admitted the file on disk gives the edit
 its first end, and a unit that stopped on the file goes by exit 2 of
 [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service). With no kept copy, or with a refused
 version that cannot be read, escalate.

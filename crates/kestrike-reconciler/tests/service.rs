@@ -5029,6 +5029,74 @@ mod runs {
         }
     }
 
+    /// REFUSAL-OUTLIVES-RUN: a run that starts over the bytes which the run before it refused by succession refuses
+    /// them under the same rule, states the directory that run held and reads no store record. The run behind it
+    /// does the same, and admits the file once its bytes are others.
+    #[test]
+    fn a_run_refuses_the_file_that_the_run_before_it_refused_by_succession_until_its_bytes_change()
+    {
+        let scratch = Scratch::new("refused-before");
+        let file = scratch.path().join("directory.json");
+        let refused_line = |document: &Value| {
+            document["directory_read"]["outcome"] == json!("refused")
+                && document["directory_version"] == Value::Null
+        };
+        let next = |at: usize| document_at(&scratch, await_line(&scratch, at, |_| true));
+        let mut child = spawn(&scratch, "directory");
+        let held = next(0)["directory_held"].clone();
+        assert_eq!(held["version"], json!(1));
+        scratch.directory(|directory| directory["zone_hold"] = json!(true));
+        let read =
+            json!({ "outcome": "refused", "succession": "Version", "sha256": sha256sum(&file) });
+        let refused = (1..).map(next).find(|document| refused_line(document));
+        assert_eq!(refused.unwrap()["directory_read"], read);
+        let printed = |text: &str| {
+            let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
+            log.matches(text).count()
+        };
+        let first = "admitted version";
+        for run in 0..2 {
+            child.signal(libc::SIGTERM);
+            assert_eq!(exit_code(&mut child), Some(0));
+            for entry in fs::read_dir(scratch.path()).unwrap() {
+                let path = entry.unwrap().path();
+                let name = path.file_name().unwrap().to_str().unwrap();
+                if name.starts_with("tick-") {
+                    fs::remove_file(&path).unwrap();
+                }
+            }
+            child = start(&scratch, "directory");
+            for at in 0..2 {
+                let document = next(at);
+                assert_eq!(document["directory_read"], read, "{run}: {document}");
+                assert_eq!(document["directory_held"], held, "{run}: {document}");
+                assert_eq!(
+                    document["directory_version"],
+                    Value::Null,
+                    "{run}: {document}"
+                );
+            }
+            assert_eq!(printed(first), 0, "{run}");
+            let line = format!(
+                "kestrike-reconciler: tick 1: directory file {}: refused by succession (Version) in the run before \
+                 this one, which held version 1, so the tick read no store record; ",
+                file.display()
+            );
+            assert_eq!(printed(&line), 1, "{run}");
+        }
+        scratch.directory(|directory| directory["version"] = json!(2));
+        let admitted = (2..)
+            .map(next)
+            .find(|document| !refused_line(document))
+            .unwrap();
+        assert_eq!(admitted["directory_version"], json!(2), "{admitted}");
+        let digest = json!({ "version": 2, "sha256": sha256sum(&file) });
+        assert_eq!(admitted["directory_held"], digest, "{admitted}");
+        assert_eq!(printed(first), 1);
+        child.signal(libc::SIGTERM);
+        assert_eq!(exit_code(&mut child), Some(0));
+    }
+
     /// The zone part of each sealed status the child published, in tick order, each accepted by one reader: the
     /// copies of every tick but the last, then the state directory's own file.
     pub(super) fn sealed_parts(
