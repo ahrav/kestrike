@@ -19,7 +19,7 @@ use crate::net::{
 use crate::storage::device::Operation;
 use crate::storage::{CacheVersion, PoolKind};
 
-fn crowded(config: Config, count: u8) -> Config {
+pub(super) fn crowded(config: Config, count: u8) -> Config {
     let client = |peer: u8| Peer {
         principal: 11 + u32::from(peer),
         address: SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, 11 + peer), 4100),
