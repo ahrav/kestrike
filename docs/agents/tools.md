@@ -1678,17 +1678,18 @@ The lane keeps Cargo's dependency record of each build in the evidence: `kani-li
 listing's build and `<stem>.d` behind each batch (`kani.d`, or `kani-N.d` for batch N). Cargo writes
 the record beside the library it builds, `kani/<target>/debug/libkestrike.d` of the lane's target
 directory, when a build finishes. Each of the lanes `kani` and `kani-compare` takes an exclusive
-lock (`flock`) on a file beside its resolved target directory, ahead of provisioning,
+lock (`flock`) on its resolved target directory ahead of its first change of the evidence,
 and holds it until the lane's shell exits; each command the lane starts inherits the lock's
-descriptor. The file's path is the resolved directory's path and `.lock`: `kani-target.lock`
-beside `kani-target`, and for a `kani-target` that is a link, a file beside the directory the
-link names, under that directory's name. Where the lock is held, the lane fails with the lock's path and builds nothing. The
-lane opens the lock's name for reading and writing, an open that returns at once on a FIFO, and
-fails where the entry it opened is no regular file. Under
+descriptor. A second name of the directory, as a link or a bind mount gives it, meets the same
+lock. Where the lock is held, the lane exits 2 with the directory's path on its standard error
+and leaves the evidence directory as it stands, since the lane that holds the lock can write
+there. The lane fails where another user owns the target directory or a link at its name, and where
+the directory's group or every user can write it. Under
 the lock the lane removes the `kani` directory of its target directory,
 since Cargo's fingerprint compares file times and takes a build that an
 earlier run left there, from another checkout or behind a copy that keeps file times, as the build
-of this checkout's sources. Cargo keeps fingerprints and intermediate files in its build
+of this checkout's sources. Where a mount stands at or below `kani`, the lane fails ahead of the
+removal. Cargo keeps fingerprints and intermediate files in its build
 directory, which a `build.build-dir` of a configuration file sets apart from the target
 directory: `kani-compare` exports `CARGO_BUILD_BUILD_DIR`, which outranks that key, as the
 `kani` directory it removed, and `kani` refuses a configuration that sets the key through
@@ -1702,8 +1703,8 @@ directory, so a relative name means one place for the listing, which Cargo start
 package's directory, and for the batches. The lane fails ahead of provisioning where the name resolves to a place at
 or below the checkout, since the record would name the files a build generates there and the
 judge refuses a path below the checkout that Git does not track. It fails as well, ahead of the
-lock and of any removal, where the checkout stands at or below the `kani` directory that the
-lane removes, and where the resolved path of the target directory or of the checkout holds a
+removal, where the checkout or the evidence directory stands at or below the `kani`
+directory that the lane removes, and where the resolved path of the target directory or of the checkout holds a
 line feed. The record is one rule, the library's path and a colon, then the absolute path
 of each file the compiler read for the library and for each local package it depends on, build
 scripts included, and each path a build script asked Cargo to watch, with a space in a path written
