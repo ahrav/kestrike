@@ -460,6 +460,9 @@ pub struct DomainReport {
     pub runs_free: u64,
     pub runs_out: u64,
     pub runs_wanted: u64,
+    /// `credit_units` measures the positive increase in `Reading::loose` over `base`. `base` starts at zero and
+    /// records `Reading::loose` from the latest reading with `wanted == 1` or `missing == 0`.
+    pub credit_units: u64,
 }
 
 impl DomainReport {
@@ -470,9 +473,13 @@ impl DomainReport {
     }
 
     fn counted_units(&self) -> u64 {
-        let free = match self.policy_keeps_runs() || self.runs_wanted > 1 {
-            true => (self.placeable_units + self.charge_units - 1).min(self.free_units),
-            false => self.free_units.saturating_sub(self.unfit_units),
+        let whole = self.placeable_units + self.charge_units - 1;
+        let free = if self.policy_keeps_runs() {
+            whole.min(self.free_units)
+        } else if self.runs_wanted > 1 && self.runs_short() {
+            (whole + self.credit_units).min(self.free_units)
+        } else {
+            self.free_units.saturating_sub(self.unfit_units)
         };
         free.saturating_sub(self.escrow_units) + self.in_flight_units
     }
@@ -1757,6 +1764,7 @@ impl<P: Platform> Storage<P> {
             kept: kept_run,
             taken: self.maintain.runs.taken.load(Ordering::Relaxed),
             free,
+            loose: tables.free_units().saturating_sub(placeable_units),
             waiting: u64::from(self.maintain.runs.waiters.load(Ordering::Relaxed)),
             most: match tables.places() {
                 0 => marks.low_units.min(marks.retired_units) / charge.min(kept_run.max(1)),
@@ -1787,12 +1795,13 @@ impl<P: Platform> Storage<P> {
         let at = self.read_runs(tables, marks);
         let (kept_run, runs_free) = (at.kept, at.free);
         let longest_run = tables.longest_part_run();
-        let (runs_out, runs_wanted) = {
+        let (runs_out, runs_wanted, credit_units) = {
             let window = self.maintain.window();
             let (out, wanted) = window.ahead.stand(&at);
+            let credit = window.ahead.credit(&at);
             match window.begun() {
-                true => (out, wanted.max(runs_free + out + 1)),
-                false => (out, wanted),
+                true => (out, wanted.max(runs_free + out + 1), credit),
+                false => (out, wanted, credit),
             }
         };
         let unfit_units = match !ordered && self.maintain.fits() {
@@ -1831,6 +1840,7 @@ impl<P: Platform> Storage<P> {
             runs_free,
             runs_out,
             runs_wanted,
+            credit_units,
         }
     }
 }
