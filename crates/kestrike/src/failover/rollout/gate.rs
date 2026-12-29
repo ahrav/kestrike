@@ -175,8 +175,8 @@ use crate::failover::report::{
 use crate::failover::rollout::formats::{Family, FormatRefusal, FormatSet, compatible};
 use crate::failover::rollout::grade::{
     Grade, Lineage, Pairs, admitted_entries, at_tenure, ended_exit, entry_of, exiting,
-    exiting_entry, grade, graded, in_progress, owner_entry, pairs_among, records, standby_of,
-    target, transfer_entries, waiting,
+    exiting_entry, grade, graded, in_progress, owner_entry, pairs_among, records, rolling,
+    standby_of, target, transfer_entries, waiting,
 };
 use crate::failover::standbys::{MAX_SLOTS, Zone};
 use crate::failover::zone_loop::directory::{Color, MAX_HOSTS, Placement};
@@ -1055,7 +1055,7 @@ impl<'a> Observation<'a> {
 pub struct Flight {
     pub hosts: Vec<Host>,
     pub transfers: usize,
-    pub rolls: u32,
+    pub rolls: Vec<Host>,
 }
 
 /// Whether admitting `host` leaves the flight, its hosts and its transfer count, within both caps and every pair's
@@ -2741,6 +2741,11 @@ impl Gate {
                 Evidence::Earlier(us) | Evidence::Current { us, .. } => Evidence::Earlier(us),
             };
         }
+    }
+
+    fn outlasted(&self, entry: &VolumeEntry, now_us: u64) -> bool {
+        let until_us = self.rolls.get(&(entry.shard, entry.tenure));
+        until_us.is_some_and(|until_us| now_us > *until_us)
     }
 
     fn time_rolls(&mut self, observation: &Observation<'_>) {
@@ -5287,12 +5292,10 @@ impl Gate {
                 let exit = in_progress(entry, fact.host, records(observation))?;
                 (!self.stilled(fact, entry, exit)).then_some(exit)
             };
-            let rolling = |entry: &VolumeEntry| entry.roll_active == Some(true);
             let asked = |entry: &VolumeEntry| {
                 let status = entry.exit.map(|exit| exit.status);
                 let own = fact.fresh && matches!(status, None | Some(ExitStatus::Resumed(_)));
-                let until_us = self.rolls.get(&(entry.shard, entry.tenure));
-                let past = until_us.is_some_and(|until_us| observation.now_us > *until_us);
+                let past = self.outlasted(entry, observation.now_us) && self.way_back().is_none();
                 running(entry).is_some() || rolling(entry) && (past || !own)
             };
             if report.entries.iter().any(asked) {
@@ -5331,7 +5334,7 @@ impl Gate {
         }
         let taking = |host| self.in_flight().any(|action| target(action) == Some(host));
         let alone = |&&host: &&Host| !hosts.contains(&host) && !taking(host);
-        let rolls = u32::try_from(own.iter().filter(alone).count()).unwrap_or(u32::MAX);
+        let rolls = own.iter().filter(alone).copied().collect();
         hosts.extend(own);
         hosts.sort_unstable();
         hosts.dedup();
@@ -5489,12 +5492,14 @@ impl Gate {
         }
         let caps = (self.bounds.hosts.get(), self.bounds.handoffs.get());
         let transfer = target(action).is_some();
+        let others = flight.rolls.iter().filter(|rolling| **rolling != host);
+        let others = u32::try_from(others.count()).unwrap_or(u32::MAX);
         room(
             pairs,
             (&flight.hosts, flight.transfers),
             host,
             transfer,
-            (caps.0.saturating_add(flight.rolls), caps.1),
+            (caps.0.saturating_add(others), caps.1),
         )?;
         // The target of an unreleased transfer runs that shard's warm takeover, and its recovery gauge shows the load
         // only once it begins. It protects no other owner in flight meanwhile, in either order of admission.
@@ -5629,7 +5634,11 @@ impl Gate {
             Some(Detail::Move { host, id })
         };
         let reporting = || {
-            let entry = exiting_entry(fact.report?, fact.host, records(observation))?;
+            let ends = |entry: &VolumeEntry| {
+                fact.fresh && self.way_back().is_some() && self.outlasted(entry, observation.now_us)
+            };
+            let rolls = |entry: &VolumeEntry| rolling(entry) && !ends(entry);
+            let entry = exiting_entry(fact.report?, fact.host, records(observation), rolls)?;
             let (host, shard, fresh) = (fact.host, entry.shard, fact.fresh);
             Some(match in_progress(entry, host, records(observation)) {
                 Some(exit) => Detail::Exit {

@@ -3509,7 +3509,8 @@ this host with service between them.
 
 An owner that serves with `entries.roll_active` true on two reports of its host sealed more than 10 s apart, at one
 `entries.tenure`, is neither. The owner's own restart waits `busy`, and the gate counts its host under the host cap once the flag has read true for longer than a roll may take ([RB-wave](RB-wave.md#what-the-code-does), What the code does), so a wave waits `Verifying` with `busy` or `host-cap`, `wave-held`
-is the first alarm for it, and a `Rollback` restarts that owner no more than a `Start` does. The two samples show the host busy at
+is the first alarm for it. A `Start` never restarts that owner, and a `Rollback` does behind that time, but for an owner that refuses the request and for one whose standby's host
+shows such a roll as well ([RB-rollback](RB-rollback.md#an-owner-whose-roll-stands-past-its-time)). The two samples show the host busy at
 both, and they can be two rolls: a roll resumes in place, keeps its tenure and starts again behind a view of the record,
 and a requested restart shows the same flag under its own deadline. Leave `{wave_hosts}` as it
 is, stop no serving owner for it, and escalate to `{escalation_owner}` with the host, the shard and both reports.
