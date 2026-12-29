@@ -562,6 +562,7 @@
             "failover::rollout::tests::standstill::a_halt_a_done_color_and_a_gate_with_no_wave_run_no_count_but_under_a_hold",
             "failover::rollout::tests::standstill::a_hold_counts_from_its_first_tick_and_no_step_under_it_sets_the_count_back",
             "failover::rollout::tests::standstill::a_step_of_the_wave_starts_the_count_and_a_handoff_or_a_host_that_rolls_does_not",
+            "failover::rollout::tests::standstill::an_admission_in_the_place_of_a_restart_that_its_owner_outran_is_no_step_of_the_wave",
             "failover::rollout::tests::standstill::a_wave_that_stands_still_raises_the_hold_alarm_whatever_it_waits_for",
             "failover::rollout::tests::wide::a_transfer_is_verified_only_beside_a_standby_whose_build_writes_the_record_s_stored_format",
             "host::agent::tests::a_status_whose_account_holds_an_unknown_count_seals_the_count_as_unknown",
