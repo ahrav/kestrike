@@ -80,6 +80,8 @@ pub enum ShapeMember {
     TableDepth,
     MetadataCommands,
     WriteJoin,
+    /// `VolumeConfig::write_cut`, where 0 counts as the receive-write buffer length.
+    WriteCut,
     /// [`Shaped::write_commands`]: the table slots the shares leave the writes.
     WriteCommands,
     /// [`Shaped::read_buffers`]: the count of the arena's read-response pool.
@@ -198,6 +200,7 @@ pub(crate) struct ShapeHeld {
     pub(crate) receive_buffer: u32,
     pub(crate) metadata_commands: u32,
     pub(crate) write_join: u32,
+    pub(crate) write_cut: u32,
     pub(crate) chunk: u32,
 }
 
@@ -435,7 +438,7 @@ pub struct Shaped {
     /// [`AttachShape::granted`] it is what the lending gives: the write share, the metadata slots a write may
     /// take while no metadata command claims them and, on a kind that lends them, the idle read slots but one.
     /// For a shape that follows its grants it is the commands the PUTs write at once, at most the lending's
-    /// count. A caller's [`HostGrant::open_writes`] holds either to its own. `Volume::bound_open_writes` holds
+    /// count, and at most the write and the metadata shares where a large record is written in several commands. A caller's [`HostGrant::open_writes`] holds either to its own. `Volume::bound_open_writes` holds
     /// a volume to it.
     pub open_writes: u32,
     /// The most work an owner funds one turn's maintenance call with, in multiples of its storage's least, which the
@@ -563,6 +566,7 @@ impl ShapeHeld {
             receive_buffer: pools.pool(PoolKind::ReceiveWrite).buffer_len,
             metadata_commands: storage.metadata_commands,
             write_join: storage.write_join,
+            write_cut: storage.write_cut,
             chunk: storage.record.chunk_len(),
         }
     }
@@ -628,6 +632,10 @@ impl AttachShape {
     /// [`ShapeRefusal::Departs`] for the first member of `held` and `depth` that differs from the shape, in the
     /// order of [`ShapeMember`]'s variants.
     fn departs(&self, held: &ShapeHeld, depth: u16, read_buffer: u32) -> Result<(), ShapeRefusal> {
+        let write_cut = match held.write_cut {
+            0 => held.receive_buffer,
+            cut => cut,
+        };
         let members = [
             (ShapeMember::ReadOps, held.read_ops, self.read_ops),
             (
@@ -657,6 +665,7 @@ impl AttachShape {
                 self.metadata_commands,
             ),
             (ShapeMember::WriteJoin, held.write_join, self.write_join),
+            (ShapeMember::WriteCut, write_cut, read_buffer),
         ];
         if let Some(&(member, held, shape)) = members.iter().find(|(_, held, shape)| held != shape)
         {
@@ -1188,7 +1197,8 @@ impl AttachShape {
     ///   slots of the volume.
     /// - A GET holds one read command at the least, so the GETs are the backed ones, at most the read commands.
     /// - The open writes are the commands the PUTs write at once, one object's for each PUT, and at most what
-    ///   the kind's lending gives the derived shares.
+    ///   the kind's lending gives the derived shares. Where [`read_parts`] gives several parts, a large record is
+    ///   written in as many commands, and those beyond one a PUT take the write and the metadata shares alone.
     ///
     /// # Errors
     ///
@@ -1291,8 +1301,10 @@ impl AttachShape {
             table_depth: (depth + beyond) as u16,
             ..shape
         };
-        let open_writes =
-            lent_to(&shape, writes, facts.read_share).min(puts.saturating_mul(commands));
+        let written = puts.saturating_mul(commands);
+        // The further commands of a large record take the write share and the metadata slots, and leave the read share to the reads.
+        let further = (written.saturating_mul(parts)).min(writes + shape.metadata_commands);
+        let open_writes = lent_to(&shape, writes, facts.read_share).min(written.max(further));
         Ok(Shaped {
             shape,
             write_commands: writes,
