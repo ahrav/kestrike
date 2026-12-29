@@ -662,8 +662,10 @@ returns in time. A volume of 3,000 operations and 131,072,000 bytes a second
 ends 25 commands of 262,144 bytes in half that deadline, and its table is 25.
 A rate whose bound is under the table of an owner with no stated rate is
 refused at the plan, with both numbers. The bound holds for a volume that
-completes at its stated rates: an owner whose Report returns late serves
-nothing until its next Report certifies, and keeps its state.
+completes at its stated rates. A Report that returns behind its deadline
+renews nothing: the owner serves on to the end of the window that its last
+Report in time set (`window_us` of the owner file), and past that end it
+serves nothing until a Report certifies, and keeps its state.
 
 With neither key the plan is the one this page states above: a table of 16
 commands, 8 gets and 4 puts. A volume's layout is the same under every rate
