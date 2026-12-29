@@ -289,6 +289,8 @@ pub struct VolumeReport {
     pub read_errors: u64,
     /// Write commands whose applied terminal was `Failed` with `Failure::Device` or `Failure::Short`.
     pub write_errors: u64,
+    /// `pairs_refused` counts read range-object pairs that `FailedWrites::record_read` refuses.
+    pub pairs_refused: u64,
     /// The physical-clock provider's trust state, the monotonic sample after its last trusted reading, and the publications that persisted no portable pair, by cause.
     pub clock: ClockReport,
 }
