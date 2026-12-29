@@ -237,7 +237,7 @@ mod classed_tests {
             commit: "",
             install_run: 16,
         };
-        let stated = record(Vec::new(), (&plan, 0, false), built);
+        let stated = record(Vec::new(), (&plan, 0, None), built);
         let limits = json!({"small_puts": 0, "peer_small_puts": 0, "rest_ns": 50_000_000});
         assert_eq!(stated["working"]["admission"], limits);
     }

@@ -35,7 +35,7 @@ use crate::storage::owner_fixture::TestPlatform;
 const KEYS: u64 = 130;
 /// The digest and a seed of the kind's sealed workload, under which the judge of the kind reads a samples file.
 const WORKLOAD: &str = "3e0ea657b22e06a1acef3dba3c7cffe842613e7cb79b4d1386f500da88e60e37";
-/// The bound of a case's tenure, from its first turn on, where the case names no other.
+/// The bound of a case's tenure on the host's clock, from its first turn on.
 const PATIENCE: Duration = Duration::from_secs(90);
 
 /// The most that one reading of a case's clock moves it on.
@@ -88,6 +88,15 @@ fn gets(every_us: u64, keys: impl Iterator<Item = u64>) -> Vec<Row> {
     (0..).zip(keys).map(row).collect()
 }
 
+/// The header of a case's samples file.
+fn header() -> Header {
+    Header {
+        kind: "io2".to_owned(),
+        seed: SEED,
+        workload_sha256: WORKLOAD.to_owned(),
+    }
+}
+
 /// What a case sets of its run.
 pub(super) struct Run {
     /// The milliseconds between two unit writes of a pass, and none for the plan's own pace.
@@ -98,7 +107,7 @@ pub(super) struct Run {
     pub(super) flights: usize,
     /// The small puts that the owner admits at once, and none where it counts each put as a large one.
     pub(super) small_puts: u32,
-    /// The time from the tenure's first turn at which it is stopped, whatever the span does.
+    /// The time on the case's clock from the tenure's first turn at which it is stopped, whatever the span does.
     pub(super) patience: Duration,
 }
 
@@ -163,12 +172,7 @@ pub(super) fn played(
         },
         flights,
     };
-    let header = Header {
-        kind: "io2".to_owned(),
-        seed: SEED,
-        workload_sha256: WORKLOAD.to_owned(),
-    };
-    let mut span = HitSpan::new(played, (&header, "a-run", 1 << 20)).unwrap();
+    let mut span = HitSpan::new(played, (&header(), "a-run", 1 << 20)).unwrap();
     let setup = owner_setup();
     let arena = shape.arena(TestPlatform::heap(4096));
     let mut rig = Sim::shaped(&arena, shape);
@@ -180,7 +184,7 @@ pub(super) fn played(
     let records = owner_records(&setup);
     let _clocked = Unstalled::held();
     let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |turn| {
-        let since = first.get_or_insert_with(Instant::now);
+        let (since, from_us) = first.get_or_insert_with(|| (Instant::now(), now_us()));
         assert_eq!(turn.behind, std::mem::replace(&mut behind, !turn.behind));
         if turn.behind {
             turns.push(now_us());
@@ -203,7 +207,11 @@ pub(super) fn played(
         if over {
             reported.get_or_insert_with(|| (turn.reported)());
         }
-        stop.store(over || since.elapsed() > patience, Ordering::Release);
+        let late = u128::from(now_us() - *from_us) > patience.as_micros();
+        stop.store(
+            over || late || since.elapsed() > PATIENCE,
+            Ordering::Release,
+        );
     });
     assert_eq!(ended, Ok(Exit::Stopped));
     assert_eq!((rig.stops, rig.contained, rig.attached()), (1, 0, false));
@@ -283,12 +291,7 @@ fn a_span_over_passes_back_to_back_prints_the_hit_row_with_its_bound_and_its_cou
         namings,
     } = played(&mixed(KEYS), &rows, run);
     let (span, text) = (&left.span, left.samples.text());
-    let header = Header {
-        kind: "io2".to_owned(),
-        seed: SEED,
-        workload_sha256: WORKLOAD.to_owned(),
-    };
-    let read = parts(text, &header_line(&header, "a-run")).unwrap();
+    let read = parts(text, &header_line(&header(), "a-run")).unwrap();
     assert!(read.windows(2).all(|two| two[0].end_us <= two[1].begin_us));
     assert_eq!(left.used, namings.last().unwrap().1);
     println!("{:?}, {} passes used", span.flight, left.used);
@@ -314,7 +317,7 @@ fn a_span_over_passes_back_to_back_prints_the_hit_row_with_its_bound_and_its_cou
         seen_us > flight.in_flight_us().unwrap() && seen_us < flight.length_us,
         "{flight:?}"
     );
-    assert!(!left.waits);
+    assert_eq!(left.waits, Some(false));
     let [small_puts, ..] = host_form::classes(&mut { OWNER.put }, 0);
     for figures in &span.reported {
         let names: Vec<&String> = figures.as_object().unwrap().keys().collect();
@@ -389,7 +392,7 @@ fn a_span_under_the_share_or_with_a_request_that_did_not_hit_prints_no_line() {
         let fills = (counts.fills_refused, counts.fills_failed);
         assert_eq!(fills, (0, 0), "{span:?}");
         let why = span.cut.as_ref().map(|cut| cut.what.as_str());
-        assert_eq!((why, left.waits), (cut, !timed), "{span:?}");
+        assert_eq!((why, left.waits), (cut, Some(!timed)), "{span:?}");
     }
 }
 
@@ -434,7 +437,8 @@ fn a_span_opens_behind_the_load_s_last_fill_though_passes_were_named_ahead_of_it
 }
 
 /// A tenure that is stopped while the span plays leaves a cut that names the span's stage, no line, and a samples file
-/// whose open phase holds a row for each request that the span counts.
+/// whose open phase holds a row for each request that the span counts. One that is stopped ahead of the watch's first call
+/// leaves a cut too, and states no reading of the poll's switch.
 #[test]
 fn a_tenure_stopped_while_the_span_plays_leaves_its_cut_and_the_rows_it_took() {
     let run = Run {
@@ -454,6 +458,18 @@ fn a_tenure_stopped_while_the_span_plays_leaves_its_cut_and_the_rows_it_took() {
         left.span
     );
     assert!(!left.samples.whole());
+    let played = Played {
+        load: &[],
+        hits: &[],
+        objects: Objects {
+            seed: SEED,
+            classes: &mixed(KEYS).0.classes,
+        },
+        flights: 1,
+    };
+    let unread = HitSpan::new(played, (&header(), "a-run", 1 << 10));
+    let unread = unread.unwrap().left();
+    assert_eq!((unread.waits, unread.span.withheld()), (None, Some("cut")));
 }
 
 /// A tenure of a plan that times no span starts its helpers' pools under the waiting poll, and they keep it. So a thread
@@ -475,7 +491,7 @@ fn a_span_opens_over_no_pool_that_started_under_the_waiting_poll() {
     assert!(!CLEARS.get(), "no capture was named");
     let cut = left.span.cut.map(|cut| cut.what);
     let waits = "steady: a helpers' pool waits for its running job";
-    assert_eq!((cut.as_deref(), left.waits), (Some(waits), true));
+    assert_eq!((cut.as_deref(), left.waits), (Some(waits), Some(true)));
 }
 
 /// A line of the judge for a span that it did not read.

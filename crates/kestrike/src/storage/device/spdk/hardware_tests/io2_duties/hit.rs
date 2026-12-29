@@ -66,7 +66,7 @@ pub(super) struct HitSpan<'r> {
     /// The span's requests that ended, by their ends.
     counts: Counted,
     /// Whether a call of the watch, up to the span's opening, read that a poll of a helpers' pool waits for a running job.
-    waits: bool,
+    waits: Option<bool>,
     /// The owner's report as [`Spanned::reported`] holds it.
     reported: [Value; 2],
     cut: Option<Cut>,
@@ -79,7 +79,7 @@ pub(super) struct Left {
     /// The capture that the owner's report named last. The tenure's captures count from one.
     pub(super) used: u32,
     /// Whether a call of the watch, up to the span's opening, read that a poll of a helpers' pool waits for a running job.
-    pub(super) waits: bool,
+    pub(super) waits: Option<bool>,
 }
 
 impl<'r> HitSpan<'r> {
@@ -102,7 +102,7 @@ impl<'r> HitSpan<'r> {
             passes: Passes::default(),
             samples,
             counts: Counted::default(),
-            waits: false,
+            waits: None,
             cut: None,
             reported: [Value::Null, Value::Null],
         })
@@ -137,7 +137,7 @@ impl<'r> HitSpan<'r> {
     ) -> Result<(), Cut> {
         // A helpers' pool keeps what the switch read at its start, so one reading of it that is on stands to the opening.
         if matches!(self.stage, Stage::Loads | Stage::Loaded) {
-            self.waits |= WAIT_RECOVERY.get();
+            self.waits = Some(self.waits == Some(true) || WAIT_RECOVERY.get());
         }
         // The load has its phase from the first turn on, since no turn ahead of it reads the clock.
         if self.stage == Stage::Loads && self.samples.whole() {
@@ -172,7 +172,7 @@ impl<'r> HitSpan<'r> {
                 Stage::Loaded
             }
             Stage::Loaded if self.passes.opens().map_err(Cut::new)? => {
-                if self.waits {
+                if self.waits == Some(true) {
                     return Err(Cut::new(
                         "steady: a helpers' pool waits for its running job",
                     ));
