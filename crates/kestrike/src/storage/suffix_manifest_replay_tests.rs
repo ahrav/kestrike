@@ -13,7 +13,8 @@ use crate::storage::checkpoint::tests::{
 use crate::storage::checkpoint::{self, SuffixBounds, WriteRefused};
 use crate::storage::publish_tests::{PAGE, index_config, storage_config, storage_from};
 use crate::storage::recovery::checkpoint::SlotLoad;
-use crate::storage::recovery::delta_replay::SuffixReport;
+use crate::storage::recovery::delta::BlockHole;
+use crate::storage::recovery::delta_replay::{Hole, SuffixReport};
 use crate::storage::store::{Key, Outgoing, Read};
 use crate::storage::store_tests::{client, seed_shard, stored};
 use crate::storage::test_platform::TestPlatform;
@@ -49,6 +50,9 @@ const EXITS: [(&str, usize); 3] = [
     ("handoffCutExact", 15),
 ];
 
+/// The deadline of a planned exit's request, which its owner receives at 0.
+const DEADLINE: u32 = 1_000;
+
 /// How the driver hands a tenure over: as the owner and its target do, or with the one departure of a control.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Handover {
@@ -57,6 +61,8 @@ enum Handover {
     Unwritten,
     /// A `recover` hands the reader each suffix as certified to its start.
     Uncertified,
+    /// The first append hands the log its record under another version than the one the replay holds.
+    AnotherVersion,
 }
 
 struct Manifest {
@@ -68,7 +74,8 @@ struct Manifest {
     storage: Storage<TestPlatform>,
     bounds: SuffixBounds,
     opened: bool,
-    /// The owner and the standby of the record as the trace has them: the target and none from its `transfer` on.
+    /// The record's owner and standby by the driver's own succession, which the model has no value for: the target and
+    /// none from the trace's `transfer` on.
     holders: (Host, Option<Host>),
     /// How far the stored `E` stands above the running tenure's: one from the trace's `transfer` to the target's fence.
     moved: u64,
@@ -193,28 +200,51 @@ impl Manifest {
         Ok(())
     }
 
-    /// The write of the withdrawn owner's planned transfer over the record its certify committed.
+    /// The write of the withdrawn owner's planned transfer over the record its certify committed, which moves the owner,
+    /// the standby and the attempt alone.
     fn transfer(&mut self, target: Host) -> Result<(), String> {
+        let certified = *self.read.value();
         let outgoing = Outgoing::of(&self.session);
         let gate = StandbyGate::qualified();
         let written = (self.client).transfer(&gate, &self.read, &outgoing, target);
         let written = written.map_err(|error| format!("transfer: {error:?}"))?;
         self.read = written.committed().clone();
-        Ok(())
+        let handed = ShardRecord {
+            owner: target,
+            standby: None,
+            attempts: certified.attempts + 1,
+            ..certified
+        };
+        match *self.read.value() == handed {
+            true => Ok(()),
+            false => Err("transferred record".into()),
+        }
     }
 
-    /// Fences the stored record for the next tenure, the transfer's target through a client and a read of its own,
-    /// and attaches a new storage under that tenure.
+    /// Fences the stored record for the next tenure, which moves its attempt alone, and attaches a new storage under
+    /// that tenure. The transfer's target reads the record through a client of its own, as the transfer committed it.
     fn activate(&mut self, target: bool) -> Result<(), String> {
         if target {
             self.client = client(&self.store);
             let read = self.client.read(Key::Shard(shard()));
-            self.read = read.map_err(|error| format!("read: {error:?}"))?;
+            let read = read.map_err(|error| format!("read: {error:?}"))?;
+            if read != self.read {
+                return Err("record the target reads".into());
+            }
+            self.read = read;
         }
         let bumped = self
             .client
             .bump(&self.read)
             .map_err(|error| format!("bump: {error:?}"))?;
+        let read = *self.read.value();
+        let fenced = ShardRecord {
+            attempts: read.attempts + 1,
+            ..read
+        };
+        if *bumped.committed().value() != fenced {
+            return Err("fenced record".into());
+        }
         self.read = bumped.committed().clone();
         self.session = Session::activate(bumped).map_err(|error| format!("session: {error:?}"))?;
         let layout = *self.set.layout();
@@ -308,8 +338,9 @@ impl Manifest {
         if record.ancestry.as_slice() != chain {
             return Err("record suffix chain".into());
         }
-        if u64::from(record.attempts) != after.session / 2 + self.moved {
-            return Err("record attempts".into());
+        let tenures = (self.session.get(), 2 * u64::from(record.attempts));
+        if tenures != (session_of(after.session), after.session + 2 * self.moved) {
+            return Err("session and attempts".into());
         }
         Ok(())
     }
@@ -337,12 +368,12 @@ struct Drain {
 impl Drain {
     fn start(manifest: &Manifest) -> Result<Self, String> {
         let target = manifest.read.value().standby.ok_or("no standby")?;
-        let request = tests::request(Request::Transfer { target }, 1_000, &manifest.session);
+        let request = tests::request(Request::Transfer { target }, DEADLINE, &manifest.session);
         let mut plan = Planned::requested(
             &request,
             &manifest.session,
             0,
-            Deadline::new(1_000).unwrap(),
+            Deadline::new(u64::from(DEADLINE)).unwrap(),
         )
         .map_err(|error| format!("request: {error:?}"))?;
         expect(
@@ -363,7 +394,9 @@ impl Drain {
         })
     }
 
-    fn seal(&mut self, manifest: &Manifest) -> Result<(), String> {
+    /// Stops mutations and seals. Over the position that the log then holds the machine asks for its certify at the head
+    /// where the trace's stop, `after`, finds every block durable, and waits where one is pending.
+    fn seal(&mut self, manifest: &Manifest, after: &State) -> Result<(), String> {
         let stop = match self.published.take() {
             Some(record) => Input::Published(Published::Acknowledged(record)),
             None if self.plan.skips_capture() => Input::Clock(1),
@@ -378,19 +411,26 @@ impl Drain {
             Effect::Wait,
         )?;
         manifest.storage.with_suffix(|log| log.seal_cut()).unwrap();
-        let position = manifest.position();
-        let settled = !position.pending && position.durable == position.head;
-        self.asked = settled.then_some(position.head);
+        let settled = after.pending.is_empty();
+        self.asked = settled.then_some(after.lsn_head);
         let next = self
             .asked
             .map_or(Effect::Wait, |end| Effect::Certify { end });
-        expect(self.plan.step(Input::Suffix(position)), next)
+        expect(self.plan.step(Input::Suffix(manifest.position())), next)
     }
 
     /// Takes the drain back to service at the request's deadline. The log and the record are told of nothing.
     fn resume(mut self) -> Result<(), String> {
-        let deadline = Input::Clock(self.plan.deadline_at());
-        expect(self.plan.step(deadline), Effect::Resume(Resume::Deadline))
+        let deadline = u64::from(DEADLINE);
+        if self.plan.deadline_at() != deadline {
+            return Err("deadline of the machine".into());
+        }
+        let resumed = self.plan.step(Input::Clock(deadline));
+        expect(resumed, Effect::Resume(Resume::Deadline))?;
+        match self.plan.state() == Stage::Resumed(Resume::Deadline) {
+            true => Ok(()),
+            false => Err("state of the resumed machine".into()),
+        }
     }
 
     fn certify(&mut self, manifest: &mut Manifest) -> Result<(), String> {
@@ -433,10 +473,10 @@ fn transferred(drain: &Option<Drain>) -> bool {
     (drain.as_ref()).is_some_and(|drain| drain.plan.state() == Stage::Transferred)
 }
 
-/// The phases of the model that the driver's state stands for. The machine has one state for the model's `fillsStopped`
-/// and `published`, since the driver hands it a Publish's outcome at the stop of mutations.
-fn phases(drain: &Option<Drain>, lost: bool, refused: bool) -> &'static [&'static str] {
-    match drain.as_ref().map(|drain| drain.plan.state()) {
+/// Compares the model's phase with those that the driver's state stands for. The machine has one state for the model's
+/// `fillsStopped` and `published`, since the driver hands it a Publish's outcome at the stop of mutations.
+fn phase(drain: &Option<Drain>, lost: bool, refused: bool, st: &State) -> Result<(), String> {
+    let phases: &[&str] = match drain.as_ref().map(|drain| drain.plan.state()) {
         Some(Stage::FillsStopped) => &["fillsStopped", "published"],
         Some(Stage::Sealed) => &["sealed"],
         Some(Stage::Transferred) => &["transferred"],
@@ -444,12 +484,17 @@ fn phases(drain: &Option<Drain>, lost: bool, refused: bool) -> &'static [&'stati
         None if lost => &["lost"],
         None if refused => &["refused"],
         None => &["serving"],
+    };
+    match phases.contains(&st.phase.as_str()) {
+        true => Ok(()),
+        false => Err("phase".into()),
     }
 }
 
 /// Loads the stored record's checkpoint, with its suffixes for every `name` but `base`, and compares the entries with
-/// the model's set `name`. The load of a `recover` counts damage exactly at the model's first damaged block, where the
-/// model reports any, and is refused for it alone; every other load is whole.
+/// the model's set `name`. The load of a `recover` counts damage exactly where the model reports it: one hole, at the
+/// model's first damaged block, whose payload fails its checksum, with every other block read. It is refused for that
+/// hole alone, and every other load is whole.
 fn compare_rows(
     manifest: &Manifest,
     image: &[u8],
@@ -488,10 +533,17 @@ fn compare_rows(
     let damaged = (region.values()).filter(|block| block["damaged"] == true);
     let read = damaged.filter_map(|block| block["lsn"].as_u64().filter(|&lsn| lsn >= record.cut));
     let reported = recovers && *field(state, "damage") == true;
-    let hole = read.min().filter(|_| reported);
-    let counted = slot.suffix.damage.iter().map(|hole| hole.lsn);
-    if !counted.eq(hole) || slot.installable() != hole.is_none() {
+    let report = &slot.suffix;
+    if reported == report.damage.is_empty() {
         return Err("damage".into());
+    }
+    let cause = BlockHole::Chunk;
+    let hole = read.min().filter(|_| reported);
+    let hole = Vec::from_iter(hole.map(|lsn| Hole { lsn, cause }));
+    let others = report.unread.len() + report.other.len();
+    if report.damage != hole || others != 0 || slot.installable() == reported {
+        let found = (&report.damage, &report.unread, &report.other);
+        return Err(format!("holes {found:?}"));
     }
     if slot.damage.is_some() || slot.slot_withheld != 0 || !slot.suffix.withheld.is_empty() {
         return Err("load has slot damage or withheld entries".into());
@@ -541,13 +593,18 @@ fn driven((_, json, steps): (&str, &str, usize), handover: Handover) -> Result<u
         .as_u64()
         .ok_or("fixture uncertified limit")?;
     let (mut manifest, mut image) = Manifest::new(uncertified);
-    let mut appender = Replay::new(Driver::Faithful, uncertified);
+    let written = match handover {
+        Handover::AnotherVersion => Driver::AnotherVersion(0),
+        _ => Driver::Faithful,
+    };
+    let mut appender = Replay::new(written, uncertified);
     let mut drain: Option<Drain> = None;
     let (mut lost, mut refused) = (false, false);
     let mut ahead = 0;
     let mut before = State::read(&trace, 0)?;
     manifest.agree(&trace["states"][0], &before)?;
     manifest.with_world(&mut image, |world| appender.logged(world, &before))?;
+    phase(&drain, lost, refused, &before).map_err(|error| format!("state 0: {error}"))?;
     for i in 1..=steps {
         let at = |error: String| format!("state {i}: {error}");
         let raw = &trace["states"][i];
@@ -571,11 +628,15 @@ fn driven((_, json, steps): (&str, &str, usize), handover: Handover) -> Result<u
             }
             match action {
                 "stopFills" if drain.is_none() => drain = Some(Drain::start(&manifest)?),
-                "stopMutations" => drain.as_mut().ok_or("no drain to seal")?.seal(&manifest)?,
+                "stopMutations" => {
+                    let drain = drain.as_mut().ok_or("no drain to seal")?;
+                    drain.seal(&manifest, &after)?;
+                }
                 "resumeDrain" => drain.take().ok_or("no drain to resume")?.resume()?,
                 "certify" if let Some(drain) = &mut drain => match drain.plan.state() {
                     Stage::Sealed => drain.certify(&mut manifest)?,
-                    // The owner's elective step, `suffix_step`, would extend the reserved end in the same write.
+                    // The owner's elective step is `suffix_step`. Behind its bounds check that step also extends the
+                    // reserved end, in the same write.
                     _ => drop(manifest.finish_certify(manifest.position().durable)?),
                 },
                 "transfer" => {
@@ -590,7 +651,13 @@ fn driven((_, json, steps): (&str, &str, usize), handover: Handover) -> Result<u
                 }
                 "certify" | "extend" => manifest.suffix_step()?,
                 "lose" if manifest.storage.with_suffix(|log| log.idle()).unwrap() => {
-                    manifest.storage.with_suffix(|log| log.close()).unwrap();
+                    let closes = |log: &mut SuffixLog| {
+                        log.close();
+                        !log.is_open()
+                    };
+                    if manifest.storage.with_suffix(closes) != Ok(true) {
+                        return Err("log of a lost tenure".into());
+                    }
                     lost = true;
                 }
                 "recover" if lost || target => {
@@ -631,11 +698,14 @@ fn driven((_, json, steps): (&str, &str, usize), handover: Handover) -> Result<u
                 }
             }
             manifest.agree(raw, &after)?;
-            if !phases(&drain, lost, refused).contains(&after.phase.as_str()) {
-                return Err("phase".into());
-            }
+            phase(&drain, lost, refused, &after)?;
             if refused {
-                // The code places no log here, so the model's start, head and reserved end have no counterpart.
+                let live = field(raw, "live").as_array().map(Vec::len);
+                if live != Some(0) || *field(raw, "owed") != 0 {
+                    return Err("live set or ends of a refused load".into());
+                }
+                manifest.with_world(&mut image, |world| appender.landed_units(world, &after))?;
+                // The code places no log here, so the model's positions, reservation and capacity have no counterpart.
                 let closed = manifest.storage.with_suffix(|log| !log.is_open());
                 return (closed == Ok(true))
                     .then_some(())
@@ -653,6 +723,11 @@ fn driven((_, json, steps): (&str, &str, usize), handover: Handover) -> Result<u
         };
         effect().map_err(at)?;
         before = after;
+    }
+    if manifest.opened {
+        let read = |world: &mut World<'_>| appender.drained(world, before);
+        let read = manifest.with_world(&mut image, read);
+        read.map_err(|error| format!("state {steps}: {error}"))?;
     }
     Ok(steps)
 }
@@ -754,13 +829,22 @@ fn a_departed_exit_fails_at_the_resume_the_transfer_and_the_damaged_load() {
     assert_eq!(unwritten.unwrap_err(), "state 14: record owner and standby");
     let uncertified = exit("handoffCutDamageReported", Handover::Uncertified, |_| {});
     assert_eq!(uncertified.unwrap_err(), "state 16: damage");
+    let another = exit("handoffResumeAdmitsFill", Handover::AnotherVersion, |_| {});
+    let unread = "state 3: block 0 left unread: front block";
+    assert_eq!(another.unwrap_err(), unread);
 }
 
 #[test]
 fn an_altered_exit_trace_fails_at_the_state_and_the_component_it_changes() {
     type Edit = fn(&mut Value);
+    const WAITED: &str = "state 13: expected Wait, got Certify { end: 3 }";
+    const HOLE: &str = "state 16: holes ([Hole { lsn: 2, cause: Chunk }], [], [])";
+    const REFUSED: &str = "state 16: live set or ends of a refused load";
     let (exact, reported) = ("handoffCutExact", "handoffCutDamageReported");
-    let rows: [(&str, &str, Edit); 12] = [
+    let rows: [(&str, &str, Edit); 19] = [
+        ("handoffResumeAdmitsFill", "state 0: phase", |trace| {
+            *var(trace, 0, "phase") = "lost".into();
+        }),
         ("handoffResumeAdmitsFill", "state 1: phase", |trace| {
             *var(trace, 1, "phase") = "serving".into();
         }),
@@ -769,6 +853,9 @@ fn an_altered_exit_trace_fails_at_the_state_and_the_component_it_changes() {
         }),
         (exact, "state 13: phase", |trace| {
             *var(trace, 13, "phase") = "published".into();
+        }),
+        (exact, WAITED, |trace| {
+            *var(trace, 13, "pending") = var(trace, 10, "pending").clone();
         }),
         (exact, "state 14: phase", |trace| {
             *var(trace, 14, "phase") = "sealed".into();
@@ -779,6 +866,9 @@ fn an_altered_exit_trace_fails_at_the_state_and_the_component_it_changes() {
         (exact, "state 15: record suffix chain", |trace| {
             *var(trace, 15, "session") = int(2);
         }),
+        (exact, "state 15: damage", |trace| {
+            *var(trace, 15, "damage") = true.into();
+        }),
         (exact, "state 15: capacity", |trace| {
             *var(trace, 15, "capacity") = int(7);
         }),
@@ -788,11 +878,23 @@ fn an_altered_exit_trace_fails_at_the_state_and_the_component_it_changes() {
         (reported, "state 16: damage", |trace| {
             *var(trace, 16, "damage") = false.into();
         }),
+        (reported, HOLE, |trace| {
+            region(trace, 16, 2)["damaged"] = false.into();
+        }),
         (reported, "state 16: loaded recovered differs", |trace| {
             *var(trace, 16, "recovered") = var(trace, 15, "live").clone();
         }),
-        (reported, "state 16: record attempts", |trace| {
-            *var(trace, 16, "session") = int(2);
+        (reported, REFUSED, |trace| {
+            *var(trace, 16, "live") = var(trace, 16, "recovered").clone();
+        }),
+        (reported, REFUSED, |trace| {
+            *var(trace, 16, "owed") = int(1);
+        }),
+        (reported, "state 16: region unit 0", |trace| {
+            *region(trace, 16, 0) = region(trace, 16, 3).clone();
+        }),
+        (reported, "state 16: session and attempts", |trace| {
+            *var(trace, 16, "session") = int(5);
         }),
         (reported, "state 16: phase", |trace| {
             *var(trace, 16, "phase") = "serving".into();

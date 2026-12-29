@@ -8,18 +8,20 @@ use std::rc::Rc;
 use serde_json::{Value, json};
 
 use super::{
-    Answer, Built, DOWN, Due, FILL_AFTER_RESUME, HELD_TURNS, LARGE_FILL, LARGE_FILLED, OUTAGE,
-    OUTAGE_CAP_US, Outage, Plant, TestDuties, holding, pass_idle, probed, record_of,
-    requested_with, transfer_request, warm, with_cell, with_plant,
+    Answer, Built, DOWN, Due, FILL_AFTER_RESUME, HELD_TURNS, LARGE_FILL, LARGE_FILLED,
+    LARGE_REFUSED, OUTAGE, OUTAGE_CAP_US, Outage, Plant, TestDuties, holding, pass_idle, probed,
+    record_of, requested_with, transfer_request, warm, with_cell, with_plant,
 };
 use crate::bind::fixture::ReplayScratch;
 use crate::failover::planned::{Deadline, State as Stage};
 use crate::failover::records::{Host, ShardRecord};
 use crate::failover::report::{ExitStatus, Restart, Resume};
 use crate::failover::serving::{Cause, State};
+use crate::host::serve::loop_tests::ROUND_US;
 use crate::host::{Exit, Rerun};
 use crate::net::{DrainStage, Handoff};
 use crate::replay_trace::{edited, fixtures, opened};
+use crate::storage::FillPublishError;
 use crate::storage::store::Key;
 
 const MODEL: &[u8] = include_bytes!("../../../../quint/tenure.qnt");
@@ -373,7 +375,8 @@ fn fills_stopped(duties: &TestDuties<'_>) -> bool {
 }
 
 /// Replays the suffix model's drain that returns to service over the duties and their owner. The store falls silent
-/// once fills stop, so the machine resumes at the request's deadline, and one fill ends on each side of the resume.
+/// once fills stop, so the machine resumes on the first turn at or past the request's deadline, and one fill ends on
+/// each side of the resume, the first refused as closed.
 fn replay_resume(json: &str) -> Result<usize, String> {
     let trace = opened::<i64>(json, suffix_module(), "suffix")?;
     if trace.meta["recipe"] != json!(["stopFills", "resumeDrain", "fill(1, 1, false)"])
@@ -386,10 +389,11 @@ fn replay_resume(json: &str) -> Result<usize, String> {
     let sample = move |turn: super::Turn<'_, '_>| {
         let resumed = super::super::roll_tests::resumed_reason();
         let serves = turn.owner.authority_report().state == State::Serving;
+        let refused = LARGE_REFUSED.get() == Some(FillPublishError::Closed);
         let at = match turn.owner.draining() {
             None if serves && resumed == Some(Resume::Deadline) => 2,
             None if serves && resumed.is_none() && at_open(turn.duties) => 0,
-            Some(DrainStage::Fills) if LARGE_FILLED.get() == Some(false) => 1,
+            Some(DrainStage::Fills) if refused => 1,
             _ => return,
         };
         let held = (record_of(turn.store), turn.owner.tenure().get());
@@ -441,6 +445,12 @@ fn replay_resume(json: &str) -> Result<usize, String> {
         if moved || Some(sampled) != samples[0] {
             return Err(format!("state {i}: record or tenure"));
         }
+    }
+    let due = left.received_at.map(|at| at + OUTAGE_CAP_US);
+    let timely =
+        (due.zip(left.resumed_at)).is_some_and(|(due, at)| (due..due + ROUND_US).contains(&at));
+    if !timely {
+        return Err("state 2: turn of the resume".into());
     }
     let open = var(3, "open").as_array().map(Vec::as_slice);
     let filled = matches!(open, Some([record]) if record["kind"] == "ins");

@@ -104,6 +104,8 @@ thread_local! {
     /// on the first turn where `due(duties)` returns true.
     static LARGE_FILL: Cell<Option<(Due, usize)>> = const { Cell::new(None) };
     static LARGE_FILLED: Cell<Option<bool>> = const { Cell::new(None) };
+    /// The error that ended the FILL of [`LARGE`], where one did.
+    static LARGE_REFUSED: Cell<Option<crate::storage::FillPublishError>> = const { Cell::new(None) };
     /// In each harness tenure, the first `GATE_SEALED` turns satisfying `duties.roll_sealed()` consume the gate
     /// budget. The harness holds the pool gate only on those turns where `busy_turn` is false.
     static GATE_SEALED: Cell<u32> = const { Cell::new(0) };
@@ -756,6 +758,7 @@ fn requested_with(
             let mut filling: super::tests::Filling<'_> = None;
             let mut filling_large: super::tests::Filling<'_> = None;
             LARGE_FILLED.set(None);
+            LARGE_REFUSED.set(None);
             GATED_TURNS.set(0);
             let volume_clock = stage.clock.clone();
             let mut clocked = None;
@@ -849,6 +852,7 @@ fn requested_with(
                             u64::MAX,
                         );
                         LARGE_FILLED.set(published.map(|published| published.is_ok()));
+                        LARGE_REFUSED.set(published.and_then(Result::err));
                     }
                     let freeze = FREEZE_AT.with(Cell::get);
                     if freeze.is_some()

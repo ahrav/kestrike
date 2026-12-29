@@ -1301,6 +1301,20 @@ impl Replay {
             return Err("outstanding write".into());
         }
         let durable = log.durable();
+        self.landed_units(world, st)?;
+        let unreleased = self
+            .removals
+            .iter()
+            .filter(|(_, position)| !reusable(0, **position, durable, false));
+        let units: BTreeSet<u64> = unreleased.map(|(unit, _)| *unit).collect();
+        if units != st.held {
+            return Err("held units".into());
+        }
+        Ok(())
+    }
+
+    /// Compares each unit of the region with the block that the model state `st` holds there.
+    fn landed_units(&self, world: &mut World<'_>, st: &State) -> Result<(), String> {
         let first = world.units() - BLOCKS;
         if st.region.len() as u64 != BLOCKS {
             return Err("region units".into());
@@ -1319,14 +1333,6 @@ impl Replay {
             if !agrees {
                 return Err(format!("region unit {at}"));
             }
-        }
-        let unreleased = self
-            .removals
-            .iter()
-            .filter(|(_, position)| !reusable(0, **position, durable, false));
-        let units: BTreeSet<u64> = unreleased.map(|(unit, _)| *unit).collect();
-        if units != st.held {
-            return Err("held units".into());
         }
         Ok(())
     }
