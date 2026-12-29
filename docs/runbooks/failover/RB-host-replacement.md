@@ -775,7 +775,9 @@ For the shard of each role, the named host:
    that the volume's record names in its attach event, or of the host the plan chose where the record holds no
    such event, and where the control plane does not refuse the step's attach request, whether it accepts it,
    answers it as already listed or leaves its outcome unknown. A failed listing counts as neither of the two
-   listings. The
+   listings, and neither does a whole listing whose rows of the volume do not show the host's instance and
+   cannot be read as one set of attachments: rows of the volume that disagree, a row with an identifier that is
+   no instance's, or a row that reads in use with no attachment. The
    loop keeps its
    debts in memory and no record or status field shows one. For `debt_max_us` from its first survey a new loop
    also makes the restart read of ATTACH-DEBT, and while that read is owed it charges every host every
