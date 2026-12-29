@@ -8741,3 +8741,45 @@ fn the_rule_judges_owner_and_mode_on_the_directory_its_walk_opened() {
          one of mode 0750 and one of mode 0700 stands at the path behind it)"
     );
 }
+
+/// Behind its walk the directory check holds the saved path's own entry to the directory the lock holds by
+/// device and inode, and not by its kind alone. An act behind the walk and ahead of that reading moves the
+/// locked directory aside and puts another private directory of the same user at the saved path. The walk
+/// ended at the locked directory, so the comparison of its descriptor with the lock's holds, and the entry at
+/// the saved path is a directory and no link: the check refuses by that entry's identity. A check that read
+/// the saved path's entry to refuse a link alone would admit.
+#[test]
+fn the_directory_check_holds_the_saved_path_s_own_entry_to_the_locked_directory_by_identity() {
+    use std::os::unix::fs::DirBuilderExt;
+    let setup = Setup::new();
+    let owner = fs::metadata("/proc/thread-self").unwrap().uid();
+    let at_its_path = setup.lock.check_authority_directory();
+    let aside = setup.state.with_extension("aside");
+    let ran = std::rc::Rc::new(std::cell::Cell::new(0_usize));
+    let (acted, from, to) = (std::rc::Rc::clone(&ran), setup.state.clone(), aside.clone());
+    let behind = super::replay_control::ahead_of("directoryIdentity", move || {
+        fs::rename(&from, &to).unwrap();
+        fs::DirBuilder::new().mode(0o700).create(&from).unwrap();
+        acted.set(acted.get() + 1);
+    });
+    let checked = setup.lock.check_authority_directory();
+    drop(behind);
+    let another = fs::symlink_metadata(&setup.state)
+        .map(|entry| (entry.is_dir(), entry.uid(), entry.mode() & 0o777))
+        .ok();
+    if aside.exists() {
+        fs::remove_dir(&setup.state).unwrap();
+        fs::rename(&aside, &setup.state).unwrap();
+    }
+    assert_eq!(
+        (at_its_path, ran.get(), another),
+        (Ok(owner), 1, Some((true, owner, 0o700))),
+        "the premise: (the check with the locked directory at its saved path, the runs of the act behind \
+         the walk, the entry at the saved path behind the act: a directory, its owner, its mode)"
+    );
+    assert_eq!(
+        checked,
+        Err(AdmissionError::StateDirectory),
+        "the check with another private directory put at the saved path behind its walk"
+    );
+}
