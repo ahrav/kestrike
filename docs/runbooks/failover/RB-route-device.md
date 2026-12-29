@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 49 |
+| Revision | 50 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost, its served reads fail checks or a warm load read it twice with two answers, or a serving owner's Report has aged past its bound, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -227,7 +227,12 @@ shard, and every shard of the host moves once its heartbeats stop.
   scan checked none of that record's bytes, so it shows no damage there and rules none out, and an inspector's
   `--version` prints the version it reads behind `family=RecordHeader`. Exit 1 with `0 records found`, or with no `whole block` on the
   `roots:` line: check the target proof again. Exit 0: every record found is valid, and the `roots:` line says
-  what the root slots read; the rise stands, and the `unseen:` line names what the scan does not find. Exit 2:
+  what the root slots read; the rise stands, and the `unseen:` line names what the scan does not find. A `valid`
+  verdict, on any report, says that the record's bytes are whole under the lengths its header states and under
+  its 32-bit checksums, which take no key. Whole bytes show no publication: the scan reads no index, so it holds
+  no record against an entry of a checkpoint or of the journal, and a valid record can be one whose PUT was
+  never acknowledged. They show no authentication: one who can write the image and knows the format lays bytes
+  that pass the same checks. Exit 2:
   no report stands; keep what was written as incomplete. A status above 128, a session that dropped, or
   output of exit 0 or 1 that lacks the closing lines: the scan was ended from outside and no report stands;
   keep what was written as incomplete and, once no process of the scan runs, scan
