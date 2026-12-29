@@ -16,20 +16,25 @@
 //! directory with the build's files and its target directory. Where the supervisor's end does not
 //! confirm the build's stop, by its exit 125, by a signal that ended it or by a wait that failed
 //! behind its start, the removal is made all the same and the tree is then named on standard
-//! error, since a process of the build can still run and write there. A recorded SIGINT, SIGTERM or SIGHUP
-//! ends the build through the supervisor, which takes SIGTERM and stops its process group, and
+//! error, since a process of the build can still run and write there. A recorded SIGINT, SIGTERM
+//! or SIGHUP ends the build through the supervisor, which takes SIGTERM and stops its process
+//! group, and
 //! then takes the same way out. The kernel sends the supervisor SIGTERM when the tool's process
-//! ends, so a SIGKILL of the tool while the build runs ends the build as well; the directory then
-//! stays. The steps ahead of the build, the lay, the reads of the Cargo configuration and of the
-//! host, the install's reads and `cargo metadata`, run to their end with no read of the record of signals between them: a signal recorded during them
-//! takes effect behind the last of them, ahead of the build, which then does not start.
+//! ends, so a SIGKILL of the tool while the build runs reaches the supervisor as that signal, and
+//! the directory then stays. The delivery confirms no stop: a supervisor that did not end the
+//! build at the tool's own SIGTERM is sent the same signal again. The steps ahead of the build,
+//! the lay, the reads of the Cargo configuration and of the host, the install's reads and `cargo
+//! metadata`, run to their end with no read of the record of signals between them: a signal
+//! recorded during them takes effect behind the last of them, ahead of the build, which then does
+//! not start.
 //!
 //! The check takes no refusal of a Cargo configuration file outside the start tree: it publishes
 //! no executable, so it holds no flag of one, and it reads the operator's own configuration as it
 //! stands, but for one value: a `build.target` that names another platform than the host's own
 //! gives the row no verdict, since the two overlays stand in modules that compile on 64-bit Linux
-//! alone and a build for another platform reads neither. Three settings it makes itself, as the cell's recipe does for its builds: the target
-//! directory, the intermediate build directory and the lock's path of both Cargo starts of a row
+//! alone and a build for another platform reads neither. Three settings it makes itself, as the
+//! cell's recipe does for its builds: the target directory, the intermediate build directory and
+//! the lock's path of each Cargo start of a row
 //! name places inside the row's start tree, so no configuration moves the build's files out of the
 //! directory that is removed or hands Cargo another lock than the one the tool compared. What
 //! another user could configure is refused ahead of every row: Cargo and rustup read their
@@ -419,7 +424,8 @@ fn compiled(
     Outcome::Lines { broken, lines }
 }
 
-/// `pinned` is the environment of a row's two Cargo starts: `children` with the target directory,
+/// `pinned` is the environment of each Cargo start of a row, the reads of the configuration and
+/// of the host among them: `children` with the target directory,
 /// the intermediate build directory and the lock's path at places inside the row's start tree, as
 /// the cell's recipe exports the three for its builds. A configuration of the host's that names
 /// another place for one of them is so passed over, and the lock the tool compares is the lock
@@ -539,9 +545,8 @@ fn hosted(cargo: &Environ, tree: &Path) -> Result<(), String> {
 
 /// `built` lays the row's overlay of `head` into the row's directory, refuses a configured build
 /// target that is not the host's own ([`hosted`]), readies the install's record and the lock, and
-/// compiles. It reads the record of signals once, behind those steps
-/// and ahead of the build: a signal recorded by then ends the row with no build. `stop` is the
-/// one [`compiled`] takes.
+/// compiles. It reads the record of signals once, behind those steps and ahead of the build: a
+/// signal recorded by then ends the row with no build. `stop` is the one [`compiled`] takes.
 fn built(
     run: &Run<'_>,
     row: &Row<'_>,

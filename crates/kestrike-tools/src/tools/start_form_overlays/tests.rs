@@ -1110,7 +1110,7 @@ fn a_scratch_directory_the_tool_cannot_take_is_refused_ahead_of_every_row() {
 /// A Cargo configuration in effect for the start tree that sets `build.target` to another platform
 /// than the host's own refuses the row ahead of the install's reads and of the build: the build
 /// names no target, so it would compile for that platform, read neither overlay and pass. A
-/// target of the host's own builds as before, with no `--target` among the build's words; the
+/// target of the host's own builds, with no `--target` among the build's words; the
 /// host is asked for only where a target is configured; a list is the host's own where it holds
 /// a member and each member is, with `host-tuple` as the host's name, so a list with one other
 /// member and the empty list, under which Cargo compiles no unit, are refused; and a
@@ -1689,9 +1689,10 @@ fn stands_within(path: &Path, limit: std::time::Duration) -> bool {
 
 /// SIGINT, SIGHUP and SIGTERM, each sent while the build runs, end the build through its
 /// supervisor, remove the row's directory and the worktree, and exit with 128 plus the signal's
-/// number. SIGKILL ends the build as well, by the supervisor's parent-death signal, and leaves the
-/// tree. A removal on the good way out alone fails the first three, and a build that outlives the
-/// tool fails all four.
+/// number. Behind SIGKILL the kernel sends the supervisor SIGTERM, its parent-death signal, and
+/// the tree stays. The stand-in answers SIGTERM by ending, so the case holds that signal's
+/// delivery and no stop of a build whose supervisor does not answer it. A removal on the good way
+/// out alone fails the first three, and a stand-in that no SIGTERM reaches fails all four.
 #[test]
 fn a_signal_ends_the_build_and_a_caught_one_removes_the_tree() {
     const NAME: &str = "a_signal_ends_the_build_and_a_caught_one_removes_the_tree";

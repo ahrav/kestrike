@@ -4810,7 +4810,7 @@ The row's directory goes on every way out of the row, a refusal and a recorded s
 worktree through `git worktree remove --force --force`, then the directory with Cargo's messages, its
 log and the build directory. A directory that cannot be removed is named on standard error as
 `start-form-overlays: TREE stays: WORDS`, and a run that would exit 0 then exits 3. The supervisor's
-end confirms that the build's processes have stopped, but for three ends: its exit 125, a signal that
+end confirms that it cleared the build's process group, but for three ends: its exit 125, a signal that
 ended the supervisor itself, and a wait for it that failed behind its start. Behind one of those the
 tool makes the same removal and then says on standard error
 `start-form-overlays: TREE: the build's stop is not confirmed (WORDS), so a process of it can still run and write there`,
@@ -4820,12 +4820,15 @@ The tool stops no such process, and the exit stays the row's own: 3, 1, or 128 p
 a recorded signal. The steps ahead of
 the build, the lay, the reads of the Cargo configuration and of the host, the install's reads and `cargo metadata`, run to their end with no read of the
 record of signals between them: a signal recorded during them takes effect behind the last of them,
-ahead of the build, which then does not start. The kernel sends the
-supervisor SIGTERM when the tool's process ends, so a SIGKILL of the tool while the build runs ends
-Cargo and the compiler
-too, and the directory then stays: remove it with
-`git worktree remove --force --force <TMPDIR>/kestrike-start-form-<letters>/tree` in the checkout and
-then remove the directory `<TMPDIR>/kestrike-start-form-<letters>` itself.
+ahead of the build, which then does not start. A SIGKILL of the tool takes none of this way out: the
+directory stays, and the kernel sends the supervisor SIGTERM when the tool's process ends. That
+signal's delivery is no confirmed stop. A supervisor that answers it stops the build's process group,
+as at a recorded signal. One that did not answer the tool's own SIGTERM, which is the case of a tool
+that hangs behind a recorded signal, is sent the same signal again, and Cargo and the compiler can run
+on and write in the tree. So behind a SIGKILL of the tool, first end each process of the build that
+still runs, the supervisor, Cargo, the compiler and a build script among them, then remove the tree with
+`git worktree remove --force --force <TMPDIR>/kestrike-start-form-<letters>/tree` in the checkout, and
+then the directory `<TMPDIR>/kestrike-start-form-<letters>` itself.
 
 What a pass does not show:
 
@@ -4867,7 +4870,8 @@ recorded signal and a refused line of a passing run, a stop of the build that th
 not confirm, by its exit 125, by a signal that ended it and behind a recorded signal, with a directory
 that stays beside it, and what each end of the supervisor confirms, the table against the cell's recipe, the walk
 for start forms, and SIGINT, SIGHUP, SIGTERM and SIGKILL sent to a second process of the test
-executable while its stand-in supervisor runs. The fixtures stand beside the test executable, in the
+executable while its stand-in supervisor runs. The stand-in answers SIGTERM by ending, so behind
+SIGKILL the case holds the signal's delivery and no stop of a build. The fixtures stand beside the test executable, in the
 build's own directory, since the tool refuses a scratch directory below a shared one; on a host that
 refuses that directory as well, each case holds the one line ahead of every row, prints a line that
 opens with `skipped:` and names the premise, and fails where `KESTRIKE_REQUIRE_BODY` requires its
