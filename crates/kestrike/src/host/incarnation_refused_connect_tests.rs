@@ -120,6 +120,11 @@ fn a_refused_connect_s_custody_reaches_the_stop_where_an_unused_clock_s_drop_cha
     let ran = incarnation(&world, &link, drive);
     let ending = ran.ending.expect("a fresh role runs its sequence");
     assert_eq!(ending.exit, Exit::Rerun(Rerun::Unwound));
+    assert_eq!(
+        ending.open,
+        Opening::Refused(Cause::Open(OpenReason::Driver(SpdkAttachError::Connect))),
+        "the refused open keeps the attach error as its cause under the exit the drop changed"
+    );
     assert_eq!(kept.get(), 1, "premise: the connect ran once");
     assert_eq!(
         (&ran.events[..], ending.stopped, ending.left),
@@ -184,6 +189,11 @@ fn a_connect_closure_that_unwinds_ends_unwound_with_no_stop_no_park_and_its_tran
         let ending = ran.ending.expect("a role that holds a sequence ends");
         assert_eq!(kept.get(), 1, "{role}: premise: the connect ran once");
         assert_eq!(ending.exit, Exit::Rerun(Rerun::Unwound), "{role}");
+        assert_eq!(
+            ending.open,
+            Opening::Refused(Cause::Exit(Exit::Rerun(Rerun::Unwound))),
+            "{role}: the connect returned no attach error, so the refused open's cause is the exit"
+        );
         assert_eq!(
             (&ran.events[..], ending.stopped, ending.left, ran.custody),
             (&["told"][..], Stopped::Nothing(()), None, None),
