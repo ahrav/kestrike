@@ -1314,7 +1314,7 @@ impl Admitted {
     }
 
     fn reads_end(&mut self, target: [u8; 32], observation: &Observation<'_>) -> bool {
-        let Some((record, entry, build)) = owned(&self.action, observation) else {
+        let Some((record, entry, Some(build))) = owned(&self.action, observation) else {
             return false;
         };
         let (_, generation, attempts) = self.action.shard;
@@ -1325,7 +1325,7 @@ impl Admitted {
         let first = (generation, attempts.saturating_add(1));
         let before = self.tenure_read.unwrap_or(at).max(first);
         self.tenure_read = Some(before.max(at));
-        let faulted = build == Some(target) && entry.ended == Some(Ended::Fault);
+        let faulted = build == target && entry.ended == Some(Ended::Fault);
         faulted && at.0 == before.0 && at > before
     }
 
@@ -3329,14 +3329,18 @@ impl Gate {
             return;
         };
         let (release, target) = (started.release.id, started.release.target);
+        let mut ended = BTreeSet::new();
         for row in self.actions.iter_mut().filter(|row| row.of(release)) {
             let counted = match row.progress {
                 Progress::Verified { .. } => true,
                 Progress::Unverified => canary == Some(row.action.id),
                 _ => false,
             };
-            started.ends += usize::from(counted && row.reads_end(target, observation));
+            if counted && row.reads_end(target, observation) {
+                ended.insert(row.action.shard.0);
+            }
         }
+        started.ends += ended.len();
     }
 
     fn end_outrun(&mut self, observation: &Observation<'_>) {
