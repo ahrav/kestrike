@@ -1,10 +1,12 @@
 use super::*;
+use crate::heap::limited;
+use crate::hit_gate::test_support::UNFIT_LIMIT;
 use crate::json::tests::{Shape, nested, on_small_stack};
 use crate::measurement_frame::cell::tests::{
     assert_fault, assert_outcome, edits_in as edits, faults, input, name, recorded, row, rows,
 };
 use crate::measurement_frame::edits_support::apply;
-use crate::measurement_frame::test_support::{items, members};
+use crate::measurement_frame::test_support::{items, members, padded_key};
 
 const SURROGATE: &str = "a key with a lone surrogate";
 
@@ -15,17 +17,26 @@ fn key_of_row(recorded: &Object) -> &Text {
     }
 }
 
+/// Each recorded key reads as `Ok`. A key that names no cell gives the empty map and no refusal: the
+/// document holds a key that is no JSON, an empty key, arrays of ten and of twelve values, an object,
+/// a text and null. A decoder that refuses a syntax error, or that faults for another length, fails
+/// those rows.
 #[test]
 fn every_recorded_identity_value_is_the_scripts_but_a_lone_surrogates() {
     for recorded in rows("identity_values") {
         let recorded = members(recorded);
-        let got = Value::Object(identity_values(key_of_row(recorded)));
+        let got = identity_values(key_of_row(recorded)).map(Value::Object);
         let expected = recorded.get("values").expect("a row holds its values");
         if name(recorded) == SURROGATE {
             assert!(matches!(expected, Value::Object(values) if values.len() == IDENTITY.len()));
-            assert_eq!(got, Value::Object(Object::new()));
+            assert_eq!(got, Ok(Value::Object(Object::new())));
         } else {
-            assert_eq!(json::line(&got), json::line(expected), "{}", name(recorded));
+            assert_eq!(
+                got.as_ref().map(json::line),
+                Ok(json::line(expected)),
+                "{}",
+                name(recorded)
+            );
         }
     }
 }
@@ -80,7 +91,8 @@ fn a_key_nested_between_the_recursion_limit_and_the_readers_bound_reads_its_valu
     let named = members(input(row("identity_values", "a cell key"), "values"));
     assert_eq!(json::MAX_DEPTH, READER_BOUND);
     for (levels, script) in recorded {
-        let values = identity_values(&deep(&prefix, Shape::Arrays, levels));
+        let values = identity_values(&deep(&prefix, Shape::Arrays, levels))
+            .expect("the key's decode finds room");
         let expected = if levels <= READER_BOUND {
             IDENTITY.len()
         } else {
@@ -112,8 +124,10 @@ fn a_key_at_the_readers_bound_reads_its_values_on_a_small_stack() {
     for shape in [Shape::Arrays, Shape::Objects] {
         let (at, past) = on_small_stack(|| {
             (
-                identity_values(&deep(&prefix, shape, READER_BOUND)),
-                identity_values(&deep(&prefix, shape, READER_BOUND + 1)),
+                identity_values(&deep(&prefix, shape, READER_BOUND))
+                    .expect("the key's decode finds room"),
+                identity_values(&deep(&prefix, shape, READER_BOUND + 1))
+                    .expect("the key's decode finds room"),
             )
         });
         assert_eq!(at.len(), IDENTITY.len());
@@ -141,13 +155,18 @@ fn nesting(value: &Value) -> Option<usize> {
     }
 }
 
-fn filled(edits: &Value) -> Result<Object, Refusal> {
+/// The columns' recorded base with `edits` applied.
+fn based(edits: &Value) -> Value {
     let mut inputs = recorded()
         .get("columns_base")
         .expect("the columns' base")
         .clone();
     apply(&mut inputs, edits);
-    let inputs = members(&inputs);
+    inputs
+}
+
+fn columns_of(inputs: &Value) -> Result<Object, Refusal> {
+    let inputs = members(inputs);
     let input = |key: &str| {
         inputs
             .get(key)
@@ -159,6 +178,10 @@ fn filled(edits: &Value) -> Result<Object, Refusal> {
         members(input("cells")),
         input("platforms"),
     )
+}
+
+fn filled(edits: &Value) -> Result<Object, Refusal> {
+    columns_of(&based(edits))
 }
 
 #[test]
@@ -303,6 +326,73 @@ fn a_row_holding_unrun_takes_the_verdict_and_any_other_value_folds_by_worst() {
         .collect();
     assert!(keys.windows(2).all(|pair| pair[0] > pair[1]));
     assert_eq!(verdict(reversed), word("inconclusive"));
+}
+
+/// The decode of a judged cell's key that finds no room is the marked refusal of `columns`, where
+/// an empty map in its place would give the fault of a key that names no evidence. The recorded
+/// hardware cell fills its row under the limit, so the limit alone refuses nothing of these
+/// columns. Under a key padded past the limit the cell fills the same row with room and is refused
+/// under the limit.
+#[test]
+fn a_cell_key_that_finds_no_room_is_refused_and_no_key_without_evidence() {
+    let recorded = edits("columns", "a hardware cell fills its row");
+    let Value::Array(mut padded) = recorded.clone() else {
+        panic!("the row holds its edits");
+    };
+    let [Value::Array(edit)] = padded.as_mut_slice() else {
+        panic!("the row holds one edit");
+    };
+    let [_, Value::Array(path), _] = edit.as_mut_slice() else {
+        panic!("the edit sets one member");
+    };
+    let [_, Value::String(key)] = path.as_mut_slice() else {
+        panic!("the edit sets a cell by its key");
+    };
+    *key = Text::from(padded_key(key.to_str().expect("the recorded key is UTF-8")));
+    let (plain, padded) = (based(recorded), based(&Value::Array(padded)));
+    let passes = |columns: Object| {
+        rows_of_column(&columns, "hardware", "warm-takeover").get("device_read/idle")
+            == Some(&string("pass"))
+    };
+    let fitting = limited(UNFIT_LIMIT, || columns_of(&plain));
+    assert!(
+        fitting.is_ok_and(passes),
+        "the recorded cell fills its row under the limit"
+    );
+    assert!(
+        columns_of(&padded).is_ok_and(passes),
+        "with room the padded cell fills its row"
+    );
+    match limited(UNFIT_LIMIT, || columns_of(&padded)) {
+        Err(refusal) => assert!(
+            refusal == Refusal::unfit(),
+            "the refusal is the marked fault with no sentence"
+        ),
+        Ok(_) => panic!("columns where the key's decode finds no room"),
+    }
+}
+
+/// A failed reservation outranks a syntax error behind it. The padded key with one more byte behind
+/// its closing bracket is no JSON: with room it names no cell, and under the limit, where the
+/// reader's reservation fails ahead of that byte, it reads the marked refusal. That rejects a
+/// decoder that reports the syntax ahead of the room.
+#[test]
+fn a_key_that_stops_being_json_behind_a_failed_reservation_is_refused() {
+    let recorded = key_of_row(row("identity_values", "a cell key"));
+    let mut malformed = padded_key(recorded.to_str().expect("the recorded key is UTF-8"));
+    malformed.push('x');
+    let key = Text::from(malformed);
+    assert!(
+        identity_values(&key) == Ok(Object::new()),
+        "with room the malformed key names no cell"
+    );
+    match limited(UNFIT_LIMIT, || identity_values(&key)) {
+        Err(refusal) => assert!(
+            refusal == Refusal::unfit(),
+            "the refusal is the marked fault with no sentence"
+        ),
+        Ok(_) => panic!("a map where the reservation fails ahead of the syntax error"),
+    }
 }
 
 #[test]

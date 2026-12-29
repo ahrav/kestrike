@@ -2741,6 +2741,16 @@ impl Live {
         Self::under(crate::scratch::own_dir(&base, name, 0o700))
     }
 
+    fn on_tmpfs(name: &str) -> Self {
+        let base = crate::bind::fixture::tmpfs_or_temp_dir();
+        assert!(
+            crate::bind::fixture::on_writable_tmpfs(&base),
+            "premise not given: /dev/shm is no tmpfs that this user may write, so the case cannot show a trusted \
+             body here"
+        );
+        Self::under(crate::scratch::own_dir(&base, name, 0o700))
+    }
+
     fn device(&self) {
         let mut device = [0; MARKER_LEN];
         device[..4].copy_from_slice(&0x4B4C_4356_u32.to_le_bytes());
@@ -3227,7 +3237,7 @@ fn a_body_older_than_the_floor_on_such_a_file_system_leaves_the_wait_open_until_
     assert!(reader.settled(&reading), "a start waits for no later trust");
 }
 
-/// A later write can share the segment's `ctime` within one coarse clock tick. Matching clock samples before the host opens and after `writer_stores_ordered` returns establish that the call ran within that tick.
+/// A later write can share the segment's `ctime` within one coarse clock tick. If the coarse clock matches `ctime` before the host opens and after `writer_stores_ordered` returns, the call ran within that tick and must return `false`. If `ctime` exceeds the initial clock sample, `writer_stores_ordered` must return `true` for the unchanged file and `false` after the next write.
 #[test]
 fn a_host_asked_inside_the_clock_value_of_a_write_answers_unordered() {
     use std::os::unix::fs::MetadataExt;
@@ -3253,8 +3263,72 @@ fn a_host_asked_inside_the_clock_value_of_a_write_answers_unordered() {
             assert!(reader.host_mut().writer_stores_ordered());
             return;
         }
+        if before < stamp {
+            assert!(
+                inside,
+                "the unchanged file keeps {stamp}, ahead of the coarse clock"
+            );
+            live.publish(2);
+            assert!(
+                !reader.host_mut().writer_stores_ordered(),
+                "a change behind the read of {stamp}, a time ahead of the coarse clock, carries another time"
+            );
+            return;
+        }
     }
-    panic!("premise: one round of 64 stands inside the coarse clock value that stamped its write");
+    panic!(
+        "premise: one round of 64 stands inside the coarse clock value that stamped its write, or carries a stamp ahead of that clock"
+    );
+}
+
+/// Unlinking or replacing `segment` changes the status-change time of the file the reader opened, so the next reading is `UnorderedWriter`. The reader's descriptor still gives generation 4, so each later reading is `NoWriterUpdate` while the path names generation 8.
+fn a_segment_taken_from_its_path_ends_trust_in_its_body_for_good(name: &str, removed: bool) {
+    use super::clock::PhysicalClock;
+    use std::os::unix::fs::MetadataExt;
+
+    let live = Live::on_tmpfs(name);
+    live.device();
+    let mut reader = live.behind(|| {
+        super::segment_v2::SegmentV2::stamped(
+            std::fs::File::open(&live.segment).ok(),
+            std::fs::File::open(&live.marker).ok(),
+            3,
+            100_000_000,
+        )
+    });
+    assert_eq!(
+        cause(reader.read()),
+        None,
+        "premise: the segment stands on a tmpfs, where the body of the unchanged file is trusted"
+    );
+    let opened = std::fs::metadata(&live.segment).unwrap().ino();
+    if removed {
+        std::fs::remove_file(&live.segment).unwrap();
+    }
+    assert_ne!(live.made(8), opened, "premise: the path names another file");
+    assert_eq!(cause(reader.read()), Some(Untrusted::UnorderedWriter));
+    for later in 0..4 {
+        std::thread::sleep(TICKS);
+        assert_eq!(
+            cause(reader.read()),
+            Some(Untrusted::NoWriterUpdate),
+            "reading {later} behind the one that ended the snapshot"
+        );
+    }
+    assert!(
+        matches!(reader.attempt(), Attempt::Fresh(4, _)),
+        "the host answers for the file the reader opened, whose status-change time stands again"
+    );
+}
+
+#[test]
+fn a_segment_removed_under_its_reader_is_never_trusted_again_inside_its_own_void_after() {
+    a_segment_taken_from_its_path_ends_trust_in_its_body_for_good("segment-v2-removed", true);
+}
+
+#[test]
+fn a_segment_renamed_over_under_its_reader_is_never_trusted_again_inside_its_own_void_after() {
+    a_segment_taken_from_its_path_ends_trust_in_its_body_for_good("segment-v2-renamed", false);
 }
 
 #[test]

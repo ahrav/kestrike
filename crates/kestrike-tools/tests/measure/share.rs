@@ -885,7 +885,11 @@ fn each_unequal_setting_of_a_pair_is_refused_with_both_sides_printed() {
         "raw-3" => swapped(text, "\"queues\": 2", "\"queues\": 4"),
         _ => text,
     });
-    let reasons = ["rung", "depth 32 on 2 queues", "depth 32 on 4 queues"];
+    let reasons = [
+        "the settings differ in rung: ",
+        "depth 32 on 2 queues",
+        "depth 32 on 4 queues",
+    ];
     refused("unlike", &reasons, &shape);
 }
 
@@ -1502,6 +1506,29 @@ fn a_first_request_up_to_ten_seconds_behind_its_release_leaves_the_side_whole() 
     };
     let (_, record) = judged(&edited("hit", "saturation", slow));
     stated(&record, &[("series.0.voids.0.word", "late")]);
+}
+
+#[test]
+fn a_run_cut_early_with_no_clock_leaves_the_untrusted_sides_builds_compared() {
+    let clocks: Edit = |name, text| match name.split_once('-') {
+        Some(("cache", "3")) => {
+            let text = swapped(text, "\"exit\": 0", "\"exit\": 1");
+            let own = "\"refusal\": {\"word\": \"apart\", \"reason\": \"made\"}";
+            let text = swapped(text, "\"refusal\": null", own);
+            swapped(text, "\"clock\": \"trusted\"", "\"clock\": null")
+        }
+        Some(("cache", at)) if !at.starts_with("state") => {
+            let own = "\"clock\": \"segment-untrusted\"";
+            let text = swapped(text, "\"clock\": \"trusted\"", own);
+            match at {
+                "5" => swapped(text, "\"pairs\": 2", "\"pairs\": 1"),
+                _ => text,
+            }
+        }
+        _ => text,
+    };
+    let reasons = ["the settings differ in queue pairs: "];
+    refused("unlike", &reasons, &edited("hit", "half", clocks));
 }
 
 #[test]
@@ -2188,13 +2215,26 @@ fn a_faulty_share_call_exits_2_by_its_reason_and_writes_no_record() {
 #[test]
 fn a_ceiling_from_a_sweep_alone_stands_behind_the_burst_that_the_pairs_leave_out() {
     let early: Edit = |name, text| match name {
-        "sweep-0" => text.replace("\"load_ahead_s\": 20", "\"load_ahead_s\": 19"),
+        "sweep-0" => swapped(
+            text,
+            "\"load_ahead_s\": 20, \"depth\": 32, \"queues\": 2,",
+            "\"load_ahead_s\": 19, \"depth\": 32, \"queues\": 2,",
+        ),
+        _ => text,
+    };
+    let another: Edit = |name, text| match name {
+        "sweep-0" => swapped(
+            text,
+            "\"load_ahead_s\": 20, \"depth\": 32, \"queues\": 1,",
+            "\"load_ahead_s\": 19, \"depth\": 32, \"queues\": 1,",
+        ),
         _ => text,
     };
     for load in ["saturation", "half"] {
         judged(&[made("hit", load)]);
         let reasons = ["stands 19 seconds into the load", "under the 20"];
         refused("ceiling", &reasons, &edited("hit", load, early));
+        judged(&edited("hit", load, another));
         judged(&two("hit", load, |name, text| match name {
             "sweep-0" | "sweep-1" => text.replace("\"load_ahead_s\": 20", "\"load_ahead_s\": 19"),
             _ => text,

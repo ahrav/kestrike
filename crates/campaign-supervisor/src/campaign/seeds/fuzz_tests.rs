@@ -1103,6 +1103,7 @@ fn a_start_makes_and_removes_no_run_directory_behind_a_mount() {
         let stored = refused && name.is_empty();
         assert_eq!(!last.refused.is_empty(), stored, "{name:?} {late}");
     }
+    println!("body ran {ID}");
 }
 
 /// The new run's directory is among the 16 a start keeps: with runs 0 to

@@ -12,6 +12,7 @@
 //! carries, and that the exit behind a forwarded stop request answers the end that names that child.
 
 use super::link::{ENDINGS, Incarnation};
+use super::plan::ROLL_LEAST_US;
 use super::supervise::{Event, Output, Policy};
 use crate::failover::report::{Ended, Phase};
 
@@ -33,9 +34,10 @@ pub(super) const LABELS: [Option<Ended>; ENDINGS.len() + 1] = {
 pub(super) const ONE_AT_A_TIME: &str = "one incarnation of a volume at a time";
 /// Rule 2: a start's incarnation is `Incarnation::next` of the last start's and the tick's time.
 pub(super) const INCREASE: &str = "incarnations increase";
-/// Rule 3: every start but the first answers a tick at least the first backoff past the last end of the running
-/// child, and each wake between that end and the start that follows it lies from the first backoff to the cap
-/// past it. An end that reads earlier than the tick that started its child counts at that tick.
+/// Rule 3: each restart requires a tick at least `owed_us` after the running child's effective end, and each
+/// wake between that end and the restart falls within `owed_us..=cap_us` of that end. `owed_us` is zero after a
+/// planned end of a child that ran [`ROLL_LEAST_US`] or longer and the first backoff after any other end. An end
+/// that reads earlier than its child's start tick takes effect at that tick.
 pub(super) const BACKOFF: &str = "a backoff above zero precedes each start";
 /// Rule 4: no start while a publish try is unanswered, and a publish try answers only a refused try or the end of
 /// the running child that names an unpublished status of that incarnation, names that incarnation, and follows
@@ -69,6 +71,8 @@ pub(super) struct Judge {
     /// The time of the last end of the running child, and no earlier than that child's start, until the start that
     /// follows it.
     ended_us: Option<u64>,
+    /// Rule 3 measures this minimum restart delay from the running child's effective end.
+    owed_us: u64,
     /// The incarnation of the status whose publish try is unanswered.
     pending: Option<Incarnation>,
     /// The publish tries since the last end of the running child.
@@ -93,6 +97,7 @@ impl Judge {
             running: false,
             started_us: 0,
             ended_us: None,
+            owed_us: terms.backoff_us,
             pending: None,
             tried: 0,
             asked: false,
@@ -132,8 +137,10 @@ impl Judge {
                 now_us,
                 label,
                 unpublished,
-                planned: _,
+                planned,
             } if self.running && Some(incarnation) == self.last => {
+                let rolled = planned && now_us.saturating_sub(self.started_us) >= ROLL_LEAST_US;
+                self.owed_us = if rolled { 0 } else { self.backoff_us };
                 match label {
                     Some(Ended::RoleChanged) => (self.sent, self.unknown) = (false, false),
                     Some(Ended::Takeover) => (self.sent, self.unknown) = (true, false),
@@ -238,10 +245,9 @@ impl Judge {
         Ok(())
     }
 
-    /// The wait from the end at `ended_us` to `at_us`, and `None` for a wait shorter than the first backoff.
     fn waited(&self, ended_us: u64, at_us: u64) -> Option<u64> {
         at_us
             .checked_sub(ended_us)
-            .filter(|waited| *waited >= self.backoff_us)
+            .filter(|waited| *waited >= self.owed_us)
     }
 }

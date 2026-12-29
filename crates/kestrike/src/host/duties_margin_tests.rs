@@ -35,6 +35,7 @@ fn offered(
     (on_every_idle_turn, periodic): (bool, bool),
 ) -> (Vec<Offer>, (Option<bool>, bool)) {
     staged_over(warm_volume_certified(0), |mut stage| {
+        stage.rounds.write_once(&crate::storage::warm_sim::layout());
         let mut duties = step_duties(&stage, None);
         duties.bounds = under;
         duties.period_only = periodic;

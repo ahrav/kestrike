@@ -886,10 +886,14 @@ fn a_payload_unit_that_fails_every_write_is_handed_out_again_and_fails_each_fill
             told.fills_most = told.fills_most.max(stats.fills_most);
             told.writes += stats.writes;
             told.members += stats.members;
-            let fired: Vec<&&str> = (stats.rows.keys())
-                .filter(|row| **row != "handoff-due")
+            let fired: Vec<&str> = (stats.rows.keys().copied())
+                .filter(|row| *row != "handoff-due")
                 .collect();
-            assert!(fired.is_empty(), "seed {seed}: {fired:?}");
+            let failed: &[&str] = match stats.defect_writes {
+                0 => &[],
+                _ => &["write-failed"],
+            };
+            assert_eq!(fired, failed, "seed {seed}");
         }
         told
     };

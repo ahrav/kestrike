@@ -253,10 +253,6 @@ pub struct ServiceReport {
     /// Slot positions the park pass covered from `park_first`, as
     /// `covered` counts them.
     pub park_covered: usize,
-    /// Summary and bitmap words the passes examined, each one probe funded
-    /// before the read. A scan of empty summary words loads them eight at a
-    /// time within the funded run and charges the words up to and including
-    /// the first marked one.
     pub probes: usize,
     /// Slots the passes visited, each with its whole bundle funded before
     /// the slot was touched.
@@ -669,6 +665,21 @@ impl<P: Platform> Storage<P> {
             tables.clear_waiting(prefix);
         }
         let waiting = tables.state.waiting;
+        // When `waiting == retired`, the waiting-set mask filters out every
+        // retired slot.
+        if parked == 0 && waiting == retired {
+            let halted = live.journal_words().halted.load(Ordering::Relaxed);
+            access.release();
+            return Ok(ServiceReport {
+                first,
+                covered: unwalked(passes.retired),
+                park_first,
+                park_covered: unwalked(passes.parked),
+                pending: true,
+                awaiting_journal: if halted { 0 } else { waiting },
+                ..ServiceReport::default()
+            });
+        }
         let mut report = ServiceReport {
             first,
             park_first,
