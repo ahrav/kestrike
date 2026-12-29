@@ -360,6 +360,8 @@ pub(super) struct Control {
     pub journal: AtomicBool,
     pub looks: AtomicBool,
     pub evicts: AtomicBool,
+    #[cfg(test)]
+    pub written: std::sync::atomic::AtomicU64,
 }
 
 impl Flags for Control {
@@ -1056,6 +1058,10 @@ where
                     let (open, _) = journal(owner, duties.open());
                     control.journal.store(open, Ordering::Release);
                 }
+                #[cfg(test)]
+                control
+                    .written
+                    .store(owner.put_report().write_commands, Ordering::Release);
                 if control.looks.load(Ordering::Acquire) {
                     let evicts = owner.report().maintenance_evicted > 0;
                     control.evicts.store(evicts, Ordering::Release);

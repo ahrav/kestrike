@@ -49,7 +49,10 @@ fn read_ns(bytes: u64, standing: u64) -> u64 {
     access * free / (PLACES - 1) + moved_ns(bytes, READ_RATE)
 }
 
+/// The device keeps the first two payload writes of a phase in `stalls` until the volume has taken that many further
+/// segments of fills, the two among them.
 const STANDS: usize = 2;
+const STOOD_MOST: u64 = 30_000 * MS;
 const RECORD: u64 = 16_384;
 
 #[derive(Debug, Default)]
@@ -59,6 +62,7 @@ struct Volume {
     phase: u32,
     stalls: Vec<(u32, u64)>,
     stall: Option<u64>,
+    written: u64,
     stands: Vec<CommandToken>,
     stood: u64,
     sent: Vec<(Operation, u64)>,
@@ -79,18 +83,25 @@ impl Volume {
         self.free
     }
 
-    fn asked(&mut self, phase: u32) {
+    fn asked(&mut self, phase: u32, written: u64) {
         if phase != self.phase && phase != 0 {
             self.begun.push(self.sent.len());
             let armed = self.stalls.iter().find(|(at, _)| *at == phase);
-            self.stall = armed.map(|&(_, stall)| stall);
+            self.stall = armed.map(|&(_, fills)| written + fills);
         }
-        self.phase = phase;
+        (self.phase, self.written) = (phase, written);
     }
 
     fn turn(&mut self, control: &SimControl, now: u64) {
-        let over = self.stall.filter(|stall| now >= self.stood + stall);
-        if over.is_some() && self.stands.len() == STANDS {
+        let stands = self.stands.len() == STANDS;
+        assert!(
+            !stands || now < self.stood + STOOD_MOST,
+            "the owner took {} of the {:?} segments that the standing writes wait for",
+            self.written,
+            self.stall
+        );
+        let over = self.stall.filter(|&segments| self.written >= segments);
+        if over.is_some() && stands {
             self.stall = None;
             self.released.push(self.sent.len());
             for token in std::mem::take(&mut self.stands) {
@@ -154,8 +165,9 @@ impl<'a, 'x, 'c> Device<'a, TestPlatform> for Turned<'x, 'c> {
     }
 
     fn turn(&mut self, ticks_ns: u64) {
+        let written = self.control.written.load(Ordering::Acquire);
         self.volume
-            .asked(self.control.phase.load(Ordering::Acquire));
+            .asked(self.control.phase.load(Ordering::Acquire), written);
         if let Some(control) = self.over.sim.control() {
             self.volume.turn(control, ticks_ns);
         }
@@ -421,7 +433,7 @@ fn a_first_start_surveys_its_region_ahead_of_ready_and_two_sessions_small_fills_
         sends: &rows,
         flood: false,
     };
-    let stalls = [(2, 100 * MS), (3, 400 * MS)];
+    let stalls = [(2, 224), (3, 10)];
     let asks = [Ask::Standing, small, held];
     let lived = lived(&mut ground, &mut load, &asks, (&stalls, false));
     let (volume, phases) = (&lived.volume, &lived.phases);
