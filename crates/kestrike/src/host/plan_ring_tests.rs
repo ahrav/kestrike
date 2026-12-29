@@ -5,9 +5,10 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
 use super::{
-    DeviceKind, LAB, Plan, Round, Stepping, Volume, configured, created, first_generation,
-    fresh_tests, laid, media, nvme_facts, opened, planned, planned_on, recorded_on, shared_table,
-    single, single_reach_served, single_reach_serving, tenure_under, volume_record,
+    CACHED_ROUNDS, DeviceKind, LAB, Plan, ROUND_US, Round, Stepping, Volume, changed_each,
+    configured, created, first_generation, fresh_tests, laid, media, nvme_facts, opened, planned,
+    planned_on, recorded_on, shared_table, single, single_reach_served, single_reach_serving,
+    tenure_under, volume_record,
 };
 use crate::failover::records::{Namespace, Reach, Record, ShardRecord, VolumeRecord, delta_blocks};
 use crate::failover::takeover::tests::{d_host, designate};
@@ -313,6 +314,77 @@ fn a_tenure_of_shared_reach_with_a_standby_named_takes_200_changes_a_second_thro
 fn a_tenure_of_shared_reach_with_no_standby_named_takes_200_changes_a_second_through_eight_regions()
 {
     a_tenure_of_shared_reach_turns(false);
+}
+
+/// The plan's owner serves `keys` keys on the plan's `ebs` shape for one tenure. Each store call takes 10 ms. For
+/// 120 s, one client fills one of 16 keys with 1 KiB every 5 ms. The client changes each version 63 ms after
+/// publication. In one tenure, the owner publishes every fill. At test end, the acknowledgment count trails the
+/// fill count by at most 83 ms of fills. The owner's settled cut passes `3 * region` blocks, the most that tenures
+/// record in 120 s where each takes its `region` delta blocks once and rolls 50 seconds or more after its open.
+fn an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(keys: u64, region: u64) {
+    const SECONDS: u64 = 120;
+    const PACE: u64 = 50;
+    let stepping = Stepping {
+        view_us: 1_000_000,
+        store_us: 10_000,
+        ..LAB
+    };
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        keys_max: keys,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the sizing plans");
+    assert_eq!(
+        delta_blocks(&plan.layout()),
+        region,
+        "premise: the region of {keys} keys"
+    );
+    roll_tests::reset();
+    let left = changed_each(config, (1, SECONDS), (PACE, stepping));
+    let fills = SECONDS * 10_000 / PACE;
+    assert_eq!(
+        (left.published, left.refused, roll_tests::starts()),
+        (fills, 0, 0),
+        "each fill is published, none is refused and no roll starts: {left:?}"
+    );
+    // The client sends an `INVALIDATE` 63 ms after fill publication. The owner acknowledges the `INVALIDATE` after
+    // the page store completes. The page store takes one or two calls. The 83 ms bound includes the 63 ms before
+    // `INVALIDATE` and up to two 10 ms store calls, so changes for fills in the final 83 ms can remain
+    // unacknowledged at the stop.
+    let unanswered = (CACHED_ROUNDS + 2 * stepping.store_us / ROUND_US) / PACE;
+    assert!(
+        left.acknowledged + unanswered >= fills,
+        "each change is acknowledged but the last {unanswered}: {left:?}"
+    );
+    let record = &left.record;
+    assert_eq!(
+        (record.reach, record.standby),
+        (Reach::Shared, None),
+        "premise: the record is shared and names no standby"
+    );
+    assert!(
+        record.cut > 3 * region,
+        "the settled cut stands above the blocks of three tenures that each take their delta blocks once: {left:?}"
+    );
+}
+
+#[test]
+fn an_owner_of_64_keys_with_no_standby_named_takes_200_fills_and_200_changes_a_second_for_120_seconds()
+ {
+    an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(64, 259);
+}
+
+#[test]
+fn an_owner_of_256_keys_with_no_standby_named_takes_200_fills_and_200_changes_a_second_for_120_seconds()
+ {
+    an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(256, 1_027);
+}
+
+#[test]
+fn an_owner_of_1_024_keys_with_no_standby_named_takes_200_fills_and_200_changes_a_second_for_120_seconds()
+ {
+    an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(1_024, 4_099);
 }
 
 #[test]
