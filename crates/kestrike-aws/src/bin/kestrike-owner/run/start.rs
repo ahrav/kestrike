@@ -190,7 +190,7 @@ impl Words {
 }
 
 pub(crate) type Entered<'a> =
-    dyn Fn(&Config, &Path, (u64, u64), (CpuSet, u32)) -> Result<Seated, String> + 'a;
+    dyn Fn(&Config, &Path, (u64, u64, usize), (CpuSet, u32)) -> Result<Seated, String> + 'a;
 
 /// What one run reads and writes beside its files and devices: the host, the read of the host's instance and
 /// boot, its metadata, the one sample of its thread's CPUs, the stream that takes the lines of a run that
@@ -286,7 +286,7 @@ pub(crate) fn on(
         cpus: &plan::recovery_cpus,
         mapped: &|config| mapped(&config.state),
         memory: &|| host.available_memory().map_err(|error| error.to_string()),
-        entered: &|config, owner, (budgets, arena), (mut permitted, standing)| {
+        entered: &|config, owner, (budgets, arena, checks), (mut permitted, standing)| {
             permitted.insert(standing as usize);
             let permitted: Vec<u32> = permitted.cpus().map(|cpu| cpu as u32).collect();
             let mapped = Mappings::ruled_at(&config.state).ok();
@@ -297,6 +297,7 @@ pub(crate) fn on(
                 standing,
                 controller: controller.as_deref(),
                 arena,
+                checks,
                 bind: &bound,
             };
             let made = OwnerBudgets::enter(host, locks, owner, budgets, &seating);
@@ -323,6 +324,8 @@ pub(crate) struct Seated {
     pub(crate) processor: u32,
     pub(crate) node: Option<u32>,
     pub(crate) recovery: CpuSet,
+    pub(crate) checks: Vec<usize>,
+    pub(crate) shares: Option<String>,
     pub(crate) said: Vec<String>,
 }
 
@@ -334,6 +337,8 @@ impl Seated {
             processor: seat.processor(),
             node: seat.node(),
             recovery: recovery.ok_or("a recovery CPU is beyond the affinity mask")?,
+            checks: seat.checks().iter().map(|cpu| *cpu as usize).collect(),
+            shares: seat.shares().map(str::to_owned),
             said: seat.said().to_vec(),
         })
     }
@@ -581,7 +586,7 @@ impl Start<'_> {
             Ok(arena) => arena,
             Err(refused) => return self.ended(End::Failed, refused),
         };
-        let sums = (plan.budgets(), arena);
+        let sums = (plan.budgets(), arena, plan.body_checkers());
         let entered = (self.entered)(&config, words.config.as_path(), sums, cpus);
         let seated = match entered {
             Ok(seated) => seated,
@@ -597,7 +602,8 @@ impl Start<'_> {
                  storage's {slots} slots"
             );
         }
-        let plan = match plan.seated(seated.recovery, seated.node) {
+        let checks = (seated.checks.as_slice(), seated.shares.as_deref());
+        let plan = match plan.seated(seated.recovery, checks, seated.node) {
             Ok(plan) => plan,
             Err(refused) => return self.ended(End::Failed, refused),
         };
@@ -612,6 +618,14 @@ impl Start<'_> {
             Ok(storage) => storage,
             Err(failed) => return self.ended(End::Failed, failed),
         };
+        let shares: Vec<_> = (storage.huge_shares().iter())
+            .map(ToString::to_string)
+            .collect();
+        let _ = writeln!(
+            self.err,
+            "kestrike-owner: run: bytes in 2 MiB pages: {}",
+            shares.join(", ")
+        );
         let caps = match plan.owner(&storage) {
             Ok(caps) => caps,
             Err(refused) => {

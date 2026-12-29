@@ -256,6 +256,7 @@ fn the_cut_s_record_holds_every_member_of_the_plan_s_ebs_shape() {
         let plan = Values {
             read_buffers: None,
             write_buffers: None,
+            read_buffer_bytes: None,
             ..plan.values()
         };
         assert!(plan.best_fit && plan.hold_full, "{plan:?}");

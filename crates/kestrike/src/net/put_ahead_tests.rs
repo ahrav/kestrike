@@ -14,9 +14,10 @@ use super::owner::{DropReason, OwnerConfig};
 use super::owner_tests::{OWNER, PRINCIPALS, key, payload};
 use super::put::{PutConfig, PutReport};
 use super::put_tests::{
-    Scene, error, fragmentable_storage, pin_holes, prepare, request, scene_over, scene_with,
-    three_extents,
+    Scene, error, fenced_coverage, fragmentable_storage, lending_storage, pin_holes, prepare,
+    request, scene_over, scene_roomy_over, scene_with, three_extents, versions,
 };
+use super::put_turn_tests::{THREE, piece, ready};
 use super::upload::UploadOutcome;
 
 const PEER: usize = 1;
@@ -35,13 +36,22 @@ fn acting(run_wait_us: u64) -> OwnerConfig {
 }
 
 fn set(scene: &mut Scene<'_, '_>, at: u64, object: &[u8]) -> (Header, Header, Header, Vec<u8>) {
-    let begin = scene.frame(PEER, Kind::PutBegin, at, NAME, |_| {});
-    let lengths = scene.frame(PEER, Kind::PutPrepare, at, NAME, |header| {
+    set_of(scene, (PEER, NAME), at, object)
+}
+
+fn set_of(
+    scene: &mut Scene<'_, '_>,
+    (peer, name): (usize, u8),
+    at: u64,
+    object: &[u8],
+) -> (Header, Header, Header, Vec<u8>) {
+    let begin = scene.frame(peer, Kind::PutBegin, at, name, |_| {});
+    let lengths = scene.frame(peer, Kind::PutPrepare, at, name, |header| {
         prepare(0, object.len() as u32, 60_000)(header);
         header.flags = PUT_AHEAD;
         header.grant = 1;
     });
-    let (data, body) = scene.fragment(at, 0, object, 0);
+    let (data, body) = scene.fragment_from(peer, at, 0, name, object, 0);
     let data = Header {
         flags: PUT_AHEAD,
         ..data
@@ -92,6 +102,96 @@ fn the_three_frames_of_one_batch_publish_the_object() {
         assert_eq!((ack.index, ack.allocation), (1, authority.allocation));
         assert_eq!(ahead(&scene.owner.put_report()), (0, 0, 0, 0));
         assert_eq!(scene.fetch(NAME), object);
+    });
+}
+
+#[test]
+fn a_prepare_that_comes_again_behind_a_fragment_taken_ahead_draws_ready_and_then_the_ack() {
+    scene_with(acting(OWNER.put.run_wait_us), &PRINCIPALS, |mut scene| {
+        let object = payload(1000, 74);
+        let at = request(1, 1);
+        let (begin, lengths, data, body) = set(&mut scene, at, &object);
+        scene.inject(PEER, &begin);
+        scene.inject(PEER, &lengths);
+        scene.inject_edited(PEER, &data, &body, |_| {});
+        let mut first = Vec::new();
+        for _ in 0..4 {
+            scene.polls(1);
+            first.extend(scene.replies(PEER));
+            if kinds(&first).contains(&Kind::PutAck) {
+                break;
+            }
+        }
+        assert_eq!(
+            kinds(&first),
+            [Kind::PutAuthority, Kind::PutReady, Kind::PutAck],
+            "premise: the fragment is taken and acknowledged, and the upload is open: {first:?}"
+        );
+        let (_, again, _, _) = set(&mut scene, at, &object);
+        scene.inject(PEER, &again);
+        scene.polls(1);
+        let replies = scene.replies(PEER);
+        assert_eq!(
+            kinds(&replies),
+            [Kind::PutReady, Kind::PutAck],
+            "a client that lost the READY reads the cut and then the receipt: {replies:?}"
+        );
+        let (ready, ack) = (replies[0], replies[1]);
+        assert_eq!(
+            (ready.flags, ready.allocation, ready.grant),
+            (PUT_AHEAD, first[0].allocation, 1)
+        );
+        assert_eq!((ack.index, ack.allocation), (1, first[0].allocation));
+        scene.turns(12);
+        assert_eq!(scene.owner.put_report().published, 1);
+        assert_eq!(scene.fetch(NAME), object);
+    });
+}
+
+#[test]
+fn three_uploads_whose_three_frames_stand_behind_a_long_fragment_in_one_batch_drop_no_frame() {
+    let config = OwnerConfig {
+        batch: 16,
+        put: PutConfig {
+            ahead: 1,
+            copy_bytes: 17 * FRAGMENT_LEN as usize,
+            ..THREE.put
+        },
+        ..THREE
+    };
+    let storage = lending_storage(6, 4, 6);
+    scene_roomy_over(storage, config, &PRINCIPALS, |mut scene| {
+        let long = payload(45_000, 4320);
+        let (upload, count) = ready(&mut scene, 0, request(0, 1), 5, &long);
+        let dropped = scene.owner.report().dropped;
+        let long_fragment = |scene: &mut Scene<'_, '_>, index| {
+            let (header, body) = piece(scene, upload, &long, index);
+            scene.inject_edited(0, &header, &body, |_| {});
+        };
+        long_fragment(&mut scene, 0);
+        let uploads = [(0, 1, 6), (1, 0, 7), (1, 1, 8)];
+        let object = |name: u8| payload(1000, u64::from(name));
+        for (peer, slot, name) in uploads {
+            let at = request(slot, 1);
+            let (begin, lengths, data, body) = set_of(&mut scene, (peer, name), at, &object(name));
+            scene.inject(peer, &begin);
+            scene.inject(peer, &lengths);
+            scene.inject_edited(peer, &data, &body, |_| {});
+        }
+        scene.turns(4);
+        for index in 1..count {
+            long_fragment(&mut scene, index);
+            scene.turns(2);
+        }
+        scene.turns(12);
+        assert_eq!(scene.owner.report().dropped, dropped);
+        assert_eq!(ahead(&scene.owner.put_report()), (0, 0, 0, 0));
+        assert_eq!(scene.owner.put_report().published, 4);
+        scene.reopen(0);
+        assert_eq!(scene.fetch(5), long);
+        for (_, _, name) in uploads {
+            assert_eq!(scene.fetch(name), object(name));
+        }
     });
 }
 
@@ -574,6 +674,7 @@ enum Way {
     Refused,
     Cancelled,
     Expired,
+    FalseTag,
     Published,
 }
 
@@ -601,11 +702,22 @@ fn recorded(scene: &mut Scene<'_, '_>, way: Way) -> [(Header, Vec<u8>); 3] {
     });
     let (_, lengths, data, body) = set(scene, at, &object);
     scene.inject(PEER, &begin);
-    if matches!(way, Way::Cancelled | Way::Expired | Way::Published) {
+    if matches!(
+        way,
+        Way::Cancelled | Way::Expired | Way::FalseTag | Way::Published
+    ) {
         scene.inject(PEER, &lengths);
     }
     if way == Way::Published {
         scene.inject_edited(PEER, &data, &body, |_| {});
+    }
+    let unauthenticated = DropReason::Unauthenticated as usize;
+    let refused = scene.owner.report().dropped_by[unauthenticated];
+    if way == Way::FalseTag {
+        let mut datagram = scene.sealed(PEER, &data, &body, |_| {});
+        let last = datagram.len() - 1;
+        datagram[last] ^= 1;
+        scene.nets[PEER].borrow_mut().inject(1, &datagram);
     }
     scene.turns(8);
     let replies = scene.replies(PEER);
@@ -627,8 +739,13 @@ fn recorded(scene: &mut Scene<'_, '_>, way: Way) -> [(Header, Vec<u8>); 3] {
             });
             assert_eq!(error(&scene.one(PEER, &ended)), Some(Status::Cancelled));
         }
-        Way::Expired => {
+        Way::Expired | Way::FalseTag => {
             assert_eq!((last.kind, last.flags), (Kind::PutReady, PUT_AHEAD));
+            assert_eq!(
+                scene.owner.report().dropped_by[unauthenticated] - refused,
+                u64::from(way == Way::FalseTag),
+                "{way:?}: the fragment whose body changed is refused under its tag"
+            );
             scene.turns(120);
             let replies = scene.replies(PEER);
             assert_eq!(replies.last().and_then(error), Some(Status::TimedOut));
@@ -701,6 +818,93 @@ fn a_flagged_set_replayed_in_every_order_behind_each_end_begins_nothing_and_list
 }
 
 #[test]
+fn a_flagged_set_replayed_in_every_order_behind_each_end_and_an_acknowledged_invalidate_begins_nothing()
+ {
+    let ways = [
+        Way::Refused,
+        Way::Cancelled,
+        Way::Expired,
+        Way::FalseTag,
+        Way::Published,
+    ];
+    let forgotten_after = (OWNER.serve.linger_us + 10_000) / 100 + 1;
+    for way in ways {
+        for order in orders(3) {
+            for (resealed, forgotten) in
+                [(false, false), (true, false), (false, true), (true, true)]
+            {
+                scene_with(acting(OWNER.put.run_wait_us), &PRINCIPALS, |mut scene| {
+                    let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
+                    let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
+                    scene.owner.install_coverage(fencing).unwrap();
+                    let recorded = recorded(&mut scene, way);
+                    let mut datagrams = recorded
+                        .each_ref()
+                        .map(|(header, body)| scene.sealed(PEER, header, body, |_| {}));
+                    if way == Way::FalseTag {
+                        let last = datagrams[2].len() - 1;
+                        datagrams[2][last] ^= 1;
+                    }
+                    if forgotten {
+                        scene.turns(forgotten_after);
+                    }
+                    let told = (way, &order, resealed, forgotten);
+                    let wire = scene.frame(PEER, Kind::Invalidate, request(1, 2), NAME, |header| {
+                        header.allocation = 0;
+                        header.offset = 0;
+                    });
+                    scene.inject(PEER, &wire);
+                    scene.turns(4);
+                    let mut acknowledged = Vec::new();
+                    scene
+                        .owner
+                        .cover_pending(&mut client, &mut acknowledged, 0)
+                        .unwrap();
+                    assert_eq!(acknowledged, [(key(NAME), versions(0, 0))], "{told:?}");
+                    scene.turns(4);
+                    assert_eq!(
+                        scene.sent_of(PEER, Kind::Invalidated).len(),
+                        1,
+                        "{told:?}: the INVALIDATE is acknowledged"
+                    );
+                    assert!(!scene.visible(NAME), "{told:?}: the key is invalidated");
+                    let begun = scene.owner.put_report().begun;
+                    for &at in &order {
+                        let (header, body) = &recorded[at];
+                        if resealed {
+                            let fresh =
+                                scene.frame(PEER, header.kind, header.request, NAME, |fresh| {
+                                    *fresh = Header {
+                                        sequence: fresh.sequence,
+                                        ..*header
+                                    };
+                                });
+                            scene.inject_edited(PEER, &fresh, body, |_| {});
+                        } else {
+                            scene.nets[PEER].borrow_mut().inject(1, &datagrams[at]);
+                        }
+                        scene.polls(1);
+                    }
+                    scene.turns(40);
+                    assert_eq!(
+                        (scene.owner.put_report().begun, scene.live()),
+                        (begun, 0),
+                        "{told:?}: the replay begins no upload"
+                    );
+                    assert_eq!(scene.owner.receive_pool().report().data, 0, "{told:?}");
+                    assert!(!scene.visible(NAME), "{told:?}: nothing is listed");
+                    assert_eq!(
+                        scene.read(0, NAME, 0).0,
+                        Some(super::fetch::Outcome::Missing),
+                        "{told:?}: a GET misses"
+                    );
+                });
+            }
+        }
+    }
+}
+
+#[test]
 fn a_flagged_set_replayed_in_every_order_at_a_live_upload_begins_no_second_one() {
     for order in orders(3) {
         for resealed in [false, true] {
@@ -736,4 +940,60 @@ fn a_flagged_set_replayed_in_every_order_at_a_live_upload_begins_no_second_one()
             });
         }
     }
+}
+
+#[test]
+fn a_whole_upload_whose_write_waits_for_a_later_turn_draws_one_ack() {
+    let narrow = OwnerConfig {
+        put: PutConfig {
+            ahead: 1,
+            commands: 1,
+            ..THREE.put
+        },
+        ..THREE
+    };
+    scene_roomy_over(
+        lending_storage(6, 4, 6),
+        narrow,
+        &PRINCIPALS,
+        |mut scene| {
+            let object = payload(FRAGMENT_LEN as usize, 72);
+            let sets = [(0, 0, 5), (0, 1, 6), (1, 0, 7), (1, 1, 8)];
+            for (peer, slot, name) in sets {
+                let at = request(slot, 1);
+                let begin = scene.frame(peer, Kind::PutBegin, at, name, |_| {});
+                let lengths = scene.frame(peer, Kind::PutPrepare, at, name, |header| {
+                    prepare(0, FRAGMENT_LEN, 60_000)(header);
+                    header.flags = PUT_AHEAD;
+                    header.grant = 1;
+                });
+                let (data, body) = scene.fragment_from(peer, at, 0, name, &object, 0);
+                let data = Header {
+                    flags: PUT_AHEAD,
+                    ..data
+                };
+                scene.inject(peer, &begin);
+                scene.inject(peer, &lengths);
+                scene.inject_edited(peer, &data, &body, |_| {});
+            }
+            scene.turns(20);
+            let put = scene.owner.put_report();
+            assert_eq!(put.published, 4);
+            assert!(
+                put.command_waits > 0,
+                "a checked fragment waited for a command"
+            );
+            let mut acks = Vec::new();
+            for peer in [0, 1] {
+                let replies = scene.replies(peer);
+                for slot in [0, 1] {
+                    let named = |reply: &&Header| {
+                        reply.request == request(slot, 1) && reply.kind == Kind::PutAck
+                    };
+                    acks.push(replies.iter().filter(named).count());
+                }
+            }
+            assert_eq!(acks, [1; 4]);
+        },
+    );
 }

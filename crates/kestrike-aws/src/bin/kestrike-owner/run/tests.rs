@@ -306,8 +306,18 @@ fn seated((recovery, processor): (CpuSet, u32)) -> Result<Seated, String> {
         processor,
         node: None,
         recovery,
+        checks: Vec::new(),
+        shares: None,
         said: Vec::new(),
     })
+}
+
+const PAGES: &str = "kestrike-owner: run: bytes in 2 MiB pages: ";
+
+fn unpaged(direct: Vec<u8>) -> String {
+    let text = String::from_utf8(direct).expect("the lines are text");
+    let lines = text.split_inclusive('\n');
+    lines.filter(|line| !line.starts_with(PAGES)).collect()
 }
 
 /// One run of `line` on a thread of its own, on a host whose boot reads as `boot`.
@@ -332,7 +342,7 @@ fn ran_in(line: &[&str], boot: Option<&str>) -> Ran {
         };
         let status = start.run(&words(line));
         let behind = CpuSet::current().expect("the thread's affinity mask");
-        let direct = String::from_utf8(direct).expect("the lines are text");
+        let direct = unpaged(direct);
         Ran {
             status,
             err: format!("{direct}{}", err.text()),
@@ -638,7 +648,7 @@ fn a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted() {
         };
         let status = start.run(&words(&line(&config, "1", "none")));
         let behind = CpuSet::current().expect("the thread's affinity mask");
-        let direct = String::from_utf8(direct).expect("the lines are text");
+        let direct = unpaged(direct);
         (status, format!("{direct}{}", err.text()), cpus(&behind))
     };
     let threaded = |sample, made| {
@@ -747,8 +757,22 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
     assert_eq!(snapshot([&files, &state]), before);
     let (status, direct, lines, counts) = given(&config, Ok(BUDGETS));
     assert!(
-        status == 1 && direct.is_empty() && lines.starts_with(UNSTARTED),
+        status == 1 && lines.starts_with(UNSTARTED),
         "a start that asks one byte above the budgets ends this run short: {status}: {direct}{lines}"
+    );
+    let paged = |text: &str| {
+        let shares = text.strip_prefix(PAGES)?.strip_suffix(" bytes\n")?;
+        let (control, index) = shares.split_once(" bytes, ")?;
+        let control = control.strip_prefix("0 of the control mapping's ")?;
+        let index = index.strip_prefix("0 of the index mapping's ")?;
+        Some([control, index].map(|bytes| bytes.parse::<usize>().ok()))
+    };
+    assert!(
+        matches!(
+            paged(&direct),
+            Some([Some(4_096..2_097_152), Some(4_096..2_097_152)])
+        ),
+        "a table of less than 2 MiB lies in no page of 2 MiB, and the start's one line states both: {direct}"
     );
     assert_eq!(counts, (1, 1, false));
     assert_eq!(snapshot([&files, &state]), before);
@@ -820,6 +844,7 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
             standing: 0,
             controller: None,
             arena: 0,
+            checks: 0,
             bind: &|_| Ok(None),
         };
         let entered = OwnerBudgets::enter(&host, &locks, Path::new("/beside.conf"), 1, &seating);
@@ -884,7 +909,7 @@ fn planned_run(config: &Path, stub: Option<NvmeBinding>, available: u64) -> (u8,
             lines: &handoffs,
         };
         let status = start.run(&words(&line(config, "1", "none")));
-        let direct = String::from_utf8(direct).expect("the lines are text");
+        let direct = unpaged(direct);
         (status, format!("{direct}{}", err.text()), readings.get())
     };
     std::thread::scope(|scope| scope.spawn(run).join().expect("the run's thread"))
@@ -1162,7 +1187,7 @@ fn the_process_s_own_run_reads_its_boot_by_the_binder_s_reader_and_removes_no_ma
         };
         let line = words(&line(&config, "1", "none"));
         let status = on(&host, &trees.join("locks"), &line, &mut direct, &handoffs);
-        let direct = String::from_utf8(direct).expect("the lines are text");
+        let direct = unpaged(direct);
         (status, direct, err.text(), held.get())
     };
     let ended = {
@@ -2691,7 +2716,9 @@ fn unprotected() {
 }
 
 /// The lab build prints a newline-terminated refusal and exits with status 2 when it rejects the first argument.
-const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, retire, abandon, run, supervise and status, and this command line opens with none of them\n";
+/// It prints the same line for `format-set` with a word behind it. The line names eight of the nine lab words
+/// and not `format-set`.
+const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, retire, abandon, run, supervise, status and launch, and this command line opens with none of them\n";
 
 /// What the binary's entry answers for `line`, and what it writes to standard error while a pipe of the
 /// child's own stands in that stream's place.
@@ -2731,7 +2758,8 @@ fn full_device() -> std::fs::File {
 /// and two lines,
 /// the lab line and the lab build's refusal. For `reset` with no further word it is the same status and,
 /// behind the lab line, the lab module's usage and no refusal: the status alone does not tell a word that
-/// its module answered from a command line the entry refused. For each of the lab words in its full
+/// its module answered from a command line the entry refused. Every lab word but `format-set` takes a
+/// configuration. For each of the lab words in its full
 /// form over a configuration that a relative path names, which the loader refuses ahead of any open, it is
 /// again that status and, behind the lab line, the word's own line on the refused configuration and no
 /// other: the entry hands the word's module the whole command line. The form of `run` is sent once more
@@ -2776,13 +2804,14 @@ fn unanswered() {
     let retire = act("retire", ["--volume", "vol-0a"]);
     let mut abandon = act("abandon", ["--volume", "vol-0a"]);
     abandon.extend(["--others", "0"]);
-    let forms: [(&[&str], &str); 8] = [
+    let forms: [(&[&str], &str); 9] = [
         (&["init", "--config", "relative.conf"], unloaded),
         (&["reset", "--config", "relative.conf"], unloaded),
         (&retire, unloaded),
         (&abandon, unloaded),
         (&["supervise", "--config", "relative.conf"], unloaded),
         (&["status", "--config", "relative.conf"], unloaded),
+        (&["launch", "--config", "relative.conf"], unloaded),
         (&run, unloaded),
         (
             &relayed,
@@ -3021,7 +3050,8 @@ fn a_stop_request_inside_the_run_s_end_ends_no_process_and_the_run_returns_its_s
 /// A lab word answered in a process that set no signal's action, with its standard error a regular file at
 /// its soft size limit, ends with the word's own status and on no signal: the binary sets the write signals
 /// ignored ahead of its lab line and of all lab words, so the write of the lab line and the write of
-/// each word's usage fail as writes ([`unprotected`]). A child the signal ended is credited with nothing and
+/// each word's usage fail as writes ([`unprotected`]). `launch` is one of those words. A child the signal ended
+/// is credited with nothing and
 /// fails the case, and so ends a child whose answer writes the lab line ahead of the signals' setting. The
 /// child answers `run` and `reset` through the binary's entry and requires of each the status of a refused
 /// command line. That status is also the entry's own for a command line it refuses, so it does not tell a

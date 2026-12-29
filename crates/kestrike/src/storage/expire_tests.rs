@@ -1042,7 +1042,11 @@ fn a_step_on_a_table_whose_deadlines_all_lie_ahead_reads_no_member_and_debits_no
         ticks(&storage, &[Some(86_400)]);
         let mut spent = WorkBudget::new(1 << 16);
         let report = storage.expire_step(&mut spent).unwrap();
-        assert_eq!(report, ExpiryReport::default(), "best fit {best_fit}");
+        let judged = ExpiryReport {
+            sampled: Some(86_400_000_000_000),
+            ..ExpiryReport::default()
+        };
+        assert_eq!(report, judged, "best fit {best_fit}");
         assert_eq!(spent.counters(), WorkBudget::new(0).counters());
     }
 }
