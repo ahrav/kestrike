@@ -121,7 +121,15 @@ pub(in crate::host) fn configured() -> Config {
         engine_bytes: ENGINE_BYTES,
         volume_iops: None,
         volume_bytes_per_sec: None,
+        owners: 1,
         attachment: InstanceId::new("i-0123456789abcdef0").unwrap(),
+    }
+}
+
+pub(in crate::host) fn shared_by(owners: u8) -> Config {
+    Config {
+        owners,
+        ..configured()
     }
 }
 
@@ -7292,7 +7300,7 @@ fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_
         .pool(PoolKind::Maintenance);
     assert_eq!((window.count, window.buffer_len), (16, 262_144));
     // The plan budgets two 256 KiB input windows at 24 output bytes per input byte.
-    let funds = super::recovery(cpus(), 12, 0, (262_144, 64 << 20)).expect("the smallest guard");
+    let funds = super::recovery(cpus(), 12, 0, (262_144, 64 << 20), 1).expect("the smallest guard");
     assert_eq!(
         (funds.input_bytes, funds.output_bytes),
         (524_296, 12_582_912)
@@ -8616,7 +8624,7 @@ fn the_recovery_s_input_holds_the_guard_beside_two_read_windows_of_the_attach_sh
     let limits = plan.storage.volume().recovery;
     assert_eq!(limits.input_bytes, 32_384 + 2 * 262_144);
     assert_eq!(limits.output_bytes, 2 * 262_144 * 24);
-    let small = super::recovery(cpus(), 12, 640, (262_144, 64 << 20)).expect("a small guard");
+    let small = super::recovery(cpus(), 12, 640, (262_144, 64 << 20), 1).expect("a small guard");
     assert_eq!(small.input_bytes, 88 + 2 * 262_144);
     let pools = plan
         .dataplane()
@@ -9890,6 +9898,7 @@ fn the_start_s_budget_holds_a_coverage_of_the_stated_entries_beside_a_plan_at_th
             entries,
             limits.payload_end as usize,
             (262_144, 64 << 20),
+            1,
         );
         let guard = guard.expect("the plan's own guard").input_bytes;
         let mut side = EngineBudget::new(BUDGET);
