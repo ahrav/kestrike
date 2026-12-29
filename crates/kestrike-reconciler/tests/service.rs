@@ -46,7 +46,7 @@ mod format_set_refusal;
 #[path = "../../kestrike/tests/support/file_size_limit.rs"]
 mod file_size_limit;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fs;
 use std::num::{NonZeroU16, NonZeroU32};
@@ -312,6 +312,8 @@ type Log = Rc<RefCell<Vec<String>>>;
 /// A store table holding `items`; a key in `once` is read once and then reads absent. A read of a key that starts
 /// with a prefix in `faults` returns the fault of the first such prefix. A write is logged and returns a transport
 /// fault. Where `limit` is set, the first answered read sets the process's soft file size limit to [`LIMIT`].
+/// Where `lost` is set, the first failed read of the tick it names stores a lost call in its cell; the table
+/// numbers a tick by the census reads its log holds.
 struct FakeTable {
     log: Log,
     items: BTreeMap<String, Item>,
@@ -319,12 +321,26 @@ struct FakeTable {
     link: Option<(PathBuf, PathBuf)>,
     limit: bool,
     faults: Vec<(&'static str, Fault)>,
+    lost: Option<(usize, Rc<Cell<Option<CallFaults>>>)>,
 }
 
 impl Exchange for FakeTable {
     fn get(&mut self, key: &str) -> Result<Option<Item>, Fault> {
         self.log.borrow_mut().push(format!("GetItem {key}"));
         if let Some((_, fault)) = (self.faults.iter()).find(|(prefix, _)| key.starts_with(prefix)) {
+            let census = (self.log.borrow().iter())
+                .filter(|call| *call == "GetItem standbys#1")
+                .count();
+            if let Some((_, lost)) = self.lost.take_if(|(tick, _)| *tick == census) {
+                let first = CallFault {
+                    action: "GetItem",
+                    stage: Stage::Connect,
+                    step: Some(Step::Lookup),
+                    kind: std::io::ErrorKind::TimedOut,
+                    elapsed: Duration::from_secs(1),
+                };
+                lost.set(Some(CallFaults { first }));
+            }
             return Err(fault.clone());
         }
         if let Some((file, name)) = self.link.take() {
@@ -2984,7 +3000,9 @@ mod runs {
             link: None,
             limit: scenario == "refused",
             faults: Vec::new(),
+            lost: None,
         };
+        let lost = Rc::new(Cell::new(None));
         let record = Item {
             version: Version::FIRST,
             value: shard_record().encode(),
@@ -2996,6 +3014,7 @@ mod runs {
             "steady" => Some(PAUSED_TICK),
             "faulted-shards" => {
                 table.faults.push(("shard#", Fault::Unsent));
+                table.lost = Some((FAULTED_TICK, Rc::clone(&lost)));
                 Some(PAUSED_TICK)
             }
             "regression" => {
@@ -3099,23 +3118,12 @@ mod runs {
             uncaused: scenario == "uncaused",
         };
         let instances = FakeInstances(log.clone(), scenario.starts_with("unlisted"));
-        let mut asked = 0;
-        let faulted = scenario.starts_with("faulted");
         let refused = scenario == "refused";
         let faults = move || {
             if refused {
                 file_size_limit(None);
             }
-            asked += 1;
-            (faulted && asked == FAULTED_TICK).then_some(CallFaults {
-                first: CallFault {
-                    action: "GetItem",
-                    stage: Stage::Connect,
-                    step: Some(Step::Lookup),
-                    kind: std::io::ErrorKind::TimedOut,
-                    elapsed: Duration::from_secs(1),
-                },
-            })
+            lost.take()
         };
         let opener = || {
             log.borrow_mut().push("DescribeTable".to_owned());
@@ -3309,6 +3317,14 @@ mod runs {
                 .collect();
             unavailable.dedup();
             assert_eq!(unavailable, errors, "{scenario}: {document}");
+            let complete = ["instances", "volumes"].map(|listing| {
+                let failed = format!("{listing}: ");
+                let named = named[0].iter().any(|line| line.starts_with(&failed));
+                (listing, &document["complete"][listing], json!(!named))
+            });
+            for (listing, read, expected) in complete {
+                assert_eq!(read, &expected, "{scenario}: {listing}: {document}");
+            }
         }
     }
 
