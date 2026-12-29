@@ -572,9 +572,10 @@ acknowledgment arrives.
 
 The three ordering controls run the `cluster-broad` shape with no minima.
 Each watches the first upload (version 0) of the run's hot key and the GETs
-of that key, through results the client sessions return: I(c), client c's
-session accepts a GET of the key; R(c), client c's session returns the
-outcome of a GET of the key; P, client 0's session reports version 0
+of that key, through what the clients' drivers take and return: I(c),
+client c's driver takes a GET of the key, which numbers it whether or not
+an engine has admitted it yet; R(c), client c's driver returns the
+terminal of a GET of the key; P, client 0's driver reports version 0
 published. The plant changes the last byte of one complete read of version
 0, and the same turn's check fails it. At every depth the changed read is
 decided after P; a read decided before P is never changed. That order is

@@ -960,7 +960,9 @@ const CLIENT_POLL: u8 = 2;
 const SERVICE: u8 = 3;
 const READ: u8 = 4;
 /// The collection of a decided upload. Codes 5 and 6 name no event: a
-/// driver prepares and supplies an upload inside its own turns.
+/// driver prepares and supplies an upload inside its own turns. The
+/// narrator keeps their names, `prepare` and `supply`, for bundles
+/// recorded before generator version 5.
 const OUTCOME: u8 = 7;
 pub(super) const PROBE: u8 = 8;
 const COVER: u8 = 9;
@@ -1930,8 +1932,9 @@ struct Part<'s, 'm> {
     device: Audit,
     /// Device events logged over its life that `device` has read.
     device_seen: u64,
-    /// The number of GETs this partition's sessions accepted, of every
-    /// key: the issue number of the latest, 0 before the first.
+    /// The number of GETs of this partition that a client's driver took, of
+    /// every key and whether or not an engine has admitted each yet: the
+    /// issue number of the latest, 0 before the first.
     accepted_gets: u64,
     /// At the partition's next collected upload the leak plant plants an
     /// upload at client 0's engine of this owner that nothing retires.

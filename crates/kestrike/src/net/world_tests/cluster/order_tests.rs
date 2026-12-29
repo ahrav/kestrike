@@ -426,16 +426,17 @@ fn a_get_accepted_after_p_reads_version_0_unchanged() {
 /// One step of a forced order at one partition.
 #[derive(Clone, Copy, Debug)]
 enum Step {
-    /// I(c): client c's session accepts a GET of key 0.
+    /// I(c): client c's driver takes a GET of key 0, which numbers it
+    /// whether or not an engine has admitted it yet.
     Issue(usize),
     /// R(c): client c's undecided GETs of key 0 are decided.
     Read(usize),
-    /// Client c's session cancels its undecided GET of key 0, which the
+    /// Client c's driver cancels its undecided GET of key 0, which the
     /// client's next read step decides.
     Cancel(usize),
-    /// Client 0's session accepts an upload of key 0 at this version.
+    /// Client 0's driver takes an upload of key 0 at this version.
     Upload(u32),
-    /// Client 0's session reports the outcome of its upload, published or
+    /// Client 0's driver reports the outcome of its upload, published or
     /// not. Client 1 polls nothing while the step runs, so a GET it issued
     /// just before reaches the owner after the report.
     Outcome,
@@ -679,7 +680,7 @@ fn a_report_step_fails_when_it_collects_no_publication_report() {
 
 /// A report of the first upload that is no publication is no P. The
 /// links lose every datagram from some step of the upload until client
-/// 0's session reports its outcome, and client 1's session accepts a GET
+/// 0's driver reports its outcome, and client 1's driver takes a GET
 /// just before the loss. At the first such step where that report is no
 /// publication and the GET, sent once the links heal, is neither a miss
 /// nor a refusal, the owner bound version 0 and its reply was lost: the

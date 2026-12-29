@@ -272,7 +272,12 @@ fn a_broad_cluster_run_crosses_owners_and_heals_on_one_world() {
 fn each_stored_plant_applies_to_the_checkout_and_has_its_row() {
     /// The stored plants of the cluster world, each beside the case of this
     /// target that reads it red: a patch under `tests/plants` of the crate,
-    /// which `git apply` takes from the checkout's top.
+    /// which `git apply` takes from the checkout's top. To read a plant
+    /// red, apply its patch with `git apply` from the checkout's top, run
+    /// the case its row names, read that case fail, and take the patch out
+    /// with `git apply -R`. No lane applies a plant of this table, so the
+    /// plant runner and the score do not count it, and its red reading is
+    /// repeated by hand.
     ///
     /// `i7-router-next-slot.patch` plants a router in `Driver::submit` that
     /// takes the slot after the one the key function names for a key whose
