@@ -84,7 +84,7 @@ mod config_tests;
 mod coverage_tests;
 mod cpus;
 #[cfg(test)]
-mod cpus_tests;
+pub(crate) mod cpus_tests;
 #[cfg(test)]
 mod cursor_tests;
 #[cfg(test)]
@@ -346,6 +346,8 @@ pub use fence::{Basis, Fenced, GateRefusal, GateStep};
 #[cfg(test)]
 pub(crate) use helpers::ENCODE_PANIC;
 pub use helpers::RecoveryLimits;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use helpers::WAIT as WAIT_RECOVERY;
 pub(crate) use helpers::contain;
 #[cfg(test)]
 pub(crate) use helpers::{INLINE as INLINE_RECOVERY, PARK as PARK_RECOVERY};

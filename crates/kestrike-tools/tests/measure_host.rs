@@ -1415,11 +1415,11 @@ fn a_fills_in_flight_of_1_passes() {
 #[test]
 fn every_key_of_the_merge_s_compared_is_refused_where_one_unit_holds_another_value() {
     let (_, behind) = MERGE
-        .split_once("const COMPARED: [&str; 18] = [")
+        .split_once("const COMPARED: [&str; 21] = [")
         .expect("the keys");
     let (keys, _) = behind.split_once("];").expect("the end of the keys");
     let keys: Vec<&str> = keys.split('"').skip(1).step_by(2).collect();
-    assert_eq!(keys.len(), 18, "{keys:?}");
+    assert_eq!(keys.len(), 21, "{keys:?}");
     assert!(MERGE.contains("const BOUND_PPM: u64 = 250_000;"));
     let digest = format!("\"{}\"", sha256::hex(b"another"));
     let shape = SHAPE.replace("\"read_ops\":8", "\"read_ops\":16");
@@ -1449,6 +1449,7 @@ fn every_key_of_the_merge_s_compared_is_refused_where_one_unit_holds_another_val
             "pool_bytes" => ("unlike", "64"),
             "concurrency" => ("unlike", "1"),
             "fills_in_flight" => ("unlike", "3"),
+            "bodies" | "bounds" | "recovery_share" => continue,
             "journal" => ("unlike", "\"open\""),
             _ => ("unlike", digest.as_str()),
         };

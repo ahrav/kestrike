@@ -613,7 +613,7 @@ pub fn parse(crc: Crc32c, bytes: &[u8], truncated: bool) -> Result<Frame<'_>, Fr
     checked(crc, bytes, truncated)
 }
 
-pub(super) fn parse_apart<'b>(
+pub(crate) fn parse_apart<'b>(
     crc: Crc32c,
     head: &'b [u8; HEADER_LEN],
     rest: &'b [u8],
@@ -1274,7 +1274,7 @@ fn put_count(count: u32, total: u64) -> bool {
 
 /// The PUT DATA offset field stores the fragment's payload offset (`start`) in its low 48 bits and the first fragment's byte deficit (`FRAGMENT_LEN - first`) in its high 16 bits. `first` must be in `1..=FRAGMENT_LEN`.
 #[inline(always)]
-pub(super) fn put_offset(start: u64, first: u32) -> u64 {
+pub(crate) fn put_offset(start: u64, first: u32) -> u64 {
     debug_assert!(start >> PUT_SHORT_SHIFT == 0 && (1..=FRAGMENT_LEN).contains(&first));
     start | u64::from(FRAGMENT_LEN - first) << PUT_SHORT_SHIFT
 }
@@ -1291,7 +1291,7 @@ const PUT_SHORT_SHIFT: u32 = 48;
 
 /// The pad of a PUT DATA frame whose offset field is `offset`, in an upload of `count` fragments. The fragment at payload offset zero of an upload of two fragments or more carries the bytes its length is short of [`FRAGMENT_LEN`], so that it ends where a whole fragment ends. Every other fragment carries none, and so does a frame whose offset field names no first fragment length.
 #[inline(always)]
-pub(super) fn put_pad(offset: u64, count: u32) -> usize {
+pub(crate) fn put_pad(offset: u64, count: u32) -> usize {
     let short = offset >> PUT_SHORT_SHIFT;
     let first = offset << (u64::BITS - PUT_SHORT_SHIFT) == 0;
     if first && count > 1 && short < u64::from(FRAGMENT_LEN) {

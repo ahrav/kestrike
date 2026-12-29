@@ -407,6 +407,8 @@ const LAB_SOURCES: [&str; 25] = [
     PORTABLE,
     SCRIPTED,
     DISK,
+    "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/shipped.rs",
+    "crates/kestrike/src/storage/device/spdk/hardware_tests/gated/authority.rs",
     SPDK_MOD,
     WITHHELD,
 ];

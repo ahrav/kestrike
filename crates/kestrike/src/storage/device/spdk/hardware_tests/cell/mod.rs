@@ -5,6 +5,10 @@ macro_rules! unit_test {
     ($($test:tt)*) => { $crate::cell_unit_test! { $($test)* } };
 }
 
+pub(super) mod ahead;
+pub(super) mod arrival;
+#[cfg(test)]
+mod arrival_tests;
 pub(super) mod binding;
 #[cfg(test)]
 mod binding_tests;
@@ -21,6 +25,19 @@ pub(super) mod clocked;
 #[cfg(test)]
 mod clocked_tests;
 pub(super) mod commands;
+pub(super) mod composition;
+#[cfg(test)]
+mod composition_tests;
+binding::head_form! {
+    pub(super) mod counted;
+    pub(super) mod shipped;
+    #[cfg(test)]
+    mod shipped_tests;
+    #[cfg(test)]
+    mod shipped_ebs_tests;
+    #[cfg(test)]
+    mod shipped_hdd_tests;
+}
 #[cfg(test)]
 mod commands_tests;
 pub(super) mod device;
@@ -38,15 +55,27 @@ mod holds_tests;
 pub(super) mod inputs;
 #[cfg(test)]
 mod inputs_tests;
+pub(super) mod journal;
+#[cfg(test)]
+mod journal_tests;
 pub(super) mod json;
 pub(super) mod ledger;
 #[cfg(test)]
 mod ledger_tests;
+pub(super) mod loads;
+pub(super) mod loads_tape;
+#[cfg(test)]
+mod loads_tape_tests;
+#[cfg(test)]
+mod loads_tests;
 pub(super) mod measure;
 #[cfg(test)]
 mod measure_steps_tests;
 #[cfg(test)]
 pub(super) mod measure_tests;
+pub(super) mod memory;
+#[cfg(test)]
+mod memory_tests;
 pub(super) mod merge;
 #[cfg(test)]
 mod merge_tests;
@@ -55,6 +84,9 @@ pub(super) mod owner;
 #[cfg(test)]
 mod owner_tests;
 pub(super) mod pattern;
+pub(super) mod peer;
+#[cfg(test)]
+mod peer_tests;
 pub(super) mod phases;
 #[cfg(test)]
 mod phases_tests;
@@ -72,6 +104,9 @@ pub(super) mod rules;
 mod rules_tests;
 pub(super) mod said;
 pub(super) mod samples;
+pub(super) mod seconds;
+#[cfg(test)]
+mod seconds_tests;
 pub(super) mod shape;
 #[cfg(test)]
 mod shape_tests;

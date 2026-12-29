@@ -274,6 +274,12 @@ impl HitChecks {
         }
     }
 
+    #[cfg(any(test, feature = "measure"))]
+    fn given_back(&self) -> u64 {
+        let told: u64 = self.lanes.iter().map(|lane| lane.told).sum();
+        told - u64::from(self.out)
+    }
+
     pub(super) fn keep(&mut self, slot: u32, generation: u64, note: Option<HitNote>) {
         if let Some(kept) = self.kept.get_mut(slot as usize) {
             *kept = (generation, note);
@@ -662,6 +668,12 @@ impl<P: super::super::os::Platform, D: super::super::device::Disk> super::Volume
 
     pub fn hit_jobs_out(&self) -> u32 {
         self.hits.as_ref().map_or(0, HitChecks::out)
+    }
+
+    /// The jobs of hits whose verdict the volume took back from the checking thread.
+    #[cfg(any(test, feature = "measure"))]
+    pub(crate) fn hit_verdicts(&self) -> u64 {
+        self.hits.as_ref().map_or(0, HitChecks::given_back)
     }
 }
 
