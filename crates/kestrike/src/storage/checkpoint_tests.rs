@@ -1713,8 +1713,13 @@ fn a_reader_keeps_at_most_read_depth_reads_outstanding() {
     assert_eq!(reader.next_read(), None);
 }
 
-/// A reader of `ck` that holds two windows, the count a planned owner's recovery limits fund.
-fn two_windows_held(layout: &Layout, ck: NamedCheckpoint, count: usize) -> SlotReader {
+/// A reader of `ck` that holds `windows` windows; a planned owner's recovery limits fund two.
+fn reader_of_windows(
+    layout: &Layout,
+    ck: NamedCheckpoint,
+    count: usize,
+    windows: usize,
+) -> SlotReader {
     SlotReader::with_read_len(
         (Crc32c::detect(), BlockWrite::Atomic),
         layout,
@@ -1723,7 +1728,7 @@ fn two_windows_held(layout: &Layout, ck: NamedCheckpoint, count: usize) -> SlotR
         SESSION,
         (load_limits(count), &EngineBudget::unlimited()),
         routing(4),
-        (READ_LEN, 2),
+        (READ_LEN, windows),
     )
     .unwrap()
 }
@@ -1735,7 +1740,7 @@ fn two_windows_held(layout: &Layout, ck: NamedCheckpoint, count: usize) -> SlotR
 fn a_read_past_the_windows_takes_its_window_behind_the_reads_of_the_units_before_it() {
     let entries = entries(41 * 64 * 6);
     let (layout, ck, bytes) = slot_image(&entries, false);
-    let mut reader = two_windows_held(&layout, ck, entries.len());
+    let mut reader = reader_of_windows(&layout, ck, entries.len(), 2);
     let mut reads: Vec<DeviceRange> = std::iter::from_fn(|| reader.next_read()).collect();
     assert_eq!(reads.len(), 2, "the windows fund two reads");
     assert_eq!(
@@ -1776,6 +1781,88 @@ fn a_read_past_the_windows_takes_its_window_behind_the_reads_of_the_units_before
         canon(whole(reader.load())),
         GuardedLoad::Warm(canonical(entries))
     );
+}
+
+/// Reads `bytes` through a reader whose caller holds a spare buffer: every read the reader issues goes out, the
+/// terminal `pick` names arrives, each arrived terminal is handed over once the reader admits it, the earliest
+/// arrival first, and one decode job that `pick` names lands a turn. Returns the most windows the reader held.
+/// Panics where a turn moves nothing while the reader is not done.
+fn drive_past_the_windows(
+    reader: &mut SlotReader,
+    bytes: &[u8],
+    mut pick: impl FnMut(usize) -> usize,
+) -> usize {
+    let (mut flight, mut arrived, mut jobs) = (Vec::new(), Vec::<DeviceRange>::new(), Vec::new());
+    let mut held = 0;
+    loop {
+        let mut moved = false;
+        while let Some(range) = reader.read_beside(true) {
+            flight.push(range);
+            moved = true;
+        }
+        if !flight.is_empty() {
+            arrived.push(flight.remove(pick(flight.len())));
+            moved = true;
+        }
+        while let Some(at) = arrived.iter().position(|range| reader.admits(*range)) {
+            let range = arrived.remove(at);
+            let start = range.start() as usize;
+            let read = bytes[start..start + range.byte_len() as usize].to_vec();
+            jobs.extend(reader.completed(range, read).job());
+            held = held.max(reader.held());
+            moved = true;
+        }
+        jobs.extend(std::iter::from_fn(|| reader.resume()));
+        jobs.extend(std::iter::from_fn(|| reader.decode().work()));
+        if !jobs.is_empty() {
+            let job = jobs.swap_remove(pick(jobs.len()));
+            reader.decode().landed(run(job));
+            moved = true;
+        }
+        if flight.is_empty() && arrived.is_empty() && jobs.is_empty() && reader.done() {
+            return held;
+        }
+        assert!(
+            moved,
+            "the reader admits none of {arrived:?} and offers no read and no job"
+        );
+    }
+}
+
+/// A reader of one, two or three windows reads a slot past its windows while its terminals arrive and its jobs
+/// land in random orders. It holds no more than its windows, admits every terminal, and loads what a reader
+/// that holds every window loads from the same slot, whole and torn in its last unit.
+#[test]
+fn reads_past_the_windows_hold_no_more_than_the_windows_and_load_what_a_reader_of_every_window_loads()
+ {
+    let entries = entries(41 * 64 * 9 + 17);
+    let stated = |slot: SlotLoad| {
+        let load = canon(slot.load());
+        (load, slot.damage.as_ref().map(Damage::alarm))
+    };
+    for tear in [false, true] {
+        let (layout, ck, bytes) = slot_image(&entries, tear);
+        let mut every = slot_reader(&layout, ck, load_limits(entries.len()), 4);
+        drive(&mut every, &bytes, |len| len - 1);
+        let every = stated(every.load());
+        assert_eq!(
+            every.1.is_some(),
+            tear,
+            "premise: the torn slot alone is damaged"
+        );
+        for seed in 0..64_u64 {
+            let windows = 1 + (seed % 3) as usize;
+            let mut rng = SplitMix64::new(seed);
+            let mut reader = reader_of_windows(&layout, ck, entries.len(), windows);
+            let held =
+                drive_past_the_windows(&mut reader, &bytes, |len| rng.next_u64() as usize % len);
+            assert!(
+                held <= windows,
+                "seed {seed}: {held} windows held of {windows}"
+            );
+            assert_eq!(stated(reader.load()), every, "seed {seed}, torn {tear}");
+        }
+    }
 }
 
 #[test]
