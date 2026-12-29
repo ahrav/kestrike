@@ -5,7 +5,8 @@
 //! - REST: after a maintenance call reports no more work, the next call waits until a turn's reading reaches `rest_us` past that call's turn. [`Shipped::changed`] ends the rest.
 //! - WAIT: a fill whose claim finds no free run keeps its attempt and claims again each turn, ahead of later claims. It ends refused in the first turn whose own reading, the one that started the turn, reaches `run_wait_us` past the reading of the turn its wait began in.
 //! - PUTS: at most `puts` fills are in flight, counting waiting fills and fills that wait for a fill record.
-//! - RECORD: a fill whose start finds every fill record held stays in flight and starts again behind the next turn's maintenance stage. An ended fill's record returns at a maintenance call, so the loop can offer its place again a turn ahead of the record.
+//! - RECORD: When all fill records are held at start, the fill stays in flight and retries after the turn's maintenance call. The loop can offer an ended fill's place again before a maintenance call returns the fill's record.
+//! - PASS: Maintenance, waiting claims and restarted fills follow the turn's offers. A turn that starts a fill or follows a settle that ended one can defer all three for at most [`MAINTAIN_PASS_TURNS`] consecutive turns within [`MAINTAIN_PASS_US`] microseconds of the last turn that reached maintenance. Deferral requires `owed` to be false, `room` to exceed the number of fills in flight, and every fill to be clear of run and record waits.
 //! - ONE-EXTENT: the workload's largest object takes one extent. The owner places an object of several extents one extent at a time and the cell's claim waits for the whole object, so [`marked`] refuses such a workload.
 
 use std::ffi::OsString;
@@ -17,7 +18,7 @@ use super::cell::inputs::Reader;
 use super::cell::phases::Plan;
 use super::plan::planned;
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::{Storage, WorkBudget};
+use crate::storage::{DomainReport, MaintainError, Maintained, Storage, WorkBudget};
 
 pub(super) const VARIABLE: &str = "TURN";
 const RULE: &str = "cell or plan";
@@ -32,6 +33,8 @@ pub(super) const RUN_WAIT: &str = "run wait";
 pub(super) const PUTS: &str = "puts";
 /// The phase line's member of the starts that found every fill record held (RECORD).
 pub(super) const RECORD_WAITS: &str = "record_waits";
+pub(super) const MAINTAIN_PASS_TURNS: u32 = 4;
+pub(super) const MAINTAIN_PASS_US: u64 = 15;
 
 /// `named` returns `None` for `cell` or an unset variable and the planned turn for `plan`.
 ///
@@ -107,6 +110,29 @@ pub(super) struct Shipped {
     rest_until_us: Option<u64>,
     /// `waiting` pairs each waiting fill's id with its deadline, in wait order.
     waiting: Vec<(u64, u64)>,
+    busy: bool,
+    passed: u32,
+    reached_us: u64,
+    owed: bool,
+    room: u64,
+    fresh: usize,
+}
+
+fn room(storage: &Storage<TestPlatform>, domain: &DomainReport) -> u64 {
+    if domain.short() {
+        return 0;
+    }
+    let terms = storage.floor_terms();
+    let record = terms.map_or(u64::MAX, |terms| terms.record_units.max(1));
+    let retired = domain.retired_limit.saturating_sub(domain.retired_units);
+    let slots = domain.free_slots + domain.filling_slots + domain.in_flight;
+    let above_mark = slots.saturating_sub(domain.min_free_slots);
+    let free = domain.placeable_units.min(domain.free_units) + domain.in_flight_units;
+    let above_low = free.saturating_sub(domain.escrow_units + domain.low_units);
+    (domain.free_slots.min(above_mark) as u64)
+        .min(above_low / record)
+        .min(domain.claimable_units / record)
+        .min(retired / record)
 }
 
 impl Shipped {
@@ -117,14 +143,83 @@ impl Shipped {
             now_us,
             rest_until_us: None,
             waiting: Vec::new(),
+            busy: false,
+            passed: 0,
+            reached_us: 0,
+            owed: false,
+            room: 0,
+            fresh: 0,
         }
     }
 
-    /// `due` starts the turn at `now_us` and returns whether its maintenance stage makes a call (REST).
-    pub(super) fn due(&mut self, now_us: u64) -> bool {
+    pub(super) fn offered(&mut self) {
+        self.fresh += 1;
+    }
+
+    pub(super) fn waiting(&self) -> usize {
+        self.waiting.len()
+    }
+
+    pub(super) fn turned(&mut self, now_us: u64) -> usize {
         self.now_us = now_us;
+        let fresh = std::mem::take(&mut self.fresh).min(self.waiting.len());
+        let older = self.waiting.len() - fresh;
+        let until_us = now_us.saturating_add(self.plan.run_wait_us);
+        for wait in &mut self.waiting[older..] {
+            wait.1 = until_us;
+        }
+        older
+    }
+
+    pub(super) fn began(&mut self) {
+        self.busy = true;
+    }
+
+    pub(super) fn reserved(&mut self) {
+        self.room = self.room.saturating_sub(1);
+    }
+
+    pub(super) fn ended(&mut self) {
+        self.busy = true;
+        self.room = self.room.saturating_sub(1);
+    }
+
+    pub(super) fn reported(
+        &mut self,
+        storage: &Storage<TestPlatform>,
+        result: &Result<Maintained, MaintainError>,
+    ) {
+        match result {
+            Ok(Maintained::Open(report)) => {
+                self.owed = report.more_work || report.domain.is_some_and(|domain| domain.short());
+                if let Some(domain) = &report.domain {
+                    self.room = room(storage, domain);
+                }
+            }
+            Ok(Maintained::Closed(_)) => {}
+            Err(_) => self.owed = true,
+        }
+    }
+
+    pub(super) fn passes(&mut self, now_us: u64, live: u64, recordless: bool) -> bool {
+        let passes = std::mem::take(&mut self.busy)
+            && !self.owed
+            && self.room > live
+            && self.passed < MAINTAIN_PASS_TURNS
+            && now_us.saturating_sub(self.reached_us) < MAINTAIN_PASS_US
+            && self.waiting.is_empty()
+            && !recordless;
+        match passes {
+            true => self.passed += 1,
+            false => (self.passed, self.reached_us) = (0, now_us),
+        }
+        passes
+    }
+
+    /// `due` returns whether the current turn's maintenance stage makes a call (REST).
+    pub(super) fn due(&mut self) -> bool {
         match self.rest_until_us {
-            Some(until_us) if now_us < until_us => false,
+            Some(until_us) if self.now_us < until_us => false,
             _ => {
                 self.rest_until_us = None;
                 true

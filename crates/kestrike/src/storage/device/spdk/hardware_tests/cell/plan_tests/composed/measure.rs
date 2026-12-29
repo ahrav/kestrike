@@ -139,13 +139,21 @@ for a kind that the host plans no owner over:
 - a maintenance call takes the storage's least work times the plan's multiple, in the place of 1048576 steps.
   Behind a call that reports no more work the loop makes no call until a reading ahead of a call stands 1000 us
   past the reading ahead of that one. A fill or a replace that began and then ended, an accepted invalidation
-  and the start of a wait each end that rest, so the next turn makes a call;
+  and the start of a wait each end that rest, so the next maintenance stage makes a call;
+- the waiting claims, the maintenance call and the fills that start again run behind the turn's offers, ahead
+  of its poll, in that order, where under cell the call and those fills run ahead of the next start or the next
+  poll. A turn that started a fill or a replace, or behind whose last settle one ended, passes the three over: for
+  at most 4 turns in a row, while fewer than 15 us lie between its reading and that of the last turn that reached
+  them, and only where the last call left no work and read the domain at its marks, the room of that domain
+  counted in whole fills, less one for each fill start and each fill end since, stands above the fills in flight,
+  and no fill waits for a run or for a fill record;
 - each tenure's storage holds one fill record for each of the plan's PUTs, in the place of one for each of
   rates.concurrency, and the shape record states the count under fills;
 - the operations make no fill service, certification or slot service of their own: the maintenance call makes
   them;
 - a fill or a replace of one extent whose claim finds no free run, refused PayloadFull or CleanReserve, keeps
-  its attempt and claims again behind each turn's maintenance stage, ahead of each fill that began to wait
+  its attempt and claims again in each later turn that reaches the maintenance stage, ahead of that turn's
+  call and ahead of each fill that began to wait
   behind it, and a fill that starts while another waits takes its place behind it with no claim of its own. A
   fill ends refused under the cause run wait in the first turn whose own reading, the one ahead of its
   maintenance call, stands the plan's run_wait_us past that reading of the turn its wait began in. The owner
@@ -155,8 +163,8 @@ for a kind that the host plans no owner over:
   claim that waits keeps the checked fragments, no later claim checks one again, the fill's row starts at its
   offer, and a fill that ends refused keeps none of them;
 - a fill or a replace whose start finds every fill record held, the storage's FillSlotsFull, stays in flight
-  and starts again behind the next turn's maintenance stage: an ended fill's record returns at a maintenance
-  call, and the loop can offer its place again a turn ahead of it;
+  and starts again behind its turn's maintenance call: an ended fill's record returns at a maintenance
+  call, and the loop offers its place again ahead of that call;
 - at most the plan's PUTs of fills and replaces stand in flight, among them one that waits for a run or for a
   fill record. A phase of fills
   alone, the load, the refill and a phase of KESTRIKE_CELL_FILLS, holds no more rows in flight. In the other
