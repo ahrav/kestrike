@@ -6983,6 +6983,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     #[cfg(test)]
+    pub(super) fn uploads_and_hits_owed(&self) -> [Vec<u64>; 2] {
+        let hits = self.volume.hit_bytes_owed();
+        [self.checks.owes().collect(), hits.collect()]
+    }
+
+    #[cfg(test)]
     pub(super) fn hits_hashed_by_thread(&self) -> Vec<u64> {
         self.hits_told.iter().map(|told| told.read().1).collect()
     }
