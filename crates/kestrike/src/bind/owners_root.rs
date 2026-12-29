@@ -29,10 +29,18 @@ pub enum RootRule {
     Inside,
 }
 
-fn owner_named(directory: &Path) -> bool {
+pub struct OwnerPlace<'p> {
+    pub root: &'p Path,
+    pub index: u8,
+    /// The root's record, which names a controller.
+    pub drive: Mappings,
+}
+
+fn owner_index(directory: &Path) -> Option<u8> {
     let name = directory.file_name().map(OsStr::as_bytes);
     let index = name.and_then(|name| name.strip_prefix(b"owner."));
-    (index.and_then(super::canonical_number::<u8>)).is_some_and(|k| k < AttachShape::NVME_OWNERS)
+    (index.and_then(super::canonical_number::<u8>))
+        .filter(|index| *index < AttachShape::NVME_OWNERS)
 }
 
 fn owners(root: &Path) -> impl Iterator<Item = PathBuf> + '_ {
@@ -47,14 +55,14 @@ fn record(directory: &Path) -> Result<Option<Mappings>, MappingsError> {
     }
 }
 
-/// For a `directory` named `owner.<k>` whose parent's record names a controller, `drive_above` returns the
-/// parent and that record.
-pub(crate) fn drive_above(directory: &Path) -> Result<Option<(&Path, Mappings)>, MappingsError> {
-    let Some(root) = directory.parent().filter(|_| owner_named(directory)) else {
+/// `drive_above` returns the parent, `k`, and the parent's record when `directory` is named `owner.<k>`, `k` is
+/// a canonical `u8` below `AttachShape::NVME_OWNERS`, and the record names a controller.
+pub fn drive_above(directory: &Path) -> Result<Option<OwnerPlace<'_>>, MappingsError> {
+    let Some((root, index)) = directory.parent().zip(owner_index(directory)) else {
         return Ok(None);
     };
     let drive = record(root)?.filter(|record| record.nvme.is_some());
-    Ok(drive.map(|drive| (root, drive)))
+    Ok(drive.map(|drive| OwnerPlace { root, index, drive }))
 }
 
 /// # Errors
@@ -81,7 +89,7 @@ pub(super) fn check(
         }
     }
     let drive = drive_above(own).map_err(BindError::Mappings)?;
-    let root = drive.as_ref().map(|(root, _)| *root);
+    let root = drive.as_ref().map(|place| place.root);
     for above in own.ancestors().skip(1).filter(|above| Some(*above) != root) {
         match fs::symlink_metadata(mappings_path(above)) {
             Err(absent) if absent.kind() == io::ErrorKind::NotFound => {}
@@ -89,7 +97,7 @@ pub(super) fn check(
             Ok(_) => return broken(above, RootRule::Inside),
         }
     }
-    let Some((root, drive)) = drive else {
+    let Some(OwnerPlace { root, drive, .. }) = drive else {
         return Ok(());
     };
     if drive.eni.is_some() {

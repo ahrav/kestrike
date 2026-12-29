@@ -1051,6 +1051,7 @@ tree take for each owner of one `nvme` drive:
 | IPv4 addresses, the host's own among them | 3 | 5 |
 | Processors, one kept for the host | 11 | 21 |
 | Pages of 2 MiB for the arenas | 70 | 140 |
+| Pages of 2 MiB with the native environment's heap | 72 | 143 |
 | Bytes of the engine budgets and of the two budgets beside each | 4,831,838,208 | 9,663,676,416 |
 
 - **Interfaces and addresses.** Each owner takes one interface with one
@@ -1064,8 +1065,11 @@ tree take for each owner of one `nvme` drive:
   `crates/kestrike/src/bind/owner_budgets.rs`), and no two owners of the
   process share one.
 - **Pages.** 35 for each arena, at the sizes this page gives for `nvme`. Each
-  arena stands whole on one memory node. The native environment and each
-  interface's queues take pages beyond them, and no count of those is recorded.
+  arena stands whole on one memory node. The native environment's heap takes
+  1,974,208 bytes for its probe and 622,016 for each owner's port: 2 pages
+  for 2 owners and 3 for 4. The bind of each owner's interface refuses a host
+  with fewer free pages than the sum
+  (`crates/kestrike/src/host/owners_fit.rs`).
 - **Memory.** The bytes are those of
   [What each owner and each standby takes](#what-each-owner-and-each-standby-takes)
   with no `engine_bytes` stated. A larger owner's budgets are larger.
