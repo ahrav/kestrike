@@ -358,14 +358,15 @@ fn children(record: &[u8]) -> (Vec<Run>, bool) {
 
 /// A `start` line as one child, from its head and its own fields: the process ID, the tick the process
 /// started in or `none`, the digest's field where the line holds it, and the command line to the line's
-/// end. The child's start holds the digest as [`started`] reads it (IMAGE-BY-PLACE). This read holds the
-/// field's value to the two forms the writer writes, 64 lowercase hexadecimal digits or the word
-/// `unread`, where [`started`] reads any other text there as no digest: a line with another value, or
-/// with any other word between the tick and the command, is no child, since the kill sends nothing over
-/// a line that the record's writer does not write. No word is skipped. A line whose command
-/// holds no byte is no child: the process table shows a command line of no bytes for a process that has
-/// ended and for a thread of the kernel, so the kill's comparison of the command line would hold for
-/// either.
+/// end. The child's start holds the digest as [`started`] reads it (IMAGE-BY-PLACE). This read asks more
+/// of a line than [`started`] does, so a line can be a start for [`read`] and no child for [`runs`]: the
+/// tick is `none` or a number; the field's value is one of the two forms the writer writes, 64 lowercase
+/// hexadecimal digits or the word `unread`, where [`started`] reads any other text there as no digest;
+/// no other word stands between the tick and the command, and none is skipped; and the command holds
+/// one byte or more. A line that fails one of them is no child, since the kill sends nothing over a line
+/// that the record's writer does not write. A command of no bytes is refused for what the process table
+/// shows: a command line of no bytes for a process that has ended and for a thread of the kernel, so the
+/// kill's comparison of the command line would hold for either.
 fn begun(head: &Head, own: &[u8]) -> Option<Run> {
     let start = started(head, own)?;
     let mut fields = own.splitn(3, |byte| *byte == b' ').skip(1);
