@@ -1501,3 +1501,41 @@ fn a_short_reads_owed_fragment_comes_back_behind_the_longer_reads_that_came_back
         "each poll's frames by peer and the count the send takes: the owed fragment of the short read stages ahead of the longer read's second, comes back with it, stands behind it in the next poll and leaves in the one after"
     );
 }
+
+/// While other peers' frames fill each batch ahead of it, a request frame
+/// that is owed its peer's token gets none, and its peer's answers go on
+/// leaving. Four peers have a GET of four fragments ready, peer 0 has an
+/// answer queued at every poll, and each poll's batch holds two frames and
+/// finds one token of each peer. The first batch is peer 0's answer and
+/// peer 1's fragment; peer 0's own fragment found no token behind the
+/// answer and is owed the next. At the second poll the answer stands aside
+/// and the fragments of peers 2 and 3 fill the batch, so the request round
+/// ends ahead of peer 0's. The answer stands aside once, so it takes the
+/// token of the third poll, and the two polls repeat until the other
+/// peers have sent their four fragments. Then the owed fragment is reached
+/// and leaves on the turn. A core whose turn stood until the frame left
+/// would send peer 0's fragment at the third poll in the place of its
+/// answer.
+#[test]
+fn a_batch_that_other_peers_fill_leaves_the_owed_frame_no_token_and_the_answers_theirs() {
+    let mut core = paced_among(4);
+    for peer in 0..4 {
+        let id = admitted_for(&mut core, peer);
+        deliver(&mut core, id, 4, 0..4, 0);
+    }
+    let polls = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(|poll| {
+        let _ = answer_of(&mut core, 0);
+        sent_among(&mut core, poll * 1_000, 2)
+    });
+    let answered = vec![(0, Kind::Parked), (1, Kind::Data)];
+    let aside = vec![(2, Kind::Data), (3, Kind::Data)];
+    let filled = [answered, aside].into_iter().cycle().take(8);
+    let expected: Vec<_> = filled
+        .chain([vec![(0, Kind::Parked)], vec![(0, Kind::Data)]])
+        .collect();
+    assert_eq!(
+        polls.as_slice(),
+        expected,
+        "each poll's frames by peer: in eight polls whose batches the other peers' fragments fill, peer 0's answers take every second token and its owed fragment none; it leaves once their transfers have ended"
+    );
+}
