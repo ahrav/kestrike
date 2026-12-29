@@ -551,6 +551,12 @@ pub(super) const MAINTAIN_PASS_TURNS: u32 = 4;
 /// An ended fill's publication or a PUT BEGIN can defer maintenance only if fewer than this many microseconds of turn time have elapsed since the last turn that reached the stage.
 pub(super) const MAINTAIN_PASS_US: u64 = 15;
 
+/// While the maintenance stage rests until a watermark moves, a turn reads the watermarks once this many microseconds of turn time have passed since the last read.
+pub(super) const MAINTAIN_LOOK_US: u64 = 2;
+
+/// The most consecutive turns of such a rest that pass the watermark read.
+pub(super) const MAINTAIN_LOOK_TURNS: u32 = 4;
+
 /// The gate tries and work the planted aborting detach's invalidation takes.
 #[cfg(test)]
 const PLANT_TRIES: usize = 4;
@@ -835,6 +841,10 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     maintain_passed: u32,
     /// The turn time of the last turn that reached the maintenance stage.
     maintained_us: u64,
+    /// The turn time of the last watermark read of a rest that waits for a watermark.
+    maintain_looked_us: u64,
+    /// Consecutive turns of that rest that passed the watermark read.
+    maintain_look_passed: u32,
     /// Whether the last maintenance call left work, read the volume short of its watermarks, or was refused.
     maintain_owed: bool,
     /// The latest domain report sets the fill budget for maintenance deferral. Each PUT PREPARE and publication consumes one budgeted fill, down to zero.
@@ -2060,6 +2070,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             turn_begun: false,
             maintain_passed: 0,
             maintained_us: 0,
+            maintain_looked_us: 0,
+            maintain_look_passed: 0,
             maintain_owed: false,
             maintain_room: 0,
             #[cfg(test)]
@@ -3394,7 +3406,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     /// Each turn permits at most one storage maintenance call with a budget of `maintain_work` steps. When the call finds no more work, the owner waits [`MAINTAIN_REST_US`] microseconds before the next call. `DrainStage::Mutations` pauses expiry and headroom eviction to preserve membership until a successful [`Owner::resume`], a volume loss or [`Owner::close`]; a withdrawal keeps the pause. The pause also covers fill service, certification and slot service.
     ///
-    /// During a rest with deadline `u64::MAX`, the owner checks [`Storage::maintain_due`](crate::storage::Storage::maintain_due) each maintenance turn. On `Settled { more_work: true }` the owner checks again next turn; on `Settled { more_work: false }` it starts a rest of [`MAINTAIN_REST_US`] microseconds.
+    /// During a rest with deadline `u64::MAX`, the owner checks [`Storage::maintain_due`](crate::storage::Storage::maintain_due). On `Settled { more_work: true }`, the rest continues; on `Settled { more_work: false }`, the owner starts a rest of [`MAINTAIN_REST_US`] microseconds.
     fn maintain(&mut self, now_us: u64) {
         #[cfg(test)]
         {
@@ -3409,6 +3421,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         if let Some(until) = self.maintain_rest_until_us {
             if now_us < until {
                 if until != u64::MAX {
+                    return;
+                }
+                if self.look_waits(now_us) {
                     return;
                 }
                 match self.volume.storage().maintain_due() {
@@ -3456,7 +3471,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     if !report.more_work {
                         self.maintain_rest_until_us = Some(now_us.saturating_add(MAINTAIN_REST_US));
                     } else if self.volume.storage().maintain_due() != MaintainDue::Now {
-                        self.maintain_rest_until_us = Some(u64::MAX);
+                        self.rest_for_a_watermark(now_us);
                     }
                 }
             }
@@ -3484,6 +3499,25 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             .min(above_low / record)
             .min(domain.claimable_units / record)
             .min(retired / record)
+    }
+
+    /// Starts the rest that ends when a watermark moves. The caller read the storage's watermarks in this turn, so the next read is due [`MAINTAIN_LOOK_US`] microseconds of turn time from `now_us`.
+    pub(super) fn rest_for_a_watermark(&mut self, now_us: u64) {
+        self.maintain_rest_until_us = Some(u64::MAX);
+        (self.maintain_looked_us, self.maintain_look_passed) = (now_us, 0);
+    }
+
+    /// Whether this turn passes the watermark read of a rest that waits for a watermark: fewer than [`MAINTAIN_LOOK_US`] microseconds of turn time since the last read, for at most [`MAINTAIN_LOOK_TURNS`] consecutive turns.
+    fn look_waits(&mut self, now_us: u64) -> bool {
+        let waits = self.maintain_look_passed < MAINTAIN_LOOK_TURNS
+            && now_us.saturating_sub(self.maintain_looked_us) < MAINTAIN_LOOK_US;
+        if waits {
+            self.maintain_look_passed += 1;
+        } else {
+            self.maintain_look_passed = 0;
+            self.maintain_looked_us = now_us;
+        }
+        waits
     }
 
     /// A turn that reaches the maintenance stage restarts both deferral limits, even if the rest deadline postpones maintenance work.
