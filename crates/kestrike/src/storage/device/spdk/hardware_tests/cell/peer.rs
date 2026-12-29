@@ -305,9 +305,16 @@ pub(super) struct Shared {
     state: AtomicU8,
     most: [AtomicU32; 3],
     mail: Mutex<Mail>,
+    #[cfg(test)]
+    early_ns: std::sync::atomic::AtomicU64,
 }
 
 impl Shared {
+    #[cfg(test)]
+    pub(super) fn planted(&self) -> u64 {
+        self.early_ns.swap(0, Ordering::Relaxed)
+    }
+
     fn mail(&self) -> std::sync::MutexGuard<'_, Mail> {
         self.mail.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -446,6 +453,15 @@ impl<'s> Peer<'s> {
         }
         self.failed()
     }
+
+    /// Plants a fault for the case of the frames written ahead: the first thread's first session aims the first frame of one send `early_ns` ahead of the send's planned instant.
+    #[cfg(test)]
+    pub(crate) fn plant(&self, early_ns: u64) {
+        self.threads[0]
+            .0
+            .early_ns
+            .store(early_ns, Ordering::Relaxed);
+    }
 }
 
 impl Drop for Peer<'_> {
@@ -478,6 +494,9 @@ struct Flight {
     ready: u64,
     last_data: u64,
     acked: bool,
+    instant: u64,
+    /// The tapped frames of the send whose clock reading behind their hand-over lay ahead of `instant`.
+    written_ahead: u16,
 }
 
 /// One thread's sends of a phase: those of `sends` at the places `mine`.
@@ -672,6 +691,7 @@ const UNSENT: Answer = Answer {
     own: 0,
     copied: false,
     waited: false,
+    written_ahead: 0,
     end_kind: End::Unsent,
 };
 
@@ -956,6 +976,10 @@ impl Turn<'_, '_> {
                 let Some(flight) = slot.and_then(|&slot| self.flights[slot].as_mut()) else {
                     continue;
                 };
+                let out = TAPPED_OUT.iter().any(|tapped| *tapped as u8 == kind);
+                if out && event.at < flight.instant {
+                    flight.written_ahead = flight.written_ahead.saturating_add(1);
+                }
                 if kind == Kind::PutData as u8 {
                     if flight.first_data == 0 {
                         flight.first_data = event.at;
@@ -1029,6 +1053,8 @@ impl Turn<'_, '_> {
                 ready: 0,
                 last_data: 0,
                 acked: false,
+                instant: begin.saturating_add(planned.at),
+                written_ahead: 0,
             };
             let slot = self.free.pop().unwrap_or_else(|| {
                 self.flights.push(None);
@@ -1160,6 +1186,7 @@ impl Turn<'_, '_> {
                 own,
                 copied: flight.op == Op::Fill,
                 waited: false,
+                written_ahead: flight.written_ahead,
                 end_kind,
             },
         );

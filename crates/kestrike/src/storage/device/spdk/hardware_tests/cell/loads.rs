@@ -87,6 +87,8 @@ pub(super) struct Answer {
     pub(super) copied: bool,
     /// Whether the send's planned instant came while every place it could take in the owner was taken.
     pub(super) waited: bool,
+    /// The frames of the send that the peer's end wrote into a posted buffer of the owner behind a clock reading ahead of the send's planned instant. A fill's body laid ahead is no frame.
+    pub(super) written_ahead: u16,
     pub(super) end_kind: End,
 }
 
@@ -726,6 +728,8 @@ pub(super) struct Stated {
     pub(super) copied: u64,
     /// Fills whose whole body lay in the owner's posted buffers when the peer began them.
     pub(super) laid: u64,
+    /// The sum of the sends' [`Answer::written_ahead`].
+    pub(super) written_ahead: u64,
     pub(super) unanswered: u64,
     pub(super) unlike: u64,
     pub(super) fills_offered: u64,
@@ -816,6 +820,7 @@ impl Stated {
             bunch: None,
             copied: 0,
             laid: 0,
+            written_ahead: 0,
             unanswered: 0,
             unlike: 0,
             fills_offered: 0,
@@ -902,6 +907,13 @@ impl Stated {
             let due = begin.checked_add(send.at);
             let asked = (index.checked_sub(1)).filter(|_| send.behind);
             let asked = asked.map(|get| answers[get]);
+            if answer.written_ahead > 0 {
+                let frames = u64::from(answer.written_ahead);
+                self.written_ahead = self.written_ahead.saturating_add(frames);
+                self.fail(|| {
+                    format!("{frames} frames of send {index} were written into a posted buffer ahead of its planned instant")
+                });
+            }
             if answer.end_kind == End::Unsent {
                 let missed = asked.is_some_and(|get| get.end_kind.missed());
                 if began || asked.is_none() || missed && !self.full {
@@ -1102,6 +1114,7 @@ impl Stated {
             "late_ns": self.late_ns,
             "copied": self.copied,
             "laid_ahead": {"fills": self.laid},
+            "frames_written_ahead": self.written_ahead,
             "fills_offered": self.fills_offered,
             "unanswered": self.unanswered,
             "unlike": self.unlike,

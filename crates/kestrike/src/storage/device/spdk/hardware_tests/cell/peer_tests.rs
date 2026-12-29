@@ -3,7 +3,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::loads::{self, Answer, End, Peer as _, Planned};
+use serde_json::{Value, json};
+
+use super::loads::{self, Answer, End, Pace, Peer as _, Planned, Stated, Told};
 use super::memory::{Far, Memory, Rings};
 use super::ops::{Class, Compare, Op};
 use super::peer::{Form, GETS, LARGE as LARGE_PUTS, Peer, Phase, Setup, Watch, Wire};
@@ -715,4 +717,94 @@ fn a_fill_that_waits_for_its_get_s_miss_leaves_the_fill_behind_it_a_free_place()
     assert_eq!(admit(1_030, 1), [2, 1]);
     assert_eq!(admit(1_060, 1), [4]);
     assert_eq!(phase.waited, [false, true, false, false, false]);
+}
+
+fn told() -> Told {
+    Told {
+        owner_refused: json!({}),
+        hashed: (0, 0),
+        evicted: 0,
+        work: json!({}),
+        turned_away: 0,
+        passes: json!({}),
+        drain: Value::Null,
+        commands: json!({}),
+        stands: "as laid",
+        index: 1,
+    }
+}
+
+/// The owner stands still until the send's instant has passed, so the send's first frame is the one frame that can lie
+/// in a posted buffer ahead of it. Without the planted advance no frame does, where the session's own thread hands it
+/// over and where a watcher does. A record that writes its zero down passes the planted frame. A draw in which the
+/// writing thread stood still over the planted advance shows nothing, and the case draws again with a longer one: 1 us,
+/// then 100 us and 4 ms, then 390 ms, which is longer than a turn among the watchers that copies of this case seat on
+/// one processor.
+#[test]
+fn a_first_frame_written_ahead_of_its_instant_is_counted_and_fails_the_phase() {
+    const AT: u64 = 5_000_000;
+    const LONG: u64 = 400_000_000;
+    for (form, watched) in [
+        (Form::Laid, false),
+        (Form::Unlaid, false),
+        (Form::Laid, true),
+    ] {
+        for op in [Op::Get, Op::Fill] {
+            let asked = Asked {
+                rings: (160, 64),
+                form,
+                watched,
+                ..PLAIN
+            };
+            scene(asked, |mut scene| {
+                ready(&mut scene);
+                let mut run = |at: u64, early_ns: u64| {
+                    let sends = [Planned {
+                        at,
+                        ..send(op, 1, 1)
+                    }];
+                    scene.peer.plant(early_ns);
+                    let begin = scene.peer.offer(&sends).expect("the peer takes the phase");
+                    let passed = begin + at + 1_000_000;
+                    while loads::clock().expect("the monotonic clock reads") < passed {
+                        std::thread::yield_now();
+                    }
+                    let mut answers = Vec::new();
+                    scene.turn_until(|scene| {
+                        scene.peer.take(&mut answers).expect("the peer stands")
+                    });
+                    let mut stated = Stated::new("sends", Pace::Half(100), CLASSES.len(), u64::MAX);
+                    stated.count(&sends, 0, begin, &answers, false);
+                    stated.judge();
+                    (answers[0], stated)
+                };
+                let (timely, mut stated) = run(AT, 0);
+                assert_eq!(timely.written_ahead, 0, "{form:?} {watched} {op:?}");
+                assert_eq!(stated.failed, None, "{form:?} {watched} {op:?}");
+                assert_eq!(stated.json(told())["frames_written_ahead"], 0);
+                let draws = [
+                    (AT, 1_000),
+                    (AT, 100_000),
+                    (AT, 4_000_000),
+                    (LONG, 390_000_000),
+                ];
+                let draws = draws.map(|draw| [draw; 6]);
+                let early = (draws.as_flattened().iter()).find_map(|&(at, advance)| {
+                    Some(run(at, advance)).filter(|(send, _)| send.written_ahead != 0)
+                });
+                let (early, mut stated) = early.expect("a draw that wrote the first frame early");
+                // A fill's BEGIN that leaves 3 ms or more ahead is offered again ahead of the instant, and that frame counts too.
+                let frames = early.written_ahead;
+                assert!(
+                    frames == 1 || op == Op::Fill,
+                    "{form:?} {watched}: {frames}"
+                );
+                let named = format!(
+                    "{frames} frames of send 0 were written into a posted buffer ahead of its planned instant"
+                );
+                assert_eq!(stated.failed, Some(named), "{form:?} {watched} {op:?}");
+                assert_eq!(stated.json(told())["frames_written_ahead"], frames);
+            });
+        }
+    }
 }
