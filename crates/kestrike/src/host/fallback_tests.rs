@@ -1498,7 +1498,11 @@ fn each_arm_of_an_interrupted_drop_ends_cold_and_no_later_record_names_the_old_c
             assert_eq!(owner.readiness(), Readiness::Live, "{row}");
             assert_eq!(owner.recovery_report().warm.installed, 0, "{row}");
         });
-        assert_eq!(commits(&store), at + 1, "{row}: the cold bump alone");
+        assert_eq!(
+            commits(&store),
+            at + 2,
+            "{row}: the cold bump and the close behind its page fences"
+        );
         assert_eq!(next.alarm(), Alarm::Clear, "{row}");
         assert_eq!(
             floored(),

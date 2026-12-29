@@ -411,7 +411,10 @@ fn a_drive_that_another_program_opens_for_a_moment_is_bound_behind_it() {
         );
         cell.write("binder-behavior", &moment);
         let line = format!("{} {COMMON} {POINT}", cell.drive(0));
-        ran(&cell, Word::Point, "spdk", &line).expect(said);
+        let mut asked = asked(&cell, Word::Point, "spdk", &line);
+        let spdk = asked.spdk.as_mut().expect("the road through SPDK");
+        spdk.settle = Duration::from_secs(180);
+        done(&cell.host, Word::Point, &asked, Instant::now()).expect(said);
         let order = lines(&cell, "order");
         let bind = "bind wc-manifest";
         assert_eq!(

@@ -102,16 +102,17 @@ impl PutConfig {
         chunk_len == FRAGMENT_LEN && self.lent_packets() <= u64::from(data_cap)
     }
 
-    /// Returns the first class whose pool is short as `(class, buffers, needed)`, with [`PutClass::Large`] first. `write` is the receive-write count and `small` the receive-small count, `None` where every record stages on the receive-write pool.
+    /// Returns the first class whose pool is short as `(class, buffers, needed)`, with [`PutClass::Large`] first. `records` counts fill records. `write` and `small` count buffers in the receive-write and receive-small pools, respectively. When `small` is `None`, every fill record counts toward the receive-write pool.
     pub(crate) fn short_class(
         &self,
+        records: usize,
         (write, small): (u32, Option<u32>),
     ) -> Option<(PutClass, u32, u32)> {
-        if self.puts == 0 {
-            return None;
-        }
         let small_puts = self.small_puts;
-        let large = small.map_or(self.puts, |_| self.puts.saturating_sub(small_puts));
+        let apart = small.map_or(0, |_| small_puts);
+        let large = u32::try_from(records)
+            .unwrap_or(u32::MAX)
+            .saturating_sub(apart);
         let classes = [
             (PutClass::Large, write, large.saturating_add(1)),
             (PutClass::Small, small.unwrap_or(small_puts), small_puts),
