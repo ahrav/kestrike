@@ -401,6 +401,7 @@ pub(crate) fn left(up: impl FnOnce() -> Ended<Outcome, String>) -> Custody<((End
         }
     };
     let reach = in_reach(&ended);
+    let files = matches!(&ended.release, Err(held) if held.cause.unported());
     let held = ended.release.is_err();
     let release = match ended.release {
         Ok(_) => String::new(),
@@ -417,9 +418,10 @@ pub(crate) fn left(up: impl FnOnce() -> Ended<Outcome, String>) -> Custody<((End
         Ok(outcome) => closed(outcome),
     };
     line.push_str(&release);
-    match reach {
-        true => Custody::Kept(format!("{line}; a device is left in reach of memory")),
-        false => Custody::Released(((end, line), held)),
+    match (files, reach) {
+        (true, _) => Custody::Left(((end, line), held)),
+        (false, true) => Custody::Kept(format!("{line}; a device is left in reach of memory")),
+        (false, false) => Custody::Released(((end, line), held)),
     }
 }
 
@@ -828,7 +830,7 @@ impl Start<'_> {
                     ended
                 })
             });
-            if let Custody::Kept(_) = custody {
+            if !matches!(custody, Custody::Released(_)) {
                 // What the stage holds stays with the kept process: a bound claim's device lock, and a
                 // controller no stop was proven for.
                 std::mem::forget(stage);
@@ -854,6 +856,12 @@ impl Start<'_> {
                     };
                     Custody::Released(((end, line), held))
                 }
+                Custody::Left(((end, mut line), held)) => {
+                    if let Some(words) = starved.get() {
+                        line.push_str(&format!("; {words}"));
+                    }
+                    Custody::Left(((end, line), held))
+                }
                 kept => kept,
             }
         };
@@ -867,6 +875,10 @@ impl Start<'_> {
                     line.push_str(&format!("; {unlifted}"));
                 }
                 (end, line)
+            }
+            Ok((Custody::Left((ended, _)), _)) => {
+                std::mem::forget(lock);
+                ended
             }
             Ok((Custody::Kept(why), _)) => hold(&why),
             Err(ended) => ended,

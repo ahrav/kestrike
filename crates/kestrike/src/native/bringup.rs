@@ -1360,7 +1360,7 @@ impl<P: Platform> Stages<P> for Native {
         let port = |bdf: &str| EnaPort::read(env, bdf);
         let host = Host::system();
         let framed = DmaObserved::read(&NativeDma).frames() != Some(false);
-        let files = self.held.is_some() && sys::ENA_PROBE_MARKED;
+        let files = self.held.is_some();
         let probed = |bdf: &str| framed && probed(env.probe_log(), bdf);
         let stopped = stop_allowed(&host, mappings, port, Command::open, registers_at, probed);
         stopped.map_err(|refused| match refused {

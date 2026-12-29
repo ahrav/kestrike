@@ -1245,6 +1245,7 @@ fn the_mark_stands_from_ahead_of_a_listed_bring_up_until_a_release_and_refuses_t
         let ended = match guarded(&mut lock, boot, listed, up) {
             Ok((Custody::Released(seven), None)) => format!("released {seven}"),
             Ok((Custody::Kept(why), None)) => format!("kept: {why}"),
+            Ok((Custody::Left(seven), None)) => format!("left {seven}"),
             Ok((_, Some(unlifted))) => format!("unlifted: {unlifted}"),
             Err((end, line)) => format!("{end:?}: {line}"),
         };
@@ -1292,6 +1293,11 @@ fn the_mark_stands_from_ahead_of_a_listed_bring_up_until_a_release_and_refuses_t
         ruled(Some("no boot's id"), true, false),
         (unlaid.to_owned(), None, None)
     );
+    let leaves = |_: &mut OwnerLock| Custody::Left(7);
+    let ended = guarded(&mut lock, Some(BOOT), true, leaves);
+    assert!(matches!(ended, Ok((Custody::Left(7), None))));
+    assert_eq!(read(), marked, "a start that left its files keeps the mark");
+    std::fs::remove_file(&mark).expect("the kept mark's entry");
     let displacing = |_: &mut OwnerLock| {
         std::fs::remove_file(&mark).expect("the laid mark's entry");
         std::fs::write(&mark, EARLIER).expect("another file at the mark's name");
@@ -1726,6 +1732,7 @@ fn the_bring_up_s_end_or_its_unwind_is_read_into_a_kept_or_a_released_custody() 
         let unwinds = || std::panic::resume_unwind(Box::new("a stage's panic"));
         match left(|| ended.unwrap_or_else(unwinds)) {
             Custody::Kept(why) => format!("kept: {why}"),
+            Custody::Left(((end, line), held)) => format!("left {end:?}, held {held}: {line}"),
             Custody::Released(((end, line), false)) => format!("released {end:?}: {line}"),
             Custody::Released(((end, line), true)) => {
                 format!("released {end:?}, the lock kept: {line}")
@@ -1757,6 +1764,21 @@ fn the_bring_up_s_end_or_its_unwind_is_read_into_a_kept_or_a_released_custody() 
         read(Some(attach)),
         "kept: the dataplane did not start: CallerAttach(\"no controller\"); a device is left in reach of \
          memory"
+    );
+    let unported = Ended {
+        body: Err(StartError::PortAttach(DataplaneError::Port(
+            PortError::Identity,
+        ))),
+        release: Err(Held {
+            stage: PortStop,
+            cause: Cause::Unported,
+            ran: vec![CallerStop],
+        }),
+    };
+    assert_eq!(
+        read(Some(unported)),
+        "left Failed, held true: the dataplane did not start: PortAttach(Port(Identity)); its release is \
+         held at PortStop behind [CallerStop]: Unported"
     );
     let claim = Ended {
         body: Err(StartError::CallerClaim("no mark".to_owned())),

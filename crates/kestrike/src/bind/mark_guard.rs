@@ -17,6 +17,7 @@ use super::lock::OwnerLock;
 /// carries the reason a device may still reach that memory.
 pub enum Custody<T> {
     Released(T),
+    Left(T),
     Kept(String),
 }
 
