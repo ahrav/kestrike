@@ -1136,6 +1136,8 @@ fn an_attach_authority_is_built_by_the_preparation_and_the_restart_alone() {
                 "FreshAdmission{authority,config}",
                 "Result<FreshAdmission,SpdkAttachError>",
                 "admitted:FreshAdmission,",
+                "(admission,reach):(FreshAdmission,Reach)",
+                "{ConnectError,Connected,FreshAdmission,",
                 "Option<FreshAdmission>",
                 "Admission(FreshAdmission)",
                 "{ConnectError,FreshAdmission,SingleConnected}",
@@ -1177,11 +1179,12 @@ fn an_attach_authority_is_built_by_the_preparation_and_the_restart_alone() {
             (driver.clone(), "attach_single_fresh".to_owned()),
             (driver.clone(), "connect_admitted".to_owned()),
             (driver.clone(), "install".to_owned()),
-            (driver, "set_authority".to_owned())
+            (driver.clone(), "set_authority".to_owned()),
+            (driver, "single_authority".to_owned())
         ],
         "the functions and the struct outside tests that take an authority by value: the connects under one, the \
-         install on a withheld attachment, which compiles for tests and under the lab cfg alone, and the test \
-         build's setter"
+         install on a withheld attachment, which compiles for tests and under the lab cfg alone, the test \
+         build's setter and the single-reach fresh path's second read"
     );
     let withheld = fs::read_to_string(root.join("storage/device/spdk/disk.rs")).unwrap();
     let (ahead, _) = withheld
@@ -1203,17 +1206,21 @@ fn an_attach_authority_is_built_by_the_preparation_and_the_restart_alone() {
     admissions.sort();
     let fencer = "host/fencer.rs";
     let spdk = "storage/device/spdk/connect.rs";
+    let pending = "storage/device/spdk/withheld.rs";
     let holders = [
         (fencer, "Admission(FreshAdmission)"),
         (fencer, "Option<FreshAdmission>"),
         (fencer, "Result<FreshAdmission,SpdkAttachError>"),
         (fencer, "{ConnectError,FreshAdmission,SingleConnected}"),
         (spdk, "FreshAdmission{authority,config}"),
-        (spdk, "FreshAdmission{authority,config}"),
+        (spdk, "Result<FreshAdmission,SpdkAttachError>"),
         (spdk, "Result<FreshAdmission,SpdkAttachError>"),
         (spdk, "admitted:FreshAdmission,"),
         (spdk, "implFreshAdmission{"),
         (spdk, "structFreshAdmission{"),
+        (pending, "(admission,reach):(FreshAdmission,Reach)"),
+        (pending, "Result<FreshAdmission,SpdkAttachError>"),
+        (pending, "{ConnectError,Connected,FreshAdmission,"),
     ];
     let holders: Vec<(String, &str)> = holders
         .iter()
@@ -1222,7 +1229,8 @@ fn an_attach_authority_is_built_by_the_preparation_and_the_restart_alone() {
     assert_eq!(
         admissions, holders,
         "the fresh admission outside tests: the fencer's kept value, its admission's return and the connector's \
-         argument, and in the connect module the type, the admission that builds it and the connect that opens it"
+         argument, in the connect module the type, the admission that builds it and the connect that takes it, and \
+         the admission and the install of a withheld attachment"
     );
     named.sort();
     let files: Vec<String> = holders.iter().map(|(file, _)| file.clone()).collect();
