@@ -56,7 +56,8 @@ impl fmt::Display for HeldRefusal {
                 f,
                 "held memory: the record {record} of the state directory does not read: {error}; it names \
                  the memory that an earlier start of this boot gave its device, and a run starts beside \
-                 that memory only where the record shows it held; {reboot}"
+                 that memory only where the record shows it held; {reboot}, and where this line stands \
+                 again behind the reboot, remove {record} from the state directory"
             ),
             Self::Unlisted { pool, start, error } => write!(
                 f,

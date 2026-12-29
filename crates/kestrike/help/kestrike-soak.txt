@@ -638,7 +638,10 @@ of each attach it writes the record `held-memory` of the state directory
 whole: for each start of this boot that holds memory, the start's number,
 the volume's PCI address and serial, and each file of its directory with
 its length in bytes, with a last line `end`, so that a record cut short
-does not read. Where that directory holds no file beside `arena` at
+does not read. The record lists the files as they stand at that write: a
+file that the native library makes or lengthens behind it is in no record
+until the run's next attach, and a later run checks the listed files at
+their listed lengths alone. Where that directory holds no file beside `arena` at
 an attach, no file of the start holds the native library's memory: the run
 attaches nothing and ends at exit status 2 with a line that begins
 `kestrike-soak: held memory: the native library made no file in`, and it
@@ -654,17 +657,21 @@ The files keep the memory from being given out again. They do not keep
 its pages at their physical place: that rests on the kernel's two settings
 above, which a start with no IOMMU reads ahead of its arena.
 
-A run that concludes behind a proven stop and a teardown that ended removes
-its own files and directory and its entry of the record, and it removes
-the mark where it wrote the mark and the record names no other start: it
-leaves nothing held and no mark. So does a run that ends ahead of its first
-attach, or at an attach that left no controller attached. A second attach
-of one run removes the first arena's file behind the first controller's
-proven stop and makes its own.
+A soak run that ends with no controller attached removes its own files and
+directory and its entry of the record, and it removes the mark where it
+wrote the mark and the record names no other start: it leaves nothing held
+and no mark. That is a run whose last controller's stop, release and drain
+ended, whatever the run's outcome, a run that ends ahead of its first
+attach, and a run whose attach was refused with no controller left
+attached. The acceptance mode removes them where its step returned, its
+teardown ended and its verdict was written. A second attach of one run removes the first arena's file behind
+the first controller's proven stop and makes its own.
 
 A run that is killed (SIGKILL, another fatal signal, the kernel's memory
-kill, a unit's stop timeout), that parks, or that ends on an error behind
-an attach leaves the mark, the record and its files. Those files keep the
+kill, a unit's stop timeout), that parks, or whose stop, unregistration,
+detach or teardown fails behind an attach leaves the mark, the record and
+its files. So does an acceptance mode whose open is refused or whose step
+ends on an error, also where its stop was proven. Those files keep the
 memory out of the pool, and no run removes them: they stay until the host's
 next boot, which empties the pool. Each such run holds its arena, 4 MiB of
 a soak run on kind `nvme`, 8 MiB on `ebs` and `hdd` and 2 MiB of the
@@ -696,9 +703,11 @@ held:
                            the acceptance mode, while the record names an
                            earlier start.
 
-Each of the first five lines ends `reboot the host before the next run on
+Each of the first five lines asks `reboot the host before the next run on
 this state directory`: start no run, bind, release or zeroing there until
-the reboot. The last line states the free pages, the fewest pages the arena
+the reboot. No start removes a record that does not read, so the first
+line stands again behind the reboot: remove `held-memory` from the state
+directory then, as the line says. The last line states the free pages, the fewest pages the arena
 takes and the files that stand, as `<n> files of <bytes> bytes in length
 stand in <directory>`: raise node 0's count of 2 MiB hugepages, or reboot
 the host. The check counts the arena alone, at its fewest pages: a soak
@@ -869,11 +878,13 @@ custody of commands the device still owns.
 A run that SIGKILL or another fatal signal ends with commands open, at
 work or parked, leaves the volume's controller enabled, and nothing stops
 those commands until a later start's connect disables it. On a host
-without an IOMMU they go on over the memory that the run held, which the
-kernel gives to other processes: an open read overwrites that memory, and
-an open write puts its bytes on the volume. Run the soak on a host that
-serves nothing else, and restart the host behind such an end ahead of any
-other use of it.
+without an IOMMU they go on over the memory that the run held. That memory
+stays in the run's files of the hugepage pool until the next boot, as the
+section on held memory states: remove none of them. An open read
+overwrites that memory, and an open write puts its bytes on the volume.
+Run the soak on a host that serves nothing else. A later soak on the same
+state directory starts only where its check of those files passes; where
+it refuses, restart the host ahead of any other use of it.
 
 Outside the answer to --version or -V, the program writes each
 `kestrike-soak:` line to standard error within a bound of 30 seconds, and

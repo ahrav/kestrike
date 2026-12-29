@@ -303,7 +303,8 @@ fn a_start_is_refused_in_its_own_words_where_the_memory_behind_the_mark_is_not_s
         format!(
             "held memory: the record held-memory of the state directory does not read: invalid data; it \
              names the memory that an earlier start of this boot gave its device, and a run starts \
-             beside that memory only where the record shows it held; {reboot}"
+             beside that memory only where the record shows it held; {reboot}, and where this line \
+             stands again behind the reboot, remove held-memory from the state directory"
         ),
         "a record cut short by one byte"
     );
@@ -336,6 +337,21 @@ fn a_start_is_refused_in_its_own_words_where_the_memory_behind_the_mark_is_not_s
         names(dead.parent().unwrap()),
         ["0"],
         "each refused start made no directory"
+    );
+    fs::remove_dir(&dead).unwrap();
+    let unheld = admitted(rig.setup.host(), &rig.setup.lock, &rig.pool, None, 1);
+    let Err(Unadmitted::Refused(gone)) = unheld else {
+        panic!("a start that keeps no file went on beside a recorded start with no directory");
+    };
+    assert_eq!(
+        gone.to_string(),
+        format!(
+            "held memory: the file arena of start 0 is missing under {}; held-memory names it as memory \
+             an earlier start of this boot gave its device, and its pages are back in the pool; {reboot}",
+            pool(&rig)
+        ),
+        "a recorded start whose directory is gone, read by a start that keeps no file. A check that \
+         reads an absent directory as nothing to check goes on beside memory the pool took back"
     );
 }
 
