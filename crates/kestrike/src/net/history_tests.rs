@@ -30,7 +30,9 @@ use super::fetch::{FragmentLease, Outcome as Fetched, Releases};
 use super::frame::Status;
 use super::link::{Faults, LinkEnd, Net, TxRelease, network};
 use super::oracle_endpoint_tests::{served_content, turn_both};
-use super::owner_tests::{TestOwner, client, collect, hold_next_read, key, open, pool, start};
+use super::owner_tests::{
+    RECEIPT_TURNS, TestOwner, client, collect, hold_next_read, key, open, pool, start,
+};
 use super::requests::RequestId;
 
 const HELD: KeyId = KeyId(0);
@@ -152,6 +154,7 @@ fn fetch_leased<'m>(
         }
     }
     assert_eq!(client.outcome(id), Some(Fetched::Complete));
+    settle(client, owner, control, net, RECEIPT_TURNS, turn);
     (leases, bytes)
 }
 
@@ -173,6 +176,7 @@ fn fetch_whole<'m>(
         }
     }
     assert_eq!(client.outcome(id), Some(Fetched::Complete));
+    settle(client, owner, control, net, RECEIPT_TURNS, turn);
     bytes
 }
 
@@ -250,9 +254,9 @@ fn episode() -> (Vec<Row>, Script) {
     let (b_storage, b_buffers, b_receive) = (storage(8), arena(8), pool());
     let (r_storage, rebound_receive, client_pool) = (storage(8), pool(), pool());
     let releases = [(); 3].map(|()| Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap());
-    let (a_client_end, a_owner_end, a_net) = network(64, 8384, 41, [Faults::default(); 2]);
-    let (b_client_end, b_owner_end, b_net) = network(64, 8384, 42, [Faults::default(); 2]);
-    let (r_client_end, r_owner_end, r_net) = network(64, 8384, 43, [Faults::default(); 2]);
+    let (a_client_end, a_owner_end, a_net) = network(64, 8400, 41, [Faults::default(); 2]);
+    let (b_client_end, b_owner_end, b_net) = network(64, 8400, 42, [Faults::default(); 2]);
+    let (r_client_end, r_owner_end, r_net) = network(64, 8400, 43, [Faults::default(); 2]);
     let mut rec = Recorder::new(1);
     let (mut owner_a, control_a) = start(
         &a_storage,
@@ -341,6 +345,14 @@ fn episode() -> (Vec<Row>, Script) {
     assert_eq!(bytes, served_object);
     assert!(client_b.retire(id));
     served(&mut rec, &b_storage, (SERVED, A), bytes);
+    settle(
+        &mut client_b,
+        &mut owner_b,
+        &control_b,
+        &b_net,
+        RECEIPT_TURNS,
+        &mut turn,
+    );
     drain(&mut owner_b, &control_b, &b_net, &mut turn);
     rec.release(share(1), Custodian::Storage);
     shares(&mut rec, &[&owner_a, &owner_b]);
@@ -907,7 +919,7 @@ fn held_readers() -> (Vec<Row>, Script) {
     let new = Recorder::content(READ, NEW, 0, 18_000);
     let (storage, buffers, receive, client_pool) = (storage(8), arena(8), pool(), pool());
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 44, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 44, [Faults::default(); 2]);
     let mut rec = Recorder::new(1);
     let (mut owner, control) = start(
         &storage,

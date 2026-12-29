@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 91 |
+| Revision | 96 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -86,7 +86,7 @@ the device acceptance record, so no hold stands on that record's refusal.
   all `null`, all remaining fields as in an unobserved entry for this shard and volume), which raises no
   `DeviceFailureHold`. For every other host the planner reads any entry of the host's last accepted report for the
   shard and active volume that is a device hold, at whatever tenure, but a sealed refusal of a restart whose check is
-  `bump` or `coverage`, a step of the store: the `host` of a row in state `Enrolling` (`enroll`), and on a row in
+  `bump`, `coverage` or `confirm`, a step of the store: the `host` of a row in state `Enrolling` (`enroll`), and on a row in
   state `NoCandidate` a host with a live attach or a pinned, fence-marked ended attach in the active volume's record
   (DEVICE-HOLD-GUARD) or every candidate left to the shard (`choose`). Another host's hold
   prints ahead of the owner's side, so a row can read this blocker beside an owner's entry that raises
@@ -106,7 +106,7 @@ the device acceptance record, so no hold stands on that record's refusal.
   | What the reads show | Where this step sends it |
   | --- | --- |
   | The shard record names another owner of the alarm's volume at the same generation, or holds a later generation | The page is stale: record the successor, confirm that its entry reads `serving`, and stop (the Deviation) |
-  | A host other than the owner holds: its entry for the shard and active volume reads `entries.phase` held and is a device hold other than a restart's sealed refusal at check `bump` or `coverage` | Record that host's entry and check and read its next reports, as the Deviation directs; the rows below are for the owner's entry |
+  | A host other than the owner holds: its entry for the shard and active volume reads `entries.phase` held and is a device hold other than a restart's sealed refusal at check `bump`, `coverage` or `confirm` | Record that host's entry and check and read its next reports, as the Deviation directs; the rows below are for the owner's entry |
   | The owner's entry reads `entries.flip` true | The Deviation of [RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard), which routes the state `RetirementRequested`; step D2 does not run |
   | The owner's entry for the active volume reads `entries.metadata` `unformatted`, or `first-format-held` fired on an entry of the active volume | [A volume whose first format is held back](RB-blocker.md#a-volume-whose-first-format-is-held-back) of RB-blocker: the zone loop keeps the shard with that owner; step D2 does not run, and open no provider case for it |
   | The owner's entry reads `entries.phase` withdrawn or parked | Its own route, by [RB-blocker step 2](RB-blocker.md#step-2-read-the-owners-recovery-fields) and [step 3](RB-blocker.md#step-3-open-the-section-of-the-check) |
@@ -136,7 +136,7 @@ the device acceptance record, so no hold stands on that record's refusal.
   here to the end of this Action are for the entry of the owner the shard record names: step L1, RB-blocker step 3, a held owner on a live host and step
   D2 each read the record's owner. The planner raises the blocker for another host as well, on any held entry of
   that host's last accepted report for the shard and active volume that is a device hold and no sealed refusal with
-  the check `bump` or `coverage`, a check
+  the check `bump`, `coverage` or `confirm`, a check
   `recorded-holder` of kind `lineage` included (`holds_device` and `device_hold` in
   `failover/zone_loop/plan.rs`). For a holding host other than the owner, read its entry and its check and record them
   as this step's first Deviation directs, whatever the owner's entry reads and before a route below leaves this
@@ -207,9 +207,9 @@ the device acceptance record, so no hold stands on that record's refusal.
   (DEVICE-HOLD), or reads that every remaining candidate holds (`choose`), each in `failover/zone_loop/plan.rs`.
   Each of the three reads a hold through one predicate (`holds_at_device`, same file): a device hold as the
   Target proof states it for the owner's entry, other than a held restart's diagnostic entry whose
-  `entries.recovery.check` reads `bump` or `coverage`, a step of the store behind the restart's first Report that
-  holds no device command. The guard reads the owner's entry by the same predicate. So a refusal at one of those
-  two checks, the owner's or another host's, stops no enrollment, withholds no step and leaves its host a
+  `entries.recovery.check` reads `bump`, `coverage` or `confirm`, a step of the store behind the restart's first
+  Report that holds no device command. The guard reads the owner's entry by the same predicate. So a refusal at one of
+  those three checks, the owner's or another host's, stops no enrollment, withholds no step and leaves its host a
   candidate, while the owner's row still prints this blocker for the owner's own (`device_hold`).
   The Action's routes, the Expected invariant and step D2 describe a held owner and do not apply to that host.
   Record the holding host, its entry and its check, and read that host's next reports: the row keeps the blocker while
@@ -337,9 +337,14 @@ the device acceptance record, so no hold stands on that record's refusal.
   answers in a way that no other sentence of this passage names, a `driver:` line that holds
   `no answer inside the read's bound` among them, confirms no cause and opens no provider case: escalate to
   `{escalation_owner}` with the entry and what the read printed. A read that a refusal in hand disagrees
-  with ends the same way, and its escalation carries both, the read and the refusal. Where the read shows a
-  record of this instance and boot and a `driver:` line that ends in `/vfio-pci`, this reader saw neither
-  cause, and the attach can still have met one: a mount over an ID's file in the owner's mount namespace
+  with ends the same way, and its escalation carries both, the read and the refusal. A `function:` line
+  that reads `another one than the bind moved` beside a `driver:` line that ends in `/vfio-pci` is a cause
+  on the host as well: the function that the bind moved left, and an attach refuses the one that stands
+  there (`IdentityPart::Instance`). Open no provider case, and take the
+  item on `AlreadyBound` of [RB-bind-volume step 3](RB-bind-volume.md#step-3-bind). Where the read shows a
+  record of this instance and boot, a `driver:` line that ends in `/vfio-pci` and no such `function:` line,
+  this reader saw none of the three
+  causes, and the attach can still have met one: a mount over an ID's file in the owner's mount namespace
   alone leaves the read as it is and the attach refusing the record as stale. Where no refusal is in hand,
   the two views cannot be held to each other: the read confirms no cause and opens no provider case, and its
   escalation to `{escalation_owner}` carries the entry and the read and says that no refusal was in hand.
@@ -925,7 +930,8 @@ of every device, and refuse with exit status 1 and the line
 `kestrike-bind: Marked: cell-unstopped holds this boot's id: a process may have taken this state directory's device in this boot, and no stop of it was proven; reboot the host before the next start`,
 with no driver file, no network state and no record written. An entry at a name
 `cell-unstopped.<pid>.aside` that holds this boot's id refuses the same way, and so does an entry that does
-not read as the mark of another boot. The mark of another boot bars neither command. The way on is the
+not read as the mark of another boot. The mark of another boot bars neither command. Start no
+`kestrike-soak` over a directory whose mark holds the running boot's id either: the soak reads no mark. The way on is the
 reboot and, behind it, the bind with `--earlier-boot`
 ([RB-bind-volume](RB-bind-volume.md#the-bind-at-boot)). Remove no
 entry `cell-unstopped` by hand inside that boot either, at its name or at a name `cell-unstopped.<pid>.aside`:
@@ -956,9 +962,11 @@ On a host that its configuration lists as one that may run with no IOMMU, an own
 devices reach, the arena and the native libraries' own, from named files in the pool of huge pages. They stand in
 `kestrike-held-<device>-<inode>` under the pool's directory (`hugepages` of its configuration), which is named by the
 numbers of the owner's state directory and holds one numbered directory for each start.
-A start that keeps no memory in such files, as a hosted client's, is refused ahead of the native library's start, with `<directory>: ... name the mount of the hugepage pool` in its line, where its
+A start through the crate's bring-up that keeps no memory in such files, as a hosted client's, is refused ahead of the native library's start, with `<directory>: ... name the mount of the hugepage pool` in its line, where its
 hugepage directory resolves to a `kestrike-held-` directory or to one below it, through a link as well, or does not resolve, since the library's
 start would unlink the files a killed owner left there: give it the pool's mount.
+Each start of a shipped program goes through that bring-up, whose environment stage makes the check (`Environment::initialize_placed`).
+The crate's public `Environment::initialize` makes the same check, ahead of the library's start.
 A start that ends with no device left in reach of memory removes its own. An owner whose process ended in any
 other way leaves its files, whether a start follows it or not: by SIGKILL, by the unit's stop timeout, by the kernel
 for want of memory, or by a crash. The kernel gives the pages of a standing file to no other process, and the
@@ -975,6 +983,10 @@ Three things follow for a person.
   with `code: OsCode(12)` or `code: OsCode(14)`, or `the dataplane did not start: Environment(` where the pages run
   out at the native library's own memory. Where files of an ended owner stand beside such a line, the reboot that
   [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot) asks for gives them back. A line that holds
+  `the dataplane did not start: Environment(Directory(` is the refusal of a hugepage directory that this section's
+  opening states, which no shortage causes and no reboot ends: its act is the directory. A line that holds
+  `Environment(Config)`, `Environment(Capture)`, `Environment(PreInit(`, `Environment(Core {` or
+  `Environment(AlreadyInitialized)` is no shortage either, and no file of the pool causes it. A line that holds
   `the dataplane did not start: Dma(` with `no IOMMU pins a huge page here` is another refusal, which no file of the
   pool causes: the host's kernel can move a huge page by itself, and
   [the bind runbook's section on such a host](RB-bind-volume.md#a-host-whose-kernel-can-move-its-huge-pages) has its
@@ -1033,7 +1045,8 @@ Three things follow for a person.
   of the mappings that the Expected invariant gives: no bind of the new boot stands; read the state of the
   unit `kestrike-bind.service` where the host has it, and take the bind to
   [the bind at boot](RB-bind-volume.md#the-bind-at-boot). The runs end with another status than 10 and
-  another line than that one: this section does not apply; read the status in the owner binary's usage text.
+  another line than that one: this section does not apply; read the status in the owner binary's usage text,
+  and the act for the line in [RB-activation](RB-activation.md)'s paragraph on a lab host's status 1.
 - **Retry or reconcile:** the supervisor repeats the start; the operator repeats the read behind the reboot.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the lines, the supervisor record's newest start and end, the shard record's reach and standby,

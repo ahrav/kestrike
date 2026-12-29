@@ -54,8 +54,8 @@ fn charged(limit: usize) -> Result<EngineBudget, String> {
 
 /// Two simulated peer links behind one transport.
 fn ends<'a>() -> Mux<'a> {
-    let (_, a, _) = network(4, 8384, 1, [Faults::default(); 2]);
-    let (_, b, _) = network(4, 8384, 2, [Faults::default(); 2]);
+    let (_, a, _) = network(4, 8400, 1, [Faults::default(); 2]);
+    let (_, b, _) = network(4, 8400, 2, [Faults::default(); 2]);
     Mux::new(vec![a, b])
 }
 

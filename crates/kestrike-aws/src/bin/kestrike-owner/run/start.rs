@@ -78,7 +78,7 @@ use std::sync::Arc;
 use kestrike::bind::supervise::frames;
 use kestrike::bind::{
     BootMarkRefusal, DEVICE_LOCKS, FreshRecords, Host, Mappings, Metadata, NodePages, NvmeBinding,
-    OwnerBudgets, OwnerLock, Seat, Seating, mappings_path,
+    OwnerBudgets, OwnerLock, Seat, Seating,
 };
 use kestrike::failover::assignment::Content;
 use kestrike::failover::attachments::InstanceId;
@@ -96,6 +96,7 @@ use kestrike::host::time_namespace::{self, Source};
 use kestrike::host::{HostGate, LabQualification};
 use kestrike::native::{Ended, MarkKeeper, bring_up, short_pool};
 use kestrike::net::OwnerConfig;
+use kestrike::soak::recorded_layout;
 use kestrike::storage::device::{MarkAhead, marked_ahead, quiet_boot};
 use kestrike::storage::{CpuSet, EngineBudget, LinuxPlatform, Storage};
 
@@ -288,7 +289,7 @@ pub(crate) fn on(
         entered: &|config, owner, (budgets, arena), (mut permitted, standing)| {
             permitted.insert(standing as usize);
             let permitted: Vec<u32> = permitted.cpus().map(|cpu| cpu as u32).collect();
-            let mapped = Mappings::read(&mappings_path(&config.state)).ok();
+            let mapped = Mappings::ruled_at(&config.state).ok();
             let controller = mapped.and_then(|mappings| mappings.nvme);
             let controller = controller.map(|nvme| nvme.bdf);
             let seating = Seating {
@@ -312,7 +313,7 @@ pub(crate) fn on(
 }
 
 pub(crate) fn mapped(state: &Path) -> Result<NvmeBinding, String> {
-    let mappings = Mappings::read(&mappings_path(state));
+    let mappings = Mappings::ruled_at(state);
     let mappings = mappings.map_err(|error| format!("the mappings: {error:?}"))?;
     (mappings.nvme).ok_or_else(|| "the mappings record no volume".to_owned())
 }
@@ -514,7 +515,12 @@ impl Start<'_> {
             Ok(entry) => entry,
             Err(failed) => return Err(self.ended(End::Failed, failed)),
         };
-        match Plan::starting(config, recovery, Some(&mapped)) {
+        let planned = match recorded_layout(&config.state, &mapped) {
+            Ok(Some(layout)) => Plan::recorded(config, recovery, Some(&mapped), &layout),
+            Ok(None) => Plan::starting(config, recovery, Some(&mapped)),
+            Err(failed) => return Err(self.ended(End::Failed, failed)),
+        };
+        match planned {
             Ok(plan) => Ok((mapped, plan)),
             Err(refused) => {
                 let line = format!(
@@ -583,6 +589,13 @@ impl Start<'_> {
         };
         for line in &seated.said {
             let _ = writeln!(self.err, "kestrike-owner: run: {line}");
+        }
+        if let Some((places, slots)) = plan.kept_tails() {
+            let _ = writeln!(
+                self.err,
+                "kestrike-owner: run: the engine budget holds the last bytes of a record for {places} of the \
+                 storage's {slots} slots"
+            );
         }
         let plan = match plan.seated(seated.recovery, seated.node) {
             Ok(plan) => plan,
