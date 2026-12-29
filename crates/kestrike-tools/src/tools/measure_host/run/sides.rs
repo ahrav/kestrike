@@ -42,6 +42,7 @@ pub(super) struct Run<'r> {
     pub(super) plan: Plan,
     pub(super) workload: Workload,
     pub(super) drives: Vec<Owner>,
+    pub(super) drive_bytes: Vec<u64>,
     pub(super) condition: String,
     pub(super) shape: (u64, u64),
     pub(super) raw_cpus: String,
@@ -188,6 +189,16 @@ impl Run<'_> {
         let made = made.ok_or(format!("the condition {record} ended with status {status}"));
         let (named, made) = made?;
         for at in 0..self.drives.len() {
+            let (bytes, swept) = (
+                made.number(&format!("drives.{at}.bytes"))?,
+                self.drive_bytes[at],
+            );
+            if bytes != swept {
+                let serial = &self.drives[at].serial;
+                return Err(format!(
+                    "the drive {serial} holds {bytes} bytes and its ceiling is of another size, {swept}"
+                ));
+            }
             let cache = made.text(&format!("drives.{at}.write_cache"))?;
             if self.asked.metric != Metric::Hit && cache != "write through" {
                 let serial = &self.drives[at].serial;

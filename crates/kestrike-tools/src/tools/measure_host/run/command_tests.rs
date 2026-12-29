@@ -47,6 +47,7 @@ fn ended(image: String) -> Result<Result<u8, String>, String> {
         shape: (32, 2),
         ahead_s: 50,
         span: SPAN,
+        drive_bytes: SPAN + 4096,
         boot: "b".to_owned(),
         condition: "fresh".to_owned(),
     };

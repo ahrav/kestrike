@@ -138,7 +138,7 @@ impl StandIn {
 fn machine(word: &str, serials: &[String], span: u64) -> String {
     let drives = serials.iter().map(|serial| {
         format!(
-            "{{\"serial\": \"{serial}\", \"nsid\": 1, \"span_bytes\": {span}, \
+            "{{\"serial\": \"{serial}\", \"nsid\": 1, \"bytes\": {span}, \"span_bytes\": {span}, \
              \"processor_queues\": [[2, 1], [3, 2]], \
              \"write_cache\": \"write through\"}}"
         )
@@ -254,6 +254,10 @@ impl Host for StandIn {
             (_, "ahead") => (format!("_us\": {end}"), "_us\": 1".to_owned()),
             (_, "behind") => (format!("_us\": {end}"), format!("_us\": {}", u64::MAX)),
             (_, "write back") => ("write through".to_owned(), "write back".to_owned()),
+            (_, "resized") => (
+                format!("\"bytes\": {span}"),
+                format!("\"bytes\": {}", span + 4096),
+            ),
             (_, "unstated") => ("fio_start_us".to_owned(), "fio_starts".to_owned()),
             (_, "refused") => ("\"exit\": 0".to_owned(), "\"exit\": 1".to_owned()),
             (_, "idle") => {
@@ -548,6 +552,7 @@ fn ran_of(
         host,
         workload: kind.clone(),
         drives: (0..drives).map(drive).collect(),
+        drive_bytes: vec![host.span.get(); drives as usize],
         condition: "fresh".to_owned(),
         shape: (32, 2),
         raw_cpus: if made.is_some() { "0-3" } else { "2-5" }.to_owned(),
@@ -857,17 +862,26 @@ fn a_side_that_failed_is_never_whole_and_the_run_goes_on() {
 
 #[test]
 fn a_condition_that_no_side_can_rest_on_ends_the_run_ahead_of_that_side() {
-    for (metric, fault, why) in [
-        (Metric::Hit, "ahead", "outside its run"),
-        (Metric::Hit, "behind", "outside its run"),
-        (Metric::Hit, "refused", "ended with status 1"),
-        (Metric::Fill, "write back", "DRIVE0 reports write back"),
+    let (first, again) = ("condition", "raw-1-condition");
+    for (metric, record, fault, why) in [
+        (Metric::Hit, again, "ahead", "outside its run"),
+        (Metric::Hit, again, "behind", "outside its run"),
+        (Metric::Hit, again, "refused", "ended with status 1"),
+        (
+            Metric::Fill,
+            again,
+            "write back",
+            "DRIVE0 reports write back",
+        ),
+        (Metric::Hit, first, "resized", "ceiling is of another size"),
+        (Metric::Hit, again, "resized", "ceiling is of another size"),
     ] {
         let scratch = Scratch::new("measure-host-run-condition");
-        let host = StandIn::faulty("raw-1-condition", fault);
+        let host = StandIn::faulty(record, fault);
         let ended = ran(&host, &scratch.0, metric, Load::Half, 1).expect_err(fault);
         assert!(ended.contains(why), "{fault}: {ended}");
-        assert_eq!(*host.log.borrow(), ["condition", "condition again"]);
+        let made = if record == first { 1 } else { 2 };
+        assert_eq!(*host.log.borrow(), ["condition", "condition again"][..made]);
     }
 }
 

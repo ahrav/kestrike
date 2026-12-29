@@ -32,6 +32,7 @@ pub(super) struct Swept {
     pub(super) shape: (u64, u64),
     pub(super) ahead_s: u64,
     pub(super) span: u64,
+    pub(super) drive_bytes: u64,
     pub(super) boot: String,
     pub(super) condition: String,
 }
@@ -76,7 +77,8 @@ fn swept(path: &Path, serial: &str, metric: Metric, sizes: &str) -> Result<Swept
     if span == 0 || span % (1 << 30) != 0 {
         return refused(format!("its span of {span} bytes is no whole count of GiB"));
     }
-    if sweep.number("drives.0.bytes")? < span.saturating_add(BEHIND_BYTES) {
+    let drive_bytes = sweep.number("drives.0.bytes")?;
+    if drive_bytes < span.saturating_add(BEHIND_BYTES) {
         let why =
             format!("its span leaves the owner under {BEHIND_BYTES} bytes of the drive behind it");
         return refused(why);
@@ -92,6 +94,7 @@ fn swept(path: &Path, serial: &str, metric: Metric, sizes: &str) -> Result<Swept
         shape,
         ahead_s: sweep.number(&format!("{rung}.load_ahead_s"))?,
         span,
+        drive_bytes,
         boot: sweep.text("boot_id")?.to_owned(),
         condition,
         bytes,
