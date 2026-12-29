@@ -121,6 +121,10 @@ The comparison is by bytes: on a state directory that folds case, a kept name sp
 check and is the operator's to keep out as well. A kept name's staging suffix .tmp is read as the build's
 record writer reads a staging name: in any ASCII case, past bytes outside ASCII and ahead of trailing periods
 in a build of the later tree, and as the literal .tmp in the start form, whose writer stages at that name alone.
+A staging name at which the acquisition of the owner lock removes a file is a kept name as well, compared byte
+for byte as it is spelled: mappings.tmp, authority.tmp, and authority-refused- or authority-unconfirmed- with 64
+lowercase hexadecimal digits and .tmp. The start form holds none by that rule, since its acquisition removes no
+file at one; mappings.tmp stays a kept name in it, as the staging name of mappings.
 Limits, the judge's own: a samples file of at most 8 GiB; a workload or targets file of at most 1 MiB;
 at most 2^25 rows of one measure. A workload is refused here where sizes.population_objects, or
 rates.requests_per_second times durations.steady_s or times durations.restart_span_s, is above 2^25,
@@ -153,8 +157,9 @@ a regular file of at most 1 MiB,
 its last name no symbolic link, that holds one JSON object
 with exactly the members read_ops, read_commands, read_ahead, buffer_bytes, table_depth and metadata_commands,
 and optionally write_join, each a whole number of digits inside its type (u32, u32, u8, u32, u16, u32, u32); an
-absent write_join reads 0. A tenure's plan takes read_ops, read_commands, read_ahead, metadata_commands and
-write_join, and each of its recovery limits holds at least one read window:
+absent write_join reads 0; and optionally best_fit and hold_full, each true or false, an absent one false. A
+tenure's plan takes read_ops, read_commands, read_ahead, metadata_commands,
+write_join, best_fit and hold_full, and each of its recovery limits holds at least one read window:
 buffer_bytes, at most 256 KiB, in, and 24 times that out; a warm plan's limits hold the smaller of 16 and
 table_depth such windows, beside two guards in. The read, receive and maintenance pools hold buffers of
 buffer_bytes, the read pool the larger of read_ops * (1 + read_ahead) and 4, plus 4, the receive pool twice that,

@@ -497,7 +497,8 @@ fn a_flip_and_a_retirement_between_a_pair_s_shard_first_answers_end_the_tenure_d
 
 #[test]
 fn a_takeover_ends_a_step_by_need_at_its_write_and_the_next_view_deposes() {
-    use super::step_tests::{Churn, wide};
+    use super::step_tests::{Churn, plan_reserve_in_small, wide};
+    let _reserve = plan_reserve_in_small();
     staged_over(warm_volume_certified(0), |mut stage| {
         designate(&stage.store, Some(b_host()));
         let stepping = crate::storage::checkpoint::SuffixBounds { step: 16, ..wide() };

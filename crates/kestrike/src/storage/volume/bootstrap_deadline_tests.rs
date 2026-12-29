@@ -2147,32 +2147,42 @@ fn a_loss_the_pick_behind_the_overdue_reading_reads_ends_the_bootstrap_lost() {
 
 #[test]
 fn a_loss_behind_the_overdue_reading_of_an_atomic_scan_leaves_slot_b_unreadable() {
-    let (storage, arena) = (plain(2), arena());
-    let (disk, control) = over(&media(MEDIA));
-    at(&storage, Some(T0));
-    let authority = ServingAuthority::fixture().labeled(Labeled::Unlabeled);
-    let mut volume = attach_with(&storage, &arena, disk, authority);
-    let _held = hold_first(&mut volume, &control, |volume, _, submitted| {
-        submitted.reads && matches!(volume.metadata.phase, Phase::Scan { .. })
+    let [held, lost] = [false, true].map(|loss| {
+        let (storage, arena) = (plain(2), arena());
+        let (disk, control) = over(&media(MEDIA));
+        at(&storage, Some(T0));
+        let authority = ServingAuthority::fixture().labeled(Labeled::Unlabeled);
+        let mut volume = attach_with(&storage, &arena, disk, authority);
+        let _held = hold_first(&mut volume, &control, |volume, _, submitted| {
+            submitted.reads && matches!(volume.metadata.phase, Phase::Scan { .. })
+        });
+        assert_eq!(
+            volume.metadata.area.block_write(),
+            BlockWrite::Atomic,
+            "premise: the held read stands in the scan of an area admitted atomic"
+        );
+        first_check(&mut volume, &control);
+        at(&storage, Some(T0 + BOUND + 1));
+        let fired = Rc::new(Cell::new(false));
+        let (gone, hook) = (control.clone(), Rc::clone(&fired));
+        IN_SAMPLE.with(|slot| {
+            slot.set(Some(Box::new(move || {
+                if loss {
+                    gone.set_gone();
+                }
+                hook.set(true);
+            })))
+        });
+        tick(&mut volume, &control);
+        (end(ended(&storage, &volume)), volume.lost, fired.get())
     });
     assert_eq!(
-        volume.metadata.area.block_write(),
-        BlockWrite::Atomic,
-        "premise: the held read stands in the scan of an area admitted atomic"
+        held,
+        (HELD, false, true),
+        "premise: with no loss the pick behind the overdue reading has room, returns nothing and reads the device drained, so the same tick ends the open held"
     );
-    first_check(&mut volume, &control);
-    at(&storage, Some(T0 + BOUND + 1));
-    let fired = Rc::new(Cell::new(false));
-    let (gone, hook) = (control.clone(), Rc::clone(&fired));
-    IN_SAMPLE.with(|slot| {
-        slot.set(Some(Box::new(move || {
-            gone.set_gone();
-            hook.set(true);
-        })))
-    });
-    tick(&mut volume, &control);
     assert_eq!(
-        (end(ended(&storage, &volume)), volume.lost, fired.get()),
+        lost,
         (
             (
                 MetadataOutcome::SlotUnreadable { slot: Slot::B },
@@ -3795,6 +3805,42 @@ fn the_reserving_doubles_unrung_mode_rings_a_command_at_its_own_drivers_next_pic
         (2, vec![tokens[2], tokens[3]]),
         "released by the case, the rung write posts as well and the next pick delivers both"
     );
+}
+
+#[test]
+fn the_reserving_double_s_ring_sends_its_device_the_commands_its_unrung_mode_kept_and_counts_them()
+{
+    use super::super::device::{DeviceRange, DmaRange};
+    use super::super::volume_fixture::{BUFFER, device_with};
+    use super::gate_fixture::{own, registry, reserving_as};
+    let mut pages = [[0u8; 4096]; 2];
+    let memory: [DmaRange; 2] = std::array::from_fn(|n| {
+        DmaRange::new(std::ptr::NonNull::from(&mut pages[n]).cast(), 0, 4096)
+    });
+    let device = DeviceRange::new(0, 4096).unwrap();
+    let shared = registry();
+    let (disk, control) = device_with(7, BUFFER);
+    let mut driver = reserving_as(disk, &shared, own(), 10);
+    driver.admit_medium(&crate::storage::Fenced::assumed_for(own()));
+    shared.borrow_mut().unrung = true;
+    let tokens = [1, 2].map(CommandToken::from_raw);
+    // SAFETY: `pages[0]` backs this read alone, no reference to `pages` is live, and the page outlives `driver`.
+    unsafe { driver.submit_read(tokens[0], device, memory[0]) }
+        .expect("premise: the driver accepts a read");
+    // SAFETY: `pages[1]` backs this write alone, no reference to `pages` is live, and the page outlives `driver`.
+    unsafe { driver.submit_write(tokens[1], device, memory[1]) }
+        .expect("premise: the driver accepts a write");
+    assert_eq!(
+        control.unrung(),
+        tokens,
+        "premise: both commands are unrung"
+    );
+    assert_eq!(
+        (driver.ring(), control.unrung()),
+        (2, Vec::new()),
+        "the ring reaches the device, which holds no unrung command behind it"
+    );
+    assert_eq!(driver.ring(), 0, "a second ring finds nothing kept");
 }
 
 #[test]

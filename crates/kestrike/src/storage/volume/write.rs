@@ -24,8 +24,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::super::allocation::AllocationId;
 use super::super::device::{
-    Buffer, Disk, Failure, IO_UNIT, PoolExhausted, PoolKind, PutClass, ReadShare, Refusal,
-    RefusalReason, Rejected, SMALL_EXTENT, SubmitRefusal, Terminal,
+    Buffer, Disk, Failure, IO_UNIT, LIST_HOLDS, ListRun, Listing, NicHold, PoolExhausted, PoolKind,
+    PutClass, ReadShare, Refusal, RefusalReason, Rejected, SMALL_EXTENT, SubmitRefusal, Terminal,
 };
 use super::super::extent::ExtentLocator;
 use super::super::fill::{self, FillSerial};
@@ -75,6 +75,102 @@ impl EndedSets {
 pub(crate) struct WriteSet {
     pub(crate) slot: u32,
     pub(crate) generation: u64,
+}
+
+pub(super) struct Lending<'a> {
+    pairs: Box<[Pair<'a>]>,
+    of: Box<[u16]>,
+    live: u32,
+}
+
+struct Pair<'a> {
+    runs: [ListRun<'a>; 2],
+    set: Option<WriteSet>,
+}
+
+const NO_PAIR: u16 = u16::MAX;
+
+impl Lending<'_> {
+    /// Each run reserves one `NicHold` per whole `chunk` in `write_max`, up to `LIST_HOLDS`, when `write_join == 0`, `chunk > 0`, and at least two chunks fit. Otherwise its capacity is zero.
+    pub(super) fn pieces(write_max: u32, chunk: u32, write_join: u32) -> usize {
+        let pieces = write_max.checked_div(chunk).unwrap_or(0) as usize;
+        match write_join == 0 && pieces >= 2 {
+            true => pieces.min(LIST_HOLDS),
+            false => 0,
+        }
+    }
+
+    fn pairs(fills: usize, pieces: usize) -> usize {
+        match pieces {
+            0 => 0,
+            _ => fills.min(usize::from(NO_PAIR) - 1),
+        }
+    }
+
+    fn slots(write_sets: u32, pairs: usize) -> usize {
+        match pairs {
+            0 => 0,
+            _ => write_sets as usize,
+        }
+    }
+
+    pub(super) fn bytes(write_sets: u32, fills: usize, pieces: usize) -> usize {
+        let pairs = Self::pairs(fills, pieces);
+        let run = ListRun::heap_bytes(pieces);
+        let slots = Self::slots(write_sets, pairs);
+        pairs
+            .saturating_mul(size_of::<Pair<'_>>().saturating_add(run.saturating_mul(2)))
+            .saturating_add(slots.saturating_mul(size_of::<u16>()))
+    }
+
+    pub(super) fn new(write_sets: u32, fills: usize, pieces: usize) -> Self {
+        let pair = || Pair {
+            runs: [
+                ListRun::with_capacity(pieces),
+                ListRun::with_capacity(pieces),
+            ],
+            set: None,
+        };
+        let pairs: Box<[Pair<'_>]> = (0..Self::pairs(fills, pieces)).map(|_| pair()).collect();
+        let slots = Self::slots(write_sets, pairs.len());
+        Lending {
+            pairs,
+            of: vec![NO_PAIR; slots].into_boxed_slice(),
+            live: 0,
+        }
+    }
+}
+
+impl<'a> Lending<'a> {
+    fn pair(&self, set: WriteSet) -> Option<usize> {
+        let pair = usize::from(*self.of.get(set.slot as usize)?);
+        (self.pairs.get(pair)?.set == Some(set)).then_some(pair)
+    }
+
+    fn release(&mut self, pair: usize) {
+        let held = &mut self.pairs[pair];
+        if let Some(set) = held.set.take() {
+            held.runs.iter_mut().for_each(ListRun::clear);
+            self.of[set.slot as usize] = NO_PAIR;
+            self.live -= 1;
+        }
+    }
+
+    fn take(&mut self, set: WriteSet) -> Option<usize> {
+        if let Some(pair) = self.pair(set) {
+            return Some(pair);
+        }
+        let slot = set.slot as usize;
+        let stale = usize::from(*self.of.get(slot)?);
+        if stale < self.pairs.len() {
+            self.release(stale);
+        }
+        let pair = self.pairs.iter().position(|pair| pair.set.is_none())?;
+        self.pairs[pair].set = Some(set);
+        self.of[slot] = pair as u16;
+        self.live += 1;
+        Some(pair)
+    }
 }
 
 /// A write set's progress in units of every extent of the fill's object:
@@ -489,13 +585,31 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// Acquires a buffer for the first fill segment. `units` counts the entire extent.
     pub(crate) fn acquire_fill_buffer(&self, units: u32) -> Result<Buffer<'a>, PoolExhausted> {
-        let pools = self.table.pools();
-        let small = pools.report(PoolKind::ReceiveSmall).buffer_len >= SMALL_EXTENT;
         let kind = match PutClass::of(u64::from(units) * IO_UNIT as u64) {
-            PutClass::Small if small => PoolKind::ReceiveSmall,
+            PutClass::Small if self.stages_small() => PoolKind::ReceiveSmall,
             PutClass::Small | PutClass::Large => PoolKind::ReceiveWrite,
         };
-        pools.acquire_unclaimed(kind)
+        self.table.pools().acquire_unclaimed(kind)
+    }
+
+    fn stages_small(&self) -> bool {
+        let (_, small) = self.table.pools().pool(PoolKind::ReceiveSmall).span();
+        small.buffer_len >= SMALL_EXTENT
+    }
+
+    pub(crate) fn fill_records(&self) -> usize {
+        self.storage.fill_records
+    }
+
+    pub(crate) fn fill_buffers(&self) -> (u32, Option<u32>) {
+        let pools = self.table.pools();
+        let live = |kind| {
+            let pool = pools.report(kind);
+            (pool.count - pool.retired, pool.buffer_len)
+        };
+        let ((write, _), (small, small_len)) =
+            (live(PoolKind::ReceiveWrite), live(PoolKind::ReceiveSmall));
+        (write, (small_len >= SMALL_EXTENT).then_some(small))
     }
 
     /// Begins the write set of the fill that owns `id`'s object of `units` units, whose first extent is `locator` and whose attempt record is `attempt` under `serial`.
@@ -570,7 +684,102 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         buffer: Buffer<'a>,
         offset_units: u32,
     ) -> Result<(), (Buffer<'a>, Refusal)> {
-        self.write_segment(set, buffer, offset_units, true)
+        self.write_segment(set, buffer, offset_units, true, None)
+    }
+
+    /// A full run returns `Err(piece)` with `piece` unchanged, even when `pad` is true. When the run has room and `pad` is true, `lend` returns `Err(piece)` if [`NicHold::pad_back`] fails.
+    pub(crate) fn lend(
+        &mut self,
+        set: WriteSet,
+        run: usize,
+        piece: NicHold<'a>,
+        pad: bool,
+    ) -> Result<(), NicHold<'a>> {
+        if self.writes.get(set.slot, set.generation).is_none() {
+            return Err(piece);
+        }
+        if self.lending.pair(set).is_none()
+            && self.lending.live as usize == self.lending.pairs.len()
+        {
+            self.return_ended_lent();
+        }
+        let Some(pair) = self.lending.take(set) else {
+            return Err(piece);
+        };
+        let run = &mut self.lending.pairs[pair].runs[run];
+        let listed = match pad {
+            true => self.table.list_padded(run, piece),
+            false => self.table.list(run, piece),
+        };
+        listed.map_err(|(piece, _)| piece)
+    }
+
+    /// `lent_run` returns `None` if the slot and generation identify no live write set or if `set` has no lending pair.
+    pub(crate) fn lent_run(&mut self, set: WriteSet, run: usize) -> Option<Listing<'_, 'a>> {
+        self.writes.get(set.slot, set.generation)?;
+        let pair = self.lending.pair(set)?;
+        Some(self.table.listing(&mut self.lending.pairs[pair].runs[run]))
+    }
+
+    /// `front` returns `true` when the first piece of `set`'s first run accepts `header` into its front pad and extends to cover it. A missing pair or empty first run yields `false`.
+    pub(crate) fn front(&mut self, set: WriteSet, header: &[u8]) -> bool {
+        let Some(pair) = self.lending.pair(set) else {
+            return false;
+        };
+        (self.table).front(&mut self.lending.pairs[pair].runs[0], header)
+    }
+
+    /// `fronts` returns `true` if `set` has no pair, the first run's pending header length is zero, or its first reference accepts a header of that length.
+    pub(crate) fn fronts(&self, set: WriteSet) -> bool {
+        let pair = self.lending.pair(set);
+        pair.is_none_or(|pair| self.lending.pairs[pair].runs[0].fronts())
+    }
+
+    pub(crate) fn unlend(&mut self, set: WriteSet, run: usize, buffer: &mut Buffer<'a>, at: usize) {
+        let Some(pair) = self.lending.pair(set) else {
+            unreachable!("a segment with a lent run belongs to a write set that holds a pair")
+        };
+        let mut at = at;
+        let run = &mut self.lending.pairs[pair].runs[run];
+        self.report.write_lists_copied += u64::from(!run.is_empty());
+        for hold in run.drain() {
+            let bytes = hold.bytes();
+            buffer.bytes_mut()[at..at + bytes.len()].copy_from_slice(bytes);
+            at += bytes.len();
+        }
+    }
+
+    pub(super) fn return_ended_lent(&mut self) {
+        let mut held = self.lending.live;
+        for pair in 0..self.lending.pairs.len() {
+            if held == 0 {
+                break;
+            }
+            let Some(set) = self.lending.pairs[pair].set else {
+                continue;
+            };
+            held -= 1;
+            let live = (self.writes.get(set.slot, set.generation)).is_some_and(|record| {
+                !fill::ended(record.attempt.load(Ordering::Relaxed), record.serial)
+            });
+            if !live {
+                self.lending.release(pair);
+            }
+        }
+    }
+
+    pub(crate) fn write_list(
+        &mut self,
+        set: WriteSet,
+        buffer: Buffer<'a>,
+        offset_units: u32,
+        (run, head, tail): (usize, u32, std::ops::Range<u32>),
+    ) -> Result<(), (Buffer<'a>, Refusal)> {
+        let Some(pair) = self.lending.pair(set).filter(|_| self.write_join == 0) else {
+            return Err((buffer, Refusal::Unaligned));
+        };
+        let listed = (pair, run, head, tail);
+        self.write_segment(set, buffer, offset_units, true, Some(listed))
     }
 
     pub(crate) fn write_empty_record(
@@ -578,7 +787,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         set: WriteSet,
         buffer: Buffer<'a>,
     ) -> Result<(), (Buffer<'a>, Refusal)> {
-        self.write_segment(set, buffer, 0, false)
+        self.write_segment(set, buffer, 0, false, None)
     }
 
     fn write_segment(
@@ -587,6 +796,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         buffer: Buffer<'a>,
         offset_units: u32,
         ordered: bool,
+        listed: Option<(usize, usize, u32, std::ops::Range<u32>)>,
     ) -> Result<(), (Buffer<'a>, Refusal)> {
         // At `write_join` 0 the room is read here, ahead of the set's borrow: `write_room` reads no write set. At a nonzero `write_join` a segment sent as its own command reads the room behind the flush and its checks, and a joined segment leaves the room to `join_at`.
         let mut room = if self.write_join == 0 {
@@ -684,7 +894,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             ));
         }
         let remaining = (record.extent_units - offset_units) as usize * IO_UNIT;
-        let len = remaining.min(self.write_max as usize) as u32;
+        let max = self.write_max as usize;
+        let room = max - (offset_units as usize * IO_UNIT) % max;
+        let len = remaining.min(room) as u32;
         let Some(range) = self.descriptor.device_range(
             record.start_unit,
             u64::from(offset_units) * IO_UNIT as u64,
@@ -708,7 +920,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.unwound_writes += 1;
         self.write_held += 1;
         let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
-        let result = self.table.submit_write(buffer, range);
+        self.table.write_lane(Some((set.slot, set.generation)));
+        let (result, listed) = match listed {
+            None => (self.table.submit_write(buffer, range), false),
+            Some((pair, run, head, tail)) => {
+                let holds = &mut self.lending.pairs[pair].runs[run];
+                let result = (self.table).submit_write_list(buffer, head, holds, tail, range);
+                (result, true)
+            }
+        };
+        self.table.write_lane(None);
         withdrawal.returned();
         self.unwound_writes -= 1;
         match result {
@@ -723,6 +944,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 }
                 self.report.writes_submitted += 1;
                 self.report.write_members += 1;
+                self.report.write_lists += u64::from(listed);
                 self.order.sent(&self.report);
                 self.recovery.submitted_write(&self.storage.readiness);
                 self.count_turn_write();
@@ -835,6 +1057,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             units,
             start: range.start(),
         };
+        self.adjoining = joined.is_some() || self.segment_end == range.start();
+        self.segment_end = range.end();
         if let Some(index) = joined {
             let run = &mut self.runs[index as usize];
             let Some(held) = run.buffer.as_mut() else {
@@ -944,13 +1168,17 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.flush_open_runs(true)
     }
 
-    /// At flush start, `held_run` returns the newest run when its state is `Open`, it holds fewer than `write_join` bytes, and at least [`HOLD_WRITES`] write commands are outstanding at the device. `write_held` less the length of `open_runs` counts those commands.
+    /// A flush keeps the newest run open if its state is `RunState::Open`, it holds fewer than `write_join` bytes, and the device meets the hold threshold. With `hold_full` false, the device must have at least [`HOLD_WRITES`] outstanding writes. With `hold_full` true, the device must have at least one outstanding write, `adjoining` must be true, and [`write_room`](Self::write_room) must return zero. `write_held.saturating_sub(open_runs.len() as u32)` counts outstanding device writes.
     fn held_run(&self) -> Option<u32> {
         let &index = self.open_runs.back()?;
         let run = &self.runs[index as usize];
         let at_device = (self.write_held).saturating_sub(self.open_runs.len() as u32);
-        (run.state == RunState::Open && run.len < self.write_join && at_device >= HOLD_WRITES)
-            .then_some(index)
+        let stands = if self.storage.hold_full {
+            self.adjoining && at_device >= 1 && self.write_room() == 0
+        } else {
+            at_device >= HOLD_WRITES
+        };
+        (run.state == RunState::Open && run.len < self.write_join && stands).then_some(index)
     }
 
     /// [`flush_runs`](Self::flush_runs) calls `flush_open_runs` only when `open_runs` holds at least one run.
@@ -1314,6 +1542,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// Frees a set with nothing outstanding; a set with a command outstanding stays until its last terminal.
     pub(crate) fn end_fill(&mut self, set: WriteSet) {
+        if let Some(pair) = self.lending.pair(set) {
+            self.lending.release(pair);
+        }
         if self
             .writes
             .get(set.slot, set.generation)
@@ -1381,6 +1612,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     pub(crate) fn tag_write(&mut self, set: WriteSet, tag: u16) -> bool {
         let record = self.writes.get_mut(set.slot, set.generation);
+        let record = record.filter(|_| tag != UNTAGGED);
         record.map(|record| record.tag = tag).is_some()
     }
 
