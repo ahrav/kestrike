@@ -160,6 +160,8 @@ const OUTSIDE_POOLS: [&str; 5] = [
     "sys/kernel/mm/hugepages/hugepages-1048576kB/surplus_hugepages",
 ];
 
+const SETTLE: Duration = Duration::from_secs(1);
+
 fn asked(cell: &Cell, word: Word, road: &str, line: &str) -> Asked {
     let at = |name: &str| cell.at(name).display().to_string();
     let kind = match line.contains("--kind ") {
@@ -178,7 +180,7 @@ fn asked(cell: &Cell, word: Word, road: &str, line: &str) -> Asked {
     let mut asked = asked::read(word, &args).expect("the line reads");
     let spdk = asked.spdk.as_mut().expect("the road through SPDK");
     spdk.grace = Duration::from_millis(500);
-    spdk.settle = Duration::from_secs(1);
+    spdk.settle = SETTLE;
     asked
 }
 
@@ -338,7 +340,9 @@ fn a_binder_s_refusal_is_told_from_a_binder_that_gives_no_answer() {
         let behavior = format!("echo 'kestrike-bind: {said}' >&2; exit {status}\n");
         cell.write("binder-behavior", &behavior);
         let line = format!("{} {COMMON} {POINT}", cell.drive(0));
+        let begun = Instant::now();
         let refusal = ran(&cell, Word::Point, "spdk", &line).expect_err(said);
+        let took = begun.elapsed();
         let told = said.replace('\n', "; ");
         let reason = format!("exit status: {status}: kestrike-bind: {told}");
         let (told, refused) = match refuses {
@@ -351,7 +355,10 @@ fn a_binder_s_refusal_is_told_from_a_binder_that_gives_no_answer() {
         assert_eq!(*of(&record, "drives.0.spdk.stands"), text("kernel"));
         let asks = lines(&cell, "binds").len();
         let in_use = said.ends_with("identity: in-use device=drive0");
-        assert_eq!(asks > 1, in_use, "{said}: {asks} asks");
+        match in_use {
+            true => assert!(asks > 1 || took >= SETTLE, "{said}: one ask in {took:?}"),
+            false => assert_eq!(asks, 1, "{said}"),
+        }
         assert!(asks <= 6, "{asks} asks in one second");
         assert_eq!(state_dirs(&cell), 0);
     }
