@@ -143,7 +143,7 @@ the run, it reads the slots that start in one stretch of the volume, at most
 writes of the evicted objects come on top.
 
 Maintenance runs once in each turn of the owner, and a turn's call takes at
-most 4 times the storage's least work on `nvme`, 6 times on `hdd` and the least on
+most 4 times the storage's least work on `nvme`, 6 times on `hdd` and 2 times on
 `ebs`. A call with nothing to do spends nothing. The figure matters where
 readers come back to most of what is stored. A get marks the object it
 reads. The eviction hand clears a mark and passes on, so an object that was

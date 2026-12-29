@@ -411,7 +411,8 @@ fn with_no_rate_stated_each_kind_keeps_its_shape_and_its_counts_where_its_row_do
                     maintain: match kind {
                         Some(DeviceKind::Nvme) => 4,
                         Some(DeviceKind::Hdd) => 6,
-                        Some(DeviceKind::Ebs) | None => 1,
+                        Some(DeviceKind::Ebs) => 2,
+                        None => 1,
                     },
                 };
                 assert_eq!(derived, Ok(today), "{kind:?} at {transfer} and {queue}");

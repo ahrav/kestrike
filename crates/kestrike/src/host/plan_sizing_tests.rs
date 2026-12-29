@@ -878,14 +878,15 @@ fn the_sizing_page_states_the_plan_s_figures() {
     };
     assert_eq!(
         [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd].map(work),
-        [1, 4, 6],
+        [2, 4, 6],
         "a turn's maintenance work on each kind, in multiples of the storage's least"
     );
     page.states(&format!(
         "Maintenance runs once in each turn of the owner, and a turn's call takes at most {} times the \
-         storage's least work on `nvme`, {} times on `hdd` and the least on `ebs`.",
+         storage's least work on `nvme`, {} times on `hdd` and {} times on `ebs`.",
         work(DeviceKind::Nvme),
-        work(DeviceKind::Hdd)
+        work(DeviceKind::Hdd),
+        work(DeviceKind::Ebs)
     ));
     page.states(&format!(
         "An owner short of room, with fewer than half its floor of free slots or of free units left or no free \

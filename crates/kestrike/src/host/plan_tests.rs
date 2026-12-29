@@ -180,10 +180,10 @@ fn the_plan_of_the_lab_configuration_initializes_its_storage_and_validates_its_a
     let owner = plan.owner(&storage);
     let owner = owner.expect("the plan's caps over its own storage");
     assert!(storage.maintain_minimum() > 0);
-    assert_eq!(plan.shaped().maintain, 1, "the row of `ebs`");
+    assert_eq!(plan.shaped().maintain, 2, "the row of `ebs`");
     assert_eq!(
         owner.maintain_work,
-        storage.maintain_minimum(),
+        2 * storage.maintain_minimum(),
         "the caps fund a turn with the row's multiple of the storage's least"
     );
     let mut fourfold = plan.clone();
@@ -961,7 +961,7 @@ fn a_start_with_no_rate_holds_the_ebs_shape_of_16_commands_and_one_that_states_a
         puts: 4,
         small_puts: 0,
         open_writes: 13,
-        maintain: 1,
+        maintain: 2,
     };
     let ebs = mapped(DeviceKind::Ebs);
     for entry in [None, Some(&ebs)] {
@@ -8378,11 +8378,13 @@ fn an_eviction_a_replacement_and_an_expiry_on_a_full_cache_each_leave_it_inside_
     let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (1, false), script);
     assert_eq!(exit, Exit::Stopped);
     assert_eq!(ends, [UploadOutcome::Published; 10]);
+    // The seventh object evicts one, its replacement evicts none, the eighth evicts one, and the ninth takes
+    // the place of the eighth, which expired.
     let rests = [
         (6, 64, 0, 1, 0),
-        (5, 65, 0, 2, 0),
+        (6, 64, 0, 1, 0),
         (6, 64, 0, 2, 0),
-        (6, 64, 0, 3, 0),
+        (6, 64, 0, 2, 1),
     ];
     assert_eq!(reads, rests);
     let served = [
@@ -11450,21 +11452,24 @@ fn a_full_owner_of_1_000_000_keys_runs_each_maintenance_call_to_its_last_stage_b
 fn a_full_owner_whose_1_000_000_residents_were_each_read_makes_room_inside_a_put_s_wait() {
     use crate::storage::{Maintained, WorkBudget};
     const TURN_US: u64 = 20;
-    const TURNS: u64 = 12_000;
-    // The fills that arrive in 1,000 turns, and whether the storage's least funds a turn's maintenance in
-    // place of the plan's work.
-    for (fills, least) in [(550_u64, false), (1_754, true)] {
+    // The kind of the plan, the fills that arrive in 1,000 turns, whether the storage's least funds a turn's
+    // maintenance in place of the plan's work, the calls that bring the fill to rest, and the turns.
+    for (kind, fills, least, rests, turns) in [
+        (DeviceKind::Nvme, 550_u64, false, 4_000, 12_000_u64),
+        (DeviceKind::Nvme, 1_754, true, 4_000, 12_000),
+        (DeviceKind::Ebs, 320, false, 12_000, 24_000),
+    ] {
         let sized = |volume_bytes| Config {
             keys_max: 1_000_000,
             volume_bytes,
             ..configured()
         };
-        let prefix = planned_on(&sized(1 << 30), DeviceKind::Nvme)
+        let prefix = planned_on(&sized(1 << 30), kind)
             .expect("the keys plan")
             .layout()
             .units;
         let config = sized((prefix + 2_200_000) * IO_UNIT as u64);
-        let plan = planned_on(&config, DeviceKind::Nvme).expect("the sizing plans");
+        let plan = planned_on(&config, kind).expect("the sizing plans");
         let storage = plan.storage(TestPlatform::heap(4096));
         let storage = storage.expect("the storage initializes");
         set_clock(&storage, &[Some(1)]);
@@ -11490,7 +11495,7 @@ fn a_full_owner_whose_1_000_000_residents_were_each_read_makes_room_inside_a_put
             true
         };
         while fill() {}
-        for _ in 0..4_000 {
+        for _ in 0..rests {
             let rested = storage.maintain(&mut WorkBudget::new(caps.maintain_work));
             assert!(rested.is_ok(), "{rested:?}");
         }
@@ -11498,17 +11503,19 @@ fn a_full_owner_whose_1_000_000_residents_were_each_read_makes_room_inside_a_put
         let read = (0..laid.get())
             .filter(|key| reader.lookup(&numbered(*key), 4, &mut work()).is_ok())
             .count();
-        let floor = 1_000_064 / 256 + 87_700 * 80 / 1_000;
-        assert_eq!(floor, 3_906 + 7_016);
+        let floor = match kind {
+            DeviceKind::Nvme => 1_000_064 / 256 + 87_700 * 80 / 1_000,
+            _ => 1_000_064 / 1_024 + 58_480 * 80 / 1_000,
+        };
         assert_eq!(
             read,
             1_000_064 - floor,
-            "premise: every slot above the free-slot floor of an nvme plan holds a resident, and each was read \
-             once since the hand last passed it. The floor is one slot in 256 and the removals of 80 ms at \
-             87,700 a second"
+            "premise: every slot above the free-slot floor of the plan holds a resident, and each was read once \
+             since the hand last passed it. The floor is one slot in 256 and the removals of 80 ms at 87,700 a \
+             second on nvme, and one in 1,024 and those at 58,480 a second on ebs"
         );
         let (mut waiting, mut stop, mut longest, mut evicted) = (0_u64, 0_u64, 0_u64, 0_u64);
-        for turn in 0..TURNS {
+        for turn in 0..turns {
             waiting += (turn + 1) * fills / 1_000 - turn * fills / 1_000;
             let before = waiting;
             while waiting > 0 && fill() {
@@ -11526,17 +11533,17 @@ fn a_full_owner_whose_1_000_000_residents_were_each_read_makes_room_inside_a_put
             }
         }
         assert!(
-            evicted > 0,
-            "premise: the calls evict a resident within {TURNS} turns at {funded} steps a turn"
-        );
-        assert!(
             longest < wait_turns,
             "{} fills a second found no room for {longest} turns of {TURN_US} microseconds in a row, at \
-             {funded} steps a turn, while the hand passed residents that a read had marked; a put waits \
-             {wait_turns} turns. The wrong form passes every read resident before the hand names one: at \
-             the storage's least and 87,700 fills a second the floor's free slots are gone 4,411 turns before \
-             the hand has passed them",
+             {funded} steps a turn on {kind:?}, while the hand passed residents that a read had marked; a put \
+             waits {wait_turns} turns. A hand that passes every read resident before it names one has no room \
+             on nvme for 4,411 turns at the storage's least and 87,700 fills a second. A plan of ebs that funds \
+             a turn with the storage's least gives the hand one visit in two turns, 2,000,000 turns for the run",
             fills * 50
+        );
+        assert!(
+            evicted > 0,
+            "premise: the calls evict a resident within {turns} turns at {funded} steps a turn"
         );
     }
 }
