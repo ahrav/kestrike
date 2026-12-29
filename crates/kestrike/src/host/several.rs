@@ -8,21 +8,28 @@
 //! - EVERY-OWNER-PLANNED: [`Several`] holds one [`Planned`] for each owner index. Each plan comes from
 //!   [`Plan::of_owner`] and each configuration from [`Config::owner`].
 
+use std::cell::Cell;
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
 
 use super::config::Config;
 use super::owner_body::{Owner, body};
-use super::owners::{self, Holding, Over, Owners, Ran};
+use super::owners::{self, Ending, Holding, Over, Owners, Ran};
 use super::plan::{Plan, Refused};
 use super::time_namespace;
 use crate::bind::{
     BootMark, BudgetsRefusal, Host, NvmeBinding, OWNER_PROCESSORS, OwnerBudgets, Seat, Seating,
 };
 use crate::failover::records::delta_blocks;
-use crate::native::{ArenaRegistration, RegistrationError, Retained, Unregistered, Watchdog};
+use crate::failover::report::Ended;
+use crate::native::{
+    ArenaRegistration, DeviceStopped, RegistrationError, Retained, Unregistered, Watchdog,
+};
 use crate::storage::device::Native;
-use crate::storage::{BufferArena, CpuSet, Drive, HostShare, Platform, contain};
+use crate::storage::{
+    BufferArena, CpuSet, DRAIN_BOUND_US, Drive, HostShare, Platform, Turn, contain,
+};
 
 const HUGEPAGE: u64 = 2 << 20;
 
@@ -222,6 +229,63 @@ pub fn stays(owner: usize) -> String {
          gives the kernel memory that the device may still write; the boot's mark stands"
     )
 }
+pub fn unstarted(owner: usize, by: usize) -> String {
+    format!(
+        "owner {owner} ended and starts no more: the port of owner {by} is not proven stopped, its driver gave \
+         its rings back to the memory every port of this process takes its own from, and no owner of this \
+         process starts again"
+    )
+}
+
+pub fn unwound(owner: usize) -> String {
+    format!(
+        "owner {owner} unwound outside its tenure: what its frame left mapped or registered is not known, \
+         so the owner starts no more; keep this process running until it is contained, since its end \
+         gives the kernel memory that a device may still write; the boot's mark stands"
+    )
+}
+
+pub fn waited(owner: usize, seconds: u64) -> String {
+    format!(
+        "owner {owner} has not ended {seconds} s behind the stop of every owner: the process waits for \
+         its thread"
+    )
+}
+
+pub const WAITED_US: u64 = 4 * DRAIN_BOUND_US;
+
+struct Watched<'w, H> {
+    holder: H,
+    closing: &'w Cell<bool>,
+}
+
+impl<H: Holding> Holding for Watched<'_, H> {
+    type Seat = H::Seat;
+
+    fn lend(&mut self, range: usize) -> Option<H::Seat> {
+        self.holder.lend(range)
+    }
+
+    fn waits(&self, range: usize) -> bool {
+        self.holder.waits(range)
+    }
+
+    fn turn(&mut self, now_us: u64) -> Turn {
+        let turned = self.holder.turn(now_us);
+        if turned != Turn::Lending {
+            self.closing.set(true);
+        }
+        turned
+    }
+
+    fn close(&mut self, now_us: u64) {
+        self.holder.close(now_us);
+    }
+
+    fn ended_proof(&mut self, range: usize) -> Option<DeviceStopped> {
+        self.holder.ended_proof(range)
+    }
+}
 
 pub(crate) fn bodies<H, O>(
     owners: Owners<'_, H>,
@@ -232,13 +296,87 @@ where
     H: Holding,
     O: Owner<Seat = H::Seat>,
 {
-    owners::run(owners, &|start| {
-        let at = start.owner;
-        let ending = body(owner, start);
-        if ending.held {
-            said(stays(at));
+    let Owners {
+        holder,
+        ranges,
+        policy,
+        time,
+        stop,
+        now_us,
+        park,
+    } = owners;
+    let running: Vec<AtomicBool> = ranges.iter().map(|_| AtomicBool::new(false)).collect();
+    let lost = OnceLock::new();
+    let (closing, read) = (Cell::new(false), Cell::new(0_u64));
+    let mut clock = || {
+        read.set(now_us());
+        read.get()
+    };
+    let (mut asked, mut named) = (None, vec![false; ranges.len()]);
+    let mut parked = || {
+        park();
+        if !stop.load(Ordering::Acquire) && !closing.get() {
+            return;
         }
-        ending
+        let since = read.get().saturating_sub(*asked.get_or_insert(read.get()));
+        if since < WAITED_US {
+            return;
+        }
+        for (at, named) in named.iter_mut().enumerate() {
+            if !*named && running[at].load(Ordering::Acquire) {
+                *named = true;
+                said(waited(at, since / 1_000_000));
+            }
+        }
+    };
+    let watched = Owners {
+        holder: Watched {
+            holder,
+            closing: &closing,
+        },
+        ranges,
+        policy,
+        time,
+        stop,
+        now_us: &mut clock,
+        park: &mut parked,
+    };
+    let ran = owners::run(watched, &|start| {
+        let at = start.owner;
+        running[at].store(true, Ordering::Release);
+        let ending = contain(|| body(owner, start));
+        running[at].store(false, Ordering::Release);
+        match ending {
+            Ok(ending) => {
+                if ending.held {
+                    said(stays(at));
+                }
+                if ending.lost {
+                    let _ = lost.set(at);
+                }
+                if let Some(by) = lost.get() {
+                    said(unstarted(at, *by));
+                }
+                ending
+            }
+            Err(_) => {
+                said(unwound(at));
+                Ending {
+                    label: Some(Ended::Rerun),
+                    planned: false,
+                    unpublished: None,
+                    entry: None,
+                    last: false,
+                    held: true,
+                    lost: false,
+                }
+            }
+        }
+    })?;
+    Ok(Ran {
+        over: ran.over,
+        holder: ran.holder.holder,
+        held: ran.held,
     })
 }
 
@@ -277,25 +415,72 @@ pub struct Ported<T> {
     pub proven: bool,
 }
 
+#[derive(Debug, Default)]
+pub struct Serial {
+    lock: Mutex<()>,
+    holder: AtomicUsize,
+}
+
+pub struct Serialized<'s> {
+    holder: &'s AtomicUsize,
+    _guard: MutexGuard<'s, ()>,
+}
+
+impl Drop for Serialized<'_> {
+    fn drop(&mut self) {
+        self.holder.store(0, Ordering::Release);
+    }
+}
+
+impl Serial {
+    fn held<'s>(&'s self, guard: MutexGuard<'s, ()>, owner: Option<usize>) -> Serialized<'s> {
+        let holder = owner.map_or(usize::MAX, |owner| owner.saturating_add(1));
+        self.holder.store(holder, Ordering::Release);
+        Serialized {
+            holder: &self.holder,
+            _guard: guard,
+        }
+    }
+
+    pub fn hold(&self, owner: Option<usize>) -> Serialized<'_> {
+        let guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        self.held(guard, owner)
+    }
+
+    pub fn try_hold(&self) -> Option<Serialized<'_>> {
+        match self.lock.try_lock() {
+            Ok(guard) => Some(self.held(guard, None)),
+            Err(TryLockError::Poisoned(poisoned)) => Some(self.held(poisoned.into_inner(), None)),
+            Err(TryLockError::WouldBlock) => None,
+        }
+    }
+
+    pub fn holder(&self) -> Option<usize> {
+        match self.holder.load(Ordering::Acquire) {
+            0 | usize::MAX => None,
+            holder => Some(holder - 1),
+        }
+    }
+}
+
 pub fn ported<'t, P, Q, T>(
     ports: &Q,
     owner: usize,
     arena: &'t BufferArena<P>,
     registration: &mut ArenaRegistration<'t>,
-    serial: &Mutex<()>,
+    serial: &Serial,
     serve: impl FnOnce(&mut Q::Up<'t>, &mut ArenaRegistration<'t>) -> T,
 ) -> Result<Ported<T>, Q::Refusal>
 where
     P: Platform,
     Q: Ports<P>,
 {
-    let locked = || serial.lock().unwrap_or_else(PoisonError::into_inner);
     let mut up = {
-        let _serial = locked();
+        let _serial = serial.hold(Some(owner));
         ports.up(owner, arena, registration)?
     };
     let served = contain(|| serve(&mut up, registration)).ok();
-    let _serial = locked();
+    let _serial = serial.hold(Some(owner));
     let proven = ports.down(owner, up, registration);
     Ok(Ported { served, proven })
 }
@@ -466,7 +651,10 @@ impl<'a> Places<'a> {
 #[path = "several_ranged.rs"]
 mod ranged;
 
-pub use ranged::{Frame, Frames, Guarded, Parts, Ranged, Serves, guarded};
+pub use ranged::{
+    Frame, Frames, Guarded, Linux, Marked, PASSED_US, Parts, Ranged, STOP_BOUND_US, Serves,
+    guarded, passed, stopped, under_mark,
+};
 
 #[cfg(test)]
 #[path = "several_tests.rs"]

@@ -1,23 +1,28 @@
 //! [`Ranged`] implements [`Owner`] for the owners of one drive's ranges.
 
+use std::cell::Cell;
 use std::io;
 use std::marker::PhantomData;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use super::{Places, Ported, Ports, Several, ported};
-use crate::bind::{OwnerLock, Seating};
+use super::{Places, Ported, Ports, Serial, Serialized, Several, ported};
+use crate::bind::{BootMarkRefusal, OwnerLock, Seating};
 use crate::failover::report::Ended;
 use crate::host::config::Config;
 use crate::host::link::Incarnation;
 use crate::host::owner_body::{End, Held, Kept, Owner, Report, Step, Tenure};
 use crate::host::owners::Holding;
 use crate::host::plan::Plan;
-use crate::native::{ArenaRegistration, DeviceStopped, DmaPolicy, Watchdog};
+use crate::native::{
+    ArenaRegistration, DeviceStopped, DmaPolicy, Registrations, Supervisor, Watchdog,
+};
 use crate::storage::device::Native;
+
 use crate::storage::{
-    BufferArena, CpuSet, EngineBudget, Platform, Seat, Storage, Turn, ValidatedBufferConfig,
+    BufferArena, CpuSet, DRAIN_BOUND_US, Disk, EngineBudget, Lent, LinuxPlatform, Platform,
+    QuiesceStatus, Seat, SpdkDisk, Storage, Turn, ValidatedBufferConfig,
 };
 
 pub trait Frames: Sync {
@@ -39,6 +44,7 @@ pub trait Frames: Sync {
         env: &'a Self::Env,
         arena: &'a BufferArena<Self::Platform>,
         policy: DmaPolicy,
+        teardown: Duration,
     ) -> Result<ArenaRegistration<'a>, String>;
 
     fn watchdog(&self, deadline: Duration) -> Result<Watchdog, String>;
@@ -72,6 +78,10 @@ pub trait Serves<P: Platform, N: Native, Q: Ports<P>>: Sync {
     ) -> Tenure<Self::Client, Self::Returned<'l>>;
 }
 
+thread_local! {
+    static OWNER: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
 #[derive(Default)]
 struct Slot {
     plan: Option<Plan>,
@@ -84,6 +94,7 @@ pub struct Parts<'a, F, Q, S> {
     pub permitted: &'a [u32],
     pub standing: u32,
     pub controller: Option<&'a str>,
+    pub boot: Option<&'a str>,
     pub bind: &'a (dyn Fn(u32) -> io::Result<Option<io::Error>> + Sync),
     pub frames: &'a F,
     pub ports: &'a Q,
@@ -93,7 +104,7 @@ pub struct Parts<'a, F, Q, S> {
 
 pub struct Ranged<'a, F, N, Q, S> {
     parts: Parts<'a, F, Q, S>,
-    serial: Mutex<()>,
+    serial: Serial,
     slots: Vec<Mutex<Slot>>,
     _native: PhantomData<fn() -> N>,
 }
@@ -103,13 +114,13 @@ impl<'a, F, N, Q, S> Ranged<'a, F, N, Q, S> {
         let owners = parts.several.owners().len();
         Self {
             parts,
-            serial: Mutex::new(()),
+            serial: Serial::default(),
             slots: (0..owners).map(|_| Mutex::default()).collect(),
             _native: PhantomData,
         }
     }
 
-    pub fn serial(&self) -> &Mutex<()> {
+    pub fn serial(&self) -> &Serial {
         &self.serial
     }
 
@@ -154,12 +165,13 @@ where
     where
         Self: 'l;
     type Serial<'g>
-        = MutexGuard<'g, ()>
+        = Serialized<'g>
     where
         Self: 'g;
     type Refusal = String;
 
     fn place(&self, owner: usize, _: Kept) -> Result<usize, String> {
+        OWNER.set(Some(owner));
         let planned = self.parts.several.owners().get(owner);
         let planned = planned.ok_or_else(|| format!("the process plans no owner {owner}"))?;
         let permitted = planned.plan.permitted(self.parts.permitted);
@@ -218,8 +230,8 @@ where
         Ok(arena)
     }
 
-    fn serial(&self) -> MutexGuard<'_, ()> {
-        self.serial.lock().unwrap_or_else(PoisonError::into_inner)
+    fn serial(&self) -> Serialized<'_> {
+        self.serial.hold(OWNER.get())
     }
 
     fn register<'x>(
@@ -228,8 +240,9 @@ where
         env: &'x F::Env,
         arena: &'x BufferArena<F::Platform>,
     ) -> Result<ArenaRegistration<'x>, String> {
-        let policy = self.plan(owner)?.dataplane().dma;
-        self.parts.frames.register(env, arena, policy)
+        let plan = self.plan(owner)?;
+        let dataplane = plan.dataplane();
+        (self.parts.frames).register(env, arena, dataplane.dma, dataplane.teardown)
     }
 
     fn tenure<'l, 'f, 't>(
@@ -259,6 +272,13 @@ where
             report,
             ..
         } = held;
+        if let Err(unlent) = lock.lend_entry(seat.entry().clone()) {
+            say(format!(
+                "its lock takes no entry of the drive, since an owner of a range records an interface \
+                 alone: {unlent:?}"
+            ));
+            return unserved(Ended::Fault);
+        }
         let serve = |port: &mut Q::Up<'t>, registration: &mut ArenaRegistration<'t>| {
             self.parts.serves.serve(Frame {
                 owner,
@@ -278,14 +298,29 @@ where
                 report,
             })
         };
-        match ported(
-            self.parts.ports,
-            owner,
-            arena,
-            registration,
-            &self.serial,
-            serve,
-        ) {
+        let listed = plan.dataplane().dma.allow_no_iommu;
+        let port = || {
+            let (ports, serial) = (self.parts.ports, &self.serial);
+            let ported = ported(ports, owner, arena, registration, serial, serve);
+            let proven = match &ported {
+                Ok(ported) => ported.proven,
+                Err(_) => registration.devices() == 0,
+            };
+            (ported, proven)
+        };
+        let (ported, unlifted) = match under_mark(lock, self.parts.boot, listed, port) {
+            Ok(ran) => ran,
+            Err(marked) => {
+                say(format!(
+                    "the mark of the boot in its state directory: {marked}"
+                ));
+                return unserved(Ended::Fault);
+            }
+        };
+        if let Some(unlifted) = unlifted {
+            say(unlifted.to_string());
+        }
+        match ported {
             Err(refused) => {
                 say(format!("its port is refused: {refused:?}"));
                 unserved(Ended::Fault)
@@ -337,17 +372,33 @@ where
     }
 }
 
-pub struct Guarded<'s, H> {
-    holder: H,
-    serial: &'s Mutex<()>,
-    last: Turn,
+pub const PASSED_US: u64 = DRAIN_BOUND_US;
+
+pub fn passed(owner: Option<usize>, seconds: u64) -> String {
+    let owner = owner.map_or_else(|| "an owner".to_owned(), |owner| format!("owner {owner}"));
+    format!(
+        "{owner} has held the process's lock for {seconds} s: the drive's holder turns without the lock \
+         from here on"
+    )
 }
 
-pub fn guarded<H>(holder: H, serial: &Mutex<()>) -> Guarded<'_, H> {
+pub struct Guarded<'s, H> {
+    holder: H,
+    serial: &'s Serial,
+    said: &'s dyn Fn(String),
+    last: Turn,
+    passed: Option<u64>,
+    named: bool,
+}
+
+pub fn guarded<'s, H>(holder: H, serial: &'s Serial, said: &'s dyn Fn(String)) -> Guarded<'s, H> {
     Guarded {
         holder,
         serial,
+        said,
         last: Turn::Lending,
+        passed: None,
+        named: false,
     }
 }
 
@@ -369,12 +420,18 @@ impl<H: Holding> Holding for Guarded<'_, H> {
     }
 
     fn turn(&mut self, now_us: u64) -> Turn {
-        let guard = match self.serial.try_lock() {
-            Ok(guard) => Some(guard),
-            Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
-            Err(TryLockError::WouldBlock) => None,
-        };
+        let guard = self.serial.try_hold();
         if guard.is_some() {
+            (self.passed, self.named) = (None, false);
+            self.last = self.holder.turn(now_us);
+            return self.last;
+        }
+        let since = now_us.saturating_sub(*self.passed.get_or_insert(now_us));
+        if since >= PASSED_US {
+            if !self.named {
+                self.named = true;
+                (self.said)(passed(self.serial.holder(), since / 1_000_000));
+            }
             self.last = self.holder.turn(now_us);
         }
         self.last
@@ -386,5 +443,137 @@ impl<H: Holding> Holding for Guarded<'_, H> {
 
     fn ended_proof(&mut self, range: usize) -> Option<DeviceStopped> {
         self.holder.ended_proof(range)
+    }
+}
+
+#[derive(Debug)]
+pub enum Marked {
+    Stands(BootMarkRefusal),
+    Unread,
+    Lay(BootMarkRefusal),
+}
+
+impl std::fmt::Display for Marked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Stands(refused) => write!(f, "{refused}"),
+            Self::Unread => write!(
+                f,
+                "the host's boot id cannot be read, so no mark of the boot is laid, and this host may run \
+                 without an IOMMU"
+            ),
+            Self::Lay(refused) => write!(f, "{refused}"),
+        }
+    }
+}
+
+pub fn under_mark<T>(
+    lock: &OwnerLock,
+    boot: Option<&str>,
+    listed: bool,
+    port: impl FnOnce() -> (T, bool),
+) -> Result<(T, Option<BootMarkRefusal>), Marked> {
+    lock.admit_boot(boot).map_err(Marked::Stands)?;
+    let laid = match (listed, boot) {
+        (false, _) => None,
+        (true, Some(boot)) => Some(lock.lay_boot_mark(boot).map_err(Marked::Lay)?),
+        (true, None) => return Err(Marked::Unread),
+    };
+    let (served, proven) = port();
+    let unlifted = match (proven, laid) {
+        (true, Some(laid)) => lock.lift_boot_mark(laid).err(),
+        _ => None,
+    };
+    Ok((served, unlifted))
+}
+
+pub struct Linux<'e> {
+    registrations: &'e Registrations,
+    supervisor: Arc<dyn Supervisor>,
+}
+
+impl<'e> Linux<'e> {
+    /// # Safety
+    ///
+    /// The caller holds one lock around each [`Frames::register`] call and around the undo of each
+    /// registration that call returned. Every call that changes the DPDK heap's size between the first
+    /// registration and the last undo holds the same lock.
+    pub unsafe fn new(registrations: &'e Registrations, supervisor: Arc<dyn Supervisor>) -> Self {
+        Self {
+            registrations,
+            supervisor,
+        }
+    }
+}
+
+impl<'e> Frames for Linux<'e> {
+    type Platform = LinuxPlatform;
+    type Env = &'e Registrations;
+
+    fn platform(&self) -> LinuxPlatform {
+        LinuxPlatform
+    }
+
+    fn env(&self) -> &'e Registrations {
+        self.registrations
+    }
+
+    fn arena(
+        &self,
+        config: &ValidatedBufferConfig,
+        budget: &mut EngineBudget,
+    ) -> Result<BufferArena<LinuxPlatform>, String> {
+        let arena = BufferArena::initialize(config, LinuxPlatform, budget);
+        arena.map_err(|failure| failure.refusal(config))
+    }
+
+    fn register<'a>(
+        &self,
+        env: &'a &'e Registrations,
+        arena: &'a BufferArena<LinuxPlatform>,
+        policy: DmaPolicy,
+        teardown: Duration,
+    ) -> Result<ArenaRegistration<'a>, String> {
+        // SAFETY: the caller of `Linux::new` holds one lock around this call, around the registration's undo
+        // and around every call that changes the DPDK heap's size between the first registration and the
+        // last undo.
+        let registered = unsafe { ArenaRegistration::register_in(env, arena, policy) };
+        let mut registration = registered.map_err(|error| format!("{error:?}"))?;
+        let mapped = registration.map();
+        let verified = mapped.and_then(|()| registration.verify().map(drop));
+        let Err(failed) = verified else {
+            return Ok(registration);
+        };
+        let undone = self.watchdog(teardown).map(|watchdog| {
+            let undone = registration.unregister(&watchdog);
+            undone.map(drop).map_err(|retained| retained.error)
+        });
+        Err(format!(
+            "the registration's map or verify: {failed:?}; its undo: {undone:?}"
+        ))
+    }
+
+    fn watchdog(&self, deadline: Duration) -> Result<Watchdog, String> {
+        let armed = Watchdog::arm(deadline, Arc::clone(&self.supervisor));
+        armed.map_err(|error| format!("the undo's watchdog: {error}"))
+    }
+}
+
+pub const STOP_BOUND_US: u64 = 4 * DRAIN_BOUND_US;
+
+pub fn stopped<N: Native>(
+    disk: &mut SpdkDisk<'_, N, Lent>,
+    mut now_us: impl FnMut() -> u64,
+    mut park: impl FnMut(),
+) -> Option<DeviceStopped> {
+    let began = now_us();
+    loop {
+        if disk.quiesce() == QuiesceStatus::Stopped {
+            return disk.stop_proof();
+        }
+        if now_us().saturating_sub(began) >= STOP_BOUND_US {
+            return None;
+        }
+        park();
     }
 }
