@@ -12344,10 +12344,9 @@ fn a_local_invalidate_joins_a_wire_held_entry_at_capacity() {
     });
 }
 
-/// ACK-ON-COMMIT: The owner acknowledges the first 64 same-page entries in held order when the first write commits. It holds the remaining six until the next write commits them.
 #[test]
 fn a_page_write_acknowledges_the_entries_it_carried_and_leaves_the_rest_of_its_page_held() {
-    use crate::storage::page_coverage::{decode_entries, page_of};
+    use crate::storage::page_coverage::{Cover, decode_entries, page_of};
     use crate::storage::store_tests::{page, record};
     scene(&PRINCIPALS, |mut scene| {
         let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
@@ -12358,12 +12357,14 @@ fn a_page_write_acknowledges_the_entries_it_carried_and_leaves_the_rest_of_its_p
             .take(70)
             .map(|n| (wide_key(n), versions(1, 1)))
             .collect();
-        for (key, interval) in &entries {
-            let mut budget = WorkBudget::new(1 << 12);
-            (scene.owner)
-                .invalidate_interval(key, *interval, 4, &mut budget)
-                .unwrap();
-        }
+        let hold = |scene: &mut Scene<'_, '_>, entries: &[(_, _)]| {
+            for (key, interval) in entries {
+                let mut budget = WorkBudget::new(1 << 12);
+                (scene.owner)
+                    .invalidate_interval(key, *interval, 4, &mut budget)
+                    .unwrap();
+            }
+        };
         let stored = || {
             let page = page(&store, 0);
             assert!(!page.saturated);
@@ -12377,9 +12378,12 @@ fn a_page_write_acknowledges_the_entries_it_carried_and_leaves_the_rest_of_its_p
             sorted
         };
         let mut acknowledged = Vec::new();
-        (scene.owner)
-            .cover_pending(&mut client, &mut acknowledged, 0)
-            .unwrap();
+        hold(&mut scene, &entries[..64]);
+        let write = scene.owner.cover_begin(None, 0).unwrap().expect("a write");
+        hold(&mut scene, &entries[64..]);
+        let reply = write.run(&mut client);
+        let ended = scene.owner.cover_end(reply, &mut acknowledged, 0);
+        assert!(matches!(ended, Ok(Cover::Done)), "{ended:?}");
         assert_eq!(acknowledged, entries[..64], "the 64 held first, in order");
         assert_eq!(scene.owner.held_invalidations(), 6);
         assert_eq!(
@@ -12397,7 +12401,7 @@ fn a_page_write_acknowledges_the_entries_it_carried_and_leaves_the_rest_of_its_p
 }
 
 fn pairs_of_one_page_behind_its_saturated_write() -> (usize, usize, [usize; 2], usize) {
-    use crate::storage::page_coverage::page_of;
+    use crate::storage::page_coverage::{Cover, page_of};
     use crate::storage::store::Key;
     use crate::storage::store_tests::{PAGE_CAP, page, record, shard};
     let bound = super::owner::INVALIDATIONS;
@@ -12411,12 +12415,17 @@ fn pairs_of_one_page_behind_its_saturated_write() -> (usize, usize, [usize; 2], 
         let mut on_page_0 = (2..=u16::MAX).filter(|n| page_of(&wide_key(*n), pages) == 0);
         let shared = on_page_0.next().expect("half of the names are on page 0");
         let shared = u8::try_from(shared).expect("the first name on page 0 is below 256");
-        for name in on_page_0.take(bound - 2) {
-            let mut budget = WorkBudget::new(1 << 12);
-            (scene.owner)
-                .invalidate_interval(&wide_key(name), versions(1, 1), 4, &mut budget)
-                .unwrap();
-        }
+        let mut hold = |scene: &mut Scene<'_, '_>, count: usize| {
+            for name in on_page_0.by_ref().take(count) {
+                let mut budget = WorkBudget::new(1 << 12);
+                (scene.owner)
+                    .invalidate_interval(&wide_key(name), versions(1, 1), 4, &mut budget)
+                    .unwrap();
+            }
+        };
+        hold(&mut scene, bound - 10);
+        let write = scene.owner.cover_begin(None, 0).unwrap().expect("a write");
+        hold(&mut scene, 8);
         for peer in [0, 1] {
             let frame = scene.frame(peer, Kind::Invalidate, request(1, 1), shared, |header| {
                 header.allocation = 3;
@@ -12429,9 +12438,13 @@ fn pairs_of_one_page_behind_its_saturated_write() -> (usize, usize, [usize; 2], 
         let commits = || store.0.borrow().commit_count(&Key::Page(shard(), 0));
         let fenced = commits();
         let mut acknowledged = Vec::new();
-        (scene.owner)
-            .cover_pending(&mut client, &mut acknowledged, 0)
-            .unwrap();
+        let reply = write.run(&mut client);
+        let ended = scene.owner.cover_end(reply, &mut acknowledged, 0);
+        assert!(matches!(ended, Ok(Cover::Done)), "{ended:?}");
+        assert_eq!(acknowledged.len(), 256, "one turn's answers");
+        for _ in 1..bound / 256 {
+            scene.owner.cover_answers(&mut acknowledged);
+        }
         assert!(page(&store, 0).saturated, "the first write passes the cap");
         let first = (acknowledged.len(), scene.owner.held_invalidations());
         scene.turns(4);
@@ -12458,14 +12471,14 @@ fn a_page_written_saturated_answers_every_pair_held_on_it_with_that_one_write() 
 }
 
 #[test]
-fn control_an_owner_that_holds_the_rows_of_a_saturated_page_writes_the_page_64_times() {
+fn control_an_owner_that_holds_the_rows_of_a_saturated_page_writes_the_page_twice() {
     use super::owner_drain_tests::{Plant, with_plant};
     assert_eq!(
         with_plant(
             Plant::SaturatedRowsHeld,
             pairs_of_one_page_behind_its_saturated_write
         ),
-        (64, 4032, [0, 0], 64),
+        (4086, 10, [0, 0], 2),
         "entries acknowledged and pairs held behind the first write, INVALIDATED sent to each peer, page commits"
     );
 }
@@ -12573,35 +12586,137 @@ fn a_page_write_acknowledges_each_carried_entry_once_in_held_order() {
     });
 }
 
-/// A session that holds an entry while the page write carrying that entry is in flight is acknowledged by that
-/// write's commit: the entry is acknowledged once, no entry stays held, and each session receives its INVALIDATED.
 #[test]
 fn a_session_that_holds_a_carried_entry_in_flight_is_acknowledged_by_its_write() {
-    use crate::storage::page_coverage::Cover;
+    use crate::storage::page_coverage::{Cover, page_of};
+    use crate::storage::store_tests::record;
     scene(&PRINCIPALS, |mut scene| {
         let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
         let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
         scene.owner.install_coverage(fencing).unwrap();
-        let invalidate = |scene: &mut Scene<'_, '_>, peer: usize| {
-            let frame = scene.frame(peer, Kind::Invalidate, request(1, 1), 5, |header| {
+        let pages = record().pages;
+        let mut names = (1..=u8::MAX).filter(|&n| page_of(&key(n), pages) == 0);
+        let [first, second, third] = [(); 3].map(|()| names.next().unwrap());
+        let invalidate = |scene: &mut Scene<'_, '_>, peer: usize, slot: u16, name: u8, high| {
+            let frame = scene.frame(peer, Kind::Invalidate, request(slot, 1), name, |header| {
                 header.allocation = 3;
-                header.offset = 5;
+                header.offset = high;
             });
             scene.inject(peer, &frame);
             scene.turns(4);
         };
-        invalidate(&mut scene, 0);
-        let request = scene.owner.cover_begin(None, 0).unwrap().expect("a write");
-        invalidate(&mut scene, 1);
-        assert_eq!(scene.owner.held_invalidations(), 2);
+        invalidate(&mut scene, 0, 1, first, 5);
+        invalidate(&mut scene, 0, 2, second, 5);
+        let write = scene.owner.cover_begin(None, 0).unwrap().expect("a write");
+        invalidate(&mut scene, 0, 3, third, 5);
+        invalidate(&mut scene, 1, 1, first, 5);
+        invalidate(&mut scene, 0, 4, first, 9);
+        assert_eq!(scene.owner.held_invalidations(), 5);
         let mut acknowledged = Vec::new();
-        let ended = (scene.owner).cover_end(request.run(&mut client), &mut acknowledged, 0);
+        let ended = (scene.owner).cover_end(write.run(&mut client), &mut acknowledged, 0);
         assert!(matches!(ended, Ok(Cover::Done)), "{ended:?}");
-        assert_eq!(acknowledged, [(key(5), versions(3, 5))]);
-        assert_eq!(scene.owner.held_invalidations(), 0);
+        let carried = [(key(first), versions(3, 5)), (key(second), versions(3, 5))];
+        assert_eq!(acknowledged, carried);
+        assert_eq!(scene.owner.held_invalidations(), 2);
         scene.turns(4);
-        assert_eq!(scene.sent_of(0, Kind::Invalidated).len(), 1);
-        assert_eq!(scene.sent_of(1, Kind::Invalidated).len(), 1);
+        let answered = |scene: &mut Scene<'_, '_>, peer: usize| -> Vec<u64> {
+            let sent = scene.sent_of(peer, Kind::Invalidated);
+            sent.iter().map(|header| header.request).collect()
+        };
+        assert_eq!(answered(&mut scene, 0), [request(1, 1), request(2, 1)]);
+        assert_eq!(answered(&mut scene, 1), [request(1, 1)]);
+        acknowledged.clear();
+        (scene.owner)
+            .cover_pending(&mut client, &mut acknowledged, 0)
+            .unwrap();
+        let behind = [(key(third), versions(3, 5)), (key(first), versions(3, 9))];
+        assert_eq!(acknowledged, behind);
+        scene.turns(4);
+        assert_eq!(answered(&mut scene, 0), [request(3, 1), request(4, 1)]);
+    });
+}
+
+#[test]
+fn committed_pairs_hold_their_places_until_their_turn_and_outlive_a_drain() {
+    use super::owner::DrainStage;
+    use crate::storage::InvalidateError;
+    use crate::storage::page_coverage::{Cover, page_of};
+    use crate::storage::store_tests::{PAGE_CAP, record};
+    let bound = super::owner::INVALIDATIONS;
+    PAGE_CAP.with(|cap| cap.set(409_600));
+    scene(&PRINCIPALS, |mut scene| {
+        let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
+        let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
+        scene.owner.install_coverage(fencing).unwrap();
+        let pages = record().pages;
+        let mut on_page_0 = (2..=u16::MAX).filter(|n| page_of(&wide_key(*n), pages) == 0);
+        let mut hold = |scene: &mut Scene<'_, '_>| {
+            let name = on_page_0.next().expect("half of the names are on page 0");
+            let mut budget = WorkBudget::new(1 << 12);
+            (scene.owner)
+                .invalidate_interval(&wide_key(name), versions(1, 1), 4, &mut budget)
+                .map(|_| (wide_key(name), versions(1, 1)))
+        };
+        let committed: Vec<_> = (0..bound).map(|_| hold(&mut scene).unwrap()).collect();
+        let write = scene.owner.cover_begin(None, 0).unwrap().expect("a write");
+        let mut acknowledged = Vec::new();
+        let ended = (scene.owner).cover_end(write.run(&mut client), &mut acknowledged, 0);
+        assert!(matches!(ended, Ok(Cover::Done)), "{ended:?}");
+        assert_eq!(acknowledged, committed[..256]);
+        for _ in 0..256 {
+            hold(&mut scene).expect("a place an answered pair left");
+        }
+        assert_eq!(hold(&mut scene), Err(InvalidateError::Contended));
+        assert_eq!(scene.owner.held_invalidations(), 256);
+        scene.owner.drain(DrainStage::Mutations, 0);
+        assert_eq!(scene.owner.held_invalidations(), 0);
+        for _ in 0..15 {
+            scene.owner.cover_answers(&mut acknowledged);
+        }
+        assert_eq!(
+            acknowledged, committed,
+            "each committed pair, once, in order"
+        );
+    });
+}
+
+#[test]
+fn a_write_carries_at_most_64_pairs_whose_key_it_already_carries() {
+    use crate::storage::page_coverage::{Cover, ENTRIES_READ, page_of};
+    use crate::storage::store_tests::{PAGE_CAP, record};
+    let bound = super::owner::INVALIDATIONS;
+    PAGE_CAP.with(|cap| cap.set(409_600));
+    scene(&PRINCIPALS, |mut scene| {
+        let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
+        let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
+        scene.owner.install_coverage(fencing).unwrap();
+        let pages = record().pages;
+        let on_page_0 = (0..=u16::MAX).filter(|n| page_of(&wide_key(*n), pages) == 0);
+        let names: Vec<u16> = on_page_0.take(bound / 2).collect();
+        let mut held = Vec::new();
+        for version in [1, 9] {
+            for name in &names {
+                let entry = (wide_key(*name), versions(version, version));
+                let mut budget = WorkBudget::new(1 << 12);
+                (scene.owner)
+                    .invalidate_interval(&entry.0, entry.1, 4, &mut budget)
+                    .unwrap();
+                held.push(entry);
+            }
+        }
+        let mut acknowledged = Vec::new();
+        for ends in [bound / 2 + 64, bound] {
+            let before = ENTRIES_READ.get();
+            let write = scene.owner.cover_begin(None, 0).unwrap().expect("a write");
+            let read = ENTRIES_READ.get() - before;
+            assert!(read <= 64 * bound, "the merge read {read} entries");
+            let ended = (scene.owner).cover_end(write.run(&mut client), &mut acknowledged, 0);
+            assert!(matches!(ended, Ok(Cover::Done)), "{ended:?}");
+            for _ in 1..bound / 256 {
+                scene.owner.cover_answers(&mut acknowledged);
+            }
+            assert_eq!(acknowledged, held[..ends], "in held order");
+        }
     });
 }
 
@@ -13189,7 +13304,7 @@ fn a_kept_invalidated_waits_on_its_own_peer_s_ring_and_leaves_with_its_own_peer_
             .unwrap();
         assert_eq!(acknowledged.len(), 24, "one page write covers each");
         let kept_of = |scene: &Scene<'_, '_>, peer: u16| {
-            let kept = scene.owner.kept_invalidated().iter();
+            let kept = scene.owner.kept_invalidated().into_iter();
             kept.filter(|(asker, _)| asker.peer == PeerId(peer)).count()
         };
         assert_eq!((kept_of(&scene, 0), kept_of(&scene, 1)), (11, 11));
@@ -13207,7 +13322,7 @@ fn a_kept_invalidated_waits_on_its_own_peer_s_ring_and_leaves_with_its_own_peer_
             scene.turn - start + 1 < 9,
             "answers of peer 1 were still kept at its retirement"
         );
-        let kept = scene.owner.kept_invalidated().iter();
+        let kept = scene.owner.kept_invalidated().into_iter();
         let kept: Vec<u64> = kept.map(|(asker, _)| asker.request).collect();
         assert!(!kept.is_empty(), "peer 0's answers outlast the replacement");
         assert_eq!(
@@ -13267,9 +13382,9 @@ fn two_peers_that_ask_for_one_entry_each_keep_their_own_refused_invalidated() {
             (3, 1),
             "the shared entry is acknowledged once"
         );
-        let kept = scene.owner.kept_invalidated().iter();
+        let kept = scene.owner.kept_invalidated().into_iter();
         let kept: Vec<_> = kept
-            .map(|(asker, entry)| (asker.peer, asker.request, *entry))
+            .map(|(asker, entry)| (asker.peer, asker.request, entry))
             .collect();
         assert_eq!(
             kept,
@@ -13358,7 +13473,7 @@ fn an_invalidated_of_a_session_that_ended_while_its_pair_was_held_is_not_kept() 
                 "{row}: one write covers each"
             );
             assert_eq!(scene.owner.held_invalidations(), 0, "{row}");
-            let kept = scene.owner.kept_invalidated().iter();
+            let kept = scene.owner.kept_invalidated().into_iter();
             let kept: Vec<_> = kept.map(|(asker, _)| (asker.peer, asker.request)).collect();
             assert_eq!(kept, live, "{row}");
             scene.turns(4);

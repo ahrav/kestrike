@@ -222,8 +222,11 @@ mod get_bytes_tests;
 mod get_deadline_tests;
 #[cfg(test)]
 mod get_retry_wait_tests;
+mod held;
 #[cfg(test)]
 mod held_get_retry_tests;
+#[cfg(test)]
+mod held_tests;
 #[cfg(test)]
 mod hello_active_session_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
