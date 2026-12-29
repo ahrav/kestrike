@@ -1,5 +1,5 @@
 use super::frame::Status;
-use super::owner::HOLD_VERDICTS;
+use super::owner::{HELD_PLACES, HOLD_VERDICTS};
 use super::owner_tests::{OWNER, PRINCIPALS, payload};
 use super::packet::{PacketLease, PacketUse};
 use super::put_tests::{Scene, request, scene_roomy_on};
@@ -216,4 +216,63 @@ fn an_owner_that_closes_with_verdicts_owed_takes_each_and_frees_its_packets() {
         assert!(!scene.visible(NAME));
         assert_eq!(scene.owner.put_report().published, 0);
     });
+}
+
+#[test]
+fn a_record_whose_command_ended_waits_for_its_last_verdict_on_the_waiting_uploads_road_too() {
+    for wrong in [false, true] {
+        scene_roomy_on(JOINING, OWNER, &PRINCIPALS, |mut scene| {
+            scene.owner.lend_ahead(true);
+            scene.owner.track_put_validation();
+            let object = payload(LARGE, 4405);
+            let (packets, units) = (free(&scene), free_units(&scene));
+            let (upload, count) = started(&mut scene, 1, &object);
+            send_checked(&mut scene, upload, &object, 0..count - 2);
+            scene.replies(PEER);
+            let done = scene.owner.volume_report().writes_done;
+            HELD_PLACES.with(|held| *held.borrow_mut() = Some(Vec::new()));
+            let (header, body) = piece(&mut scene, upload, &object, count - 2);
+            let mut owed = scene.sealed(PEER, &header, &body, |_| {});
+            if wrong {
+                owed = forged(&owed);
+            }
+            scene.nets[PEER].borrow_mut().inject(1, &owed);
+            send(&mut scene, upload, &object, count - 1);
+            scene.turns(10);
+            assert_eq!(scene.owner.volume_report().writes_done, done + 1);
+            let taken =
+                HELD_PLACES.with(|held| held.borrow_mut().as_mut().map(|held| held.remove(0)));
+            let settled = scene.owner.settle_held(scene.turn * 100);
+            assert_eq!(
+                settled,
+                [Some(Ok(()))],
+                "the last piece, whose verdict comes first"
+            );
+            scene.turns(4);
+            let replies = scene.replies(PEER);
+            assert_eq!(
+                (errors(&replies), results(&replies), scene.live()),
+                (vec![], 0, 1),
+                "wrong {wrong}: the ended command alone ends no upload"
+            );
+            assert!(!scene.visible(NAME), "wrong {wrong}");
+            HELD_PLACES.with(|held| {
+                let mut held = held.borrow_mut();
+                held.as_mut().expect("the hold").extend(taken);
+            });
+            scene.owner.settle_held(scene.turn * 100);
+            HELD_PLACES.with(|held| *held.borrow_mut() = None);
+            scene.turns(10);
+            let replies = scene.replies(PEER);
+            assert_eq!(scene.live(), 0, "wrong {wrong}");
+            assert_eq!(scene.visible(NAME), !wrong);
+            if wrong {
+                assert_eq!(errors(&replies), [Status::IntegrityError as u16]);
+                assert_eq!((free(&scene), free_units(&scene)), (packets, units));
+            } else {
+                assert_eq!((errors(&replies), results(&replies)), (vec![], 1));
+                assert_eq!(scene.fetch(NAME), object);
+            }
+        });
+    }
 }
