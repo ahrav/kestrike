@@ -1211,6 +1211,57 @@ fn a_turn_an_answer_stood_aside_for_stands_behind_a_refusal() {
     );
 }
 
+/// A refusal that the send leaves does not put the turn back behind an
+/// answer that stood aside. Two answers take the peer's two tokens and the
+/// first fragment finds none behind them, so it is owed the next token;
+/// its GET is then cancelled. The peer's other GET stands as a parked one
+/// does, with no frame ready: a refusal is queued for it and an answer
+/// behind the refusal. The next poll finds two tokens: the refusal takes
+/// one and leaves the turn owed, the answer stands aside, once, and the
+/// send takes nothing. The refusal comes back, and the turn stays as the
+/// answer left it, so the poll behind it offers the refusal and the
+/// answer. A core that put the turn back as it stood ahead of the refusal
+/// would have the answer stand aside again behind every refused send.
+#[test]
+fn a_refusal_the_send_leaves_leaves_the_turn_as_an_answer_behind_it_left_it() {
+    let (mut core, request) = paced_under(2);
+    let other = Header {
+        remaining_ms: 10_000,
+        ..get(7, 0, 4)
+    };
+    let _ = admitted(&mut core, &other);
+    let answered = [6, 5].map(|slot| answer_for(&mut core, 0, slot));
+    let first = sent(&mut core, 0);
+    let cancel = Header {
+        kind: Kind::Cancel,
+        status: Status::Cancelled as u16,
+        ..request
+    };
+    core.cancel(session(4), &cancel, 0);
+    let conflicting = Header {
+        key: [8; 32],
+        ..other
+    };
+    let refused = core.get(session(4), &conflicting, 0);
+    let queued = parked_answer(&mut core);
+    let left = offered_taking(&mut core, 2_000, 0);
+    let again = sent(&mut core, 2_000);
+    assert!(
+        matches!(refused, GetOutcome::Refused(Status::ConflictingRequest))
+            && (answered, queued) == ([Answer::Queued; 2], Answer::Queued),
+        "premise: two answers are queued ahead of the first poll, and a refusal and an answer behind it: {answered:?}, {refused:?}, {queued:?}"
+    );
+    assert_eq!(
+        (first, left, again),
+        (
+            vec![PARKED, PARKED],
+            vec![(Kind::Error, 0)],
+            vec![(Kind::Error, 0), PARKED]
+        ),
+        "the refusal that the send left comes back with the turn as the answer that stood aside behind it left it, so that answer takes the second token at the next poll"
+    );
+}
+
 /// A GET of four fragments of `peer` under the session's epoch, admitted
 /// with its read started.
 fn admitted_for(core: &mut Core<Chunk>, peer: u16) -> RequestId {
@@ -1226,13 +1277,19 @@ fn admitted_for(core: &mut Core<Chunk>, peer: u16) -> RequestId {
 }
 
 /// One poll at `now_us` whose send takes the first frame of the batch and
-/// leaves the rest: the frame the send took, by peer, kind and status.
-fn taken_first(core: &mut Core<Chunk>, now_us: u64) -> Option<(u16, Kind, u16)> {
+/// leaves the rest: the frame the send took, by peer, kind, index and
+/// status.
+fn taken_first(core: &mut Core<Chunk>, now_us: u64) -> Option<(u16, Kind, u32, u16)> {
     let mut first = None;
     core.poll(now_us, 64, |frames| {
-        first = frames
-            .next()
-            .map(|out| (out.peer.0, out.header.kind, out.header.status));
+        first = frames.next().map(|out| {
+            (
+                out.peer.0,
+                out.header.kind,
+                out.header.index,
+                out.header.status,
+            )
+        });
         1
     });
     first
@@ -1248,8 +1305,10 @@ fn taken_first(core: &mut Core<Chunk>, now_us: u64) -> Option<(u16, Kind, u16)> 
 /// next poll too. The poll behind a frame the send left on its owed turn
 /// therefore stages requests first, from that frame on, and the send takes
 /// it: the third frame the send takes is peer 0's first fragment or ERROR, with its
-/// status, and with two owed peers among three the third and the fourth
-/// are their two first fragments. Behind the ERROR, which ends its request, peer 0's
+/// index and status, and with two owed peers among three the third and the fourth
+/// are their two first fragments. The second frame is peer 1's answer in
+/// each row: the send left it at the first poll, so the reply rounds of
+/// the second start at its ring. Behind the ERROR, which ends its request, peer 0's
 /// answers leave again in their turn with the other peer's. A core that
 /// kept the next poll's order as it was would give the send another peer's
 /// answer first at every poll, and peer 0 would send neither its frame nor
@@ -1274,22 +1333,21 @@ fn a_send_of_one_frame_a_poll_reaches_the_frame_that_left_on_its_owed_turn() {
             }
             taken.extend(taken_first(&mut core, poll * 1_000));
         }
-        let parked = |peer| (peer, Kind::Parked, 0);
-        let first = |peer| (peer, Kind::Data, 0);
+        let parked = |peer| (peer, Kind::Parked, 0, 0);
+        let first = |peer| (peer, Kind::Data, 0, 0);
         let expected = match (peers, error) {
             (2, false) => vec![parked(0), parked(1), first(0)],
             (2, true) => vec![
                 parked(0),
                 parked(1),
-                (0, Kind::Error, Status::Missing as u16),
+                (0, Kind::Error, 0, Status::Missing as u16),
                 parked(1),
                 parked(0),
             ],
-            // The second frame is an answer of peer 1 or of peer 2; the owed first fragments follow it.
-            _ => vec![parked(0), taken[1], first(0), first(1)],
+            _ => vec![parked(0), parked(1), first(0), first(1)],
         };
-        assert!(
-            taken == expected && taken[1].1 == Kind::Parked,
+        assert_eq!(
+            taken, expected,
             "with a send that takes one frame a poll, the frame that left on its owed turn is taken at the poll behind the one that left it, ahead of the other peers' answers: {peers} peers, an owed ERROR {error}: {taken:?}"
         );
     }
@@ -1415,9 +1473,12 @@ fn a_request_frame_the_send_leaves_behind_an_answer_it_left_too_does_not_lead_th
 /// second poll stages replies first, from peer 1's ring: the send takes
 /// peer 1's answer. Behind that answer the first fragment is owed the
 /// token, so the third poll stages requests first and the send takes the
-/// fragment. A core that had the second poll stage requests first would
+/// fragment. From the fourth poll on the send takes peer 0's answer, which
+/// each poll stages first, and peer 1's further fragments, which are owed
+/// nothing, wait behind it: the base branch's order under a send of one
+/// frame a poll. A core that had the second poll stage requests first would
 /// give the send peer 1's fragments, one a poll, and peer 1's answer would
-/// wait until its transfer had no frame ready.
+/// leave in none of the eight polls.
 #[test]
 fn an_answer_the_send_leaves_beside_its_frame_is_taken_next_ahead_of_that_frame() {
     let mut core = paced_with(2, 2);
@@ -1425,20 +1486,16 @@ fn an_answer_the_send_leaves_beside_its_frame_is_taken_next_ahead_of_that_frame(
     deliver(&mut core, id, 4, 0..4, 0);
     let queued = answer_of(&mut core, 1);
     let mut taken = Vec::new();
-    for poll in 0..3 {
+    for poll in 0..8 {
         let _ = answer_of(&mut core, 0);
         taken.extend(taken_first(&mut core, poll * 1_000));
     }
+    let parked = |peer| (peer, Kind::Parked, 0, 0);
+    let mut expected = vec![parked(0), parked(1), (1, Kind::Data, 0, 0)];
+    expected.extend([parked(0); 5]);
     assert_eq!(
         (queued, taken),
-        (
-            Answer::Queued,
-            vec![
-                (0, Kind::Parked, 0),
-                (1, Kind::Parked, 0),
-                (1, Kind::Data, 0)
-            ]
-        ),
+        (Answer::Queued, expected),
         "with two tokens a peer and a send that takes one frame a poll, peer 1's answer that the send left is taken at the second poll and its first fragment at the third"
     );
 }
@@ -1598,5 +1655,60 @@ fn a_batch_that_other_peers_fill_leaves_the_owed_frame_no_token_and_the_answers_
         polls.as_slice(),
         expected,
         "each poll's frames by peer: in eight polls whose batches the other peers' fragments fill, peer 0's answers take every second token and its owed fragment none; it leaves once their transfers have ended"
+    );
+}
+
+/// A short read's frame that the send leaves keeps its place in the
+/// short-request pass. The core is shaped; peer 0's read of four fragments
+/// holds table slot 0, eight further peers have a read of one fragment
+/// each, each millisecond brings one token of each peer, and the send
+/// takes one frame a poll. The first poll stages the longer read's first
+/// fragment and, in the pass behind it, the eight short reads' fragments,
+/// and the send takes the longer read's. The eight come back with their
+/// places in the pass, so the pass leads the second poll and the send
+/// takes the first short read's fragment; the longer read's second
+/// fragment, which came back from the data round, leads the third. The
+/// send therefore takes the longer read's fragments and the short reads'
+/// in turn. A core that gave a returned frame of the pass no place back
+/// would stage the longer read's next fragment first at every poll, and
+/// no short read's fragment would leave while that read had one.
+#[test]
+fn a_short_reads_frame_that_the_send_leaves_keeps_its_place_in_the_pass() {
+    let start_us = Shaper::CONTROL_US;
+    let config = ServeConfig {
+        rate_per_sec: 1_000,
+        burst: 1,
+        max_wait_us: DEADLINE_US,
+        ..CONFIG
+    };
+    let table = RequestTable::<Request<Chunk>>::new(16, 9, 2);
+    let budget = &mut EngineBudget::new(1 << 22);
+    let mut core =
+        Core::new(config, table, 9, 128, 0, 4, budget).expect("the core fits its budget");
+    core.control(0, Some(0));
+    core.control(start_us, Some(1));
+    let longer = admitted_for(&mut core, 0);
+    deliver(&mut core, longer, 4, 0..4, start_us);
+    for peer in 1..9 {
+        let short = admitted_for(&mut core, peer);
+        deliver(&mut core, short, 1, 0..1, start_us);
+    }
+    let taken: Vec<_> = (0..8)
+        .filter_map(|poll| taken_first(&mut core, start_us + poll * 1_000))
+        .collect();
+    let fragment = |peer, index| (peer, Kind::Data, index, 0);
+    assert_eq!(
+        taken,
+        [
+            fragment(0, 0),
+            fragment(1, 0),
+            fragment(0, 1),
+            fragment(2, 0),
+            fragment(0, 2),
+            fragment(3, 0),
+            fragment(0, 3),
+            fragment(4, 0),
+        ],
+        "with a send that takes one frame a poll, the longer read's fragments and the short reads' are taken in turn"
     );
 }
