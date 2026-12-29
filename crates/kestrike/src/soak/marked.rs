@@ -1,7 +1,10 @@
 use std::path::Path;
 
 use super::bound::complain;
-use crate::bind::{Custody, HeldMemory, HeldStart, Host, OwnerLock, guarded};
+use crate::bind::{
+    BOOT_MARK_NAME, BootMarkRefusal, Custody, HeldMemory, HeldStart, Host, OwnerLock, Unguarded,
+    guarded,
+};
 use crate::native::DmaObserved;
 
 pub(super) const POOL: &str = "/dev/hugepages";
@@ -17,8 +20,18 @@ pub(super) fn unmarked(
     }
     let shown = host.shown_instance_and_boot();
     let boot = shown.as_ref().map(|(_, boot)| boot.as_str());
-    lock.unmarked_boot(boot)
-        .map_err(|refused| refused.to_string())
+    lock.unmarked_boot(boot).map_err(|refused| told(&refused))
+}
+
+fn told(refused: &BootMarkRefusal) -> String {
+    match refused {
+        BootMarkRefusal::Current => format!(
+            "{BOOT_MARK_NAME} holds this boot's id: a process may have taken this state directory's device in \
+             this boot, and no stop of it was proven; start this state directory's owner once, whose proofs \
+             lift the mark, or reboot the host where no owner is set up here"
+        ),
+        other => other.to_string(),
+    }
 }
 
 pub(super) fn held_files(
@@ -46,7 +59,8 @@ pub(super) fn under_mark<T, E: From<String>>(
     };
     let mut lock = lock;
     match guarded(&mut lock, Some(boot), true, up) {
-        Err(refused) => Err(refused.to_string().into()),
+        Err(Unguarded::Marked(refused)) => Err(told(&refused).into()),
+        Err(unlaid) => Err(unlaid.to_string().into()),
         Ok((Custody::Kept(why), _)) => Err(why.into()),
         Ok((Custody::Released((ended, cleared)), unlifted)) => {
             if let (Err(error), Some(stay)) = (cleared, files.made().map(HeldMemory::path)) {

@@ -957,9 +957,9 @@ proves each function that its mappings record quiet (`storage/device/spdk/marked
 claim of the recorded device entry it disables the volume's controller while its bus mastering reads off
 and reads it back as stopped, it proves the recorded network function as the passage below states, and
 it removes the mark behind both. A start whose proofs removed the mark ends there, with status 10 and the line
-`kestrike-owner: run: cell-unstopped held this boot's id, and the proofs of a quiet controller and of each recorded network function lifted it: this start took its memory ahead of the proofs and ends here; the next start goes on`,
+`kestrike-owner: run: cell-unstopped held this boot's id, and the proofs of a quiet controller and of each recorded network function lifted it: this start took its memory ahead of the proofs and ends here; <what went back to the pool>; the next start goes on`,
 or, over mappings that record no network function, the line
-`kestrike-owner: run: cell-unstopped held this boot's id, and the proof of a quiet controller lifted it: this start took its memory ahead of the proof and ends here; the next start goes on`:
+`kestrike-owner: run: cell-unstopped held this boot's id, and the proof of a quiet controller lifted it: this start took its memory ahead of the proof and ends here; <what went back to the pool>; the next start goes on`:
 the start initializes its storage ahead of the owner lock and of the proof, so the supervisor's next start is
 the first that takes all its memory behind the certificate. A second start, as one by hand, can take its
 storage under the mark while the first start proves. So each start also reads the mark once ahead of its
@@ -1018,11 +1018,15 @@ keeps the owner's rule where it runs under `KESTRIKE_ALLOW_NO_IOMMU=1` on a host
 and in its device acceptance mode. It lays the mark ahead of the memory that it gives the volume's controller and lifts it
 behind each end that showed that controller stopped or gave it no memory, so a soak that a signal killed or that parked
 leaves a mark of the running boot. The next soak over the directory then ends with exit status 2 and the line
-`kestrike-soak: cell-unstopped holds this boot's id: a process may have taken this state directory's device in this boot, and no stop of it was proven; reboot the host before the next start`:
-a soak makes no proof of a quiet controller and lifts no mark of an earlier start in its boot. The way on is the
+`kestrike-soak: cell-unstopped holds this boot's id: a process may have taken this state directory's device in this boot, and no stop of it was proven; start this state directory's owner once, whose proofs lift the mark, or reboot the host where no owner is set up here`:
+a soak makes no proof of a quiet controller and lifts no mark of an earlier start in its boot. Behind a soak that was
+killed, start the owner whose configuration names the state directory once: it takes the proofs above. Where no
+configuration of an owner names it, the reboot is the one way on. The owner's start behind the lift can end
+`ended rerun: Rerun(Records)` with status 3 over the volume that the soak wrote, as it did on one host: that end is no
+fault of the proofs, and the next soak is admitted once the owner's unit is stopped. Behind an owner, the way on is the
 reboot and, behind it, the bind with `--earlier-boot`
 ([RB-bind-volume](RB-bind-volume.md#the-bind-at-boot)), or one start of that directory's owner whose line ends
-`the next start goes on`, behind which a bind and a release are open again. Remove no
+`the next start goes on`, behind which a bind, a release and a soak are open again. Remove no
 entry `cell-unstopped` by hand inside that boot either, at its name or at a name `cell-unstopped.<pid>.aside`:
 the removal skips every check of the proof, and the next start then sets bus mastering for a function that
 can still write the memory of an ended process.
@@ -1086,7 +1090,9 @@ Three things follow for a person.
   act.
 - **A soak's files stand there too.** On a host with no guest IOMMU a `kestrike-soak` under
   `KESTRIKE_ALLOW_NO_IOMMU=1` takes its memory from files under `/dev/hugepages`, in the directory named by the numbers
-  of its state directory. What a soak that a signal ended leaves is stated in
+  of its state directory. The owner's start that lifts the mark removes them where the owner's `hugepages` names that
+  mount. Under another mount they stay until the host boots, and the line of the lift then reads
+  `no file of an earlier start stood under <its pool>`. What a soak that a signal ended leaves is stated in
   [its section](RB-bind-volume.md#the-soaks-inputs-refusals-and-verdict).
 
 ### Step M1: Read the refused start and ask for the reboot

@@ -836,8 +836,14 @@ controller stopped, or gave it no memory, removes the files and lifts the
 mark. A kill and a park leave both, and the mark then refuses the next run
 over the directory in that boot, ahead of its receipt, with exit status 2
 and a line that opens `kestrike-soak: cell-unstopped holds this boot's id`.
-Remove neither. Run the soak on a host that serves nothing else, and
-restart the host behind such an end ahead of any other use of it.
+Remove neither: a soak lifts no mark of an earlier start. Run the soak on a
+host that serves nothing else. Behind a kill, start once the owner whose
+configuration names the state directory: it proves each recorded device
+quiet and lifts the mark, and its line ends `the next start goes on`. That
+owner can then end `ended rerun: Rerun(Records)` over what the soak wrote,
+which is no fault; stop it ahead of the next soak. Where no owner's
+configuration names the directory, where the proof is refused,
+and behind a park, restart the host ahead of any other use of it.
 
 Outside the answer to --version or -V, the program writes each
 `kestrike-soak:` line to standard error within a bound of 30 seconds, and

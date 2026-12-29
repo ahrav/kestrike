@@ -21,7 +21,7 @@ use super::super::withheld_tests::{MARK, Rig, record_mark, released, stamp_mark,
 use super::{
     Ahead, Bound, Proven, Quieted, marked_ahead, port_certificates, quiet_boot, under_mark,
 };
-use crate::bind::{DEVICE_LOCKS, DeviceLock, EniBinding, Host, InstanceMark, Mappings};
+use crate::bind::{DEVICE_LOCKS, DeviceLock, EniBinding, Host, InstanceMark, Mappings, OwnerLock};
 use crate::native::{Unopened, registration_tests};
 
 const NAME: &str = "cell-unstopped";
@@ -258,7 +258,7 @@ fn a_start_under_a_mark_of_the_running_boot_lifts_it_behind_the_proof_and_ends_a
 
     let first = read(&place, &double, place.shown(), Place::bound());
     let lifted = Read {
-        marked: Some(LIFTED.to_owned()),
+        marked: Some(lifted_bare(LIFTED, &place)),
         native_at_lift: Some(0),
         address_locked: vec![true, true],
     };
@@ -399,7 +399,7 @@ fn a_proof_under_the_mark_of_a_format_5_record_refuses_another_function_and_lift
     let recorded = bound.rig.setup.lock.mappings().unwrap().marks.nvme;
     let double = Double::over(Scene::killed());
     let lifted = read(&bound, &double, bound.shown(), recorded);
-    assert_eq!(lifted.marked.as_deref(), Some(LIFTED));
+    assert_eq!(lifted.marked, Some(lifted_bare(LIFTED, &bound)));
     assert_eq!(lifted.native_at_lift, Some(0));
     assert_eq!(bound.standing(), None);
 }
@@ -659,7 +659,11 @@ fn a_start_that_read_the_mark_before_its_memory_ends_where_the_mark_is_gone_unde
     assert_eq!(second, Ahead(Ok(true)), "the running boot's id");
     let double = Double::over(Scene::killed());
     let first = read(&place, &double, place.shown(), Place::bound());
-    assert_eq!(first.marked.as_deref(), Some(LIFTED), "the first start");
+    assert_eq!(
+        first.marked,
+        Some(lifted_bare(LIFTED, &place)),
+        "the first start"
+    );
     assert_eq!(place.standing(), None, "the first start's proof lifted it");
     let late = Read {
         marked: Some(GONE.to_owned()),
@@ -709,6 +713,16 @@ fn a_refused_start_under_the_mark_names_the_directory_the_files_and_their_bytes_
         names
     };
     assert_eq!(names(&dead), ["arena", "library-0"], "the files stand");
+}
+
+fn lifted_bare(line: &str, place: &Place) -> String {
+    let pool = place.pool();
+    let words = format!(
+        "; no file of an earlier start stood under {}, and what one left under another mount stays until the \
+         host boots; the next start",
+        pool.display()
+    );
+    line.replace("; the next start", &words)
 }
 
 fn lifted_with(words: &str) -> String {
@@ -829,6 +843,38 @@ fn refused_pair(place: &Place, scene: Scene, function: port::Scene) -> Pair {
     }
 }
 
+pub(crate) struct NextOwner(Place);
+
+impl NextOwner {
+    pub(crate) fn over(bdf: &str, state: &Path) -> Self {
+        let mut place = Place::new(bdf);
+        wired(&place);
+        let setup = &mut place.rig.setup;
+        fs::copy(setup.state.join("mappings"), state.join("mappings")).unwrap();
+        setup.lock = OwnerLock::acquire(state).unwrap();
+        setup.state = state.to_owned();
+        Self(place)
+    }
+
+    pub(crate) fn pool(&self) -> PathBuf {
+        self.0.pool()
+    }
+
+    pub(crate) fn held(&self) -> (&Host, &OwnerLock) {
+        (self.0.rig.setup.host(), &self.0.rig.setup.lock)
+    }
+
+    pub(crate) fn start(&self, answers: bool) -> Option<String> {
+        let mut function = port::Scene::killed();
+        if !answers {
+            function.ends = None;
+        }
+        let (double, device) = (Double::over(Scene::killed()), port::Double::over(function));
+        let (wired, clear) = (Wired::over(&device), Ahead(Ok(false)));
+        read_wired(&self.0, &double, Some(&wired), self.0.shown(), &clear).marked
+    }
+}
+
 #[test]
 fn a_start_under_a_mark_lifts_it_behind_a_certificate_of_each_recorded_function() {
     let place = Place::new("0000:c9:12.0");
@@ -842,7 +888,7 @@ fn a_start_under_a_mark_lifts_it_behind_a_certificate_of_each_recorded_function(
     let clear = Ahead(Ok(false));
     let first = read_wired(&place, &double, Some(&function), place.shown(), &clear);
     let lifted = Read {
-        marked: Some(LIFTED_EACH.to_owned()),
+        marked: Some(lifted_bare(LIFTED_EACH, &place)),
         native_at_lift: Some(0),
         address_locked: vec![true, true],
     };
