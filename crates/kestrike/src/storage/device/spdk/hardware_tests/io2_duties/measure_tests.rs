@@ -386,10 +386,11 @@ fn a_run_over_the_rig_ends_with_its_row_and_its_record_by_one_judge_run() {
     });
     assert_eq!(load_us, edges[1] - edges[0]);
     // The checkpoint of 130 objects takes one unit and four of 41 entries, and a pace stands ahead of each but the first.
+    // What was seen in flight is one pass and not two.
     let paced_us = 4 * PACE_NS / 1_000;
     let pass_us = length(pass, "PASS ", "pass_us");
     assert!(
-        (paced_us..paced_us + 1_000_000).contains(&pass_us),
+        (paced_us..2 * paced_us).contains(&pass_us),
         "{pass_us} of {paced_us}"
     );
     let published: Value = serde_json::from_str(&stand.read(RECORD).unwrap()).unwrap();
