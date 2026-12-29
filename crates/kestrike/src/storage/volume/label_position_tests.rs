@@ -5,7 +5,7 @@ use super::super::super::device::sim::{Fault, Media, media};
 use super::super::super::device::{DeviceStatus, Operation};
 use super::super::super::record::Crc32c;
 use super::super::super::recovery::{
-    FormatId, Labeled, Layout, MetadataOutcome, Root, Slot, encode,
+    FormatId, Labeled, Layout, MetadataOutcome, Root, Slot, decode, encode,
 };
 use super::super::super::volume_fixture::{MEDIA, Unit, maintenance_len, root_block, root_of_unit};
 use super::super::bootstrap_tests::{
@@ -797,9 +797,9 @@ const LONGER: [u32; 4] = [20_480, 24_576, 28_672, 32_768];
 fn longer_slot_a_beside_slot_b(len: u32, unit: u32) -> Media {
     use super::super::super::recovery::sealed_tests::reseal;
     let store = own_roots(unit);
-    let (len, at) = (len as usize, unit as usize);
-    let mut root = atomic_root(len as u32, OTHER, Slot::A);
+    let mut root = atomic_root(len, OTHER, Slot::A);
     another_version(&mut root);
+    let (len, at) = (len as usize, unit as usize);
     let mut bytes = store.borrow_mut();
     bytes[..at].copy_from_slice(&root[..at]);
     reseal(&mut bytes[..len]);
@@ -817,6 +817,22 @@ fn a_cold_open_beside_a_whole_slot_a_of_20480_to_32768_bytes_is_refused_with_no_
         for len in LONGER {
             for label in [Labeled::Pending(FORMAT), Labeled::Committed(FORMAT)] {
                 let store = longer_slot_a_beside_slot_b(len, unit);
+                let layout = Layout {
+                    unit,
+                    metadata_units: prefix_units_at(unit),
+                };
+                let at = unit as usize;
+                let slot_b = decode(
+                    Crc32c::detect(),
+                    layout,
+                    &store.borrow()[at..2 * at],
+                    Slot::B,
+                );
+                assert_eq!(
+                    slot_b,
+                    Ok((FORMAT, reset())),
+                    "unit {unit}, slot A of {len} bytes: premise, slot B holds the label's valid root"
+                );
                 assert_eq!(
                     unchanged(&store, || open(&store, unit, label, None)),
                     refused(ended, &[0, u64::from(unit)]),
