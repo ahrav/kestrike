@@ -769,6 +769,21 @@ fn the_sizing_page_states_the_plan_s_figures() {
          whose calls failed at once it completed 48 of 17,857 GETs, published 3 of the 72 changes it was offered, \
          and gave its first hit 29 ms behind the outage's end.",
     );
+    page.states(
+        "a start of 430 pages at 301 write units a page write took 17.02 s beside 28 owners that were offered 5 \
+         INVALIDATEs a second each on a table of 40,000 write units a second, where it takes 2.56 s alone, and \
+         18.21 s beside 8 such owners on 11,429, where it takes 10.65 s alone. Under a wait of 100 ms behind each \
+         throttled pass the same two starts took 81.96 s and 110.86 s.",
+    );
+    let asked_beside = 28 * 5 * 301 + 430 * 301 / 30;
+    assert_eq!(asked_beside, 46_454_u64);
+    page.states(&format!(
+        "`W >= N x r x U + P x U / 30` write units a second for `N` owners at `r` INVALIDATEs a second each on \
+         pages of their own, `U` write units a page write and `P` pages of the starting shard. For the 28 owners \
+         that is {} write units a second, and under the wait of 100 ms the start took 22.59 s at 45,000 and \
+         10.44 s at 50,000.",
+        grouped(asked_beside)
+    ));
 
     let rated = Config {
         clients: (2..4).map(client).collect(),
