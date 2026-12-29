@@ -6199,7 +6199,8 @@ fn the_bind_step_is_asked_the_queue_pairs_of_the_recorded_entry_s_kind_and_one_w
     for (kind, record, pairs) in of_kind {
         rows.extend(record.map(|record| (kind, Some(record), pairs)));
     }
-    if include_str!("binding.rs") != include_str!("binding_start.rs") {
+    let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
+    if head_form {
         assert_eq!(rows.len(), 4, "the head form writes a record of each kind");
     }
     for (kind, record, pairs) in rows {
@@ -6212,12 +6213,15 @@ fn the_bind_step_is_asked_the_queue_pairs_of_the_recorded_entry_s_kind_and_one_w
         let env = crate::native::Environment::detached();
         let own = crate::storage::gate_fixture::own();
         let mut rig = rig_under(&lock, &env, &arena, &plan, own, VecDeque::new());
-        let handed = Cell::new(None);
+        let (handed, stated) = (Cell::new(None), Cell::new(None::<u32>));
         let refused = rig.start_by(
             (own, super::device::Medium::Gate),
             |env, arena, _| Ok(crate::native::registration_tests::registered(env, arena)),
             |_, _, _, config, _, _| {
-                handed.set(Some((config.queue_pairs, config.queue_depth)));
+                handed.set(Some(config.queue_depth));
+                super::binding::head_form! {
+                    stated.set(Some(config.queue_pairs));
+                }
                 Err(crate::storage::SpdkAttachError::Config)
             },
         );
@@ -6226,8 +6230,13 @@ fn the_bind_step_is_asked_the_queue_pairs_of_the_recorded_entry_s_kind_and_one_w
         let depth = u32::from(rig.depth).max(10);
         assert_eq!(
             handed.get(),
-            Some((pairs, depth)),
-            "{kind}: the pairs and the depth the bind step is asked"
+            Some(depth),
+            "{kind}: the depth the bind step is asked"
+        );
+        assert_eq!(
+            stated.get(),
+            head_form.then_some(pairs),
+            "{kind}: the pairs the bind step is asked"
         );
         drop(rig);
         let released = arena.release().map_err(|blocked| blocked.registrations);
@@ -6237,36 +6246,45 @@ fn the_bind_step_is_asked_the_queue_pairs_of_the_recorded_entry_s_kind_and_one_w
 
 #[test]
 fn a_volume_attach_states_its_queue_grant_and_is_short_under_the_pairs_its_row_asks() {
-    use crate::storage::QueueGrant;
     use serde_json::json;
-    let grant = |pairs| QueueGrant {
-        entries: 128,
-        commands: 96,
-        pairs,
-    };
-    let rows = [
-        (2, 2, false),
-        (2, 1, true),
-        (2, 3, false),
-        (1, 1, false),
-        (1, 2, false),
-    ];
-    for (requested, pairs, short) in rows {
-        let stated = json!({
-            "table_depth": 8,
-            "queue": {"pairs_requested": requested, "pairs": pairs, "entries": 128, "commands": 96},
-        });
-        let read = queued(json!({"table_depth": 8}), Some((requested, grant(pairs))));
-        assert_eq!(read, (stated, short), "{pairs} pairs of {requested}");
+    let unstated_short = Cell::new(false);
+    super::binding::head_form! {
+        use crate::storage::QueueGrant;
+        let grant = |pairs| QueueGrant {
+            entries: 128,
+            commands: 96,
+            pairs,
+        };
+        let rows = [
+            (2, 2, false),
+            (2, 1, true),
+            (2, 3, false),
+            (1, 1, false),
+            (1, 2, false),
+        ];
+        for (requested, pairs, short) in rows {
+            let stated = json!({
+                "table_depth": 8,
+                "queue": {"pairs_requested": requested, "pairs": pairs, "entries": 128, "commands": 96},
+            });
+            let read = queued(json!({"table_depth": 8}), Some((requested, grant(pairs))));
+            assert_eq!(read, (stated, short), "{pairs} pairs of {requested}");
+        }
+        unstated_short.set(true);
     }
-    let unstated = (json!({"table_depth": 8, "queue": null}), true);
+    let unstated = (
+        json!({"table_depth": 8, "queue": null}),
+        unstated_short.get(),
+    );
     assert_eq!(queued(json!({"table_depth": 8}), None), unstated);
-    let mut facts = crate::storage::volume_fixture::facts_for(1 << 22, 16_384);
-    assert_eq!(granted(Some(&facts)), None, "facts that state no grant");
-    facts.identify.grant(grant(1));
-    let of_ebs = Some((1, grant(1)));
-    assert_eq!(granted(Some(&facts)), of_ebs, "the fixture's kind is ebs");
-    assert_eq!(granted(None), None);
+    super::binding::head_form! {
+        let mut facts = crate::storage::volume_fixture::facts_for(1 << 22, 16_384);
+        assert_eq!(granted(Some(&facts)), None, "facts that state no grant");
+        facts.identify.grant(grant(1));
+        let of_ebs = Some((1, grant(1)));
+        assert_eq!(granted(Some(&facts)), of_ebs, "the fixture's kind is ebs");
+    }
+    assert!(granted(None).is_none());
     assert_eq!(QUEUE_SHORT, "queue-pairs");
 }
 

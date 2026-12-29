@@ -2714,3 +2714,56 @@ pub(crate) fn shard_held(lock: &bind::OwnerLock) -> Result<super::replace::Held,
 #[cfg(test)]
 pub(crate) const PARKS: &str =
     "storage::device::spdk::hardware_tests::cell::binding::kinds::gated_owner";
+
+/// The config the bind step is asked at a table of `depth`: the depth `requested` gives, with the queue pairs of the recorded NVMe entry's kind, or the harness's own count where the lock reads no entry.
+pub(crate) fn asked(depth: u16, lock: &OwnerLock) -> SpdkConfig {
+    use crate::storage::AttachShape;
+    let entry = (lock.0.mappings().ok()).and_then(|mappings| mappings.nvme);
+    let pairs = entry.map(|entry| AttachShape::queue_pairs(entry.kind));
+    SpdkConfig {
+        queue_pairs: pairs.unwrap_or(super::super::CONFIG.queue_pairs),
+        ..super::device::requested(depth)
+    }
+}
+
+/// The queue pairs that the row of the attach facts' kind asks, beside the queue the controller granted. `None` where `facts` is `None` or states no grant.
+pub(crate) fn queue_granted(
+    facts: Option<&AttachFacts>,
+) -> Option<(u32, crate::storage::QueueGrant)> {
+    use crate::storage::AttachShape;
+    let facts = facts?;
+    Some((
+        AttachShape::queue_pairs(facts.kind),
+        facts.identify.queue()?,
+    ))
+}
+
+/// Writes the member `queue` of `io`, the pairs asked beside the grant's pairs, entries and commands, and answers whether the grant holds fewer pairs than asked. With no grant the member reads null and the answer is `true`.
+pub(crate) fn queue_noted(
+    mut io: serde_json::Value,
+    granted: Option<(u32, crate::storage::QueueGrant)>,
+) -> (serde_json::Value, bool) {
+    let Some((requested, queue)) = granted else {
+        io["queue"] = serde_json::Value::Null;
+        return (io, true);
+    };
+    io["queue"] = serde_json::json!({
+        "pairs_requested": requested,
+        "pairs": queue.pairs,
+        "entries": queue.entries,
+        "commands": queue.commands,
+    });
+    (io, queue.pairs < requested)
+}
+
+/// Locks the program's pages through the platform of `arena`. A refused lock is said in one line and refuses nothing.
+pub(crate) fn lock_program(arena: &crate::storage::BufferArena<TestPlatform>) {
+    use crate::storage::Platform;
+    if let Err(unlocked) = arena.platform().lock_program() {
+        let line = format_args!("cell: the program's pages stay unlocked: {unlocked}");
+        super::said::said(line);
+    }
+}
+
+#[cfg(test)]
+pub(super) use super::super::io2::tenure_tests::{acquired_once_free, lifecycle_once_free};

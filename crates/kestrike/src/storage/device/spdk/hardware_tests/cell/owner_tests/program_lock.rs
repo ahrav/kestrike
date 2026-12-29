@@ -1,3 +1,4 @@
+super::super::binding::head_form! {
 use super::*;
 use crate::storage::OsCode;
 use crate::storage::test_platform::{Fail, Op as Call};
@@ -40,4 +41,5 @@ fn each_open_that_yields_a_tenure_locks_the_program_once_and_a_refused_lock_chan
     let hits = drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Get));
     assert!(hits.iter().all(|&outcome| outcome == Outcome::Hit));
     stop(&mut rig, tenure).unwrap();
+}
 }

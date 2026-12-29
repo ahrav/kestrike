@@ -12,8 +12,9 @@ use super::super::super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk};
 use super::super::super::native::Native;
 use super::super::{CONFIG, PATIENCE, Unreachable, address};
 use super::binding::{
-    DeviceDir, Host, OwnerLock, Recorded, admitted_volume, attach, private_state_dir, quiet,
+    DeviceDir, Host, OwnerLock, Recorded, admitted_volume, asked, attach, private_state_dir, quiet,
 };
+pub(crate) use super::binding::{queue_granted as granted, queue_noted as queued};
 use super::cap::Capped;
 use super::measure::{Untenured, hugepages_pooled};
 use super::owner::{
@@ -34,8 +35,8 @@ use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_cycle::Captured;
 use crate::storage::warm_cycle::{Patience, Rig, RigVolume};
 use crate::storage::{
-    AttachFacts, AttachShape, BufferArena, Disk, EngineBudget, PoolKind, QueueGrant, QuiesceStatus,
-    ReadEvent, ReservationLimits, ServingAuthority, Storage, TickConfig, Volume,
+    BufferArena, Disk, EngineBudget, PoolKind, QuiesceStatus, ReadEvent, ReservationLimits,
+    ServingAuthority, Storage, TickConfig, Volume,
 };
 
 const HUGEPAGES: &str = "/dev/hugepages";
@@ -186,41 +187,7 @@ pub(crate) fn requested(depth: u16) -> SpdkConfig {
     }
 }
 
-pub(crate) fn asked(depth: u16, lock: &OwnerLock) -> SpdkConfig {
-    let entry = (lock.0.mappings().ok()).and_then(|mappings| mappings.nvme);
-    let pairs = entry.map(|entry| AttachShape::queue_pairs(entry.kind));
-    SpdkConfig {
-        queue_pairs: pairs.unwrap_or(CONFIG.queue_pairs),
-        ..requested(depth)
-    }
-}
-
 pub(crate) const QUEUE_SHORT: &str = "queue-pairs";
-
-pub(crate) fn granted(facts: Option<&AttachFacts>) -> Option<(u32, QueueGrant)> {
-    let facts = facts?;
-    Some((
-        AttachShape::queue_pairs(facts.kind),
-        facts.identify.queue()?,
-    ))
-}
-
-pub(crate) fn queued(
-    mut io: serde_json::Value,
-    granted: Option<(u32, QueueGrant)>,
-) -> (serde_json::Value, bool) {
-    let Some((requested, queue)) = granted else {
-        io["queue"] = serde_json::Value::Null;
-        return (io, true);
-    };
-    io["queue"] = serde_json::json!({
-        "pairs_requested": requested,
-        "pairs": queue.pairs,
-        "entries": queue.entries,
-        "commands": queue.commands,
-    });
-    (io, queue.pairs < requested)
-}
 
 pub(crate) fn io_shape(
     storage: &Storage<TestPlatform>,

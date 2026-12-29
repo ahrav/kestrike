@@ -2467,3 +2467,51 @@ pub(crate) fn shard_held(lock: &bind::OwnerLock) -> Result<super::replace::Held,
 #[cfg(test)]
 pub(crate) const PARKS: &str =
     "storage::device::spdk::hardware_tests::cell::binding::kinds::gated_owner";
+
+/// The config the bind step is asked at a table of `depth`, the one `requested` gives: the start commit's config holds a queue depth and two timeouts alone, so the start form reads no record through the lock.
+pub(crate) fn asked(depth: u16, _lock: &OwnerLock) -> SpdkConfig {
+    super::device::requested(depth)
+}
+
+/// No grant, for all facts: the start commit's attach facts state no kind and its identify data no queue grant, and [`Records`] has no value.
+pub(crate) fn queue_granted(_facts: Option<&AttachFacts>) -> Option<Records> {
+    None
+}
+
+/// Writes the member `queue` of `io` as null and answers `false`: the start commit states no grant, so no attach falls short of one.
+pub(crate) fn queue_noted(
+    mut io: serde_json::Value,
+    _granted: Option<Records>,
+) -> (serde_json::Value, bool) {
+    io["queue"] = serde_json::Value::Null;
+    (io, false)
+}
+
+/// Locks nothing and says nothing: the start commit's platform holds no lock of the program's pages.
+pub(crate) fn lock_program(_arena: &crate::storage::BufferArena<TestPlatform>) {}
+
+/// [`OwnerLock::acquire`] on `held`, under the retry of [`once_free`].
+#[cfg(test)]
+pub(super) fn acquired_once_free(held: &Path) -> io::Result<OwnerLock> {
+    once_free(|| OwnerLock::acquire(held))
+}
+
+/// The lifecycle lock of `dir`, under the retry of [`once_free`].
+#[cfg(test)]
+pub(super) fn lifecycle_once_free(dir: &Path) -> io::Result<File> {
+    once_free(|| super::commands::lifecycle(dir))
+}
+
+/// `once_free` calls `ask` at least once and returns its answer, unless that answer is `WouldBlock` and less than ten seconds have passed since the first call: it then sleeps 1 ms and asks again. The bound waits out a child process that another case of this test process started and that keeps its inherited copy of a released lock's descriptor until its `exec`.
+#[cfg(test)]
+fn once_free<T>(mut ask: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let first = Instant::now();
+    loop {
+        let answer = ask();
+        let busy = (answer.as_ref()).is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock);
+        if !busy || first.elapsed() >= Duration::from_secs(10) {
+            return answer;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}

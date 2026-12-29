@@ -410,7 +410,7 @@ fn the_soak_scan_reads_single_paths_and_brace_grouped_imports() {
     );
 }
 
-/// In `cell`, direct references to `write_members`, `write_join`, `checkpoint_run`, `stage_unit_run`, `UnitDone::Written`, and the watermark members `apart_units`, `read_units` and `spare_rights` belong in `head_form` macro bodies, binding forms, files under `binding/`, or binding cases.
+/// In `cell`, a direct reference to an item of `HEAD_ONLY` belongs in a `head_form` macro body, a binding form, a file under `binding/` or the binding cases. The list holds the volume's `write_members`, `write_join`, `checkpoint_run`, `stage_unit_run` and `UnitDone::Written`; the watermark members `apart_units`, `read_units` and `spare_rights`; the attach shape and the queue grant, with the driver config's `queue_pairs` and the identify data's `queue` and `grant`; the platform's `lock_program`, with the arena's `platform` and the test platform's `LockProgram`; and a path into the module `io2`. The case reads the listed texts alone: a file that names an unlisted item the start commit lacks passes it, and only a build of the start form refuses that file. No text tells the two members `kind`, of the recorded NVMe entry and of the attach facts, from the cell's own `kind` members: they stand in no row, and a build of the start form is what holds them.
 #[test]
 fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file() {
     let held = outside_head_form(concat!(
@@ -466,6 +466,50 @@ fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file()
             "let marks = VolumeWatermarks { spare_rights: 1, ..held };\n".to_owned(),
             "spare_rights:",
         ),
+        (
+            "let shape = crate::storage::AttachShape { ..held };\n".to_owned(),
+            "AttachShape",
+        ),
+        (
+            "let grant: Option<crate::storage::QueueGrant> = None;\n".to_owned(),
+            "QueueGrant",
+        ),
+        (
+            "let config = SpdkConfig { queue_pairs: 2, ..held };\n".to_owned(),
+            "queue_pairs:",
+        ),
+        (
+            "let pairs = config.queue_pairs;\n".to_owned(),
+            ".queue_pairs",
+        ),
+        (
+            "let locked = platform.lock_program();\n".to_owned(),
+            ".lock_program(",
+        ),
+        (
+            "let locks = log.calls(Call::LockProgram).len();\n".to_owned(),
+            "LockProgram",
+        ),
+        (
+            "use super::super::io2::tenure_tests::acquired_once_free;\n".to_owned(),
+            "io2::",
+        ),
+        (
+            "let queue = facts.identify.queue();\n".to_owned(),
+            ".queue()",
+        ),
+        (
+            "facts.identify.grant(granted);\n".to_owned(),
+            "identify.grant(",
+        ),
+        (
+            "let platform = arena.platform();\n".to_owned(),
+            "arena.platform()",
+        ),
+        (
+            "let platform = rig.arena().platform();\n".to_owned(),
+            "arena().platform()",
+        ),
     ];
     for (source, item) in direct {
         assert_eq!(head_only(&source), [item], "{source}");
@@ -510,13 +554,18 @@ fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file()
         "apart_units: u64::MAX,",
         "read_units: 0,",
         "spare_rights: 0,",
+        "let pairs = entry.map(|entry| AttachShape::queue_pairs(entry.kind));",
+        "facts.identify.queue()?,",
+        "(io, queue.pairs < requested)",
+        "if let Err(unlocked) = arena.platform().lock_program() {",
+        "use super::super::io2::tenure_tests::{acquired_once_free, lifecycle_once_free};",
     ] {
         assert_eq!(head.contains(item), head_form, "{item}");
         assert!(!start.contains(item), "{item}");
     }
 }
 
-const HEAD_ONLY: [&str; 10] = [
+const HEAD_ONLY: [&str; 21] = [
     ".write_members",
     ".write_join =",
     "volume.write_join",
@@ -527,6 +576,17 @@ const HEAD_ONLY: [&str; 10] = [
     "apart_units:",
     "read_units:",
     "spare_rights:",
+    "AttachShape",
+    "QueueGrant",
+    "queue_pairs:",
+    ".queue_pairs",
+    ".lock_program(",
+    "LockProgram",
+    "io2::",
+    ".queue()",
+    "identify.grant(",
+    "arena.platform()",
+    "arena().platform()",
 ];
 
 /// `head_only` returns the `HEAD_ONLY` items in `source` outside comments, literal text and `head_form` bodies. An item that ends in ` =` counts as an assignment unless a second `=` follows it.
@@ -723,7 +783,7 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         ("clocked_tests.rs".to_owned(), 1),
         ("commands_tests.rs".to_owned(), 1),
         ("commands_tests/replaced.rs".to_owned(), 1),
-        ("device_tests.rs".to_owned(), 1),
+        ("device_tests.rs".to_owned(), 4),
         ("exercise_tests.rs".to_owned(), 1),
         ("holds_tests/gone.rs".to_owned(), 1),
         ("measure_tests.rs".to_owned(), 1),
@@ -734,8 +794,9 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         ("replace_tests/act.rs".to_owned(), 1),
         ("returned_tests.rs".to_owned(), 1),
         ("rules_tests.rs".to_owned(), 2),
-        ("shape_tests.rs".to_owned(), 1),
+        ("shape_tests.rs".to_owned(), 2),
         ("sim.rs".to_owned(), 1),
+        ("owner_tests/program_lock.rs".to_owned(), 1),
     ]
     .into();
     assert_eq!(head_forms, expected, "the uses of the head form's macro");
@@ -1655,6 +1716,9 @@ const CLOCKED: &str = "clock";
 const RETURNED: &str = "returned";
 const QUIET: &str = "quiet";
 const BOUNDED: &str = "bounded";
+const QUEUE: &str = "queue";
+const PROGRAM: &str = "program";
+const ONCE_FREE: &str = "once-free";
 
 /// The start form supplies stand-ins for the soak items the head form re-exports.
 const SOAK_START: &str = concat!(
@@ -1780,8 +1844,8 @@ const FIXTURE_START: &str = concat!(
     "    }\n",
 );
 
-/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach, the settled try of the capture mutex, the wait of an authority's generation and the reading of an authority's warm source, none of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`; `patches` covers the native library's two patch sets, which the start form states as the word `start-form`; `budget` covers the attach budget of the kind `nvme`, which the start form gives as the storage's budget for every kind; `clock` covers the measure's clock word, the shipped provider's open, the clock report's reading, an open's label and the selected attach shape, which the start form answers with the scripted word, an error, `unread`, `shared` and no selection; `quiet` covers the read of the stop mark ahead of an environment, which the head form takes from `binding/proof.rs` beside the `mod` line of its cases' file `binding/quiet_tests.rs`, and which the start form holds as the standing read; `bounded` covers the measure command's draw and its limits, the look of a turn at the serving window and the record's member `serving`, which the head form takes from `binding/bounded.rs` and which the start form holds as the fixture's draw and limits and two functions that return `None`.
-const REPLACEMENTS: [(&str, &str, &str); 82] = [
+/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach, the settled try of the capture mutex, the wait of an authority's generation and the reading of an authority's warm source, none of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`; `patches` covers the native library's two patch sets, which the start form states as the word `start-form`; `budget` covers the attach budget of the kind `nvme`, which the start form gives as the storage's budget for every kind; `clock` covers the measure's clock word, the shipped provider's open, the clock report's reading, an open's label and the selected attach shape, which the start form answers with the scripted word, an error, `unread`, `shared` and no selection; `quiet` covers the read of the stop mark ahead of an environment, which the head form takes from `binding/proof.rs` beside the `mod` line of its cases' file `binding/quiet_tests.rs`, and which the start form holds as the standing read; `bounded` covers the measure command's draw and its limits, the look of a turn at the serving window and the record's member `serving`, which the head form takes from `binding/bounded.rs` and which the start form holds as the fixture's draw and limits and two functions that return `None`; `queue` covers the config the bind step is asked and the queue grant an attach states, which the start form answers with the config `requested` gives, no grant and a null `queue` member; `program` covers the lock of the program's pages, which the start form leaves out; `once-free` covers the two helpers by which a case asks a busy owner lock or lifecycle lock again, which the head form takes from the module `io2` and the start form holds as a retry of its own.
+const REPLACEMENTS: [(&str, &str, &str); 87] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -3776,6 +3840,132 @@ const REPLACEMENTS: [(&str, &str, &str); 82] = [
             "}\n",
             "\n",
             "pub(crate) use crate::storage::recovery::session_at;\n",
+        ),
+    ),
+    (
+        QUEUE,
+        concat!(
+            "/// The config the bind step is asked at a table of `depth`: the depth `requested` gives, with the queue pairs of the recorded NVMe entry's kind, or the harness's own count where the lock reads no entry.\n",
+            "pub(crate) fn asked(depth: u16, lock: &OwnerLock) -> SpdkConfig {\n",
+            "    use crate::storage::AttachShape;\n",
+            "    let entry = (lock.0.mappings().ok()).and_then(|mappings| mappings.nvme);\n",
+            "    let pairs = entry.map(|entry| AttachShape::queue_pairs(entry.kind));\n",
+            "    SpdkConfig {\n",
+            "        queue_pairs: pairs.unwrap_or(super::super::CONFIG.queue_pairs),\n",
+            "        ..super::device::requested(depth)\n",
+            "    }\n",
+            "}\n",
+        ),
+        concat!(
+            "/// The config the bind step is asked at a table of `depth`, the one `requested` gives: the start commit's config holds a queue depth and two timeouts alone, so the start form reads no record through the lock.\n",
+            "pub(crate) fn asked(depth: u16, _lock: &OwnerLock) -> SpdkConfig {\n",
+            "    super::device::requested(depth)\n",
+            "}\n",
+        ),
+    ),
+    (
+        QUEUE,
+        concat!(
+            "/// The queue pairs that the row of the attach facts' kind asks, beside the queue the controller granted. `None` where `facts` is `None` or states no grant.\n",
+            "pub(crate) fn queue_granted(\n",
+            "    facts: Option<&AttachFacts>,\n",
+            ") -> Option<(u32, crate::storage::QueueGrant)> {\n",
+            "    use crate::storage::AttachShape;\n",
+            "    let facts = facts?;\n",
+            "    Some((\n",
+            "        AttachShape::queue_pairs(facts.kind),\n",
+            "        facts.identify.queue()?,\n",
+            "    ))\n",
+            "}\n",
+        ),
+        concat!(
+            "/// No grant, for all facts: the start commit's attach facts state no kind and its identify data no queue grant, and [`Records`] has no value.\n",
+            "pub(crate) fn queue_granted(_facts: Option<&AttachFacts>) -> Option<Records> {\n",
+            "    None\n",
+            "}\n",
+        ),
+    ),
+    (
+        QUEUE,
+        concat!(
+            "/// Writes the member `queue` of `io`, the pairs asked beside the grant's pairs, entries and commands, and answers whether the grant holds fewer pairs than asked. With no grant the member reads null and the answer is `true`.\n",
+            "pub(crate) fn queue_noted(\n",
+            "    mut io: serde_json::Value,\n",
+            "    granted: Option<(u32, crate::storage::QueueGrant)>,\n",
+            ") -> (serde_json::Value, bool) {\n",
+            "    let Some((requested, queue)) = granted else {\n",
+            "        io[\"queue\"] = serde_json::Value::Null;\n",
+            "        return (io, true);\n",
+            "    };\n",
+            "    io[\"queue\"] = serde_json::json!({\n",
+            "        \"pairs_requested\": requested,\n",
+            "        \"pairs\": queue.pairs,\n",
+            "        \"entries\": queue.entries,\n",
+            "        \"commands\": queue.commands,\n",
+            "    });\n",
+            "    (io, queue.pairs < requested)\n",
+            "}\n",
+        ),
+        concat!(
+            "/// Writes the member `queue` of `io` as null and answers `false`: the start commit states no grant, so no attach falls short of one.\n",
+            "pub(crate) fn queue_noted(\n",
+            "    mut io: serde_json::Value,\n",
+            "    _granted: Option<Records>,\n",
+            ") -> (serde_json::Value, bool) {\n",
+            "    io[\"queue\"] = serde_json::Value::Null;\n",
+            "    (io, false)\n",
+            "}\n",
+        ),
+    ),
+    (
+        PROGRAM,
+        concat!(
+            "/// Locks the program's pages through the platform of `arena`. A refused lock is said in one line and refuses nothing.\n",
+            "pub(crate) fn lock_program(arena: &crate::storage::BufferArena<TestPlatform>) {\n",
+            "    use crate::storage::Platform;\n",
+            "    if let Err(unlocked) = arena.platform().lock_program() {\n",
+            "        let line = format_args!(\"cell: the program's pages stay unlocked: {unlocked}\");\n",
+            "        super::said::said(line);\n",
+            "    }\n",
+            "}\n",
+        ),
+        concat!(
+            "/// Locks nothing and says nothing: the start commit's platform holds no lock of the program's pages.\n",
+            "pub(crate) fn lock_program(_arena: &crate::storage::BufferArena<TestPlatform>) {}\n",
+        ),
+    ),
+    (
+        ONCE_FREE,
+        concat!(
+            "#[cfg(test)]\n",
+            "pub(super) use super::super::io2::tenure_tests::{acquired_once_free, lifecycle_once_free};\n",
+        ),
+        concat!(
+            "/// [`OwnerLock::acquire`] on `held`, under the retry of [`once_free`].\n",
+            "#[cfg(test)]\n",
+            "pub(super) fn acquired_once_free(held: &Path) -> io::Result<OwnerLock> {\n",
+            "    once_free(|| OwnerLock::acquire(held))\n",
+            "}\n",
+            "\n",
+            "/// The lifecycle lock of `dir`, under the retry of [`once_free`].\n",
+            "#[cfg(test)]\n",
+            "pub(super) fn lifecycle_once_free(dir: &Path) -> io::Result<File> {\n",
+            "    once_free(|| super::commands::lifecycle(dir))\n",
+            "}\n",
+            "\n",
+            "/// `once_free` calls `ask` at least once and returns its answer, unless that answer is `WouldBlock` and less than ten seconds have passed since the first call: it then sleeps 1 ms and asks again. The bound waits out a child process that another case of this test process started and that keeps its inherited copy of a released lock's descriptor until its `exec`.\n",
+            "#[cfg(test)]\n",
+            "fn once_free<T>(mut ask: impl FnMut() -> io::Result<T>) -> io::Result<T> {\n",
+            "    let first = Instant::now();\n",
+            "    loop {\n",
+            "        let answer = ask();\n",
+            "        let busy = (answer.as_ref()).is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock);\n",
+            "        if !busy || first.elapsed() >= Duration::from_secs(10) {\n",
+            "            return answer;\n",
+            "        }\n",
+            "        std::thread::sleep(Duration::from_millis(1));\n",
+            "    }\n",
+            "}\n",
         ),
     ),
 ];

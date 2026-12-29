@@ -7,8 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use serde_json::Value;
 
-use super::super::io2::tenure_tests::{acquired_once_free, lifecycle_once_free};
-use super::binding::{Check, OwnerLock, Record, Recorded};
+use super::binding::{Check, OwnerLock, Record, Recorded, acquired_once_free, lifecycle_once_free};
 use super::binding_tests::{
     Bound, EBS, RESTORED, SERIAL, THIRD_SERIAL, UNRESTORED, beside_a_kernel_bind, locked,
     on_driver, planted, renew, stated,

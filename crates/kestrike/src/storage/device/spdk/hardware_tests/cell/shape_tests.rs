@@ -90,27 +90,30 @@ fn driven(rig: &mut Sim<'_>) -> (u32, u32) {
 /// every shape: over tables from 1 to 40 slots, and from 1 to 20 metadata commands, the cell's
 /// `Values::maintenance` equals `AttachShape::maintenance` of the same members. So a cell and a planned owner
 /// of one shape hold one maintenance pool. A function that counted the funded read windows, one read length
-/// over the buffer, would give 16 where the cell holds 8 at its own table of 8 and buffers of 16,384 bytes.
+/// over the buffer, would give 16 where the cell holds 8 at its own table of 8 and buffers of 16,384 bytes. The
+/// start form, whose crate holds no attach shape, holds the cell's count of 8 alone.
 #[test]
 fn the_cell_s_maintenance_rule_and_the_attach_shape_s_function_give_one_count_for_every_shape() {
-    for (table_depth, metadata_commands) in
-        (1..=40).flat_map(|depth| (1..=20).map(move |m| (depth, m)))
-    {
-        let cell = Values {
-            table_depth,
-            metadata_commands,
-            ..Values::absent(2)
-        };
-        let shape = crate::storage::AttachShape {
-            read_ops: cell.read_ops,
-            read_commands: cell.read_commands,
-            read_ahead: cell.read_ahead,
-            buffer_bytes: cell.buffer_bytes,
-            table_depth: cell.table_depth,
-            metadata_commands: cell.metadata_commands,
-            write_join: cell.write_join,
-        };
-        assert_eq!(cell.maintenance(), shape.maintenance(), "{cell:?}");
+    super::binding::head_form! {
+        for (table_depth, metadata_commands) in
+            (1..=40).flat_map(|depth| (1..=20).map(move |m| (depth, m)))
+        {
+            let cell = Values {
+                table_depth,
+                metadata_commands,
+                ..Values::absent(2)
+            };
+            let shape = crate::storage::AttachShape {
+                read_ops: cell.read_ops,
+                read_commands: cell.read_commands,
+                read_ahead: cell.read_ahead,
+                buffer_bytes: cell.buffer_bytes,
+                table_depth: cell.table_depth,
+                metadata_commands: cell.metadata_commands,
+                write_join: cell.write_join,
+            };
+            assert_eq!(cell.maintenance(), shape.maintenance(), "{cell:?}");
+        }
     }
     assert_eq!(Values::absent(2).maintenance(), 8);
 }

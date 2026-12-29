@@ -92,6 +92,12 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `Rated`, `RATES`, `granted`, `granted_by`, `planned`, `plan_of`, `shape_of`, `members_of`, `selected`, `tick`, `buffers`, `puts`, `shape_admitted` | the grant of the host's plan for the two rates a run states of its volume, beside the reservation limits the run's owner serves under, which `granted` takes from `Plan::starting` for the workload's kind, so that a rate an owner's start refuses is refused in the plan's words behind the two variables' names, and which `granted_by` takes from the constructor its caller names; the host's plan of a start over a kind, by `Plan::of`, at the rates and under the limits of a `Rated` or with no rate stated, and its attach shape, which a measure with no shape record attaches under and the gated owner's sizing takes for its kind, with its storage poll, its read and write buffers and its PUTs, which bound the fills a measure holds in flight; the seven members of a shape as a record writes them; and whether `AttachShape::admit_derived` under the `Rated`'s grant, or under `HostGrant::planned` where the run states no rate, admits an attach's storage, arena and table depth over the attached drive's reports, at the whole depth and with the queue pairs the kind's row asks, which the record states as `shape_selected` | a `Rated` with no value and a `granted` that refuses every stated rate by the two variables' names, no selection, no buffers, no PUTs and no answer, the harness's poll of 8 commands, and no `granted_by`, `planned`, `plan_of`, `shape_of` or `members_of`: the start commit's crate plans no start and selects no attach shape, so a measure with no shape record keeps the rig's default bounds and its record's `shape_selected` reads null |
 | `events`, `bounded`, `rebounded`, `compared`, `Bounds`, `ran`, `product` | the events one poll of the owner may push, two for each read operation and two more; the bound on open writes that a serving start sets behind its attach, which a run at stated rates sets again from the plan of its rates on a volume its rig bounded; and the two objects of a record, `shape_run` read from the attached volume and `shape_product` from the host's plan for the attached device, at the rates of the run's `Rated` where it holds one | 16 events, no bound and no objects: the record's `shape_run` and `shape_product` read null |
 | `retire_code`, `gated_returned` | the gated owner's reason code of an open that ended `Exit::Retire` behind a sequence's refused check, and whether a reason code is one that the gated owner records for a start behind a later owner, with `WAITS` and `ended_code`, the two other items those codes are built from | `false` for every code, and no other of the four items: the start form runs the fixture owner alone, whose code rule 5 compares in `cell/rules.rs` |
+| `asked` | the config the bind step is asked at a table's depth: the queue depth that `requested` of `cell/device.rs` gives, with the queue pairs of the recorded NVMe entry's kind, or the harness's own count where the owner lock reads no entry | the config that `requested` gives, with no read of the record: the start commit's `SpdkConfig` holds `queue_depth`, `timeout_io_us` and `timeout_admin_us` alone, and its mappings record states no kind |
+| `queue_granted`, which `cell/device.rs` imports under the name `granted` | the queue pairs that the row of the attach facts' kind asks, beside the queue that the controller's identify data states it granted; none where an attach states no facts or its facts state no grant | none for all facts, as a value of the start form's `Records`, a type with no value: the start commit's attach facts state no kind and its identify data states no queue grant |
+| `queue_noted`, which `cell/device.rs` imports under the name `queued` | the member `queue` of a run's `io` object, the pairs asked beside the grant's pairs, entries and commands, and whether the grant holds fewer pairs than asked; with no grant the member reads null and the attach counts as short, which `try_attach_under` refuses with `queue-pairs` | a null `queue` and the answer that the attach is not short: the start commit states no grant, so none can fall short, and an answer of short would refuse every attach of the start form |
+| `lock_program` | the lock of the program's pages through the platform of the rig's arena, which the owner's open calls behind each attempt that yields a tenure; a refused lock is said in one line and changes no open | no call, no lock and no line: the start commit's platform locks no pages of the program |
+| `acquired_once_free` | under `cfg(test)`, the helper of `hardware_tests/io2/` by which a case takes the owner lock of a state directory and asks again while another holds it | under `cfg(test)`, the start form's own retry over the binding file's `OwnerLock::acquire`, since the start tree holds no module `io2`: it reads the time ahead of its first try and returns that try's answer, unless the answer is `WouldBlock` and less than ten seconds have passed, and then it sleeps 1 ms and tries again |
+| `lifecycle_once_free` | under `cfg(test)`, the helper of `hardware_tests/io2/` by which a case takes the lifecycle lock of a directory and asks again while another holds it | under `cfg(test)`, the same retry over `lifecycle` of `cell/commands.rs` |
 
 The start form therefore runs no record-window pause and no shard-record read. The measure command attaches a
 cell of `ebs` alone, in both forms: the head form's device rig refuses a mapping of another kind at its admission
@@ -119,7 +125,11 @@ two items of the binding cases (`cell/binding_tests.rs`), the head form's value 
 head's write room changes, three items of the owner's cases (`cell/owner_tests.rs`), two that name the read
 share and the case of a warm open over the cell's arena with its fixtures, the bodies of the cases of a
 nonzero `write_join`, the joined part of the case in `cell/measure_tests.rs`, and the head form's answer in three
-cases of rule 5 (two in `cell/rules_tests.rs` and one in `cell/returned_tests.rs`).
+cases of rule 5 (two in `cell/rules_tests.rs` and one in `cell/returned_tests.rs`). It also holds the body of
+the case of the program lock (`cell/owner_tests/program_lock.rs`, the module that the plain line
+`mod program_lock;` of `cell/owner_tests.rs` names and that the start tree compiles empty), the comparison with
+the attach shape in the case of the maintenance count (`cell/shape_tests.rs`), and in `cell/device_tests.rs`
+the queue pairs of the config a bind step is handed and the rows of the case of a queue grant.
 The first item of the binding cases is six methods of the case kernel `Settled`: the start of a settled listing
 (`start_settled_listing`) and the five block-device methods (`open_device`, `device_geometry`, `block_size`,
 `set_block_size` and `sync_device`). The start commit's `Kernel` declares none of the six, so the start tree
@@ -154,11 +164,25 @@ which stand outside the macro. The three cases of rule 5 are
 `returned_tests::a_return_to_the_gated_owner_passes_its_stated_code_alone`. The first and the third state the
 start form's verdict on the gated owner's codes, a failure of rule 5, and the second states the start form's
 order for a gated record, none. Each sets the head form's answer inside the macro.
+The case of the program lock,
+`owner_tests::program_lock::each_open_that_yields_a_tenure_locks_the_program_once_and_a_refused_lock_changes_no_open`,
+counts the calls of the test platform's `LockProgram`, which the start commit's platform lacks. The case
+`shape_tests::the_cell_s_maintenance_rule_and_the_attach_shape_s_function_give_one_count_for_every_shape`
+compares the cell's maintenance count with the attach shape's inside the macro and holds the cell's count of 8
+outside it. The case
+`device_tests::the_bind_step_is_asked_the_queue_pairs_of_the_recorded_entry_s_kind_and_one_with_no_entry` reads
+the queue pairs of the handed config inside the macro and holds the depth and the refusal in both forms. The
+case `device_tests::a_volume_attach_states_its_queue_grant_and_is_short_under_the_pairs_its_row_asks` runs its
+rows over a grant and reads the grant of the fixture's facts inside the macro; outside it, it holds in both
+forms that no facts give no grant and that an attach with no grant writes a null `queue`, which is short in the
+head form and not short in the start form.
 The case `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds one use in
-`cell/sim.rs`, one in `cell/owner_tests/reach.rs`, two in `cell/binding_tests.rs`, one in
-`cell/clocked_tests.rs`, one in `cell/commands_tests.rs`, one in `cell/device_tests.rs`, one in `cell/exercise_tests.rs`, one in
-`cell/measure_tests.rs`, three in `cell/phases_tests.rs`, two in `cell/rules_tests.rs`, one in
-`cell/returned_tests.rs`, six in `cell/owner_tests.rs`, one in each of `cell/shape_tests.rs` and `cell/merge_tests.rs`, one in each of
+`cell/sim.rs`, one in `cell/owner_tests/reach.rs`, one in `cell/owner_tests/program_lock.rs`, two in
+`cell/binding_tests.rs`, one in `cell/clocked_tests.rs`, one in `cell/commands_tests.rs`, four in
+`cell/device_tests.rs`, one in `cell/exercise_tests.rs`, one in
+`cell/measure_tests.rs`, four in `cell/phases_tests.rs`, two in `cell/rules_tests.rs`, one in
+`cell/returned_tests.rs`, six in `cell/owner_tests.rs`, two in `cell/shape_tests.rs`, one in
+`cell/merge_tests.rs`, one in each of
 `cell/holds_tests/gone.rs`, `cell/replace_tests/act.rs` and `cell/commands_tests/replaced.rs`, and none in any
 other `.rs` file of this directory beside the two binding files.
 The capped driver (`cell/cap.rs`) names
