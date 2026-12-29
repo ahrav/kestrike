@@ -217,7 +217,7 @@ pub(crate) fn under_mark(
             )),
         };
     };
-    let stands = match lock.held_standing(pool) {
+    let stands = || match lock.held_standing(pool) {
         Ok(standing) if standing.held.is_empty() => String::new(),
         Ok(standing) => {
             format!("; {standing} and stay while the pool stays mounted and the files are left")
@@ -230,7 +230,8 @@ pub(crate) fn under_mark(
     let refused = |why: &dyn Display| {
         format!(
             "{BOOT_MARK_NAME} holds this boot's id: a process may have taken this state directory's device in \
-             this boot, and no proof of a quiet controller lifts the mark: {why}{stands}; {REBOOT}"
+             this boot, and no proof of a quiet controller lifts the mark: {why}{}; {REBOOT}",
+            stands()
         )
     };
     let mappings = lock
@@ -279,10 +280,19 @@ pub(crate) fn under_mark(
         }
     };
     let proven = Proven::for_record(&mappings, proof, ports).ok_or_else(|| refused(&UNCOVERED))?;
+    let (gone, cleared) = lock.clear_earlier(pool, &proven);
+    let gone = match gone.is_empty() {
+        true => String::new(),
+        false => format!("; {gone} of this owner's earlier starts went back to the pool"),
+    };
+    let stayed = cleared.err().map_or(String::new(), |error| {
+        let pool = pool.display();
+        format!("; files of this owner's earlier starts under {pool} stay: {error}")
+    });
     lock.lift_proven_boot_mark(standing, boot, proven)
         .map_err(|error| refused(&format_args!("the mark's removal: {error}")))?;
     Err(format!(
-        "{BOOT_MARK_NAME} held this boot's id, and {lifted} and ends here; the next start goes on"
+        "{BOOT_MARK_NAME} held this boot's id, and {lifted} and ends here{gone}{stayed}; the next start goes on"
     ))
 }
 
