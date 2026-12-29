@@ -2767,8 +2767,10 @@ held apart. Every word is written through a shared mapping, so the file keeps wh
 
 - `end_fulls`: at the poll that reads the full load for the `end_fulls`-th time, the owner writes the poll's
   time, its open commands and a second time read as its last step, and sends itself SIGKILL.
-- `tell`: at the poll that reads the full load for the `tell.fulls`-th time, the owner sends the datagram
-  `full <run> <cycle>` to `tell.to` and serves on.
+- `tell`: at the first full poll that ends a stretch of `tell.stretch_us` microseconds of full polls, the owner
+  sends the datagram `full <run> <cycle>` to `tell.to` and serves on. A stretch begins at a full poll and goes on
+  over polls below the full load where a full poll follows the first of them within 80 us (`GAP_NS` of
+  `gated/cut/ring.rs`).
 - The first poll that returns a command ended by a reservation conflict, a preempt abort, an abort request or a
   queue deletion, or that reads the device lost, is the shut-out: the ring states its entry and the status,
   takes no entry behind it, and that poll runs neither `end_fulls` nor `tell`.
@@ -2922,13 +2924,18 @@ each once, the cut of the former from its store, stated below; two copies of tha
 be equal; the successor's `wipe`, `successor_prepare`, the store's copy, the record with `hold`, `successor_start`; `cut_client` with `VERIFY`
 against the successor; `cut_check`; both stops; the clear of the volume's reservation; the former's `stop`
 once more. The successor's hold tells the client, the client's burst fills the former's table, the former
-tells the successor at its 6,000th full poll, and the successor's preempt follows; a kill's owner ends at its
-9,000th. The takeover's number is taken from the burst's first wave and from no run's verdict. In three
-takeovers that told at the 4,000th full poll the burst's 48 PUTs were acknowledged 32.6 to 35.9 ms behind the
-burst's line and the client's last answer stood 35 to 38 ms behind it, so a burst could end ahead of its
-first acknowledgment, and one did. A full poll took 8 to 10 us in those runs, so 6,000 of them are 50 to
-60 ms: behind the first wave's acknowledgments, and ahead of the second wave's, which a PUT's time of 33 ms
-places 66 ms behind the burst's line or later. No PUT may run between the store's copy and the hold: the
+tells the successor at the end of 1,000 us of full polls (`stretch_us`), and the successor's preempt follows; a
+kill's owner ends at its 9,000th full poll.
+
+**The word and the load of a takeover.** The shut-out came 1.7 to 2.5 ms behind the word in five takeovers on a
+volume of 16,000 operations a second: 0.1 to 0.3 ms to the successor's Register, 1.5 ms to the preempt's end, and the
+rest to the first command that the former picked up behind it. While its table was full that volume ended commands
+in groups about a millisecond apart, so the look that the judge reads stands ahead of such a group. A stretch
+of 1,000 us as a rule spans one group and was full again within 80 us of it, so more work waited at the owner than
+that group took. The client keeps 112 PUTs and 240 GETs in flight for that, on 128 keys, of which 112 take refills,
+one PUT a key at a time. With 48 PUTs the writes behind a large group stood below 23 when the next group ended.
+
+No PUT may run between the store's copy and the hold: the
 successor replays the former's journal below the reserved end that its copy of the store records (`lsns` in
 `storage/recovery/delta_replay.rs`), the former asks for a further end once its head stands within 1,024 blocks
 of it, and a fill takes a block at the most, so the fills behind the copy are all inside the copy's end only
@@ -2965,12 +2972,15 @@ bounds of the endpoint's 1,024 steps of work hold it down: a start asks for the 
 and a PUT's BEGIN pays for each PUT of the record, for each fill record in use and 3 more (`Storage::begin_fill`), and
 is refused as `Contended` where that passes 1,024. With 56 keys, 112 client keys and 48 PUTs in flight a record of 96
 PUTs left 231 fills and no full poll, one of 980 refused most of the burst, and one of 900 left 1,035 fills and
-380 full polls.
+380 full polls. With 128 client keys, 112 PUTs and 240 GETs in flight a record of 900 left 1,021 fills, under the
+1,024 of the copy's end whatever the word's time, and 2,188, 1,455 and 490 full polls in three bursts.
 
-No takeover of this form has met the full load at its cut. With 900 PUTs one former ran out of slots with 14 full
-polls, short of the word at the 6,000th. Two told at the 100th and were shut out 2.4 and 2.5 ms later, with 16 and 22
-writes open where the full load is 23: their full polls stood in stretches of 1.8 ms at the most. Each run was void, and
-each successor opened warm.
+One takeover of this form has met the full load of 70 reads and 23 writes at its cut, and it passed. Four ahead of it
+were void. Three had 48 PUTs in flight and a word at a count of full polls: one former ran out of slots with 14 of
+them, short of its 6,000th, and two told at the 100th and were shut out with 16 and 22 writes open. Two had the load
+and the word above: the first was shut out with 14 writes open, the second with 23. Each of the five successors opened warm.
+The owner in all five joined small writes up to 65,536 bytes. An `ebs` owner of this tree joins them up to
+262,144, so the same PUTs can stand in fewer commands, and no takeover has met the full load with it.
 
 On a host with no IOMMU an executable of this tree starts an owner only where it is linked against a native
 install that carries the patch `0011-eal-hold-each-page-ahead-of-its-frame-read.patch` of

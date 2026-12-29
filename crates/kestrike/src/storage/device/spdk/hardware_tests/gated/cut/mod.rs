@@ -77,7 +77,7 @@ struct Counted {
 #[serde(deny_unknown_fields)]
 struct Told {
     to: SocketAddr,
-    fulls: u64,
+    stretch_us: u64,
 }
 
 #[derive(Deserialize)]
@@ -241,13 +241,13 @@ fn ring_of(
             let (to, full) = (told.to, word("full", named));
             let hook: ring::Hook = Box::new(move || drop(socket.send_to(&full, to)));
             Some(ring::At {
-                fulls: told.fulls,
+                due: told.stretch_us.saturating_mul(1_000),
                 hook,
             })
         }
     };
-    let end = counted.end_fulls.map(|fulls| ring::At {
-        fulls,
+    let end = counted.end_fulls.map(|due| ring::At {
+        due,
         hook: Box::new(ended),
     });
     let ring = ring::Ring::mapped(&file, (full, named), (tell, end))?;
