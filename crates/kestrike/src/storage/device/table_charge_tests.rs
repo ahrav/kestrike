@@ -19,7 +19,6 @@ use super::{
 };
 use crate::instrument;
 use std::cell::Cell;
-use std::rc::Rc;
 
 const QUEUE_DEPTH: u16 = 20;
 
@@ -270,11 +269,11 @@ fn negative_control_a_charge_without_the_reservation_slots_misses_their_allocati
 /// A driver over `D` whose every method unwinds once the wrapper is spent, naming the method: what a step that
 /// runs behind a caller's move of its driver meets if it calls the driver. Until then each method forwards to
 /// the wrapped driver.
-struct Spent<D>(D, Rc<Cell<bool>>);
+struct Spent<D>(D, bool);
 
 impl<D> Spent<D> {
     fn live(&self, method: &str) {
-        assert!(!self.1.get(), "`{method}` was called on a spent driver");
+        assert!(!self.1, "`{method}` was called on a spent driver");
     }
 }
 
@@ -369,7 +368,7 @@ fn the_spent_wrapper_forwards_its_simulated_device_s_loss_and_word() {
     use super::loss_pairing::{Subject, reports};
     reports::<Spent<SimDisk>>(|| {
         let (disk, control) = sim(super::sim_tests::config(37, Mode::Direct));
-        Subject::simulated(Spent(disk, Rc::default()), control)
+        Subject::simulated(Spent(disk, false), control)
     });
 }
 
@@ -385,7 +384,7 @@ fn the_spent_wrapper_forwards_its_simulated_device_s_loss_and_word() {
 #[test]
 fn the_table_s_assembly_calls_no_method_of_its_driver_and_allocates_nothing() {
     let arena = arena();
-    let unassembled = Spent(Reserving::default(), Rc::default());
+    let unassembled = Spent(Reserving::default(), false);
     let plan = CommandTable::<Spent<Reserving>>::planned(
         &unassembled,
         &arena,
@@ -399,14 +398,13 @@ fn the_table_s_assembly_calls_no_method_of_its_driver_and_allocates_nothing() {
         (0, 2),
         "a plan holds both reservation buffers and returns them as it drops"
     );
-    let spent = Rc::new(Cell::new(false));
-    let disk = Spent(Reserving::default(), Rc::clone(&spent));
+    let mut disk = Spent(Reserving::default(), false);
     let mut budget = EngineBudget::new(usize::MAX);
     let (planned, charged, allocated) = instrument::charged(&mut budget, |budget| {
         CommandTable::<Spent<Reserving>>::planned(&disk, &arena, 4, budget)
     });
     let planned = planned.unwrap();
-    spent.set(true);
+    disk.1 = true;
     let before = instrument::allocations();
     let table = CommandTable::assembled(disk, planned);
     let assembling = instrument::allocations() - before;
