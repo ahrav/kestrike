@@ -542,6 +542,8 @@ mod ena_probe_tests;
 
 #[cfg(all(test, spdk_sys_ena_start_marked))]
 mod ena_start_tests;
+#[cfg(test)]
+mod ena_stop_tests;
 
 #[cfg(all(test, not(spdk_sys_asan)))]
 mod kept_tests;
