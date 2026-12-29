@@ -296,8 +296,6 @@ pub struct Put<'s, 'a, P: Platform> {
     /// clears this.
     staged: bool,
     recording: bool,
-    /// `busy` records that publication returned the fill for retry. The `Stage::Ready` failure path reports `Contended` when `busy` is set and `recording` is false.
-    busy: bool,
     /// Stores the `SuffixShort` reported at PREPARE or at the latest claim check. `None` means the check admitted the PUT, including when the capture mutex was busy.
     journal: Option<SuffixShort>,
     class: Option<PutClass>,
@@ -1879,7 +1877,6 @@ impl<'m> PutCore<'m> {
             quiet: 0,
             staged: false,
             recording: false,
-            busy: false,
             journal: None,
             class: None,
             ahead: Ahead::Unasked,
@@ -2876,7 +2873,7 @@ impl<'m> PutCore<'m> {
                     self.report.failed_publish += 1;
                     publish_status(FillPublishError::History)
                 }
-                Some(Stage::Ready(_)) if put.busy => {
+                Some(Stage::Ready(fill)) if fill.returned() => {
                     self.report.failed_publish += 1;
                     publish_status(FillPublishError::Contended)
                 }
@@ -4014,7 +4011,6 @@ impl<'m> PutCore<'m> {
                     Kept::Fill(fill) => {
                         self.departed.retract((fill.shard(), fill.serial()));
                         put.stage = Some(Stage::Ready(fill));
-                        put.busy = true;
                         self.wait(table.slot());
                         self.report.publish_retried += 1;
                         return;
