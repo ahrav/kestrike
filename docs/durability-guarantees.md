@@ -1656,7 +1656,7 @@ object's absence is accounted to it.
   none on a turn whose visit the storage answers unavailable,
   whatever the tenure stored (`crates/kestrike/src/host/duties_capture.rs`, `Pass::Walking`, named with no
   quotation: its comment gives the walk the policy's `walk_slots` slots a turn). The pass writes and reads back its units
-  one command at a time (the module's documentation:
+  one command at a time, or two while the journal presses a pass on an EBS volume (the module's documentation:
   "cut's whole encode on the recovery helpers, one checkpoint-unit command at a time to write and read back every"),
   and a checkpoint of `N` entries of one extent each spans `U(N) = ceil(N / 41) + 1` units, so
   `U(4,100) = 100 + 1 = 101` (`crates/kestrike/src/storage/recovery/checkpoint.rs`, `units`:

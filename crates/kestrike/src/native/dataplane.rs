@@ -25,9 +25,9 @@
 //!   mempools and then retires the port's lease, so the registration may
 //!   undo.
 //! - [`stop_allowed`] is the stop of a start that claimed no function and
-//!   attached no port: it shows stopped each function the environment was
-//!   allowed that stands on `vfio-pci` or on no driver. It clears one the
-//!   start is shown to control, resets the network function through the port
+//!   attached no port: it shows stopped the network function the environment
+//!   was allowed, where it stands on `vfio-pci` or on no driver. It clears one
+//!   the start is shown to control, resets it through the port
 //!   that holds it,
 //!   and reads one it is not shown to control, writing nothing; on either
 //!   arm the function counts as stopped only where it then shows no request
@@ -40,6 +40,7 @@
 //! host's base port, addressed to the peer's base port through the next-hop
 //! MAC the inventory recorded.
 
+use std::cell::Cell;
 use std::fmt;
 use std::io;
 use std::net::Ipv4Addr;
@@ -446,8 +447,8 @@ pub fn stop_port(port: &mut EnaPort<'_>) -> Result<DeviceStopped, Unproven> {
 /// and `vfio-pci`.
 const UIO: [&str; 2] = ["igb_uio", "uio_pci_generic"];
 
-/// The stop of a start that claimed no function and attached no port, on `host`: shows stopped each
-/// function [`allowed_devices`] gave the environment that stands on `vfio-pci` or on no driver, with
+/// The stop of a start that claimed no function and attached no port, on `host`: shows stopped the
+/// network function [`allowed_devices`] gave the environment, where it stands on `vfio-pci` or on no driver, with
 /// `open` as the opener of a function's command register, [`Command::open`] for the process's own
 /// stages. It needs no port's lease, so it stops a function behind a refused registration or a
 /// refused attach. The release calls it for no start that claimed its network function ([`claim`]):
@@ -458,16 +459,21 @@ const UIO: [&str; 2] = ["igb_uio", "uio_pci_generic"];
 /// - The network function, the inventory's ENI: control is a port of the environment's ENA driver at
 ///   its recorded address, whatever its MAC ([`controls`]). `port` reads the port at an address in the
 ///   start's environment, here, at the stop.
-/// - The volume's controller: control is `controller`, the answer of the caller's own stage that it
-///   holds its device claim of that function
-///   ([`CallerStage::holds`](super::bringup::CallerStage::holds)). A stage that claimed nothing
-///   holds none. The stop takes no lock of its own.
-/// - A function with control shown is cleared. The network function is then reset through that port,
+/// - The volume's controller takes no part here: this opens it on no driver and judges none of its
+///   registers. The environment's initialization opens no controller, since the library registers its
+///   NVMe driver behind the bus's probe. The caller's attach opens it, and the registration counts it
+///   from then until the controller's own disable read back, `CC.EN` and `CSTS.RDY` clear, or an undone
+///   attach returned its lease. A count that stands holds the release at the caller's stop or ahead of
+///   the undo. The bus master bit says nothing of a controller: one whose bit reads off goes on writing
+///   the pages of its open reads, and the bit stays on behind its disable.
+/// - With control shown it is cleared and then reset through that port,
 ///   and the reset read back is its proof (`reset_behind`).
-/// - A function with no control shown takes no write. It counts as stopped where its command
+/// - With no control shown it takes no write. Where no port stands at its address and the bus's log
+///   shows no probe of it, it counts as stopped where its command
 ///   register reads bus mastering off and, read behind that, it shows no request pending, and makes the
 ///   stop unproven where the register reads on or cannot be read: another holder may drive it, and a
-///   clear would stop that holder's device.
+///   clear would stop that holder's device. A probed function with no port, a failed reading of the
+///   port and a port of another driver make the stop unproven whatever the register reads.
 /// - On either arm a function whose Transactions Pending stays set through the wait, or cannot be
 ///   read, makes the stop unproven ([`Command::no_request_pending`]): a read it issued earlier may
 ///   still be answered from memory the release gives back.
@@ -500,11 +506,9 @@ const UIO: [&str; 2] = ["igb_uio", "uio_pci_generic"];
 ///   device under its own live driver, and the probe opens no function through one.
 ///
 /// What the control does not show stands with that rule. A port of the start's environment is that
-/// environment's hold of the function. The caller's claim is another matter: it and its device lock
-/// hold among holders that take the same lock alone, and pin no binding. And the read of a
-/// function's driver link is a snapshot: nothing holds the binding between that read and the write,
-/// so a function whose control rests on the caller's claim and that is bound to another driver in
-/// between takes the clear all the same. The stop asks nothing of the function's `reset`.
+/// environment's hold of the function. The read of a
+/// function's driver link is a snapshot: nothing holds the binding between that read and the write.
+/// The stop asks nothing of the function's `reset`.
 ///
 /// # Errors
 ///
@@ -515,13 +519,14 @@ pub(crate) fn stop_allowed<R: DeviceRegisters>(
     host: &Host,
     mappings: &Mappings,
     port: impl Fn(&str) -> PortReading,
-    controller: bool,
     open: impl Fn(&Host, &str) -> io::Result<Command>,
     registers: impl Fn(&str) -> io::Result<R>,
     probed: impl Fn(&str) -> bool,
-) -> Result<(), String> {
+) -> Result<(), Unstopped> {
+    let unported = Cell::new(false);
     let interface = mappings.eni.as_ref().map(|eni| eni.eni.bdf.as_str());
-    let functions = allowed(mappings).filter_map(|(bdf, _)| {
+    let network = allowed(mappings).filter(|(bdf, _)| interface == Some(*bdf));
+    let functions = network.filter_map(|(bdf, _)| {
         let refused = |why: &str| Some((bdf, Err(io::Error::other(why))));
         let unjudged = || refused("its config path or its driver link is refused");
         let Ok(config) = host.function_config(bdf) else {
@@ -535,30 +540,35 @@ pub(crate) fn stop_allowed<R: DeviceRegisters>(
             Some(Some(driver)) if driver != VFIO => None,
             Some(None) if absent(&config) => None,
             Some(_) => {
-                let stop = if interface == Some(bdf) {
-                    match port(bdf) {
-                        own if controls(&own) => registers(bdf).map(Stop::Reset),
-                        PortReading::Absent if !probed(bdf) => Ok(Stop::Read),
-                        _ => return refused("its probe left no port that can reset it"),
+                let stop = match port(bdf) {
+                    own if controls(&own) => registers(bdf).map(Stop::Reset),
+                    PortReading::Absent if !probed(bdf) => Ok(Stop::Read),
+                    shown => {
+                        unported.set(shown == PortReading::Absent);
+                        return refused("its probe left no port that can reset it");
                     }
-                } else if controller {
-                    Ok(Stop::Clear)
-                } else {
-                    Ok(Stop::Read)
                 };
                 let opened = open(host, bdf).and_then(|command| Ok((command, stop?)));
                 Some((bdf, opened))
             }
         }
     });
-    stop_functions(functions)
+    stop_functions(functions).map_err(|why| match unported.get() {
+        true => Unstopped::Unported(why),
+        false => Unstopped::Unproven(why),
+    })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Unstopped {
+    Unproven(String),
+    Unported(String),
 }
 
 /// Selects how [`stop_functions`] stops one function.
 #[derive(Debug)]
 pub(crate) enum Stop<R> {
     Read,
-    Clear,
     Reset(R),
 }
 
@@ -595,7 +605,6 @@ pub(crate) fn stop_functions<'a, R: DeviceRegisters>(
     for (bdf, function) in functions {
         let stopped = function.and_then(|(command, stop)| match stop {
             Stop::Read => shown_stopped(&command, false),
-            Stop::Clear => shown_stopped(&command, true),
             Stop::Reset(registers) => {
                 shown_stopped(&command, true)?;
                 reset_behind(&command, &registers)

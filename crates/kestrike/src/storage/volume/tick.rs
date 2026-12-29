@@ -912,8 +912,11 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 (Terminal::Read { done, .. }, Some(crc)) => {
                     (self.crc.checksum(done.bytes()) == crc).then_some(ReadFault::Check)
                 }
-                (Terminal::Failed { status, .. }, None) if own && status.unrecovered_read() => {
-                    Some(ReadFault::Place)
+                (Terminal::Failed { status, .. }, None) if own => {
+                    Some(match status.unrecovered_read() {
+                        true => ReadFault::Place,
+                        false => ReadFault::Path,
+                    })
                 }
                 _ => None,
             };
@@ -925,8 +928,8 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 && self.admit_authority(serving, authority).is_ok()
             {
                 let pool = self.storage.pool();
-                let recorded = pool.failed_writes.record_read(span, object, fault);
-                self.report.pairs_refused += u64::from(!recorded);
+                let recorded = pool.failed_writes.record_read(span, object, fault, now);
+                self.report.pairs_refused += u64::from(!recorded && fault != ReadFault::Path);
             }
             if ended {
                 self.free_read(slot);
