@@ -32,7 +32,7 @@ struct Waited {
 }
 
 fn beside_a_pass() -> Waited {
-    let filled = filled_fresh(MEMBERS, 8);
+    let filled = filled_fresh(MEMBERS, 8, None);
     let config = Config {
         volume_iops: Some(256_000),
         volume_bytes_per_sec: Some(4_194_304_000),
