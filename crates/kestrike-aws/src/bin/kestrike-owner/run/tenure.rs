@@ -100,7 +100,7 @@ use kestrike::failover::restart::LocalSource;
 use kestrike::host::cause::Cause;
 use kestrike::host::config::Config;
 use kestrike::host::cycle::CycleEnd;
-use kestrike::host::duties::{STATUS_US, StoppedFills, StrayedRoll};
+use kestrike::host::duties::{NamedVersion, STATUS_US, StoppedFills, StrayedRoll};
 use kestrike::host::incarnation::{
     Announce, Composition, Device, Ending, Held, Opening, Serving, Stopped,
 };
@@ -119,7 +119,7 @@ use kestrike::storage::store::{Client, Store, WatermarkLog};
 use kestrike::storage::{BootClock, CpuSet, LinuxPlatform, ServingClock, SpdkAttachError, Storage};
 
 use super::hold::Unproven;
-use super::lines::{kept_panic, said};
+use super::lines::{kept_panic, said, tell};
 use super::stage::Stage;
 
 /// The tries of the `Starting` publication and of each hand-over of a final status. The one taker of this
@@ -565,6 +565,7 @@ where
     let mut held = None::<(&'static str, Option<String>)>;
     let mut rolling = None::<StrayedRoll>;
     let mut stopped = None::<StoppedFills>;
+    let mut told = None::<NamedVersion>;
     // The relay runs for as long as the incarnation holds this sender, which it drops at its return and
     // where it unwinds (STATUSES-RELAYED).
     let (publishing, published) = mpsc::channel::<Infallible>();
@@ -634,6 +635,7 @@ where
                         said(err, format_args!("{fills}"));
                     }
                 }
+                tell(out, &mut told, duties.named_version(owner));
                 if duties.start_changed(&mut held)
                     && let Some(refusal) = duties.start_refused()
                 {
