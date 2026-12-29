@@ -233,7 +233,7 @@ fn a_keyed_walk_hands_the_digest_of_each_whole_fragment_at_every_piece_length() 
 }
 
 #[test]
-fn a_keyed_walk_of_a_later_command_hands_no_digest_for_the_fragment_it_begins_inside() {
+fn a_keyed_walk_of_a_later_command_ends_the_digest_of_the_fragment_it_begins_inside() {
     let hash = DataHash::new([0xa5; 16]);
     let bytes = payload(250_064, 22);
     let (len, header) = (bytes.len() as u64, 236);
@@ -262,10 +262,52 @@ fn a_keyed_walk_of_a_later_command_hands_no_digest_for_the_fragment_it_begins_in
     let tail = walks.take(OP, &(cut..len), Some(SESSION));
     assert_eq!(
         tail.whole,
-        ((1 << 16) - 1) & !1,
-        "the first entry is a part"
+        (1 << 16) - 1,
+        "the first entry holds the fragment both commands touch"
     );
-    assert_eq!(tail.digests[1..], digests(&hash, &bytes, 16..31));
+    assert_eq!(tail.digests, digests(&hash, &bytes, 15..31));
+}
+
+#[test]
+fn a_later_command_hands_no_digest_of_a_fragment_whose_first_part_it_cannot_vouch_for() {
+    let hash = DataHash::new([0x5a; 16]);
+    let bytes = payload(250_064, 24);
+    let (len, header) = (bytes.len() as u64, 236);
+    let cut = 16 * CHUNK - header;
+    let other = (PeerId(1), SESSION.1);
+    for (what, taken, from, session) in [
+        ("another session", cut, 16, other),
+        ("a chunk left out", cut, 17, SESSION),
+        (
+            "a last chunk that was not verified",
+            cut - CHUNK,
+            16,
+            SESSION,
+        ),
+    ] {
+        let mut walks = Walks::new(Crc32c::detect(), 4, 17);
+        let first = chunks(len, header, 0..16);
+        keyed(&mut walks, OP, &bytes, &first, 3000, Some((&hash, SESSION)));
+        let head = walks.take(OP, &(0..taken), Some(SESSION));
+        assert_eq!(head.whole & 0xff, 0xff, "{what}: the first command");
+        let second = chunks(len, header, from..32);
+        keyed(
+            &mut walks,
+            OP,
+            &bytes,
+            &second,
+            3000,
+            Some((&hash, session)),
+        );
+        let start = second[0].start;
+        assert!(
+            !start.is_multiple_of(FRAGMENT),
+            "{what}: begins inside a fragment"
+        );
+        walks.seal(OP, &(start..len), len, &hash);
+        let tail = walks.take(OP, &(start..len), Some(session));
+        assert_eq!(tail.whole & 0b11, 0b10, "{what}");
+    }
 }
 
 #[test]

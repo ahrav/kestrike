@@ -680,7 +680,7 @@ enum Source {
         rounds: u8,
         /// The crc32c of the fragment's payload, from the retained chunks.
         body_crc: u32,
-        /// The fragment's body digest from its chunk's delivery, when the fragment lies within one chunk whose digests were cached.
+        /// The fragment's body digest, when the row of the chunk that holds the fragment's last byte cached it.
         digest: Option<[u8; DATA_DIGEST_LEN]>,
     },
 }
@@ -764,7 +764,7 @@ pub struct ServeCore {
     window_crcs: Box<[u32]>,
     /// Entries of one row: the most windows one chunk spans.
     windows: usize,
-    /// The body digests of the fragments each retained chunk holds whole within its row's span, in the chunk's row of `fragments` entries: entry `i` is fragment `first + i`, where `first` is the fragment holding the chunk's first payload byte.
+    /// Each retained chunk has a row of `fragments` entries for body digests. Slot `i` corresponds to fragment `first + i`, where `first` contains the chunk's first payload byte. The row caches digests for fragments that end in the chunk.
     digests: Box<[[u8; DATA_DIGEST_LEN]]>,
     /// One word per row: bit `i` is set while entry `i` of the row holds the digest of the retained chunk's fragment.
     digest_valid: Box<[u64]>,
@@ -2905,7 +2905,7 @@ impl ServeCore {
         }
     }
 
-    /// Returns the body digest of fragment `index` when `pieces` place the entire fragment in one retained chunk and the chunk's row caches the digest.
+    /// Returns the body digest of fragment `index` when the row of the last chunk in `pieces` caches it.
     #[inline(always)]
     fn cached_digest<C>(
         &self,
@@ -2915,7 +2915,7 @@ impl ServeCore {
         if self.fragments == 0 {
             return None;
         }
-        let [Some((held, _)), None] = pieces else {
+        let ([Some((held, _)), None] | [Some(_), Some((held, _))]) = pieces else {
             return None;
         };
         let first = (held.range.start / u64::from(FRAGMENT_LEN)) as u32;

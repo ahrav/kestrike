@@ -8145,8 +8145,8 @@ fn a_get_over_two_read_buffers_sends_each_fragment_in_one_buffer_with_its_digest
     );
     assert_eq!(
         owner.staged_digests(),
-        (0b1101, 0b0010),
-        "the second of the four fragments lies in both buffers"
+        (0b1111, 0),
+        "the second of the four fragments lies in both buffers, and the walk ends its digest in the second"
     );
 }
 
