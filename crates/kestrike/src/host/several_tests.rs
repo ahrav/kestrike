@@ -1,14 +1,28 @@
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use super::{Cost, Planned, Road, Several, Unfit, Unplanned, road};
+use super::{
+    Cost, Places, Planned, Ported, Ports, Road, Several, Unfit, Unplaced, Unplanned, Unstarted,
+    ported, road,
+};
+use crate::bind::OwnerLock;
 use crate::bind::authority_tests::Setup;
-use crate::bind::{BudgetsRefusal, DEVICE_LOCKS, DeviceKind, Host, NvmeBinding, Seating, Short};
+use crate::bind::{
+    BudgetsRefusal, DEVICE_LOCKS, DeviceKind, Host, NvmeBinding, OwnerBudgets, Seating, Short,
+};
 use crate::failover::identity::Split;
+use crate::failover::report::Ended;
 use crate::host::config::Config;
+use crate::host::link::Incarnation;
+use crate::host::owner_body::{End, Entry, Held, Kept, Owner, Step, Tenure, body};
+use crate::host::owners::{Ending, Pulse, Start};
 use crate::host::plan::tests::{configured, cpus, shared_by};
 use crate::host::plan::{Plan, Refused};
 use crate::host::recover_reach_tests::mapped;
-use crate::storage::{HostShare, Slice};
+use crate::native::{ArenaRegistration, DeviceLease, Environment, Watchdog, registration_tests};
+use crate::storage::test_platform::TestPlatform;
+use crate::storage::{BufferArena, HostShare, Slice, Storage};
 
 const DRIVE: &str = "vol-0123456789abcde";
 const CAPACITY: u64 = 5_625_000_000_000;
@@ -181,7 +195,7 @@ fn the_cost_of_one_two_and_four_owners_on_a_local_drive_is_each_owner_s_figure_t
             (
                 count * one.arena,
                 count * one.budgets,
-                2 * usize::from(owners)
+                crate::bind::OWNER_PROCESSORS * usize::from(owners)
             ),
             "{owners}"
         );
@@ -241,7 +255,7 @@ fn a_process_that_the_host_s_memory_processors_or_hugepages_do_not_hold_is_refus
         arena: 0,
         bind: &unbound,
     };
-    let four = seating(&[0, 1, 2, 3]);
+    let four = seating(&[0, 1, 2, 3, 4, 5]);
     let refused = |locks: &Path, seating: &Seating<'_>| match two.admitted(host, locks, seating) {
         Err(Unfit::Host(BudgetsRefusal::Owners { owners: 2, short })) => short,
         other => panic!(
@@ -256,14 +270,14 @@ fn a_process_that_the_host_s_memory_processors_or_hugepages_do_not_hold_is_refus
         "{short:?}"
     );
     let locks = stated(host, memory, pages);
-    let short = refused(&locks, &seating(&[0, 1, 2]));
+    let short = refused(&locks, &seating(&[0, 1, 2, 3, 4]));
     assert!(
         matches!(
             short,
             Short::Processors {
-                asked: 4,
-                permitted: 3,
-                free: 3,
+                asked: 6,
+                permitted: 5,
+                free: 5,
                 ..
             }
         ),
@@ -281,10 +295,407 @@ fn a_process_that_the_host_s_memory_processors_or_hugepages_do_not_hold_is_refus
         "no refusal wrote an entry"
     );
     let locks = stated(host, memory, pages);
-    assert_eq!(two.admitted(host, &locks, &four).ok(), Some(cost));
+    let admitted = two.admitted(host, &locks, &four).ok();
+    assert_eq!(admitted.map(|admitted| admitted.cost()), Some(cost));
     assert_eq!(
         entries(&locks),
         Vec::<String>::new(),
         "the admission wrote no entry"
+    );
+}
+
+fn lines(locks: &Path) -> Vec<String> {
+    let mut lines: Vec<String> = entries(locks)
+        .iter()
+        .filter(|name| !name.ends_with(".held"))
+        .map(|name| std::fs::read_to_string(locks.join(name)).unwrap())
+        .collect();
+    lines.sort();
+    lines
+}
+
+#[test]
+fn each_owner_enters_the_host_s_table_once_and_keeps_its_processor_and_its_bytes_across_its_starts()
+{
+    let setup = Setup::new();
+    let host = setup.host();
+    let locks = stated(host, 1 << 20, 64);
+    let bound = std::cell::RefCell::new(Vec::new());
+    let bind = |processor: u32| -> std::io::Result<Option<std::io::Error>> {
+        bound.borrow_mut().push(processor);
+        Ok(None)
+    };
+    let seating = |permitted: &'static [u32]| Seating {
+        permitted,
+        standing: 64,
+        controller: None,
+        arena: 1,
+        bind: &bind,
+    };
+    let four = seating(&[0, 1, 2, 3]);
+    let names = [
+        Path::new("/var/lib/kestrike/owner.0"),
+        Path::new("/var/lib/kestrike/owner.1"),
+    ];
+    let places = Places::new(host, &locks, 2);
+    let seats: Vec<u32> = (0..2)
+        .map(|owner| {
+            let seated = places.seat(owner, names[owner], 1_000, &four);
+            seated.expect("each owner enters").0.processor()
+        })
+        .collect();
+    assert_ne!(
+        seats[0], seats[1],
+        "each owner's thread takes a processor of its own"
+    );
+    let again = places
+        .seat(0, names[0], 1_000, &four)
+        .expect("the next start of owner 0");
+    assert_eq!(
+        again.0.processor(),
+        seats[0],
+        "an owner's next start keeps its processor"
+    );
+    assert_eq!(
+        *bound.borrow(),
+        [seats[0], seats[1], seats[0]],
+        "each start binds its thread"
+    );
+    let entry = |owner: usize, bytes: u64| {
+        let name = names[owner].display();
+        format!("{bytes} \"{}\" {name}\n", seats[owner])
+    };
+    let mut standing = vec![entry(0, 1_000), entry(1, 1_000)];
+    standing.sort();
+    assert_eq!(
+        lines(&locks),
+        standing,
+        "a second start of an owner writes no second entry"
+    );
+    places.grow(0, 500).expect("the kept bytes fit the host");
+    let mut grown = vec![entry(0, 1_500), entry(1, 1_000)];
+    grown.sort();
+    assert_eq!(lines(&locks), grown);
+    let over = places.grow(1, 1 << 20);
+    assert!(
+        matches!(over, Err(Unplaced::Host(BudgetsRefusal::Kept { .. }))),
+        "{over:?}"
+    );
+    assert_eq!(
+        lines(&locks),
+        grown,
+        "a refused growth keeps the entry's line"
+    );
+    assert!(matches!(
+        places.seat(2, names[0], 1, &four),
+        Err(Unplaced::Owner(2))
+    ));
+    assert!(matches!(places.grow(2, 1), Err(Unplaced::Owner(2))));
+    let taken: &'static [u32] = if seats.contains(&0) && seats.contains(&1) {
+        &[0, 1]
+    } else {
+        &[2, 3]
+    };
+    let both = seats.iter().all(|seat| taken.contains(seat));
+    assert!(
+        both,
+        "premise: the two owners stand on {taken:?}: {seats:?}"
+    );
+    let beside = OwnerBudgets::admits(host, &locks, 1, 1, &seating(taken));
+    assert!(
+        matches!(
+            beside,
+            Err(BudgetsRefusal::Owners {
+                short: Short::Processors { free: 0, .. },
+                ..
+            })
+        ),
+        "between two starts of an owner its entry holds its processor: {beside:?}"
+    );
+    drop(places);
+    OwnerBudgets::admits(host, &locks, 1, 1, &seating(taken))
+        .expect("the entries end with the process's places");
+}
+
+struct Lone {
+    proves: bool,
+    ups: AtomicU32,
+    downs: AtomicU32,
+}
+
+impl Ports<TestPlatform> for Lone {
+    type Up<'t> = DeviceLease;
+    type Refusal = String;
+
+    fn up<'t>(
+        &self,
+        _: usize,
+        _: &'t BufferArena<TestPlatform>,
+        registration: &mut ArenaRegistration<'t>,
+    ) -> Result<DeviceLease, String> {
+        self.ups.fetch_add(1, Ordering::AcqRel);
+        Ok(registration.device_attached())
+    }
+
+    fn down<'t>(
+        &self,
+        _: usize,
+        up: DeviceLease,
+        registration: &mut ArenaRegistration<'t>,
+    ) -> bool {
+        self.downs.fetch_add(1, Ordering::AcqRel);
+        match self.proves {
+            true => registration.device_stopped(up.stopped()).is_ok(),
+            false => {
+                std::mem::forget(up);
+                false
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    Serves,
+    Strikes,
+    StrikesBare,
+}
+
+struct Framed {
+    dir: PathBuf,
+    ports: Lone,
+    turn: Turn,
+    ends: Mutex<Vec<End>>,
+    ported: Mutex<Vec<Ported<u32>>>,
+}
+
+impl Framed {
+    fn new(proves: bool, turn: Turn) -> Self {
+        let dir = crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "several", 0o700);
+        let mut made = std::fs::DirBuilder::new();
+        std::os::unix::fs::DirBuilderExt::mode(&mut made, 0o700);
+        made.create(dir.join("owner.0"))
+            .expect("the owner's state directory");
+        Self {
+            dir,
+            ports: Lone {
+                proves,
+                ups: AtomicU32::new(0),
+                downs: AtomicU32::new(0),
+            },
+            turn,
+            ends: Mutex::default(),
+            ported: Mutex::default(),
+        }
+    }
+
+    fn ran(&self) -> (Ending<Entry>, End, Option<Ported<u32>>) {
+        let (_send, proof) = std::sync::mpsc::channel();
+        let (stop, pulse) = (AtomicBool::new(false), Pulse::default());
+        let start = Start {
+            owner: 0,
+            incarnation: Incarnation::new(1).unwrap(),
+            ended: None,
+            unsettled: false,
+            seat: (),
+            entry: None,
+            stop: &stop,
+            pulse: &pulse,
+            proof,
+        };
+        let ending = body(self, start);
+        let end = self
+            .ends
+            .lock()
+            .unwrap()
+            .pop()
+            .expect("the body tells its end");
+        (ending, end, self.ported.lock().unwrap().pop())
+    }
+}
+
+impl Drop for Framed {
+    fn drop(&mut self) {
+        let _removed = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl Owner for Framed {
+    type Platform = TestPlatform;
+    type Seat = ();
+    type Place = ();
+    type Env = Environment;
+    type Client = ();
+    type Returned<'l>
+        = ()
+    where
+        Self: 'l;
+    type Serial<'g>
+        = ()
+    where
+        Self: 'g;
+    type Refusal = String;
+
+    fn place(&self, _: usize, _: Kept) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn lock(&self, owner: usize) -> Result<OwnerLock, String> {
+        let state = self.dir.join(format!("owner.{owner}"));
+        OwnerLock::acquire(&state).map_err(|error| error.to_string())
+    }
+
+    fn storage(&self, _: usize) -> Result<Storage<TestPlatform>, String> {
+        Ok(crate::storage::warm_sim::storage(1))
+    }
+
+    fn env(&self) -> Environment {
+        Environment::detached()
+    }
+
+    fn arena(&self, _: usize) -> Result<BufferArena<TestPlatform>, String> {
+        Ok(registration_tests::new_arena())
+    }
+
+    fn serial(&self) {}
+
+    fn register<'a>(
+        &self,
+        _: usize,
+        env: &'a Environment,
+        arena: &'a BufferArena<TestPlatform>,
+    ) -> Result<ArenaRegistration<'a>, String> {
+        Ok(registration_tests::ready(env, arena))
+    }
+
+    fn tenure<'l>(&self, held: Held<'l, '_, '_, Self>) -> Tenure<(), ()> {
+        let serve = |_: &mut DeviceLease, _: &mut ArenaRegistration<'_>| match self.turn {
+            Turn::Serves => 7,
+            _ => panic!("planted in a turn behind the port"),
+        };
+        let ported = match self.turn {
+            Turn::StrikesBare => {
+                let mut up = self
+                    .ports
+                    .up(held.owner, held.arena, held.registration)
+                    .unwrap();
+                let served = serve(&mut up, held.registration);
+                let proven = self.ports.down(held.owner, up, held.registration);
+                Ported {
+                    served: Some(served),
+                    proven,
+                }
+            }
+            _ => ported(
+                &self.ports,
+                held.owner,
+                held.arena,
+                held.registration,
+                serve,
+            )
+            .unwrap(),
+        };
+        self.ported.lock().unwrap().push(ported);
+        Tenure {
+            label: Some(match ported.served {
+                Some(_) => Ended::Stopped,
+                None => Ended::Rerun,
+            }),
+            planned: ported.served.is_some(),
+            unpublished: None,
+            client: None,
+            returned: None,
+            proof: None,
+        }
+    }
+
+    fn watchdog(&self) -> Result<Watchdog, String> {
+        Ok(registration_tests::watchdog())
+    }
+
+    fn patience(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(50)
+    }
+
+    fn room(&self, _: &mut (), _: Kept) -> bool {
+        true
+    }
+
+    fn refused(&self, owner: usize, step: Step, refusal: String) {
+        panic!("owner {owner} is refused at {step:?}: {refusal}");
+    }
+
+    fn ended(&self, _: usize, end: End) {
+        self.ends.lock().unwrap().push(end);
+    }
+}
+
+#[test]
+fn a_panic_in_a_turn_behind_a_port_stops_the_port_inside_its_call_and_the_owner_does_not_end_held()
+{
+    let bare = Framed::new(true, Turn::StrikesBare);
+    let (ending, end, ported) = bare.ran();
+    assert_eq!(
+        (ending.held, end.unproven, end.unwound, ported.is_none()),
+        (true, true, true, true),
+        "premise: a tenure that unwinds past its port leaves the port's lease out, and the owner ends held"
+    );
+    assert_eq!(
+        bare.ports.downs.load(Ordering::Acquire),
+        0,
+        "premise: no stop ran"
+    );
+
+    let framed = Framed::new(true, Turn::Strikes);
+    let (ending, end, ported) = framed.ran();
+    let ports = [&framed.ports.ups, &framed.ports.downs].map(|count| count.load(Ordering::Acquire));
+    assert_eq!(
+        ports,
+        [1, 1],
+        "the port is stopped once, inside the call that brought it up"
+    );
+    assert_eq!(
+        ported,
+        Some(Ported {
+            served: None,
+            proven: true
+        })
+    );
+    assert!(
+        !ending.held && !end.unproven && end.undo.is_none() && end.kept.is_none(),
+        "the registration is undone on the port's proof and the owner starts again: {end:?}"
+    );
+    assert_eq!(
+        (ending.label, ending.planned, end.note.is_some()),
+        (Some(Ended::Rerun), false, true),
+        "the end names the panic"
+    );
+
+    let served = Framed::new(true, Turn::Serves);
+    let (ending, end, ported) = served.ran();
+    assert_eq!(
+        ported,
+        Some(Ported {
+            served: Some(7),
+            proven: true
+        })
+    );
+    assert!(
+        !ending.held && end.undo.is_none() && end.note.is_none(),
+        "{end:?}"
+    );
+
+    let unproven = Framed::new(false, Turn::Strikes);
+    let (ending, end, ported) = unproven.ran();
+    assert_eq!(
+        ported,
+        Some(Ported {
+            served: None,
+            proven: false
+        })
+    );
+    assert!(
+        ending.held && end.unproven && !end.kept.is_none(),
+        "a port whose stop is unproven keeps its owner held: {end:?}"
     );
 }

@@ -592,6 +592,7 @@ struct Quiet {
     leaks: bool,
     began: [AtomicU64; 2],
     ends: std::sync::Mutex<Vec<(usize, bool)>>,
+    said: std::sync::Mutex<Vec<String>>,
 }
 
 impl Quiet {
@@ -610,6 +611,7 @@ impl Quiet {
             leaks,
             began: [AtomicU64::new(0), AtomicU64::new(0)],
             ends: std::sync::Mutex::default(),
+            said: std::sync::Mutex::default(),
         }
     }
 
@@ -821,54 +823,87 @@ where
         now_us: &mut now_us,
         park: &mut park,
     };
-    crate::host::several::bodies(owners, quiet).expect("the initial time namespace is admitted")
+    let said = |line: String| quiet.said.lock().unwrap().push(line);
+    crate::host::several::bodies(owners, quiet, &said)
+        .expect("the initial time namespace is admitted")
 }
 
 #[test]
 fn a_planned_stop_of_all_behind_one_owner_s_own_end_closes_the_drive_and_hands_back_the_boot_s_mark()
  {
-    use crate::host::several::{Closed, close};
+    use crate::host::several::{Closed, Held as Kept, close};
 
-    let setup = crate::bind::authority_tests::Setup::new();
-    let laid = setup.lock.lay_boot_mark(BOOT).unwrap();
-    let (drive, registration) = leased_drive("several-stop");
-    let quiet = Quiet::new(true, false);
-    let ran = looped(drive.marked(laid), &quiet, |stop| {
-        stop.store(quiet.begun() == [1, 2], Ordering::Release);
-    });
-    assert_eq!(
-        (ran.over, &ran.held[..]),
-        (crate::host::owners::Over::Requested, &[][..])
-    );
-    assert_eq!(
-        quiet.begun(),
-        [1, 2],
-        "the owner that ended by its own request started again"
-    );
-    let mut ends = quiet.ends.lock().unwrap().clone();
-    ends.sort_unstable();
-    assert_eq!(ends, [(0, true), (1, true), (1, true)], "each end is whole");
-    assert_eq!(count(Call::Free), 4, "the stop frees every pair");
-    assert!(
-        matches!(
-            setup.lock.lay_boot_mark(BOOT),
-            Err(crate::bind::BootMarkRefusal::Taken)
-        ),
-        "premise: the boot's mark stands until the detach hands it back"
-    );
-    let Closed::Released { mark, .. } = close(ran, registration, &registration_tests::watchdog())
-    else {
-        panic!("a drive whose owners all ended whole is released");
-    };
-    assert_eq!(count(Call::Detach), 1);
-    setup
-        .lock
-        .lift_boot_mark(mark.expect("the detach hands back the mark"))
-        .unwrap();
-    assert!(
-        setup.lock.lay_boot_mark(BOOT).is_ok(),
-        "the next start of the boot lays its mark"
-    );
+    for shown in [true, false] {
+        let setup = crate::bind::authority_tests::Setup::new();
+        let laid = setup.lock.lay_boot_mark(BOOT).unwrap();
+        let (drive, registration) = leased_drive(&format!("several-stop-{shown}"));
+        let quiet = Quiet::new(true, false);
+        let ran = looped(drive.marked(laid), &quiet, |stop| {
+            stop.store(quiet.begun() == [1, 2], Ordering::Release);
+        });
+        assert_eq!(
+            (ran.over, &ran.held[..]),
+            (crate::host::owners::Over::Requested, &[][..])
+        );
+        assert_eq!(
+            quiet.begun(),
+            [1, 2],
+            "the owner that ended by its own request started again"
+        );
+        let mut ends = quiet.ends.lock().unwrap().clone();
+        ends.sort_unstable();
+        assert_eq!(ends, [(0, true), (1, true), (1, true)], "each end is whole");
+        assert!(
+            quiet.said.lock().unwrap().is_empty(),
+            "no end asks the process to stay"
+        );
+        assert_eq!(count(Call::Free), 4, "the stop frees every pair");
+        let stands = || {
+            matches!(
+                setup.lock.lay_boot_mark(BOOT),
+                Err(crate::bind::BootMarkRefusal::Taken)
+            )
+        };
+        assert!(
+            stands(),
+            "premise: the boot's mark stands until the detach hands it back"
+        );
+        let functions = || match shown {
+            true => Ok(()),
+            false => Err("0000:00:06.0 reads bus mastering on".to_owned()),
+        };
+        match close(
+            ran,
+            functions,
+            registration,
+            &registration_tests::watchdog(),
+        ) {
+            Closed::Released { mark, .. } if shown => {
+                assert_eq!(count(Call::Detach), 1);
+                let mark = mark.expect("the detach hands back the mark");
+                setup.lock.lift_boot_mark(mark).unwrap();
+                assert!(
+                    setup.lock.lay_boot_mark(BOOT).is_ok(),
+                    "the next start of the boot lays its mark"
+                );
+            }
+            Closed::Kept {
+                held: Kept::Function(named),
+                ..
+            } if !shown => {
+                assert_eq!(named, "0000:00:06.0 reads bus mastering on");
+                assert_eq!(count(Call::Detach), 0, "the drive stays attached");
+                assert!(
+                    stands(),
+                    "the mark stands behind a function that is not shown stopped"
+                );
+            }
+            other => panic!(
+                "shown {shown}: released {}",
+                matches!(other, Closed::Released { .. })
+            ),
+        }
+    }
 }
 
 #[test]
@@ -908,7 +943,22 @@ fn a_controller_s_loss_ends_every_owner_and_the_mark_is_handed_back_behind_a_pro
             holder: holder.0,
             held,
         };
-        let closed = close(ran, registration, &registration_tests::watchdog());
+        let asked = Cell::new(false);
+        let functions = || {
+            asked.set(true);
+            Ok(())
+        };
+        let closed = close(
+            ran,
+            functions,
+            registration,
+            &registration_tests::watchdog(),
+        );
+        assert_eq!(
+            asked.get(),
+            proven,
+            "a kept loop asks nothing of the functions"
+        );
         let stands = matches!(
             setup.lock.lay_boot_mark(BOOT),
             Err(crate::bind::BootMarkRefusal::Taken)
@@ -953,6 +1003,13 @@ fn an_owner_whose_ending_is_held_starts_no_more_and_the_stop_of_all_keeps_the_dr
     let mut behind = 0;
     let ran = looped(drive.marked(laid), &quiet, |stop| {
         behind += u32::from(!quiet.ends.lock().unwrap().is_empty());
+        if behind == 100 {
+            let said = quiet.said.lock().unwrap().len();
+            assert_eq!(
+                said, 1,
+                "the line is said at the held end, ahead of the stop of all"
+            );
+        }
         stop.store(behind > 200, Ordering::Release);
     });
     assert_eq!(
@@ -968,14 +1025,27 @@ fn an_owner_whose_ending_is_held_starts_no_more_and_the_stop_of_all_keeps_the_dr
     let mut ends = quiet.ends.lock().unwrap().clone();
     ends.sort_unstable();
     assert_eq!(ends, [(0, true), (1, false)]);
-    let closed = close(ran, registration, &registration_tests::watchdog());
-    assert!(matches!(
-        closed,
-        Closed::Kept {
-            held: Kept::Owners,
-            ..
-        }
-    ));
+    assert_eq!(
+        *quiet.said.lock().unwrap(),
+        [crate::host::several::stays(1)],
+        "the held end said its one line"
+    );
+    let asked = Cell::new(false);
+    let functions = || {
+        asked.set(true);
+        Ok(())
+    };
+    let closed = close(
+        ran,
+        functions,
+        registration,
+        &registration_tests::watchdog(),
+    );
+    assert!(
+        matches!(closed, Closed::Kept { held: Kept::Owners(named), .. } if named == [1])
+            && !asked.get(),
+        "the close keeps the drive for the held owner and asks nothing of the functions"
+    );
     assert_eq!(
         count(Call::Detach),
         0,
