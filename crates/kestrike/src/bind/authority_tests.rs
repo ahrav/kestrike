@@ -6730,29 +6730,16 @@ fn an_unread_overflow_user_id_refuses_as_overflow_user_ahead_of_the_directory_s_
 fn the_directory_check_refuses_held_metadata_whose_owner_reads_as_the_overflow_user_id() {
     let setup = Setup::new();
     let owner = fs::metadata("/proc/self").unwrap().uid();
-    let held = fs::symlink_metadata(&setup.state).unwrap();
-    let root = fs::symlink_metadata("/").unwrap();
-    assert_eq!(
-        (root.uid(), root.mode() & 0o022),
-        (0, 0),
-        "the premise: / is root's and neither its group nor others can write it"
-    );
-    if owner == 0 {
-        super::fixture::not_run(
-            "under root the walk refuses / for the same overflow user ID, so the held owner's refusal decides nothing",
-        );
-        return;
-    }
     let judged = |overflow: u32| {
         let _overflow =
             super::fixture::StandInOverflow::holding(&setup.root, &format!("{overflow}\n"));
-        super::authority::admitted_directory(Path::new("/"), &held)
+        super::authority::admitted_directory(&setup.state).map(|(owner, _)| owner)
     };
     assert_eq!(
         [judged(u32::MAX), judged(owner)],
         [Ok(owner), Err(AdmissionError::StateDirectory)],
-        "admitted_directory of / with the state directory's metadata, with the overflow user ID no file carries, \
-         then with the state directory's owner"
+        "admitted_directory of the state directory, with the overflow user ID no file carries, then with the \
+         state directory's owner"
     );
 }
 
@@ -8637,7 +8624,7 @@ fn the_path_rule_refuses_a_directory_put_back_at_its_path_behind_a_walk_that_rea
         acts
     };
     let walk_acts = script();
-    let walked = (super::binder::Trusted::read(owner).unwrap()).judged_outside_proc(&state);
+    let walked = super::binder::Trusted::read(owner).unwrap().judged(&state);
     super::binder::OPENED.set(None);
     let walked = walked
         .map(|(path, held)| (path, place(held.metadata().unwrap())))

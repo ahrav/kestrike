@@ -195,45 +195,41 @@ fn hold_name(record: &LocalRecord) -> String {
     unconfirmed_name(record.binding(), record.pair().key.incarnation())
 }
 
-/// Checks that the state directory is a 0700 directory of this process's
-/// user that passes `private_canonical`, with a canonical form outside
-/// `/run` and `/var/run`, and returns that user's ID when [`durable_type`] accepts the file system type result.
+/// Checks that the state directory is a 0700 directory of the calling thread's user whose path the binder's walk
+/// (`Trusted::judged`) admits, with a canonical form outside `/run` and `/var/run`, and returns that user's ID
+/// when [`durable_type`] accepts the file system type result.
 /// The returned descriptor refers to the same open directory as the descriptor used for the identity and file
 /// system type checks.
 ///
+/// The walk holds the directory it ends at, and the owner, mode and type judged are that descriptor's.
 /// [`volatile`] checks the canonical path against `/run` and `/var/run` by path prefix and directory identity.
-/// The held descriptor ties the file system type check to the checked directory even if `state_dir` changes after
-/// the identity check.
+/// Behind the walk, the entry `state_dir` names, read as `lstat` reads it, must be the directory the walk ended
+/// at, by device and inode: a link the path ends at, and another directory put at the path behind the walk, are
+/// refused. That reading compares an identity and judges no owner, mode or type.
 ///
 /// # Errors
 ///
 /// The state directory check can report `OverflowUser` or `StateDirectory`.
 ///
-/// `held_authority_directory` returns `StateDirectory` when the directory fails the type, owner or mode check, when
-/// `private_canonical` refuses its path, when [`volatile`] reads the canonical path as volatile, and when a
-/// lookup fails: of the directory, of `/proc/self`, or of the canonical path or a directory above it. After a
-/// prefix miss, `held_authority_directory` returns `StateDirectory` if either root lookup fails with an error other
-/// than `NotFound`. `held_authority_directory` also returns `StateDirectory` if the open, the descriptor metadata
-/// lookup or the descriptor's duplication fails, the directory identity changes, or [`durable_type`] rejects the
-/// file system type result.
+/// `held_authority_directory` returns `StateDirectory` when the walk refuses its path, a caller whose own user is
+/// the overflow user ID among its refusals; when the walk ends at no directory, or at one that fails the owner or
+/// mode check; when [`volatile`] reads the canonical path as volatile; when the path's last entry is another
+/// than that directory; and when a lookup fails: of `/proc/thread-self`, of the held directory's metadata, of the
+/// path's last entry, or of the canonical path or a directory above it. After a prefix miss,
+/// `held_authority_directory` returns `StateDirectory` if either root lookup fails with an error other than
+/// `NotFound`. `held_authority_directory` also returns `StateDirectory` if [`durable_type`] rejects the file
+/// system type result.
 pub(crate) fn held_authority_directory(
     state_dir: &Path,
 ) -> Result<(u32, HeldDirectory), AdmissionError> {
-    use std::os::fd::AsFd;
-    let meta = fs::symlink_metadata(state_dir).map_err(|_| AdmissionError::StateDirectory)?;
-    let owner = admitted_directory(state_dir, &meta)?;
-    let held =
-        super::lock::open_directory(state_dir).map_err(|_| AdmissionError::StateDirectory)?;
-    let opened = held
-        .metadata()
-        .map_err(|_| AdmissionError::StateDirectory)?;
-    if (opened.dev(), opened.ino()) != (meta.dev(), meta.ino()) {
+    let refused = |_| AdmissionError::StateDirectory;
+    let (owner, walked) = admitted_directory(state_dir)?;
+    let named = fs::symlink_metadata(state_dir).map_err(refused)?;
+    if !walked.is(&named).map_err(refused)? {
         return Err(AdmissionError::StateDirectory);
     }
-    durable_type(super::binder::file_system_type(held.as_fd()))?;
-    let held =
-        HeldDirectory::duplicate(held.as_fd()).map_err(|_| AdmissionError::StateDirectory)?;
-    Ok((owner, held))
+    durable_type(walked.file_system_type())?;
+    Ok((owner, walked))
 }
 
 #[cfg(test)]
@@ -258,29 +254,35 @@ pub(super) fn tmpfs_or_ramfs(kind: super::local_fs::Magic) -> bool {
 /// The kernel defines `RAMFS_MAGIC` in `include/uapi/linux/magic.h`.
 pub(super) const RAMFS_MAGIC: super::local_fs::Magic = 0x8584_58f6;
 
-/// `admitted_directory` checks the type, owner, and mode in `meta`, checks the ancestors of `state_dir`, and
-/// compares its canonical path with the volatile roots. Each caller applies [`durable_type`] to its own
-/// descriptor's file system type.
-pub(super) fn admitted_directory(
-    state_dir: &Path,
-    meta: &fs::Metadata,
-) -> Result<u32, AdmissionError> {
-    let owner = fs::metadata("/proc/self")
-        .map_err(|_| AdmissionError::StateDirectory)?
-        .uid();
+/// `walk` walks `path` for the calling thread's user, which procfs reports as the owner of `/proc/thread-self`
+/// (`/proc/self` names the thread-group leader, whose credentials can differ). The walk refuses every path for a
+/// user that is the overflow user ID. `walk` returns that user, the walk's canonical path and the descriptor the
+/// walk holds of the entry it ends at, a directory or another entry that is no link.
+fn walk(path: &Path) -> Result<(u32, std::path::PathBuf, fs::File), AdmissionError> {
+    let refused = |_| AdmissionError::StateDirectory;
+    let owner = fs::metadata("/proc/thread-self").map_err(refused)?.uid();
     let trusted = super::binder::Trusted::read(owner).map_err(|_| AdmissionError::OverflowUser)?;
-    if meta.uid() != owner
-        || !trusted.admits(meta.uid())
-        || !meta.is_dir()
-        || meta.mode() & 0o777 != 0o700
-    {
+    let (path, end) = trusted
+        .judged(path)
+        .map_err(|_| AdmissionError::StateDirectory)?;
+    Ok((owner, path, end))
+}
+
+/// `admitted_directory` walks `state_dir` as [`walk`] does and judges the directory the walk ends at on the
+/// descriptor the walk holds: it must be the calling thread's user's, with mode 0700. The walk's canonical path
+/// is then compared with the volatile roots. Each caller applies [`durable_type`] to its own descriptor's file
+/// system type.
+pub(super) fn admitted_directory(state_dir: &Path) -> Result<(u32, HeldDirectory), AdmissionError> {
+    use std::os::fd::AsFd;
+    let refused = |_| AdmissionError::StateDirectory;
+    let (owner, path, end) = walk(state_dir)?;
+    let walked = HeldDirectory::duplicate(end.as_fd()).map_err(refused)?;
+    let meta = walked.metadata().map_err(refused)?;
+    if meta.uid() != owner || meta.mode() & 0o777 != 0o700 {
         return Err(AdmissionError::StateDirectory);
     }
-    let path = trusted
-        .canonical(state_dir)
-        .map_err(|_| AdmissionError::StateDirectory)?;
     durable(volatile(&path))?;
-    Ok(owner)
+    Ok((owner, walked))
 }
 
 /// The directories whose contents a reboot discards.
@@ -594,23 +596,41 @@ impl OwnerLock {
     }
 
     /// `check_authority_directory` applies [`authority_directory`]'s rule to the locked directory. The check reads
-    /// the file system type, owner and mode from the held descriptor and requires the state directory path's own
-    /// final entry to match the held directory by device and inode. The locality and durability checks use the
-    /// same file system type reading. A failed read or a type that `local_fs::local` rejects yields
-    /// `StateDirectory` before the durability check. These checks establish the directory and
-    /// path conditions only at the time of the reads. The lock's record reads, writes and removals that follow the
-    /// check resolve their names in the held directory, whatever directory the path names by then.
+    /// the file system type from the held descriptor and walks two paths, links as written. It walks the
+    /// canonical path the acquisition saved ([`state_dir`](Self::state_dir)) and requires that walk to end at
+    /// the directory the lock holds, by device and inode. The walk holds the directory it ends at, so the owner
+    /// and mode it judged there are the held directory's, and the comparison is of that descriptor with the
+    /// lock's: it resolves no name. The walk follows a link the saved path ends at, so behind the comparison the
+    /// saved path's own entry, read as `lstat` reads it, must be that directory as well: the locked directory
+    /// moved aside with a link to it at its saved path is refused. That reading compares an identity, judges
+    /// nothing and can only refuse. Ahead of the walk the check judges the path the lock was given by
+    /// ([`named`](Self::named)) by the rule's walk alone ([`walk`]), each entry on the way and each link's
+    /// target as that walk judges an entry, so a lock given through a directory or a link another user can
+    /// change is refused. The entry that walk ends at, a directory or another entry that is no link, is one
+    /// more entry to it and no state directory, and it is not compared with the lock's: the path's owner and
+    /// root may lead their own link elsewhere behind the acquisition, and the lock's records stay in the
+    /// directory it holds. Where the given path is the saved path, one walk reads both. A lock whose
+    /// [`named`](Self::named) form is the entry of a descriptor of the calling thread
+    /// (`/proc/thread-self/fd/<n>`, the form [`HeldDirectory::anchors`] tells) was given by no path of the file
+    /// system and has none to judge. `named` is the absolute form of the given path, so a spelling that form
+    /// folds into the entry, as `/proc/thread-self/fd/<n>/.`, counts, and one it keeps apart, as a trailing `/`
+    /// or a `..`, is walked as given. The locality and durability checks use the same file system type reading.
+    /// A failed read or a type that `local_fs::local` rejects yields `StateDirectory` before the durability
+    /// check. These checks establish the directory and path conditions only at the time of the reads. The
+    /// lock's record reads, writes and removals that follow the check resolve their names in the held
+    /// directory, whatever directory the path names by then.
     ///
     /// A held descriptor that reads `tmpfs` or `ramfs` is refused with `StateDirectory` where no earlier refusal
     /// stands, since a reboot discards a memory file system wherever it is mounted. `local_fs::local` rejects
     /// `ramfs`. It accepts `tmpfs`, and so does `OwnerLock::acquire` through `HeldDirectory::is_local`, so
     /// [`durable_type`] refuses `tmpfs` here, behind the identity check.
     ///
-    /// Before walking the path, the check rejects a saved path that [`volatile`] classifies as volatile and a
+    /// Before walking a path, the check rejects a saved path that [`volatile`] classifies as volatile and a
     /// held directory that [`held_volatile`] classifies as volatile. `volatile` checks the saved path first:
     /// replacing an ancestor can redirect the walk outside the volatile root. `held_volatile` follows the held
-    /// directory's ancestry even when the saved path names a different directory. Each reading describes the
-    /// names and directories at its own lookups.
+    /// directory's ancestry even when the saved path names a different directory. Behind the saved path's walk,
+    /// [`volatile`] reads that walk's canonical path against the volatile roots. Each reading describes the names
+    /// and directories at its own lookups.
     pub(crate) fn check_authority_directory(&self) -> Result<u32, AdmissionError> {
         let refused = |_| AdmissionError::StateDirectory;
         let held = self.directory().metadata().map_err(refused)?;
@@ -622,11 +642,18 @@ impl OwnerLock {
         durable(held_volatile(self.directory()))?;
         #[cfg(test)]
         super::replay_control::act_ahead_of("directoryWalk");
-        let owner = admitted_directory(self.state_dir(), &held)?;
+        let given = self.named();
+        if !HeldDirectory::anchors(given) && given != self.state_dir() {
+            walk(given)?;
+        }
+        let (owner, walked) = admitted_directory(self.state_dir())?;
         #[cfg(test)]
         super::replay_control::act_ahead_of("directoryIdentity");
-        let named = fs::symlink_metadata(self.state_dir()).map_err(refused)?;
-        if (named.dev(), named.ino()) != (held.dev(), held.ino()) {
+        if !walked.is(&held).map_err(refused)? {
+            return Err(AdmissionError::StateDirectory);
+        }
+        let saved = fs::symlink_metadata(self.state_dir()).map_err(refused)?;
+        if !walked.is(&saved).map_err(refused)? {
             return Err(AdmissionError::StateDirectory);
         }
         durable_type(Ok(kind))?;

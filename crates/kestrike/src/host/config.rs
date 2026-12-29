@@ -14,9 +14,10 @@
 //!   no text is refused by its key.
 //! - ONE-BODY-A-RULE: each cross-field rule is its constructor's, [`ReservationLimits::new`], [`Bounds::new`],
 //!   [`ReservationLimits::agrees_with`] and [`Periods::new`], and the rule over the directories above a file is
-//!   [`private_state_dir`]'s. The loader adds the file rules, the format line, presence, repetition, each value's
-//!   type and the ceiling on the clients, [`CLIENTS_MAX`]. The loader requires each key of [`FIELDS`] and uses
-//!   the documented default for each omitted key of [`DEFAULTED`].
+//!   [`private_state_dir`](crate::bind::private_state_dir)'s, taken as the walk that holds the directory it ends
+//!   at. The loader adds the file rules, the format line, presence, repetition, each value's type and the ceiling
+//!   on the clients, [`CLIENTS_MAX`]. The loader requires each key of [`FIELDS`] and uses the documented default
+//!   for each omitted key of [`DEFAULTED`].
 //! - OPTIONAL-STATES-A-RATE: the two keys of the volume's rate, `volume_iops` and `volume_bytes_per_sec`, are
 //!   absent together or present together, each a count above zero. An absent pair is read as no statement,
 //!   never as a rate, and one key without the other is refused by both keys.
@@ -26,15 +27,13 @@ use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::net::SocketAddrV4;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
 
 use super::duties::{PeriodRefusal, Periods};
-use crate::bind::{
-    HeldDirectory, Mappings, named_volatile, opened_path, overflow_uid, private_state_dir,
-};
+use crate::bind::{HeldDirectory, Mappings, Trusted, named_volatile, overflow_uid};
 use crate::failover::attachments::InstanceId;
 #[cfg(kestrike_lab)]
 use crate::failover::attachments::{ControlPlane, Unlisted};
@@ -74,11 +73,11 @@ pub const ENGINE_BYTES: u64 = 1 << 28;
 pub enum FileError {
     /// The path is not absolute.
     Relative,
-    /// [`private_state_dir`] refused the file's parent, and this is the path that rule refused: the parent, a
-    /// directory above it, or an entry the resolution of the parent's path reads. The causes are that rule's:
-    /// another user than root and the caller's can write or retarget the path; the path cannot be read, as
-    /// that of a parent that does not exist; it stands on a file system of another type than the rule accepts;
-    /// or the rule's own read of the overflow user ID fails.
+    /// The rule of [`private_state_dir`](crate::bind::private_state_dir) refused the file's parent, and this is
+    /// the path that rule refused: the parent, a directory above it, or an entry the resolution of the parent's
+    /// path reads. The causes are that rule's: another user than root and the caller's can write or retarget the
+    /// path; the path cannot be read, as that of a parent that does not exist; it stands on a file system of
+    /// another type than the rule accepts; or the rule's own read of the overflow user ID fails.
     Above(PathBuf),
     /// The path's last component is a symbolic link, which the loader does not follow.
     Link,
@@ -101,13 +100,19 @@ pub enum FileError {
 
 /// The bytes of the file at the absolute `path`: a regular file of root or of the caller's user, which is
 /// [`user`]'s, closed to group and others, of at most [`FILE_BYTES`] bytes, opened without following a final
-/// link, in a directory that passes [`private_state_dir`], so no other user can give the file's name, or a name
-/// above it, to another file. The loader names the file with an open that opens nothing of it, judges its kind
-/// and the file rules there and reads through that descriptor, so neither a refusal nor a load opens a device
-/// node or another special file, whatever the path names by then, and a file the rules refuse is refused by its
-/// rule with no open of it, which leaves a lease on it with its holder. That the read is of the named file and
-/// of no special file holds where `/proc` is the kernel's process file system, through which the loader reaches
-/// the descriptor it holds and reads its user.
+/// link, in the directory that the walk of the file's parent ends at. That walk is the rule of
+/// [`private_state_dir`](crate::bind::private_state_dir): it judges every entry the parent's path passes
+/// through on a descriptor it holds, so no other user can give a name above the file to another directory, and
+/// it returns the parent held. The loader opens the file's name in that descriptor, so the file it reads
+/// stands in the directory whose parents the rule judged, whatever the path names by then. Behind the walk the
+/// loader has the kernel resolve the path as spelled, once and for its refusal alone: the walk reads each
+/// link's text itself, so a link the kernel declines to follow, as on a `nosymfollow` mount, is refused there
+/// as `Open`. The loader names the file with an open that opens nothing of it, judges its kind and the file
+/// rules there and reads through that descriptor, so neither a refusal nor a load opens a device node or
+/// another special file, and a file the rules refuse is refused by its rule with no open of it, which leaves a
+/// lease on it with its holder. That the read is of the named file and of no special file holds where `/proc`
+/// is the kernel's process file system, through which the loader reaches the descriptor it holds and reads its
+/// user.
 ///
 /// The rules judge the owner, the mode and the length as the file's mount reports them to the caller, the
 /// mount's own view of the file. On an ID-mapped mount the owner is the one the mount maps the file's owner to:
@@ -117,9 +122,8 @@ pub enum FileError {
 /// The open that reads waits for no holder of a lease: a file the rules admit, under a lease that open would
 /// break, is refused as `Open`. `O_NONBLOCK`, which spares the open that wait, stays set on the descriptor the
 /// loader reads through, where it changes nothing: a read of a regular file waits for its file system with the
-/// flag as without it. Each of the loader's two opens still waits for the file system's own work, the look-up
-/// of the path's directories among it, and neither that wait nor the read of the file's bytes has a bound in
-/// time.
+/// flag as without it. The walk, the kernel's look-up of the path and each of the loader's two opens still wait
+/// for the file system's own work, and neither that wait nor the read of the file's bytes has a bound in time.
 pub(super) fn read(path: &Path) -> Result<Vec<u8>, FileError> {
     if !path.is_absolute() {
         return Err(FileError::Relative);
@@ -127,12 +131,19 @@ pub(super) fn read(path: &Path) -> Result<Vec<u8>, FileError> {
     let user = user()?;
     // The root directory has no parent and is no regular file.
     let above = path.parent().ok_or(FileError::Kind)?;
-    private_state_dir(above, user).map_err(FileError::Above)?;
-    // An `O_PATH` open holds the name's file and runs no open of it, a device's driver least of all; on a final
-    // link it holds the link itself.
-    let named =
-        opened_path(path, libc::O_PATH | libc::O_NOFOLLOW, 0).map_err(|_| FileError::Open)?;
-    read_named(&named, user)
+    let (_, judged) = Trusted::read(user)
+        .map_err(|_| above.to_owned())
+        .and_then(|trusted| trusted.judged(above).map_err(|refused| refused.path))
+        .map_err(FileError::Above)?;
+    // The lookup follows no final link and judges nothing: it fails where an open of the path as spelled fails,
+    // as at a link the kernel declines to follow and at a directory closed to search.
+    fs::symlink_metadata(path).map_err(|_| FileError::Open)?;
+    // A path with no last name, or one that goes on behind it, as `..`, `file/` and `file/.` are, resolved to
+    // a directory, which is no regular file.
+    let (_, name) = HeldDirectory::split(path).map_err(|_| FileError::Kind)?;
+    // A walk that ended at no directory holds no entry to open.
+    let above = HeldDirectory::duplicate(judged.as_fd()).map_err(|_| FileError::Open)?;
+    read_in(&above, name)
 }
 
 /// `read_in` reads the entry `name` of `directory` under the file rules of [`read`]. The caller has already

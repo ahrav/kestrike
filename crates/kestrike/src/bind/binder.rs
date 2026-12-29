@@ -629,7 +629,8 @@ pub fn shell_word(path: &Path) -> Option<String> {
 /// them writable by neither group nor others. The kernel reports every owner
 /// that the caller's user namespace leaves unmapped as the overflow user ID
 /// of `/proc/sys/kernel/overflowuid`, so the check rejects an owner that
-/// reads as that ID even when the ID equals root or `owner`.
+/// reads as that ID even when the ID equals root or `owner`, and rejects
+/// every path where `owner` itself is that ID.
 ///
 /// Each of those entries must also stand on a file system of a type that
 /// [`PathFault::FileSystem`] lists, read through the entry's own descriptor.
@@ -638,8 +639,8 @@ pub fn shell_word(path: &Path) -> Option<String> {
 /// # Errors
 ///
 /// Returns the path of the entry that fails the check, and `state_dir`
-/// itself where its resolution cannot be completed or the overflow user ID
-/// cannot be read.
+/// itself where its resolution cannot be completed, where the overflow user
+/// ID cannot be read, or where `owner` is that ID and every entry passes.
 pub fn private_state_dir(state_dir: &Path, owner: u32) -> Result<(), PathBuf> {
     private_canonical(state_dir, owner).map(drop)
 }
@@ -681,10 +682,21 @@ impl Trusted {
 
     /// Each walk reuses the overflow UID that `Trusted::read` captured.
     pub(crate) fn canonical(self, state_dir: &Path) -> Result<PathBuf, Untrusted> {
-        canonical_where(state_dir, |component, opened| {
-            self.private(component, opened)
-        })
-        .map(|(path, _)| path)
+        self.judged(state_dir).map(|(path, _)| path)
+    }
+
+    /// [`canonical`](Self::canonical) with the descriptor the walk's chain ends at, which holds the entry
+    /// whose parents this rule judged whatever `state_dir` names by then. The walk ends at a directory or at
+    /// an entry of another kind that is no link, a regular file among them, which this rule judged as it
+    /// judges each entry. The walk reads each link's text itself and opens one name at a time, so it does not
+    /// refuse a spelling the kernel would not resolve, as one through a link on a `nosymfollow` mount or one
+    /// as long as the kernel's bound on a path: a caller that takes the descriptor in place of an open of the
+    /// path looks the path up once for that refusal.
+    ///
+    /// The owner's loaders walk through this entry: under the proc arm the refusal of a file below a procfs link
+    /// names the path as given, and here it names the procfs entry the walk read.
+    pub(crate) fn judged(self, state_dir: &Path) -> Result<(PathBuf, File), Untrusted> {
+        self.walked(state_dir, false)
     }
 
     /// The walk applies [`canonical`](Self::canonical)'s checks but rejects paths at or below `/proc` by name before checking their owner or mode.
@@ -696,12 +708,35 @@ impl Trusted {
         self,
         state_dir: &Path,
     ) -> Result<(PathBuf, File), Untrusted> {
-        canonical_where(state_dir, |component, opened| {
-            if component.starts_with("/proc") {
+        self.walked(state_dir, true)
+    }
+
+    /// The one walk of this rule, with the descriptor its chain ends at. `outside_proc` is the proc arm, the one
+    /// difference between [`judged`](Self::judged) and [`judged_outside_proc`](Self::judged_outside_proc): under
+    /// it a path at or below `/proc` is refused by its name, ahead of its owner and mode. Behind a walk that
+    /// admitted every entry, [`mapped`](Self::mapped) refuses an `owner` that reads as the overflow user ID.
+    fn walked(self, state_dir: &Path, outside_proc: bool) -> Result<(PathBuf, File), Untrusted> {
+        let walked = canonical_where(state_dir, |component, opened| {
+            if outside_proc && component.starts_with("/proc") {
                 return Err(Untrusted::at(component, PathFault::Proc));
             }
             self.private(component, opened)
-        })
+        })?;
+        self.mapped(state_dir).map(|()| walked)
+    }
+
+    /// The refusal behind a walk of this rule that admitted every entry: `owner`, the user this rule trusts
+    /// beside root, reads as the overflow user ID. A caller gives its own user as `owner`, or root alone, or
+    /// the owner of the directory its path leads to. Entries of a user of that ID cannot be told from those of
+    /// a user the caller's namespace leaves unmapped, so the rule trusts no path for it. An entry of that user
+    /// on the way is refused by the walk, which names that entry, and a walk that is given a directory's owner
+    /// meets that directory. Where every entry is root's, the walk admits them, and this refuses `state_dir`
+    /// as given, as `Overflow` of `owner`.
+    fn mapped(self, state_dir: &Path) -> Result<(), Untrusted> {
+        match self.owner == self.overflow {
+            true => Err(Untrusted::at(state_dir, PathFault::Overflow(self.owner))),
+            false => Ok(()),
+        }
     }
 
     /// `opened` holds the file system type and the metadata the walk read from one descriptor of the entry it
@@ -855,7 +890,9 @@ pub enum PathFault {
     Owner(u32),
     /// `Overflow` carries the entry's UID, which equals the overflow UID. The
     /// kernel reports that UID for an owner outside the caller's UID mapping,
-    /// and for an owner whose mapped UID equals the overflow UID.
+    /// and for an owner whose mapped UID equals the overflow UID. Where the
+    /// expected owner's UID itself equals the overflow UID, a walk that refuses
+    /// no entry answers `Overflow` of that UID over the path it was given.
     Overflow(u32),
     /// The permission bits of an entry that grants its group or others write
     /// permission.
