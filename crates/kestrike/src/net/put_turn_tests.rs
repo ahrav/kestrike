@@ -2,7 +2,8 @@
 
 use super::frame::{Header, Kind, Status};
 use super::owner::{
-    DropReason, HOLD_VERDICTS, MAINTAIN_PASS_TURNS, MAINTAIN_PASS_US, OwnerConfig, Step, TURN_STEPS,
+    DropReason, HAND_OVER_AT, HOLD_VERDICTS, MAINTAIN_PASS_TURNS, MAINTAIN_PASS_US, OwnerConfig,
+    Step, TURN_STEPS,
 };
 use super::owner_tests::{OWNER, PRINCIPALS, payload};
 use super::put::{OFFERED_PIECES, PutConfig, take_fill_reads};
@@ -16,15 +17,15 @@ const PEER: usize = 1;
 const OTHER: usize = 0;
 
 #[derive(Clone, Copy)]
-struct Upload {
-    peer: usize,
-    at: u64,
-    serial: u64,
+pub(super) struct Upload {
+    pub(super) peer: usize,
+    pub(super) at: u64,
+    pub(super) serial: u64,
     name: u8,
     first: usize,
 }
 
-fn ready(
+pub(super) fn ready(
     scene: &mut Scene<'_, '_>,
     peer: usize,
     at: u64,
@@ -53,7 +54,7 @@ fn ready(
     (upload, ready.count)
 }
 
-fn piece(
+pub(super) fn piece(
     scene: &mut Scene<'_, '_>,
     upload: Upload,
     object: &[u8],
@@ -150,7 +151,7 @@ fn a_fill_whose_last_write_ended_publishes_ahead_of_the_receive_step_and_the_hit
     });
 }
 
-const THREE: OwnerConfig = OwnerConfig {
+pub(super) const THREE: OwnerConfig = OwnerConfig {
     request_slots: 6,
     peer_requests: 3,
     serve: ServeConfig {
@@ -196,6 +197,7 @@ fn two_fills_that_end_in_one_poll_take_a_look_for_offers_between_their_publishes
                 Step::Published,
                 Step::Looked,
                 Step::Offered,
+                Step::Handed,
                 Step::Published,
                 Step::Received,
                 Step::Verdicts,
@@ -292,7 +294,7 @@ impl Drop for Held {
     }
 }
 
-fn free(scene: &Scene<'_, '_>) -> u32 {
+pub(super) fn free(scene: &Scene<'_, '_>) -> u32 {
     scene.owner.receive_pool().report().free
 }
 
@@ -1119,5 +1121,171 @@ fn a_fill_at_the_volume_s_slot_mark_gets_the_maintenance_call_in_the_turn_that_p
             (calls + 1, 0),
             "the turn that publishes at the mark makes the maintenance call"
         );
+    });
+}
+
+#[test]
+fn a_turn_whose_last_datagram_is_refused_settles_the_fragment_handed_over_ahead_of_it() {
+    scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+        let object = payload(45_000, 4311);
+        let (upload, _) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+        let (header, body) = piece(&mut scene, upload, &object, 0);
+        scene.inject_edited(PEER, &header, &body, |_| {});
+        let (mut foreign, body) = piece(&mut scene, upload, &object, 1);
+        foreign.allocation += 1;
+        scene.inject_edited(PEER, &foreign, &body, |_| {});
+        let dropped = scene.owner.report().dropped;
+        scene.turns(4);
+        assert_eq!(scene.owner.report().dropped, dropped + 1);
+        assert_eq!(
+            acks(&scene.replies(PEER)).last(),
+            Some(&1),
+            "the first fragment's verdict settles it"
+        );
+    });
+}
+
+#[test]
+fn an_owner_that_closes_behind_a_hand_over_takes_the_verdict_and_frees_the_packet() {
+    scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+        let object = payload(45_000, 4312);
+        let (upload, _) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+        let before = free(&scene);
+        let held = Held::hold();
+        let (header, body) = piece(&mut scene, upload, &object, 0);
+        scene.inject_edited(PEER, &header, &body, |_| {});
+        scene.turns(4);
+        assert_eq!(free(&scene), before - 1, "the fragment's packet is out");
+        let _ = scene.owner.close(scene.turn * 100);
+        drop(held);
+        scene.turns(4);
+        assert_eq!(free(&scene), before, "the verdict returned the packet");
+    });
+}
+
+#[test]
+fn every_call_that_keeps_a_place_stands_in_a_loop_that_hands_over_at_its_end() {
+    let source = include_str!("owner.rs");
+    let method = |name: &str| {
+        let opening = format!("\n    fn {name}(");
+        let from = source.find(&opening).expect("the method");
+        let to = source[from..].find("\n    }\n").expect("the method's end");
+        &source[from..from + to]
+    };
+    let count = |text: &str, call: &str| text.matches(call).count();
+    let (receive, look) = (method("receive_batch"), method("look"));
+    let (keep, hand) = (method("keep_places"), method("hand_over"));
+    let groups = [receive, look, method("take_aged")];
+    let groups = groups.map(|body| count(body, "self.take_group("));
+    for (call, within) in [
+        ("self.checks.push(", count(hand, "self.checks.push(")),
+        ("self.checks.publish(", count(hand, "self.checks.publish(")),
+        ("self.hand_over(", 2 + count(keep, "self.hand_over(")),
+        (
+            "self.handing[",
+            count(keep, "self.handing[") + count(hand, "self.handing["),
+        ),
+        (
+            "self.keep_places(",
+            count(method("accept_data"), "self.keep_places("),
+        ),
+        (
+            "self.accept_data(",
+            count(method("take_group"), "self.accept_data("),
+        ),
+        ("self.take_aged(", count(receive, "self.take_aged(")),
+        ("self.take_group(", groups.iter().sum()),
+    ] {
+        assert_eq!(
+            count(source, call),
+            within,
+            "`{call}` outside the two loops"
+        );
+    }
+    for body in [receive, look] {
+        assert!(body.ends_with("\n        self.hand_over(now_us);"));
+    }
+    assert!(hand.ends_with("\n        self.checks.publish();"));
+}
+
+#[test]
+fn a_burst_s_offers_stand_ahead_of_its_one_hand_over() {
+    scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+        let object = payload(45_000, 4313);
+        let (upload, count) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+        for index in 0..count {
+            let (header, body) = piece(&mut scene, upload, &object, index);
+            scene.inject_edited(PEER, &header, &body, |_| {});
+        }
+        record();
+        scene.turns(1);
+        let steps = recorded();
+        let at = |step: Step| -> Vec<usize> {
+            let found = (0..steps.len()).filter(|at| steps[*at] == step);
+            found.collect()
+        };
+        let (offers, handed) = (at(Step::Offered), at(Step::Handed));
+        assert_eq!(handed.len(), 1, "{steps:?}");
+        assert!(!offers.is_empty(), "{steps:?}");
+        assert!(offers.iter().all(|offer| *offer < handed[0]), "{steps:?}");
+        scene.turns(10);
+        assert_eq!(scene.owner.put_report().published, 1);
+        assert_eq!(scene.fetch(5), object);
+    });
+}
+
+struct CutAt;
+
+impl CutAt {
+    fn kept(fragments: usize) -> Self {
+        HAND_OVER_AT.set(fragments);
+        Self
+    }
+}
+
+impl Drop for CutAt {
+    fn drop(&mut self) {
+        HAND_OVER_AT.set(usize::MAX);
+    }
+}
+
+#[test]
+fn a_loop_that_keeps_more_than_the_array_holds_hands_over_at_the_cut_and_again_at_its_end() {
+    scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+        let object = payload(45_000, 4314);
+        let before = free(&scene);
+        let (upload, count) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+        let dropped = scene.owner.report().dropped;
+        let cut = CutAt::kept(3);
+        for index in 0..4 {
+            let (header, body) = piece(&mut scene, upload, &object, index);
+            scene.inject_edited(PEER, &header, &body, |_| {});
+        }
+        record();
+        scene.turns(1);
+        let steps = recorded();
+        let handed = steps.iter().filter(|step| **step == Step::Handed);
+        assert_eq!(
+            handed.count(),
+            2,
+            "three at the cut, one at the end: {steps:?}"
+        );
+        scene.turns(3);
+        assert_eq!(
+            acks(&scene.replies(PEER)).last(),
+            Some(&4),
+            "each of the four verdicts is taken"
+        );
+        assert_eq!(scene.owner.report().dropped, dropped);
+        drop(cut);
+        for index in 4..count {
+            let (header, body) = piece(&mut scene, upload, &object, index);
+            scene.inject_edited(PEER, &header, &body, |_| {});
+            scene.turns(2);
+        }
+        scene.turns(10);
+        assert_eq!(scene.owner.put_report().published, 1);
+        assert_eq!(scene.fetch(5), object);
+        assert_eq!(free(&scene), before, "every packet is back");
     });
 }

@@ -10288,3 +10288,6 @@ fn a_first_rebuild_that_takes_no_record_holds_the_number_of_the_loop_s_first_ope
     assert_eq!(resume_decided(&mut cell, 199, u32::MAX), overtaken);
     assert_eq!(resume_decided(&mut cell, 300, 1), accepted);
 }
+
+#[path = "deploy_pair.rs"]
+mod pair;
