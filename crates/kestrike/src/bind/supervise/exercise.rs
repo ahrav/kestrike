@@ -233,16 +233,19 @@ fn command_line(proc: &Path, pid: u32) -> Option<Vec<u8>> {
     Some(line)
 }
 
-/// The note of the kill file in the state directory `state`, and `None` where no kill file stands. It takes
-/// no lock and follows no link at the file's name. The file is read whole or refused: one longer than
-/// [`READ_BYTES`] holds no note, whatever its first bytes read as.
+/// The note of the kill file in the state directory `state`, and `None` where no kill file stands. It
+/// holds the directory first, as [`kill`] does, takes no lock and follows no link at the file's name. The
+/// file is read whole or refused: one longer than [`READ_BYTES`] holds no note, whatever its first bytes
+/// read as.
 ///
 /// # Errors
 ///
-/// The error of the open, other than for a state directory with no kill file, and of the read;
-/// `InvalidData` for a file that holds no note as [`kill`] writes it.
+/// The error of the hold of the state directory, `NotFound` for a directory that does not stand among
+/// them; the error of the file's open, other than for a state directory with no kill file, and of the
+/// read; `InvalidData` for a file that holds no note as [`kill`] writes it.
 pub fn killed(state: &Path) -> io::Result<Option<Killed>> {
-    let file = match HeldDirectory::regular_at(&state.join(KILL_NAME), false) {
+    let state = HeldDirectory::open(state)?;
+    let file = match state.regular(OsStr::new(KILL_NAME), false) {
         Ok(file) => file,
         Err(absent) if absent.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
