@@ -638,7 +638,7 @@ pub use names::NamesRefusal;
 #[cfg(any(test, feature = "measure"))]
 pub(crate) use owner_budgets::node_of;
 pub use owner_budgets::{
-    BudgetsRefusal, Counted, NodePages, OWNER_PROCESSORS, OwnerBudgets, Seat, Seating, Short,
+    BudgetsRefusal, Counted, NodePages, OWNER_PROCESSORS, OwnerBudgets, Seat, Seating, Short, share,
 };
 pub(crate) use record_create::Taken;
 pub use record_reads::{Asked, Sysfs, bounded, record_reads};
