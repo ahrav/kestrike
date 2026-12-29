@@ -924,6 +924,11 @@ event: seq 3 attach host 12 era 8 instance none
 
 The commands below read the store. Enter
 the commands whole, then type or paste the key on one line where they wait.
+The commands hold each value of the operator file once: ahead of entering
+them, replace `{store_read_profile}` and `{region}` in the request, and
+`{store_table}` on the line of its own above it, between the quotes. The
+request and the check of the reply's first field both read the table's name
+from that line.
 The commands read the key in their own subshell, into a name they unset there
 first, as a name reference and then as a variable, so no value, no attribute
 and no reference to another name that the shell holds under one of their
@@ -944,8 +949,8 @@ escalation owner.
 ```bash
 (
   shopt -u nocasematch
-  unset -n LC_ALL pk probe refusal expected reply row ver val fields s &&
-  unset -v LC_ALL pk probe refusal expected reply row ver val fields s &&
+  unset -n LC_ALL pk probe refusal expected reply row ver val fields s table &&
+  unset -v LC_ALL pk probe refusal expected reply row ver val fields s table &&
     export LC_ALL=C && IFS= read -r pk || { echo 'key refused'; exit 2; }
   probe=0; refusal=$(printf x | kestrike-record "$pk" 2>&1) || probe=$?
   expected="kestrike-record: the 1 bytes do not decode as the record of $pk"
@@ -956,13 +961,14 @@ escalation owner.
   [ "$probe" = 1 ] || { refusal=${refusal%%$'\n'*}
     printf '%s\n' "$refusal" >&2; echo "$probe"; exit 2; }
   echo "pk: $pk"
+  table='{store_table}'
   reply=$(AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb \
-      get-item --profile {store_read_profile} --region {region} --table-name {store_table} \
+      get-item --profile {store_read_profile} --region {region} --table-name "$table" \
       --consistent-read --return-consumed-capacity TOTAL --key "{\"pk\":{\"S\":\"$pk\"}}" \
       --query '[ConsumedCapacity.TableName, Item.pk.S, Item.ver.N, Item.val.B, Item.wid.B]' \
       --output text && echo .) ||
     { echo 'read failed'; exit 2; }
-  [ "${reply%%$'\t'*}" = '{store_table}' ] || { echo 'item unreadable'; exit 2; }
+  [ "${reply%%$'\t'*}" = "$table" ] || { echo 'item unreadable'; exit 2; }
   reply=${reply#*$'\t'}
   [ "$reply" != $'None\tNone\tNone\tNone\n.' ] || { echo "no item: $pk"; exit 2; }
   [ "${reply%%$'\t'*}" = "$pk" ] || { echo 'item unreadable'; exit 2; }

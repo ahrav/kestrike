@@ -1376,6 +1376,28 @@ fn the_help_s_example_asks_the_store_for_the_key_entered_and_for_none_it_did_not
     }
 }
 
+/// An operator who replaces each of the operator file's three names where it first stands has replaced it
+/// everywhere: the example then asks the store under those values and decodes the reply. An example that names
+/// the table in its request and once more in its check of the reply prints `item unreadable` for this reply,
+/// the word of a reply that is not the table's.
+#[test]
+fn the_help_s_example_decodes_with_each_operator_value_replaced_in_one_place() {
+    let dir = example_dir("once");
+    let fields = text(&decode(&["shard#7"], &shard_record().encode()).stdout);
+    let once = example_text()
+        .replacen("<profile>", "read", 1)
+        .replacen("<region>", "r", 1)
+        .replacen("<table>", "t", 1);
+    let output = run_script(&dir, "", &once, b"shard#7\n", VALID);
+    let stderr = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert_eq!(
+        text(&output.stdout),
+        format!("pk: shard#7\nver: 5\n{fields}")
+    );
+    assert_eq!(asked(&stderr), request("shard#7"));
+}
+
 fn store_read_section(readme: &str) -> &str {
     let mut sections = readme.split("\n### Reading a store record\n");
     let section = sections.nth(1).unwrap();
