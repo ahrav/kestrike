@@ -2,6 +2,9 @@
 //! run on one thread, which holds the layer's one script, and the end of an owner's thread is the drop of its
 //! lent driver.
 
+#[path = "drive_tests/siblings_replay.rs"]
+mod siblings_replay;
+
 use std::ptr::NonNull;
 
 use super::super::super::disk_tests::{

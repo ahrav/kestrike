@@ -7,6 +7,7 @@ use super::next;
 use super::registry::End;
 use super::registry::lease::{live, settled};
 use super::registry::{self, ACTION, Model, Registry};
+use crate::quint_check::{Case as QuintCase, DISPATCH, Refusal, forms, model_actions};
 use crate::text::{Text, text};
 use crate::tla_check::{Case, completes, definitions, identifiers};
 
@@ -41,10 +42,6 @@ pub enum Outcome {
 /// quote.
 ///
 /// `check` combines coverage from unmodified cases whose expected exit status is zero.
-///
-/// `check` asks `stop` once after reading the registry, once before each of a model's three
-/// library steps, once before reading each cited Rust file, and at each retry of a write-lease
-/// wait on the registry, a model or a cited file. `check` runs in the caller's process.
 #[must_use]
 pub fn check(root: &Path, cases: &[Case], stop: &mut dyn FnMut() -> bool) -> Outcome {
     let registry = match registry::read(root, stop) {
@@ -84,6 +81,27 @@ fn judge(
             continue;
         };
         live(stop)?;
+        if let Some(family) = family(path) {
+            let (picked, taken) = quint_actions(path, family, &model_text, stop)?;
+            for action in picked.difference(&taken) {
+                refusals.push(text!(
+                    path,
+                    ": action ",
+                    action,
+                    " of step is in no reached recipe of the Quint runner"
+                ));
+            }
+            for action in taken.difference(&picked) {
+                refusals.push(text!(
+                    path,
+                    ": recipe name ",
+                    action,
+                    " in the Quint runner is no action of step"
+                ));
+            }
+            known.insert(path.clone(), picked);
+            continue;
+        }
         let Some((body, defined)) = actions(path, &model_text)? else {
             refusals.push(text!(path, ": the model defines no Next"));
             continue;
@@ -194,8 +212,8 @@ fn judge(
 fn outside(path: &Text) -> Text {
     text!(
         path,
-        ": an enrolled model must be named tla/<file> and lie in tla/ of the tree, where \
-         the TLC runner reads its models"
+        ": an enrolled model must be named tla/<file> or quint/<family>.qnt and lie in that directory of \
+         the tree, where its runner reads its models"
     )
 }
 
@@ -225,11 +243,47 @@ fn model_text(
 
 fn inside(path: &Text) -> Option<(Text, OsString)> {
     let (head, name) = path.rpartition(b'/');
-    if head != "tla" || name.is_empty() || name == "." {
+    if (head != "tla" && family(path).is_none()) || name.is_empty() || name == "." {
         return None;
     }
     let file = path.to_os()?;
     (!file.as_encoded_bytes().contains(&0)).then_some((name, file))
+}
+
+fn family(path: &Text) -> Option<&str> {
+    let family = (path.to_str()?.strip_prefix("quint/")?).strip_suffix(".qnt")?;
+    (!family.is_empty() && !family.contains(['/', '\0'])).then_some(family)
+}
+
+fn quint_actions(
+    path: &Text,
+    family: &str,
+    model: &str,
+    stop: &mut dyn FnMut() -> bool,
+) -> Result<(BTreeSet<Text>, BTreeSet<Text>), End> {
+    let refused = |refusal: Refusal| {
+        End::Line(text!(
+            path.repr(),
+            ": the Quint runner refuses the model: ",
+            refusal.to_string()
+        ))
+    };
+    let picked = model_actions(model, Path::new(family)).map_err(refused)?;
+    let picked = picked.iter().filter(|action| *action != "init");
+    live(stop)?;
+    let own = forms::typecheck(family).map_err(refused)?;
+    let cases = DISPATCH.family_cases(&own, Some(model)).map_err(refused)?;
+    let reached = cases.iter().map(QuintCase::fields).filter(|case| {
+        case.mutations.is_empty() && case.trace.is_some() && !case.recipe.is_empty()
+    });
+    let taken = reached.flat_map(|case| &case.recipe).map(|entry| {
+        let action = entry.split('(').next().unwrap_or(entry);
+        Text::from(action)
+    });
+    Ok((
+        picked.map(|action| Text::from(action.as_str())).collect(),
+        taken.collect(),
+    ))
 }
 
 type NextBody = (Vec<u32>, BTreeSet<Text>);

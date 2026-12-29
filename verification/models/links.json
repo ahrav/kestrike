@@ -4,7 +4,8 @@
     {"path": "tla/Identity.tla", "kinds": ["action"]},
     {"path": "tla/Recovery.tla", "kinds": ["action"]},
     {"path": "tla/Device.tla", "kinds": ["action"]},
-    {"path": "tla/LossFence.tla", "kinds": ["action"]}
+    {"path": "tla/LossFence.tla", "kinds": ["action"]},
+    {"path": "quint/siblings.qnt", "kinds": ["action"]}
   ],
   "rows": [
     {
@@ -1518,6 +1519,131 @@
     {"model": "tla/Recovery.tla", "kind": "action", "name": "Stop", "abstraction": "The process dies between steps, losing its volatile evidence.", "note": "A submitted clear can leave a subset of its range zeroed. Those effects finish before the next start; the case has no old device writes behind the fence."},
     {"model": "tla/Recovery.tla", "kind": "action", "name": "CutWrite", "abstraction": "The process dies while a conditional store write can still commit.", "note": "The write commits without a caller or is left to settle through LandLate. Stop supplies the arm where nothing lands."},
     {"model": "tla/Recovery.tla", "kind": "action", "name": "CutRoot", "abstraction": "The process dies while a RESET write can still affect its slot.", "note": "The slot can contain a torn or whole root with no terminal to the caller. Stop supplies the arm where the slot is unchanged."},
-    {"model": "tla/Recovery.tla", "kind": "action", "name": "Rest", "abstraction": "A Live owner continues through steps outside the reopen model.", "note": "The terminal stutter keeps the deadlock check enabled after admission."}
+    {"model": "tla/Recovery.tla", "kind": "action", "name": "Rest", "abstraction": "A Live owner continues through steps outside the reopen model.", "note": "The terminal stutter keeps the deadlock check enabled after admission."},
+    {
+      "model": "quint/siblings.qnt", "kind": "action", "name": "start",
+      "anchors": [
+        {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "pub fn lend(&mut self, range: usize, head: HeadSlots) -> Result<Seat<N>, LendRefusal>", "digest": "4eebd2accf3faff7d846de2e921d4fcdb9d89158b8b1352069cd743f588d54cd"},
+        {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "fn lend(&self, range: usize) -> Option<u64>", "digest": "15908022053defc7c0d568a98701f0eeb4a056ecd6bacb1a6c370c3fce723fae"},
+        {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "fn seated(", "digest": "11d2fb5d549781b0988b68a430ea0bc1bd64999a3edf80c2e06ceddaf1ce050f"},
+        {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "pub fn turn(&mut self, now: u64) -> Turn", "digest": "0d449e60ca46d73c8235e50a70618424c01a474520ec09651659048d47c66856"}
+      ],
+      "note": "`Drive::lend` refuses a drive that closes or whose controller is lost, and `Shared::lend` takes the range from `Free` to `Lent` and numbers its tenure. The holder's `Drive::turn` makes a range `Free` from `Drained` alone, or through `Drive::reap` for a dropped driver, which is the model's `drained`. `SpdkDisk::lent` makes the driver of the seat (`seated`). The code is the stricter one: behind one undrained range the drive lends no range again, where the model starts a drained sibling."
+    },
+    {
+      "model": "quint/siblings.qnt", "kind": "action", "name": "submit",
+      "anchors": [
+        {"path": "crates/kestrike/src/storage/device/spdk/disk.rs", "quote": "    unsafe fn submit(", "digest": "5a13c90d6fb48874134e88be591d1a4c5f87d9d72a7cf37bd51826f90529a20c"}
+      ],
+      "note": "`SpdkDisk::submit` accepts a command of a driver in the state `Running` and places it inside its slice, so the write lands on the range of the owner that submitted it. It reads no phase word, as the model's `submit` reads the owner and not `word`. A refused submit is no step of the model."
+    },
+    {
+      "model": "quint/siblings.qnt", "kind": "action", "name": "land",
+      "abstraction": "The drive moves the write's bytes to its medium; no code of the process runs at the landing.",
+      "note": "The premise COMPLETED-LANDS-NO-LATER of `docs/storage-assumptions.md` ends the landings of a write whose completion the drive posted with success, and STOPPED-ENDS-LANDING those of every write behind a proven disable."
+    },
+    {
+      "model": "quint/siblings.qnt", "kind": "action", "name": "complete",
+      "anchors": [
+        {"path": "crates/kestrike/src/storage/device/spdk/disk.rs", "quote": "fn pick_completions(&mut self, sink: &mut CompletionSink<'_>)", "digest": "fbf9b4a21133f2e1f8096c1f590ba0a4044044d721d85a43efbc0a69dcdecf7b"},
+        {"path": "crates/kestrike/src/storage/device/spdk/disk.rs", "quote": "fn poll_pair(&mut self, pair: usize, limit: u32) -> (i32, bool)", "digest": "692a22e6831eea338b1efcfc4b0f775e40b511c8f05c9f93ecbeb4a697885453"},
+        {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "pub(super) unsafe fn poll_out<N: Native>(", "digest": "6781cc4c632cb12b0f9d6bf9f0bea3c8da3cbf76874ce55ad4a477c7a63e02a7"},
+        {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "fn reap(&mut self, range: usize, now: u64)", "digest": "b346a09f433daf69aecaf17d514699b3f22fa4cb5f8ca6e97313fe0d290605e8"}
+      ],
+      "note": "With \"success\" and \"error\" a healthy poll certifies the terminal: the driver's pick while it serves (`poll_pair`), `poll_out` of its stop while the range reads `Stopping`, and `poll_out` of the holder's `Drive::reap` while it reads `Ended`, which is the model's poll in the owner's place. A write with an error status sets the cell's `failed_write`, which leaves the range undrained, the model's `owed`. With \"madeup\" the library runs the callback at the holder's free of the pairs behind the proven disable, with no poll, so nothing certifies the terminal. The code's cell counts reads as well."
+    },
+    {
+      "model": "quint/siblings.qnt", "kind": "action", "name": "hit",
+      "anchors": [
+        {"path": "crates/kestrike/src/storage/device/spdk/disk.rs", "quote": "fn lost(&self) -> bool", "digest": "e627bb208a00e830998bab1ffa9e5e25163007fee797849a1ade5810287d2eff"},
+        {"path": "crates/kestrike/src/storage/device/spdk/disk.rs", "quote": "fn loss_word(&self) -> Option<super::super::disk::LossWord>", "digest": "d871c049b53be81e00b47c04d696fd7ca995e7512ef2a5334c606defe92eb3ff"}
+      ],
+      "note": "The owner's read path asks the driver's loss before it serves a hit: `lost` and the loss word read the range's own state and the drive's shared flag. The flag refuses hits from the first sibling's reading of the loss, ahead of this owner's own turn, where the model still admits them."
+    },
+    {
+      "model": "quint/siblings.qnt", "kind": "action", "name": "stop",
+      "anchors": [
+        {"path": "crates/kestrike/src/storage/device/spdk/disk.rs", "quote": "fn drain(&mut self) -> QuiesceStatus", "digest": "faa836364d51fe2b1cc6256560a50be69ac49da07cfcdddd3e6218807059f3a8"},
+        {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "fn turned(&self, phase: SeatPhase) -> bool", "digest": "7122fd87925159ee04c2ecae872e50f76610847a1834a609238ab2e0db5812f3"},
+        {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "impl Drop for Lent", "digest": "f8f3758236b31a6166c9f438b8ef0991efc8a363889e8f3673b5c9854340b4a5"}
+      ],
+      "note": "The first quiesce of a lent driver enters `drain`, which refuses every later submit and stores `Stopping` from `Lent`; a range that reads `Overdue` keeps that phase. The end of the owner's thread drops the driver, and `Lent`'s drop stores `Ended`, behind which the holder polls the pairs. The model has one state for both. With no command open the same call of `drain` goes on to the model's `giveUp`."
+    },
+    {
+      "model": "quint/siblings.qnt", "kind": "action", "name": "poll",
+      "anchors": [
+        {"path": "crates/kestrike/src/storage/device/spdk/disk.rs", "quote": "fn pick_completions(&mut self, sink: &mut CompletionSink<'_>)", "digest": "fbf9b4a21133f2e1f8096c1f590ba0a4044044d721d85a43efbc0a69dcdecf7b"},
+        {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "fn loss_seen(&self) -> Option<ControllerEvent>", "digest": "05900152e2e85e2af9e7c3b620e5b71d98ab65626060b690345df666cfd78da2"},
+        {"path": "crates/kestrike/src/storage/device/spdk/disk.rs", "quote": "fn failed(&mut self, event: ControllerEvent, code: Option<i32>)", "digest": "becaaf0417eeec6a11c1fc007e5e26f7af56264197ecb37e514f3866b9da9a88"},
+        {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "fn lost(&self, event: ControllerEvent, code: Option<i32>)", "digest": "19d7a25120a952ccd39c0020a84722f59f0728bd3b324bd501681a4dd0cf7c8c"}
+      ],
+      "note": "A pick reads the drive's shared loss flag first (`loss_seen`) and ends the driver with no native call where it is set; else the pick's polls and its removal read find the loss, `failed` ends the driver, and `Lent::lost` sets the flag for the siblings. The driver then refuses every submit and the word still reads `Lent`, as the model's turn stores no phase. The model's `poll` behind a disable is no step of the code: DISABLE-LAST leaves no driver that may call the native layer."
+    },
+    {
+      "model": "quint/siblings.qnt", "kind": "action", "name": "giveUp",
+      "anchors": [
+        {"path": "crates/kestrike/src/storage/device/spdk/disk.rs", "quote": "fn drain(&mut self) -> QuiesceStatus", "digest": "faa836364d51fe2b1cc6256560a50be69ac49da07cfcdddd3e6218807059f3a8"},
+        {"path": "crates/kestrike/src/storage/device/spdk/disk.rs", "quote": "fn leave(&mut self, phase: SeatPhase) -> bool", "digest": "89759461fe4661bf62255cc68138b360be7dbc22a6d4e2800e64c8cd48495e9d"},
+        {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "fn reap(&mut self, range: usize, now: u64)", "digest": "b346a09f433daf69aecaf17d514699b3f22fa4cb5f8ca6e97313fe0d290605e8"}
+      ],
+      "note": "`drain` stores `Drained` once a healthy poll certified every accepted command with no failed write, and `Quiet` where a write failed, the controller is lost or the range reads `Overdue`; `leave` then gives the driver a cell of its own. For a dropped driver `Drive::reap` stores `Free` or `Quiet` in the owner's place. A driver gives up with a command open on a healthy controller behind `Overdue` alone, where the model's stopping owner may do so at any step. A closing drive polls no `Ended` range and goes to its disable, which is `giveUp` and `disable` in one turn."
+    },
+    {
+      "model": "quint/siblings.qnt", "kind": "action", "name": "overdue",
+      "anchors": [
+        {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "pub fn turn(&mut self, now: u64) -> Turn", "digest": "0d449e60ca46d73c8235e50a70618424c01a474520ec09651659048d47c66856"},
+        {"path": "crates/kestrike/src/storage/device/spdk/holder.rs", "quote": "pub enum SeatPhase", "digest": "adcae624c7160a5c0dd9ef19654d25adc7e2f52cdaaee186437045f291f3267f"}
+      ],
+      "note": "`Drive::turn` starts each range's bound at its own first sight of the range's stop, or of a lent range once the drive closes, and stores `Overdue` from `Lent` or `Stopping` when the bound passes. The driver's own state stays: one that has not stopped can still submit, and its next quiesce makes no native call and stores `Quiet`. The model holds no time and no `closing`, so its bound passes at any step."
+    },
+    {
+      "model": "quint/siblings.qnt", "kind": "action", "name": "outlived",
+      "anchors": [
+        {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "fn turn(&self, range: usize, tenure: Option<u64>, from: &[SeatPhase], to: SeatPhase) -> bool", "digest": "293e26dbb54510a0f2905fe756bf866d8ae80ab1277dcc401c8bb7b68895554a"},
+        {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "fn turned(&self, phase: SeatPhase) -> bool", "digest": "7122fd87925159ee04c2ecae872e50f76610847a1834a609238ab2e0db5812f3"},
+        {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "impl Drop for Lent", "digest": "f8f3758236b31a6166c9f438b8ef0991efc8a363889e8f3673b5c9854340b4a5"}
+      ],
+      "note": "ONE-TENURE: a driver passes the tenure of its lend, and `Shared::turn` stores a phase only while the word names that tenure. A driver that stopped well can stand past the range's next lend, and its drop then stores nothing. The model lets it store \"quiet\" at any step of the next tenure."
+    },
+    {
+      "model": "quint/siblings.qnt", "kind": "action", "name": "lose",
+      "abstraction": "The controller fails or is removed; the library's failure flag and the removal request are set outside the process's own steps.",
+      "note": "The first driver or holder's turn that reads the loss sets the drive's shared flag (`poll`'s row). A loss that one range alone sees, such as a submit refused for want of a request, ends that range as a `stop` does and is no `lose`."
+    },
+    {
+      "model": "quint/siblings.qnt", "kind": "action", "name": "disable",
+      "anchors": [
+        {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "pub fn turn(&mut self, now: u64) -> Turn", "digest": "0d449e60ca46d73c8235e50a70618424c01a474520ec09651659048d47c66856"},
+        {"path": "crates/kestrike/src/storage/device/spdk/disk.rs", "quote": "fn quiesce(&mut self) -> QuiesceStatus", "digest": "eb6464eaa2c0b42f49b5eef91d6d65b8812a08b4ec7bf4664a7b649aff311fc2"}
+      ],
+      "note": "DISABLE-LAST: a closing `Drive::turn` calls the holder's `quiesce` only once no range reads `Lent`, `Stopping` or `Overdue`. The model's step is the disable that a register read proved: `quiesce` starts it at one turn and answers `Stopped` at a later one, behind which the pairs are freed. A disable that no register read proves within the bound leaves `Turn::Kept` with every owner quiet, a case the model lacks."
+    },
+    {
+      "model": "quint/siblings.qnt", "kind": "action", "name": "keep",
+      "anchors": [
+        {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "pub fn turn(&mut self, now: u64) -> Turn", "digest": "0d449e60ca46d73c8235e50a70618424c01a474520ec09651659048d47c66856"}
+      ],
+      "note": "`Drive::turn` answers `Turn::Kept` once a driver can still call the native layer two bounds behind the holder's first sight of its stop, beside a sibling that still serves as well, and sends no disable. `Kept` is no last state of the code: a driver that gives up later lets the next turn start the disable, where the model's kept process ends by a kill alone."
+    },
+    {
+      "model": "quint/siblings.qnt", "kind": "action", "name": "end",
+      "anchors": [
+        {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "pub fn detach(", "digest": "f6e31ab03fb0aff6e2c2d04d24afb0fb6f561f968138934c30f0ceb2986e7622"},
+        {"path": "crates/kestrike/src/storage/device/spdk/disk.rs", "quote": "pub fn detach(mut self, undone: &Unregistered) -> Result<(), Self>", "digest": "5033bc15704795d47c9cbf10c028e9623d1df3068850a59c1181baf1009ce05e"}
+      ],
+      "note": "`Drive::detach` takes a drive whose disable is proven and whose arenas are unregistered, and refuses every other one. The process's exit is its caller's step."
+    },
+    {
+      "model": "quint/siblings.qnt", "kind": "action", "name": "kill",
+      "abstraction": "A signal ends the process; no code of it runs at that step.",
+      "note": "The words, the cells and the leases go with the process. The next process reads none of them."
+    },
+    {
+      "model": "quint/siblings.qnt", "kind": "action", "name": "connect",
+      "anchors": [
+        {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "pub fn over(", "digest": "fe4e4188ba630b9a42437714bb1f21f8dbb78346edb079f289286a75ba3959ed"}
+      ],
+      "note": "`Drive::over` makes each range's word `Free` with no tenure and an empty cell, on a controller that the holder's driver attached. The tenures of the model count on across the connect, where the code's count starts again. The disable inside the connect is the library's."
+    }
   ]
 }

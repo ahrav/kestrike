@@ -2,8 +2,9 @@
 /// itself and serves it in tenures, and the holder of the controller disables it and ends the process. Each step
 /// is one start of a tenure (`start`), one accepted write (`submit`), one landing of a write on its unit
 /// (`land`), one completion of a write (`complete`), one admitted hit (`hit`), one stop of an owner (`stop`),
-/// one turn of an owner behind a loss or a disable (`poll`), one owner's end of its native calls (`giveUp`), a
-/// loss of the controller (`lose`), the holder's disable (`disable`), the holder's finding that an owner does
+/// one turn of an owner behind a loss or a disable (`poll`), one owner's end of its native calls (`giveUp`), the
+/// end of the holder's bound for a range (`overdue`), one store by the driver of an earlier tenure (`outlived`),
+/// a loss of the controller (`lose`), the holder's disable (`disable`), the holder's finding that an owner does
 /// not give up (`keep`), the process's own end (`end`), a kill (`kill`) or the connect of the next process
 /// (`connect`). An owner that takes no further step stands for a stuck thread.
 module siblings {
@@ -15,12 +16,14 @@ module siblings {
   /// more.
   type Write = {id: int, tenure: int, unit: int, landed: bool, done: bool}
   /// One range. `owner` is "down", "serving", "stopping" (it admits nothing new and may still call the
-  /// driver) or "quiet" (it has given up its native calls). `tenure` numbers the range's latest tenure, 0
-  /// ahead of the first. `owed` counts the writes that this process accepted for the range and that have no
+  /// driver) or "quiet" (it has given up its native calls). `word` is the phase that the holder reads for the
+  /// range: the state that the owner last stored, or "overdue", which the holder stores once its bound for the
+  /// range passed. `tenure` numbers the range's latest tenure, 0 ahead of the first, and the word names it
+  /// beside the phase. `owed` counts the writes that this process accepted for the range and that have no
   /// completion posted with success. `writes` holds the range's writes that can still land. `heard` and
   /// `ended` are history the invariants read: whether the owner took a turn behind a loss while it served,
   /// and the tenure that the last disable or reset found.
-  type Range = {owner: str, tenure: int, owed: int, writes: Set[Write], heard: bool, ended: int}
+  type Range = {owner: str, word: str, tenure: int, owed: int, writes: Set[Write], heard: bool, ended: int}
   /// `ctrl` is the controller: "up", "lost" (its failure flag is set) or "disabled", which clears that flag.
   /// `proc` is the process: "running", "kept" or "ended". `restarts` counts the connects. `last` is how the
   /// last process ended: "none", "own", "kill" or "cut", a kill that found a write able to land. `late`,
@@ -35,17 +38,18 @@ module siblings {
   pure val SLOTS = Set(0, 1)
   pure val TENURES = 3
   pure val RESTARTS = 1
-  pure val DOWN: Range = {owner: "down", tenure: 0, owed: 0, writes: Set(), heard: false, ended: 0}
+  pure val DOWN: Range = {owner: "down", word: "down", tenure: 0, owed: 0, writes: Set(), heard: false, ended: 0}
   def rng(r: int): Range = st.ranges.get(r)
   def alive: bool = st.proc != "ended"
   /// The owner's thread, or the holder in the place of a thread that ended, may call the driver on the
   /// range's queue pairs.
   def calls(r: int): bool = rng(r).owner == "serving" or rng(r).owner == "stopping"
-  /// The range's owner submits no more, and each write the process accepted for the range has a completion
-  /// that the drive posted with success.
-  def drained(r: int): bool = rng(r).owner != "serving" and rng(r).owed == 0
-  def noneServes: bool = RANGES.forall(r => rng(r).owner != "serving")
-  def allGaveUp: bool = RANGES.forall(r => rng(r).owner != "stopping")
+  /// The holder reads that the range's owner submits no more, and each write the process accepted for the range
+  /// has a completion that the drive posted with success.
+  def drained(r: int): bool = rng(r).word != "serving" and rng(r).owed == 0
+  /// The holder's two readings of the words. The owner of an overdue range has not given up.
+  def noneServes: bool = RANGES.forall(r => rng(r).word != "serving")
+  def allGaveUp: bool = RANGES.forall(r => rng(r).word != "stopping" and rng(r).word != "overdue")
   def anyOpen: bool = RANGES.exists(r => rng(r).writes.size() > 0)
   action init = all {
     st' = {ranges: RANGES.mapBy(_ => DOWN), ctrl: "up", proc: "running", restarts: 0, last: "none",
@@ -53,14 +57,14 @@ module siblings {
     turn' = 0
   }
   action counted = all {turn < BOUND, turn' = turn + 1}
-  /// The range's next tenure opens on a controller that is up, for an owner that is down or has given up its
-  /// native calls, once the range is drained. The disable in a connect ends each write and the next process
+  /// The range's next tenure opens on a controller that is up, for a range whose word reads "down" or "quiet",
+  /// once the range is drained. The disable in a connect ends each write and the next process
   /// counts from zero, so a range is drained behind it.
   action start(r: int): bool = all {counted, st.proc == "running", st.ctrl == "up",
-    rng(r).owner == "down" or rng(r).owner == "quiet",
+    rng(r).word == "down" or rng(r).word == "quiet",
     drained(r), rng(r).tenure < TENURES,
     st' = {...st, ranges: st.ranges.setBy(r, old =>
-      {...old, owner: "serving", tenure: old.tenure + 1, heard: false})}
+      {...old, owner: "serving", word: "serving", tenure: old.tenure + 1, heard: false})}
   }
   /// The serving owner submits one write of its tenure on its range's unit, in the lowest free slot, and the
   /// controller accepts it.
@@ -109,15 +113,16 @@ module siblings {
     st' = {...st, deaf: st.deaf or rng(r).heard}
   }
   /// The serving owner stops: by a planned stop, or by the end of its thread at any cut, with writes open,
-  /// behind which the holder polls the range's pairs in the owner's place.
+  /// behind which the holder polls the range's pairs in the owner's place. An overdue word stays overdue.
   action stop(r: int): bool = all {counted, alive, rng(r).owner == "serving",
-    st' = {...st, ranges: st.ranges.setBy(r, old => {...old, owner: "stopping"})}
+    st' = {...st, ranges: st.ranges.setBy(r, old =>
+      {...old, owner: "stopping", word: if (old.word == "serving") "stopping" else old.word})}
   }
   /// One turn of an owner that may call the driver, on a controller that is lost or disabled; a turn on a
   /// controller that is up changes nothing the model holds. The turn's poll is a call to the driver and reads
   /// the controller's flag: behind a loss a serving owner stops. A submit and a posted completion need a
   /// controller that is up, so the poll is the one call the model holds behind a disable, and such a call is
-  /// history `disableWaitsForEvery` reads.
+  /// history `disableWaitsForEvery` reads. The turn stores no phase.
   action poll(r: int): bool = {
     val lost = st.ctrl == "lost" and rng(r).owner == "serving"
     all {counted, alive, calls(r), st.ctrl != "up",
@@ -129,11 +134,29 @@ module siblings {
   /// A stopping owner gives up its native calls, drained or not. The owner that a kept process holds never
   /// does.
   action giveUp(r: int): bool = all {counted, st.proc == "running", rng(r).owner == "stopping",
-    st' = {...st, ranges: st.ranges.setBy(r, old => {...old, owner: "quiet"})}
+    st' = {...st, ranges: st.ranges.setBy(r, old => {...old, owner: "quiet", word: "quiet"})}
+  }
+  /// The holder's bound for a range passes while its word reads "serving" or "stopping". The model holds no
+  /// time, so the bound passes at any step. The owner's own state stays: it may still serve, and it may still
+  /// call the driver until it gives up its native calls.
+  action overdue(r: int): bool = all {counted, st.proc == "running",
+    rng(r).word == "serving" or rng(r).word == "stopping",
+    st' = {...st, ranges: st.ranges.setBy(r, old => {...old, word: "overdue"})}
+  }
+  /// The driver of the tenure before the range's latest one, which this process still holds, stores that it has
+  /// given up its native calls. A store holds only where the word names the driver's own tenure, so this one
+  /// moves nothing.
+  action outlived(r: int): bool = {
+    val own = rng(r).tenure - 1
+    all {counted, alive, own > rng(r).ended,
+      st' = {...st, ranges: st.ranges.setBy(r, old =>
+        {...old, word: if (own == old.tenure) "quiet" else old.word})}
+    }
   }
   /// The controller fails or is removed, which sets the flag that each owner's poll reads.
   action lose = all {counted, alive, st.ctrl == "up", st' = {...st, ctrl: "lost"}}
-  /// The holder disables the controller once no owner serves and every owner has given up its native calls.
+  /// The holder disables the controller once it reads that no owner serves and that every owner has given up its
+  /// native calls.
   /// The disable clears the failure flag and ends every tenure. By the premise STOPPED-ENDS-LANDING of
   /// `docs/storage-assumptions.md` it ends each write that can still land, as the disable in a connect does.
   /// The completions the driver makes up for those writes lower no range's `owed`.
@@ -141,9 +164,9 @@ module siblings {
     st' = {...st, ctrl: "disabled",
       ranges: RANGES.mapBy(r => {...rng(r), writes: Set(), ended: rng(r).tenure})}
   }
-  /// The holder finds that a stopping owner does not give up, once no owner serves: the process is kept, and
-  /// a kill alone ends it.
-  action keep = all {counted, st.proc == "running", noneServes, not(allGaveUp),
+  /// An owner has not given up its native calls once the holder's bound for its range passed: the process is kept,
+  /// beside a sibling that still serves as well, and a kill alone ends it.
+  action keep = all {counted, st.proc == "running", RANGES.exists(r => rng(r).word == "overdue"),
     st' = {...st, proc: "kept"}
   }
   /// The process ends by itself, behind the disable alone. A write that can still land at that end is
@@ -160,7 +183,7 @@ module siblings {
   action connect = all {counted, st.proc == "ended", st.restarts < RESTARTS,
     st' = {...st, proc: "running", ctrl: "up", restarts: st.restarts + 1,
       ranges: RANGES.mapBy(r =>
-        {...rng(r), owner: "down", owed: 0, writes: Set(), heard: false, ended: rng(r).tenure})}
+        {...rng(r), owner: "down", word: "down", owed: 0, writes: Set(), heard: false, ended: rng(r).tenure})}
   }
   /// No write of a tenure landed in a range behind the start of a later tenure of the range, and so behind
   /// none of that tenure's submits.
@@ -194,11 +217,11 @@ module siblings {
   /// Both ranges serve behind the connect that followed the process's own end.
   val witnessServesBehindOwnEnd =
     st.proc == "running" and st.last == "own" and RANGES.forall(r => rng(r).owner == "serving")
-  action step = {
+  action step = any {
     nondet r = RANGES.oneOf()
     nondet i = SLOTS.oneOf()
     nondet kind = Set("success", "error", "madeup").oneOf()
-    any {start(r), submit(r), land(r, i), complete(r, i, kind), hit(r), stop(r), poll(r), giveUp(r), lose,
-      disable, keep, end, kill, connect}
+    any {start(r), submit(r), land(r, i), complete(r, i, kind), hit(r), stop(r), poll(r), giveUp(r), overdue(r),
+      outlived(r), lose, disable, keep, end, kill, connect}
   }
 }

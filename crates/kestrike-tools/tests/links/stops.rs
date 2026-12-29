@@ -3,15 +3,14 @@ use std::fs;
 use kestrike_tools::links::Outcome;
 
 use super::anchors::{PLANTED, add_anchor};
-use super::support::{MODEL, MODEL_PROBES, Tree, ended, lines, string};
+use super::support::{MODEL, MODEL_PROBES, OUTSIDE, Tree, ended, lines, string};
 
 #[test]
 fn a_model_path_with_a_nul_reads_as_outside_the_tree() {
     let tree = Tree::new("nul");
     tree.enroll(string("tla/\u{0}.tla"), false);
-    let refusal = "tla/\u{0}.tla: an enrolled model must be named tla/<file> and lie in tla/ of the tree, where \
-                   the TLC runner reads its models";
-    assert_eq!(tree.check(), lines(&[refusal]));
+    let refusal = format!("tla/\u{0}.tla{OUTSIDE}");
+    assert_eq!(tree.check(), lines(&[&refusal]));
     let control = Tree::new("nul-control");
     control.enroll(string("tla/Absent.tla"), false);
     assert_eq!(
