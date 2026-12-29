@@ -547,7 +547,13 @@ rested the age of the device's kind. On an EBS volume the journal turns and the 
 its first record, once each block sealed ahead of it is written. A sealed block then waits for its share of the
 recovery's I/O ahead of its write: on an `io2` volume such a block, with
 nothing ahead of it in the queue, waited 10 to 18 milliseconds, 9 of 73,189 blocks over 5 milliseconds. That is a
-time seen in another session's runs and no bound. The read-back of a checkpoint unit holds the journal's one
+time seen in another session's runs and no bound. Clients that drive a volume to its full rate lengthen that
+wait. On two `io2` volumes of 16,000 operations a second, each at its full rate under 96 commands in flight, the
+99th percentile of a journal write was 5 milliseconds with one host attached and 52 with a second host attached,
+which held no registration and ran no program. At nine tenths of the rate nothing was held, and neither was
+anything under 16 commands at the full rate. These are times seen in raw commands and no bound. A PUT is
+acknowledged ahead of its block's write, so there a crash can take records that are older by that wait. The
+read-back of a checkpoint unit holds the journal's one
 command place as a write does. In kills of an owner on an `io2` volume that answered some of those reads after 5
 to 16 milliseconds, the oldest acknowledged PUT lost was 10.4 milliseconds old, which is no bound either. Where
 the charge is longer than 50 milliseconds,
