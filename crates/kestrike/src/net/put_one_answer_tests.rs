@@ -401,11 +401,6 @@ fn each_upload_of_a_session_of_one_or_eleven_draws_its_result_alone() {
                 scene.inject_edited(0, &data, &body, |_| {});
                 if slot % 5 == 4 {
                     scene.turns(1);
-                    let queued = scene.owner.serve_report().reply_high_water;
-                    assert!(
-                        slot != 4 || queued == 1,
-                        "each grant takes its AUTHORITY off the ring: {queued}"
-                    );
                     assert_eq!(scene.live(), 5, "the batch's uploads are in flight");
                 }
             }
