@@ -938,6 +938,15 @@ impl AttachShape {
         }
     }
 
+    /// `suffix_retry_ns` sets the retry delay after the recovery share refuses a sealed journal block or staging finds
+    /// no buffer.
+    pub(crate) const fn suffix_retry_ns(kind: DeviceKind) -> u64 {
+        match kind {
+            DeviceKind::Nvme => 250_000,
+            DeviceKind::Ebs | DeviceKind::Hdd => 1,
+        }
+    }
+
     /// The most blocks a tenure's suffix log holds above its certified end on a device of `kind`.
     pub(crate) const fn suffix_uncertified(kind: DeviceKind) -> u64 {
         match kind {
