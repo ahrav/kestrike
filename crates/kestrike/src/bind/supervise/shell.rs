@@ -1,7 +1,7 @@
 //! The supervisor's shell: the loop of the parent process that runs the supervisor core of one volume. It
 //! gives the core the events it reads, the clock's readings, each child's end and a stop request, and carries
 //! out each output the core answers with: it starts the next incarnation as its child, forwards a stop to
-//! the running child and exits. It writes the two record files of its state directory as it goes.
+//! the running child and exits. It writes the record files of its state directory as it goes.
 //!
 //! Invariants owned by this module:
 //!
@@ -82,7 +82,7 @@ use super::record::{Record, Waited};
 use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase};
 use crate::host::agent::RESTART_GRACE_US;
-use crate::host::incarnation::OPEN;
+use crate::host::incarnation::{OPEN, REGISTRANT};
 use crate::host::link::{Incarnation, LinkError, Status, StatusCell};
 use crate::host::supervise::{
     BACKOFF_CAP_US, BACKOFF_US, Core, Event, Output, PUBLISH_TRIES, Policy, State, Terms,
@@ -650,8 +650,9 @@ impl Shell<'_> {
 
     /// Takes the lines `child` has written to its standard output, in `reads` reads at most: an open line
     /// replaces the open file, and any other line goes into the record, each as [`Child::lines`] gives it,
-    /// which is cut at [`LINE_BYTES`]. Returns what [`Child::lines`] does: whether that count ended the take
-    /// with the stream still open.
+    /// which is cut at [`LINE_BYTES`]. A registrant line is such another line, read for its tag alone: it
+    /// replaces the registrant file and goes into the record as well. Returns what [`Child::lines`] does:
+    /// whether that count ended the take with the stream still open.
     fn heard(&mut self, child: &mut Child, reads: usize) -> bool {
         let incarnation = child.incarnation;
         child.lines(reads, |line| {
@@ -663,6 +664,13 @@ impl Shell<'_> {
                     ));
                 }
             } else {
+                if line.starts_with(REGISTRANT.as_bytes())
+                    && let Err(error) = self.record.registered(line)
+                {
+                    self.say(format_args!(
+                        "the registrant file's replacement did not complete: {error}"
+                    ));
+                }
                 let at_us = self.now_us();
                 let written = self.record.line(incarnation, at_us, line);
                 self.noted(written, "line");

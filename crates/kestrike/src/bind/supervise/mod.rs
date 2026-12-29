@@ -10,8 +10,8 @@
 //!   frames of its status pipe.
 //! - [`frames`] is the status pipe between a child and its supervisor: one status of the link codec a frame,
 //!   the two sides of the pipe and the relay of an owner's status cell.
-//! - `record` is the two record files of the state directory, the supervisor's record and the open file,
-//!   and the one table of the exit labels' words ([`LABELS`]).
+//! - `record` is the record files of the state directory, the supervisor's record, the open file and the
+//!   registrant file, and the one table of the exit labels' words ([`LABELS`]).
 //! - `reader` reads from the record's bytes the newest start with its phase and its kept lines, and the
 //!   newest end ([`read`], [`newest`]), and each child of the record in its order ([`runs`], [`recorded`]).
 //! - `exercise` is what a lab exercise's commands do beside a running supervisor, in another process: the
@@ -22,7 +22,7 @@
 //!
 //! What the shell keeps to: it constructs no gate (the closed-gates rule of `gates_closed_tests`); it numbers
 //! no incarnation and decides no backoff, which are the core's (CORE-DECIDES of `shell`); it persists
-//! nothing but the two record files, and reads neither back into a start (`record`); it signals through a
+//! nothing but the record files, and reads none back into a start (`record`); it signals through a
 //! child's process descriptor alone and sends no `SIGKILL` (DESCRIPTOR-ONLY of `shell`).
 //!
 //! What the calling process owes the shell, and what it does behind an error that leaves a child, which is
@@ -44,7 +44,9 @@ pub use reader::{
     EndLabel, Finished, KEPT_LINES, Kept, Reading, Run, Started, Unlisted, newest, read, recorded,
     runs,
 };
-pub use record::{LABELS, OPEN_NAME, RECORD_NAME, TAKEOVERS, Waited, takeover_word, word};
+pub use record::{
+    LABELS, OPEN_NAME, RECORD_NAME, REGISTRANT_NAME, TAKEOVERS, Waited, takeover_word, word,
+};
 pub(crate) use record::{emptied_in_place, reset_files};
 pub use shell::{
     Exited, Failed, POLICY, Program, RUN_BEHIND_US, START_US, Stopped, Supervision, supervise,

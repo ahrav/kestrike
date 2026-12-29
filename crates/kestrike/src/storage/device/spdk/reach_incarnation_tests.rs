@@ -191,7 +191,7 @@ fn opens_cold_then_warm_twice(kind: (usize, DeviceKind), bdf: &str, keeps: bool)
     let (cold, connects) = device.start(filled);
     assert_eq!(cold.exit, Exit::Stopped, "{arm}: {:?}", cold.open);
     assert!(
-        matches!(&cold.open, Opening::Fresh(_, a) if a.get() == 2),
+        matches!(&cold.open, Opening::Fresh(_, a, _) if a.get() == 2),
         "{arm}: {:?}",
         cold.open
     );
@@ -266,7 +266,7 @@ fn opens_cold_then_warm_twice(kind: (usize, DeviceKind), bdf: &str, keeps: bool)
 
 fn warm(ran: &Ran, epoch: u32, arm: &str) {
     assert!(
-        matches!(&ran.open, Opening::Warm(_, a) if a.get() == epoch),
+        matches!(&ran.open, Opening::Warm(_, a, _) if a.get() == epoch),
         "{arm}: {:?}",
         ran.open
     );
@@ -387,7 +387,7 @@ fn refused_twice_then_cold(wrong: Wrong, kind: (usize, DeviceKind), bdf: &str) {
     assert_eq!(right.custody, Some("driver"), "{arm}");
     wrote_nothing_behind(&right, store, &format!("{arm}: the stop"));
     assert!(
-        matches!(&right.open, Opening::Cold(_, a) if a.get() == 4),
+        matches!(&right.open, Opening::Cold(_, a, _) if a.get() == 4),
         "{arm}: {:?}",
         right.open
     );

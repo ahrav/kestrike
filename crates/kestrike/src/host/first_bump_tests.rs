@@ -67,7 +67,7 @@ fn served_behind(arms: &[Arm]) -> (u64, Served, Volume) {
             assert_eq!(epoch.get(), 2, "the session of the first attempt");
             assert_eq!(
                 Opening::accepted(&tenure, Role::Fresh),
-                Opening::Fresh(generation, epoch)
+                Opening::Fresh(generation, epoch, tenure.registrants())
             );
             tenure
         },

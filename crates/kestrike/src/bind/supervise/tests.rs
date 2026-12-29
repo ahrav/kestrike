@@ -45,8 +45,8 @@ use super::child::{Child, Launch, launch};
 use super::record::{Record, label_form};
 use super::shell::{DRAIN, LEFT, PLANT, Plant, reading};
 use super::{
-    EndLabel, Exited, Failed, KILL_NAME, LABELS, OPEN_NAME, POLICY, Program, RECORD_NAME, Stopped,
-    Supervision, Unkilled, Waited, newest, recorded, supervise, word,
+    EndLabel, Exited, Failed, KILL_NAME, LABELS, OPEN_NAME, POLICY, Program, RECORD_NAME,
+    REGISTRANT_NAME, Stopped, Supervision, Unkilled, Waited, newest, recorded, supervise, word,
 };
 use crate::exact_child;
 use crate::failover::records::VolumeId;
@@ -91,7 +91,13 @@ case $act in
   linger) serve 'sleep 1; exit 0' ;;
   lines)
     echo "open volume=vol-0a incarnation=$n opened-warm tenure=1.1"
-    echo "registrant volume=vol-0a key=7"
+    echo "another volume=vol-0a key=7"
+    echo "open volume=vol-0a incarnation=$n opened-cold tenure=2.1"
+    serve 'exit 0' ;;
+  registrants)
+    echo "registrant volume=vol-0a incarnation=$n local=0a own=none holder=none"
+    echo "open volume=vol-0a incarnation=$n opened-fresh tenure=1.1"
+    echo "registrant volume=vol-0a incarnation=$n local=0a own=0a holder=0a"
     echo "open volume=vol-0a incarnation=$n opened-cold tenure=2.1"
     serve 'exit 0' ;;
   parked) echo "retirement volume=vol-0a request=flip target=3.7.2"; serve 'exit 0' ;;
@@ -1237,7 +1243,7 @@ fn the_open_file_holds_the_newest_open_line_and_a_line_of_another_tag_goes_into_
             let head = format!("line volume=vol-0a incarnation={incarnation} at_us=");
             assert!(line.starts_with(&head), "{line}");
             assert!(
-                line.ends_with(" text=registrant volume=vol-0a key=7"),
+                line.ends_with(" text=another volume=vol-0a key=7"),
                 "{line}"
             );
             assert!(end.ends_with(" exit=0 label=stopped"), "{end}");
@@ -1251,6 +1257,58 @@ fn the_open_file_holds_the_newest_open_line_and_a_line_of_another_tag_goes_into_
                 .collect();
             names.sort();
             assert_eq!(names, [OPEN_NAME, RECORD_NAME]);
+        },
+    );
+}
+
+/// The registrant file holds the newest registrant line the child printed, whole, beside the open file, which
+/// holds the newest open line and no registrant line: a registrant line is no open. Each registrant line
+/// goes into the record as well, as every line of another tag than the open's does. An entry that stands at
+/// the registrant file's staging name ahead of the supervision does not keep the file from being replaced,
+/// and the state directory holds the record, the open file and the registrant file alone behind it. A shell
+/// that read a registrant line as an open line would leave one in the open file, one that kept the first
+/// registrant line or appended each would leave another text in the registrant file, and one that kept the
+/// line out of the record would leave the record with no line between its start and its end.
+#[test]
+fn the_registrant_file_holds_the_newest_registrant_line_beside_the_open_file_and_the_record_keeps_each()
+ {
+    exact_child::run(
+        "bind::supervise::tests::the_registrant_file_holds_the_newest_registrant_line_beside_the_open_file_and_the_record_keeps_each",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-registrants");
+            let stale = (stage.state).join(format!("{REGISTRANT_NAME}{STAGING_SUFFIX}"));
+            fs::write(stale, "a replacement that was cut short").unwrap();
+            let (ended, said) = supervised(&stage, &["registrants"], |stage| {
+                until("the start", || stage.starts().first().cloned());
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
+            let n = stage.starts()[0].incarnation;
+            let read = |name: &str| fs::read_to_string(stage.state.join(name)).unwrap();
+            let newest =
+                format!("registrant volume=vol-0a incarnation={n} local=0a own=0a holder=0a\n");
+            assert_eq!(read(REGISTRANT_NAME), newest);
+            let open = format!("open volume=vol-0a incarnation={n} opened-cold tenure=2.1\n");
+            assert_eq!(read(OPEN_NAME), open);
+            let record = stage.record();
+            let [start, first, second, end] = &record[..] else {
+                panic!("four lines: {record:#?}");
+            };
+            assert!(start.starts_with("start "), "{start}");
+            let head = format!("line volume=vol-0a incarnation={n} at_us=");
+            let tail = format!(" text=registrant volume=vol-0a incarnation={n} local=0a own=");
+            for (line, digests) in [(first, "none holder=none"), (second, "0a holder=0a")] {
+                assert!(line.starts_with(&head), "{line}");
+                assert!(line.ends_with(&format!("{tail}{digests}")), "{line}");
+            }
+            assert!(end.ends_with(" exit=0 label=stopped"), "{end}");
+            let mut names: Vec<OsString> = fs::read_dir(&stage.state)
+                .unwrap()
+                .map(|entry| entry.expect("an entry of the state directory").file_name())
+                .collect();
+            names.sort();
+            assert_eq!(names, [OPEN_NAME, REGISTRANT_NAME, RECORD_NAME]);
         },
     );
 }

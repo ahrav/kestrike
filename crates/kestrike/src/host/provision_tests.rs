@@ -717,7 +717,8 @@ fn a_reset_removes_no_entry_that_is_the_key_file_or_the_configuration_under_anot
 
 /// A reset empties the supervisor's record and the open file in place and counts neither as removed: each
 /// keeps its name and its inode, so a supervisor that holds the record appends on from its new end, and a
-/// state directory that holds neither gains neither. Ahead of the first removal each of the two names is held
+/// state directory that holds neither gains neither. The registrant file is emptied in place as the open
+/// file is, and a reset makes none. Ahead of the first removal each of the two names is held
 /// to a regular file with one link that is no kept file: under the key file's own file at the open file's
 /// name, under a record that has a second name, and under a directory at the record's name, the reset ends
 /// with its line, the store's entry stands and no file is emptied, the file behind the second name among
@@ -734,17 +735,21 @@ fn a_reset_empties_the_supervisor_s_two_record_files_in_place_and_refuses_a_kept
     let store = rig.state.path("soak-store");
     fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
     let (record, open) = (rig.state.path("supervisor"), rig.state.path("open"));
+    let registrant = rig.state.path("registrant");
     let mut lock = rig.lock();
     assert_eq!(provision.reset(&mut lock), Ok(0));
     let stand = |path: &Path| fs::exists(path).unwrap();
     assert_eq!((stand(&record), stand(&open)), (false, false));
+    assert!(!stand(&registrant), "a reset makes no registrant file");
 
     let mut supervisor = fs::OpenOptions::new();
     let mut supervisor = supervisor.append(true).create(true).open(&record).unwrap();
     supervisor.write_all(b"start volume=vol-0a\n").unwrap();
     fs::write(&open, b"open volume=vol-0a\n").unwrap();
+    fs::write(&registrant, b"registrant volume=vol-0a\n").unwrap();
     fs::write(store.join("watermark"), b"a record").unwrap();
     let numbers = [identity(&record).unwrap(), identity(&open).unwrap()];
+    let registered = identity(&registrant).unwrap();
     assert_eq!(
         provision.reset(&mut lock),
         Ok(1),
@@ -756,6 +761,13 @@ fn a_reset_empties_the_supervisor_s_two_record_files_in_place_and_refuses_a_kept
         [identity(&record).unwrap(), identity(&open).unwrap()],
         numbers
     );
+    let emptied = (
+        fs::read(&registrant).unwrap(),
+        identity(&registrant).unwrap(),
+    );
+    let in_place = "the registrant file is emptied in place, as the open file is";
+    assert_eq!(emptied, (Vec::new(), registered), "{in_place}");
+    fs::remove_file(&registrant).unwrap();
     supervisor.write_all(b"end volume=vol-0a\n").unwrap();
     assert_eq!(fs::read(&record).unwrap(), b"end volume=vol-0a\n");
 
@@ -1483,6 +1495,7 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
         "soak-store",
         "supervisor",
         "open",
+        "registrant",
         "kill",
         "cell-unstopped",
         "CELL-UNSTOPPED.4242.aside",

@@ -261,7 +261,7 @@ fn tenure_over<'a>(
         fencing,
         disk,
         arena,
-        lineage: false,
+        lineage: Default::default(),
         enrolled: None,
         named: None,
     }

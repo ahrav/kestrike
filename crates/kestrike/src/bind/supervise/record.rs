@@ -1,8 +1,11 @@
-//! The two record files of a supervised volume, in its state directory: the supervisor's record, to which the
+//! The record files of a supervised volume, in its state directory: the supervisor's record, to which the
 //! shell appends one line for each start, each end, each status that is a child's first, changes its phase
 //! or is a `Withdrawn` one under another withdrawal label than the child's last `status` line, and each
 //! line of its child's standard output that is no open line, and one where it stopped reading that output
-//! at its bound; and the open file, which holds the newest open line the child printed.
+//! at its bound; the open file, which holds the newest open line the child printed; and the registrant file,
+//! which holds the newest registrant line the child printed, the line of an accepted open that names the
+//! owner's registrant by three digests (`host::incarnation::REGISTRANT`). A registrant line is no open
+//! line, so it goes into the record as every such line does, and into its file beside that.
 //!
 //! A line of the record is its kind, then `volume=`, `incarnation=` and `at_us=`, the reading of the host's
 //! boot clock in microseconds at which the shell wrote it, or for an `end` line the reading right behind the
@@ -46,7 +49,8 @@
 //!   record's first line.
 //! - OPEN-WHOLE: the open file is replaced through the record writer's staged rename
 //!   (`Mappings::write_private_in`), so a reader finds the earlier line or the new one, whole: the child's
-//!   open line as the shell took it, which is its first 4,096 bytes.
+//!   open line as the shell took it, which is its first 4,096 bytes. The registrant file is replaced the
+//!   same way.
 //! - HELD-STATE: [`Record::open`] holds the state directory by a descriptor: the record's file, the open
 //!   file and its staging name resolve in it, whatever its path names by then, and the record's file is
 //!   opened as each record of a held directory is, pinned and regular (`HeldDirectory::regular_placed`),
@@ -85,6 +89,8 @@ use crate::host::link::Incarnation;
 pub const RECORD_NAME: &str = "supervisor";
 /// The name of the open file in the state directory.
 pub const OPEN_NAME: &str = "open";
+/// The name of the registrant file in the state directory.
+pub const REGISTRANT_NAME: &str = "registrant";
 
 /// The words of the exit labels, each with the label it names: `none` for a volume with no last end and for
 /// an unlabeled end, and the ten labels of the closed set (ONE-SPELLING).
@@ -349,6 +355,18 @@ impl Record {
         whole.push(b'\n');
         replaced(&self.state, OsStr::new(OPEN_NAME), &whole)
     }
+
+    /// Replaces the registrant file with `line`, a registrant line of the child without its line feed, as
+    /// [`opened`](Self::opened) replaces the open file (OPEN-WHOLE).
+    ///
+    /// # Errors
+    ///
+    /// As [`opened`](Self::opened).
+    pub(super) fn registered(&mut self, line: &[u8]) -> io::Result<()> {
+        let mut whole = line.to_vec();
+        whole.push(b'\n');
+        replaced(&self.state, OsStr::new(REGISTRANT_NAME), &whole)
+    }
 }
 
 /// Replaces the entry `name` of the state directory `state` with `whole` through the record writer's staged
@@ -409,8 +427,8 @@ fn appending(file: &File) -> io::Result<()> {
     kept_threads::descriptor::wrapped("fcntl", || unsafe { raw(libc::SYS_fcntl, words) })
 }
 
-/// The two record files of the state directory `state` that stand, each opened for writing, for a reset to
-/// empty behind its removals: the supervisor's record and the open file. Each name is read through the held
+/// The record files of the state directory `state` that stand, each opened for writing, for a reset to
+/// empty behind its removals: the supervisor's record, the open file and the registrant file. Each name is read through the held
 /// directory with no link followed, and `kept` names the files a reset keeps, by device and inode, each with
 /// the words a refusal names it by. The device, the inode and the link count are those of the opened file,
 /// which is the file [`emptied_in_place`] empties.
@@ -421,7 +439,7 @@ fn appending(file: &File) -> io::Result<()> {
 ///
 /// # Errors
 ///
-/// As text for the caller's operator, with no file emptied: an entry under one of the two names that cannot
+/// As text for the caller's operator, with no file emptied: an entry under one of the three names that cannot
 /// be read or opened, that is no regular file, that is a file of `kept` under another name, or that has
 /// more than one link, since a second name of a file that is emptied in place would lose its bytes.
 pub(crate) fn reset_files(
@@ -429,7 +447,7 @@ pub(crate) fn reset_files(
     kept: &[((u64, u64), &str)],
 ) -> Result<Vec<(&'static str, File)>, String> {
     let mut records = Vec::new();
-    for name in [RECORD_NAME, OPEN_NAME] {
+    for name in [RECORD_NAME, OPEN_NAME, REGISTRANT_NAME] {
         let unread = |error: io::Error| {
             format!(
                 "supervisor's records: the entry {name:?} cannot be read, and nothing is removed: {error}"
@@ -472,7 +490,8 @@ pub(crate) fn reset_files(
 
 /// Empties each file of `records`, which [`reset_files`] opened, in place: the file keeps its name and its
 /// inode. A supervisor that runs across the reset writes its next line at the record's new end, since its
-/// descriptor appends, and replaces the open file whole at its child's next open line. Where the record
+/// descriptor appends, and replaces the open file whole at its child's next open line and the registrant
+/// file at its next registrant line. Where the record
 /// ended in a part of a line ahead of the reset, that supervisor's next line follows a carriage return and a
 /// line feed at the file's start, which a reader passes over (LINES-WHOLE).
 ///

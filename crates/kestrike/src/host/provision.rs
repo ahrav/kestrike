@@ -128,7 +128,9 @@ use sha2::{Digest, Sha256};
 
 use super::config::{Config, user};
 use super::keys::{KeysError, PrincipalKeys};
-use crate::bind::supervise::{KILL_NAME, OPEN_NAME, RECORD_NAME, emptied_in_place, reset_files};
+use crate::bind::supervise::{
+    KILL_NAME, OPEN_NAME, RECORD_NAME, REGISTRANT_NAME, emptied_in_place, reset_files,
+};
 use crate::bind::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, BOOT_MARK_NAME, Family, HOST_KEY_NAME, HeldDirectory, Host,
     KeptStaging, LOCK_NAME, MAPPINGS_NAME, Mappings, MappingsError, OwnerLock, REFUSAL_PREFIX,
@@ -272,9 +274,9 @@ impl fmt::Display for Unplaced {
 
 /// Whether `name` is an entry the owner uses in its state directory, in any ASCII case: the owner lock's file,
 /// the host key, the assignment, the authority record, the mappings, the store directory, the supervisor's
-/// record, the open file, the kill file, an entry of the store session's watermark log
+/// record, the open file, the registrant file, the kill file, an entry of the store session's watermark log
 /// ([`log_entry`](super::owner_store::log_entry)), or by its prefix a retained record, the mark of the boot
-/// or an entry that a removal of the mark set aside. The two record files of the supervisor stand under the
+/// or an entry that a removal of the mark set aside. The three record files of the supervisor stand under the
 /// names the supervisor's shell gives them (`bind::supervise`), and a reset empties them in place; the kill
 /// file stands under the name the lab exercise's kill replaces it by, and a reset leaves it. A record's
 /// staging name is refused ahead of this, wherever its file stands.
@@ -289,6 +291,7 @@ fn entry(name: &OsStr) -> bool {
         STORE_DIR,
         RECORD_NAME,
         OPEN_NAME,
+        REGISTRANT_NAME,
         KILL_NAME,
     ];
     let opens = |prefix: &&str| {
@@ -913,12 +916,12 @@ impl Provision {
     /// ([`kept`](Self::kept)) and removes nothing where an entry is one of them under another name. The two
     /// files' descriptors are held until the last removal has returned, so the numbers the entries are
     /// compared with are those files' for the whole reset. Behind the removals it empties, in place, the
-    /// supervisor's record and the open file of the state directory where they stand
-    /// ([`reset_files`], [`emptied_in_place`]): ahead of the first removal each of the two is held to a
+    /// supervisor's record, the open file and the registrant file of the state directory where they stand
+    /// ([`reset_files`], [`emptied_in_place`]): ahead of the first removal each of them is held to a
     /// regular file with one link that is neither the configuration nor the key file under another name, so
     /// a refusal there removes and empties nothing. The reset takes no lock of a supervisor, which is the
     /// state directory's: it runs under the owner lock, so with no owner over the directory.
-    /// Returns the count of entries removed, which counts neither of the two record files.
+    /// Returns the count of entries removed, which counts none of those record files.
     ///
     /// # Errors
     ///
@@ -1251,8 +1254,8 @@ impl LabProvision {
     }
 
     /// A lab cycle's reset under `lock`, the owner lock of the state directory whose places were admitted:
-    /// the store's records, their watermark and the volume's local records go, the supervisor's record and
-    /// the open file are emptied in place where they stand, the host's identity stays, and
+    /// the store's records, their watermark and the volume's local records go, the supervisor's record, the
+    /// open file and the registrant file are emptied in place where they stand, the host's identity stays, and
     /// nothing is seeded, as [`emptied`] states it; over a store with no shard record whose next open is
     /// refused for an entry the reset would remove ahead of the local records, the reset refuses instead
     /// and removes nothing. The admitted places stood outside the store directory at

@@ -107,7 +107,7 @@ const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the wo
 /// line, but for a run whose release was held, which keeps the lock to its end. Under the lock `run` writes
 /// the lines its incarnation and its port hand to its two handoffs, whose drain threads write them, the one
 /// line of a process it keeps, and the native environment its own log. `supervise` appends its record's lines and
-/// replaces the open file while a child of its own runs. Each such write can meet a
+/// replaces the open file and the registrant file while a child of its own runs. Each such write can meet a
 /// file at its size limit, a pipe whose reader closed, or a terminal that
 /// stops a background writer. With the three ignored, a write at the limit or to the closed pipe fails as a
 /// write and one to the terminal goes through, the lab line's among them: none of the three signals ends or
