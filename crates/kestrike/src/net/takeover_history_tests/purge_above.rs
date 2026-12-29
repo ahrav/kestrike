@@ -131,3 +131,6 @@ fn a_takeover_behind_an_acknowledged_invalidate_below_the_member_serves_the_memb
 fn a_restart_behind_an_acknowledged_invalidate_below_the_member_serves_the_member() {
     serves_the_member_and_covers_the_named_versions(true);
 }
+
+#[path = "outside_moved_keys.rs"]
+mod outside_moved_keys;
