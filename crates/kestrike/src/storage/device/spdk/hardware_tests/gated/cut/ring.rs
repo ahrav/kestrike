@@ -25,6 +25,9 @@ const TOLD_AT: usize = 8;
 const CYCLE: usize = 9;
 const TOLD_NS: usize = 10;
 const TOLD_OPEN: usize = 11;
+/// A stretch of full polls goes on over polls below the full load where a full poll follows the first of them
+/// within `GAP_NS`.
+const GAP_NS: u64 = 80_000;
 /// The run's name stands in the header's last eight words, padded with zero bytes.
 const RUN: usize = 16;
 
@@ -42,8 +45,9 @@ pub(crate) enum Kind {
 
 pub(crate) type Hook = Box<dyn FnMut()>;
 
+/// `due` is the end's count of full polls, and for the word the nanoseconds of the standing stretch of full polls.
 pub(crate) struct At {
-    pub(crate) fulls: u64,
+    pub(crate) due: u64,
     pub(crate) hook: Hook,
 }
 
@@ -57,6 +61,9 @@ pub(crate) struct Ring {
     prefix: Cell<u64>,
     next: Cell<u64>,
     fulls: Cell<u64>,
+    /// The time of the first poll of the standing stretch, [`UNSET`] ahead of the first full poll, and of the first
+    /// poll below the full load behind its last full one, [`UNSET`] where that one is the last poll.
+    stretch: Cell<(u64, u64)>,
     shut: Cell<bool>,
 }
 
@@ -103,6 +110,7 @@ impl Ring {
             prefix: Cell::new(0),
             next: Cell::new(0),
             fulls: Cell::new(0),
+            stretch: Cell::new((UNSET, UNSET)),
             shut: Cell::new(false),
         };
         for (at, word) in [(0, FORM), (FULL, full.word()), (NEXT, 0), (CYCLE, named.1)] {
@@ -174,19 +182,25 @@ impl Ring {
             self.set(SHUT_WORD, word);
             return;
         }
+        let (mut begun, below) = self.stretch.get();
         if !held.holds(self.full) {
+            self.stretch.set((begun, below.min(at_ns)));
             return;
         }
+        if begun == UNSET || at_ns.saturating_sub(below) > GAP_NS {
+            begun = at_ns;
+        }
+        self.stretch.set((begun, UNSET));
         self.fulls.set(self.fulls.get() + 1);
-        let due = |at: &At| self.fulls.get() >= at.fulls;
-        if let Some(mut tell) = self.tell.borrow_mut().take_if(|tell| due(tell)) {
+        let stood = at_ns.saturating_sub(begun);
+        if let Some(mut tell) = (self.tell.borrow_mut()).take_if(|tell| stood >= tell.due) {
             for (at, word) in [(TOLD_AT, index), (TOLD_NS, at_ns), (TOLD_OPEN, held.word())] {
                 self.set(at, word);
             }
             (tell.hook)();
         }
         let mut end = self.end.borrow_mut();
-        if let Some(end) = end.as_mut().filter(|end| due(end)) {
+        if let Some(end) = (end.as_mut()).filter(|end| self.fulls.get() >= end.due) {
             self.set(LOOK_NS, at_ns);
             self.set(OPEN, held.word());
             self.set(SIGNAL_NS, now_ns());
