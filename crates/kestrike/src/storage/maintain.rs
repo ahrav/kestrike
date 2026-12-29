@@ -66,9 +66,8 @@
 //! registration records, Reclaim's [`Storage::service_minimum`] (which includes the
 //! largest visit's return work once per service pass), and the removal minimum the expiry
 //! sweep and eviction share (the selection controls and one visit) plus the
-//! commit bundle, headroom adding its predicate read. A call funded at the
-//! minimum therefore completes one decision in whichever stage its cursor
-//! stands in. A Reclaim visit of a slot that holds an extent sequence
+//! commit bundle, headroom adding its predicate read. A Reclaim visit of a
+//! slot that holds an extent sequence
 //! returns its last held extent; the final visit returns the last extent,
 //! the block and the slot. Zero or less than the minimum refuses
 //! before the root gate with nothing debited and no cursor moved.
