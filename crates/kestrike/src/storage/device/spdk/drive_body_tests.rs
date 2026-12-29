@@ -1046,8 +1046,8 @@ fn an_owner_whose_ending_is_held_starts_no_more_and_the_stop_of_all_keeps_the_dr
             let said = quiet.said.lock().unwrap().clone();
             assert_eq!(
                 said,
-                [stays(1), unstarted(1, 1)],
-                "the lines are said at the held end, ahead of the stop of all"
+                [stays(1)],
+                "the line is said at the held end, ahead of the stop of all"
             );
         }
         stop.store(behind > 200, Ordering::Release);
@@ -1067,8 +1067,8 @@ fn an_owner_whose_ending_is_held_starts_no_more_and_the_stop_of_all_keeps_the_dr
     assert_eq!(ends, [(0, true), (1, false)]);
     assert_eq!(
         *quiet.said.lock().unwrap(),
-        [stays(1), unstarted(1, 1), unstarted(0, 1)],
-        "the held end said its lines, and the neighbour's end behind the lost port says that it starts no more"
+        [stays(1), unstarted(0, 1)],
+        "the held end said its one line, and the neighbour's end by the stop of all names the port"
     );
     let asked = Cell::new(false);
     let functions = || {

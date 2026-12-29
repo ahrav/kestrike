@@ -354,7 +354,7 @@ where
                 if ending.lost {
                     let _ = lost.set(at);
                 }
-                if let Some(by) = lost.get() {
+                if let Some(by) = lost.get().filter(|by| **by != at) {
                     said(unstarted(at, *by));
                 }
                 ending

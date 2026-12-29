@@ -77,7 +77,7 @@ fn a_file_of_one_owner_takes_the_whole_device_s_road_and_plans_as_the_start_plan
 #[test]
 fn several_owners_take_the_ranges_road_with_a_plan_a_state_directory_and_an_endpoint_each() {
     let base = configured();
-    for owners in [2u8, 3, 4] {
+    for owners in [2u8, 3, 4, 8] {
         let several = ranges(owners);
         assert_eq!(several.owners().len(), usize::from(owners));
         let mut end = 0;
@@ -112,7 +112,7 @@ fn by_owners(refused: Result<Road, Unplanned>) -> Option<(u8, bool)> {
 fn a_count_a_kind_or_a_name_that_plans_no_ranges_is_refused_with_the_first_owner_and_its_key() {
     let drive = entry(DeviceKind::Nvme, DRIVE);
     assert_eq!(
-        by_owners(road(&shared_by(5), cpus(), &drive)),
+        by_owners(road(&shared_by(9), cpus(), &drive)),
         Some((0, true))
     );
     for kind in [DeviceKind::Ebs, DeviceKind::Hdd] {
@@ -155,7 +155,8 @@ fn cost_of(owners: u8) -> Cost {
 }
 
 #[test]
-fn the_cost_of_one_two_and_four_owners_on_a_local_drive_is_each_owner_s_figure_times_the_count() {
+fn the_cost_of_one_two_four_and_eight_owners_on_a_local_drive_is_each_owner_s_figure_times_the_count()
+ {
     let one = cost_of(1);
     let kind = HostShare {
         bytes: 200_000_000,
@@ -176,6 +177,7 @@ fn the_cost_of_one_two_and_four_owners_on_a_local_drive_is_each_owner_s_figure_t
         (1u8, 35, 4_099, 30),
         (2, 70, 8_198, 60),
         (4, 140, 16_396, 120),
+        (8, 280, 32_792, 240),
     ] {
         let cost = cost_of(owners);
         let count = u64::from(owners);
