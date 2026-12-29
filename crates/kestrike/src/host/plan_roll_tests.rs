@@ -96,6 +96,8 @@ struct Offer {
     put_us: u64,
     fast_from: u64,
     rest_us: u64,
+    /// After the one-time `rest_us` wait, consecutive PUTs start at least `fast_us` microseconds apart.
+    fast_us: u64,
     reads: bool,
     keys: u64,
 }
@@ -106,6 +108,7 @@ const OFFER: Offer = Offer {
     put_us: 0,
     fast_from: 0,
     rest_us: 0,
+    fast_us: 0,
     reads: false,
     keys: KEYS,
 };
@@ -222,9 +225,10 @@ fn stream_of(
             next_put_us = round.now + offer.put_us;
         } else if upload.is_none() {
             let rested_at_us = *rested_at_us.get_or_insert(round.now + offer.rest_us);
-            if round.now < rested_at_us {
+            if round.now < rested_at_us.max(next_put_us) {
                 return;
             }
+            next_put_us = round.now + offer.fast_us;
         }
         if let Some(outcome) = put(client, &mut upload, named, &object(n, version), round.now).0 {
             sent += 1;
@@ -283,6 +287,7 @@ fn a_tenure_publishes_while_fills_go_on_and_its_roll_starts_no_capture_pass() {
         let cut = (Cut::Never, by_margin.0);
         let offer = Offer {
             keys: 1_040,
+            put_us: 1_000,
             ..OFFER
         };
         let first = stream_over(&plan, bytes, (Role::Fresh, &volume), (0, 1), cut, 1, offer);
@@ -312,12 +317,12 @@ fn a_tenure_publishes_while_fills_go_on_and_its_roll_starts_no_capture_pass() {
         if by_margin == (false, false) {
             assert_eq!(
                 second.under_the_bound_at_the_open,
-                Some(MARGIN + 2 * 15),
-                "the blocks the first tenure's cut lies under its bound: the margin, and twice the 15 that a \
+                Some(MARGIN + 2 * 12),
+                "the blocks the first tenure's cut lies under its bound: the margin, and twice the 12 that a \
                  pass of the lab's pool lets in once the table holds more than twice the one unit of the \
                  open's pass and the pool has evicted behind that pass, as it does from the 1,025th of the \
                  1,040 keys on, 16 more than the lab's table rests: one and a half times twice that \
-                 pass's 39 rounds, 117 rounds at a block each 8 to 9 rounds; the second tenure \
+                 pass's 39 rounds, 117 rounds at a block each 10 rounds; the second tenure \
                  opens more than the margin under its bound, so it publishes at its \
                  open and once more ahead of its bound"
             );
@@ -911,12 +916,16 @@ fn the_plan_s_owner_on_a_disk_of_one_host_goes_past_its_journals_end_with_no_rol
     };
     assert_eq!(served(Role::Restart, script), Exit::Stopped);
     assert_eq!(read.len(), wanted.len());
+    let last = wanted[next as usize].1;
+    let untold = read[next as usize] == (Fetched::Complete, object(next, last + 1));
+    let stands = (first.sent + u64::from(untold)) % config.keys_max;
     for (&(n, version), got) in wanted.iter().zip(&read) {
+        let version = version + u64::from(untold && n == next);
         let published = (Fetched::Complete, object(n, version));
-        let in_flight = n == next && got.0 == Fetched::Missing;
+        let makes_room = n == stands && got.0 == Fetched::Missing;
         assert!(
-            *got == published || in_flight,
-            "key {n} at version {version} is not served: the first tenure ends at a fixed time, where the stream's next PUT, of key {next}, can be in flight, and a stop late in that PUT leaves the key missing; the fresh open reads its delta region twice, so the stream stands one PUT earlier at the cut than it did"
+            *got == published || makes_room,
+            "key {n} at version {version} is not served: the first tenure ends at a fixed time, where the stream's PUT of key {next} can be in flight and can have published with its client untold ({untold}); the pool holds five of the six keys beside a PUT, so the key the stream stands at, {stands}, the oldest, can have made its room"
         );
     }
     let third = changed(Role::Restart, (1 << 32, 1), Cut::Published(6));
@@ -1133,6 +1142,7 @@ fn a_warm_tenure_whose_units_are_paced(unit_ms: u64, warm_tenures: u64) -> (Left
             1,
             Offer {
                 pass_run: Some(1),
+                put_us: 1_000,
                 ..OFFER
             },
         );
@@ -1159,6 +1169,7 @@ fn a_cold_tenure_whose_opening_pass_wrote_one_unit_leads_its_bound_by_its_units_
     let (fresh, held) = ((Role::Fresh, &volume), (Cut::Never, false));
     let paced = Offer {
         pass_run: Some(1),
+        put_us: 1_000,
         ..OFFER
     };
     let left = stream_over(&plan, bytes, fresh, (0, 1), held, 1, paced);
@@ -1459,6 +1470,7 @@ fn a_pace_that_returns_behind_a_rest_under_the_bound_is_read_in_a_quarter_view_p
             put_us: 10_000,
             fast_from: UNDER,
             rest_us: 3 * view_us,
+            fast_us: 1_000,
             reads: false,
             keys: KEYS,
         };

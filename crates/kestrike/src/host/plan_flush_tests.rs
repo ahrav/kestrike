@@ -1539,9 +1539,11 @@ fn fills_in_flight_through_a_spell_of_slow_writes_wait_for_the_journal_and_none_
         (0, 0, 0, 0, 0),
         "{spell:?}"
     );
+    const WIDEST: u64 = 5;
     assert!(
-        puts.record_waits > 0 && spell.queued.0 == 128,
-        "premise: the queue stood full and fills waited at their publication: {spell:?}"
+        puts.record_waits > 0 && spell.queued.0 >= 128 - WIDEST,
+        "premise: the queue of 128 stood too full for a record of the widest body, {WIDEST} blocks, and fills \
+         waited at their publication: {spell:?}"
     );
     let longest_us = spell.took_us.last().copied().unwrap_or(0);
     assert!(
