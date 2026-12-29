@@ -284,7 +284,7 @@ fn a_port_s_driver_calls_and_another_thread_s_registration_and_undo_never_overla
 #[test]
 #[should_panic(expected = "a port's driver call began inside a table call")]
 fn negative_control_a_port_that_locks_another_environment_s_table_overlaps_a_registration() {
-    a_registration_beside_a_port(false);
+    (0..20).for_each(|_| a_registration_beside_a_port(false));
 }
 
 #[test]
